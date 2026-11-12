@@ -107,6 +107,22 @@ class AvenBrowserWindow: AvenPopoverWindow {
             break
         }
         super.sendEvent(event)
+        if event.type == .leftMouseUp { syncSplitPaneFocus(at: event.locationInWindow) }
+    }
+
+    private func syncSplitPaneFocus(at point: NSPoint) {
+        guard isKeyWindow, let store = (windowController as? AvenWindowController)?.store,
+            let split = store.space.activeSplit, let responder = firstResponder as? NSView,
+            let root = contentView, let hit = root.hitTest(root.superview?.convert(point, from: nil) ?? point)
+        else { return }
+        // A renderer that already reported focus can omit a callback for this click.
+        for id in split.tabIDs {
+            guard let native = store.pages[id]?.nativeView, responder.isDescendant(of: native),
+                hit.isDescendant(of: native)
+            else { continue }
+            store.pageDidFocus(id.uuidString)
+            return
+        }
     }
 
     private func canStartWindowDrag(with event: NSEvent) -> Bool {

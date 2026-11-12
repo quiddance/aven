@@ -283,6 +283,15 @@ class AvenDownloads;
 }
 @end
 
+namespace {
+bool PageHostContainsFirstResponder(NSView* host) {
+  NSResponder* responder = host.window.firstResponder;
+  return responder &&
+         (responder == host || ([responder isKindOfClass:[NSView class]] &&
+                                [(NSView*)responder isDescendantOf:host]));
+}
+}  // namespace
+
 @interface AVEngineImpl : NSObject <AVEngine> {
  @public
   NSMutableDictionary<NSString*, AVPageImpl*>* _pages;
@@ -789,7 +798,15 @@ class PageDelegate : public content::WebContentsObserver,
     [page_ notifyChange];
   }
   void OnWebContentsFocused(content::RenderWidgetHost*) override {
-    [page_->_engine.eventSink pageDidFocus:page_.identifier];
+    __weak AVPageImpl* weak_page = page_;
+    // AppKit can be updating the responder while Chromium reports focus.
+    dispatch_async(dispatch_get_main_queue(), ^{
+      AVPageImpl* page = weak_page;
+      NSView* host = page.nativeView;
+      if (host.window.isKeyWindow && PageHostContainsFirstResponder(host)) {
+        [page->_engine.eventSink pageDidFocus:page.identifier];
+      }
+    });
   }
   void DidStopLoading() override {
     TitleWasSet(web_contents()->GetController().GetLastCommittedEntry());
@@ -2374,6 +2391,17 @@ void AddMeetingGradient(NSView* bar, BOOL top) {
 }
 - (void)focus {
   _contents->Focus();
+  NSWindow* window = _nativeHost.window;
+  if (!window.isKeyWindow || _nativeHost.alphaValue == 0 ||
+      PageHostContainsFirstResponder(_nativeHost)) {
+    return;
+  }
+  // Adopted contents can report focus before their renderer joins this window.
+  auto* view = _contents->GetRenderWidgetHostView();
+  NSView* renderer = view ? view->GetNativeView().GetNativeNSView() : nil;
+  if (renderer.window == window && !renderer.isHiddenOrHasHiddenAncestor) {
+    [window makeFirstResponder:renderer];
+  }
 }
 - (void)requestClose:(void (^)(BOOL))completion {
   if (_closeCompletion) {

@@ -13,7 +13,7 @@ The acceptance condition is the existing Swift and browser suites passing as-is 
 
 Keep the 16 AvenKit and 26 AvenUI test files, Python test sources, existing Go and Rust test cases, all browser fixtures, `tools/smoke.py`, and the in-app `Sources/AvenUI/EngineSmoke.swift` driver unchanged. Preserve target/module names and test-visible initializers, methods, setters, publisher projections, native access and reference identities. Portable tests go in `Tests/AvenCoreTests`. Do not add skips, relax expected results, or change E2E selectors, labels, check IDs, timeout or fixture inputs as part of extracting the core.
 
-The Swift, Python, Go and browser test set below contains **62 files**. Its digest was `b29007929d28853b68c49b398590bf50673ebb785c1dd508e6e07b9fc6574f81` during the earlier baseline review and `cd5e27930fc60ad1205fac98a88b2a506c7ff91ae7ea8ba7b26eeaaa09ecf990` during the detailed plan review. `Tests/AvenKitTests/CommandBarTests.swift` and `Tests/AvenUITests/CommandBarResultTests.swift` had newer modification times than the previous run. The number of legacy test methods is still 228 by source count. The newer fingerprint is a candidate for phase 0. Review the drift and establish passing results for the exact starting source before freezing it for migration.
+The completed [phase 0 baseline](README.md#phase-0-completion-12-november-2026) freezes **62 files** at digest `f3179d9f7affb590833216878750312542fd6388d39b1ac4620305b348fc6b16`. The baseline includes 229 legacy Swift tests and the approved in-app smoke setup adjustments. Existing assertions, check IDs, test cases, and fixture files are preserved.
 
 Rust test cases live in `chromium/adblock/src/lib.rs`, which is outside this extraction. Freeze that source separately at phase 0 if comparing by hash. Save individual path hashes before editing so any divergence is locatable. Run this from the root before and after each phase. It excludes the new portable target's tests and Python caches.
 
@@ -39,7 +39,7 @@ Use the pre-migration source as the comparison point if other contributors legit
 
 | Gate | Command from browser root | Expected result |
 |---|---|---|
-| Existing Swift unit and UI tests | `swift test --scratch-path .local/swift-build` with the fixture environment below | All 147 existing AvenKit and 81 existing AvenUI XCTest methods pass. Include any new macOS core tests in the run. |
+| Existing Swift unit and UI tests | `swift test --scratch-path .local/swift-build` with the fixture environment below | All 147 existing AvenKit and 82 existing AvenUI XCTest methods pass. Include any new macOS core tests in the run. |
 | Python tooling | `python3 -m unittest discover -s tools/tests -v` | All 34 tests pass. |
 | Go updater | `go -C updater test ./...` | Module tests pass, including the local TLS signed-feed case. Needs loopback. |
 | Rust blocker | `cargo test --locked --manifest-path chromium/adblock/Cargo.toml` | Existing blocker tests pass. `engine.py verify` also invokes the locked test/build through `build_adblock`. |

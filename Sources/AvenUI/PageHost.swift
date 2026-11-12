@@ -25,6 +25,7 @@ struct PageHost: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let host = PageContainer()
         host.acceptsInput = acceptsInput
+        host.wantsPageFocus = focused && contentVisible
         host.wantsLayer = true
         host.layer?.masksToBounds = true
         host.layer?.backgroundColor = NSColor.clear.cgColor
@@ -33,16 +34,17 @@ struct PageHost: NSViewRepresentable {
         host.present(opacity, animated: false)
         DispatchQueue.main.async { [weak host] in
             host?.refreshGeometry()
-            if focused { host?.focusPage() }
+            host?.focusPage()
         }
         return host
     }
     func updateNSView(_ view: NSView, context: Context) {
         guard let host = view as? PageContainer else { return }
         host.acceptsInput = acceptsInput
+        host.wantsPageFocus = focused && contentVisible
         host.setPage(page)
-        host.revealContent(contentVisible)
         host.present(opacity, animated: context.transaction.animation != nil)
+        host.revealContent(contentVisible)
         host.needsLayout = true
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
@@ -52,6 +54,7 @@ struct PageHost: NSViewRepresentable {
 
 private final class PageContainer: NSView {
     var acceptsInput = true
+    var wantsPageFocus = false
     private var presentedOpacity: CGFloat = 1
     private var page: AVPage?
     private var rendererSize: NSSize?
@@ -70,7 +73,7 @@ private final class PageContainer: NSView {
         refreshGeometry()
     }
     func focusPage() {
-        guard window != nil, subviews.first?.superview === self else { return }
+        guard wantsPageFocus, window != nil, subviews.first?.superview === self else { return }
         page?.focus()
     }
     override func setFrameSize(_ size: NSSize) {
@@ -104,7 +107,10 @@ private final class PageContainer: NSView {
         let alpha: CGFloat = visible ? 1 : 0
         guard native.alphaValue != alpha else { return }
         native.alphaValue = alpha
-        if visible { rendererSize = nil }
+        if visible {
+            rendererSize = nil
+            focusPage()
+        }
     }
     func present(_ opacity: CGFloat, animated: Bool) {
         updateRounding()

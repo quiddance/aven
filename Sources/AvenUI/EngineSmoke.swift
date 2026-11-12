@@ -1142,6 +1142,9 @@ final class EngineSmoke {
         guard let store = profileStore, let page = store.selectedPage, let root = window.contentView else {
             finish(error: "Sidebar layout fixture is missing its page"); return
         }
+        // The loopback fixture enables Developer Mode, whose toolbar reserves viewport height.
+        let restoreDeveloperMode = store.developerMode
+        if restoreDeveloperMode { store.performCommand(.developerMode) }
         func bounds() -> NSRect { page.nativeView.convert(page.nativeView.bounds, to: root) }
         let controls = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap {
             window.standardWindowButton($0)
@@ -1338,6 +1341,7 @@ final class EngineSmoke {
             finish(error: "Sidebar edge corridor extended into the page or failed outside the window"); return
         }
         checks += ["sidebar-library-layout", "sidebar-hover-corridor"]
+        if restoreDeveloperMode { store.performCommand(.developerMode) }
         guard await checkWindowBackground(store) else { return }
         await checkPageCommands(store)
     }
@@ -2445,6 +2449,9 @@ final class EngineSmoke {
         else {
             finish(error: "Rearranged split page was not restored at its destination"); return false
         }
+        _ = await waitFor({
+            abs(point(in: source, x: source.nativeView.bounds.midX, y: source.nativeView.bounds.midY).y - end.y) < 1
+        })
         let grip = point(
             in: source, x: source.nativeView.bounds.midX + SplitTileControls.gripOffset,
             y: SplitTileControls.centerInset)
@@ -2602,6 +2609,8 @@ final class EngineSmoke {
         }
 
         func drop(_ moving: UUID, at fraction: CGFloat, expecting plan: SidebarSplitDrop) async -> Bool {
+            // Let the previous split or pin change finish laying out its native gesture targets.
+            try? await Task.sleep(for: .milliseconds(300))
             guard await waitFor({ row(anchor, receiving: moving) != nil && sourceRow(moving) != nil }),
                 let source = sourceRow(moving), let initialTarget = row(anchor, receiving: moving)
             else {
@@ -2611,6 +2620,7 @@ final class EngineSmoke {
             let start = CGPoint(x: source.midX, y: source.midY)
             let step = initialTarget.midY < start.y ? -12.0 : 12.0
             sendMouse(.leftMouseDown, at: start)
+            try? await Task.sleep(for: .milliseconds(16))
             sendMouse(.leftMouseDragged, at: CGPoint(x: start.x, y: start.y + step))
             guard await waitFor({ self.splitDrag.tabID == moving }) else {
                 sendMouse(.leftMouseUp, at: start)
@@ -3153,7 +3163,12 @@ final class EngineSmoke {
             let deny = permissionButton("Don't Allow")
         else { return fail("The canceled location request prevented a fresh permission prompt") }
         deny.performClick(nil)
-        guard await waitFor({ page.title == "location-error-1" && page.permissionRequest == nil }),
+        // Wait for the location panel to retire before looking for the notification panel's Allow button.
+        guard
+            await waitFor({
+                page.title == "location-error-1" && page.permissionRequest == nil
+                    && self.permissionButton("Allow") == nil
+            }),
             await clickWebPage(page, x: 50, y: 85),
             await waitFor({ self.permissionButton("Allow") != nil }),
             let allow = permissionButton("Allow"), page.permissionRequest?.allowsOnce == false
@@ -3189,6 +3204,9 @@ final class EngineSmoke {
     }
 
     private func checkQuickView(_ coordinator: GlanceCoordinator, source: AVPage, store: AvenStore) async -> Bool {
+        // Measure the preview against a source viewport that fills the browsing area.
+        let restoreDeveloperMode = store.developerMode
+        if restoreDeveloperMode { store.performCommand(.developerMode) }
         func fail(_ message: String) -> Bool { finish(error: message); return false }
         func escape(repeatKey: Bool = false) async -> Bool {
             await sendShortcut(.escape, keyCode: 53, repeatKey: repeatKey)
@@ -3308,6 +3326,7 @@ final class EngineSmoke {
         guard await ready(), await sendShortcut(custom, keyCode: 7),
             await waitFor({ coordinator.quickView == nil }), store.selectedPage === source
         else { return fail("The remapped dismissal did not close Quick View") }
+        if restoreDeveloperMode { store.performCommand(.developerMode) }
         return true
     }
 

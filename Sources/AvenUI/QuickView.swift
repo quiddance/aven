@@ -102,7 +102,6 @@ private struct QuickViewPresentation: View {
             coordinator.animate(session, to: .presented) {
                 guard !session.closing, session.phase == .presented else { return }
                 session.contentRevealed = true
-                session.page?.focus()
             }
         }
     }
