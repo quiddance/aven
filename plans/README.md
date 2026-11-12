@@ -1,6 +1,6 @@
 # Aven shared browser core migration
 
-**Prepared 12 November 2026. The source inventory and seven execution plans are complete. Phases 0 and 1 passed their signed gates.**
+**Prepared 12 November 2026. The source inventory and seven execution plans are complete. Phases 0–2 passed their signed gates.**
 
 Extract one Swift implementation of Aven's product state, commands, validation, and workflows. The current macOS app becomes the first client. Its existing test suites and signed-browser end-to-end harness must pass unchanged. Chromium continues to own browser services and live pages in C++. Native shells own rendering, animation, OS input, accessibility presentation, and page attachment.
 
@@ -19,7 +19,7 @@ Each linked plan has an edit scope, prerequisites, numbered implementation steps
 |---|---|---|---|
 | [0 · Establish an unchanged macOS baseline](phases/00-baseline.md) | P0 | Signed Apple Silicon GUI runner | Passed. The candidate, saved copy and all six focused modes passed with Barbar paused. |
 | [1 · Extract models, validation, and projections](phases/01-models-validation-and-projections.md) | P1 | 0 | Passed on macOS, Linux, and Windows. |
-| [2 · Route tab placement and profile-aware transfer through the core](phases/02-profile-aware-tab-transfer.md) | P1 | 1 | Planned |
+| [2 · Route tab placement and profile-aware transfer through the core](phases/02-profile-aware-tab-transfer.md) | P1 | 1 | Passed, including signed website-profile isolation. |
 | [3 · Migrate workspace, navigation, windows, and auxiliary sessions](phases/03-workspace-navigation-sessions.md) | P1 | 2 | Planned |
 | [4 · Migrate commands, UI-derived state, and feature workflows](phases/04-ui-workflows.md) | P1 | 3 | Planned |
 | [5 · Migrate storage and service policy](phases/05-storage-and-services.md) | P1 | 4 for integration | Planned |
@@ -49,6 +49,13 @@ Phase 3 extends the state and engine-effect path proved by tab transfer. Phase 4
 - The macOS gate passed 233 Swift tests, including all 229 original tests, 34 Python tests, four Go tests, and three locked Rust tests. Scoped lint passed and the new files passed formatting. The retained macOS files have pre-existing formatting findings outside the edited lines. The same portable source passed four tests each on Ubuntu 24.04 x86_64 with Swift 6.4.2 and Windows Server 2025 x86_64 with Swift 6.3.3. [Native build logs](https://github.com/aven-browser/aven/actions/runs/43198673805)
 - The candidate and saved copy each passed all 95 signed browser checks. The saved copy passed all six focused modes with 6, 3, 6, 6, 4, and 14 checks. The saved app is `.local/verified/build-16c9113m/out/Aven.app`. The receipt is archived at `.local/migration-phase-1/signed-fixture-ready/verification.json` with verifier input `b52fe360d0456204596ee1ca68fa513c17e2d9b7c352a696762e1fb4d9f40e61`. Successful focused logs are in `signed-fixture-ready`, `foreground`, and `signed-quiet` under `.local/migration-phase-1`. The desktop interrupted earlier runs, including Quick View on the phase 0 app. The last PiP run passed after Finder remained foreground. Barbar's original setting was restored and verified.
 - The approved driver setup activates the original split window before requesting focus, waits for the PiP click targets to be ready, and checks Finder is active before interacting with the background popup. Original test logic, targets, check IDs, and fixture payloads match phase 0. The 62-file phase commit test digest is `37d39e32b0c9a34e41ac8c03c6cba6bd8cec54caf0af0966236b4f3c9d79c75c`, with the Rust source unchanged. The tested checkout additionally contained an independent Markdown edit to `tools/fixtures/README.md`, which the verifier fingerprints. Its source and test manifest digests are `d1759b7da9138c89217c6859057ca711e907cbb6185deabeda5a141d14a81c18` and `39caeacd7e1acb6a508a47082033957f774bead36da02e80c5b4e74c788da2b0`. The phase source manifest with the original fixture README is `2257610e917bd903d1ba351b5d3fbcfa8549e821c94e04992bde23344a0c1c4c`.
+
+## Phase 2 completion, 12 November 2026
+
+- `AvenCore` owns transfer validation, grouping eligibility, unload request identity, and workspace changes. `AvenStore` confirms unload on the original live page, revalidates approval, disposes of obsolete page identities, refreshes visibility, and persists the workspace. The existing sidebar, menu, and Spaces Manager entry points use this path.
+- The baseline focused run passed 74 tests. It included the existing About Window tests to initialize AppKit for the drag tests. The completed focused run passed 90 tests. The full gate passed all 238 Swift tests, including all 229 original tests, plus 34 Python, four Go, and three locked Rust tests. Scoped lint and formatting on new and edited lines passed.
+- During the first saved-copy run, AppKit tracking transitions cleared synthetic hover on a window configured to ignore mouse input. The pane tracker now honors that setting, consistent with sidebar tracking. The driver, its assertions, and fixture payloads match phase 1 byte for byte. Both fresh signed copies passed all 95 original checks, and the saved copy passed all three website-profile checks. Barbar's original setting was restored and verified.
+- The saved app is `.local/verified/build-4qk9hwna/out/Aven.app`. The passing receipt and logs are in `.local/migration-phase-2/signed-tracking/` with verifier input `541c823ecda000dc50df0b70620feef17bb57f37d4a6def4c115d5d7653dc855`. The tested checkout source digest is `24ddeaa50e402bdb9a92054c5872be57a63b24da5bad431918a6d198b2550fcf`. The phase commit source digest with the original fixture README is `42b41160e5ee2937f90fb1cf552ddaf1c8ea4ae030e4ed9f4c10f5e370d13714`. The tested and committed legacy test manifests and Rust source hash match the respective phase 1 records.
 
 ## Handoff rules
 

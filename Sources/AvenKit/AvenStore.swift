@@ -1,5 +1,6 @@
 import AppKit
 import AvenBridge
+import AvenCore
 import Combine
 import Network
 
@@ -10,7 +11,14 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @Published public var onboardingPresented = false
     @Published public var onboardingIntroPresented = false
     @Published public var pages: [UUID: AVPage] = [:] {
-        didSet { regularWindows?.publishPages(from: self) }
+        didSet {
+            if shared == nil {
+                for id in tabTransferRequests.pendingTabs where oldValue[id] !== pages[id] {
+                    tabTransferRequests.cancel(for: id)
+                }
+            }
+            regularWindows?.publishPages(from: self)
+        }
     }
     @Published public var error: String?
     @Published public private(set) var toast: AvenToast?
@@ -92,6 +100,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     private let pasteboard: NSPasteboard
     @Published private var pendingPages = Set<UUID>()
     private var discardedPages = Set<UUID>()
+    private var tabTransferRequests = TabTransferRequests()
     weak var regularWindows: RegularWindows?
     private let shared: AvenStore?
     private var pending: Set<UUID> {
@@ -584,12 +593,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         if sidebarRevealed != revealed { sidebarRevealed = revealed }
     }
 
-    private func location(of id: UUID) -> (space: Int, tab: Int)? {
-        for si in workspace.spaces.indices {
-            if let ti = workspace.spaces[si].tabs.firstIndex(where: { $0.id == id }) { return (si, ti) }
-        }
-        return nil
-    }
+    private func location(of id: UUID) -> (space: Int, tab: Int)? { workspace.tabLocation(id) }
     public func tab(_ id: UUID) -> AvenTab? { location(of: id).map { workspace.spaces[$0.space].tabs[$0.tab] } }
     public func space(containingTab id: UUID) -> AvenSpace? { location(of: id).map { workspace.spaces[$0.space] } }
 
@@ -1121,103 +1125,77 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     @discardableResult
     private func transferTab(
-        _ id: UUID, toSpace targetID: UUID, placement: TabPlacement?, before: UUID?, activate: Bool,
-        confirmed: Bool = false
+        _ id: UUID, toSpace targetID: UUID, placement: TabPlacement?, before: UUID?, activate: Bool
     ) -> Bool {
-        guard !isPrivate || placement == .tabs else { return false }
-        guard let source = space(containingTab: id), let target = workspace.spaces.first(where: { $0.id == targetID })
-        else { return false }
-        if case .folder(let folderID) = placement, !target.folders.contains(where: { $0.id == folderID }) {
+        runTabTransfer(
+            TabTransfer(tabID: id, destinationID: targetID, placement: placement, before: before, activate: activate))
+    }
+
+    @discardableResult
+    private func runTabTransfer(_ request: TabTransfer, approvedSource: UUID? = nil) -> Bool {
+        let page = pages[request.tabID]
+        switch request.decide(
+            in: workspace, isPrivate: isPrivate, hasLivePage: page != nil, approvedSource: approvedSource)
+        {
+        case .rejected(.essentialsFull):
+            showToast("Essentials is full", symbol: "square.grid.3x3")
             return false
-        }
-        let essential = placement.map { $0 == .essentials } ?? (tab(id)?.isEssential == true)
-        let fits: (AvenSpace) -> Bool = { destination in
-            !essential || destination.tabs.contains { $0.id == id && $0.isEssential }
-                || destination.tabs.filter(\.isEssential).count < AvenSpace.essentialsLimit
-        }
-        guard fits(target) else { showToast("Essentials is full", symbol: "square.grid.3x3"); return false }
-        if before == id { return source.id == targetID }
-        if source.id == targetID && placement == nil { return true }
-        let complete: (Bool) -> Void = { [weak self] allowed in
-            guard let self, allowed,
-                let si = self.workspace.spaces.firstIndex(where: { $0.id == source.id }),
-                let ti = self.workspace.spaces[si].tabs.firstIndex(where: { $0.id == id }),
-                let destination = self.workspace.spaces.firstIndex(where: { $0.id == targetID })
-            else { return }
-            if case .folder(let folderID) = placement,
-                !self.workspace.spaces[destination].folders.contains(where: { $0.id == folderID })
-            {
-                return
+        case .rejected(.unavailable):
+            return false
+        case .unchanged:
+            return true
+        case .needsUnload(let sourceID):
+            guard let page else { return false }
+            confirmTabTransfer(request.tabID, page: page) { [weak self] in
+                self?.runTabTransfer(request, approvedSource: sourceID)
             }
-            guard fits(self.workspace.spaces[destination]) else {
-                self.showToast("Essentials is full", symbol: "square.grid.3x3"); return
+        case .ready(let plan):
+            if plan.movesBetweenSpaces { (shared ?? self).tabTransferRequests.cancel(for: request.tabID) }
+            let moving = plan.removeTab(from: &workspace)
+            if plan.replacesIdentity {
+                pages[request.tabID]?.setVisible(false)
+                if pages.removeValue(forKey: request.tabID) != nil { engine?.closePage(request.tabID.uuidString) }
             }
-            var moving = self.workspace.spaces[si].tabs.remove(at: ti)
-            if moving.profileID == nil && self.workspace.spaces[si].profileID != self.workspace.spaces[destination].profileID {
-                self.pages[id]?.setVisible(false)
-                if self.pages.removeValue(forKey: id) != nil { self.engine?.closePage(id.uuidString) }
-                moving.id = UUID()
-            }
-            if si != destination {
-                moving.folderID = nil
-                let remainingSplit = self.workspace.spaces[si].removeSplitTab(id)
-                if self.workspace.spaces[si].selectedTabID == id {
-                    self.workspace.spaces[si].selectedTabID = remainingSplit ?? self.workspace.spaces[si].tabs.last?.id
-                }
-            }
-            if let placement {
-                if !moving.pinned && placement != .tabs {
-                    moving.pinnedURL = moving.url; moving.pinnedTitle = moving.title
-                    moving.customTitle = moving.activeCustomTitle
-                    moving.customTitleURL = nil
-                }
-                moving.pinned = placement != .tabs
-                moving.essential = placement == .essentials ? true : nil
-                if case .folder(let folderID) = placement { moving.folderID = folderID } else { moving.folderID = nil }
-                if !moving.pinned { moving.pinnedURL = nil; moving.pinnedTitle = nil }
-            }
-            let insertion =
-                before.flatMap { target in self.workspace.spaces[destination].tabs.firstIndex { $0.id == target } }
-                ?? self.workspace.spaces[destination].tabs.count
-            self.workspace.spaces[destination].tabs.insert(moving, at: insertion)
-            if activate {
-                self.workspace.selectedSpaceID = targetID
-                self.workspace.spaces[destination].selectedTabID = moving.id
-            }
-            self.ensureSelectedPage()
-            self.persist()
-        }
-        if !confirmed, tab(id)?.profileID == nil, source.profileID != target.profileID, let page = pages[id] {
-            page.requestClose { allowed in MainActor.assumeIsolated { complete(allowed) } }
-        } else {
-            complete(true)
+            plan.insertTab(moving, replacementID: plan.replacesIdentity ? UUID() : moving.id, in: &workspace)
+            ensureSelectedPage()
+            persist()
         }
         return true
     }
 
-    public func groupTabs(_ movingID: UUID, withPinned targetID: UUID, name: String) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard movingID != targetID, !name.isEmpty, let source = space(containingTab: movingID),
-            let targetSpace = space(containingTab: targetID), let target = tab(targetID),
-            target.pinned, !target.isEssential, target.folderID == nil
-        else { return }
-        let create: (Bool) -> Void = { [weak self] allowed in
-            guard let self, allowed, self.space(containingTab: movingID)?.id == source.id,
-                let ti = self.workspace.spaces.firstIndex(where: { $0.id == targetSpace.id }),
-                let current = self.workspace.spaces[ti].tabs.first(where: { $0.id == targetID }),
-                current.pinned, !current.isEssential, current.folderID == nil
-            else { return }
-            let folder = AvenFolder(name: name)
-            self.workspace.spaces[ti].folders.append(folder)
-            self.placeTab(targetID, in: .folder(folder.id), inSpace: targetSpace.id)
-            self.transferTab(
-                movingID, toSpace: targetSpace.id, placement: .folder(folder.id), before: nil, activate: false,
-                confirmed: true)
+    private func confirmTabTransfer(_ tabID: UUID, page: AVPage, completion: @escaping () -> Void) {
+        let owner = shared ?? self
+        guard let request = owner.tabTransferRequests.begin(for: tabID) else { return }
+        page.requestClose { [weak self, weak owner, weak page] allowed in
+            MainActor.assumeIsolated {
+                guard let owner else { return }
+                let samePage = page.map { self?.pages[tabID] === $0 } ?? false
+                if owner.tabTransferRequests.finish(request, for: tabID, allowed: allowed, samePage: samePage) {
+                    completion()
+                }
+            }
         }
-        if tab(movingID)?.profileID == nil, source.profileID != targetSpace.profileID, let page = pages[movingID] {
-            page.requestClose { allowed in MainActor.assumeIsolated { create(allowed) } }
+    }
+
+    public func groupTabs(_ movingID: UUID, withPinned targetID: UUID, name: String) {
+        guard let grouping = TabGrouping(moving: movingID, beside: targetID, name: name, in: workspace)
+        else { return }
+        let create: () -> Void = { [weak self] in
+            guard let self,
+                let current = TabGrouping(moving: movingID, beside: targetID, name: name, in: self.workspace),
+                current.sourceID == grouping.sourceID, current.destinationID == grouping.destinationID
+            else { return }
+            let folder = current.addFolder(to: &self.workspace)
+            self.placeTab(targetID, in: .folder(folder), inSpace: current.destinationID)
+            self.runTabTransfer(
+                TabTransfer(
+                    tabID: movingID, destinationID: current.destinationID, placement: .folder(folder), before: nil,
+                    activate: false), approvedSource: current.sourceID)
+        }
+        if grouping.replacesIdentity, let page = pages[movingID] {
+            confirmTabTransfer(movingID, page: page, completion: create)
         } else {
-            create(true)
+            create()
         }
     }
 

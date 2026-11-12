@@ -222,8 +222,14 @@ private struct SplitPaneHover: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in self?.windowFocusChanged() }
         }
 
-        override func mouseEntered(with event: NSEvent) { sample(event.locationInWindow) }
-        override func mouseExited(with event: NSEvent) { sample(nil) }
+        // AppKit can still send tracking transitions to a window that ignores physical mouse input.
+        override func mouseEntered(with event: NSEvent) {
+            if window?.ignoresMouseEvents == false { sample(event.locationInWindow) }
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            if window?.ignoresMouseEvents == false { sample(nil) }
+        }
 
         private func windowFocusChanged() {
             let point = window.flatMap {
