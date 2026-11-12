@@ -1,0 +1,100 @@
+import Foundation
+
+public enum CommandBarResult: Equatable {
+    case provider(SearchProvider), navigation, tab(AvenTab), history(HistoryMatch), closed(AvenTab), suggestion(String)
+
+    public static func matches(
+        tabs: [AvenTab], history: [HistoryMatch], closedTabs: [AvenTab], suggestions: [String], excluding urls: [URL]
+    ) -> [Self] {
+        var shown = Set((tabs.map(\.url) + urls).map(destination))
+        func unique<T>(_ rows: [T], by url: KeyPath<T, URL>) -> [T] {
+            var matches: [T] = []
+            for row in rows where shown.insert(destination(row[keyPath: url])).inserted {
+                matches.append(row)
+                if matches.count == 5 { break }
+            }
+            return matches
+        }
+
+        let past = unique(history, by: \.url).map(Self.history)
+        let closed = unique(closedTabs, by: \.url).map(Self.closed)
+        let searches = suggestions.filter { text in
+            guard let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                url.host != nil
+            else { return true }
+            return shown.insert(destination(url)).inserted
+        }
+        return tabs.map(Self.tab) + past + closed + searches.map(Self.suggestion)
+    }
+
+    private static func destination(_ url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme)
+        else { return url }
+        parts.scheme = scheme
+        parts.host = parts.host?.lowercased()
+        if parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
+        if parts.path.isEmpty { parts.path = "/" }
+        if let query = parts.percentEncodedQueryItems {
+            let destinationItems = query.filter { item in
+                let name = item.name.lowercased()
+                return !name.hasPrefix("utm_") && !["fbclid", "gclid"].contains(name)
+            }
+            if destinationItems.count != query.count {
+                parts.percentEncodedQueryItems = destinationItems.isEmpty ? nil : destinationItems
+            }
+        }
+        return parts.url ?? url
+    }
+
+    public static func displayAddress(_ url: URL) -> String {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.host ?? "" }
+        parts.query = nil
+        parts.fragment = nil
+        parts.user = nil
+        parts.password = nil
+        return parts.url?.absoluteString ?? ""
+    }
+
+    public static func openTabs(
+        matching query: String, in space: AvenSpace, excluding selectedTabID: UUID?,
+        splitTabIDs: [UUID] = []
+    ) -> [AvenTab] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = space.tabs.enumerated().filter {
+            if $0.element.id == selectedTabID { return false }
+            if splitTabIDs.contains($0.element.id) { return false }
+            return query.isEmpty || $0.element.displayTitle.localizedCaseInsensitiveContains(query)
+                || $0.element.title.localizedCaseInsensitiveContains(query)
+                || $0.element.url.absoluteString.localizedCaseInsensitiveContains(query)
+        }.sorted {
+            let first = $0.element.lastVisitedAt ?? .distantPast
+            let second = $1.element.lastVisitedAt ?? .distantPast
+            return first == second ? $0.offset < $1.offset : first > second
+        }.map(\.element)
+        return query.isEmpty ? Array(matches.prefix(5)) : matches
+    }
+
+    public static func providers(matching query: String, from providers: [SearchProvider]) -> [SearchProvider] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        return providers.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    public static func closedTabs(
+        matching query: String, in archive: [ArchivedTab], profileID: UUID
+    ) -> [AvenTab] {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var seen = Set<URL>()
+        return archive.reversed().filter {
+            $0.profileID == profileID
+                && (text.isEmpty
+                    || $0.tab.displayTitle.localizedCaseInsensitiveContains(text)
+                    || $0.tab.title.localizedCaseInsensitiveContains(text)
+                    || $0.tab.url.absoluteString.localizedCaseInsensitiveContains(text))
+                && seen.insert($0.tab.url).inserted
+        }.map(\.tab)
+    }
+}

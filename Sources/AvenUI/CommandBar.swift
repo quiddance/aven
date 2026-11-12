@@ -1,54 +1,6 @@
 import AvenKit
 import SwiftUI
 
-enum CommandBarResult: Equatable {
-    case provider(SearchProvider), navigation, tab(AvenTab), history(HistoryMatch), closed(AvenTab), suggestion(String)
-
-    static func matches(
-        tabs: [AvenTab], history: [HistoryMatch], closedTabs: [AvenTab], suggestions: [String], excluding urls: [URL]
-    ) -> [Self] {
-        var shown = Set((tabs.map(\.url) + urls).map(destination))
-        func unique<T>(_ rows: [T], by url: KeyPath<T, URL>) -> [T] {
-            var matches: [T] = []
-            for row in rows where shown.insert(destination(row[keyPath: url])).inserted {
-                matches.append(row)
-                if matches.count == 5 { break }
-            }
-            return matches
-        }
-
-        let past = unique(history, by: \.url).map(Self.history)
-        let closed = unique(closedTabs, by: \.url).map(Self.closed)
-        let searches = suggestions.filter { text in
-            guard let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-                url.host != nil
-            else { return true }
-            return shown.insert(destination(url)).inserted
-        }
-        return tabs.map(Self.tab) + past + closed + searches.map(Self.suggestion)
-    }
-
-    private static func destination(_ url: URL) -> URL {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-            let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme)
-        else { return url }
-        parts.scheme = scheme
-        parts.host = parts.host?.lowercased()
-        if parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
-        if parts.path.isEmpty { parts.path = "/" }
-        if let query = parts.percentEncodedQueryItems {
-            let destinationItems = query.filter { item in
-                let name = item.name.lowercased()
-                return !name.hasPrefix("utm_") && !["fbclid", "gclid"].contains(name)
-            }
-            if destinationItems.count != query.count {
-                parts.percentEncodedQueryItems = destinationItems.isEmpty ? nil : destinationItems
-            }
-        }
-        return parts.url ?? url
-    }
-}
-
 struct CommandBar: View {
     @ObservedObject var store: AvenStore
     @State private var query = ""
@@ -380,12 +332,7 @@ struct CommandBar: View {
     }
 
     static func displayAddress(_ url: URL) -> String {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.host ?? "" }
-        parts.query = nil
-        parts.fragment = nil
-        parts.user = nil
-        parts.password = nil
-        return parts.url?.absoluteString ?? ""
+        CommandBarResult.displayAddress(url)
     }
 
     @ViewBuilder private func icon(_ item: CommandBarResult, fallback: String) -> some View {

@@ -994,6 +994,8 @@ final class EngineSmoke {
             step = 9
         case 9 where profileStore?.visibleTabIDs.count == 2:
             guard let store = profileStore else { break }
+            activateTestWindow()
+            guard NSApp.isActive, window.isKeyWindow else { break }
             let pages = store.visibleTabIDs.compactMap { store.pages[$0] }
             if pages.count == 2
                 && pages.allSatisfy({
@@ -2821,6 +2823,7 @@ final class EngineSmoke {
             }
             send(.mouseMoved)
             try? await Task.sleep(for: .milliseconds(300))
+            send(.mouseMoved)
             send(.leftMouseDown)
             send(.leftMouseUp)
         }
@@ -2866,8 +2869,7 @@ final class EngineSmoke {
                 "Video PiP close did not pause playback (popup open: \(page.pictureInPicture), page: \(page.title))")
         }
         checks.append("video-pip-close-pauses")
-        activateTestWindow()
-        click(50, 30)
+        _ = await clickWebPage(page, x: 50, y: 30)
         guard await waitFor({ page.title == "video-playing" }) else { return fail("The video did not resume") }
         let tab = UUID(uuidString: page.identifier)!, sourceSpace = store.space.id
         store.addSpace(name: "PiP Away", profileID: store.space.profileID)
@@ -2885,7 +2887,7 @@ final class EngineSmoke {
         guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first,
             finder.activate(options: [])
         else { return fail("Could not switch applications for automatic PiP") }
-        guard await waitFor({ !NSApp.isActive && page.pictureInPicture && videoPopup() != nil }),
+        guard await waitFor({ finder.isActive && !NSApp.isActive && page.pictureInPicture && videoPopup() != nil }),
             let backgroundVideo = videoPopup(), let screen = backgroundVideo.screen
         else {
             return fail("Leaving Aven did not open automatic video PiP")

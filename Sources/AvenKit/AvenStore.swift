@@ -3,8 +3,6 @@ import AvenBridge
 import Combine
 import Network
 
-public enum TabPlacement: Equatable { case essentials, pins, folder(UUID), tabs }
-
 @MainActor
 public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @Published public var workspace: Workspace
@@ -227,7 +225,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     func refreshWindowPages() { ensureSelectedPage() }
     public func debuggingDidChange() { objectWillChange.send() }
     public var visibleTabIDs: [UUID] {
-        showingReleaseNotes ? [] : space.splitTabIDs ?? space.selectedTabID.map { [$0] } ?? []
+        showingReleaseNotes ? [] : space.visibleTabIDs
     }
     public var canAddSplit: Bool { selectedTab != nil && visibleTabIDs.count < SplitLayout.limit }
     public var canControlSplit: Bool {
@@ -309,15 +307,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     public func resetAllShortcuts() { workspace.shortcutOverrides = nil; persist() }
 
-    public var sidebarTabIDs: [UUID] {
-        let standalone = space.standaloneTabs
-        let essentials = standalone.filter(\.isEssential)
-        let pins = standalone.filter { $0.pinned && !$0.isEssential && $0.folderID == nil }
-        let folders = space.folders.filter { !$0.collapsed }.flatMap { folder in
-            standalone.filter { $0.folderID == folder.id }
-        }
-        return (essentials + (space.pinsCollapsed ? [] : pins + folders) + space.sidebarTabRows).map(\.id)
-    }
+    public var sidebarTabIDs: [UUID] { space.sidebarTabIDs }
 
     private func selectFromShortcut(_ id: UUID) {
         commandBarPresented = false

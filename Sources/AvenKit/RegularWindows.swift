@@ -1,32 +1,32 @@
+import AvenCore
 import AppKit
 import AvenBridge
 
-public struct RegularWindowState: Codable, Equatable, Sendable, Identifiable {
-    public let id: UUID
-    public let frame: CGRect?
-    let spaceID: UUID
-    let selections: [UUID: UUID]
+public typealias RegularWindowState = AvenCore.RegularWindowState
 
-    init(id: UUID, frame: CGRect?, workspace: Workspace, keepSelection: Bool = true) {
-        self.id = id
-        self.frame = frame
-        spaceID = workspace.selectedSpaceID
-        selections =
-            keepSelection
-            ? Dictionary(
-                uniqueKeysWithValues: workspace.spaces.compactMap { space in
-                    space.selectedTabID.map { (space.id, $0) }
-                }) : [:]
+private extension WindowPlacement {
+    init(_ frame: CGRect) {
+        self.init(
+            x: Double(frame.origin.x), y: Double(frame.origin.y),
+            width: Double(frame.size.width), height: Double(frame.size.height))
     }
 
-    func applying(to workspace: Workspace) -> Workspace {
-        var result = workspace
-        if workspace.spaces.contains(where: { $0.id == spaceID }) { result.selectedSpaceID = spaceID }
-        for index in result.spaces.indices {
-            let id = selections[result.spaces[index].id]
-            result.spaces[index].selectedTabID = result.spaces[index].tabs.contains(where: { $0.id == id }) ? id : nil
-        }
-        return result
+    var rectangle: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+}
+
+extension RegularWindowState {
+    public var frame: CGRect? { placement?.rectangle }
+
+    init(id: UUID, frame: CGRect?, workspace: Workspace, keepSelection: Bool = true) {
+        self.init(
+            id: id, placement: frame.map(WindowPlacement.init), workspace: workspace, keepSelection: keepSelection)
+    }
+}
+
+extension Workspace {
+    public var primaryWindowFrame: CGRect? {
+        get { primaryWindowPlacement?.rectangle }
+        set { primaryWindowPlacement = newValue.map(WindowPlacement.init) }
     }
 }
 

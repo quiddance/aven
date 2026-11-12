@@ -9,12 +9,6 @@ struct TabDropLocation: Equatable {
     var line: CGRect?
 }
 
-struct SidebarSplitDrop: Equatable {
-    let anchor: UUID
-    let ids: [UUID]
-    let layout: SplitLayout
-}
-
 enum TabDropTarget: Equatable {
     case area(TabPlacement), end(TabPlacement), tab(UUID), folderHeader(UUID)
 
@@ -48,18 +42,6 @@ enum TabDropTarget: Equatable {
         func line(_ y: CGFloat, indent: CGFloat = 0) -> CGRect {
             CGRect(x: frame.minX + indent, y: y - 1, width: max(0, frame.width - indent), height: 2)
         }
-        func members(_ placement: TabPlacement) -> [AvenTab] {
-            let rows = placement == .tabs ? space.sidebarTabRows : space.standaloneTabs
-            return rows.filter { tab in
-                guard tab.id != moving else { return false }
-                switch placement {
-                case .essentials: return tab.isEssential
-                case .pins: return tab.pinned && !tab.isEssential && tab.folderID == nil
-                case .folder(let id): return tab.folderID == id
-                case .tabs: return true
-                }
-            }
-        }
         switch self {
         case .area(let placement):
             return TabDropLocation(placement: placement)
@@ -68,15 +50,11 @@ enum TabDropTarget: Equatable {
         case .folderHeader(let id):
             guard space.folders.contains(where: { $0.id == id }) else { return nil }
             return TabDropLocation(
-                placement: .folder(id), before: members(.folder(id)).first?.id,
+                placement: .folder(id), before: space.dropMembers(in: .folder(id), excluding: moving).first?.id,
                 line: line(frame.maxY + 1.5, indent: 16))
         case .tab(let id):
             guard id != moving, let tab = space.tabs.first(where: { $0.id == id }) else { return nil }
-            let group = space.split(containing: id)
-            let placement: TabPlacement =
-                group != nil
-                ? .tabs
-                : tab.folderID.map(TabPlacement.folder) ?? (tab.pinned ? .pins : .tabs)
+            let placement = space.dropPlacement(for: tab)
             let fraction = (point.y - frame.minY) / max(1, frame.height)
             let insertionEdge = min(7, frame.height / 4)
             let centered = point.y > frame.minY + insertionEdge && point.y < frame.maxY - insertionEdge
@@ -85,22 +63,16 @@ enum TabDropTarget: Equatable {
                     placement: placement, groupWith: id,
                     line: line(frame.maxY + 1.5, indent: 16))
             }
-            if centered, allowSplit, frame.contains(point), space.split(containing: moving) == nil {
-                var order = group?.tabIDs ?? [id]
-                let count = order.count + 1
-                if count <= SplitLayout.limit {
-                    let fraction = (point.x - frame.minX) / frame.width
-                    let slot = min(count - 1, Int(fraction * CGFloat(count)))
-                    order.insert(moving, at: slot)
-                    let layout = SplitLayout.automatic(tileCount: count)
-                    return TabDropLocation(
-                        placement: placement, split: SidebarSplitDrop(anchor: id, ids: order, layout: layout))
-                }
+            if centered, allowSplit, frame.contains(point),
+                let split = space.splitDrop(
+                    moving: moving, beside: id, fraction: Double((point.x - frame.minX) / frame.width))
+            {
+                return TabDropLocation(placement: placement, split: split)
             }
             if fraction < 0.5 {
                 return TabDropLocation(placement: placement, before: id, line: line(frame.minY - 1.5))
             }
-            let siblings = members(placement)
+            let siblings = space.dropMembers(in: placement, excluding: moving)
             let next = siblings.firstIndex(where: { $0.id == id }).flatMap { siblings.dropFirst($0 + 1).first?.id }
             return TabDropLocation(placement: placement, before: next, line: line(frame.maxY + 1.5))
         }

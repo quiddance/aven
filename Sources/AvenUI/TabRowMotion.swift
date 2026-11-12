@@ -1,10 +1,6 @@
 import AvenKit
 import SwiftUI
 
-enum TabStackItem: Hashable {
-    case tab(UUID), folder(UUID), pinsEnd, divider, newTab
-}
-
 struct TabStackOrder {
     var items: [TabStackItem] = []
     private(set) var pins: [TabStackItem] = []
@@ -12,30 +8,17 @@ struct TabStackOrder {
     var pitch: CGFloat = 40
 
     init(items: [TabStackItem] = [], pitch: CGFloat = 40) { self.items = items; self.pitch = pitch }
+
     init(space: AvenSpace, manager: Bool) {
-        let standalone = space.standaloneTabs
-        if manager || !space.pinsCollapsed {
-            pins = standalone.filter { $0.pinned && !$0.isEssential && $0.folderID == nil }.map { .tab($0.id) }
-            pins.append(.pinsEnd)
-            for folder in space.folders {
-                pins.append(.folder(folder.id))
-                if !folder.collapsed { pins += standalone.filter { $0.folderID == folder.id }.map { .tab($0.id) } }
-            }
-        }
-        items = pins
-        if !manager || space.tabs.contains(where: \.pinned) || !space.folders.isEmpty { items.append(.divider) }
-        if !manager { items.append(.newTab) }
-        regular = space.sidebarTabRows.map { .tab($0.id) }
-        items += regular
+        let rows = SidebarRows(space: space, manager: manager)
+        items = rows.items
+        pins = rows.pins
+        regular = rows.regular
     }
 
     func distance(after tab: UUID?, to item: TabStackItem) -> Int? {
-        guard let tab, let source = items.firstIndex(of: .tab(tab)),
-            let destination = items.firstIndex(of: item), destination > source
-        else { return nil }
-        return destination - source - 1
+        SidebarRows.distance(after: tab, to: item, in: items)
     }
-
 }
 
 private struct TabStackOrderKey: EnvironmentKey { static let defaultValue = TabStackOrder() }

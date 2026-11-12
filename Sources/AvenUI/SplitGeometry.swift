@@ -56,16 +56,14 @@ enum SplitGeometry {
         guard bounds.width > 0, bounds.height > 0, bounds.contains(point), !ids.isEmpty else { return nil }
         let x = (point.x - bounds.minX) / bounds.width
         let y = (point.y - bounds.minY) / bounds.height
-        let row = Int(y * 3)
-        let column = Int(x * 3)
-        let existing = ids.firstIndex(of: moving)
-        let count = ids.count + (existing == nil ? 1 : 0)
-        let destination = SplitLayout.dropPlacement(tileCount: count, row: row, column: column)
-        let next = destination?.layout ?? (count == SplitLayout.limit ? .grid : layout ?? .sideBySide)
-        guard next.tileCount == count else { return nil }
+        guard
+            let plan = SplitLayout.dropConfiguration(
+                moving: moving, in: ids, layout: layout, row: Int(y * 3), column: Int(x * 3))
+        else { return nil }
+        let next = plan.layout
         let frames = next.frames(in: bounds)
-        let target = destination?.slot ?? nearestFrame(to: point, in: frames)
-        if let index = existing {
+        let target = plan.slot ?? nearestFrame(to: point, in: frames)
+        if let index = plan.existing {
             guard let layout else { return nil }
             let ordered = next.orderByMovingPane(in: ids, from: index, to: target, fromLayout: layout)
             return SplitDropPreview(ids: ordered, layout: next, frame: frames[target])

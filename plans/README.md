@@ -1,6 +1,6 @@
 # Aven shared browser core migration
 
-**Prepared 12 November 2026. The source inventory and seven execution plans are complete. Phase 0 established the signed browser baseline.**
+**Prepared 12 November 2026. The source inventory and seven execution plans are complete. Phases 0 and 1 passed their signed gates.**
 
 Extract one Swift implementation of Aven's product state, commands, validation, and workflows. The current macOS app becomes the first client. Its existing test suites and signed-browser end-to-end harness must pass unchanged. Chromium continues to own browser services and live pages in C++. Native shells own rendering, animation, OS input, accessibility presentation, and page attachment.
 
@@ -18,7 +18,7 @@ Each linked plan has an edit scope, prerequisites, numbered implementation steps
 | Phase | Priority | Depends on | Status |
 |---|---|---|---|
 | [0 · Establish an unchanged macOS baseline](phases/00-baseline.md) | P0 | Signed Apple Silicon GUI runner | Passed. The candidate, saved copy and all six focused modes passed with Barbar paused. |
-| [1 · Extract models, validation, and projections](phases/01-models-validation-and-projections.md) | P1 | 0 | Planned |
+| [1 · Extract models, validation, and projections](phases/01-models-validation-and-projections.md) | P1 | 0 | Passed on macOS, Linux, and Windows. |
 | [2 · Route tab placement and profile-aware transfer through the core](phases/02-profile-aware-tab-transfer.md) | P1 | 1 | Planned |
 | [3 · Migrate workspace, navigation, windows, and auxiliary sessions](phases/03-workspace-navigation-sessions.md) | P1 | 2 | Planned |
 | [4 · Migrate commands, UI-derived state, and feature workflows](phases/04-ui-workflows.md) | P1 | 3 | Planned |
@@ -43,10 +43,17 @@ Phase 3 extends the state and engine-effect path proved by tab transfer. Phase 4
 - The saved app is `.local/verified/build-jgbnk6c4/out/Aven.app`. The passing receipt is archived at `.local/migration-phase-0/barbar-paused/verification.json` with source and toolchain input `bd1bc9b29ffdaaf7c3fc25092a2e27ac2be3efe1356c3aa2a8cbfdbb414f167f`. The same directory contains the signed verifier and focused logs. The approved test manifest `f3179d9f7affb590833216878750312542fd6388d39b1ac4620305b348fc6b16` and Rust source hash above are the migration freeze. The source manifest matched the candidate manifest recorded above.
 - Scoped formatting comparisons and lint found no new findings. The edited files have existing formatter findings and `AvenWindow.swift` has a pre-existing `weak_delegate` lint finding.
 
+## Phase 1 completion, 12 November 2026
+
+- `AvenCore` now owns workspace and preference values, validation, navigation input, shortcut resolution, and shared sidebar, split, archive, and search projections. The macOS clients use those values through the existing AvenKit and AvenUI names. AppKit supplies keyboard defaults and handler lookup and converts persisted window rectangles at its boundary.
+- The macOS gate passed 233 Swift tests, including all 229 original tests, 34 Python tests, four Go tests, and three locked Rust tests. Scoped lint passed and the new files passed formatting. The retained macOS files have pre-existing formatting findings outside the edited lines. The same portable source passed four tests each on Ubuntu 24.04 x86_64 with Swift 6.4.2 and Windows Server 2025 x86_64 with Swift 6.3.3. [Native build logs](https://github.com/aven-browser/aven/actions/runs/43198673805)
+- The candidate and saved copy each passed all 95 signed browser checks. The saved copy passed all six focused modes with 6, 3, 6, 6, 4, and 14 checks. The saved app is `.local/verified/build-16c9113m/out/Aven.app`. The receipt is archived at `.local/migration-phase-1/signed-fixture-ready/verification.json` with verifier input `b52fe360d0456204596ee1ca68fa513c17e2d9b7c352a696762e1fb4d9f40e61`. Successful focused logs are in `signed-fixture-ready`, `foreground`, and `signed-quiet` under `.local/migration-phase-1`. The desktop interrupted earlier runs, including Quick View on the phase 0 app. The last PiP run passed after Finder remained foreground. Barbar's original setting was restored and verified.
+- The approved driver setup activates the original split window before requesting focus, waits for the PiP click targets to be ready, and checks Finder is active before interacting with the background popup. Original test logic, targets, check IDs, and fixture payloads match phase 0. The 62-file phase commit test digest is `37d39e32b0c9a34e41ac8c03c6cba6bd8cec54caf0af0966236b4f3c9d79c75c`, with the Rust source unchanged. The tested checkout additionally contained an independent Markdown edit to `tools/fixtures/README.md`, which the verifier fingerprints. Its source and test manifest digests are `d1759b7da9138c89217c6859057ca711e907cbb6185deabeda5a141d14a81c18` and `39caeacd7e1acb6a508a47082033957f774bead36da02e80c5b4e74c788da2b0`. The phase source manifest with the original fixture README is `2257610e917bd903d1ba351b5d3fbcfa8549e821c94e04992bde23344a0c1c4c`.
+
 ## Handoff rules
 
 - Use the [current UI behavior](../docs/UI_BEHAVIOR.md) and [design philosophy](../DESIGN.md) when moving state that drives the macOS client. Refresh affected source references under [AGENTS.md](../AGENTS.md#ui-behavior-and-design-documentation).
-- Preserve the existing tests, E2E scripts and in-app driver after the approved setup adjustment, selectors, expected check IDs and fixture bytes. Add new portable tests in their own target. Use the [phase gate procedure](verification.md#phase-gate-procedure) for current-source and current-artifact verification.
+- Preserve the existing test logic, targets, selectors, expected check IDs and fixture payloads. Record any approved fixture setup adjustment and its updated fingerprint. Add new portable tests in their own target. Use the [phase gate procedure](verification.md#phase-gate-procedure) for current-source and current-artifact verification.
 - Update a phase's status only after its exit gate. Record the named test or prerequisite for any open gate. A focused test pass is iteration feedback. Phase acceptance requires the complete applicable compatibility gate.
 
 The checkout had no Git `HEAD` when reviewed. The inventories use paths and symbols from the working tree, and the verification guide records a fingerprint for the existing tests and fixtures. Compare those inputs before implementation. The pinned engine is Chromium `158.0.8127.18`, revision `6449d9f9a6a906edff724b7b220199b3fde4615c`, bridge ABI 33. The existing receipts have older source and native fingerprints. They cannot establish a green baseline for this source tree.

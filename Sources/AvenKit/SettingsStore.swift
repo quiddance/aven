@@ -163,10 +163,7 @@ extension AvenStore {
         return nil
     }
     public func trafficSpace(for url: URL) -> AvenSpace? {
-        for rule in preferences.trafficRules where rule.matches(url) {
-            if let space = workspace.spaces.first(where: { $0.id == rule.spaceID }) { return space }
-        }
-        return nil
+        workspace.trafficSpace(for: url)
     }
     public func openURL(_ url: URL, inSpace id: UUID) {
         guard NavigationInput.isAllowed(url), workspace.spaces.contains(where: { $0.id == id }) else { return }

@@ -49,7 +49,7 @@ struct LibraryView: View {
 private struct ArchivedTabs: View {
     @ObservedObject var store: AvenStore
     @State private var query = ""
-    private var matches: [ArchivedTab] { (store.workspace.archivedTabs ?? []).reversed().filter { query.isEmpty || $0.tab.displayTitle.localizedCaseInsensitiveContains(query) || $0.tab.url.absoluteString.localizedCaseInsensitiveContains(query) } }
+    private var matches: [ArchivedTab] { store.workspace.archiveMatches(query) }
     var body: some View {
         VStack {
             HStack(spacing: 10) {
