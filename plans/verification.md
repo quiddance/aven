@@ -15,6 +15,8 @@ Keep the 16 AvenKit and 26 AvenUI test files, Python test sources, existing Go a
 
 The completed [phase 0 baseline](README.md#phase-0-completion-12-november-2026) freezes **62 files** at digest `f3179d9f7affb590833216878750312542fd6388d39b1ac4620305b348fc6b16`. The baseline includes 229 legacy Swift tests and the approved in-app smoke setup adjustments. Existing assertions, check IDs, test cases, and fixture files are preserved.
 
+The [final phase](README.md#phase-6-completion-12-november-2026) verifies the approved phase 1 setup and separately published fixture README at digest `39caeacd7e1acb6a508a47082033957f774bead36da02e80c5b4e74c788da2b0`. The original test logic, targets, fixture payloads, and check IDs were preserved.
+
 Rust test cases live in `chromium/adblock/src/lib.rs`, which is outside this extraction. Freeze that source separately at phase 0 if comparing by hash. Save individual path hashes before editing so any divergence is locatable. Run this from the root before and after each phase. It excludes the new portable target's tests and Python caches.
 
 ```sh

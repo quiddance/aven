@@ -56,6 +56,15 @@ extension Workspace {
 
     package func canExportSpace(_ space: AvenSpace) -> Bool { spaces.count >= 2 && !space.tabs.isEmpty }
     package var canDeleteSpace: Bool { spaces.count >= 2 }
+
+    package func faviconTab(for url: URL, profile: UUID) -> AvenTab? {
+        for space in spaces {
+            if let tab = space.tabs.first(where: { $0.url == url && ($0.profileID ?? space.profileID) == profile }) {
+                return tab
+            }
+        }
+        return archivedTabs?.first(where: { $0.profileID == profile && $0.tab.url == url })?.tab
+    }
 }
 
 package struct MenuPageState {
@@ -65,6 +74,7 @@ package struct MenuPageState {
     package var canGoForward = false
     package var loading = false
     package var zoom = 1.0
+    package var reloadCommand: BrowserCommand { loading ? .stop : .reload }
 
     package init() {}
 }

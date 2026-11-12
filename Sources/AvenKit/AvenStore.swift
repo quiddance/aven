@@ -1014,15 +1014,17 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 self?.runTabTransfer(request, approvedSource: sourceID)
             }
         case .ready(let plan):
+            let replacement = plan.replacesIdentity ? UUID() : request.tabID
+            guard let updated = plan.applying(to: workspace, replacementID: replacement, hasLivePage: page != nil)
+            else { return false }
             if plan.movesBetweenSpaces { engineOwner.tabUnloadRequests.cancel(for: request.tabID) }
-            let moving = plan.removeTab(from: &workspace)
+            workspace = updated
             if plan.replacesIdentity {
                 pages[request.tabID]?.setVisible(false)
                 if engineOwner.pages.removeValue(forKey: request.tabID) != nil {
                     engine?.closePage(request.tabID.uuidString)
                 }
             }
-            plan.insertTab(moving, replacementID: plan.replacesIdentity ? UUID() : moving.id, in: &workspace)
             ensureSelectedPage()
             persist()
         }
@@ -1393,6 +1395,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         toast = nil
         engine?.eventSink = nil
         pageCreation = PageCreationRequests()
+        tabUnloadRequests.cancelAll()
         pages.removeAll()
     }
 

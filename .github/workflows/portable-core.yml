@@ -1,0 +1,40 @@
+name: Portable core
+
+on:
+  push:
+    paths:
+      - "Package.swift"
+      - "Sources/AvenCore/**"
+      - "Tests/AvenCoreTests/**"
+      - ".github/workflows/portable-core.yml"
+  pull_request:
+    paths:
+      - "Package.swift"
+      - "Sources/AvenCore/**"
+      - "Tests/AvenCoreTests/**"
+      - ".github/workflows/portable-core.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: tryswift/setup-swift@6710b774d5e71e10b872db082a038c62ce563ba1
+        if: runner.os == 'Windows'
+        with:
+          swift-version: '6.3.3'
+          windows-minimal: true
+      - run: swift --version
+      - run: swift package describe
+      - run: swift test --scratch-path .local/aven-core-build

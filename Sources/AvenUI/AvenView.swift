@@ -473,7 +473,8 @@ struct AvenView: View {
     }
 
     private var sidebar: some View {
-        VStack(spacing: 8) {
+        let page = MenuPageState(page: store.selectedPage)
+        return VStack(spacing: 8) {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     if store.sidebarPosition == .left { Color.clear.frame(width: 71, height: 28) }
@@ -482,23 +483,18 @@ struct AvenView: View {
                     HStack(spacing: 6.5) {
                         icon(
                             "arrow.left", help: store.shortcutHelp("Back", .back),
-                            disabled: !(store.selectedPage?.canGoBack ?? false), header: true
-                        ) { store.selectedPage?.goBack() }
+                            disabled: !page.canGoBack, header: true
+                        ) { store.performCommand(.back) }
                         icon(
                             "arrow.right", help: store.shortcutHelp("Forward", .forward),
-                            disabled: !(store.selectedPage?.canGoForward ?? false), header: true
-                        ) { store.selectedPage?.goForward() }
+                            disabled: !page.canGoForward, header: true
+                        ) { store.performCommand(.forward) }
                         icon(
-                            store.selectedPage?.loading == true ? "xmark" : "arrow.clockwise",
-                            help: store.shortcutHelp(
-                                store.selectedPage?.loading == true ? "Stop Loading" : "Reload",
-                                store.selectedPage?.loading == true ? .stop : .reload), header: true
+                            page.loading ? "xmark" : "arrow.clockwise",
+                            help: store.shortcutHelp(page.loading ? "Stop Loading" : "Reload", page.reloadCommand),
+                            header: true
                         ) {
-                            if store.selectedPage?.loading == true {
-                                store.selectedPage?.stop()
-                            } else {
-                                store.selectedPage?.reload()
-                            }
+                            store.performCommand(MenuPageState(page: store.selectedPage).reloadCommand)
                         }
                     }
                 }.frame(height: 44).padding(.top, 4).padding(.horizontal, 6)

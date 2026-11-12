@@ -366,8 +366,8 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             window.appearance = NSAppearance(named: .darkAqua)
             window.isRestorable = false
             window.tabbingMode = .disallowed
-            if let owner {
-                store.workspace.sidebarPosition = owner.store.workspace.sidebarPosition
+            if let inheritedPosition = owner?.store.workspace.sidebarPosition {
+                store.setSidebarPosition(inheritedPosition)
             }
         }
         glances = GlanceCoordinator(store: store, registerGlobalShortcut: owner == nil && !store.isPrivate)
@@ -1170,9 +1170,9 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         state.openingPrivateWindow = openingPrivateWindow
         state.hasEngine = self.store.engine != nil
         state.regularWindowCount = regularChildren.count
-        state.page = menuPage(store.selectedPage)
+        state.page = MenuPageState(page: store.selectedPage)
         if let session = activeGlances.activeSession {
-            state.auxiliary = menuPage(session.page)
+            state.auxiliary = MenuPageState(page: session.page)
             state.auxiliaryHandlesCommand = activeGlances.handles(command)
         }
         state.spaceCount = store.workspace.spaces.count
@@ -1193,16 +1193,6 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return status.enabled
     }
 
-    private func menuPage(_ page: AVPage?) -> MenuPageState {
-        var state = MenuPageState()
-        state.exists = page != nil
-        state.hasURL = page?.url != nil
-        state.canGoBack = page?.canGoBack == true
-        state.canGoForward = page?.canGoForward == true
-        state.loading = page?.loading == true
-        state.zoom = page?.zoomFactor ?? 1
-        return state
-    }
     @objc private func about() {
         if aboutWindow == nil {
             aboutWindow = AboutWindowController(store: store)

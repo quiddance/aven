@@ -1,21 +1,21 @@
 import Foundation
 
-package struct TabTransfer: Equatable {
-    package enum Rejection: Equatable {
+public struct TabTransfer: Equatable, Sendable {
+    public enum Rejection: Equatable, Sendable {
         case unavailable, essentialsFull
     }
 
-    package enum Decision: Equatable {
+    public enum Decision: Equatable, Sendable {
         case rejected(Rejection), unchanged, ready(Plan), needsUnload(sourceID: UUID)
     }
 
-    package let tabID: UUID
+    public let tabID: UUID
     let destinationID: UUID
     let placement: TabPlacement?
     let before: UUID?
     let activate: Bool
 
-    package init(tabID: UUID, destinationID: UUID, placement: TabPlacement?, before: UUID?, activate: Bool) {
+    public init(tabID: UUID, destinationID: UUID, placement: TabPlacement?, before: UUID?, activate: Bool) {
         self.tabID = tabID
         self.destinationID = destinationID
         self.placement = placement
@@ -23,7 +23,7 @@ package struct TabTransfer: Equatable {
         self.activate = activate
     }
 
-    package func decide(
+    public func decide(
         in workspace: Workspace, isPrivate: Bool, hasLivePage: Bool, approvedSource: UUID? = nil
     ) -> Decision {
         guard !isPrivate || placement == .tabs, let source = workspace.tabLocation(tabID),
@@ -49,20 +49,37 @@ package struct TabTransfer: Equatable {
         return .ready(
             Plan(
                 request: self, sourceIndex: source.space, tabIndex: source.tab, destinationIndex: destination,
-                replacesIdentity: rekey))
+                sourceID: sourceSpace.id, isPrivate: isPrivate, approvedSource: approvedSource, replacesIdentity: rekey)
+        )
     }
 
     static func replacesIdentity(_ tab: AvenTab, from source: AvenSpace, to destination: AvenSpace) -> Bool {
         tab.profileID == nil && source.profileID != destination.profileID
     }
 
-    package struct Plan: Equatable {
+    public struct Plan: Equatable, Sendable {
         let request: TabTransfer
         let sourceIndex: Int
         let tabIndex: Int
         let destinationIndex: Int
-        package let replacesIdentity: Bool
-        package var movesBetweenSpaces: Bool { sourceIndex != destinationIndex }
+        let sourceID: UUID
+        let isPrivate: Bool
+        let approvedSource: UUID?
+        public let replacesIdentity: Bool
+        public var movesBetweenSpaces: Bool { sourceIndex != destinationIndex }
+
+        /// Apply on the same executor as the current workspace and renderer registry.
+        public func applying(to workspace: Workspace, replacementID: UUID, hasLivePage: Bool) -> Workspace? {
+            guard
+                case .ready(let current) = request.decide(
+                    in: workspace, isPrivate: isPrivate, hasLivePage: hasLivePage, approvedSource: approvedSource),
+                current == self, !replacesIdentity || workspace.tabLocation(replacementID) == nil
+            else { return nil }
+            var updated = workspace
+            let moving = removeTab(from: &updated)
+            insertTab(moving, replacementID: replacementID, in: &updated)
+            return updated
+        }
 
         package func removeTab(from workspace: inout Workspace) -> AvenTab {
             workspace.spaces[sourceIndex].tabs.remove(at: tabIndex)
@@ -103,24 +120,28 @@ package struct TabTransfer: Equatable {
     }
 }
 
-package struct TabUnloadRequests {
+public struct TabUnloadRequests: Sendable {
     private var active = [UUID: UUID]()
     package var pendingTabs: Dictionary<UUID, UUID>.Keys { active.keys }
 
-    package init() {}
+    public init() {}
 
-    package mutating func begin(for tabID: UUID) -> UUID? {
+    public mutating func begin(for tabID: UUID) -> UUID? {
         guard active[tabID] == nil else { return nil }
         let request = UUID()
         active[tabID] = request
         return request
     }
 
-    package mutating func cancel(for tabID: UUID) {
+    public mutating func cancel(for tabID: UUID) {
         active[tabID] = nil
     }
 
-    package mutating func finish(_ request: UUID, for tabID: UUID, allowed: Bool, samePage: Bool) -> Bool {
+    public mutating func cancelAll() {
+        active.removeAll()
+    }
+
+    public mutating func finish(_ request: UUID, for tabID: UUID, allowed: Bool, samePage: Bool) -> Bool {
         guard active[tabID] == request else { return false }
         cancel(for: tabID)
         return allowed && samePage

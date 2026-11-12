@@ -25,10 +25,7 @@ struct WebsiteFavicon: View {
         .task(id: Request(url: url, profile: store.commandProfileID)) {
             image = nil
             let profile = store.commandProfileID
-            let tabs =
-                store.workspace.spaces.flatMap { space in space.tabs.filter { ($0.profileID ?? space.profileID) == profile } }
-                + (store.workspace.archivedTabs ?? []).filter { $0.profileID == profile }.map(\.tab)
-            if let tab = tabs.first(where: { $0.url == url }),
+            if let tab = store.workspace.faviconTab(for: url, profile: profile),
                 let cached = store.pages[tab.id]?.favicon ?? tab.faviconData.flatMap(NSImage.init(data:))
             {
                 image = cached

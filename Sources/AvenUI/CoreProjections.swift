@@ -1,3 +1,4 @@
+import AvenBridge
 import AvenCore
 
 typealias CommandBarResult = AvenCore.CommandBarResult
@@ -47,3 +48,15 @@ typealias BrowserUpdatePolling = AvenCore.BrowserUpdatePolling
 typealias ReleaseNotesLayout = AvenCore.ReleaseNotesLayout
 typealias PromptOutcome = AvenCore.PromptOutcome
 typealias QuitPreference = AvenCore.QuitPreference
+
+extension MenuPageState {
+    @MainActor init(page: AVPage?) {
+        self.init()
+        exists = page != nil
+        hasURL = page?.url != nil
+        canGoBack = page?.canGoBack == true
+        canGoForward = page?.canGoForward == true
+        loading = page?.loading == true
+        zoom = page?.zoomFactor ?? 1
+    }
+}

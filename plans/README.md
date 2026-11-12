@@ -1,6 +1,6 @@
 # Aven shared browser core migration
 
-**Prepared 12 November 2026. The source inventory and seven execution plans are complete. Phases 0–5 passed their signed gates.**
+**Prepared 12 November 2026. All seven phases passed their verification gates.**
 
 Extract one Swift implementation of Aven's product state, commands, validation, and workflows. The current macOS app becomes the first client. Its existing test suites and signed-browser end-to-end harness must pass unchanged. Chromium continues to own browser services and live pages in C++. Native shells own rendering, animation, OS input, accessibility presentation, and page attachment.
 
@@ -10,6 +10,7 @@ Extract one Swift implementation of Aven's product state, commands, validation, 
 | [AvenKit inventory](avenkit-inventory.md) | Every source file in AvenKit, including the state and effect families within AvenStore |
 | [AvenUI inventory](avenui-inventory.md) | Every UI source file and the preview entry point, including policy that currently lives in view controllers |
 | [Verification and engine contracts](verification.md) | Baseline, commands, frozen test inputs, exact renderer coverage, and callback and ownership constraints |
+| [Swift client contract and production ownership](core-client.md) | The tab transfer API, current owners and effects, and host capability boundaries |
 
 ## Execution order
 
@@ -23,7 +24,7 @@ Each linked plan has an edit scope, prerequisites, numbered implementation steps
 | [3 · Migrate workspace, navigation, windows, and auxiliary sessions](phases/03-workspace-navigation-sessions.md) | P1 | 2 | Passed, including roadmap, profiles, and Quick View. |
 | [4 · Migrate commands, UI-derived state, and feature workflows](phases/04-ui-workflows.md) | P1 | 3 | Passed, including the signed workflow modes and engine-free preview. |
 | [5 · Migrate storage and service policy](phases/05-storage-and-services.md) | P1 | 4 for integration | Passed on macOS, Linux, and Windows. |
-| [6 · Prove native-client consumption and final compatibility](phases/06-sdk-and-final-compatibility.md) | P1 | 0–5 | Planned |
+| [6 · Prove native-client consumption and final compatibility](phases/06-sdk-and-final-compatibility.md) | P1 | 0–5 | Passed on all three native hosts and the full signed browser matrix. |
 
 Phase 3 extends the state and engine-effect path proved by tab transfer. Phase 4 moves policy that still lives in the UI, including its service-facing workflows. Phase 5 supplies portable storage and service rules behind those workflows. Independent phase 5 investigation can start after phase 2. Integrate phase 5 changes after phases 3 and 4 so the shared ownership and client seams are established first. Phase 6 certifies the complete migration, including the original signed E2E suite and all six focused modes.
 
@@ -79,6 +80,14 @@ Phase 3 extends the state and engine-effect path proved by tab transfer. Phase 4
 - The candidate and saved copy each passed all 95 signed checks. The saved copy passed website profiles (3), Quick View hover (6), Developer Mode (6), and roadmap (6). Barbar's setting was restored. The saved app is `.local/verified/build-0oron8f5/out/Aven.app`. The receipt and logs are in `.local/migration-phase-5/signed-portable/`, with verifier input `71d05e1aa662705f2fcf82167b45935abc8da45525460cceccd779dcfb75de48`.
 - Windows lacked the CoreFoundation module used by the original cookie parser. Typed Foundation JSON decoding preserves strict Boolean and numeric expiry validation. The corrected source passed 25 portable tests on Ubuntu 24.04 x86_64 with Swift 6.4.2 and Windows Server 2025 x86_64 with Swift 6.3.3. The 143 source, manifest and portable test files in the CI commit matched the verified checkout byte for byte. [Native build logs](https://github.com/aven-browser/aven/actions/runs/43228872004)
 - The source manifest digest is `a0f320523cb848dbd143024d22b26ac420884f3d3cba4487fff904a57990cf61`. The 62-file legacy test digest and Rust source hash match phase 4.
+
+## Phase 6 completion, 12 November 2026
+
+- The production façade and the headless client use the same public `TabTransfer` and `TabUnloadRequests` Swift APIs. Tests exercise a refused move, stale approval after replacing a page, one committed cross-profile change, same-profile page identity, and disposal with approval pending. The public transfer API also type-checked from outside the Swift package. The [ownership and API map](core-client.md) documents native effects and host capability boundaries.
+- macOS 26.5 arm64 with Xcode 26.6 and Swift 6.3.3 passed 256 Swift tests, including all 229 original XCTest cases. The full gate also passed 34 Python tests, four Go tests, and three locked Rust tests. The core style checks passed. The scoped native file checks still report baseline formatting and the retained delegate lint finding outside edited lines.
+- The permanent workflow passed 27 portable tests on each of Ubuntu 24.04 x86_64 with Swift 6.4.2 and Windows Server 2025 x86_64 with Swift 6.3.3. The same 27 core cases passed on macOS. The 145 files in the native CI candidate's source, package, tests, and workflow matched the verified checkout byte for byte. [Native CI evidence](https://github.com/aven-browser/aven/actions/runs/43231691625)
+- The candidate and saved app each passed all 95 signed browser checks on Chromium 158.0.8127.18 and bridge ABI 33. The saved app passed roadmap (6), website profiles (3), Quick View hover (6), Developer Mode (6), tab media (4), and PiP (14) in order. Barbar's setting was restored. The saved app is `.local/verified/build-zqxu3ken/out/Aven.app`. The passing receipt and focused results are in `.local/migration-phase-6/signed/`, with verifier input `29571d9b51694b6f69c26f7677ddbb5ead15a27f914a915aece2e82c943c6166`.
+- The final source manifest digest is `b8abdf8cd58d56f777e250a4781522977365f5f59bfbb4f9f40fc533c54ca68d`. The 62-file frozen test digest is `39caeacd7e1acb6a508a47082033957f774bead36da02e80c5b4e74c788da2b0` and the Rust source hash is `29c54b38220271b5c64d76fb32c8582cc4b7450ee6b922092b4dd02f4980e714`. The test digest includes the approved smoke setup and the separately published fixture README. Original assertions, test targets, fixture payloads, and named smoke checks were preserved.
 
 ## Handoff rules
 
