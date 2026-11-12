@@ -8,12 +8,11 @@ struct StyleUpdateControls: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Group {
-                    if updates.updating {
-                        Text("Updating styles…")
-                    } else if let date = updates.lastChecked {
+                    switch StyleUpdatePresentation(updating: updates.updating, lastChecked: updates.lastChecked) {
+                    case .updating: Text("Updating styles…")
+                    case .checked(let date):
                         Text("Checked \(date.formatted(date: .abbreviated, time: .shortened))")
-                    } else {
-                        Text("Community styles")
+                    case .initial: Text("Community styles")
                     }
                 }.foregroundStyle(.secondary)
                 Spacer(minLength: 8)

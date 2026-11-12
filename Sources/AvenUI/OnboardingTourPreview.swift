@@ -1,8 +1,6 @@
 import SwiftUI
 
-enum OnboardingFeature: CaseIterable {
-    case spaces, pins, commandBar, splits, glance
-
+extension OnboardingFeature {
     var title: String {
         switch self {
         case .spaces: "Spaces and profiles"

@@ -11,12 +11,7 @@ struct ProfileSettings: View {
     @ObservedObject var store: AvenStore
     @State private var selected: UUID?
     @State private var editor: ProfileEditRequest?
-    private var id: UUID {
-        if let selected, store.workspace.profiles.contains(where: { $0.id == selected }) {
-            return selected
-        }
-        return store.space.profileID
-    }
+    private var id: UUID { store.workspace.settingsProfile(selected, fallback: store.space.profileID) }
 
     private var native: [String: Any] { store.engineProfileSettings[id] ?? [:] }
 
@@ -231,7 +226,7 @@ private struct ProfileEditor: View {
         _emoji = State(initialValue: profile?.icon ?? "")
     }
 
-    private var validName: Bool { !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var validName: Bool { !BrowserEditorInput.name(name).isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -257,15 +252,8 @@ private struct ProfileEditor: View {
 struct TrafficSettings: View {
     @ObservedObject var store: AvenStore
     @Environment(\.dismiss) private var dismiss
-    @State private var rules: [TrafficRule] = []
-    @State private var fallback = "glance"
-    @State private var testURL = ""
-    private var invalid: Bool {
-        rules.contains { rule in
-            rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || !store.workspace.spaces.contains(where: { $0.id == rule.spaceID })
-        }
-    }
+    @State private var draft = TrafficRulesDraft()
+    private var invalid: Bool { !draft.isValid(in: store.workspace) }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
@@ -277,13 +265,13 @@ struct TrafficSettings: View {
                 Text("Routing rules").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button {
-                    rules.append(TrafficRule(pattern: "", spaceID: store.space.id))
+                    draft.rules.append(TrafficRule(pattern: "", spaceID: store.space.id))
                 } label: {
                     Label("Add Rule", systemImage: "plus")
                 }
             }
             Group {
-                if rules.isEmpty {
+                if draft.rules.isEmpty {
                     VStack(spacing: 6) {
                         Image(systemName: "arrow.triangle.branch").font(.title2).foregroundStyle(.tint)
                             .accessibilityHidden(true)
@@ -300,33 +288,23 @@ struct TrafficSettings: View {
                 HStack {
                     Text("For all other links")
                     Spacer()
-                    Picker("Default destination", selection: $fallback) {
+                    Picker("Default destination", selection: $draft.fallback) {
                         Text("Glance").tag("glance")
                         Text("Current Space").tag("current")
                         ForEach(store.workspace.spaces) { Text($0.name).tag($0.id.uuidString) }
                     }.frame(width: 220).labelsHidden()
                 }
-                TextField("Test a URL…", text: $testURL).textFieldStyle(.roundedBorder)
-                if let url = URL(string: testURL), ["http", "https"].contains(url.scheme ?? "") {
-                    let destination = rules.first { $0.matches(url) }.flatMap { rule in
-                        store.workspace.spaces.first { $0.id == rule.spaceID }?.name
-                    }
-                    let fallbackName =
-                        fallback == "glance"
-                        ? "Glance"
-                        : store.workspace.spaces.first { $0.id.uuidString == fallback }?.name ?? "Current Space"
-                    Text("Opens in \(destination ?? fallbackName)").font(.callout).foregroundStyle(.secondary)
+                TextField("Test a URL…", text: $draft.testURL).textFieldStyle(.roundedBorder)
+                if let destination = draft.preview(in: store.workspace) {
+                    Text("Opens in \(destination)").font(.callout).foregroundStyle(.secondary)
                 }
             }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                 Button("Save") {
-                    store.updatePreferences {
-                        $0.trafficRules = rules
-                        $0.externalLinksInGlance = fallback == "glance"
-                        $0.defaultLinkSpaceID = UUID(uuidString: fallback)
-                    }
+                    guard !invalid else { return }
+                    store.updatePreferences { draft.apply(to: &$0) }
                     dismiss()
                 }.keyboardShortcut(.defaultAction).disabled(invalid)
             }
@@ -334,19 +312,12 @@ struct TrafficSettings: View {
         .padding(24)
         .frame(width: 760, height: 530)
         .background { SettingsBackdrop(themeColor: store.space.themeColor).ignoresSafeArea() }
-        .onAppear {
-            rules = store.preferences.trafficRules.filter { rule in
-                store.workspace.spaces.contains { $0.id == rule.spaceID }
-            }
-            fallback =
-                store.preferences.defaultLinkSpaceID?.uuidString
-                ?? (store.preferences.externalLinksInGlance ? "glance" : "current")
-        }
+        .onAppear { draft = TrafficRulesDraft(workspace: store.workspace, preferences: store.preferences) }
     }
 
     private var ruleList: some View {
         VStack(spacing: 8) {
-            ForEach($rules) { $rule in
+            ForEach($draft.rules) { $rule in
                 HStack(spacing: 8) {
                     Toggle("Enabled", isOn: $rule.enabled).labelsHidden().toggleStyle(.checkbox)
                     Picker("Match", selection: $rule.match) {
@@ -360,18 +331,18 @@ struct TrafficSettings: View {
                     }.labelsHidden().frame(width: 145)
                     VStack(spacing: 0) {
                         Button {
-                            move(rule.id, -1)
+                            draft.move(rule.id, by: -1)
                         } label: {
                             Image(systemName: "arrow.up")
                         }.accessibilityLabel("Move Rule Up")
                         Button {
-                            move(rule.id, 1)
+                            draft.move(rule.id, by: 1)
                         } label: {
                             Image(systemName: "arrow.down")
                         }.accessibilityLabel("Move Rule Down")
                     }.buttonStyle(AvenButtonStyle(layout: .icon(20))).font(.system(size: 10))
                     Button {
-                        rules.removeAll { $0.id == rule.id }
+                        draft.rules.removeAll { $0.id == rule.id }
                     } label: {
                         Image(systemName: "minus.circle")
                     }.buttonStyle(AvenButtonStyle(layout: .icon(24))).help("Remove Rule").accessibilityLabel(
@@ -380,9 +351,5 @@ struct TrafficSettings: View {
             }
         }.padding(8)
     }
-    private func move(_ id: UUID, _ offset: Int) {
-        if let index = rules.firstIndex(where: { $0.id == id }), rules.indices.contains(index + offset) {
-            rules.swapAt(index, index + offset)
-        }
-    }
+
 }

@@ -3,30 +3,29 @@ import SwiftUI
 
 struct CommandBar: View {
     @ObservedObject var store: AvenStore
-    @State private var query = ""
-    @State private var selectedIndex = 0
-    @State private var suggestions: (request: SuggestionRequest, rows: [String])?
+    @State private var workflow = CommandBarSession()
     @State private var suggestionSession: (profileID: UUID, session: URLSession)?
-    @State private var provider: SearchProvider?
-    @State private var history = [HistoryMatch]()
-    @State private var historyUnavailable = false
 
+    private var query: String { workflow.query }
+    private var provider: SearchProvider? { workflow.provider }
+    private var selectedIndex: Int { workflow.selectedIndex }
+    private var historyUnavailable: Bool { workflow.historyUnavailable }
     private let secondaryText = Color.primary.opacity(0.72)
     private static let rowHeight: CGFloat = 43
     private static let rowSpacing: CGFloat = 3
     private static let resultsPadding: CGFloat = 8
-    private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var lookup: Lookup {
-        Lookup(query: query, profileID: store.commandProfileID, providerID: provider?.id)
+    private var hasQuery: Bool { workflow.hasQuery }
+    private var lookup: CommandBarSession.Lookup {
+        workflow.lookup(profileID: store.commandProfileID, addingSplit: store.commandBarAddsSplit)
     }
 
-    private var suggestionRequest: SuggestionRequest? {
+    private var suggestionRequest: CommandBarSession.SuggestionRequest? {
         let lookup = lookup
-        guard !store.isPrivate, lookup.providerID == nil, (2...200).contains(lookup.query.count),
+        guard lookup.canRequestSuggestions(isPrivate: store.isPrivate),
             case .search = NavigationInput.resolve(lookup.query),
             let url = store.engine?.suggestionURL(for: lookup.query, profile: lookup.profileID.uuidString)
         else { return nil }
-        return SuggestionRequest(lookup: lookup, url: url)
+        return CommandBarSession.SuggestionRequest(lookup: lookup, url: url)
     }
 
     private var suggestionWarmup: SuggestionWarmup? {
@@ -54,20 +53,16 @@ struct CommandBar: View {
         return request
     }
 
-    private func results(for request: SuggestionRequest?) -> [CommandBarResult] {
-        if provider != nil { return hasQuery ? [.navigation] : [] }
-        let providers = store.commandBarProviders(matching: query).map(CommandBarResult.provider)
-        var excludedURLs: [URL] = []
-        if store.commandBarAddsSplit {
-            excludedURLs = store.visibleTabIDs.compactMap { store.tab($0)?.url }
-        }
-        if case .page(let url) = NavigationInput.resolve(query) { excludedURLs.append(url) }
-        return providers + (hasQuery ? [.navigation] : [])
-            + CommandBarResult.matches(
-                tabs: store.commandBarTabs(matching: query), history: history,
-                closedTabs: store.commandBarClosedTabs(matching: query),
-                suggestions: suggestions.flatMap { $0.request == request ? $0.rows : nil } ?? [],
-                excluding: excludedURLs)
+    private func results(for request: CommandBarSession.SuggestionRequest?) -> [CommandBarResult] {
+        workflow.results(
+            tabs: store.commandBarTabs(matching: query), providers: store.commandBarProviders(matching: query),
+            closed: store.commandBarClosedTabs(matching: query), excluding: excludedURLs(), suggestions: request)
+    }
+
+    private func excludedURLs() -> [URL] {
+        var urls = store.commandBarAddsSplit ? store.visibleTabIDs.compactMap { store.tab($0)?.url } : []
+        if case .page(let url) = NavigationInput.resolve(query) { urls.append(url) }
+        return urls
     }
 
     static func width(for windowWidth: CGFloat) -> CGFloat {
@@ -101,14 +96,13 @@ struct CommandBar: View {
                 HStack(spacing: 10) {
                     if let provider {
                         SearchProviderBadge(provider: provider, store: store) {
-                            self.provider = nil
-                            selectedIndex = 0
+                            workflow.clearProvider()
                         }
                     } else {
                         Image(systemName: "magnifyingglass").foregroundStyle(secondaryText).padding(.leading, 6)
                     }
                     CommandBarInput(
-                        text: $query,
+                        text: $workflow.query,
                         placeholder: provider.map { "Search \($0.name)…" }
                             ?? (store.commandBarAddsSplit ? "Add a Tab to Split View…" : "Search or Enter URL…"),
                         command: handleCommand
@@ -150,19 +144,14 @@ struct CommandBar: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .onAppear {
-            if store.commandBarEditsCurrentTab { query = store.selectedTab?.url.absoluteString ?? "" }
+            if store.commandBarEditsCurrentTab { workflow.query = store.selectedTab?.url.absoluteString ?? "" }
         }
         .onDisappear {
             suggestionSession?.session.invalidateAndCancel()
             suggestionSession = nil
         }
-        .onChange(of: query) { _, _ in
-            selectedIndex = 0
-            suggestions = nil
-            history = []
-            historyUnavailable = false
-        }
-        .onChange(of: items.count) { _, count in selectedIndex = min(selectedIndex, max(0, count - 1)) }
+        .onChange(of: query) { workflow.queryChanged() }
+        .onChange(of: items.count) { _, count in workflow.clampSelection(rowCount: count) }
         .task(id: warmup) {
             guard let warmup, !Task.isCancelled, warmup == suggestionWarmup else { return }
             let session = session(for: warmup.profileID)
@@ -178,31 +167,14 @@ struct CommandBar: View {
     }
 
     @MainActor private func loadHistory() async {
-        history = []
-        historyUnavailable = false
-        guard provider == nil else { return }
-        let requestedQuery = query
-        let requestedProfile = store.commandProfileID
+        guard !Task.isCancelled, let request = workflow.beginHistory(for: lookup) else { return }
         do {
-            let rows = try await store.commandBarHistory(matching: query)
-            guard !Task.isCancelled, query == requestedQuery, store.commandProfileID == requestedProfile,
-                provider == nil
-            else { return }
-            history = rows
+            let rows = try await store.commandBarHistory(
+                matching: request.lookup.query, profileID: request.lookup.profileID)
+            if !Task.isCancelled { workflow.finishHistory(rows, request: request, current: lookup) }
         } catch {
-            if !Task.isCancelled { historyUnavailable = true }
+            if !Task.isCancelled { workflow.finishHistory(nil, request: request, current: lookup) }
         }
-    }
-
-    private struct Lookup: Equatable {
-        let query: String
-        let profileID: UUID
-        let providerID: UUID?
-    }
-
-    private struct SuggestionRequest: Equatable {
-        let lookup: Lookup
-        let url: URL
     }
 
     private struct SuggestionWarmup: Equatable {
@@ -219,9 +191,9 @@ struct CommandBar: View {
         }
     }
 
-    @MainActor private func suggest(_ request: SuggestionRequest?) async {
-        guard !Task.isCancelled else { return }
-        suggestions = nil
+    @MainActor private func suggest(_ request: CommandBarSession.SuggestionRequest?) async {
+        guard !Task.isCancelled, request == suggestionRequest else { return }
+        workflow.clearSuggestions()
         guard let request else { return }
         do {
             try await Task.sleep(for: .milliseconds(80))
@@ -237,7 +209,7 @@ struct CommandBar: View {
                 data.append(byte)
             }
             guard !Task.isCancelled, store.commandBarPresented, request == suggestionRequest else { return }
-            suggestions = (request, SearchSuggestions.parse(data))
+            workflow.finishSuggestions(SearchSuggestions.parse(data), request: request, current: suggestionRequest)
         } catch {}
     }
 
@@ -259,43 +231,34 @@ struct CommandBar: View {
     private func handleCommand(_ selector: Selector) -> Bool {
         switch NSStringFromSelector(selector) {
         case "insertNewline:":
-            let items = results(for: suggestionRequest)
-            if items.indices.contains(selectedIndex) { submit(items[selectedIndex]) }
-        case "moveDown:": selectedIndex = min(max(0, results(for: suggestionRequest).count - 1), selectedIndex + 1)
-        case "moveUp:": selectedIndex = max(0, selectedIndex - 1)
+            if let item = workflow.selected(from: results(for: suggestionRequest)) { submit(item) }
+        case "moveDown:":
+            workflow.moveSelection(by: 1, rowCount: results(for: suggestionRequest).count)
+        case "moveUp:":
+            workflow.moveSelection(by: -1, rowCount: results(for: suggestionRequest).count)
         case "insertTab:":
-            let items = results(for: suggestionRequest)
-            guard items.indices.contains(selectedIndex), case .provider = items[selectedIndex] else { return false }
-            submit(items[selectedIndex])
+            guard let item = workflow.selected(from: results(for: suggestionRequest)), case .provider = item else {
+                return false
+            }
+            submit(item)
         case "deleteBackward:":
             guard query.isEmpty, provider != nil else { return false }
-            provider = nil
-            selectedIndex = 0
+            workflow.clearProvider()
         default: return false
         }
         return true
     }
 
     private func submit(_ item: CommandBarResult) {
-        switch item {
-        case .provider(let selected):
-            provider = selected
-            query = ""
-            suggestions = nil
-            selectedIndex = 0
-        case .navigation:
-            guard action.available else { return }
-            if let provider {
-                store.search(query, provider: provider, addingSplit: store.commandBarAddsSplit)
-            } else {
-                store.navigate(query, addingSplit: store.commandBarAddsSplit)
-            }
-        case .tab(let tab):
-            if store.commandBarAddsSplit { store.addTabToSplit(tab.id) } else { store.selectTab(tab.id) }
+        let canNavigate: Bool
+        if case .navigation = item { canNavigate = action.available } else { canNavigate = true }
+        switch workflow.submit(item, canNavigate: canNavigate, addingSplit: store.commandBarAddsSplit) {
+        case .none: break
+        case .navigate(let text, let split): store.navigate(text, addingSplit: split)
+        case .search(let text, let provider, let split): store.search(text, provider: provider, addingSplit: split)
+        case .selectTab(let id, let split):
+            if split { store.addTabToSplit(id) } else { store.selectTab(id) }
             dismiss()
-        case .history(let match): store.navigate(match.url.absoluteString, addingSplit: store.commandBarAddsSplit)
-        case .closed(let tab): store.navigate(tab.url.absoluteString, addingSplit: store.commandBarAddsSplit)
-        case .suggestion(let text): store.search(text, addingSplit: store.commandBarAddsSplit)
         }
     }
 
@@ -379,7 +342,7 @@ struct CommandBar: View {
                     Color.primary.opacity(index == selectedIndex ? 0.11 : 0), in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(AvenButtonStyle(layout: .row))
             .environment(\.sidebarHoverEnabled, index != selectedIndex)
-            .onHover { if $0 { selectedIndex = index } }
+            .onHover { if $0 { workflow.selectedIndex = index } }
             .accessibilityAddTraits(index == selectedIndex ? .isSelected : [])
     }
 }

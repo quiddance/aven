@@ -1,6 +1,6 @@
 # Aven shared browser core migration
 
-**Prepared 12 November 2026. The source inventory and seven execution plans are complete. Phases 0–3 passed their signed gates.**
+**Prepared 12 November 2026. The source inventory and seven execution plans are complete. Phases 0–4 passed their signed gates.**
 
 Extract one Swift implementation of Aven's product state, commands, validation, and workflows. The current macOS app becomes the first client. Its existing test suites and signed-browser end-to-end harness must pass unchanged. Chromium continues to own browser services and live pages in C++. Native shells own rendering, animation, OS input, accessibility presentation, and page attachment.
 
@@ -21,7 +21,7 @@ Each linked plan has an edit scope, prerequisites, numbered implementation steps
 | [1 · Extract models, validation, and projections](phases/01-models-validation-and-projections.md) | P1 | 0 | Passed on macOS, Linux, and Windows. |
 | [2 · Route tab placement and profile-aware transfer through the core](phases/02-profile-aware-tab-transfer.md) | P1 | 1 | Passed, including signed website-profile isolation. |
 | [3 · Migrate workspace, navigation, windows, and auxiliary sessions](phases/03-workspace-navigation-sessions.md) | P1 | 2 | Passed, including roadmap, profiles, and Quick View. |
-| [4 · Migrate commands, UI-derived state, and feature workflows](phases/04-ui-workflows.md) | P1 | 3 | Planned |
+| [4 · Migrate commands, UI-derived state, and feature workflows](phases/04-ui-workflows.md) | P1 | 3 | Passed, including the signed workflow modes and engine-free preview. |
 | [5 · Migrate storage and service policy](phases/05-storage-and-services.md) | P1 | 4 for integration | Planned |
 | [6 · Prove native-client consumption and final compatibility](phases/06-sdk-and-final-compatibility.md) | P1 | 0–5 | Planned |
 
@@ -63,6 +63,14 @@ Phase 3 extends the state and engine-effect path proved by tab transfer. Phase 4
 - The six focused Swift runs passed 48, 22, 33, 22, 26, and 34 tests. The full gate passed 244 Swift tests, including all 229 original tests, 34 Python tests, four Go tests, and three locked Rust tests. Scoped lint and formatting on new and edited lines passed.
 - The candidate and saved copy each passed all 95 signed checks. The saved copy passed roadmap (6), website profiles (3), and Quick View hover (6). Barbar's original setting was restored and verified. The saved app is `.local/verified/build-4fjjvj14/out/Aven.app`. The passing receipt and logs are in `.local/migration-phase-3/signed/` with verifier input `977179b3e6d6765461527643c3190fafab632eef902cff16a8e12d357b4d3f61`.
 - The source manifest digest is `4c06f19554b53ee9540e043f1a6a2518d2993b0065447366bae724041060170a`. The legacy test manifest matches the tested phase 2 checkout at `39caeacd7e1acb6a508a47082033957f774bead36da02e80c5b4e74c788da2b0`, including the separately published fixture README. Legacy tests, driver, fixture payloads and Rust source are unchanged from the phase 3 entry checkpoint.
+
+## Phase 4 completion, 12 November 2026
+
+- The macOS views use shared command bar, menu, editor, page action, settings, media, import, onboarding, and feedback policy. AppKit and SwiftUI retain rendering, focus, file pickers, and presentation. The existing command bar debounce remains 80 ms, as described in the UI behavior reference and implemented before the migration.
+- The seven focused Swift runs passed 32, 85, 24, 101, 84, 37, and 84 tests. The full gate passed 249 Swift tests, including all 229 original cases, 34 Python tests, four Go tests, and three locked Rust tests. Core style checks passed. The full scoped style commands still report pre-existing formatting and the retained application delegate lint finding outside edited lines.
+- The candidate and saved copy each passed all 95 signed browser checks. The saved copy passed website profiles (3), Developer Mode (6), tab media (4), PiP (14), Quick View hover (6), and roadmap (6). Barbar's setting was restored. The receipt and logs are in `.local/migration-phase-4/signed/`, with verifier input `67a6d33a0f95d432953db7080388647519906dac135610ac3cbee89d9f159932` and saved app `.local/verified/build-_2u3eagr/out/Aven.app`.
+- The disposable engine-free preview showed the browser, its native menus, and the original sidebar accessibility labels. Command-T focused the command bar, Escape dismissed it, and closing Settings restored the browser as the focused window. Existing native tests exercised active marked text, popover Escape, and first-run preview, including pending link replay. The direct preview check is recorded in `.local/migration-phase-4/preview-input.log`.
+- The source manifest digest is `241b259af9486f6ffdbc504a1173220c09ac4832862b3093625391ef34dee415`. The 62-file legacy test manifest matches the approved phase 3 baseline at `39caeacd7e1acb6a508a47082033957f774bead36da02e80c5b4e74c788da2b0`, and the Rust source hash matches phase 0.
 
 ## Handoff rules
 

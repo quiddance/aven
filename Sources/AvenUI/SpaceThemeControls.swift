@@ -149,9 +149,7 @@ struct SpaceThemeControls: View {
             if nextCount == 1 {
                 selectTint(Color(hue: gradient.hue, saturation: gradient.saturation, brightness: 0.98).spaceHex)
             } else {
-                var next = gradient
-                next.hasThirdColor = nextCount == 3
-                selectGradient(next)
+                selectGradient(gradient.settingColorCount(nextCount))
             }
         } label: {
             Image(systemName: icon).font(.system(size: 12, weight: .semibold))

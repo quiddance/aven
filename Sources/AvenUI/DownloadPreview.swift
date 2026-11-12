@@ -21,18 +21,27 @@ struct DownloadPreview: View {
                     }
                 }.padding(.horizontal, 16).frame(height: 48)
                 Divider()
-                if let url = item.previewURL {
+                switch item.presentation.preview(verifiedURL: item.previewURL) {
+                case .file(let url):
                     FilePreview(url: url).id(url).frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityLabel("Preview of \(item.name)")
-                } else if item.blocked {
-                    ContentUnavailableView("Preview Unavailable", systemImage: "exclamationmark.shield", description: Text("Chromium blocked this download."))
-                } else if item.state == .running {
+                case .blocked:
+                    ContentUnavailableView(
+                        "Preview Unavailable", systemImage: "exclamationmark.shield",
+                        description: Text("Chromium blocked this download."))
+                case .progress(let paused):
                     VStack(spacing: 12) {
                         ProgressView(value: item.progress).frame(maxWidth: 200)
-                        Text(item.paused ? "Download paused" : "Downloading…").foregroundStyle(.secondary)
+                        Text(paused ? "Download paused" : "Downloading…").foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ContentUnavailableView("Preview Unavailable", systemImage: "doc", description: Text(item.state == .complete ? "This file is no longer available." : "The download has not completed."))
+                case .missing:
+                    ContentUnavailableView(
+                        "Preview Unavailable", systemImage: "doc",
+                        description: Text("This file is no longer available."))
+                case .incomplete:
+                    ContentUnavailableView(
+                        "Preview Unavailable", systemImage: "doc",
+                        description: Text("The download has not completed."))
                 }
             } else {
                 ContentUnavailableView(media ? "Select Media" : "Select a Download", systemImage: media ? "photo.on.rectangle" : "doc.viewfinder", description: Text("Choose an item to preview it here."))

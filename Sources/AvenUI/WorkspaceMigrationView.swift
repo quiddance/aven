@@ -2,21 +2,34 @@ import AvenKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum WorkspaceMigrationMode: String, Identifiable, Sendable {
-    case links, backup
-
-    var id: Self { self }
-    var title: String {
-        switch self {
-        case .links: "Import Browser Links"
-        case .backup: "Restore Aven Backup"
-        }
-    }
-
+extension WorkspaceMigrationMode {
     var types: [UTType] {
         switch self {
         case .links: [.html, .zip, UTType(filenameExtension: "md") ?? .plainText]
         case .backup: [.json]
+        }
+    }
+}
+
+extension ImportCategory {
+    var types: [UTType] {
+        switch self {
+        case .links: WorkspaceMigrationMode.links.types
+        case .passwords: [.commaSeparatedText]
+        case .history, .cookies: [.json, .data]
+        }
+    }
+
+    var instructions: String {
+        switch self {
+        case .links:
+            "Choose bookmark HTML, an Arc Markdown export, or a Safari ZIP with Bookmarks selected."
+        case .history:
+            "Choose Safari or Chrome history JSON, or a copy of Firefox or Zen’s places.sqlite or Chrome’s History database. Quit the source browser before copying a database."
+        case .passwords:
+            "Choose a password CSV exported by your browser or password manager. Aven adds new logins to the selected profile’s password store and keeps existing passwords on conflicts."
+        case .cookies:
+            "Choose a Firefox or Zen cookies.sqlite backup made after quitting the source browser, or a compatible cookie JSON export. Cookies can carry active sign-ins. Only import a file you trust."
         }
     }
 }
@@ -30,36 +43,6 @@ struct WorkspaceMigrationView: View {
         case cookies(BrowserCookieImport)
     }
 
-    private enum Category: String, CaseIterable, Identifiable {
-        case links = "Bookmarks"
-        case history = "History"
-        case passwords = "Passwords"
-        case cookies = "Cookies"
-
-        var id: Self { self }
-
-        var types: [UTType] {
-            switch self {
-            case .links: WorkspaceMigrationMode.links.types
-            case .passwords: [.commaSeparatedText]
-            case .history, .cookies: [.json, .data]
-            }
-        }
-
-        var instructions: String {
-            switch self {
-            case .links:
-                "Choose bookmark HTML, an Arc Markdown export, or a Safari ZIP with Bookmarks selected."
-            case .history:
-                "Choose Safari or Chrome history JSON, or a copy of Firefox or Zen’s places.sqlite or Chrome’s History database. Quit the source browser before copying a database."
-            case .passwords:
-                "Choose a password CSV exported by your browser or password manager. Aven adds new logins to the selected profile’s password store and keeps existing passwords on conflicts."
-            case .cookies:
-                "Choose a Firefox or Zen cookies.sqlite backup made after quitting the source browser, or a compatible cookie JSON export. Cookies can carry active sign-ins. Only import a file you trust."
-            }
-        }
-    }
-
     @ObservedObject var store: AvenStore
     let mode: WorkspaceMigrationMode
     var source: ImportBrowser?
@@ -67,14 +50,16 @@ struct WorkspaceMigrationView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var destination: UUID?
     @State private var profile: UUID?
-    @State private var category = Category.links
-    @State private var applying = false
+    @State private var category = ImportCategory.links
+    @State private var activity = ImportActivity()
     @State private var choosingFile = false
-    @State private var reading = false
     @State private var filename: String?
     @State private var contents: Contents?
     @State private var failure: String?
-    @State private var completed: String?
+    @State private var outcome: ImportOutcome?
+
+    private var reading: Bool { activity.reading }
+    private var applying: Bool { activity.applying }
 
     private var selectedSpace: AvenSpace? {
         store.workspace.spaces.first { $0.id == (destination ?? store.space.id) }
@@ -88,8 +73,8 @@ struct WorkspaceMigrationView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(mode == .links ? "Import Browser Data" : mode.title).font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            if let completed {
-                Text(completed).accessibilityAddTraits(.updatesFrequently)
+            if let outcome {
+                Text(outcome.message).accessibilityAddTraits(.updatesFrequently)
                 HStack {
                     if mode == .links {
                         Button("Import More…", action: reset)
@@ -100,7 +85,7 @@ struct WorkspaceMigrationView: View {
             } else {
                 if mode == .links {
                     Picker("Data to import", selection: $category) {
-                        ForEach(Category.allCases) { Text($0.rawValue).tag($0) }
+                        ForEach(ImportCategory.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .disabled(reading || applying)
@@ -154,6 +139,7 @@ struct WorkspaceMigrationView: View {
         .frame(width: onClose == nil ? 520 : nil, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .interactiveDismissDisabled(applying)
+        .onDisappear { activity.dismiss() }
         .fileImporter(
             isPresented: $choosingFile, allowedContentTypes: mode == .backup ? mode.types : category.types,
             onCompletion: read)
@@ -161,6 +147,7 @@ struct WorkspaceMigrationView: View {
 
     private func close() {
         guard !applying else { return }
+        activity.dismiss()
         if let onClose { onClose() } else { dismiss() }
     }
 
@@ -196,21 +183,18 @@ struct WorkspaceMigrationView: View {
                 if cookies.skipped > 0 { Text(counted(cookies.skipped, "unsupported cookie") + " skipped") }
             }
         case .backup(let backup):
-            let tabs = backup.spaces.reduce(0) { $0 + $1.tabs.count }
-            let archived = (backup.archivedTabs?.count ?? 0) + (backup.glances?.count ?? 0)
-            let existingProfiles = Set(store.workspace.profiles.map(\.id))
-            let matching = backup.profiles.filter { existingProfiles.contains($0.id) }.count
+            let summary = RestorePreview(backup: backup, existing: store.workspace)
             SettingsGroup("Restore preview") {
                 Text(
                     [
-                        counted(backup.spaces.count, "Space"), counted(backup.profiles.count, "profile"),
-                        counted(tabs, "tab"), counted(archived, "archived link"),
+                        counted(summary.spaces, "Space"), counted(summary.profiles, "profile"),
+                        counted(summary.tabs, "tab"), counted(summary.archived, "archived link"),
                     ].joined(separator: ", "))
-                Text(backup.spaces.prefix(5).map(\.name).joined(separator: " · "))
+                Text(summary.sampleSpaces.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 Text("Replaces your workspace at the next launch. Aven saves a recovery copy first.")
                 Text("Restored tabs stay unloaded. Any Glance links go to Archived Tabs.")
-                Text("\(counted(matching, "matching profile")) will use existing local browsing data.")
+                Text("\(counted(summary.matching, "matching profile")) will use existing local browsing data.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -222,36 +206,31 @@ struct WorkspaceMigrationView: View {
     }
 
     private func canApply(_ linkSummary: BookmarkImport.Summary?) -> Bool {
+        let preview: ImportPreview
         switch contents {
-        case .links:
-            (linkSummary?.pins ?? 0) > 0
-        case .history(let data):
-            data.count > 0
-        case .passwords:
-            true
-        case .cookies(let data):
-            data.count > 0
-        case .backup:
-            !store.workspaceRestoreScheduled
-        case nil:
-            false
+        case .links: preview = .counted(linkSummary?.pins ?? 0)
+        case .history(let data): preview = .counted(data.count)
+        case .passwords: preview = .passwords
+        case .cookies(let data): preview = .counted(data.count)
+        case .backup: preview = .restore
+        case nil: return false
         }
+        return preview.canApply(restoreScheduled: store.workspaceRestoreScheduled)
     }
 
     private func reset() {
         failure = nil
         contents = nil
         filename = nil
-        completed = nil
+        outcome = nil
     }
 
     private func read(_ result: Result<URL, Error>) {
+        guard let request = activity.begin(.reading) else { return }
         reset()
-        reading = true
         let mode = mode
         let category = category
         Task {
-            defer { reading = false }
             do {
                 let url = try result.get()
                 let parsed = try await Task.detached(priority: .userInitiated) {
@@ -265,42 +244,48 @@ struct WorkspaceMigrationView: View {
                     case .cookies: return Contents.cookies(try BrowserCookieImport(file: url))
                     }
                 }.value
+                guard activity.finish(request) else { return }
                 contents = parsed
                 filename = url.lastPathComponent
             } catch {
-                failure = error.localizedDescription
+                if activity.finish(request) { failure = error.localizedDescription }
             }
         }
     }
 
     private func apply() {
-        guard let contents, !applying else { return }
+        let destination = ImportDestination(space: selectedSpace?.id, profile: destinationProfile)
+        guard let contents, canApply(previewLinks), let request = activity.begin(.applying(destination))
+        else { return }
         failure = nil
-        let targetProfile = destinationProfile
-        let targetSpace = selectedSpace?.id
-        applying = true
         Task {
-            defer { applying = false }
             do {
+                let outcome: ImportOutcome
                 switch contents {
                 case .links(let bookmarks):
-                    guard let targetSpace else { return }
-                    completed = summaryText(try store.importBookmarks(bookmarks, into: targetSpace))
+                    guard let space = destination.space else {
+                        _ = activity.finish(request)
+                        return
+                    }
+                    outcome = .imported(summaryText(try store.importBookmarks(bookmarks, into: space)))
                 case .history(let history):
-                    completed = summaryText(try await store.importHistory(history, into: targetProfile), label: "visit")
+                    let summary = try await store.importHistory(history, into: destination.profile)
+                    outcome = .imported(summaryText(summary, label: "visit"))
                 case .passwords(let url):
-                    completed = summaryText(
-                        try await store.importPasswords(url, into: targetProfile), label: "password")
+                    let summary = try await store.importPasswords(url, into: destination.profile)
+                    outcome = .imported(summaryText(summary, label: "password"))
                 case .cookies(let cookies):
-                    completed = summaryText(
-                        try await store.importCookies(cookies, into: targetProfile), label: "cookie")
+                    let summary = try await store.importCookies(cookies, into: destination.profile)
+                    outcome = .imported(summaryText(summary, label: "cookie"))
                 case .backup(let backup):
                     try store.scheduleWorkspaceRestore(backup)
-                    completed = "Restore scheduled. Quit and reopen Aven when you’re ready."
+                    outcome = .restoreScheduled
                 }
+                guard activity.finish(request) else { return }
+                self.outcome = outcome
                 self.contents = nil
             } catch {
-                failure = error.localizedDescription
+                if activity.finish(request) { failure = error.localizedDescription }
             }
         }
     }

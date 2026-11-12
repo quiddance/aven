@@ -20,8 +20,8 @@ struct SidebarMediaControls: View {
 private struct TabMediaControls: View {
     let tab: AvenTab
     @ObservedObject var store: AvenStore
-    private var page: AVPage? { store.pages[tab.id] }
-    private var muted: Bool { page?.audioMuted ?? (tab.muted == true) }
+    private var media: TabMediaPresentation { store.mediaPresentation(for: tab) }
+    private var muted: Bool { media.muted }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -43,17 +43,17 @@ private struct TabMediaControls: View {
             .accessibilityLabel("Switch to \(tab.displayTitle)")
 
             HStack(spacing: 0) {
-                if page?.mediaKind == .audio {
+                if media.audio {
                     control(
                         symbol: "backward.end.fill", label: "Previous Track",
-                        enabled: page?.canGoToPreviousTrack == true, action: .previousTrack)
+                        action: .previous)
                     control(
-                        symbol: page?.mediaPlaying == true ? "pause.fill" : "play.fill",
-                        label: page?.mediaPlaying == true ? "Pause" : "Play",
-                        enabled: page?.canTogglePlayback == true, action: .togglePlayback)
+                        symbol: media.playing ? "pause.fill" : "play.fill",
+                        label: media.playing ? "Pause" : "Play",
+                        action: .togglePlayback)
                     control(
                         symbol: "forward.end.fill", label: "Next Track",
-                        enabled: page?.canGoToNextTrack == true, action: .nextTrack)
+                        action: .next)
                 }
                 Button {
                     store.toggleMute(tab.id)
@@ -72,9 +72,10 @@ private struct TabMediaControls: View {
         .accessibilityLabel("Media: \(tab.displayTitle)")
     }
 
-    private func control(symbol: String, label: String, enabled: Bool, action: AVPageAction) -> some View {
-        Button {
-            page?.perform(action)
+    private func control(symbol: String, label: String, action: TabMediaCommand) -> some View {
+        let enabled = media.allows(action)
+        return Button {
+            store.performMediaCommand(action, tabID: tab.id)
         } label: {
             Image(systemName: symbol)
         }

@@ -1,0 +1,237 @@
+import Foundation
+
+package enum SettingsSection: String, CaseIterable, Identifiable {
+    case general = "General", privacy = "Privacy", profiles = "Profiles"
+    case autofill = "Passwords & Autofill", links = "Links", shortcuts = "Shortcuts"
+    case icon = "Dock Icon", advanced = "Advanced"
+    package var id: String { rawValue }
+    package var summary: String? {
+        switch self {
+        case .general, .icon: nil
+        case .privacy: "Control ad and tracker blocking and manage exceptions for individual sites."
+        case .profiles: "Keep browsing data separate. Assign profiles to Spaces from the Space menu."
+        case .autofill: "Manage password saving and autofill for each browsing profile."
+        case .links: "Choose how links open in Glance, Quick View, and your Spaces."
+        case .shortcuts: "Change or disable Aven’s keyboard shortcuts."
+        case .advanced: "Manage browser tools, Chromium settings, and workspace exports."
+        }
+    }
+}
+
+package enum ShortcutCategory: String, CaseIterable {
+    case windows = "Windows & App"
+    case tabs = "Tabs & Pins"
+    case spaces = "Spaces & Profiles"
+    case splits = "Split View"
+    case navigation = "Navigation"
+    case page = "Page Tools"
+    case library = "Sidebar & Library"
+    case editing = "Editing & Clipboard"
+
+    package init(_ command: BrowserCommand) {
+        switch command {
+        case .newWindow, .closeWindow, .privateWindow, .settings, .glance, .minimize, .fullscreen, .hideApp,
+            .hideOthers, .quit:
+            self = .windows
+        case .newTab, .closeTab, .reopenTab, .nextTab, .previousTab, .recentTab, .previousRecentTab,
+            .closeRecentTab, .tab1, .tab2, .tab3, .tab4, .tab5, .tab6, .tab7, .tab8, .lastTab,
+            .pinTab, .resetPin, .replacePin, .newFolder, .duplicateTab, .muteTab, .clearTabs:
+            self = .tabs
+        case .newSpace, .newProfile, .editSpace, .spaceTheme, .spaceIcon, .resetSpacePins, .nextSpace,
+            .previousSpace, .space1, .space2, .space3, .space4, .space5, .space6, .space7, .space8, .space9,
+            .spaces:
+            self = .spaces
+        case .addSplit, .moveSplitLeft, .moveSplitRight, .moveSplitUp, .moveSplitDown, .rotateSplits, .closeSplit:
+            self = .splits
+        case .openLocation, .openFile, .newDocument, .back, .forward, .reload, .forceReload, .stop:
+            self = .navigation
+        case .sharePage, .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
+            .viewSource, .reader, .printPage, .savePage, .developerMode, .developerTools, .console, .inspectElements:
+            self = .page
+        case .sidebar, .library, .downloads, .media, .archive, .clearArchive, .history, .dismissFeature:
+            self = .library
+        case .undo, .redo, .cut, .copy, .paste, .pasteMatchingStyle, .selectAll, .copyURL,
+            .copyMarkdown, .copyQuote, .pasteAsTab:
+            self = .editing
+        }
+    }
+}
+
+package enum WorkspaceMigrationMode: String, Identifiable, Sendable {
+    case links, backup
+
+    package var id: Self { self }
+    package var title: String {
+        switch self {
+        case .links: return "Import Browser Links"
+        case .backup: return "Restore Aven Backup"
+        }
+    }
+}
+
+package struct SettingsLocation {
+    package var section = SettingsSection.general {
+        didSet { showsSiteTransparency = false }
+    }
+    package var showsSiteTransparency = false
+    package var migration: WorkspaceMigrationMode?
+
+    package init() {}
+}
+
+package struct AutofillPreferenceState {
+    package let value: Bool
+    package let managed: Bool
+    package let available: Bool
+
+    package init(snapshot: [String: Any], key: String) {
+        value = snapshot[key] as? Bool ?? false
+        managed = (snapshot["managedAutofillSettings"] as? [String])?.contains(key) == true
+        available = snapshot[key] != nil
+    }
+}
+
+extension Workspace {
+    package func settingsProfile(_ requested: UUID?, fallback: UUID) -> UUID {
+        if let requested, profiles.contains(where: { $0.id == requested }) { return requested }
+        return fallback
+    }
+
+    package func canAddWebsiteRule(_ input: String, profile: UUID?) -> Bool {
+        guard let profile, profiles.contains(where: { $0.id == profile }),
+            let host = WebsiteProfile.host(from: input)
+        else { return false }
+        return WebsiteProfile.allowsAssignment(for: host)
+    }
+
+    package func shortcutTitle(_ command: BrowserCommand) -> String {
+        if let index = BrowserCommand.numberedSpaces.firstIndex(of: command), spaces.indices.contains(index) {
+            return "Go to “\(spaces[index].name)”"
+        }
+        return command.title
+    }
+
+    package func matchingShortcuts(
+        _ query: String, bindings: [BrowserCommand: [ShortcutBinding]], display: (ShortcutBinding) -> String
+    ) -> [BrowserCommand] {
+        BrowserCommand.allCases.filter { command in
+            if BrowserCommand.legacySpaceEditorCommands.contains(command),
+                shortcutOverrides?[command.rawValue]?.binding == nil
+            {
+                return false
+            }
+            if let index = BrowserCommand.numberedSpaces.firstIndex(of: command), !spaces.indices.contains(index) {
+                return false
+            }
+            return query.isEmpty || shortcutTitle(command).localizedCaseInsensitiveContains(query)
+                || ShortcutCategory(command).rawValue.localizedCaseInsensitiveContains(query)
+                || bindings[command]?.contains(where: { display($0).localizedCaseInsensitiveContains(query) }) == true
+        }
+    }
+}
+
+package struct TrafficRulesDraft {
+    package var rules: [TrafficRule] = []
+    package var fallback = "glance"
+    package var testURL = ""
+
+    package init() {}
+
+    package init(workspace: Workspace, preferences: BrowserPreferences) {
+        rules = preferences.trafficRules.filter { workspace.spaceIndex($0.spaceID) != nil }
+        fallback =
+            preferences.defaultLinkSpaceID?.uuidString
+            ?? (preferences.externalLinksInGlance ? "glance" : "current")
+    }
+
+    package func isValid(in workspace: Workspace) -> Bool {
+        rules.allSatisfy { !BrowserEditorInput.name($0.pattern).isEmpty && workspace.spaceIndex($0.spaceID) != nil }
+    }
+
+    package func preview(in workspace: Workspace) -> String? {
+        guard let url = URL(string: testURL), ["http", "https"].contains(url.scheme ?? "") else { return nil }
+        if let rule = rules.first(where: { $0.matches(url) }), let index = workspace.spaceIndex(rule.spaceID) {
+            return workspace.spaces[index].name
+        }
+        return fallback == "glance"
+            ? "Glance"
+            : workspace.spaces.first { $0.id.uuidString == fallback }?.name ?? "Current Space"
+    }
+
+    package mutating func move(_ id: UUID, by offset: Int) {
+        if let index = rules.firstIndex(where: { $0.id == id }), rules.indices.contains(index + offset) {
+            rules.swapAt(index, index + offset)
+        }
+    }
+
+    package func apply(to preferences: inout BrowserPreferences) {
+        preferences.trafficRules = rules
+        preferences.externalLinksInGlance = fallback == "glance"
+        preferences.defaultLinkSpaceID = UUID(uuidString: fallback)
+    }
+}
+
+extension ProfilePreferences {
+    package func hasSearchProvider(named name: String) -> Bool {
+        searchProviders.contains {
+            $0.name.compare(BrowserEditorInput.name(name), options: [.caseInsensitive, .diacriticInsensitive])
+                == .orderedSame
+        }
+    }
+}
+
+extension BrowserPreferences {
+    package func transparencyHosts(catalog: Set<String>, matching query: String) -> [String] {
+        catalog.union(siteTransparencyRules.map(\.host))
+            .filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }.sorted()
+    }
+
+    package func customTransparencyRule(for host: String) -> SiteTransparencyRule? {
+        siteTransparencyRules.first { $0.host == host }
+    }
+}
+
+extension SiteTransparencyRule {
+    package static func draft(for host: String, inheriting rule: SiteTransparencyRule?) -> SiteTransparencyRule {
+        SiteTransparencyRule(
+            host: host, enabled: rule?.enabled ?? true, css: rule?.host == host ? rule?.css ?? "" : "",
+            cleanup: rule?.cleanup ?? [:])
+    }
+}
+
+package enum StyleUpdatePresentation {
+    case updating, checked(Date), initial
+
+    package init(updating: Bool, lastChecked: Date?) {
+        if updating {
+            self = .updating
+        } else if let lastChecked {
+            self = .checked(lastChecked)
+        } else {
+            self = .initial
+        }
+    }
+}
+
+package struct RemoteDebuggingPresentation {
+    package enum Status {
+        case off, starting, timedOut, endpoint(String)
+    }
+
+    package static let timeout: Duration = .seconds(5)
+    package let enabled: Bool
+    package let allowed: Bool
+    package let status: Status
+
+    package init(enabled: Bool, allowed: Bool, address: String, timedOut: Bool) {
+        self.enabled = enabled
+        self.allowed = allowed
+        if !enabled {
+            status = .off
+        } else if !address.isEmpty {
+            status = .endpoint("ws://\(address)/devtools/browser")
+        } else {
+            status = timedOut ? .timedOut : .starting
+        }
+    }
+}

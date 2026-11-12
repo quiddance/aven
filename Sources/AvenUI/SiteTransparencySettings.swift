@@ -8,8 +8,7 @@ struct SiteTransparencySettings: View {
     @State private var hoveredHost: String?
 
     private var hosts: [String] {
-        store.styleUpdates.catalog.hosts.union(store.preferences.siteTransparencyRules.map(\.host))
-            .filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }.sorted()
+        store.preferences.transparencyHosts(catalog: store.styleUpdates.catalog.hosts, matching: query)
     }
 
     var body: some View {
@@ -83,7 +82,7 @@ struct SiteTransparencySettings: View {
             HStack {
                 Text(host)
                 Spacer()
-                if let custom = store.preferences.siteTransparencyRules.first(where: { $0.host == host }) {
+                if let custom = store.preferences.customTransparencyRule(for: host) {
                     Text(custom.enabled ? "Custom" : "Off").foregroundStyle(.secondary)
                 }
                 Image(systemName: "chevron.right").foregroundStyle(.tertiary)
@@ -92,10 +91,7 @@ struct SiteTransparencySettings: View {
     }
 
     private func rule(for host: String) -> SiteTransparencyRule {
-        let inherited = store.siteTransparencyRule(for: host)
-        return SiteTransparencyRule(
-            host: host, enabled: inherited?.enabled ?? true,
-            css: inherited?.host == host ? inherited?.css ?? "" : "", cleanup: inherited?.cleanup ?? [:])
+        SiteTransparencyRule.draft(for: host, inheriting: store.siteTransparencyRule(for: host))
     }
 }
 

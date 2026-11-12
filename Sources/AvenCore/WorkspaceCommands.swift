@@ -17,7 +17,7 @@ extension Workspace {
     }
 
     package mutating func addSpace(name: String, profileID: UUID, isPrivate: Bool) -> UUID? {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = BrowserEditorInput.name(name)
         guard !isPrivate, !name.isEmpty, profiles.contains(where: { $0.id == profileID }) else { return nil }
         let space = AvenSpace(name: name, profileID: profileID)
         spaces.append(space)
@@ -26,7 +26,7 @@ extension Workspace {
 
     package mutating func addProfile(name: String, icon: String?, isPrivate: Bool, spaceID: UUID? = nil) -> AvenProfile?
     {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = BrowserEditorInput.name(name)
         guard !isPrivate, !name.isEmpty, icon == nil || icon?.count == 1,
             spaceID.map({ spaceIndex($0) != nil }) ?? true
         else { return nil }
@@ -36,7 +36,7 @@ extension Workspace {
     }
 
     package mutating func editProfile(_ id: UUID, name: String, icon: String?) -> Bool {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = BrowserEditorInput.name(name)
         guard !name.isEmpty, icon == nil || icon?.count == 1,
             let index = profiles.firstIndex(where: { $0.id == id })
         else { return false }
@@ -60,7 +60,7 @@ extension Workspace {
     package mutating func editSpace(
         _ id: UUID, name: String, symbol: String, themeColor: String?, theme: SpaceTheme?
     ) -> Bool {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = BrowserEditorInput.name(name)
         guard !name.isEmpty, !symbol.isEmpty, Self.validThemeColor(themeColor), theme?.isValid != false,
             let index = spaceIndex(id)
         else { return false }
@@ -143,7 +143,7 @@ extension Workspace {
     }
 
     package mutating func renameTab(_ id: UUID, name: String) -> Bool {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = BrowserEditorInput.name(name)
         guard !name.isEmpty, let position = tabLocation(id) else { return false }
         var tab = spaces[position.space].tabs[position.tab]
         guard name != tab.displayTitle else { return false }
@@ -160,8 +160,7 @@ extension Workspace {
     }
 
     package mutating func editPinnedURL(_ id: UUID, address: String) -> Bool {
-        guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
-            NavigationInput.isAllowed(url), let position = tabLocation(id),
+        guard let url = BrowserEditorInput.pinnedURL(address), let position = tabLocation(id),
             spaces[position.space].tabs[position.tab].pinned
         else { return false }
         spaces[position.space].tabs[position.tab].pinnedURL = url
@@ -186,7 +185,7 @@ extension Workspace {
     }
 
     package mutating func addFolder(name: String, inSpace id: UUID?, isPrivate: Bool) -> Bool {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = BrowserEditorInput.name(name)
         guard !isPrivate, !name.isEmpty, let index = spaceIndex(id ?? selectedSpaceID) else { return false }
         spaces[index].folders.append(AvenFolder(name: name))
         return true
@@ -212,7 +211,7 @@ extension Workspace {
     }
 
     package mutating func renameFolder(_ id: UUID, name: String, inSpace spaceID: UUID?) -> Bool {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = BrowserEditorInput.name(name)
         guard !name.isEmpty, let location = folderLocation(id, inSpace: spaceID) else { return false }
         spaces[location.space].folders[location.folder].name = name
         return true

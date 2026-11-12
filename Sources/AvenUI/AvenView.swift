@@ -352,9 +352,8 @@ struct AvenView: View {
 
     private func persistSpaceEdits(_ id: UUID) {
         guard let space = store.workspace.spaces.first(where: { $0.id == id }) else { return }
-        let name = spaceDraft.trimmedName
         store.editSpace(
-            id, name: name.isEmpty ? space.name : name, symbol: spaceDraft.symbol,
+            id, name: spaceDraft.nameForCommit(fallback: space.name), symbol: spaceDraft.symbol,
             themeColor: spaceDraft.tint, theme: spaceDraft.theme)
     }
 

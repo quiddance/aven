@@ -8,13 +8,7 @@ struct SearchProviderSettings: View {
     @State private var queryURL = ""
 
     private var provider: SearchProvider? { SearchProvider(name: name, queryURL: queryURL) }
-    private var duplicate: Bool {
-        store.profilePreferences(profileID).searchProviders.contains {
-            $0.name.compare(
-                name.trimmingCharacters(in: .whitespacesAndNewlines),
-                options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
-        }
-    }
+    private var duplicate: Bool { store.profilePreferences(profileID).hasSearchProvider(named: name) }
 
     var body: some View {
         SettingsGroup("Command bar search providers") {
@@ -61,7 +55,9 @@ struct SearchProviderSettings: View {
             }
             Button("Add Provider") {
                 guard let provider, !duplicate else { return }
-                store.updateProfilePreferences(profileID) { $0.searchProviders.append(provider) }
+                store.updateProfilePreferences(profileID) {
+                    if !$0.hasSearchProvider(named: provider.name) { $0.searchProviders.append(provider) }
+                }
                 name = ""
                 queryURL = ""
             }.disabled(provider == nil || duplicate)

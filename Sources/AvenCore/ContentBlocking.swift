@@ -53,4 +53,10 @@ public struct ContentBlockingPreferences: Codable, Equatable, Sendable {
     public func exception(for host: String) -> SiteBlockingException {
         exceptions.first { $0.host == host } ?? SiteBlockingException(host: host)
     }
+
+    package func newException(for host: String) -> SiteBlockingException? {
+        let current = exception(for: host)
+        guard !current.allowAds, !current.allowTrackers else { return nil }
+        return SiteBlockingException(host: host, allowAds: true, allowTrackers: true)
+    }
 }

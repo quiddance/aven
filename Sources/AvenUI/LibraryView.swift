@@ -12,7 +12,7 @@ struct LibraryView: View {
         HStack(spacing: 0) {
             VStack(spacing: 14) {
                 Spacer()
-                ForEach(LibrarySection.allCases.filter { !store.isPrivate || $0 != .spaces }) { item in
+                ForEach(LibrarySection.visible(isPrivate: store.isPrivate)) { item in
                     Button { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { store.librarySection = item } } label: {
                         VStack(spacing: 7) {
                             if item == .downloads { DownloadProgress(downloads: store.downloads, size: 22) }

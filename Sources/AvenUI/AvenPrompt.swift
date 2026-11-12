@@ -2,11 +2,11 @@ import AppKit
 import SwiftUI
 
 enum QuitWarning {
-    static let key = "warnBeforeQuitting"
-    static let defaultValue = true
+    static let key = QuitPreference.key
+    static let defaultValue = QuitPreference.defaultValue
 
     static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: key) as? Bool ?? defaultValue
+        QuitPreference.enabled(defaults.object(forKey: key) as? Bool)
     }
 
     struct Checkbox: View {
@@ -98,9 +98,14 @@ struct AvenPrompt {
         parentView.addSubview(scrim, positioned: .above, relativeTo: nil)
         parent.beginSheet(panel) { result in
             scrim.removeFromSuperview()
-            completion(result == .OK ? response : nil)
-            if result == .alertThirdButtonReturn, let alternate {
-                DispatchQueue.main.async { alternate.action() }
+            let outcome: PromptOutcome
+            switch result {
+            case .OK: outcome = .accept(response)
+            case .alertThirdButtonReturn: outcome = .alternate
+            default: outcome = .cancel
+            }
+            outcome.complete(completion) {
+                if let alternate { DispatchQueue.main.async { alternate.action() } }
             }
         }
         return panel

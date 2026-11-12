@@ -1,18 +1,13 @@
 import AppKit
 import AvenBridge
+import AvenCore
 import Combine
 import UniformTypeIdentifiers
 
-public enum DownloadState: Int, Codable, Sendable { case running, complete, cancelled, interrupted }
-public enum DownloadKind: String, CaseIterable, Codable, Sendable { case all, image, video, audio, document, archive, other }
-public struct DownloadFilter: Equatable, Sendable {
-    public var mediaOnly = false
-    public var query = ""
-    public var kind: DownloadKind = .all
-    public var profile: UUID?
-    public var state: DownloadState?
-    public init() {}
-}
+public typealias DownloadState = AvenCore.DownloadState
+public typealias DownloadKind = AvenCore.DownloadKind
+public typealias DownloadFilter = AvenCore.DownloadFilter
+
 public struct DownloadRecord: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var profile: UUID

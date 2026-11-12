@@ -56,10 +56,8 @@ struct ContentBlockingSettings: View {
             guard let host = SiteBlockingException.normalizedHost(site) else {
                 validation = "Enter a valid website address."; return
             }
-            let existing = store.preferences.contentBlocking.exception(for: host)
-            if !existing.allowAds && !existing.allowTrackers {
-                try store.setSiteBlockingException(
-                    SiteBlockingException(host: host, allowAds: true, allowTrackers: true))
+            if let rule = store.preferences.contentBlocking.newException(for: host) {
+                try store.setSiteBlockingException(rule)
             }
             site = ""; validation = nil
         } catch { validation = "Could not save this site exception." }

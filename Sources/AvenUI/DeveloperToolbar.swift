@@ -16,7 +16,7 @@ final class DeveloperCapture: ObservableObject {
 
     @Published var result: Result?
     @Published private(set) var pending = false
-    private var request: UUID?
+    private var request: CaptureRequest<ObjectIdentifier>?
 
     func cancel() {
         request = nil
@@ -35,25 +35,26 @@ final class DeveloperCapture: ObservableObject {
 
     func capture(page: AVPage, bounds: CGRect? = nil, store: AvenStore) {
         guard !pending, let tab = store.selectedTab, store.pageForDisplay(tab.id) === page else { return }
-        let ticket = UUID()
+        let ticket = CaptureRequest(
+            tab: tab.id, page: ObjectIdentifier(page), profile: store.selectedProfileID, url: page.committedURL)
         request = ticket
         pending = true
         result = nil
         store.selectingScreenshotRegion = false
-        let profile = store.selectedProfileID
-        let url = page.committedURL
         page.captureScreenshot(in: bounds ?? CGRect(x: 0, y: 0, width: 1, height: 1)) {
             [weak self, weak store, weak page] image in
             Task { @MainActor in
                 guard let self, self.request == ticket else { return }
                 self.pending = false
                 self.request = nil
-                guard let store, let page, store.developerMode, store.librarySection == nil,
-                    store.selectedTab?.id == tab.id, store.pageForDisplay(tab.id) === page,
-                    page.committedURL == url
+                guard let store, let page,
+                    ticket.matches(
+                        tab: store.selectedTab?.id, page: store.pageForDisplay(ticket.tab).map(ObjectIdentifier.init),
+                        profile: store.selectedProfileID, url: page.committedURL,
+                        enabled: store.developerMode && store.librarySection == nil)
                 else { return }
                 if let image {
-                    self.result = Result(image: image, region: bounds, profile: profile, host: url?.host)
+                    self.result = Result(image: image, region: bounds, profile: ticket.profile, host: ticket.url?.host)
                 } else {
                     store.showToast("Screenshot unavailable", symbol: "exclamationmark")
                 }

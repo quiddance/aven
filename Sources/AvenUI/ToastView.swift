@@ -15,20 +15,23 @@ struct ToastView: View {
                     Text(toast.message).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Button { store.dismissToast(toast.id) } label: {
                         Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-                    }.buttonStyle(AvenButtonStyle(layout: .icon(24))).foregroundStyle(.secondary).accessibilityLabel("Dismiss notification")
-                }.font(.system(size: 13, weight: .medium)).padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 7)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
-                    .frame(maxWidth: 420)
-                    .onHover { hovered = $0 }
-                    .onDisappear { hovered = false }
-                    .task(id: hovered ? nil : toast.id) {
-                        guard !hovered else { return }
-                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                        store.dismissToast(toast.id)
-                    }
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                    }.buttonStyle(AvenButtonStyle(layout: .icon(24))).foregroundStyle(.secondary).accessibilityLabel(
+                        "Dismiss notification")
+                }.font(.system(size: 13, weight: .medium)).padding(.leading, 14).padding(.trailing, 6).padding(
+                    .vertical, 7
+                )
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
+                .frame(maxWidth: 420)
+                .onHover { hovered = $0 }
+                .onDisappear { hovered = false }
+                .task(id: hovered ? nil : toast.id) {
+                    guard !hovered else { return }
+                    do { try await Task.sleep(for: AvenToast.expiry) } catch { return }
+                    store.dismissToast(toast.id)
+                }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
             }
         }
         .animation(.easeOut(duration: reduceMotion ? 0.1 : 0.18), value: store.toast != nil)

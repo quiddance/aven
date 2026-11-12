@@ -4,23 +4,18 @@ import AvenKit
 import SwiftUI
 
 struct ExtensionActionItem: Identifiable {
-    let id: String
-    let name: String
-    let title: String
+    let descriptor: ExtensionActionDescriptor
     let icon: NSImage?
-    let badge: String
-    let enabled: Bool
+    var id: String { descriptor.id }
+    var name: String { descriptor.name }
+    var title: String { descriptor.title }
+    var badge: String { descriptor.badge }
+    var enabled: Bool { descriptor.enabled }
 
     init?(_ snapshot: [String: Any]) {
-        guard let id = snapshot["id"] as? String, ProfilePreferences.isExtensionID(id),
-            let name = snapshot["name"] as? String, !name.isEmpty
-        else { return nil }
-        self.id = id
-        self.name = name
-        title = snapshot["title"] as? String ?? name
+        guard let descriptor = ExtensionActionDescriptor(snapshot) else { return nil }
+        self.descriptor = descriptor
         icon = snapshot["icon"] as? NSImage
-        badge = snapshot["badge"] as? String ?? ""
-        enabled = snapshot["enabled"] as? Bool ?? false
     }
 
     @MainActor static func items(for page: AVPage?) -> [Self] {
@@ -37,7 +32,7 @@ struct ExtensionActions: View {
         let items = ExtensionActionItem.items(for: store.selectedPage)
         let availableIDs = Set(items.map(\.id))
         let profile = store.selectedProfileID
-        let pinnedIDs = availableIDs.intersection(store.profilePreferences(profile).pinnedExtensionIDs)
+        let pinnedIDs = Set(store.profilePreferences(profile).visibleExtensionPins(availableIDs: availableIDs))
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -126,14 +121,23 @@ private struct ExtensionActionButton: View {
     let item: ExtensionActionItem
     var compact = false
     let onAction: (AVExtensionPopup?) -> Void
+    @State private var lifetime = ExtensionActionLifetime<ObjectIdentifier>()
 
     var body: some View {
         Button {
-            guard let page = store.selectedPage else { return }
+            guard let page = store.selectedPage, item.descriptor.available(hasPage: true) else { return }
+            let request = lifetime.begin(page: ObjectIdentifier(page), profile: store.selectedProfileID)
             page.performExtensionAction(item.id) { result, failure in
                 MainActor.assumeIsolated {
-                    guard store.selectedPage === page else { result?.close(); return }
-                    if let failure { store.error = failure } else { onAction(result) }
+                    switch lifetime.finish(
+                        request, page: store.selectedPage.map(ObjectIdentifier.init), profile: store.selectedProfileID,
+                        popup: result.map(ObjectIdentifier.init))
+                    {
+                    case .accept:
+                        if let failure { store.error = failure } else { onAction(result) }
+                    case .discard: result?.close()
+                    case .ignore: break
+                    }
                 }
             }
         } label: {
@@ -149,7 +153,7 @@ private struct ExtensionActionButton: View {
             .contentShape(Rectangle())
             .overlay(alignment: compact ? .bottomTrailing : .bottomLeading) {
                 if !item.badge.isEmpty {
-                    Text(String(item.badge.prefix(4))).font(.system(size: 8, weight: .semibold))
+                    Text(item.descriptor.compactBadge).font(.system(size: 8, weight: .semibold))
                         .lineLimit(1).padding(.horizontal, 3).padding(.vertical, 1)
                         .foregroundStyle(Color(nsColor: .labelColor))
                         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 3))
@@ -160,7 +164,8 @@ private struct ExtensionActionButton: View {
         }
         .buttonStyle(AvenButtonStyle(layout: .row, radius: 9))
         .help(item.title).accessibilityLabel(item.name).accessibilityValue(item.badge)
-        .disabled(!item.enabled || store.selectedPage == nil)
+        .disabled(!item.descriptor.available(hasPage: store.selectedPage != nil))
+        .onDisappear { lifetime.cancel() }
     }
 }
 
@@ -168,9 +173,10 @@ struct PinnedExtensionActions: View {
     @ObservedObject var store: AvenStore
 
     var body: some View {
-        let pins = store.profilePreferences(store.selectedProfileID).pinnedExtensionIDs
-        if !pins.isEmpty {
+        let preferences = store.profilePreferences(store.selectedProfileID)
+        if !preferences.pinnedExtensionIDs.isEmpty {
             let items = ExtensionActionItem.items(for: store.selectedPage)
+            let pins = preferences.visibleExtensionPins(availableIDs: Set(items.map(\.id)))
             ForEach(pins.compactMap { id in items.first { $0.id == id } }) { item in
                 PinnedExtensionButton(store: store, item: item)
             }
@@ -189,13 +195,14 @@ private struct PinnedExtensionButton: View {
                 isPresented: Binding(get: { popup != nil }, set: { if !$0 { dismiss() } }), edge: .bottom
             ) {
                 if let popup {
-                    ExtensionPopupContent(popup: popup, dismiss: dismiss).id(ObjectIdentifier(popup))
+                    ExtensionPopupContent(popup: popup) { dismiss(popup) }.id(ObjectIdentifier(popup))
                 }
             }
-            .onDisappear(perform: dismiss)
+            .onDisappear { dismiss() }
     }
 
-    private func dismiss() {
+    private func dismiss(_ expected: AVExtensionPopup? = nil) {
+        if let expected, popup !== expected { return }
         let dismissed = popup
         popup = nil
         dismissed?.close()

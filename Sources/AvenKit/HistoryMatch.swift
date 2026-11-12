@@ -9,8 +9,12 @@ extension AvenStore {
     }
 
     public func commandBarHistory(matching query: String) async throws -> [HistoryMatch] {
+        try await commandBarHistory(matching: query, profileID: commandProfileID)
+    }
+
+    package func commandBarHistory(matching query: String, profileID: UUID) async throws -> [HistoryMatch] {
         guard !isPrivate, let engine else { return [] }
-        let profile = commandProfileID.uuidString
+        let profile = profileID.uuidString
         let (rows, failure) = await withCheckedContinuation { continuation in
             engine.history(matching: query.trimmingCharacters(in: .whitespacesAndNewlines), profile: profile) {
                 rows, failure in continuation.resume(returning: (rows, failure))

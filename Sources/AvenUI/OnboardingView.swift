@@ -52,31 +52,25 @@ enum ImportBrowser: String, CaseIterable, Identifiable {
 struct OnboardingView: View {
     static let windowSize = NSSize(width: 840, height: 540)
 
-    private enum Step {
-        case migration
-        case tour(OnboardingFeature)
-        case finish
-    }
-
-    private static let steps: [Step] = [.migration] + OnboardingFeature.allCases.map(Step.tour) + [.finish]
-
     @ObservedObject var store: AvenStore
     let onFinish: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var stepIndex = 0
+    @State private var progress = OnboardingProgress()
     @State private var browserIcons: [ImportBrowser: NSImage]?
     @State private var browser: ImportBrowser?
     @State private var migration: WorkspaceMigrationMode?
     @State private var localImport: LocalBrowserImport?
     @State private var checkedCategories = Set<LocalBrowserImport.Category>()
-    @State private var importing = false
+    @State private var importActivity = ImportActivity()
     @State private var importReport: String?
     @State private var failure: String?
 
     private let background = Color(red: 0.055, green: 0.075, blue: 0.095)
     private let ice = Color(red: 0.67, green: 0.79, blue: 0.98)
 
-    private var step: Step { Self.steps[stepIndex] }
+    private var step: OnboardingProgress.Step { progress.step }
+    private var stepIndex: Int { progress.index }
+    private var importing: Bool { importActivity.applying }
 
     var body: some View {
         ZStack {
@@ -92,6 +86,7 @@ struct OnboardingView: View {
         .background(background)
         .environment(\.colorScheme, .dark)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: store.onboardingIntroPresented)
+        .onDisappear { importActivity.dismiss() }
         .alert(
             "Aven",
             isPresented: Binding(
@@ -137,7 +132,7 @@ struct OnboardingView: View {
             "Import Results",
             isPresented: Binding(get: { importReport != nil }, set: { if !$0 { importReport = nil } })
         ) {
-            Button("Continue to Tour") { stepIndex = 1 }
+            Button("Continue to Tour") { _ = progress.advance() }
             Button("Back to Import", role: .cancel) {}
         } message: {
             Text(importReport ?? "")
@@ -146,7 +141,7 @@ struct OnboardingView: View {
 
     private var explanation: some View {
         VStack(alignment: .leading, spacing: 0) {
-            progress
+            progressIndicator
             Spacer(minLength: 24)
             VStack(alignment: .leading, spacing: 15) {
                 switch step {
@@ -180,13 +175,13 @@ struct OnboardingView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: stepIndex)
     }
 
-    private var progress: some View {
+    private var progressIndicator: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("STEP \(stepIndex + 1) OF \(Self.steps.count)")
+            Text("STEP \(stepIndex + 1) OF \(OnboardingProgress.steps.count)")
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .tracking(1.5)
             HStack(spacing: 5) {
-                ForEach(Self.steps.indices, id: \.self) { index in
+                ForEach(OnboardingProgress.steps.indices, id: \.self) { index in
                     Capsule()
                         .fill(ice.opacity(index <= stepIndex ? 1 : 0.20))
                         .frame(width: index == stepIndex ? 22 : 10, height: 3)
@@ -195,7 +190,7 @@ struct OnboardingView: View {
         }
         .foregroundStyle(ice)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Step \(stepIndex + 1) of \(Self.steps.count)")
+        .accessibilityLabel("Step \(stepIndex + 1) of \(OnboardingProgress.steps.count)")
     }
 
     @ViewBuilder private var rightPane: some View {
@@ -344,12 +339,13 @@ struct OnboardingView: View {
     }
 
     private func importLocalData() {
-        guard let localImport, !checkedCategories.isEmpty, !importing else { return }
-        let categories = localImport.categories.filter { checkedCategories.contains($0) }
-        let target = store.space
-        importing = true
+        guard let localImport else { return }
+        let categories = ImportActivity.orderedSelection(localImport.categories, selected: checkedCategories)
+        let target = ImportDestination(space: store.space.id, profile: store.space.profileID)
+        guard !categories.isEmpty, let space = target.space,
+            let request = importActivity.begin(.applying(target))
+        else { return }
         Task {
-            defer { importing = false }
             var results = [String]()
             for category in categories {
                 do {
@@ -360,15 +356,15 @@ struct OnboardingView: View {
                     let skipped: Int
                     switch contents {
                     case .bookmarks(let bookmarks):
-                        let summary = try store.importBookmarks(bookmarks, into: target.id)
+                        let summary = try store.importBookmarks(bookmarks, into: space)
                         imported = summary.pins
                         skipped = summary.skipped + summary.duplicates
                     case .history(let history):
-                        let summary = try await store.importHistory(history, into: target.profileID)
+                        let summary = try await store.importHistory(history, into: target.profile)
                         imported = summary.imported
                         skipped = summary.skipped
                     case .cookies(let cookies):
-                        let summary = try await store.importCookies(cookies, into: target.profileID)
+                        let summary = try await store.importCookies(cookies, into: target.profile)
                         imported = summary.imported
                         skipped = summary.skipped
                     }
@@ -377,7 +373,7 @@ struct OnboardingView: View {
                     results.append("\(category.rawValue) couldn’t be imported.")
                 }
             }
-            importReport = results.joined(separator: "\n")
+            if importActivity.finish(request) { importReport = results.joined(separator: "\n") }
         }
     }
 
@@ -418,7 +414,7 @@ struct OnboardingView: View {
             .fixedSize()
             Spacer()
             if importing { ProgressView().controlSize(.small).accessibilityLabel("Importing browser data") }
-            Button("Skip Import") { stepIndex = 1 }
+            Button("Skip Import") { _ = progress.advance() }
                 .buttonStyle(AvenButtonStyle())
             Button("Import Data", action: importLocalData)
                 .buttonStyle(.borderedProminent)
@@ -437,16 +433,12 @@ struct OnboardingView: View {
                 .foregroundStyle(.secondary)
                 .keyboardShortcut(.cancelAction)
             Spacer()
-            if stepIndex > 0 {
-                Button("Back") { stepIndex -= 1 }
+            if progress.canGoBack {
+                Button("Back") { progress.back() }
                     .buttonStyle(AvenButtonStyle())
             }
-            Button(stepIndex == Self.steps.count - 1 ? "Start Browsing" : "Continue") {
-                if stepIndex < Self.steps.count - 1 {
-                    stepIndex += 1
-                } else {
-                    finish()
-                }
+            Button(progress.isLast ? "Start Browsing" : "Continue") {
+                if progress.advance() { finish() }
             }
             .buttonStyle(.borderedProminent)
             .tint(.indigo)

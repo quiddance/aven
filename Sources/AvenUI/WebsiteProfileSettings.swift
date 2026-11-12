@@ -26,7 +26,7 @@ struct WebsiteProfileSettings: View {
                     .labelsHidden()
                     .frame(width: 160)
                     Button("Add", action: add).disabled(
-                        profileID == nil || WebsiteProfile.host(from: host).map(WebsiteProfile.allowsAssignment) != true
+                        !store.workspace.canAddWebsiteRule(host, profile: profileID)
                     )
                 }
             }

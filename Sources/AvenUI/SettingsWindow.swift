@@ -67,11 +67,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { fatalError("Not used") }
 }
 
-enum SettingsSection: String, CaseIterable, Identifiable {
-    case general = "General", privacy = "Privacy", profiles = "Profiles"
-    case autofill = "Passwords & Autofill", links = "Links", shortcuts = "Shortcuts"
-    case icon = "Dock Icon", advanced = "Advanced"
-    var id: String { rawValue }
+extension SettingsSection {
     var symbol: String {
         switch self {
         case .general: "gearshape"
@@ -84,27 +80,23 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .advanced: "slider.horizontal.3"
         }
     }
-
-    var summary: String? {
-        switch self {
-        case .general, .icon: nil
-        case .privacy: "Control ad and tracker blocking and manage exceptions for individual sites."
-        case .profiles: "Keep browsing data separate. Assign profiles to Spaces from the Space menu."
-        case .autofill: "Manage password saving and autofill for each browsing profile."
-        case .links: "Choose how links open in Glance, Quick View, and your Spaces."
-        case .shortcuts: "Change or disable Aven’s keyboard shortcuts."
-        case .advanced: "Manage browser tools, Chromium settings, and workspace exports."
-        }
-    }
 }
 
 @Observable
 private final class SettingsNavigation {
-    var section = SettingsSection.general {
-        didSet { showsSiteTransparency = false }
+    private var location = SettingsLocation()
+    var section: SettingsSection {
+        get { location.section }
+        set { location.section = newValue }
     }
-    var showsSiteTransparency = false
-    var migration: WorkspaceMigrationMode?
+    var showsSiteTransparency: Bool {
+        get { location.showsSiteTransparency }
+        set { location.showsSiteTransparency = newValue }
+    }
+    var migration: WorkspaceMigrationMode? {
+        get { location.migration }
+        set { location.migration = newValue }
+    }
 }
 
 private struct AvenSettings: View {
@@ -117,6 +109,9 @@ private struct AvenSettings: View {
     @State private var trafficPresented = false
     @State private var websiteProfilesPresented = false
     @State private var advancedProfile: UUID?
+    private var advancedProfileID: UUID {
+        store.workspace.settingsProfile(advancedProfile, fallback: store.space.profileID)
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -403,13 +398,13 @@ private struct AvenSettings: View {
                     Picker(
                         "Profile",
                         selection: Binding(
-                            get: { advancedProfile ?? store.space.profileID }, set: { advancedProfile = $0 })
+                            get: { advancedProfileID }, set: { advancedProfile = $0 })
                     ) {
                         ForEach(store.workspace.profiles) { Text($0.name).tag($0.id) }
                     }.frame(maxWidth: 240)
                     Spacer()
                     Button("More Settings…") {
-                        store.openSettingsPage("chrome://settings", profileID: advancedProfile ?? store.space.profileID)
+                        store.openSettingsPage("chrome://settings", profileID: advancedProfileID)
                     }
                 }
             }

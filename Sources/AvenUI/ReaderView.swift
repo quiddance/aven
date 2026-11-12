@@ -77,6 +77,7 @@ private struct ReaderTranslation: View {
     @State private var configuration: TranslationSession.Configuration?
     @State private var working = false
     @State private var failed = false
+    @State private var request: TranslationRequest?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -85,6 +86,8 @@ private struct ReaderTranslation: View {
                 Button("Show Original") {
                     translated = nil
                     configuration = nil
+                    request = nil
+                    working = false
                 }.buttonStyle(AvenButtonStyle())
             }
             Menu("Translate", systemImage: "character.bubble") {
@@ -92,6 +95,7 @@ private struct ReaderTranslation: View {
                     let id = language.minimalIdentifier
                     Button(Locale.current.localizedString(forIdentifier: id) ?? id) {
                         failed = false
+                        request = TranslationRequest(article: article, language: id)
                         let next = TranslationSession.Configuration(target: language)
                         if next == configuration { configuration?.invalidate() } else { configuration = next }
                         working = true
@@ -110,25 +114,26 @@ private struct ReaderTranslation: View {
             }
         }
         .translationTask(configuration) { session in
-            defer { working = false }
+            guard let request else { return }
+            defer { if request.matches(self.request, article: article) { working = false } }
             do {
                 let strings = [article.title] + article.blocks.map(\.text)
                 let requests = strings.enumerated().map { index, text in
                     TranslationSession.Request(sourceText: text, clientIdentifier: String(index))
                 }
                 let responses = try await session.translations(from: requests)
-                var results = strings
-                for response in responses {
-                    if let id = response.clientIdentifier, let index = Int(id), results.indices.contains(index) {
-                        results[index] = response.targetText
-                    }
+                if !Task.isCancelled, request.matches(self.request, article: article) {
+                    translated = TranslationRequest.applying(
+                        responses.map { ($0.clientIdentifier, $0.targetText) }, to: strings)
                 }
-                if !Task.isCancelled { translated = results }
             } catch is CancellationError {
                 return
             } catch {
-                if !Task.isCancelled { failed = true }
+                if !Task.isCancelled, request.matches(self.request, article: article) { failed = true }
             }
+        }
+        .onDisappear {
+            request = nil; working = false
         }
         .alert("Couldn’t translate this article", isPresented: $failed) {
             Button("OK") {}

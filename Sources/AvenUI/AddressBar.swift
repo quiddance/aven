@@ -6,10 +6,9 @@ struct AddressBar: View {
     @ObservedObject var store: AvenStore
     var permissionRequest: AVPermissionRequest?
     @State private var actionsPresented = false
-    private var insecure: Bool {
-        (store.selectedPage?.connectionSecurity ?? .unknown)
-            .isInsecure(for: store.selectedPage?.url ?? store.selectedTab?.url)
-    }
+    private var presentation: PageActionPresentation { store.pageActionPresentation }
+    private var insecure: Bool { presentation.insecure }
+
     var body: some View {
         HStack(spacing: 2) {
             Button {
@@ -20,9 +19,7 @@ struct AddressBar: View {
                         Image(systemName: "lock.open.fill").foregroundStyle(.red).accessibilityHidden(true)
                     }
                     Text(
-                        (store.preferences.showFullURL
-                            ? store.selectedTab?.url.absoluteString
-                            : store.selectedTab?.url.host ?? store.selectedTab?.url.absoluteString)
+                        presentation.displayAddress(showFullURL: store.preferences.showFullURL)
                             ?? "Search or Enter URL…"
                     ).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 }.padding(.leading, 13).frame(height: 36)
@@ -72,9 +69,26 @@ struct AddressBar: View {
 }
 
 extension AVConnectionSecurity {
-    func isInsecure(for url: URL?) -> Bool {
-        guard let scheme = url?.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return false }
-        return scheme == "http" || self == .warning || self == .dangerous
+    var presentation: PageSecurity { PageSecurity(rawValue: rawValue) ?? .unknown }
+
+    func isInsecure(for url: URL?) -> Bool { presentation.isInsecure(for: url) }
+}
+
+extension AvenStore {
+    var pageActionPresentation: PageActionPresentation {
+        let page = selectedPage
+        var result = PageActionPresentation()
+        result.tabURL = selectedTab?.url
+        result.pageURL = page?.url
+        result.security = (page?.connectionSecurity ?? .unknown).presentation
+        result.isPrivate = isPrivate
+        result.hasPage = page != nil
+        result.hasCertificate = page?.hasCertificate == true
+        result.canRead = canToggleReader
+        result.reading = readerArticle?.tabID == selectedTab?.id
+        result.meeting = page?.meeting == true
+        result.zoom = page?.zoomFactor ?? 1
+        return result
     }
 }
 

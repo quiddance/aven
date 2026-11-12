@@ -2,14 +2,6 @@ import AppKit
 import AvenKit
 import SwiftUI
 
-struct SpaceEditorDraft: Equatable {
-    var name = ""
-    var symbol = "circle.fill"
-    var tint: String?
-    var theme = SpaceTheme()
-    var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-}
-
 struct SpaceEditor: View {
     private enum Section: String, CaseIterable { case identity = "Identity", theme = "Theme" }
 

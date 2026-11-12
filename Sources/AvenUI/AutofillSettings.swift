@@ -5,8 +5,7 @@ struct AutofillSettings: View {
     @ObservedObject var store: AvenStore
     @State private var selectedProfile: UUID?
 
-    private var profileID: UUID { selectedProfile ?? store.space.profileID }
-    private var settings: [String: Any] { store.engineProfileSettings[profileID] ?? [:] }
+    private var profileID: UUID { store.workspace.settingsProfile(selectedProfile, fallback: store.space.profileID) }
 
     var body: some View {
         ScrollView {
@@ -44,15 +43,16 @@ struct AutofillSettings: View {
     }
 
     private func preference(_ title: String, key: String) -> some View {
-        let managed = (settings["managedAutofillSettings"] as? [String])?.contains(key) == true
+        let profile = profileID
+        let state = AutofillPreferenceState(snapshot: store.engineProfileSettings[profile] ?? [:], key: key)
         return SettingsToggle(
             title,
             isOn: Binding(
-                get: { settings[key] as? Bool ?? false },
-                set: { store.refreshProfileSettings(profileID, changes: [key: $0]) })
+                get: { state.value },
+                set: { store.refreshProfileSettings(profile, changes: [key: $0]) })
         )
-        .disabled(settings[key] == nil || managed)
-        .help(managed ? "Managed by your organization" : title)
+        .disabled(!state.available || state.managed)
+        .help(state.managed ? "Managed by your organization" : title)
     }
 
     private func manager(_ title: String, url: String) -> some View {

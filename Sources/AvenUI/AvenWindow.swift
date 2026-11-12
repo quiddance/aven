@@ -185,7 +185,6 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     let store: AvenStore
     let windowControls: WindowControlsCoordinator
     private let updates: BrowserUpdates
-    private var commitUpdateAtShutdown = false
     private var smoke: EngineSmoke?
     private var applicationDelegate: AvenApplicationDelegate?
     private var checkingQuit = false
@@ -193,7 +192,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var aboutWindow: AboutWindowController?
     private var onboardingWindow: NSWindow?
     private var windowsBeforeOnboarding = [NSWindow]()
-    private var onboardingLinks = [(URL, NSEvent.ModifierFlags)]()
+    private var startup = BrowserStartup()
     private var settingsObservation: AnyCancellable?
     private var browserFocusObservation: AnyCancellable?
     private(set) var glances: GlanceCoordinator!
@@ -232,18 +231,23 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         ] + BrowserCommand.splitPaneCommands
 
     func presentAtLaunch() {
-        if store.engine == nil, CommandLine.arguments.contains("--preview-update") {
+        switch BrowserStartup.destination(
+            engineAvailable: store.engine != nil, previewUpdate: CommandLine.arguments.contains("--preview-update"),
+            onboardingPending: store.workspace.onboardingPending == true, startupError: store.error != nil,
+            smoke: smoke != nil)
+        {
+        case .updatePreview:
             showFrontWindow()
             previewAppUpdate()
-        } else if store.workspace.onboardingPending == true, store.error == nil, smoke == nil {
+        case .onboarding:
             store.prepareOnboardingIntro()
             showOnboarding()
-        } else {
+        case .browser:
             restoreRegularWindows()
             showFrontWindow()
             startUpdates()
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.onboardingWindow == nil else { return }
+                guard let self, !self.startup.showingOnboarding else { return }
                 self.glances.restore()
             }
         }
@@ -270,11 +274,8 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     func openExternal(_ url: URL, flags: NSEvent.ModifierFlags) {
-        if onboardingWindow != nil {
-            onboardingLinks.append((url, flags))
-        } else {
-            activeGlances.openExternal(url, flags: flags)
-        }
+        guard !startup.deferExternalOpen(.init(url: url, modifiers: flags.rawValue)) else { return }
+        activeGlances.openExternal(url, flags: flags)
     }
 
     @objc private func showOnboarding() {
@@ -302,6 +303,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.safeAreaRegions = []
         panel.contentView = content
         onboardingWindow = panel
+        startup.presentOnboarding()
         store.onboardingPresented = true
         windowsBeforeOnboarding = NSApp.orderedWindows.filter { $0.isVisible && $0.parent == nil }
         for existing in windowsBeforeOnboarding { existing.orderOut(nil) }
@@ -313,6 +315,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard let onboardingWindow else { return }
         onboardingWindow.orderOut(nil)
         self.onboardingWindow = nil
+        let links = startup.finishOnboarding()
         store.onboardingPresented = false
         let previouslyVisible = windowsBeforeOnboarding
         windowsBeforeOnboarding.removeAll()
@@ -325,9 +328,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             glances.restore()
         }
         onboardingWindow.close()
-        let links = onboardingLinks
-        onboardingLinks.removeAll()
-        for (url, flags) in links { openExternal(url, flags: flags) }
+        for link in links { openExternal(link.url, flags: NSEvent.ModifierFlags(rawValue: link.modifiers)) }
         startUpdates()
     }
 
@@ -565,14 +566,12 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func shutdown() {
         if regularOwner == nil {
-            if commitUpdateAtShutdown {
-                commitUpdateAtShutdown = false
-                updates.commitForShutdown()
-            }
+            updates.commitForShutdown()
             updates.stop()
         }
         onboardingWindow?.close()
         onboardingWindow = nil
+        _ = startup.finishOnboarding()
         windowsBeforeOnboarding.removeAll()
         if let privateWindow { closePrivateWindow(privateWindow) }
         for child in regularChildren {
@@ -598,8 +597,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if updates.restarting {
             confirmQuit { [self] allowed in
                 defer {
-                    commitUpdateAtShutdown = false
-                    updates.restarting = false
+                    updates.endRestart()
                     checkingQuit = false
                 }
                 guard allowed else { completion(false); return }
@@ -611,14 +609,13 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                     return
                 }
                 checkingQuit = true
-                commitUpdateAtShutdown = true
                 completion(true)
                 // Chromium calls shutdown synchronously once it accepts the quit.
-                if commitUpdateAtShutdown { updates.discardRecordedRelease() }
+                if updates.hasUncommittedRelease { updates.discardRecordedRelease() }
             }
             return
         }
-        if smoke?.isFinishing != true && QuitWarning.isEnabled() {
+        if QuitPreference.shouldWarn(enabled: QuitWarning.isEnabled(), finishingSmoke: smoke?.isFinishing == true) {
             let parent = NSApp.keyWindow ?? onboardingWindow ?? window
             if parent?.isVisible == false {
                 parent?.deminiaturize(nil)
@@ -682,8 +679,8 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return
         }
         let root = regularOwner ?? self
-        guard !root.checkingQuit, root.onboardingWindow == nil, updates.canRestart() else { return }
-        updates.restarting = true
+        guard updates.beginRestart(checkingQuit: root.checkingQuit, onboarding: root.startup.showingOnboarding)
+        else { return }
         NSApp.terminate(nil)
     }
 
@@ -987,45 +984,57 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let store = activeBrowser.store
         if menu === spacesMenu {
             menu.items.filter { $0.action == #selector(focusSpace(_:)) }.forEach(menu.removeItem)
-            for (index, command) in BrowserCommand.numberedSpaces.enumerated() {
-                guard let item = shortcutItems[command] else { continue }
-                item.isHidden = !store.workspace.spaces.indices.contains(index)
-                if !item.isHidden {
-                    let space = store.workspace.spaces[index]
-                    item.title = space.name; item.state = space.id == store.space.id ? .on : .off
-                }
-            }
-            for space in store.workspace.spaces.dropFirst(9) {
-                let item = NSMenuItem(title: space.name, action: #selector(focusSpace(_:)), keyEquivalent: "")
-                item.target = self; item.representedObject = space.id; item.state = space.id == store.space.id ? .on : .off
+            let rows = store.workspace.spaceMenuRows
+            updateNumberedMenuItems(BrowserCommand.numberedSpaces, rows: rows)
+            for row in rows.dropFirst(9) {
+                let item = NSMenuItem(title: row.title, action: #selector(focusSpace(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = row.id
+                item.state = row.selected ? .on : .off
                 menu.insertItem(item, at: max(0, menu.numberOfItems - 2))
             }
         } else if menu === profilesMenu {
             menu.removeAllItems()
-            for profile in store.workspace.profiles {
-                let item = NSMenuItem(title: profile.name, action: #selector(assignProfile(_:)), keyEquivalent: "")
-                item.target = self; item.representedObject = ["profile": profile.id, "space": store.space.id]; item.state = profile.id == store.space.profileID ? .on : .off; menu.addItem(item)
+            for row in store.workspace.profileMenuRows(inSpace: store.space.id) {
+                let item = NSMenuItem(title: row.title, action: #selector(assignProfile(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = ["profile": row.id, "space": store.space.id]
+                item.state = row.selected ? .on : .off
+                menu.addItem(item)
             }
         } else if menu === tabListMenu {
             menu.items.filter { $0.action == #selector(focusTab(_:)) }.forEach(menu.removeItem)
-            let ids = store.sidebarTabIDs
-            for (index, command) in BrowserCommand.numberedTabs.enumerated() {
-                guard let item = shortcutItems[command] else { continue }
-                item.isHidden = !ids.indices.contains(index)
-                if !item.isHidden { item.title = store.tab(ids[index])?.displayTitle ?? "Tab"; item.state = ids[index] == store.selectedTab?.id ? .on : .off }
-            }
-            for id in ids.dropFirst(8) {
-                let item = NSMenuItem(title: store.tab(id)?.displayTitle ?? "Tab", action: #selector(focusTab(_:)), keyEquivalent: "")
-                item.target = self; item.representedObject = id; item.state = id == store.selectedTab?.id ? .on : .off
+            let rows = store.workspace.tabMenuRows(inSpace: store.space, selectedTab: store.selectedTab?.id)
+            updateNumberedMenuItems(BrowserCommand.numberedTabs, rows: rows)
+            for row in rows.dropFirst(8) {
+                let item = NSMenuItem(title: row.title, action: #selector(focusTab(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = row.id
+                item.state = row.selected ? .on : .off
                 menu.insertItem(item, at: max(0, menu.numberOfItems - 1))
             }
         } else if menu === recentArchiveMenu {
             menu.removeAllItems()
-            for archived in (store.workspace.archivedTabs ?? []).suffix(12).reversed() {
-                let item = NSMenuItem(title: archived.tab.displayTitle, action: #selector(restoreArchived(_:)), keyEquivalent: "")
-                item.target = self; item.representedObject = archived.id; menu.addItem(item)
+            for row in store.workspace.recentArchiveMenuRows {
+                let item = NSMenuItem(title: row.title, action: #selector(restoreArchived(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = row.id
+                menu.addItem(item)
             }
-            if menu.numberOfItems == 0 { menu.addItem(NSMenuItem(title: "No Archived Tabs", action: nil, keyEquivalent: "")) }
+            if menu.numberOfItems == 0 {
+                menu.addItem(NSMenuItem(title: "No Archived Tabs", action: nil, keyEquivalent: ""))
+            }
+        }
+    }
+
+    private func updateNumberedMenuItems(_ commands: [BrowserCommand], rows: [BrowserMenuRow]) {
+        for (index, command) in commands.enumerated() {
+            guard let item = shortcutItems[command] else { continue }
+            item.isHidden = !rows.indices.contains(index)
+            if !item.isHidden {
+                item.title = rows[index].title
+                item.state = rows[index].selected ? .on : .off
+            }
         }
     }
     @objc private func focusSpace(_ sender: NSMenuItem) {
@@ -1128,67 +1137,71 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         store.setSidebarPosition(store.sidebarPosition == .left ? .right : .left)
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let command = (menuItem.representedObject as? String).flatMap(BrowserCommand.init(rawValue:))
         if onboardingWindow != nil {
-            return menuItem.action == #selector(showOnboarding) || [
-                BrowserCommand.quit.rawValue, BrowserCommand.hideApp.rawValue, BrowserCommand.hideOthers.rawValue,
-            ].contains(menuItem.representedObject as? String ?? "")
+            return menuItem.action == #selector(showOnboarding) || BrowserMenuState.allowsDuringOnboarding(command)
         }
         let browser = activeBrowser
         let store = browser.store
-        if menuItem.action == #selector(openInternalPage(_:)) || menuItem.action == #selector(openExtensionPage(_:)) {
+        let key = NSApp.keyWindow
+        if [#selector(openInternalPage(_:)), #selector(openExtensionPage(_:)), #selector(importWorkspaceLinks)]
+            .contains(menuItem.action)
+        {
             return !store.isPrivate
         }
-        if menuItem.action == #selector(importWorkspaceLinks) { return !store.isPrivate }
-        if menuItem.action == #selector(toggleStayOnTop) { menuItem.state = NSApp.keyWindow?.level == .floating ? .on : .off; return NSApp.keyWindow != nil }
+        if menuItem.action == #selector(toggleStayOnTop) {
+            menuItem.state = key?.level == .floating ? .on : .off
+            return key != nil
+        }
         if [#selector(assignProfile(_:)), #selector(focusSpace(_:)), #selector(focusTab(_:)), #selector(restoreArchived(_:))].contains(menuItem.action) {
-            return NSApp.keyWindow === browser.window && browser.window?.attachedSheet == nil
+            return key === browser.window && browser.window?.attachedSheet == nil
         }
-        if menuItem.action == #selector(moveSidebar) { menuItem.title = store.sidebarPosition == .left ? "Move Sidebar to Right" : "Move Sidebar to Left" }
-        guard let id = menuItem.representedObject as? String, let command = BrowserCommand(rawValue: id) else { return true }
-        if command == .newWindow { return !checkingQuit && regularChildren.count < 32 }
-        if command == .privateWindow { return self.store.engine != nil && !openingPrivateWindow && !checkingQuit }
-        if store.isPrivate && (command.requiresRegularWorkspace || [.glance, .history].contains(command)) {
-            return false
+        if menuItem.action == #selector(moveSidebar) {
+            menuItem.title = store.sidebarPosition == .left ? "Move Sidebar to Right" : "Move Sidebar to Left"
         }
-        if command == .fullscreen { menuItem.title = NSApp.keyWindow?.styleMask.contains(.fullScreen) == true ? "Exit Full Screen" : "Enter Full Screen" }
-        if [.settings, .glance, .openFile, .hideApp, .hideOthers, .quit, .closeWindow, .closeTab, .minimize, .fullscreen, .pasteMatchingStyle].contains(command) { return NSApp.keyWindow != nil }
-        if command == .sharePage { return activeGlances.activeSession?.page?.url != nil || (NSApp.keyWindow === browser.window && store.selectedPage?.url != nil) }
-        if let session = activeGlances.activeSession, activeGlances.handles(command) {
-            if command == .back { return session.page?.canGoBack == true }
-            if command == .forward { return session.page?.canGoForward == true }
-            if command == .stop { return session.page?.loading == true }
-            if command == .resetZoom { return session.page != nil && abs((session.page?.zoomFactor ?? 1) - 1) > 0.001 }
-            return [.closeTab, .newTab, .openLocation].contains(command) || session.page != nil
+        guard let command else { return true }
+        var state = BrowserMenuState()
+        state.isPrivate = store.isPrivate
+        state.hasKeyWindow = key != nil
+        state.browserIsKey = key === browser.window
+        state.browserHasSheet = browser.window?.attachedSheet != nil
+        state.fullScreen = key?.styleMask.contains(.fullScreen) == true
+        state.checkingQuit = checkingQuit
+        state.openingPrivateWindow = openingPrivateWindow
+        state.hasEngine = self.store.engine != nil
+        state.regularWindowCount = regularChildren.count
+        state.page = menuPage(store.selectedPage)
+        if let session = activeGlances.activeSession {
+            state.auxiliary = menuPage(session.page)
+            state.auxiliaryHandlesCommand = activeGlances.handles(command)
         }
-        guard NSApp.keyWindow === browser.window, browser.window?.attachedSheet == nil else { return false }
-        if let index = BrowserCommand.numberedSpaces.firstIndex(of: command) { return store.workspace.spaces.indices.contains(index) }
-        if command == .sidebar { menuItem.title = store.sidebarVisible ? "Hide Sidebar" : "Show Sidebar" }
-        if command == .developerMode {
-            menuItem.state = store.developerMode ? .on : .off
-            return store.selectedTab != nil
-        }
-        if command == .pinTab { menuItem.title = store.selectedTab?.pinned == true ? "Unpin Tab" : "Pin Tab" }
-        if command == .muteTab { menuItem.title = store.selectedTab?.muted == true ? "Unmute Tab" : "Mute Tab" }
-        if command == .stop { return store.selectedPage?.loading == true }
-        if command == .findNext || command == .findPrevious { return store.selectedPage != nil && !store.findQuery.isEmpty }
-        if command == .resetZoom { return store.selectedPage != nil && abs((store.selectedPage?.zoomFactor ?? 1) - 1) > 0.001 }
-        if command == .clearTabs { return store.space.tabs.contains { !$0.pinned && store.pages[$0.id]?.audible != true } }
-        if command == .back { return store.selectedPage?.canGoBack == true }
-        if command == .forward { return store.selectedPage?.canGoForward == true }
-        if command == .reader { return store.canToggleReader }
-        if command == .reopenTab { return store.workspace.archivedTabs?.isEmpty == false }
-        if command == .clearArchive { return store.workspace.archivedTabs?.isEmpty == false }
-        if command == .resetSpacePins { return store.space.tabs.contains(where: \.pinned) }
-        if BrowserCommand.splitPaneCommands.contains(command) {
-            return activeGlances.quickView == nil && store.canControlSplit
-        }
-        if command == .addSplit { return store.canAddSplit }
-        if [.pinTab, .duplicateTab, .muteTab, .copyURL, .copyMarkdown, .copyQuote].contains(command) {
-            return store.selectedTab != nil
-        }
-        if [.resetPin, .replacePin].contains(command) { return store.selectedTab?.pinned == true }
-        if [.find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom, .printPage, .savePage, .developerTools, .console, .inspectElements, .reload, .forceReload, .stop].contains(command) { return store.selectedPage != nil }
-        return true
+        state.spaceCount = store.workspace.spaces.count
+        state.selectedTab = store.selectedTab
+        state.sidebarVisible = store.sidebarVisible
+        state.developerMode = store.developerMode
+        state.findHasQuery = !store.findQuery.isEmpty
+        state.canClear =
+            command == .clearTabs && store.space.tabs.contains { !$0.pinned && store.pages[$0.id]?.audible != true }
+        state.readerAvailable = command == .reader && store.canToggleReader
+        state.hasArchive = store.workspace.archivedTabs?.isEmpty == false
+        state.hasPins = command == .resetSpacePins && store.space.tabs.contains(where: \.pinned)
+        state.canControlSplit = activeGlances.quickView == nil && store.canControlSplit
+        state.canAddSplit = store.canAddSplit
+        let status = state.status(for: command)
+        if let title = status.title { menuItem.title = title }
+        if let checked = status.checked { menuItem.state = checked ? .on : .off }
+        return status.enabled
+    }
+
+    private func menuPage(_ page: AVPage?) -> MenuPageState {
+        var state = MenuPageState()
+        state.exists = page != nil
+        state.hasURL = page?.url != nil
+        state.canGoBack = page?.canGoBack == true
+        state.canGoForward = page?.canGoForward == true
+        state.loading = page?.loading == true
+        state.zoom = page?.zoomFactor ?? 1
+        return state
     }
     @objc private func about() {
         if aboutWindow == nil {

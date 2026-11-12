@@ -10,22 +10,10 @@ struct PageActions: View {
     @State private var extensionPopup: AVExtensionPopup?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var security: AVConnectionSecurity { store.selectedPage?.connectionSecurity ?? .unknown }
-    private var insecure: Bool {
-        security.isInsecure(for: store.selectedPage?.url ?? store.selectedTab?.url)
-    }
-    private var securityTitle: String {
-        switch security {
-        case .secure: "Connection is secure"
-        case .warning: "Connection is not secure"
-        case .dangerous: "Connection is dangerous"
-        default:
-            insecure
-                ? "Connection is not secure"
-                : store.selectedTab?.url.scheme == "chrome"
-                    ? "Aven internal page" : "Connection information unavailable"
-        }
-    }
+    private var presentation: PageActionPresentation { store.pageActionPresentation }
+    private var security: PageSecurity { presentation.security }
+    private var insecure: Bool { presentation.insecure }
+    private var securityTitle: String { presentation.securityTitle }
     private var securitySymbol: String {
         security == .secure ? "lock.fill" : insecure ? "lock.open.fill" : "info.circle"
     }
@@ -41,7 +29,9 @@ struct PageActions: View {
     var body: some View {
         VStack(spacing: 0) {
             if let extensionPopup {
-                ExtensionPopupContent(popup: extensionPopup, dismiss: dismiss)
+                ExtensionPopupContent(popup: extensionPopup) {
+                    if self.extensionPopup === extensionPopup { dismiss() }
+                }.id(ObjectIdentifier(extensionPopup))
             } else {
                 ViewThatFits(in: .vertical) {
                     controls
@@ -78,10 +68,7 @@ struct PageActions: View {
         .onChange(of: transparencyHost) { _, _ in showingTransparency = false }
     }
 
-    private var transparencyHost: String? {
-        guard !store.isPrivate else { return nil }
-        return store.selectedTab.flatMap { SiteTransparencyRule.normalizedHost($0.url.absoluteString) }
-    }
+    private var transparencyHost: String? { presentation.transparencyHost }
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -90,7 +77,7 @@ struct PageActions: View {
             zoom
             extensions
             pageSettings
-            if let url = store.selectedTab?.url, let host = SiteBlockingException.normalizedHost(url.absoluteString) {
+            if let host = presentation.blockingHost {
                 protection(for: host)
             }
             connection
@@ -117,7 +104,7 @@ struct PageActions: View {
 
     private var quickActions: some View {
         HStack(spacing: 2) {
-            if let url = store.selectedTab?.url {
+            if let url = presentation.tabURL {
                 ShareLink(item: url) { quickLabel("Share", symbol: "square.and.arrow.up") }
                     .help("Share Page").accessibilityLabel("Share Page")
             }
@@ -126,7 +113,7 @@ struct PageActions: View {
             quickAction("DevTools", symbol: "curlybraces", help: "Developer Tools", command: .developerTools)
         }
         .padding(4).background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
-        .disabled(store.selectedPage == nil)
+        .disabled(!presentation.hasPage)
     }
 
     private func quickLabel(_ title: String, symbol: String) -> some View {
@@ -157,7 +144,7 @@ struct PageActions: View {
                     Image(systemName: "minus")
                 }
                 .buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Zoom Out").accessibilityLabel("Zoom Out")
-                Button("\(Int(((store.selectedPage?.zoomFactor ?? 1) * 100).rounded()))%") {
+                Button("\(presentation.zoomPercent)%") {
                     store.performCommand(.resetZoom)
                 }
                 .font(.system(size: 12, weight: .medium).monospacedDigit()).frame(width: 50, height: 28)
@@ -169,7 +156,7 @@ struct PageActions: View {
                 }
                 .buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Zoom In").accessibilityLabel("Zoom In")
             }.background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-        }.padding(.horizontal, 6).disabled(store.selectedPage == nil)
+        }.padding(.horizontal, 6).disabled(!presentation.hasPage)
     }
 
     private var extensions: some View {
@@ -202,7 +189,7 @@ struct PageActions: View {
                         .font(.system(size: 11, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 5)
                 }
                 .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
-                .help("Reload Page").accessibilityLabel("Reload Page").disabled(store.selectedPage == nil)
+                .help("Reload Page").accessibilityLabel("Reload Page").disabled(!presentation.hasPage)
             }
         }
         .padding(12).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
@@ -221,12 +208,12 @@ struct PageActions: View {
 
     private var pageSettings: some View {
         VStack(spacing: 2) {
-            row(store.readerArticle?.tabID == store.selectedTab?.id ? "Exit Reader Mode" : "Reader Mode", symbol: "text.page") {
+            row(presentation.readerTitle, symbol: "text.page") {
                 store.toggleReader(); dismiss()
-            }.disabled(!store.canToggleReader)
-            row(store.selectedPage?.meeting == true ? "Float Meeting" : "Picture in Picture", symbol: "pip.enter") {
+            }.disabled(!presentation.canRead)
+            row(presentation.pictureInPictureTitle, symbol: "pip.enter") {
                 store.selectedPage?.perform(.pictureInPicture); dismiss()
-            }.disabled(store.selectedPage == nil)
+            }.disabled(!presentation.hasPage)
             if transparencyHost != nil {
                 Button {
                     showingTransparency = true
@@ -242,7 +229,7 @@ struct PageActions: View {
                 }
             }
             row("Site Settings", symbol: "gearshape", action: siteSettings)
-                .disabled(!["https", "http"].contains(store.selectedTab?.url.scheme ?? ""))
+                .disabled(presentation.siteSettingsAddress == nil)
         }
     }
 
@@ -258,7 +245,7 @@ struct PageActions: View {
 
     private var connection: some View {
         Group {
-            if store.selectedPage?.hasCertificate == true {
+            if presentation.hasCertificate {
                 Button {
                     let page = store.selectedPage
                     dismiss()
@@ -295,9 +282,6 @@ struct PageActions: View {
     private func open(_ address: String) { dismiss(); store.commandBarEditsCurrentTab = false; store.navigate(address) }
 
     private func siteSettings() {
-        guard let url = store.selectedTab?.url else { return }
-        var address = URLComponents(string: "chrome://settings/content/siteDetails")!
-        address.queryItems = [URLQueryItem(name: "site", value: url.absoluteString)]
-        if let target = address.string { open(target) }
+        if let address = presentation.siteSettingsAddress { open(address) }
     }
 }

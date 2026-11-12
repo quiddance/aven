@@ -5,10 +5,7 @@ import SwiftUI
 
 @MainActor
 final class BrowserUpdates: ObservableObject {
-    enum Ready {
-        case staged(PreparedBrowserUpdate)
-        case preview(BrowserReleaseNotes)
-    }
+    typealias Ready = UpdateOffer<PreparedBrowserUpdate, BrowserReleaseNotes>
 
     private static let preferenceKey = "AvenAutomaticallyUpdates"
     private let updater: BrowserUpdater?
@@ -16,8 +13,10 @@ final class BrowserUpdates: ObservableObject {
     private let logger = Logger(subsystem: "dev.aven.browser", category: "Updates")
     private var polling: Task<Void, Never>?
     private var started = false
-    @Published private(set) var ready: Ready?
-    @Published var restarting = false
+    @Published private var interaction = UpdateInteraction<PreparedBrowserUpdate, BrowserReleaseNotes>()
+    var ready: Ready? { interaction.ready }
+    var restarting: Bool { interaction.restarting }
+    var hasUncommittedRelease: Bool { interaction.hasUncommittedRelease }
     @Published var automatic: Bool {
         didSet {
             guard automatic != oldValue else { return }
@@ -42,34 +41,35 @@ final class BrowserUpdates: ObservableObject {
     func stop() {
         polling?.cancel()
         polling = nil
-        ready = nil
+        interaction.ready = nil
     }
 
-    func preview() { ready = .preview(.fixture) }
+    func preview() { interaction.ready = .preview(.fixture) }
 
-    func consumePreview() -> BrowserReleaseNotes? {
-        guard case .preview(let release) = ready else { return nil }
-        ready = nil
-        return release
+    func consumePreview() -> BrowserReleaseNotes? { interaction.consumePreview() }
+
+    func beginRestart(checkingQuit: Bool, onboarding: Bool) -> Bool {
+        switch interaction.beginRestart(checkingQuit: checkingQuit, onboarding: onboarding, available: \.isAvailable) {
+        case .ignore: return false
+        case .refreshOffer:
+            schedule()
+            return false
+        case .terminate: return true
+        }
     }
 
-    func canRestart() -> Bool {
-        guard !restarting, case .staged(let update) = ready else { return false }
-        if update.isAvailable { return true }
-        ready = nil
-        schedule()
-        return false
-    }
+    func endRestart() { interaction.endRestart() }
 
     func recordReleaseForShutdown() throws {
         guard let updater, case .staged(let update) = ready else { return }
         try updater.recordReleaseForShutdown(update)
+        interaction.releaseRecorded()
     }
 
     func discardRecordedRelease() { updater?.discardRecordedRelease() }
 
     func commitForShutdown() {
-        guard let updater, case .staged(let update) = ready else { return }
+        guard interaction.consumeShutdownCommit(), let updater, case .staged(let update) = ready else { return }
         do {
             try update.commitForShutdown()
         } catch {
@@ -96,13 +96,13 @@ final class BrowserUpdates: ObservableObject {
     private func stageAvailableUpdate() async {
         guard let updater, !restarting else { return }
         if case .staged(let update) = ready, update.isAvailable { return }
-        ready = nil
+        interaction.ready = nil
         do {
             guard let offer = try await updater.check() else { return }
             try Task.checkCancellation()
             let staged = try await updater.prepare(offer)
             try Task.checkCancellation()
-            ready = .staged(staged)
+            interaction.ready = .staged(staged)
         } catch {
             if !Task.isCancelled { logger.error("Could not stage Aven update: \(error.localizedDescription)") }
         }

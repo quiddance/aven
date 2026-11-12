@@ -244,7 +244,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func dismissToast(_ id: UUID) {
-        if toast?.id == id { toast = nil }
+        if toast?.matches(id) == true { toast = nil }
     }
 
     public func copyLink(_ id: UUID, format: BrowserCommand = .copyURL) {
@@ -1455,7 +1455,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func refreshProfileSettings(_ id: UUID, changes: [String: Any] = [:], completion: ((Bool) -> Void)? = nil) {
-        guard !isPrivate, let engine else { completion?(false); return }
+        guard !isPrivate, let engine, workspace.profiles.contains(where: { $0.id == id }) else {
+            completion?(false)
+            return
+        }
         engine.profileSettings(id.uuidString, changes: changes) { [weak self] snapshot, failure in
             MainActor.assumeIsolated {
                 guard let self, self.workspace.profiles.contains(where: { $0.id == id }) else { return }

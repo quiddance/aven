@@ -42,13 +42,12 @@ struct SpaceActions: View {
     var body: some View {
         Button("Edit Space…") { edit(.edit, space.id) }
         Menu("Set Profile") {
-            ForEach(store.workspace.profiles) { profile in
+            ForEach(store.workspace.profileMenuRows(inSpace: space.id)) { profile in
                 Toggle(
-                    profile.icon.map { "\($0) \(profile.name)" } ?? profile.name,
+                    profile.icon.map { "\($0) \(profile.title)" } ?? profile.title,
                     isOn: Binding(
-                        get: {
-                            store.workspace.spaces.first { $0.id == space.id }?.profileID == profile.id
-                        }, set: { if $0 { store.assignProfile(profile.id, toSpace: space.id) } }))
+                        get: { profile.selected },
+                        set: { if $0 { store.assignProfile(profile.id, toSpace: space.id) } }))
             }
             Divider()
             Button("New Profile…") { edit(.assignedProfile, space.id) }
@@ -60,11 +59,11 @@ struct SpaceActions: View {
             ForEach(store.workspace.spaces.filter { $0.id != space.id }) { target in
                 Button(target.name) { store.exportSpace(space.id, toSpace: target.id) }
             }
-        }.disabled(store.workspace.spaces.count < 2 || space.tabs.isEmpty)
+        }.disabled(!store.workspace.canExportSpace(space))
         Divider()
         Button("Manage Spaces…") { store.spacesManagerPresented = true }
         Divider()
-        Button("Delete Space") { remove(space) }.disabled(store.workspace.spaces.count < 2)
+        Button("Delete Space") { remove(space) }.disabled(!store.workspace.canDeleteSpace)
     }
 }
 
@@ -118,7 +117,7 @@ struct SpaceSettings: View {
         _profileID = State(initialValue: space.profileID)
     }
 
-    private var validName: Bool { !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var validName: Bool { !BrowserEditorInput.name(name).isEmpty }
 
     var body: some View { creationForm }
 

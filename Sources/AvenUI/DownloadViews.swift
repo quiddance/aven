@@ -65,7 +65,7 @@ struct DownloadList: View {
                     if !downloads.filter.query.isEmpty { Button { downloads.filter.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(AvenButtonStyle(layout: .icon(28))).accessibilityLabel("Clear Search") }
                 }.padding(.horizontal, 13).frame(height: 42).background(.primary.opacity(0.075), in: RoundedRectangle(cornerRadius: 13))
                 Menu {
-                    Button("All Downloads") { var filter = DownloadFilter(); filter.query = downloads.filter.query; filter.mediaOnly = media; downloads.filter = filter }
+                    Button("All Downloads") { downloads.filter = downloads.filter.resetting(mediaOnly: media) }
                     Divider()
                     Menu("Profile") {
                         Toggle("All Profiles", isOn: Binding(get: { downloads.filter.profile == nil }, set: { if $0 { downloads.filter.profile = nil } }))
@@ -73,12 +73,16 @@ struct DownloadList: View {
                     }
                     Menu("Status") {
                         Toggle("All States", isOn: Binding(get: { downloads.filter.state == nil }, set: { if $0 { downloads.filter.state = nil } }))
-                        ForEach([DownloadState.running,.complete,.cancelled,.interrupted], id: \.rawValue) { state in
-                            Toggle(statusName(state), isOn: Binding(get: { downloads.filter.state == state }, set: { if $0 { downloads.filter.state = state } }))
+                        ForEach(DownloadState.allCases, id: \.rawValue) { state in
+                            Toggle(
+                                state.title,
+                                isOn: Binding(
+                                    get: { downloads.filter.state == state },
+                                    set: { if $0 { downloads.filter.state = state } }))
                         }
                     }
                     Menu("File Type") {
-                        ForEach(DownloadKind.allCases.filter { !media || [.all,.image,.video,.audio].contains($0) }, id: \.rawValue) { kind in
+                        ForEach(DownloadKind.visible(mediaOnly: media), id: \.rawValue) { kind in
                             Toggle(kind == .all ? "All Types" : kind.rawValue.capitalized, isOn: Binding(get: { downloads.filter.kind == kind }, set: { if $0 { downloads.filter.kind = kind } }))
                         }
                     }
@@ -114,8 +118,13 @@ struct DownloadList: View {
                 } else {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(downloads.items.enumerated()), id: \.element.id) { index, item in
-                            if index == 0 || !Calendar.current.isDate(item.started, inSameDayAs: downloads.items[index - 1].started) {
-                                Text(day(item.started)).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 20).padding(.bottom, 8).padding(.leading, 8)
+                            if index == 0
+                                || !Calendar.current.isDate(
+                                    item.started, inSameDayAs: downloads.items[index - 1].started)
+                            {
+                                Text(DownloadPresentation.day(item.started)).font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.secondary).padding(.top, 20).padding(.bottom, 8).padding(
+                                        .leading, 8)
                             }
                             DownloadRow(store: store, item: item, selected: downloads.selection?.id == item.id, select: { downloads.select(item) }).onAppear { loadAfter(item) }
                         }
@@ -125,13 +134,9 @@ struct DownloadList: View {
             }.scrollIndicators(.hidden)
         }.onAppear { configure() }.onChange(of: media) { configure() }
     }
-    private func configure() { downloads.filter.mediaOnly = media; if media && ![.all,.image,.video,.audio].contains(downloads.filter.kind) { downloads.filter.kind = .all } }
-    private func loadAfter(_ item: DownloadRecord) { if downloads.items.suffix(12).contains(where: { $0.id == item.id }) { downloads.loadMore() } }
-    private func statusName(_ state: DownloadState) -> String { switch state { case .running: "In Progress"; case .complete: "Completed"; case .cancelled: "Cancelled"; case .interrupted: "Interrupted" } }
-    private func day(_ date: Date) -> String {
-        if Calendar.current.isDateInToday(date) { return "Today" }
-        if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
-        return date.formatted(date: .abbreviated, time: .omitted)
+    private func configure() { downloads.filter.configure(mediaOnly: media) }
+    private func loadAfter(_ item: DownloadRecord) {
+        if DownloadPresentation.shouldLoadMore(item.id, tail: downloads.items.lazy.map(\.id)) { downloads.loadMore() }
     }
 }
 
@@ -143,21 +148,15 @@ struct DownloadRow: View {
     var select: (() -> Void)?
     @State private var hovered = false
     private var detail: String {
-        if item.blocked { return "Blocked by Chromium’s download protection" }
-        if item.state == .cancelled { return "Cancelled" }
-        if item.state == .interrupted { return "Interrupted" }
-        if item.state == .running {
-            let received = ByteCountFormatter.string(fromByteCount: item.received, countStyle: .file)
-            let total = item.total > 0 ? " of " + ByteCountFormatter.string(fromByteCount: item.total, countStyle: .file) : ""
-            return (item.paused ? "Paused · " : "") + received + total
-        }
-        let type = UTType(filenameExtension: URL(fileURLWithPath: item.path).pathExtension)?.localizedDescription ?? item.kind.rawValue.capitalized
-        return type + (item.host.isEmpty ? "" : " from " + item.host)
+        let type =
+            UTType(filenameExtension: URL(fileURLWithPath: item.path).pathExtension)?.localizedDescription
+            ?? item.kind.rawValue.capitalized
+        return item.presentation.detail(received: item.received, total: item.total, type: type, host: item.host)
     }
     var body: some View {
         row.contextMenu { DownloadActions(store: store, item: item) }
             .accessibilityElement(children: .contain).accessibilityLabel(item.name + ", " + detail)
-            .accessibilityAddTraits(select != nil || item.state == .complete && !item.blocked ? .isButton : [])
+            .accessibilityAddTraits(select != nil || item.presentation.canOpen ? .isButton : [])
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityAction { activate() }
     }
@@ -171,10 +170,21 @@ struct DownloadRow: View {
             }
             Spacer(minLength: 0)
             if hovered {
-                if item.state == .running || item.canResume {
-                    Button { store.downloadAction(item.paused || item.state == .interrupted ? "resume" : "pause", item: item) } label: { Image(systemName: item.paused || item.state == .interrupted ? "play.fill" : "pause.fill") }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help(item.paused ? "Resume" : "Pause")
-                } else if item.state == .complete && !item.blocked {
-                    Button { store.downloadAction("reveal", item: item) } label: { Image(systemName: "magnifyingglass") }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Show in Finder")
+                switch item.presentation.rowControl {
+                case .playback(let action, let resumes):
+                    Button {
+                        store.downloadAction(action, item: item)
+                    } label: {
+                        Image(systemName: resumes ? "play.fill" : "pause.fill")
+                    }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help(item.paused ? "Resume" : "Pause")
+                case .reveal:
+                    Button {
+                        store.downloadAction("reveal", item: item)
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Show in Finder")
+                case .none:
+                    EmptyView()
                 }
             }
         }.padding(.horizontal, 9).frame(height: item.state == .running ? 65 : 55)
@@ -183,8 +193,7 @@ struct DownloadRow: View {
             .animation(.easeOut(duration: 0.14), value: hovered)
     }
     private func activate() {
-        if let select { select() }
-        else if item.state == .complete && !item.blocked { store.downloadAction("open", item: item) }
+        if let select { select() } else if item.presentation.canOpen { store.downloadAction("open", item: item) }
     }
 }
 
@@ -192,7 +201,7 @@ private struct DownloadActions: View {
     @ObservedObject var store: AvenStore
     let item: DownloadRecord
     var body: some View {
-        if item.state == .complete && !item.blocked {
+        if item.presentation.canOpen {
             Button("Open") { store.downloadAction("open", item: item) }
             Button("Show in Finder") { store.downloadAction("reveal", item: item) }
         }
@@ -264,5 +273,11 @@ private struct DownloadLandingPad: NSViewRepresentable {
             CATransaction.begin(); CATransaction.setCompletionBlock { overlay.removeFromSuperview() }
             layer.add(group, forKey: "AvenDownloadFlight"); CATransaction.commit()
         }
+    }
+}
+
+extension DownloadRecord {
+    var presentation: DownloadPresentation {
+        DownloadPresentation(state: state, blocked: blocked, paused: paused, canResume: canResume)
     }
 }

@@ -2,76 +2,17 @@ import AppKit
 import AvenKit
 import SwiftUI
 
-private enum ShortcutCategory: String, CaseIterable {
-    case windows = "Windows & App"
-    case tabs = "Tabs & Pins"
-    case spaces = "Spaces & Profiles"
-    case splits = "Split View"
-    case navigation = "Navigation"
-    case page = "Page Tools"
-    case library = "Sidebar & Library"
-    case editing = "Editing & Clipboard"
-
-    init(_ command: BrowserCommand) {
-        switch command {
-        case .newWindow, .closeWindow, .privateWindow, .settings, .glance, .minimize, .fullscreen, .hideApp, .hideOthers, .quit:
-            self = .windows
-        case .newTab, .closeTab, .reopenTab, .nextTab, .previousTab, .recentTab, .previousRecentTab,
-            .closeRecentTab, .tab1, .tab2, .tab3, .tab4, .tab5, .tab6, .tab7, .tab8, .lastTab,
-            .pinTab, .resetPin, .replacePin, .newFolder, .duplicateTab, .muteTab, .clearTabs:
-            self = .tabs
-        case .newSpace, .newProfile, .editSpace, .spaceTheme, .spaceIcon, .resetSpacePins, .nextSpace,
-            .previousSpace, .space1, .space2, .space3, .space4, .space5, .space6, .space7, .space8, .space9,
-            .spaces:
-            self = .spaces
-        case .addSplit, .moveSplitLeft, .moveSplitRight, .moveSplitUp, .moveSplitDown, .rotateSplits, .closeSplit:
-            self = .splits
-        case .openLocation, .openFile, .newDocument, .back, .forward, .reload, .forceReload, .stop:
-            self = .navigation
-        case .sharePage, .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
-            .viewSource, .reader, .printPage, .savePage, .developerMode, .developerTools, .console, .inspectElements:
-            self = .page
-        case .sidebar, .library, .downloads, .media, .archive, .clearArchive, .history, .dismissFeature:
-            self = .library
-        case .undo, .redo, .cut, .copy, .paste, .pasteMatchingStyle, .selectAll, .copyURL,
-            .copyMarkdown, .copyQuote, .pasteAsTab:
-            self = .editing
-        }
-    }
-}
-
 struct ShortcutSettings: View {
     @ObservedObject var store: AvenStore
     @Environment(\.colorScheme) private var colorScheme
     @State private var query = ""
 
-    private func title(_ command: BrowserCommand) -> String {
-        if let index = BrowserCommand.numberedSpaces.firstIndex(of: command),
-            store.workspace.spaces.indices.contains(index)
-        {
-            return "Go to “\(store.workspace.spaces[index].name)”"
-        }
-        return command.title
-    }
+    private func title(_ command: BrowserCommand) -> String { store.workspace.shortcutTitle(command) }
 
     var body: some View {
         let bindings = ShortcutCatalog.resolve(store.workspace.shortcutOverrides)
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = BrowserCommand.allCases.filter { command in
-            if BrowserCommand.legacySpaceEditorCommands.contains(command),
-                store.workspace.shortcutOverrides?[command.rawValue]?.binding == nil
-            {
-                return false
-            }
-            if let index = BrowserCommand.numberedSpaces.firstIndex(of: command),
-                !store.workspace.spaces.indices.contains(index)
-            {
-                return false
-            }
-            return search.isEmpty || title(command).localizedCaseInsensitiveContains(search)
-                || ShortcutCategory(command).rawValue.localizedCaseInsensitiveContains(search)
-                || bindings[command]?.contains(where: { $0.display.localizedCaseInsensitiveContains(search) }) == true
-        }
+        let matches = store.workspace.matchingShortcuts(search, bindings: bindings, display: \.display)
         let groups = Dictionary(grouping: matches, by: ShortcutCategory.init)
 
         VStack(alignment: .leading, spacing: 12) {

@@ -801,7 +801,8 @@ private struct TabContextMenu: View {
         Button(tab.muted == true ? "Unmute" : "Mute") { store.toggleMute(tab.id) }
         if tab.pinned {
             Menu("Edit Pinned Page") {
-                Button("Replace Pinned URL with Current") { store.replacePinnedURL(tab.id) }.disabled((tab.pinnedURL ?? tab.url) == tab.url)
+                Button("Replace Pinned URL with Current") { store.replacePinnedURL(tab.id) }.disabled(
+                    !tab.canReplacePinnedURL)
                 Button("Edit…") { edit(.address(tab.id)) }
             }
         }
@@ -812,7 +813,7 @@ private struct TabContextMenu: View {
             Button("Show in New Window") { showInNewWindow(tab.id) }
         }
         if !store.isPrivate {
-            if let host = WebsiteProfile.host(of: tab.url), WebsiteProfile.allowsAssignment(for: host) {
+            if let host = tab.assignableWebsiteHost {
                 Picker(
                     "Website Profile",
                     selection: Binding(
@@ -896,7 +897,8 @@ struct TabEditor: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save", action: save).keyboardShortcut(.defaultAction).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Save", action: save).keyboardShortcut(.defaultAction).disabled(
+                    BrowserEditorInput.name(text).isEmpty)
             }
         }.padding(26).frame(width: 350)
     }
@@ -904,7 +906,7 @@ struct TabEditor: View {
         switch edit {
         case .icon(let id): store.setTabIcon(id, icon: text)
         case .address(let id):
-            guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)), NavigationInput.isAllowed(url) else {
+            guard BrowserEditorInput.pinnedURL(text) != nil else {
                 validation = "Enter a valid browser address."; return
             }
             store.editPinnedURL(id, address: text)

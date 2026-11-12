@@ -94,7 +94,7 @@ struct SiteAppearanceControls: View {
                         store.removeSiteTransparency(host)
                     }
                 }
-                .disabled(!store.preferences.siteTransparencyRules.contains { $0.host == host })
+                .disabled(store.preferences.customTransparencyRule(for: host) == nil)
             }.font(.system(size: 11, weight: .medium)).padding(.horizontal, 4)
             Text("Changes apply immediately and are saved for this site.")
                 .font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 4)

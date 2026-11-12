@@ -7,20 +7,16 @@ struct PermissionSiteButton: View {
     var request: AVPermissionRequest?
     var actionsPresented = false
     var openActions: (() -> Void)?
-    @State private var openedRequest: ObjectIdentifier?
-    @State private var answeredRequest: ObjectIdentifier?
+    @State private var prompt = PermissionPromptState<ObjectIdentifier>()
     @State private var keyWindow = false
 
     var body: some View {
         let id = request.map(ObjectIdentifier.init)
         let presented = Binding(
-            get: {
-                guard let id, id != answeredRequest else { return false }
-                return keyWindow && (request?.quiet == false || id == openedRequest)
-            },
+            get: { prompt.presented(id, quiet: request?.quiet != false, keyWindow: keyWindow) },
             set: { if !$0, let request { answer(.dismiss, request: request) } })
         Button {
-            if let id { openedRequest = id } else { openActions?() }
+            if let id { prompt.open(id) } else { openActions?() }
         } label: {
             Image(systemName: "slider.horizontal.3")
                 .foregroundStyle(request == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
@@ -34,10 +30,7 @@ struct PermissionSiteButton: View {
                 permissionPanel(request).id(id).onAppear { request.markShown() }
             }
         }
-        .onChange(of: id) {
-            openedRequest = nil
-            answeredRequest = nil
-        }
+        .onChange(of: id, initial: true) { prompt.observe(id) }
         .modifier(SidebarSecondaryControl(presented: actionsPresented || request != nil))
     }
 
@@ -72,8 +65,7 @@ struct PermissionSiteButton: View {
 
     private func answer(_ decision: AVPermissionDecision, request: AVPermissionRequest) {
         let id = ObjectIdentifier(request)
-        guard id != answeredRequest else { return }
-        answeredRequest = id
+        guard prompt.answer(id, once: decision == .allowOnce, allowsOnce: request.allowsOnce) else { return }
         request.respond(decision)
     }
 }
