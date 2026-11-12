@@ -100,7 +100,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     private let shared: AvenStore?
     var engineOwner: AvenStore { shared ?? self }
     private var canPersist = true
-    var profilesImporting = Set<UUID>()
+    var profilesImporting = ProfileImportActivity()
 
     public init(
         engine: AVEngine?, stateURL: URL? = nil, pasteboard: NSPasteboard = .general,
@@ -1465,18 +1465,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 if let failure { self.error = failure; completion?(false); return }
                 guard let snapshot else { completion?(false); return }
                 self.engineProfileSettings[id] = snapshot
-                self.updateProfilePreferences(id) { preferences in
-                    if let keyword = snapshot["searchKeyword"] as? String,
-                        let provider = SearchEngine.allCases.first(where: {
-                            $0.keyword == keyword || keyword.hasSuffix("." + $0.keyword)
-                        })
-                    {
-                        preferences.searchEngine = provider
-                    }
-                    if let suggestions = snapshot["searchSuggestions"] as? Bool {
-                        preferences.suggestions = suggestions
-                    }
-                }
+                let preferences = CanonicalProfilePreferences(snapshot)
+                self.updateProfilePreferences(id, preferences.apply(to:))
                 completion?(true)
             }
         }

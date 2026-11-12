@@ -26,6 +26,11 @@ public struct SiteBlockingException: Codable, Equatable, Identifiable, Sendable 
         else { return nil }
         return normalized
     }
+
+    package func normalized() throws -> Self {
+        guard let host = Self.normalizedHost(host) else { throw WorkspaceError.invalid }
+        return Self(host: host, allowAds: allowAds, allowTrackers: allowTrackers)
+    }
 }
 
 public struct ContentBlockingPreferences: Codable, Equatable, Sendable {
@@ -52,6 +57,22 @@ public struct ContentBlockingPreferences: Codable, Equatable, Sendable {
 
     public func exception(for host: String) -> SiteBlockingException {
         exceptions.first { $0.host == host } ?? SiteBlockingException(host: host)
+    }
+
+    package mutating func replaceException(_ rule: SiteBlockingException) {
+        removeException(rule.host)
+        if rule.allowAds || rule.allowTrackers { exceptions.append(rule) }
+    }
+
+    package mutating func removeException(_ host: String) {
+        exceptions.removeAll { $0.host == host }
+    }
+
+    package var engineExceptions: [String: Int] {
+        Dictionary(
+            uniqueKeysWithValues: exceptions.map {
+                ($0.host, ($0.allowAds ? 1 : 0) | ($0.allowTrackers ? 2 : 0))
+            })
     }
 
     package func newException(for host: String) -> SiteBlockingException? {

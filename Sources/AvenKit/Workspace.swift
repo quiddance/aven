@@ -16,26 +16,15 @@ package typealias TabNavigation = AvenCore.TabNavigation
 extension Workspace {
     public static func load(from url: URL, migrateURLCredentials: Bool = false) throws -> Workspace {
         guard FileManager.default.fileExists(atPath: url.path) else { return Workspace() }
-        var workspace = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: url))
-        let changed = workspace.removeURLCredentials()
-        try workspace.validate()
+        let (workspace, changed) = try WorkspaceSnapshot.decode(Data(contentsOf: url))
         // Keep the sanitized workspace usable if the original file cannot be rewritten.
         if changed && migrateURLCredentials { try? workspace.save(to: url) }
         return workspace
     }
 
     public func save(to url: URL, includeSessionHistory: Bool = true) throws {
-        var workspace = self
-        workspace.removeURLCredentials()
-        try workspace.validate()
+        let data = try WorkspaceSnapshot.encode(self, includeSessionHistory: includeSessionHistory)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !includeSessionHistory {
-            workspace.tabNavigation = nil
-            workspace.regularWindowStates = nil
-            workspace.primaryWindowFrame = nil
-            workspace.primaryWindowHidden = nil
-        }
-        let data = try JSONEncoder().encode(workspace)
         try data.write(to: url, options: .atomic)
     }
 }

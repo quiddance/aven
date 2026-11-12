@@ -1,3 +1,4 @@
+import AvenCore
 import Foundation
 import CSQLite
 
@@ -73,27 +74,38 @@ public actor DownloadIndex {
             for record in records {
                 let old = try db.statement("SELECT engine_path,path,bookmark,identity FROM downloads WHERE id=?", [.text(record.id)])
                 let exists = sqlite3_step(old) == SQLITE_ROW
-                let unchanged = exists && text(old, 0) == record.path
-                let path = unchanged ? text(old, 1) : record.path
-                var bookmark = unchanged ? data(old, 2) : nil
-                var identity = unchanged ? optionalText(old, 3) : nil
+                var file = DownloadFileReference.forEnginePath(
+                    record.path, previousEnginePath: exists ? text(old, 0) : nil,
+                    resolved: exists
+                        ? DownloadFileReference(
+                            path: text(old, 1), bookmark: data(old, 2), identity: optionalText(old, 3)) : nil)
                 sqlite3_finalize(old)
-                let url = URL(fileURLWithPath: path)
-                let current = path.isEmpty ? nil : Self.identity(url)
-                if record.state == .complete, identity == nil, let current {
-                    identity = current
-                    bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+                let url = URL(fileURLWithPath: file.path)
+                let current = file.path.isEmpty ? nil : Self.identity(url)
+                if record.state == .complete, file.identity == nil, let current {
+                    file.identity = current
+                    file.bookmark = try? url.bookmarkData(
+                        options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
                 }
-                let available = record.state != .complete || record.blocked || (current != nil && current == identity)
-                let name = record.state == .complete && available && !path.isEmpty ? url.lastPathComponent : record.name
-                var displayed = record; displayed.path = path; displayed.name = name
-                try db.write("""
-                INSERT INTO downloads(id,profile,name,source,kind,state,started,path,engine_path,bookmark,identity,available,payload)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                profile=excluded.profile,name=excluded.name,source=excluded.source,kind=excluded.kind,state=excluded.state,
-                started=excluded.started,path=excluded.path,engine_path=excluded.engine_path,bookmark=excluded.bookmark,
-                identity=excluded.identity,available=excluded.available,payload=excluded.payload
-                """, [.text(record.id),.text(record.profile.uuidString),.text(name),.text(record.source),.text(displayed.kind.rawValue),.integer(Int64(record.state.rawValue)),.number(record.started.timeIntervalSince1970),.text(path),.text(record.path),bookmark.map(SQLValue.data) ?? .null,identity.map(SQLValue.text) ?? .null,.integer(available ? 1 : 0),.data(try JSONEncoder().encode(record))])
+                let available = file.available(for: record, currentIdentity: current)
+                let name =
+                    record.state == .complete && available && !file.path.isEmpty ? url.lastPathComponent : record.name
+                var displayed = record; displayed.path = file.path; displayed.name = name
+                try db.write(
+                    """
+                    INSERT INTO downloads(id,profile,name,source,kind,state,started,path,engine_path,bookmark,identity,available,payload)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                    profile=excluded.profile,name=excluded.name,source=excluded.source,kind=excluded.kind,state=excluded.state,
+                    started=excluded.started,path=excluded.path,engine_path=excluded.engine_path,bookmark=excluded.bookmark,
+                    identity=excluded.identity,available=excluded.available,payload=excluded.payload
+                    """,
+                    [
+                        .text(record.id), .text(record.profile.uuidString), .text(name), .text(record.source),
+                        .text(displayed.kind.rawValue), .integer(Int64(record.state.rawValue)),
+                        .number(record.started.timeIntervalSince1970), .text(file.path), .text(record.path),
+                        file.bookmark.map(SQLValue.data) ?? .null, file.identity.map(SQLValue.text) ?? .null,
+                        .integer(available ? 1 : 0), .data(try JSONEncoder().encode(record)),
+                    ])
             }
             try db.execute("COMMIT")
         } catch { try? db.execute("ROLLBACK"); throw error }
@@ -101,10 +113,9 @@ public actor DownloadIndex {
     public func remove(_ id: String) throws { try db.write("DELETE FROM downloads WHERE id=?", [.text(id)]) }
     public func search(_ filter: DownloadFilter, before: DownloadRecord? = nil, limit: Int = pageSize) throws -> [DownloadRecord] {
         var predicates = ["d.available=1"], values: [SQLValue] = []
-        let terms = filter.query.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-        if !terms.isEmpty {
+        if let expression = filter.searchExpression {
             predicates.append("d.rowid IN (SELECT rowid FROM download_search WHERE download_search MATCH ?)")
-            values.append(.text(terms.map { "\"\($0)\"*" }.joined(separator: " AND ")))
+            values.append(.text(expression))
         }
         if filter.mediaOnly { predicates.append("d.kind IN ('image','video','audio')") }
         else { predicates.append("d.id NOT LIKE 'capture:%'") }
@@ -138,24 +149,45 @@ public actor DownloadIndex {
     }
     public func reconcile() async throws {
         let statement = try db.statement("SELECT id,path,bookmark,identity,payload FROM downloads WHERE state=1")
-        var changes: [(String,String,Data?,String?,DownloadRecord)] = []
+        var changes: [(String, DownloadFileReference, DownloadRecord)] = []
         while sqlite3_step(statement) == SQLITE_ROW {
-            guard let payload = data(statement, 4), let record = try? JSONDecoder().decode(DownloadRecord.self, from: payload), !record.blocked else { continue }
-            changes.append((text(statement, 0),text(statement, 1),data(statement, 2),optionalText(statement, 3),record))
+            guard let payload = data(statement, 4),
+                let record = try? JSONDecoder().decode(DownloadRecord.self, from: payload), !record.blocked
+            else { continue }
+            let file = DownloadFileReference(
+                path: text(statement, 1), bookmark: data(statement, 2), identity: optionalText(statement, 3))
+            changes.append((text(statement, 0), file, record))
         }
         sqlite3_finalize(statement)
         for start in stride(from: 0, to: changes.count, by: 128) {
             try Task.checkCancellation()
             try db.execute("BEGIN IMMEDIATE")
             do {
-                for (id, path, bookmark, identity, record) in changes[start..<min(start + 128, changes.count)] {
-                    var url = URL(fileURLWithPath: path), stale = false
-                    if let bookmark, let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI,.withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale), Self.identity(resolved) == identity { url = resolved }
-                    let current = path.isEmpty ? nil : Self.identity(url)
-                    let available = current != nil && (identity == nil || current == identity)
-                    let refreshed = available ? (try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)) : bookmark
+                for (id, file, record) in changes[start..<min(start + 128, changes.count)] {
+                    var url = URL(fileURLWithPath: file.path), stale = false
+                    if let bookmark = file.bookmark,
+                        let resolved = try? URL(
+                            resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting], relativeTo: nil,
+                            bookmarkDataIsStale: &stale), Self.identity(resolved) == file.identity
+                    {
+                        url = resolved
+                    }
+                    let current = file.path.isEmpty ? nil : Self.identity(url)
+                    let available = file.canReconcile(currentIdentity: current)
+                    let refreshed =
+                        available
+                        ? (try? url.bookmarkData(
+                            options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil))
+                        : file.bookmark
                     var displayed = record; displayed.path = url.path; displayed.name = url.lastPathComponent
-                    try db.write("UPDATE downloads SET path=?,name=?,kind=?,bookmark=?,identity=?,available=? WHERE id=? AND path=?", [.text(url.path),.text(url.lastPathComponent),.text(displayed.kind.rawValue),refreshed.map(SQLValue.data) ?? .null,(identity ?? current).map(SQLValue.text) ?? .null,.integer(available ? 1 : 0),.text(id),.text(path)])
+                    try db.write(
+                        "UPDATE downloads SET path=?,name=?,kind=?,bookmark=?,identity=?,available=? WHERE id=? AND path=?",
+                        [
+                            .text(url.path), .text(url.lastPathComponent), .text(displayed.kind.rawValue),
+                            refreshed.map(SQLValue.data) ?? .null,
+                            (file.identity ?? current).map(SQLValue.text) ?? .null, .integer(available ? 1 : 0),
+                            .text(id), .text(file.path),
+                        ])
                 }
                 try db.execute("COMMIT")
             } catch { try? db.execute("ROLLBACK"); throw error }

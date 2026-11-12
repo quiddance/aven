@@ -1,3 +1,4 @@
+import AvenCore
 import Darwin
 import Foundation
 
@@ -104,46 +105,17 @@ public struct LocalBrowserImport: Sendable {
     }
 
     private static func chromiumProfile(_ root: URL) -> URL {
-        let state = root.appendingPathComponent("Local State")
-        if let data = try? read(state, limit: 8 * 1024 * 1024),
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let profile = json["profile"] as? [String: Any],
-            let name = profile["last_used"] as? String,
-            name == "Default" || (name.hasPrefix("Profile ") && Int(name.dropFirst(8)) != nil)
-        {
-            return root.appendingPathComponent(name)
-        }
-        return root.appendingPathComponent("Default")
+        let data = try? read(root.appendingPathComponent("Local State"), limit: 8 * 1024 * 1024)
+        return root.appendingPathComponent(BrowserProfileSelection.chromium(data))
     }
 
     private static func geckoProfile(_ root: URL) -> URL? {
         let profileDirectory = root.appendingPathComponent("Profiles")
-        if let data = try? read(root.appendingPathComponent("profiles.ini"), limit: 256 * 1024),
-            let text = String(data: data, encoding: .utf8)
-        {
-            var section = ""
-            var sections = [String: [String: String]]()
-            for line in text.split(whereSeparator: \.isNewline) {
-                if line.first == "[", line.last == "]" {
-                    section = String(line.dropFirst().dropLast())
-                } else {
-                    let pair = line.split(separator: "=", maxSplits: 1)
-                    if pair.count == 2 { sections[section, default: [:]][String(pair[0])] = String(pair[1]) }
-                }
-            }
-            let installs = Set(sections.filter { $0.key.hasPrefix("Install") }.values.compactMap { $0["Default"] })
-            let defaults = Set(
-                sections.filter {
-                    $0.key.hasPrefix("Profile") && $0.value["IsRelative"] == "1" && $0.value["Default"] == "1"
-                }.values.compactMap { $0["Path"] })
-            let path = installs.count == 1 ? installs.first : (defaults.count == 1 ? defaults.first : nil)
-            if let path, path.hasPrefix("Profiles/") {
-                let name = String(path.dropFirst(9))
-                if !name.isEmpty, name != ".", name != "..", !name.contains("/") {
-                    return profileDirectory.appendingPathComponent(name)
-                }
-            }
-            if !installs.isEmpty || !defaults.isEmpty { return nil }
+        let data = try? read(root.appendingPathComponent("profiles.ini"), limit: 256 * 1024)
+        switch BrowserProfileSelection.gecko(data) {
+        case .named(let name): return profileDirectory.appendingPathComponent(name)
+        case .ambiguous: return nil
+        case .fallback: break
         }
         // A lone standard profile is unambiguous even if Gecko has not recorded a default.
         guard profileDirectory.resolvingSymlinksInPath().path == profileDirectory.standardizedFileURL.path else {
@@ -160,76 +132,18 @@ public struct LocalBrowserImport: Sendable {
         switch source {
         case .chrome, .arc:
             let data = try Self.read(file, limit: Self.bookmarksLimit)
-            let document = try JSONDecoder().decode(ChromiumBookmarks.self, from: data)
-            return try BookmarkImport { collect in
-                func visit(_ node: ChromiumBookmarks.Node, path: [String]) throws {
-                    guard path.count < 32 else { throw WorkspaceMigrationError.invalidBookmarks }
-                    if node.type == "url", let url = node.url {
-                        try collect(url, node.name, path)
-                    } else if node.type == "folder" {
-                        for child in node.children ?? [] { try visit(child, path: path + [node.name]) }
-                    }
-                }
-                for root in [document.roots.bookmarkBar, document.roots.other, document.roots.synced].compactMap({ $0 })
-                {
-                    try visit(root, path: [])
-                }
-            }
+            return try BookmarkImport.chromium(data)
         case .safari:
             let data = try Self.read(file, limit: Self.bookmarksLimit)
-            guard let root = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
-            else { throw WorkspaceMigrationError.invalidBookmarks }
-            return try BookmarkImport { collect in
-                func visit(_ node: [String: Any], path: [String], depth: Int) throws {
-                    guard depth < 32 else { throw WorkspaceMigrationError.invalidBookmarks }
-                    if let url = node["URLString"] as? String {
-                        let title = (node["URIDictionary"] as? [String: Any])?["title"] as? String ?? ""
-                        try collect(url, title, path)
-                    } else if let children = node["Children"] as? [[String: Any]] {
-                        let folder = node["Title"] as? String
-                        let next = folder.map { path + [$0] } ?? path
-                        for child in children { try visit(child, path: next, depth: depth + 1) }
-                    }
-                }
-                try visit(root, path: [], depth: 0)
-            }
+            return try BookmarkImport.safari(data)
         case .firefox, .zen:
             return try Self.geckoBookmarks(file)
         }
     }
 
-    private struct ChromiumBookmarks: Decodable {
-        struct Roots: Decodable {
-            let bookmarkBar: Node?
-            let other: Node?
-            let synced: Node?
-
-            private enum CodingKeys: String, CodingKey {
-                case bookmarkBar = "bookmark_bar"
-                case other, synced
-            }
-        }
-
-        struct Node: Decodable {
-            let type: String
-            let name: String
-            let url: String?
-            let children: [Node]?
-        }
-        let roots: Roots
-    }
-
-    private struct GeckoBookmark {
-        let id: Int64
-        let title: String
-        let url: String?
-    }
-
     private static func geckoBookmarks(_ file: URL) throws -> BookmarkImport {
         let database = try ImportDatabase(file, live: true)
-        var children = [Int64: [GeckoBookmark]]()
-        var roots = [GeckoBookmark]()
-        var count = 0
+        var bookmarks = [BookmarkImport.GeckoBookmark]()
         try database.read(
             """
             SELECT b.id, b.parent, b.guid, b.title, p.url FROM moz_bookmarks b
@@ -238,25 +152,12 @@ public struct LocalBrowserImport: Sendable {
             ORDER BY b.parent, b.position LIMIT 20001
             """
         ) { row in
-            count += 1
-            guard count <= 20_000 else { throw WorkspaceMigrationError.oversizedFile }
-            let item = GeckoBookmark(id: row.integer(0), title: row.text(3) ?? "", url: row.text(4))
-            if let guid = row.text(2), ["toolbar_____", "menu________", "unfiled_____", "mobile______"].contains(guid) {
-                roots.append(item)
-            }
-            children[row.integer(1), default: []].append(item)
+            guard bookmarks.count < 20_000 else { throw WorkspaceMigrationError.oversizedFile }
+            bookmarks.append(
+                .init(
+                    id: row.integer(0), parent: row.integer(1), title: row.text(3) ?? "", url: row.text(4),
+                    guid: row.text(2)))
         }
-        return try BookmarkImport { collect in
-            var visited = Set<Int64>()
-            func visit(_ item: GeckoBookmark, path: [String]) throws {
-                guard path.count < 32, visited.insert(item.id).inserted else { return }
-                if let url = item.url {
-                    try collect(url, item.title, path)
-                } else {
-                    for child in children[item.id] ?? [] { try visit(child, path: path + [item.title]) }
-                }
-            }
-            for root in roots { try visit(root, path: []) }
-        }
+        return try BookmarkImport.gecko(bookmarks)
     }
 }

@@ -8,22 +8,9 @@ public typealias DownloadState = AvenCore.DownloadState
 public typealias DownloadKind = AvenCore.DownloadKind
 public typealias DownloadFilter = AvenCore.DownloadFilter
 
-public struct DownloadRecord: Codable, Identifiable, Equatable, Sendable {
-    public var id: String
-    public var profile: UUID
-    public var name: String
-    public var path: String
-    public var source: String
-    public var mime: String
-    public var state: DownloadState
-    public var started: Date
-    public var received: Int64 = 0
-    public var total: Int64 = 0
-    public var speed: Int64 = 0
-    public var paused = false
-    public var canResume = false
-    public var blocked = false
-    var fileIdentity: String?
+public typealias DownloadRecord = AvenCore.DownloadRecord
+
+extension DownloadRecord {
     public var kind: DownloadKind {
         let type = UTType(filenameExtension: URL(fileURLWithPath: path.isEmpty ? name : path).pathExtension) ?? UTType(mimeType: mime)
         if type?.conforms(to: .image) == true { return .image }
@@ -33,32 +20,14 @@ public struct DownloadRecord: Codable, Identifiable, Equatable, Sendable {
         if type?.conforms(to: .text) == true || type?.conforms(to: .pdf) == true || type?.conforms(to: .presentation) == true || type?.conforms(to: .spreadsheet) == true { return .document }
         return .other
     }
-    public var host: String { URL(string: source)?.host ?? "" }
-    public var isScreenshot: Bool { id.hasPrefix("capture:") }
-    public var progress: Double? { total > 0 ? min(1, Double(received) / Double(total)) : nil }
     public var previewURL: URL? {
-        guard state == .complete, !blocked, path.hasPrefix("/"), let fileIdentity else { return nil }
+        guard let path = previewPath(acceptsPath: { $0.hasPrefix("/") }) else { return nil }
         let url = URL(fileURLWithPath: path)
-        return DownloadIndex.identity(url) == fileIdentity ? url : nil
+        return fileIdentity == DownloadIndex.identity(url) ? url : nil
     }
-    public init(id: String, profile: UUID, name: String, path: String, source: String, mime: String, state: DownloadState, started: Date) {
-        self.id = id; self.profile = profile; self.name = name; self.path = path; self.source = source
-        self.mime = mime; self.state = state; self.started = started
-    }
+
     public init?(snapshot: [String: Any]) {
-        guard let id = snapshot["id"] as? String, let profileText = snapshot["profile"] as? String, let profile = UUID(uuidString: profileText),
-              id.hasPrefix(profileText + ":"), UUID(uuidString: String(id.dropFirst(profileText.count + 1))) != nil,
-              let name = snapshot["name"] as? String, let path = snapshot["path"] as? String,
-              path.isEmpty || path.hasPrefix("/"), let source = snapshot["source"] as? String,
-              let mime = snapshot["mime"] as? String, let state = (snapshot["state"] as? NSNumber).flatMap({ DownloadState(rawValue: $0.intValue) }),
-              let time = snapshot["started"] as? NSNumber, time.doubleValue.isFinite else { return nil }
-        self.init(id: id, profile: profile, name: name.isEmpty ? "Download" : name, path: path, source: source, mime: mime, state: state, started: Date(timeIntervalSince1970: time.doubleValue))
-        received = max(0, (snapshot["received"] as? NSNumber)?.int64Value ?? 0)
-        total = max(0, (snapshot["total"] as? NSNumber)?.int64Value ?? 0)
-        speed = max(0, (snapshot["speed"] as? NSNumber)?.int64Value ?? 0)
-        paused = (snapshot["paused"] as? NSNumber)?.boolValue ?? false
-        canResume = (snapshot["canResume"] as? NSNumber)?.boolValue ?? false
-        blocked = (snapshot["blocked"] as? NSNumber)?.boolValue ?? false
+        self.init(snapshot: snapshot, acceptsPath: { $0.hasPrefix("/") })
     }
 }
 
@@ -81,14 +50,10 @@ public final class DownloadStore: ObservableObject {
     private var flush: Task<Void, Never>?
     private var search: Task<Void, Never>?
     private var reconcile: Task<Void, Never>?
-    private var generation = 0
-    private var loading = false
+    private var queries = DownloadQueries()
     private var watchedDirectories = Set<String>()
     private var activation: NSObjectProtocol?
-    public var overallProgress: Double? {
-        guard !active.isEmpty, active.allSatisfy({ $0.total > 0 }) else { return nil }
-        return min(1, active.reduce(0) { $0 + Double($1.received) } / active.reduce(0) { $0 + Double($1.total) })
-    }
+    public var overallProgress: Double? { DownloadRecord.overallProgress(active) }
     public init(databaseURL: URL?) {
         do { index = try DownloadIndex(url: databaseURL) }
         catch { failure = "Could not open the downloads index: \(error.localizedDescription)" }
@@ -151,28 +116,26 @@ public final class DownloadStore: ObservableObject {
     public func reload(reset: Bool = true) {
         let limit = reset ? DownloadIndex.pageSize : max(DownloadIndex.pageSize, items.count)
         if reset { items = []; hasMore = false }
-        generation += 1
-        let token = generation, selected = filter
-        search?.cancel(); loading = false
+        let token = queries.reset(), selected = filter
+        search?.cancel()
         search = Task {
             do {
                 let rows = try await index?.search(selected, limit: limit) ?? []
-                guard !Task.isCancelled, token == generation else { return }
+                guard !Task.isCancelled, queries.isCurrent(token) else { return }
                 items = rows; hasMore = rows.count == limit
-            } catch { if token == generation { failure = error.localizedDescription } }
+            } catch { if queries.isCurrent(token) { failure = error.localizedDescription } }
         }
     }
     public func loadMore() {
-        guard hasMore, !loading, let cursor = items.last else { return }
-        loading = true
-        let token = generation, selected = filter
+        guard let cursor = items.last, let token = queries.beginPage(hasMore: hasMore) else { return }
+        let selected = filter
         Task {
-            defer { if token == generation { loading = false } }
+            defer { queries.finishPage(token) }
             do {
                 let rows = try await index?.search(selected, before: cursor) ?? []
-                guard token == generation else { return }
+                guard queries.isCurrent(token) else { return }
                 items += rows; hasMore = rows.count == DownloadIndex.pageSize
-            } catch { failure = error.localizedDescription }
+            } catch { if queries.isCurrent(token) { failure = error.localizedDescription } }
         }
     }
     public func reconcileFiles() {

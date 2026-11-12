@@ -5,7 +5,7 @@ public typealias SiteTransparencyRule = AvenCore.SiteTransparencyRule
 public typealias SiteCleanupFeature = AvenCore.SiteCleanupFeature
 
 public enum TransparencyCatalog {
-    public static let baseCSS = "html, body { background: transparent !important; }"
+    public static let baseCSS = SiteStyleCatalog.baseCSS
     private static var bundle: Bundle {
         let packaged = (Bundle.main.resourceURL?.appendingPathComponent("Aven_AvenKit.bundle")).flatMap {
             Bundle(url: $0)
@@ -40,13 +40,7 @@ public enum TransparencyCatalog {
     }
 
     public static func css(for host: String, in styles: [String: String] = styles) -> String? {
-        var candidate = host
-        while !candidate.isEmpty {
-            if let css = styles[candidate] { return css }
-            guard let dot = candidate.firstIndex(of: ".") else { break }
-            candidate = String(candidate[candidate.index(after: dot)...])
-        }
-        return nil
+        SiteStyleCatalog.css(for: host, in: styles)
     }
 }
 

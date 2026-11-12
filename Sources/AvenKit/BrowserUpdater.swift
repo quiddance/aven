@@ -1,39 +1,26 @@
+import AvenCore
 import Darwin
 import Foundation
 
-public struct BrowserUpdateOffer: Equatable, Sendable {
-    public let version: String
-    public let notes: String
-    public let downloadSize: Int64
-}
-
-public struct BrowserReleaseNotes: Codable, Equatable, Sendable {
-    public let version: String
-    public let markdown: String
-
-    public init(version: String, markdown: String) {
-        self.version = version
-        self.markdown = markdown
-    }
-}
+public typealias BrowserUpdateOffer = AvenCore.BrowserUpdateOffer
+public typealias BrowserReleaseNotes = AvenCore.BrowserReleaseNotes
 
 /// A prepared update owns the helper's approval pipe. Keep it alive until shutdown or cancellation.
 @MainActor
 public final class PreparedBrowserUpdate {
     private let process: Process
     private var approval: FileHandle?
-    private let expiresAt: Date?
-    public let release: BrowserReleaseNotes
+    private let staged: StagedBrowserRelease
+    public var release: BrowserReleaseNotes { staged.notes }
 
-    fileprivate init(process: Process, approval: FileHandle, release: BrowserReleaseNotes, expiresAt: Date?) {
+    fileprivate init(process: Process, approval: FileHandle, staged: StagedBrowserRelease) {
         self.process = process
         self.approval = approval
-        self.release = release
-        self.expiresAt = expiresAt
+        self.staged = staged
     }
 
     public var isAvailable: Bool {
-        approval != nil && process.isRunning && (expiresAt.map { $0 > Date() } ?? true)
+        staged.isAvailable(approvalPending: approval != nil, helperRunning: process.isRunning, now: Date())
     }
 
     /// Call during approved application shutdown, after any unsaved-page checks.
@@ -84,12 +71,7 @@ public final class BrowserUpdater {
     public func check() async throws -> BrowserUpdateOffer? {
         let request = try launch("check")
         defer { try? request.approval.close() }
-        let event = try await request.response()
-        if event.type == "current" { return nil }
-        guard event.type == "available", let version = event.version, let size = event.size else {
-            throw BrowserUpdateError("The updater did not return a release.")
-        }
-        return BrowserUpdateOffer(version: version, notes: event.notes ?? "", downloadSize: size)
+        return try await request.response().offer()
     }
 
     public func prepare(_ offer: BrowserUpdateOffer) async throws -> PreparedBrowserUpdate {
@@ -100,14 +82,9 @@ public final class BrowserUpdater {
                 "--result", failureFile.path,
             ])
         do {
-            let event = try await request.response()
-            guard event.type == "ready", event.version == offer.version else {
-                throw BrowserUpdateError("The updater did not prepare the selected release.")
-            }
+            let staged = try await request.response().stage(offer)
             return PreparedBrowserUpdate(
-                process: request.process, approval: request.approval,
-                release: BrowserReleaseNotes(version: offer.version, markdown: event.notes ?? offer.notes),
-                expiresAt: event.expiresAt.map { Date(timeIntervalSince1970: $0) })
+                process: request.process, approval: request.approval, staged: staged)
         } catch {
             try? request.approval.close()
             throw error
@@ -118,7 +95,7 @@ public final class BrowserUpdater {
         guard update.isAvailable else { throw BrowserUpdateError("The prepared update is no longer available.") }
         try FileManager.default.createDirectory(
             at: receiptFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(update.release).write(to: receiptFile, options: .atomic)
+        try BrowserUpdateReceipt.encodeRelease(update.release).write(to: receiptFile, options: .atomic)
     }
 
     public func discardRecordedRelease() {
@@ -126,31 +103,27 @@ public final class BrowserUpdater {
     }
 
     public func recordShutdownFailure(_ message: String) throws {
-        let data = try JSONEncoder().encode(UpdaterFailure(message: message))
+        let data = try BrowserUpdateReceipt.encodeFailure(message)
         try data.write(to: failureFile, options: .atomic)
     }
 
     public func takeInstalledRelease() -> BrowserReleaseNotes? {
-        guard let file = try? FileHandle(forReadingFrom: receiptFile) else { return nil }
-        defer {
-            try? file.close()
-            try? FileManager.default.removeItem(at: receiptFile)
-        }
-        guard let data = try? file.read(upToCount: 128 << 10),
-            let release = try? JSONDecoder().decode(BrowserReleaseNotes.self, from: data),
-            release.version == installedVersion
-        else { return nil }
-        return release
+        guard let data = takeReceipt(at: receiptFile, limit: BrowserUpdateReceipt.releaseLimit) else { return nil }
+        return BrowserUpdateReceipt.installedRelease(data, version: installedVersion)
     }
 
     public func takePreviousFailure() -> String? {
-        guard let file = try? FileHandle(forReadingFrom: failureFile) else { return nil }
+        guard let data = takeReceipt(at: failureFile, limit: BrowserUpdateReceipt.failureLimit) else { return nil }
+        return BrowserUpdateReceipt.failure(data)
+    }
+
+    private func takeReceipt(at url: URL, limit: Int) -> Data? {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
         defer {
             try? file.close()
-            try? FileManager.default.removeItem(at: failureFile)
+            try? FileManager.default.removeItem(at: url)
         }
-        guard let data = try? file.read(upToCount: 32_768) else { return nil }
-        return (try? JSONDecoder().decode(UpdaterFailure.self, from: data))?.message
+        return try? file.read(upToCount: limit)
     }
 
     private func launch(_ command: String, arguments: [String] = []) throws -> UpdaterRequest {
@@ -170,24 +143,6 @@ public final class BrowserUpdater {
     }
 }
 
-private struct BrowserUpdateError: LocalizedError {
-    let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
-}
-
-private struct UpdaterEvent: Decodable {
-    let type: String
-    let version: String?
-    let notes: String?
-    let size: Int64?
-    let expiresAt: Double?
-    let message: String?
-}
-
-private struct UpdaterFailure: Codable {
-    let message: String
-}
-
 private struct UpdaterRequest {
     let process: Process
     let approval: FileHandle
@@ -197,9 +152,7 @@ private struct UpdaterRequest {
         try await withTaskCancellationHandler {
             for try await line in output.bytes.lines {
                 try Task.checkCancellation()
-                let event = try JSONDecoder().decode(UpdaterEvent.self, from: Data(line.utf8))
-                if event.type == "error" { throw BrowserUpdateError(event.message ?? "Update failed.") }
-                return event
+                return try UpdaterEvent.read(Data(line.utf8))
             }
             try Task.checkCancellation()
             throw BrowserUpdateError("The updater exited before returning a result.")

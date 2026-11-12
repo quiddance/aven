@@ -7,12 +7,12 @@ import SwiftUI
 final class BrowserUpdates: ObservableObject {
     typealias Ready = UpdateOffer<PreparedBrowserUpdate, BrowserReleaseNotes>
 
-    private static let preferenceKey = "AvenAutomaticallyUpdates"
+    private static let preferenceKey = BrowserUpdatePolling.preferenceKey
     private let updater: BrowserUpdater?
     private let defaults: UserDefaults
     private let logger = Logger(subsystem: "dev.aven.browser", category: "Updates")
     private var polling: Task<Void, Never>?
-    private var started = false
+    private var poll = BrowserUpdatePolling()
     @Published private var interaction = UpdateInteraction<PreparedBrowserUpdate, BrowserReleaseNotes>()
     var ready: Ready? { interaction.ready }
     var restarting: Bool { interaction.restarting }
@@ -32,8 +32,7 @@ final class BrowserUpdates: ObservableObject {
     }
 
     func start() -> BrowserReleaseNotes? {
-        guard !started else { return nil }
-        started = true
+        guard poll.start() else { return nil }
         schedule()
         return updater?.takeInstalledRelease()
     }
@@ -84,11 +83,11 @@ final class BrowserUpdates: ObservableObject {
     private func schedule() {
         polling?.cancel()
         polling = nil
-        guard started, automatic, updater != nil else { return }
+        guard poll.shouldPoll(automatic: automatic, helperAvailable: updater != nil) else { return }
         polling = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.stageAvailableUpdate()
-                try? await Task.sleep(for: .seconds(4 * 3600))
+                try? await Task.sleep(for: BrowserUpdatePolling.interval)
             }
         }
     }

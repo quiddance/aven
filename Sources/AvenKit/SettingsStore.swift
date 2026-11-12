@@ -26,46 +26,24 @@ extension AvenStore {
     }
     public var preferences: BrowserPreferences { workspace.preferences ?? BrowserPreferences() }
     public func updatePreferences(_ change: (inout BrowserPreferences) -> Void) {
-        var next = preferences; change(&next)
-        guard [0, 1, 6, 12, 24, 168, 720].contains(next.glanceArchiveHours),
-            next.grain.isFinite, (0...1).contains(next.grain),
-            Set(next.siteTransparencyRules.map(\.host)).count == next.siteTransparencyRules.count,
-            next.siteTransparencyRules.allSatisfy({
-                SiteTransparencyRule.normalizedHost($0.host) == $0.host && $0.hasValidContent
-            }),
-            Set(next.contentBlocking.exceptions.map(\.host)).count == next.contentBlocking.exceptions.count,
-            next.contentBlocking.exceptions.allSatisfy({
-                SiteBlockingException.normalizedHost($0.host) == $0.host && ($0.allowAds || $0.allowTrackers)
-            }),
-            ["ivory", "cobalt", "midnight", "ember"].contains(next.icon),
-            next.trafficRules.allSatisfy({ rule in
-                !rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && workspace.spaces.contains(where: { $0.id == rule.spaceID })
-            })
-        else { return }
-        let transparencyChanged =
-            next.transparentWebContent != preferences.transparentWebContent
-            || next.siteTransparencyRules != preferences.siteTransparencyRules
-        let contentBlockingChanged = next.contentBlocking != preferences.contentBlocking
-        let styleUpdateScheduleChanged = next.automaticSiteStyleUpdates != preferences.automaticSiteStyleUpdates
-        if !next.restoreSession { workspace.tabNavigation = nil }
-        workspace.preferences = next; persist()
-        if transparencyChanged { refreshTransparency() }
-        if contentBlockingChanged { refreshContentBlocking() }
-        if styleUpdateScheduleChanged, !isPrivate, engine != nil {
-            if next.automaticSiteStyleUpdates { styleUpdates.start() } else { styleUpdates.stop() }
+        var updated = workspace
+        guard let effects = updated.updateBrowserPreferences(change) else { return }
+        workspace = updated
+        persist()
+        if effects.transparencyChanged { refreshTransparency() }
+        if effects.contentBlockingChanged { refreshContentBlocking() }
+        if let automaticStyles = effects.automaticStyles, !isPrivate, engine != nil {
+            if automaticStyles { styleUpdates.start() } else { styleUpdates.stop() }
         }
     }
     public func profilePreferences(_ id: UUID) -> ProfilePreferences {
         workspace.profiles.first { $0.id == id }?.preferences ?? ProfilePreferences()
     }
     public func updateProfilePreferences(_ id: UUID, _ change: (inout ProfilePreferences) -> Void) {
-        guard let index = workspace.profiles.firstIndex(where: { $0.id == id }) else { return }
-        var next = profilePreferences(id); change(&next)
-        guard [0, 12, 24, 168, 720].contains(next.archiveHours),
-            let document = URL(string: next.newDocument), document.scheme == "https", document.host != nil
-        else { return }
-        workspace.profiles[index].preferences = next; persist()
+        var updated = workspace
+        guard updated.updateProfilePreferences(id, change) else { return }
+        workspace = updated
+        persist()
     }
     public func createProfile(_ name: String, icon: String? = nil) -> UUID? {
         guard let profile = applyWorkspace({ $0.addProfile(name: name, icon: icon, isPrivate: isPrivate) })
@@ -82,7 +60,8 @@ extension AvenStore {
         if applyWorkspace({ $0.editProfile(id, name: name, icon: icon) }) { persist() }
     }
     public func removeProfile(_ id: UUID) -> Bool {
-        guard applyWorkspace({ $0.removeProfile(id, isImporting: profilesImporting.contains(id)) }) else {
+        let importing = engineOwner.profilesImporting.contains(id)
+        guard applyWorkspace({ $0.removeProfile(id, isImporting: importing) }) else {
             return false
         }
         persist()

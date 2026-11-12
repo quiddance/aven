@@ -1,6 +1,6 @@
 # Aven shared browser core migration
 
-**Prepared 12 November 2026. The source inventory and seven execution plans are complete. Phases 0–4 passed their signed gates.**
+**Prepared 12 November 2026. The source inventory and seven execution plans are complete. Phases 0–5 passed their signed gates.**
 
 Extract one Swift implementation of Aven's product state, commands, validation, and workflows. The current macOS app becomes the first client. Its existing test suites and signed-browser end-to-end harness must pass unchanged. Chromium continues to own browser services and live pages in C++. Native shells own rendering, animation, OS input, accessibility presentation, and page attachment.
 
@@ -22,7 +22,7 @@ Each linked plan has an edit scope, prerequisites, numbered implementation steps
 | [2 · Route tab placement and profile-aware transfer through the core](phases/02-profile-aware-tab-transfer.md) | P1 | 1 | Passed, including signed website-profile isolation. |
 | [3 · Migrate workspace, navigation, windows, and auxiliary sessions](phases/03-workspace-navigation-sessions.md) | P1 | 2 | Passed, including roadmap, profiles, and Quick View. |
 | [4 · Migrate commands, UI-derived state, and feature workflows](phases/04-ui-workflows.md) | P1 | 3 | Passed, including the signed workflow modes and engine-free preview. |
-| [5 · Migrate storage and service policy](phases/05-storage-and-services.md) | P1 | 4 for integration | Planned |
+| [5 · Migrate storage and service policy](phases/05-storage-and-services.md) | P1 | 4 for integration | Passed on macOS, Linux, and Windows. |
 | [6 · Prove native-client consumption and final compatibility](phases/06-sdk-and-final-compatibility.md) | P1 | 0–5 | Planned |
 
 Phase 3 extends the state and engine-effect path proved by tab transfer. Phase 4 moves policy that still lives in the UI, including its service-facing workflows. Phase 5 supplies portable storage and service rules behind those workflows. Independent phase 5 investigation can start after phase 2. Integrate phase 5 changes after phases 3 and 4 so the shared ownership and client seams are established first. Phase 6 certifies the complete migration, including the original signed E2E suite and all six focused modes.
@@ -71,6 +71,14 @@ Phase 3 extends the state and engine-effect path proved by tab transfer. Phase 4
 - The candidate and saved copy each passed all 95 signed browser checks. The saved copy passed website profiles (3), Developer Mode (6), tab media (4), PiP (14), Quick View hover (6), and roadmap (6). Barbar's setting was restored. The receipt and logs are in `.local/migration-phase-4/signed/`, with verifier input `67a6d33a0f95d432953db7080388647519906dac135610ac3cbee89d9f159932` and saved app `.local/verified/build-_2u3eagr/out/Aven.app`.
 - The disposable engine-free preview showed the browser, its native menus, and the original sidebar accessibility labels. Command-T focused the command bar, Escape dismissed it, and closing Settings restored the browser as the focused window. Existing native tests exercised active marked text, popover Escape, and first-run preview, including pending link replay. The direct preview check is recorded in `.local/migration-phase-4/preview-input.log`.
 - The source manifest digest is `241b259af9486f6ffdbc504a1173220c09ac4832862b3093625391ef34dee415`. The 62-file legacy test manifest matches the approved phase 3 baseline at `39caeacd7e1acb6a508a47082033957f774bead36da02e80c5b4e74c788da2b0`, and the Rust source hash matches phase 0.
+
+## Phase 5 completion, 12 November 2026
+
+- Shared policy handles workspace snapshots and staged restore, bookmark and browser profile formats, download records and reconciliation rules, preferences and content blocking, style catalog and cache updates, and updater offer, expiry, and receipt validation. The macOS adapters retain atomic filesystem operations, protected SQLite access, FTS5, native file identity, URLSession, and the signed helper. The SQLite target remains macOS-only in SwiftPM.
+- The full gate passed 254 Swift tests, including all 229 original cases, 34 Python tests, four Go tests, and three locked Rust tests. The original profile tests exercised selected-profile WAL reads and linked-file rejection. Scoped lint passed. Formatting passed on the new and edited lines, with existing findings elsewhere in the native files.
+- The candidate and saved copy each passed all 95 signed checks. The saved copy passed website profiles (3), Quick View hover (6), Developer Mode (6), and roadmap (6). Barbar's setting was restored. The saved app is `.local/verified/build-0oron8f5/out/Aven.app`. The receipt and logs are in `.local/migration-phase-5/signed-portable/`, with verifier input `71d05e1aa662705f2fcf82167b45935abc8da45525460cceccd779dcfb75de48`.
+- Windows lacked the CoreFoundation module used by the original cookie parser. Typed Foundation JSON decoding preserves strict Boolean and numeric expiry validation. The corrected source passed 25 portable tests on Ubuntu 24.04 x86_64 with Swift 6.4.2 and Windows Server 2025 x86_64 with Swift 6.3.3. The 143 source, manifest and portable test files in the CI commit matched the verified checkout byte for byte. [Native build logs](https://github.com/aven-browser/aven/actions/runs/43228872004)
+- The source manifest digest is `a0f320523cb848dbd143024d22b26ac420884f3d3cba4487fff904a57990cf61`. The 62-file legacy test digest and Rust source hash match phase 4.
 
 ## Handoff rules
 

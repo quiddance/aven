@@ -43,6 +43,7 @@ typealias RestorePreview = AvenCore.RestorePreview
 typealias ImportOutcome = AvenCore.ImportOutcome
 typealias UpdateOffer = AvenCore.UpdateOffer
 typealias UpdateInteraction = AvenCore.UpdateInteraction
+typealias BrowserUpdatePolling = AvenCore.BrowserUpdatePolling
 typealias ReleaseNotesLayout = AvenCore.ReleaseNotesLayout
 typealias PromptOutcome = AvenCore.PromptOutcome
 typealias QuitPreference = AvenCore.QuitPreference
