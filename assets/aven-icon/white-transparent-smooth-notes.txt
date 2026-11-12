@@ -4,7 +4,7 @@ Source PNG SHA-256: e04ecc8fdc76c252b69b479fb28075d3f883005bcc6dd89eaffdef7111d6
 Delivered PNG SHA-256: 5a1377fedc01e2dfa6192451b9ea8b7f0776b3a08a6ecd89d309d7d2868b7e1d
 Tool: built-in image-generation tool; native sips/iconutil packaging.
 User request: remove cloudy surface texture from the semitransparent right diagonal, preserving the existing white Fold shape and style.
-Inputs: existing Aven artwork assets/aven-icon/fold/white-transparent.png from this chat; user-supplied crop codex-clipboard-836d199a-33c7-4666-9009-a0bc1d9b1a59.png identifying the surface issue. Only the full existing Aven icon was supplied to the image-generation tool. No proprietary third-party artwork, binary-analysis output, REA result, or implementation extract was used in this edit.
+Inputs: existing Aven artwork assets/aven-icon/fold/white-transparent.png from this chat; user-supplied crop codex-clipboard-836d199a-33c7-4666-9009-a0bc1d9b1a59.png identifying the surface issue. Only the full existing Aven icon was supplied to the image-generation tool. No third-party artwork, binary-analysis output, REA result, or implementation extract was used in this edit.
 
 Selected generated artifact: exec-973728dc-e15a-4ab2-94db-615597733866.png
 Intermediate surface pass exec-5b468b7c-925b-4ab3-8b6d-a38eee0273e4.png was rejected because it made the right diagonal opaque; the selected second pass restores partial opacity.

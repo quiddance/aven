@@ -48,8 +48,8 @@ Only `Package.swift`, source under `Sources/`, `Tests/`, `tools/`, `chromium/bri
 
 - Four-space indentation, a 120-column target, and the repository `.swift-format` rules. Use `UpperCamelCase` for types/protocols and `lowerCamelCase` for members and enum cases, with argument labels that read clearly at call sites.
 - Prefer `let`; keep access as narrow as the existing API allows. Use `guard`, optionals, and throwing functions for expected failure. Avoid new `try!` and `as!`; an unavoidable forced unwrap needs a locally clear invariant, especially at foreign API boundaries.
-- Keep model/persistence behavior in `AvenKit`, UI behavior in `AvenUI`, and engine types behind `AvenBridge`. Preserve actor isolation; UI/AppKit mutations belong on the main actor. Do not introduce detached work or broad unchecked sendability to silence compiler diagnostics.
-- In SwiftUI, keep view state close to its owner and reuse existing controls and styles. Extract a view or helper when it clarifies behavior or reuse, not to satisfy arbitrary function/file size limits. Keep meaningful labels, keyboard access, focus, and reduced-motion handling.
+- Keep portable models and projections in `AvenCore`, macOS browser state and persistence in `AvenKit`, and presentation in `AvenUI`. Keep Chromium types behind `AvenBridge`. Preserve actor isolation; UI/AppKit mutations belong on the main actor. Do not introduce detached work or broad unchecked sendability to silence compiler diagnostics.
+- In SwiftUI, keep view state in the view that uses it and reuse existing controls and styles. Extract a view or helper when it clarifies behavior or reuse, not to satisfy arbitrary function/file size limits. Keep meaningful labels, keyboard access, focus, and reduced-motion handling.
 - Keep nontrivial control flow readable instead of packing statements behind semicolons. Let the formatter determine wrapping and braces. SwiftLint deliberately checks a small explicit set of correctness rules, with no overlapping layout rules, name-length limits, or file/function complexity quotas.
 - Follow the existing test framework and descriptive test naming in each suite. Compiler and focused Swift tests remain necessary; this setup does not run the type-checked SwiftLint analyzer.
 
@@ -66,11 +66,11 @@ Only `Package.swift`, source under `Sources/`, `Tests/`, `tools/`, `chromium/bri
 - Keep Chromium C++ types inside the embedder, with explicit Objective-C nullability and ownership at the bridge. Preserve weak references, callback lifetime guarantees, and thread/sequence rules. Use Chromium/platform types and existing error handling rather than adding adapters for style alone.
 - GN uses its own `gn format`; patches should be authored against the pinned official Chromium source and reviewed with the existing engine workflow. Do not run formatters over `.patch` files or generated upstream trees.
 
-## Tool versions and implementation provenance
+## Tool sources
 
-Established on 2026-11-08 from Aven's `Package.swift`, owned Swift/Python/bridge sources, and the official sources below. This is development-tooling provenance, with no proprietary third-party implementation research involved. The setup uses Homebrew's installed/stable releases rather than adding another version manager; Swift formatting follows the selected Xcode toolchain, and GN follows `chromium/lock.json`. Review changes in formatter output when upgrading tools; do not mix a tool upgrade with mass formatting during feature work.
+These references informed Aven's style configuration on 8 November 2026. Keep tool upgrades separate from mass formatting.
 
-Verified locally with Swift 6.3.3 / swift-format 6.3.0, SwiftLint 0.65.1, Ruff 0.17.3, and clang-format 23.1.4. Homebrew does not pin these versions; rerunning setup preserves already installed versions.
+Homebrew setup preserves installed versions. Swift formatting follows Xcode, and GN formatting follows the Chromium checkout.
 
 - [Swift API Design Guidelines](https://www.swift.org/documentation/api-design-guidelines/): naming and clarity at call sites.
 - [Official swift-format documentation](https://github.com/swiftlang/swift-format) and [configuration](https://github.com/swiftlang/swift-format/blob/main/Documentation/Configuration.md): formatter/lint commands and project settings.

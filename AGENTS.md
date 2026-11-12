@@ -2,7 +2,7 @@
 
 Aven is an independently developed Chromium-based browser.
 
-This policy governs research and implementation throughout this project. Requirements, research indexes, and links to the reference browser internals do not authorize use of prohibited material.
+This policy governs research and implementation throughout this project. Requirements, research indexes, and links to third-party internals do not authorize use of prohibited material.
 
 1. **Keep implementation independent.** When developing Aven, do not access or use proprietary third-party binary-analysis outputs, decompiled code, pseudocode, assembly, internal class declarations, object layouts, private method signatures, or extracted implementation details. Implementers receive reviewed behavioral requirements, not raw research outputs.
 
@@ -10,13 +10,13 @@ This policy governs research and implementation throughout this project. Require
 
    Do not save recovered source, pseudocode, assembly, private declarations, layouts, or other implementation extracts in this checkout, `.local`, temporary files, tool caches, evidence exports, logs, or locally stored chat transcripts. Ignoring a file in Git is not sufficient. This restriction concerns proprietary third-party material, not official Chromium source, Aven's own code, or appropriately licensed dependency source.
 
-3. **Write behavioral specifications.** Describe user actions, visible results, transitions, state changes, and edge cases. Record what was observed, what is inferred, and what remains unverified. Validate code-informed findings against observable behavior or user-facing documentation before approving them for implementation. Do not describe or reconstruct the reference browser's proprietary implementation. Renaming symbols, translating pseudocode, or preserving recovered control flow is not behavioral abstraction.
+3. **Write behavioral specifications.** Describe user actions, visible results, transitions, state changes, and edge cases. Record what was observed, what is inferred, and what remains unverified. Validate code-informed findings against observable behavior or user-facing documentation before approving them for implementation. Do not describe or reconstruct third-party proprietary implementation. Renaming symbols, translating pseudocode, or preserving recovered control flow is not behavioral abstraction.
 
 4. **Implement independently.** Use official Chromium source and APIs, Apple platform APIs, and appropriately licensed dependencies. Choose Aven's own interfaces, data structures, algorithms, and ownership model from the behavioral requirements and those permitted sources.
 
-5. **Use screenshots only as optional inspiration.** Screenshots show how an interface can work or look. They are not requirements, acceptance criteria (AC), pixel targets, or permission to copy assets or protected expression. Do not infer mandatory dimensions, colors, spacing, typography, icon shapes, layout, or animation timing from an image. Product requirements and AC must be stated independently in words; image-derived measurements do not become requirements merely by writing them down. This applies to existing references as well as new ones. Do not copy proprietary third-party assets, source code, internal resources, or expressive documentation. Independently author Aven's artwork, explanatory text, and visual design.
+5. **Use screenshots only as optional inspiration.** Screenshots show how an interface can work or look. They are not requirements, acceptance criteria (AC), pixel targets, or permission to copy assets or protected expression. Do not infer mandatory dimensions, colors, spacing, typography, icon shapes, layout, or animation timing from an image. Product requirements and AC must be stated independently in words; image-derived measurements do not become requirements merely by writing them down. This applies to existing references as well as new ones. Do not copy third-party proprietary assets, source code, internal resources, or expressive documentation. Independently author Aven's artwork, explanatory text, and visual design.
 
-6. **Record provenance.** For each new behavioral specification and implementation, record the sources used in the relevant task notes or repository documentation. Include the source URL or artifact identity/version, research date, observed behavior, and implementation references where applicable. For REA research, record the tool, target/version, question, abstract behavioral result, and limitations without retaining prohibited extracts. Keep research and implementation provenance distinct.
+6. **Record provenance.** For each new behavioral specification and implementation, record the sources used in the relevant task notes, repository documentation, or private provenance records. Include the source URL or artifact identity/version, research date, observed behavior, and implementation references where applicable. For REA research, record the tool, target/version, question, abstract behavioral result, and limitations without retaining prohibited extracts. Keep research and implementation provenance distinct.
 
 7. **Retain behavioral research, not implementation extracts.** Retain only behavior supported by recorded UI observations, public documentation, or explicit Aven requirements; leave implementation-only inferences out. Do not retain raw extracts or documents reproducing them, including ignored local exports, or create local archives of prohibited material. Record source provenance and any exposure honestly. Content-free artifact metadata may be kept with local audit records; a separate cleanup document is not required.
 
@@ -26,7 +26,7 @@ This policy governs research and implementation throughout this project. Require
 
 10. **Check before publishing.** Run copyright, license, asset-provenance, trademark, and third-party dependency checks. Resolve permissions for proprietary components separately; successful playback, a local development opt-in, or owner approval does not establish a vendor license. Preserve unresolved findings and do not describe an unchecked release as cleared.
 
-The goal is behavioral compatibility with the reference browser's useful features through independently authored implementation, not reconstruction of the reference browser's proprietary code. This policy does not itself establish clean-room provenance or legal clearance.
+Aven implements its written browsing requirements independently. This policy does not itself establish clean-room provenance or legal clearance.
 
 ## UI behavior and design documentation
 

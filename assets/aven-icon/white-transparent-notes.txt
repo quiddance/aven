@@ -6,7 +6,7 @@ Task: additional Fold icon with no background, white front faces, and a semitran
 Artwork provenance
 Source: assets/aven-icon/fold/ivory.png, generated in this chat on 2026-11-06 and selected by the user.
 Source SHA-256: 0350bec6e616895696034b8fbf55f97f27e98f648f112bc73e86a90458068a16
-Only this existing Aven artwork and the user's request were supplied as visual/design inputs for this variant. No proprietary third-party assets, binary analysis, proprietary implementation extracts, or REA outputs were used for this edit. This note records the artwork edit, not a review or clearance of the wider project.
+Only this existing Aven artwork and the user's request were supplied as visual/design inputs for this variant. No third-party assets, binary analysis, proprietary implementation extracts, or REA outputs were used for this edit. This note records the artwork edit, not a review or clearance of the wider project.
 
 Selected generated artifact: exec-48f450ed-9e48-4113-a4fc-f1b42e38356c.png
 Cleanup experiment exec-0169da12-f587-4a0d-9cee-56be6413fd82.png was rejected because it made the right face opaque. A further opacity edit, exec-6f86ab2b-0c10-4ba0-b789-079b9272a558.png, restored transparency but lost some fold shading and did not improve the matte. Neither experiment is a delivered icon.

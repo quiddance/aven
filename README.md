@@ -19,13 +19,13 @@
 
 Give a project its own Space. Keep the sites you visit every day in Essentials and group pinned tabs into folders. You can give a Space its own browser profile to stay signed in with a different account.
 
-Shift-click a link to peek at it in Quick View. Use Split View to keep a map next to your itinerary. Press ⌘T to search the web or jump to an open tab in your current Space. [Quick View](docs/QUICK_VIEW.md) · [Command bar](docs/COMMAND_BAR.md)
+Shift-click a link to peek at it in Quick View. Use Split View to keep a map next to your itinerary. Press ⌘T to search the web or jump to an open tab in your current Space. [Quick View](docs/UI_BEHAVIOR.md#quick-view) · [Command bar](docs/UI_BEHAVIOR.md#command-bar)
 
-Aven blocks ads and trackers by default. You can allow either on a site that needs it. [Content blocking settings](docs/CONTENT_BLOCKING.md)
+Aven blocks ads and trackers by default. You can allow either on a site that needs it. [Content blocking settings](docs/SITE_FEATURES.md#content-blocking)
 
 ## Build from source
 
-Aven is in development. The current build targets Apple Silicon Macs running macOS 14 or later. You'll need Xcode, Python 3, Git, and Rust with Cargo.
+Aven is in development. The current build targets Apple Silicon Macs running macOS 14 or later. You'll need Xcode, Python 3.11 or later, Git, and Rust with Cargo.
 
 ### Get Chromium after cloning
 
@@ -42,6 +42,7 @@ The first sync requires at least 100 GiB of free space. It downloads Chromium, i
 Set up your [Apple Development signing certificate](docs/CHROMIUM_UPDATES.md#local-signing-setup), then build, verify, and launch:
 
 ```sh
+export AVEN_TEST_SCRATCH="$(mktemp -d "$(pwd -P)/.local/aven-import-tests.XXXXXX")"
 python3 tools/engine.py verify
 python3 tools/engine.py accept
 python3 tools/engine.py run
@@ -61,6 +62,8 @@ open .local/AvenPreview.app
 You can also run the Swift and tooling tests before syncing the engine.
 
 ```sh
+mkdir -p .local
+export AVEN_TEST_SCRATCH="$(mktemp -d "$(pwd -P)/.local/aven-import-tests.XXXXXX")"
 swift test --scratch-path .local/swift-build
 python3 -m unittest discover -s tools/tests -v
 ```
@@ -69,5 +72,6 @@ python3 -m unittest discover -s tools/tests -v
 
 - [Architecture](docs/ARCHITECTURE.md) covers the native app, Chromium integration, and current development limits.
 - [Product requirements](REQUIREMENTS.md) and [UI behavior](docs/UI_BEHAVIOR.md) describe how Aven works.
+- [Site controls](docs/SITE_FEATURES.md) covers content blocking, site styles, permissions, and browser services.
 - [Code style](docs/CODE_STYLE.md) covers formatting and lint checks.
-- [Research policy](AGENTS.md) and behavioral research record the project's sources and provenance.
+- [Research policy](AGENTS.md) and [source and release checks](docs/PROVENANCE.md) record the project's sources and provenance.

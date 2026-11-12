@@ -1,6 +1,6 @@
 # Aven app updates
 
-Aven uses one Go updater for portable installations on macOS, Windows, and Linux, on arm64 and x64. The helper reads an HTTPS release feed, verifies its Ed25519 signature against the public key bundled with Aven, and offers a strictly newer release for the running platform and architecture. It checks the download against the signed byte count and SHA-256 before extracting it. On macOS it also verifies the candidate against the installed app’s designated code-signing requirement.
+The Go updater supports portable installations on macOS, Windows, and Linux on arm64 and x64. The current Aven host is macOS. The helper reads an HTTPS release feed, verifies its Ed25519 signature against the public key bundled with Aven, and offers a strictly newer release for the running platform and architecture. It checks the download against the signed byte count and SHA-256 before extracting it. On macOS it also verifies the candidate against the installed app’s designated code-signing requirement.
 
 On macOS, Aven checks at startup and every four hours while automatic updates are enabled. The General settings toggle is browser-wide and defaults on. Aven stages updates in the background and shows a sidebar badge once verification and staging finish. Restart to Update checks for unsaved work before quitting. Aven opens a temporary What’s New tab on the first launch of the installed version. Chromium source synchronization and verification continue through the separate [Chromium workflow](CHROMIUM_UPDATES.md).
 
@@ -66,10 +66,4 @@ open -n .local/AvenPreview.app --args --preview-update
 
 Hover over **Aven Update Ready** above the Space buttons and click **Restart to Update**. In the interface preview, this opens the sample What’s New tab in the same window. Use **Aven → Preview App Update** to show the badge again.
 
-## Provenance
-
-- Attyx local checkout `2e996f9`, reviewed on 11 November 2026. Its macOS and Windows updaters use release metadata to select a platform download and apply it during a restart. Aven implements that behavior in its own shared Go helper. Attyx source review covered `src/app/macos_updater.m`, `src/app/windows_updater.c`, and `src/overlay/update_check.zig`.
-- Signed release metadata and expiration were informed by the [TUF specification](https://theupdateframework.github.io/specification/v1.0.36/), reviewed on 11 November 2026. Aven’s implementation lives in `updater/`, `tools/package_update.py`, and `Sources/AvenKit/BrowserUpdater.swift`.
-- The update interface follows the owner’s 11 November 2026 request for a sidebar badge with a hover action and a temporary release-notes tab. The supplied screenshots served as visual inspiration for those states. Aven’s badge and release-notes components are independently authored in `BrowserUpdates.swift` and `WhatsNewView.swift`.
-- The owner’s screen recording of 11 November 2026 at 15:20:41 shows the badge waiting for sustained hover, growing upward, and revealing its actions before returning to its compact state. Aven uses that behavior as a reference for its own transition in `SidebarUpdateBadge`.
-- The owner’s follow-up on 11 November 2026 asked for more vivid release notes and a stronger restart button. Both use Aven’s own cobalt and violet palette. The release page still picks up the current Space’s accent and backdrop.
+[Updater sources and provenance](PROVENANCE.md#source-basis)
