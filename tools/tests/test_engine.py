@@ -1,0 +1,583 @@
+import importlib.util
+import json
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("engine", Path(__file__).parents[1] / "engine.py")
+engine = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(engine)
+
+
+class UpdateVerificationTests(unittest.TestCase):
+    def testDepotToolsCannotShadowSigningOrOrdinaryBuildCommands(self):
+        success = subprocess.CompletedProcess([], 0, stdout="")
+        with patch.object(engine.subprocess, "run", return_value=success) as run:
+            engine.run("codesign", "--verify", "/fixture.app")
+            self.assertEqual(run.call_args.args[0][0], "codesign")
+            self.assertEqual(run.call_args.kwargs["env"]["PATH"], engine.os.environ["PATH"])
+            engine.run("caffeinate", "autoninja", "-C", "out")
+            tool_directory = engine.LOCAL / "depot_tools"
+            self.assertEqual(run.call_args.args[0][1], str(tool_directory / "autoninja"))
+            self.assertTrue(run.call_args.kwargs["env"]["PATH"].endswith(engine.os.pathsep + str(tool_directory)))
+
+    def testTransparencyResourcesShipWithLicenseAndRequireBuildOutput(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "bin"
+            resources = binary / "Aven_AvenKit.bundle/Resources"
+            resources.mkdir(parents=True)
+            (resources / "transparency.json").write_text("{}")
+            (resources / "Zen-Internet-LICENSE.txt").write_text("MIT attribution fixture")
+            app = root / "Aven.app"
+            engine.stage_swift_resources(binary, app)
+            packaged = app / "Contents/Resources/Aven_AvenKit.bundle/Resources"
+            self.assertEqual((packaged / "transparency.json").read_text(), "{}")
+            self.assertEqual((packaged / "Zen-Internet-LICENSE.txt").read_text(), "MIT attribution fixture")
+            self.assertIn("EasyPrivacy", (app / "Contents/Resources/ContentBlockingNotices.txt").read_text())
+            (resources / "transparency.json").unlink()
+            with self.assertRaisesRegex(ValueError, "missing from the Swift build"):
+                engine.stage_swift_resources(binary, app)
+
+    def setUp(self):
+        self.lock = dict(
+            schema=1,
+            version="158.0.8127.18",
+            commit="a" * 40,
+            depot_tools_commit="b" * 40,
+            upstream=engine.UPSTREAM,
+            target="arm64-mac",
+        )
+        self.artifacts = {"engine": "abc", "ui": "def"}
+        self.receipt = dict(
+            passed=True,
+            inputs="tested-inputs",
+            lock=self.lock,
+            app="app",
+            artifacts=self.artifacts,
+            checks=[
+                "patch-application",
+                "dependency-revisions",
+                "native-build",
+                "swift-tests",
+                "update-tool-tests",
+                "renderer-smoke",
+                "snapshot-smoke",
+            ],
+        )
+
+    def testBlockerBuildUsesLockedDependenciesAndTestsBeforeReleaseBuild(self):
+        with patch.object(engine, "run") as run:
+            engine.build_adblock()
+        calls = [call.args for call in run.call_args_list]
+        self.assertEqual(len(calls), 2)
+        self.assertIn("test", calls[0])
+        self.assertIn("--release", calls[1])
+        self.assertIn("aarch64-apple-darwin", calls[1])
+        for arguments in calls:
+            self.assertIn("--locked", arguments)
+            self.assertIn("CARGO_HOME=" + str(engine.LOCAL / "cargo-home"), arguments)
+            self.assertIn(engine.ROOT / "chromium/adblock/Cargo.toml", arguments)
+
+    def testFailedMissingAndStaleVerificationCannotBeAccepted(self):
+        for receipt, lock, inputs in [
+            ({}, self.lock, "tested-inputs"),
+            ({**self.receipt, "passed": False}, self.lock, "tested-inputs"),
+            (self.receipt, self.lock, "edited-sources"),
+            (self.receipt, {**self.lock, "commit": "c" * 40}, "tested-inputs"),
+        ]:
+            with self.subTest(receipt=receipt, inputs=inputs), self.assertRaises(ValueError):
+                engine.validate_receipt(receipt, lock, inputs)
+
+    def testDevelopmentLauncherRejectsWidevineOptIn(self):
+        import runpy
+
+        launcher = Path(__file__).parents[1] / "run.py"
+        for argument in ("--aven-enable-widevine", "--aven-enable-widevine=true"):
+            with (
+                self.subTest(argument=argument),
+                patch.object(sys, "argv", [str(launcher), "/tmp/Aven.app", argument]),
+                patch("os.execv") as execute,
+                self.assertRaisesRegex(SystemExit, "Widevine is unavailable"),
+            ):
+                runpy.run_path(str(launcher), run_name="__main__")
+            execute.assert_not_called()
+
+    def testLocalWidevineMarkerCannotEnableDevelopmentLaunch(self):
+        import runpy
+
+        launcher = Path(__file__).parents[1] / "run.py"
+        for enabled in (False, True):
+            with (
+                self.subTest(enabled=enabled),
+                patch.object(sys, "argv", [str(launcher), "/tmp/Aven.app"]),
+                patch.dict(engine.os.environ),
+                patch.object(Path, "is_file", return_value=enabled),
+                patch("os.execv") as execute,
+            ):
+                runpy.run_path(str(launcher), run_name="__main__")
+            executable, arguments = execute.call_args.args
+            self.assertEqual(executable, Path("/tmp/Aven.app").resolve() / "Contents/MacOS/Aven")
+            self.assertNotIn("--aven-enable-widevine", arguments)
+            self.assertIn("--disable-sync", arguments)
+            self.assertIn("--disable-background-networking", arguments)
+            self.assertTrue(any(value.startswith("--user-data-dir=") for value in arguments))
+
+    def testStagingPreservesOpenFilesAndDoesNotRewriteIdenticalBytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source"
+            target = Path(temporary) / "library"
+            source.write_bytes(b"new library")
+            target.write_bytes(b"old library")
+            with target.open("rb") as running:
+                self.assertTrue(engine.stage_file(source, target))
+                self.assertEqual(running.read(), b"old library")
+            self.assertEqual(target.read_bytes(), b"new library")
+            before = target.stat()
+            self.assertFalse(engine.stage_file(source, target))
+            self.assertEqual((target.stat().st_ino, target.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+
+    def testMissingRuntimeGateAndChangedArtifactsCannotBeAccepted(self):
+        with self.assertRaises(ValueError):
+            engine.validate_receipt({**self.receipt, "checks": ["native-build"]}, self.lock, "tested-inputs")
+        with self.assertRaises(ValueError):
+            engine.validate_receipt({**self.receipt, "checks": self.receipt["checks"][:-1]}, self.lock, "tested-inputs")
+        with patch.object(engine, "artifacts", return_value={"engine": "changed"}):
+            with self.assertRaises(ValueError):
+                engine.validate_receipt(self.receipt, self.lock, "tested-inputs")
+        with patch.object(engine, "artifacts", return_value=self.artifacts):
+            engine.validate_receipt(self.receipt, self.lock, "tested-inputs")
+
+    def testDevelopmentReceiptCannotBeAcceptedEvenWithAllGateNames(self):
+        with self.assertRaisesRegex(ValueError, "Development receipts"):
+            engine.validate_receipt({**self.receipt, "profile": "development"}, self.lock, "tested-inputs")
+
+    def testDevelopmentRequiresAnUnchangedVerifiedNativeBaseline(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary)
+            (local / "accepted.json").write_text(
+                json.dumps({**self.receipt, "native_inputs": "old", "signing_identity": "A" * 40})
+            )
+            with (
+                patch.object(engine, "LOCAL", local),
+                patch.object(engine, "inputs", return_value="inputs"),
+                patch.object(engine, "artifacts", return_value=self.artifacts),
+                patch.object(engine, "native_inputs", return_value="changed"),
+                patch.object(engine, "signing_identity", return_value="A" * 40),
+                patch.object(engine, "run") as run,
+            ):
+                with self.assertRaisesRegex(ValueError, "run full verify"):
+                    engine.develop(self.lock)
+                run.assert_not_called()
+
+    def testDevelopmentReusesEngineLibrariesAndMakesRendererChecksOptional(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary).resolve()
+            baseline = local / "verified/out/Aven.app"
+            for name in ("Contents/MacOS/Aven", "Contents/Frameworks/AvenUI.dylib"):
+                path = baseline / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"verified engine")
+            (baseline.parent / "component.dylib").write_bytes(b"verified library")
+            binary = local / "swift-bin"
+            binary.mkdir()
+            (binary / "libAvenUI.dylib").write_bytes(b"updated UI")
+            resources = binary / "Aven_AvenKit.bundle/Resources"
+            resources.mkdir(parents=True)
+            (resources / "transparency.json").write_text('{"example.com": "html {}"}')
+            receipt = {
+                **self.receipt,
+                "app": str(baseline),
+                "artifacts": engine.artifacts(baseline),
+                "native_inputs": "native",
+                "signing_identity": "A" * 40,
+                "designated_requirement": "stable",
+            }
+            accepted = local / "accepted.json"
+            accepted.write_text(json.dumps(receipt))
+            calls = []
+
+            def run(*args, **kwargs):
+                calls.append(args)
+                if args[0] == "cp":
+                    shutil.copytree(args[-2], args[-1])
+                return str(binary) if "--show-bin-path" in args else ""
+
+            def targets(app):
+                return [app.parent / "component.dylib", app / "Contents/Frameworks/AvenUI.dylib", app]
+
+            with (
+                patch.object(engine, "LOCAL", local),
+                patch.object(engine, "inputs", return_value="inputs"),
+                patch.object(engine, "native_inputs", return_value="native"),
+                patch.object(engine, "signing_identity", return_value="A" * 40),
+                patch.object(engine, "designated_requirement", return_value="stable"),
+                patch.object(engine, "require_stopped"),
+                patch.object(engine, "stage_browser_branding"),
+                patch.object(engine, "signing_targets", side_effect=targets),
+                patch.object(engine, "run", side_effect=run),
+            ):
+                app = engine.develop(self.lock)
+                library = app.parent / "component.dylib"
+                unchanged = (library.stat().st_ino, library.stat().st_mtime_ns, library.read_bytes())
+                engine.develop(self.lock)
+                self.assertEqual((library.stat().st_ino, library.stat().st_mtime_ns, library.read_bytes()), unchanged)
+                self.assertEqual(sum(call[0] == "cp" for call in calls), 1)
+                self.assertFalse(any("tools/smoke.py" in call for call in calls))
+                self.assertFalse(any(call[0] in ("gn", "gclient", "autoninja") for call in calls))
+                self.assertFalse(any(call[0] == "codesign" and call[-1] == library for call in calls))
+                self.assertEqual((app / "Contents/Frameworks/AvenUI.dylib").read_bytes(), b"updated UI")
+                self.assertEqual(
+                    (app / "Contents/Resources/Aven_AvenKit.bundle/Resources/transparency.json").read_text(),
+                    '{"example.com": "html {}"}',
+                )
+                engine.develop(self.lock, smoke=True)
+                self.assertEqual(sum("tools/smoke.py" in call for call in calls), 1)
+            state = json.loads((local / "development/receipt.json").read_text())
+            self.assertTrue(state["passed"])
+            self.assertEqual(state["profile"], "development")
+            self.assertIn("renderer-smoke", state["checks"])
+            self.assertEqual(json.loads(accepted.read_text()), receipt)
+
+    def testRunningDevelopmentBundleCannotBeRewritten(self):
+        with patch.object(engine.subprocess, "run", return_value=subprocess.CompletedProcess(["pgrep"], 0)):
+            with self.assertRaisesRegex(ValueError, "Quit Aven"):
+                engine.require_stopped("pattern", "Quit Aven")
+        with patch.object(engine.subprocess, "run", return_value=subprocess.CompletedProcess(["pgrep"], 1)):
+            engine.require_stopped("pattern", "Quit Aven")
+        with patch.object(
+            engine.subprocess, "run", return_value=subprocess.CompletedProcess(["pgrep"], 2, stderr="failure")
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                engine.require_stopped("pattern", "Quit Aven")
+
+    def testBrowserAndBothNotificationHelpersUseAvenIconWithoutChangingIdentity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            icon = root / "assets/aven-icon/fold/ivory.icns"
+            icon.parent.mkdir(parents=True)
+            icon.write_bytes(b"Aven icon")
+            for name in ("ivory", "cobalt", "midnight", "ember"):
+                (icon.parent / f"{name}.png").write_bytes(name.encode())
+            app = root / "Aven.app"
+            helpers = app / "Contents/Frameworks/Aven Framework.framework/Versions/1/Helpers"
+            bundles = [
+                app,
+                helpers / "Aven Helper (Alerts).app",
+                helpers / "Aven Helper (Aperitif Alerts).app",
+                helpers / "Aven Helper (Renderer).app",
+            ]
+            for bundle in bundles:
+                contents = bundle / "Contents"
+                (contents / "Resources").mkdir(parents=True)
+                (contents / "Resources/app.icns").write_bytes(b"Chromium icon")
+                identifier = (
+                    "dev.aven.browser" if bundle == app else "dev.aven.browser.framework.AlertNotificationService"
+                )
+                if "Renderer" in bundle.name:
+                    identifier = "dev.aven.browser.helper.renderer"
+                (contents / "Info.plist").write_bytes(
+                    plistlib.dumps(
+                        dict(CFBundleIdentifier=identifier, CFBundleIconFile="app.icns", CFBundleIconName="AppIcon")
+                    )
+                )
+            originals = [(p / "Contents/Info.plist").read_bytes() for p in bundles]
+            with patch.object(engine, "ROOT", root), patch.object(engine, "run") as sign:
+                self.assertTrue(engine.stage_browser_branding(app))
+                self.assertFalse(engine.stage_browser_branding(app))
+                sign.assert_not_called()
+            for name in ("ivory", "cobalt", "midnight", "ember"):
+                self.assertEqual((app / f"Contents/Resources/AvenIcons/{name}.png").read_bytes(), name.encode())
+            for bundle, original in zip(bundles[:3], originals):
+                info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+                self.assertNotIn("CFBundleIconName", info)
+                self.assertEqual(info["CFBundleIconFile"], "Aven.icns")
+                self.assertEqual(info["CFBundleIdentifier"], plistlib.loads(original)["CFBundleIdentifier"])
+                self.assertEqual((bundle / "Contents/Resources/Aven.icns").read_bytes(), icon.read_bytes())
+            self.assertEqual((bundles[3] / "Contents/Info.plist").read_bytes(), originals[3])
+            self.assertEqual((bundles[3] / "Contents/Resources/app.icns").read_bytes(), b"Chromium icon")
+            info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleShortVersionString"], "1.0.0")
+            self.assertEqual(info["CFBundleVersion"], "1.0.0")
+            self.assertEqual(info["NSHumanReadableCopyright"], "Copyright © 2026 Aven LLC. All rights reserved.")
+
+    def testMissingNotificationHelpersCannotSilentlySkipBranding(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(ValueError, "Notification helper bundles are missing"):
+                engine.stage_browser_branding(Path(temporary) / "Aven.app")
+
+    def testSigningIdentityMustBeConfiguredAndCannotFallBackToAdHoc(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(engine, "LOCAL", Path(temporary)):
+            with self.assertRaisesRegex(ValueError, "Configure"):
+                engine.signing_identity()
+            config = Path(temporary) / "signing.json"
+            for identity in ["-", "Apple Development", "a" * 39, None]:
+                config.write_text(json.dumps({"identity": identity}))
+                with self.subTest(identity=identity), self.assertRaises(ValueError):
+                    engine.signing_identity()
+            config.write_text(json.dumps({"identity": "a" * 40}))
+            self.assertEqual(engine.signing_identity(), "A" * 40)
+
+    def testSigningCoversMachOLeavesBeforeBundlesAndRegeneratesRequirements(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary).resolve() / "out"
+            app = runtime / "Aven.app"
+            framework = app / "Contents/Frameworks/Aven Framework.framework"
+            helper = framework / "Versions/1/Helpers/Aven Helper.app"
+            for bundle, executable in [(app, "Aven"), (framework, "Aven Framework"), (helper, "Aven Helper")]:
+                is_app = bundle.suffix == ".app"
+                info = bundle / ("Contents/Info.plist" if is_app else "Resources/Info.plist")
+                info.parent.mkdir(parents=True, exist_ok=True)
+                info.write_bytes(plistlib.dumps({"CFBundleExecutable": executable}))
+                binary = bundle / ("Contents/MacOS" if is_app else "") / executable
+                binary.parent.mkdir(parents=True, exist_ok=True)
+                binary.write_bytes(b"\xcf\xfa\xed\xfe" + b"bundle executable")
+            library = runtime / "libcomponent.dylib"
+            library.write_bytes(b"\xcf\xfa\xed\xfe" + b"component library")
+            crashpad = framework / "Versions/1/Helpers/crashpad_handler"
+            crashpad.write_bytes(b"\xca\xfe\xba\xbe" + b"universal executable")
+            (app / "Contents/resource.dat").write_bytes(b"not executable")
+            (app / "Contents/alias.dylib").symlink_to(library)
+            targets = engine.signing_targets(app)
+            self.assertEqual(targets[-3:], [helper, framework, app])
+            self.assertEqual(set(targets[:-3]), {library, crashpad})
+            identity = "A" * 40
+            with patch.object(engine, "run") as run:
+                engine.sign_browser(app, identity)
+            signing = run.call_args_list[:-1]
+            self.assertEqual([call.args[-1] for call in signing], targets)
+            for call in signing:
+                self.assertIn(identity, call.args)
+                self.assertIn("--preserve-metadata=entitlements,flags", call.args)
+                self.assertFalse(any("requirements," in str(arg) for arg in call.args))
+            self.assertIn('=certificate leaf = H"' + identity + '"', run.call_args.args)
+            outside = Path(temporary) / "outside.dylib"
+            outside.write_bytes(b"\xcf\xfa\xed\xfe")
+            (app / "Contents/escape.dylib").symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, "escapes"):
+                engine.signing_targets(app)
+
+    def testDesignatedRequirementCannotRemainBoundToABuildHash(self):
+        with patch.object(
+            engine, "run", return_value='designated => identifier "dev.aven.browser" and anchor apple generic\n'
+        ):
+            self.assertEqual(
+                engine.designated_requirement(Path("Aven.app")),
+                'identifier "dev.aven.browser" and anchor apple generic',
+            )
+        with patch.object(engine, "run", return_value='designated => cdhash H"abc"\n'):
+            with self.assertRaisesRegex(ValueError, "stable certificate"):
+                engine.designated_requirement(Path("Aven.app"))
+
+    def testChangedRequirementForTheSameCertificateBlocksVerification(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary)
+            (local / "accepted.json").write_text(
+                json.dumps({"signing_identity": "A" * 40, "designated_requirement": "old identity"})
+            )
+            with (
+                patch.object(engine, "LOCAL", local),
+                patch.object(engine, "workspace", return_value=local / "work"),
+                patch.object(engine, "inputs", return_value="inputs"),
+                patch.object(engine, "build", return_value=Path("Aven.app")),
+                patch.object(engine, "signing_identity", return_value="A" * 40),
+                patch.object(engine, "designated_requirement", return_value="changed identity"),
+            ):
+                with self.assertRaisesRegex(ValueError, "continuity is broken"):
+                    engine.verify(self.lock)
+            self.assertFalse(json.loads((local / "work/verification.json").read_text())["passed"])
+
+    def testSigningCertificateIsPartOfTheVerifiedInputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ["Package.swift", "chromium/args.gn", "assets/aven-icon/fold/ivory.icns"]:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"input")
+            with (
+                patch.object(engine, "ROOT", root),
+                patch.object(engine.subprocess, "check_output", return_value="toolchain"),
+            ):
+                with patch.object(engine, "signing_identity", return_value="A" * 40):
+                    before = engine.inputs(self.lock)
+                    native = engine.native_inputs(self.lock)
+                with patch.object(engine, "signing_identity", return_value="B" * 40):
+                    self.assertNotEqual(before, engine.inputs(self.lock))
+                    self.assertNotEqual(native, engine.native_inputs(self.lock))
+                with patch.object(engine, "signing_identity", return_value="A" * 40):
+                    fixture = root / "tools/fixtures/media.html"
+                    fixture.parent.mkdir(parents=True)
+                    fixture.write_text("media fixture")
+                    fixture_inputs = engine.inputs(self.lock)
+                    fixture.write_text("changed media fixture")
+                    self.assertNotEqual(fixture_inputs, engine.inputs(self.lock))
+                    self.assertEqual(native, engine.native_inputs(self.lock))
+                    (root / "Package.swift").write_bytes(b"UI package change")
+                    self.assertEqual(native, engine.native_inputs(self.lock))
+                    blocker = root / "chromium/adblock/Cargo.lock"
+                    blocker.parent.mkdir(parents=True)
+                    blocker.write_text("pinned blocker dependencies")
+                    self.assertNotEqual(native, engine.native_inputs(self.lock))
+                    native = engine.native_inputs(self.lock)
+                    (root / "chromium/args.gn").write_bytes(b"engine change")
+                    self.assertNotEqual(native, engine.native_inputs(self.lock))
+
+    def testInvalidOrUnpinnedUpstreamIsRejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "lock.json"
+            for key, value in [
+                ("upstream", "https://example.com/engine.git"),
+                ("commit", "main"),
+                ("commit", "../escape"),
+                ("version", "latest"),
+                ("target", "other"),
+            ]:
+                path.write_text(json.dumps({**self.lock, key: value}))
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    engine.read_lock(path)
+
+    def testDepsMayOverrideAGitlinkButCannotHideUnverifiedChanges(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            parent = work / "parent"
+            child = parent / "child"
+
+            def git(path, *args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Aven Test", "-c", "user.email=test@aven.invalid", *args],
+                    cwd=path,
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                ).strip()
+
+            child.mkdir(parents=True)
+            git(child, "init", "-q")
+            (child / "source").write_text("old")
+            git(child, "add", "source")
+            git(child, "commit", "-qm", "old dependency")
+            old = git(child, "rev-parse", "HEAD")
+            git(parent, "init", "-q")
+            git(parent, "update-index", "--add", "--cacheinfo", f"160000,{old},child")
+            git(parent, "commit", "-qm", "parent gitlink")
+            (child / "source").write_text("DEPS override")
+            git(child, "add", "source")
+            git(child, "commit", "-qm", "new dependency")
+            revisions = {"parent/child": {"rev": git(child, "rev-parse", "HEAD")}}
+            engine.check_dependency_clean(parent, work, revisions)
+            with self.assertRaises(ValueError):
+                engine.check_dependency_clean(parent, work, {})
+            (child / "source").write_text("unverified edit")
+            with self.assertRaises(ValueError):
+                engine.check_dependency_clean(child, work, revisions)
+
+    def testMissingFloatingOrMismatchedDependencyPinsAreRejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            (work / "src/aven_embedder").mkdir(parents=True)
+            (work / "prepared.json").write_text(
+                json.dumps({"diff": engine.hashlib.sha256(b"").hexdigest(), "overlay": {}})
+            )
+            actual = {"src": {"rev": self.lock["commit"]}, "src/dependency": {"rev": "c" * 40}}
+            for pinned in (None, "refs/heads/main", "d" * 40):
+                expected = {"src/dependency": {"rev": pinned}}
+
+                def run(*args, **kwargs):
+                    if args[0] == "gclient":
+                        destination = args[args.index("--output-json") + 1]
+                        destination.write_text(json.dumps(actual if "--actual" in args else expected))
+                    return ""
+
+                with (
+                    self.subTest(pin=pinned),
+                    patch.object(engine, "workspace", return_value=work),
+                    patch.object(engine, "require_head"),
+                    patch.object(engine, "run", side_effect=run),
+                ):
+                    with self.assertRaises(ValueError):
+                        engine.check_source(self.lock)
+
+    def testFailedAcceptanceLeavesLastKnownGoodPointerUntouched(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary)
+            work = local / "engines" / self.lock["commit"]
+            work.mkdir(parents=True)
+            accepted = local / "accepted.json"
+            accepted.write_text('{"last-known-good":true}')
+            (work / "verification.json").write_text(json.dumps({**self.receipt, "passed": False}))
+            with patch.object(engine, "LOCAL", local), patch.object(engine, "inputs", return_value="tested-inputs"):
+                with self.assertRaises(ValueError):
+                    engine.accept(self.lock)
+            self.assertEqual(json.loads(accepted.read_text()), {"last-known-good": True})
+
+    def testRunningAcceptedBrowserDoesNotBlockAnEngineUpdate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary)
+            (local / "accepted.json").write_text(json.dumps(self.receipt))
+
+            def launch(*args, **kwargs):
+                with (local / "engine-operation.lock").open("w") as other:
+                    engine.fcntl.flock(other, engine.fcntl.LOCK_EX | engine.fcntl.LOCK_NB)
+
+            with (
+                patch.object(engine, "LOCAL", local),
+                patch.object(engine, "artifacts", return_value=self.artifacts),
+                patch.object(engine, "run", side_effect=launch),
+                patch.object(sys, "argv", ["engine.py", "run"]),
+            ):
+                engine.main()
+
+    def testRollbackChecksOldArtifactsBeforeChangingThePointer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary)
+            (local / "accepted.json").write_text('{"current":true}')
+            (local / "previous-accepted.json").write_text(json.dumps(self.receipt))
+            with (
+                patch.object(engine, "LOCAL", local),
+                patch.object(engine, "artifacts", return_value={"engine": "tampered"}),
+            ):
+                with self.assertRaises(ValueError):
+                    engine.rollback()
+            self.assertEqual(json.loads((local / "accepted.json").read_text()), {"current": True})
+
+    @unittest.skipUnless(sys.platform == "darwin", "APFS snapshots are a macOS build feature")
+    def testVerifiedSnapshotSurvivesLaterIncrementalBuildChanges(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary)
+            app = local / "build/Aven.app"
+            binary = app / "Contents/MacOS/Aven"
+            ui = app / "Contents/Frameworks/AvenUI.dylib"
+            for path in (binary, ui):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"verified bytes")
+            (app.parent / "libcomponent.dylib").write_bytes(b"component bytes")
+            with patch.object(engine, "LOCAL", local):
+                frozen = engine.snapshot(app)
+            verified = engine.artifacts(frozen)
+            binary.write_bytes(b"new incremental build")
+            ui.write_bytes(b"new UI")
+            (app.parent / "libcomponent.dylib").write_bytes(b"changed component")
+            self.assertEqual(engine.artifacts(frozen), verified)
+            self.assertEqual((frozen / "Contents/MacOS/Aven").read_bytes(), b"verified bytes")
+
+    def testRuntimeLinksCannotRedirectToAnUnverifiedExternalLibrary(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary)
+            app = local / "out/Aven.app"
+            for name in ("Contents/MacOS/Aven", "Contents/Frameworks/AvenUI.dylib"):
+                path = app / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"binary")
+            external = local / "outside.dylib"
+            external.write_bytes(b"not verified")
+            (app / "Contents/Frameworks/redirect.dylib").symlink_to(external)
+            with self.assertRaises(ValueError):
+                engine.artifacts(app)
+
+
+if __name__ == "__main__":
+    unittest.main()

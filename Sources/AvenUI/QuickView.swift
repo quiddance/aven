@@ -1,0 +1,214 @@
+import AppKit
+import AvenBridge
+import SwiftUI
+
+enum QuickViewPhase { case origin, presented, maximized }
+
+struct QuickViewPresentedKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+struct QuickViewLayout {
+    let area: CGSize
+    var preview: CGSize { CGSize(width: area.width * 0.75, height: area.height * 0.95) }
+    var identityHeight: CGFloat { min(24, area.height - preview.height) }
+    var center: CGPoint { CGPoint(x: area.width / 2, y: area.height / 2) }
+    func origin(_ point: CGPoint?) -> CGPoint {
+        guard let point else { return center }
+        return CGPoint(x: min(max(0, point.x), area.width), y: min(max(0, point.y), area.height))
+    }
+}
+
+struct QuickViewHost<Content: View>: View {
+    @ObservedObject var coordinator: GlanceCoordinator
+    var sourceID: UUID? = nil
+    @ViewBuilder var content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        GeometryReader { geometry in
+            let session = coordinator.quickView.flatMap { $0.sourceID == sourceID ? $0 : nil }
+            let presented = session?.phase == .presented
+            ZStack(alignment: .topLeading) {
+                content.frame(width: geometry.size.width, height: geometry.size.height)
+                    .scaleEffect(presented && !reduceMotion ? 0.96 : 1)
+                    .environment(\.pageOpacity, presented ? 0.6 : 1)
+                    .allowsHitTesting(session == nil).accessibilityHidden(session != nil)
+                if let session {
+                    QuickViewPresentation(session: session, coordinator: coordinator).id(session.id)
+                }
+            }
+        }
+    }
+}
+
+private struct QuickViewPresentation: View {
+    @ObservedObject var session: GlanceSession
+    let coordinator: GlanceCoordinator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var origin: CGPoint?
+    @State private var started = false
+    @State private var address = ""
+    @FocusState private var addressFocused: Bool
+    private var presented: Bool { session.phase == .presented }
+    var body: some View {
+        GeometryReader { geometry in
+            let layout = QuickViewLayout(area: geometry.size)
+            let maximized = session.phase == .maximized
+            let collapsed = session.phase == .origin
+            let size = maximized ? geometry.size : layout.preview
+            ZStack(alignment: .topLeading) {
+                Color.clear.contentShape(Rectangle()).onTapGesture { coordinator.close(session.id) }
+                VStack(spacing: 0) {
+                    if let page = session.page, !maximized {
+                        siteIdentity(page).frame(height: layout.identityHeight)
+                    }
+                    pageContents.frame(width: size.width, height: size.height)
+                        .overlay(alignment: .topTrailing) {
+                            controls.offset(x: 44).opacity(presented ? 1 : 0).allowsHitTesting(presented)
+                        }
+                }
+                .frame(width: size.width)
+                .scaleEffect(collapsed && !reduceMotion ? 0.08 : 1)
+                .background {
+                    Color(nsColor: .textBackgroundColor)
+                        .clipShape(.rect(cornerRadius: BrowserShape.cornerRadius))
+                        .opacity(collapsed ? 0 : 1)
+                }
+                .environment(\.pageOpacity, collapsed ? 0 : 1)
+                .position(collapsed && !reduceMotion ? layout.origin(origin) : layout.center)
+                .allowsHitTesting(!session.closing && session.contentRevealed && !collapsed)
+                .accessibilityHidden(!session.contentRevealed)
+            }
+            .background(QuickViewOrigin(screenPoint: session.openingScreenPoint) { point in
+                if origin != point { origin = point }
+                if session.openingScreenPoint == nil || point != nil { beginPresentation() }
+            })
+            .onAppear { if session.openingScreenPoint == nil { beginPresentation() } }
+            .onChange(of: session.addressFocusRequest) {
+                address = session.record.url.absoluteString; session.editingAddress = true
+                DispatchQueue.main.async { addressFocused = true }
+            }
+            .onChange(of: addressFocused) { if !addressFocused { session.editingAddress = false } }
+        }
+        .preference(key: QuickViewPresentedKey.self, value: presented)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Quick View")
+    }
+    private func beginPresentation() {
+        guard !started else { return }; started = true
+        DispatchQueue.main.async {
+            guard !session.closing else { return }
+            coordinator.animate(session, to: .presented) {
+                guard !session.closing, session.phase == .presented else { return }
+                session.contentRevealed = true
+                session.page?.focus()
+            }
+        }
+    }
+    private func siteIdentity(_ page: AVPage) -> some View {
+        let url = page.committedURL
+        let host = url?.host(percentEncoded: true)
+        let identity =
+            host.map { host in url?.port.map { "\(host):\($0)" } ?? host }
+            ?? (url?.isFileURL == true ? "Local file" : "Quick View")
+        let current = url == page.url
+        let secure = current && page.connectionSecurity == .secure && url?.scheme == "https"
+        let insecure = current && page.connectionSecurity.isInsecure(for: url)
+        return HStack(spacing: 6) {
+            if secure || insecure {
+                Image(systemName: secure ? "lock.fill" : "exclamationmark.shield")
+                    .accessibilityLabel(secure ? "Secure connection" : "Connection not secure")
+            }
+            Text(verbatim: identity).lineLimit(1).truncationMode(.middle)
+            if !current { ProgressView().controlSize(.mini).accessibilityLabel("Navigating") }
+        }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(insecure ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            Color(nsColor: .windowBackgroundColor)
+                .clipShape(.rect(
+                    topLeadingRadius: BrowserShape.cornerRadius, topTrailingRadius: BrowserShape.cornerRadius))
+        }
+        .help(identity)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var pageContents: some View {
+        ZStack(alignment: .top) {
+            if let page = session.page {
+                PageHost(
+                    page: page, focused: !session.editingAddress && session.contentRevealed,
+                    contentVisible: session.contentRevealed
+                ).id(session.id)
+                if let failure = page.failure { Text(failure).padding(14).background(.regularMaterial) }
+                if page.loading { ProgressView(value: page.loadingProgress).progressViewStyle(.linear).frame(height: 2) }
+            } else if let error = session.error {
+                Color(nsColor: .textBackgroundColor).clipShape(RoundedRectangle(cornerRadius: BrowserShape.cornerRadius))
+                ContentUnavailableView("Couldn’t open Quick View", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else {
+                Color(nsColor: .textBackgroundColor).clipShape(RoundedRectangle(cornerRadius: BrowserShape.cornerRadius))
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if let request = session.page?.permissionRequest, session.contentRevealed && !session.closing {
+                PermissionSiteButton(request: request)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if session.editingAddress {
+                TextField("Search or Enter URL…", text: $address).textFieldStyle(.plain).focused($addressFocused)
+                    .accessibilityLabel("Quick View address")
+                    .onSubmit {
+                        coordinator.navigate(address, session: session); session.editingAddress = false;
+                        session.page?.focus()
+                    }
+                    .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(12)
+            }
+        }.alert("Quick View", isPresented: Binding(get: { session.error != nil && session.page != nil }, set: { if !$0 { session.error = nil } })) {
+            Button("OK") { session.error = nil }
+        } message: { Text(session.error ?? "") }
+    }
+    private var closeHint: String {
+        if session.closeHighlighted, coordinator.store.shortcuts(for: .dismissFeature).contains(.escape) {
+            return "Press Escape again to close Quick View"
+        }
+        return coordinator.store.shortcutHelp("Close Quick View", .dismissFeature)
+    }
+    private var controls: some View {
+        VStack(spacing: 4) {
+            Button { coordinator.close(session.id) } label: {
+                Image(systemName: "xmark").frame(width: 28, height: 28)
+                    .background(
+                        .tint.opacity(session.closeHighlighted ? 0.35 : 0), in: RoundedRectangle(cornerRadius: 6))
+            }.help(closeHint)
+                .accessibilityLabel("Close Quick View").accessibilityValue(session.closeHighlighted ? closeHint : "")
+            Button { coordinator.maximize(session) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
+                .disabled(session.page == nil).help("Maximize into a New Tab").accessibilityLabel("Maximize Quick View")
+            Button {} label: { Image(systemName: "rectangle.split.2x1").frame(width: 28, height: 28) }
+                .disabled(true).help("Open in Split — Coming Soon").accessibilityLabel("Open in Split (Coming Soon)")
+        }.font(.system(size: 12, weight: .semibold)).buttonStyle(AvenButtonStyle(layout: .icon(28)))
+            .padding(4).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+    }
+}
+
+struct QuickViewOrigin: NSViewRepresentable {
+    let screenPoint: NSPoint?
+    let changed: (CGPoint?) -> Void
+    func makeNSView(context: Context) -> OriginView { OriginView() }
+    func updateNSView(_ view: OriginView, context: Context) { view.point = screenPoint; view.changed = changed; view.needsLayout = true }
+    final class OriginView: NSView {
+        var point: NSPoint?
+        var changed: ((CGPoint?) -> Void)?
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); needsLayout = true }
+        override func layout() {
+            super.layout()
+            let local = point.flatMap { point in window.map { convert($0.convertPoint(fromScreen: point), from: nil) } }
+            let changed = changed
+            DispatchQueue.main.async { changed?(local) }
+        }
+    }
+}

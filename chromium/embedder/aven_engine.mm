@@ -1,0 +1,4090 @@
+#include "aven_embedder/aven_engine.h"
+#include "aven_embedder/aven_content_blocking.h"
+#import "aven_embedder/aven_extensions.h"
+#include "aven_embedder/aven_floating_popup.h"
+#import <QuartzCore/QuartzCore.h>
+#import "aven_embedder/AvenBridge.h"
+#include "aven_embedder/aven_transparency.mojom.h"
+#include "mojo/public/cpp/bindings/associated_remote.h"
+#include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+
+#include <dlfcn.h>
+#import <SecurityInterface/SFCertificatePanel.h>
+#import <SecurityInterface/SFCertificateView.h>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <memory>
+#include <set>
+#include <algorithm>
+#include <string>
+
+#include "base/apple/bundle_locations.h"
+#include "base/apple/foundation_util.h"
+#include "base/barrier_callback.h"
+#include "base/task/sequenced_task_runner.h"
+#include "chrome/browser/affiliations/affiliation_service_factory.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/dom_distiller/core/extraction_utils.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
+#include "components/history/core/browser/history_backend.h"
+#include "components/history/core/browser/history_database.h"
+#include "components/history/core/browser/history_db_task.h"
+#include "components/history/core/common/pref_names.h"
+#include "components/password_manager/core/browser/import/password_importer.h"
+#include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
+#include "content/public/browser/storage_partition.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_access_result.h"
+#include "net/cookies/cookie_options.h"
+#include "services/network/public/mojom/cookie_manager.mojom.h"
+#include "base/auto_reset.h"
+#include "base/feature_list.h"
+#include "base/command_line.h"
+#include "base/time/time.h"
+#include "chrome/browser/download/download_prefs.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/logging.h"
+#include "base/memory/raw_ptr_exclusion.h"
+#include "base/memory/raw_ptr.h"
+#include "base/scoped_observation.h"
+#include "base/task/cancelable_task_tracker.h"
+#include "base/task/bind_post_task.h"
+#include "base/strings/stringprintf.h"
+#include "base/strings/sys_string_conversions.h"
+#include "base/strings/utf_string_conversions.h"
+#include "chrome/common/chrome_isolated_world_ids.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
+#include "chrome/browser/devtools/features.h"
+#include "chrome/browser/devtools/devtools_ui_bindings.h"
+#include "chrome/browser/download/download_core_service.h"
+#include "chrome/browser/download/download_core_service_factory.h"
+#include "chrome/browser/password_manager/chrome_password_manager_client.h"
+#include "chrome/browser/platform_util.h"
+#include "chrome/browser/printing/printing_init.h"
+#include "chrome/browser/printing/print_view_manager_common.h"
+#include "chrome/browser/ssl/chrome_security_state_util.h"
+#include "chrome/browser/ui/autofill/chrome_autofill_client.h"
+#include "components/autofill/core/common/autofill_prefs.h"
+#include "components/password_manager/core/browser/password_form_manager_for_ui.h"
+#include "components/password_manager/core/common/password_manager_pref_names.h"
+#include "chrome/common/pref_names.h"
+#include "components/prefs/pref_service.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "components/search_engines/template_url_service.h"
+#include "components/search_engines/template_url_data.h"
+#include "chrome/browser/subresource_filter/chrome_content_subresource_filter_web_contents_helper_factory.h"
+#include "components/blocked_content/safe_browsing_triggered_popup_blocker.h"
+#include "components/search_engines/search_engines_pref_names.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
+#include "components/permissions/permission_request_manager.h"
+#include "components/permissions/permission_request.h"
+#include "components/permissions/permission_uma_constants.h"
+#include "components/permissions/permission_util.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+#include "content/public/browser/media_session.h"
+#include "content/browser/media/media_web_contents_observer.h"
+#include "content/browser/web_contents/web_contents_impl.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "content/public/browser/media_player_id.h"
+#include "content/public/browser/peer_connection_tracker_host_observer.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host.h"
+#include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/navigation_throttle.h"
+#include "content/public/browser/keyboard_event_processing_result.h"
+#include "content/public/browser/navigation_throttle_registry.h"
+#include "ui/base/page_transition_types.h"
+#include "media/media_buildflags.h"
+#include "third_party/widevine/cdm/buildflags.h"
+#include "components/download/content/public/all_download_item_notifier.h"
+#include "content/public/browser/download_item_utils.h"
+#include "content/public/browser/download_manager.h"
+#include "third_party/blink/public/common/input/web_input_event.h"
+#include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
+#import "chrome/browser/app_controller_mac.h"
+#include "chrome/browser/chrome_browser_main_extra_parts.h"
+#include "chrome/browser/favicon/favicon_service_factory.h"
+#include "chrome/browser/history/history_service_factory.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/history/content/browser/history_context_helper.h"
+#include "components/favicon_base/favicon_types.h"
+#include "net/http/http_response_headers.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_destroyer.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/prefs/incognito_mode_prefs.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "components/version_info/version_info.h"
+#include "components/sessions/content/session_tab_helper.h"
+#include "components/favicon/content/content_favicon_driver.h"
+#include "components/favicon/core/favicon_driver_observer.h"
+#include "components/favicon/core/favicon_service.h"
+#include "components/input/native_web_keyboard_event.h"
+#include "components/zoom/page_zoom.h"
+#include "components/zoom/zoom_controller.h"
+#include "components/zoom/zoom_observer.h"
+#include "content/public/browser/host_zoom_map.h"
+#include "content/public/browser/javascript_dialog_manager.h"
+#include "content/public/browser/devtools_agent_host.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_entry_restore_context.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/weak_document_ptr.h"
+#include "content/public/common/stop_find_action.h"
+#include "content/public/common/url_utils.h"
+#include "net/base/net_errors.h"
+#include "net/cert/x509_util_apple.h"
+#include "ui/base/base_window.h"
+#include "ui/gfx/image/image.h"
+#include "ui/gfx/geometry/rect_conversions.h"
+#include "ui/gfx/geometry/size_conversions.h"
+#include "third_party/blink/public/common/page/page_zoom.h"
+#include "third_party/blink/public/common/page_state/page_state.h"
+#include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
+#include "url/gurl.h"
+#include "url/origin.h"
+#include "url/url_constants.h"
+#include "ui/gfx/text_elider.h"
+
+@class AVEngineImpl;
+@class AVMeetingPanel;
+@class AVPageNativeHost;
+class PageDelegate;
+class AvenDownloads;
+
+@interface AVSitePermissionRequest : NSObject <AVPermissionRequest>
+@property(nonatomic, copy) NSString* origin;
+@property(nonatomic, copy, nullable) NSString* embeddingOrigin;
+@property(nonatomic, copy) NSString* message;
+@property(nonatomic, copy) NSString* allowTitle;
+@property(nonatomic, copy) NSString* blockTitle;
+@property(nonatomic) BOOL allowsOnce;
+@property(nonatomic) BOOL quiet;
+@property(nonatomic, copy, nullable) void (^shown)(void);
+@property(nonatomic, copy, nullable) void (^response)(AVPermissionDecision);
+@end
+
+@implementation AVSitePermissionRequest
+@synthesize origin = _origin;
+@synthesize embeddingOrigin = _embeddingOrigin;
+@synthesize message = _message;
+@synthesize allowTitle = _allowTitle;
+@synthesize blockTitle = _blockTitle;
+@synthesize allowsOnce = _allowsOnce;
+@synthesize quiet = _quiet;
+@synthesize shown = _shown;
+@synthesize response = _response;
+- (void)markShown {
+  if (self.shown)
+    self.shown();
+}
+- (void)respond:(AVPermissionDecision)decision {
+  auto response = self.response;
+  if (response)
+    response(decision);
+}
+@end
+
+@interface AVPageImpl : NSObject <AVPage> {
+ @public
+  NSString* _identifier;
+  NSString* _profileID;
+  NSURL* _openingURL;
+  NSUInteger _openingModifiers;
+  NSValue* _openingScreenPoint;
+  BOOL _openedFromContextMenu;
+  NSString* _failure;
+  __weak AVEngineImpl* _engine;
+  std::unique_ptr<ScopedProfileKeepAlive> _profileKeepAlive;
+  std::unique_ptr<content::WebContents> _contents;
+  AVPageNativeHost* _nativeHost;
+  raw_ptr<content::WebContents> _devTools;
+  std::string _pendingDevToolsPanel;
+  BOOL _layingOut;
+  std::unique_ptr<PageDelegate> _delegate;
+  void (^_closeCompletion)(BOOL);
+  BOOL _closing;
+  BOOL _visible;
+  BOOL _linkPreview;
+  BOOL _pipBackground;
+  BOOL _pipAutomatic;
+  BOOL _pipDismissed;
+  AVMeetingPanel* _meetingPanel;
+  AVExtensions* _extensions;
+  std::unique_ptr<password_manager::PasswordFormManagerForUI> _pendingPassword;
+  __weak NSWindow* _passwordPrompt;
+  uint64_t _passwordPromptGeneration;
+  NSPoint _lastClick;
+  NSUInteger _lastClickModifiers;
+  base::TimeTicks _lastClickTime;
+  std::u16string _findText;
+  int _findRequestID;
+  NSInteger _findMatchCount;
+  NSInteger _findActiveMatch;
+}
+- (instancetype)initWithContents:(std::unique_ptr<content::WebContents>)contents
+                         profile:(NSString*)profileID
+                      identifier:(NSString*)identifier
+                          engine:(AVEngineImpl*)engine;
+@property(nonatomic, strong, nullable)
+    AVSitePermissionRequest* permissionRequest;
+- (void)notifyChange;
+- (void)applyTransparency;
+- (NSString*)applyTransparencyBackgroundToFrame:(content::RenderFrameHost*)frame
+                                            URL:(const GURL&)url;
+- (void)applyTransparencyToFrame:(content::RenderFrameHost*)frame
+                             URL:(const GURL&)url
+                 forNextDocument:(BOOL)forNextDocument;
+- (void)invalidate;
+- (void)cancelPasswordPrompt;
+- (void)updatePictureInPicture;
+- (void)enterPictureInPictureAutomatically:(BOOL)automatic;
+- (void)exitPictureInPicture;
+- (void)activatePageHost;
+- (void)activateFromPictureInPicture;
+- (void)layoutContent;
+@end
+
+@interface AVPageNativeHost : NSView
+@property(nonatomic, weak) AVPageImpl* page;
+@end
+
+@implementation AVPageNativeHost
+@synthesize page = _page;
+- (BOOL)isFlipped {
+  return YES;
+}
+- (void)setFrameSize:(NSSize)size {
+  [super setFrameSize:size];
+  [self.page layoutContent];
+}
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  [self.page layoutContent];
+}
+@end
+
+@interface AVEngineImpl : NSObject <AVEngine> {
+ @public
+  NSMutableDictionary<NSString*, AVPageImpl*>* _pages;
+  NSDictionary<NSString*, NSString*>* _transparencyStyles;
+  NSDictionary<NSString*, NSString*>* _transparencyOverrides;
+  NSSet<NSString*>* _opaqueStyleHosts;
+  std::map<std::string, std::unique_ptr<AvenDownloads>> _downloads;
+  std::map<std::string, std::unique_ptr<ScopedProfileKeepAlive>> _profiles;
+  raw_ptr<Profile> _privateProfile;
+  std::unique_ptr<ScopedProfileKeepAlive> _privateParentKeepAlive;
+  NSString* _privateProfileID;
+  AVEngineImpl* _privateSession;
+  __weak AVEngineImpl* _regularEngine;
+  base::CancelableTaskTracker _historyTasks;
+  BOOL _shuttingDown;
+  BOOL _reportedDebugging;
+  BOOL _reportedDebuggingAllowed;
+  NSString* _reportedDebuggingAddress;
+  NSTimer* _pipTimer;
+  __weak AVPageImpl* _meetingPage;
+}
+@property(nonatomic, weak) id<AVEngineEvents> eventSink;
+- (void)reportDebuggingState;
+- (AVPageImpl*)adoptContents:(std::unique_ptr<content::WebContents>)contents
+                     profile:(NSString*)profileID
+                      opener:(NSString*)opener
+                  foreground:(BOOL)foreground
+                         URL:(const GURL&)url
+                   modifiers:(NSUInteger)modifiers
+                 contextMenu:(BOOL)contextMenu;
+- (void)watchProfile:(Profile*)profile identifier:(NSString*)identifier;
+- (instancetype)initWithPrivateProfile:(Profile*)profile
+                            identifier:(NSString*)identifier
+                                parent:(AVEngineImpl*)parent;
+- (void)createPage:(NSString*)identifier
+       withProfile:(Profile*)profile
+         profileID:(NSString*)profileID
+        completion:(void (^)(id<AVPage>, NSString*))completion;
+- (void)shutdown;
+@end
+
+namespace {
+
+bool IsBrowserNavigationURL(const GURL& url) {
+  if (!url.is_valid())
+    return false;
+  if (url.SchemeIs("view-source")) {
+    GURL source(url.GetContent());
+    return source.is_valid() &&
+           (source.SchemeIsHTTPOrHTTPS() || source.SchemeIsFile());
+  }
+  return url.SchemeIsHTTPOrHTTPS() || url.SchemeIsFile() ||
+         url.SchemeIs("chrome") || url.SchemeIs("chrome-untrusted") ||
+         url.SchemeIs("devtools") || url.spec() == "about:blank";
+}
+
+bool IsPrivateInternalURL(const GURL& url) {
+  return url.SchemeIs("chrome") || url.SchemeIs("chrome-untrusted") ||
+         url.SchemeIs("devtools");
+}
+
+void ClearLinkPreviewZoom(content::RenderFrameHost* frame) {
+  content::HostZoomMap::Get(frame->GetSiteInstance())
+      ->ClearTemporaryZoomLevel(frame->GetGlobalId());
+}
+
+NSWindow* (*show_web_prompt_ui)(NSWindow*,
+                                NSString*,
+                                NSString*,
+                                NSString*,
+                                NSString*,
+                                NSString*,
+                                NSString*,
+                                BOOL,
+                                void (^)(NSString*)) = nullptr;
+
+NSString* DialogOrigin(content::RenderFrameHost* frame) {
+  if (!frame || frame->GetLastCommittedOrigin().opaque())
+    return @"This page";
+  return base::SysUTF8ToNSString(frame->GetLastCommittedOrigin().Serialize());
+}
+
+class PageDialogs : public content::JavaScriptDialogManager {
+ public:
+  void RunJavaScriptDialog(content::WebContents* contents,
+                           content::RenderFrameHost* frame,
+                           content::JavaScriptDialogType type,
+                           const std::u16string& message,
+                           const std::u16string& default_prompt,
+                           DialogClosedCallback callback,
+                           bool* suppressed) override {
+    *suppressed = false;
+    std::u16string bounded_message;
+    std::u16string bounded_prompt;
+    // Match Chromium's tab-modal dialog bounds before native layout.
+    gfx::ElideRectangleString(message, 24, 80, false, &bounded_message);
+    gfx::ElideString(default_prompt, 2000, &bounded_prompt);
+    Present(contents, @"Website message",
+            base::SysUTF16ToNSString(bounded_message),
+            DialogOrigin(frame),
+            type == content::JAVASCRIPT_DIALOG_TYPE_PROMPT
+                ? base::SysUTF16ToNSString(bounded_prompt)
+                : nil,
+            @"OK",
+            type == content::JAVASCRIPT_DIALOG_TYPE_ALERT ? nil : @"Cancel", NO,
+            std::move(callback));
+  }
+
+  void RunBeforeUnloadDialog(content::WebContents* contents,
+                             content::RenderFrameHost* frame,
+                             bool is_reload,
+                             DialogClosedCallback callback) override {
+    Present(contents, is_reload ? @"Reload this page?" : @"Leave this page?",
+            @"Changes you made may not be saved.", DialogOrigin(frame), nil,
+            is_reload ? @"Reload" : @"Leave", @"Stay", YES,
+            std::move(callback));
+  }
+
+  void CancelDialogs(content::WebContents*, bool) override {
+    NSWindow* sheet = state_->sheet;
+    [sheet.sheetParent endSheet:sheet returnCode:NSModalResponseCancel];
+  }
+
+ private:
+  void Present(content::WebContents* contents,
+               NSString* title,
+               NSString* message,
+               NSString* origin,
+               NSString* default_input,
+               NSString* accept,
+               NSString* cancel,
+               BOOL destructive,
+               DialogClosedCallback callback) {
+    NSWindow* window = contents->GetNativeView().GetNativeNSView().window;
+    if (!window || state_->sheet || window.attachedSheet) {
+      std::move(callback).Run(false, std::u16string());
+      return;
+    }
+    auto state = state_;
+    auto reply = std::make_shared<DialogClosedCallback>(std::move(callback));
+    auto complete = ^(NSString* answer) {
+      state->sheet = nil;
+      std::move(*reply).Run(
+          answer != nil,
+          answer ? base::SysNSStringToUTF16(answer) : std::u16string());
+    };
+    if (show_web_prompt_ui) {
+      state->sheet =
+          show_web_prompt_ui(window, title, message, origin, default_input,
+                             accept, cancel, destructive, complete);
+      return;
+    }
+
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = title;
+    alert.informativeText =
+        [NSString stringWithFormat:@"%@\n\n%@", origin, message];
+    [alert addButtonWithTitle:accept];
+    if (cancel)
+      [alert addButtonWithTitle:cancel];
+    if (destructive && cancel) {
+      alert.buttons[0].keyEquivalent = @"";
+      alert.buttons[1].keyEquivalent = @"\r";
+    }
+    NSTextField* input = nil;
+    if (default_input) {
+      input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 320, 24)];
+      input.stringValue = default_input;
+      alert.accessoryView = input;
+    }
+    state->sheet = alert.window;
+    [alert beginSheetModalForWindow:window
+                  completionHandler:^(NSModalResponse response) {
+                    NSString* text = input ? input.stringValue : @"";
+                    complete(response == NSAlertFirstButtonReturn ? text : nil);
+                  }];
+  }
+  struct DialogState {
+    __strong NSWindow* sheet = nil;
+  };
+  std::shared_ptr<DialogState> state_ = std::make_shared<DialogState>();
+};
+
+}  // namespace
+
+class PageDelegate : public content::WebContentsObserver,
+                     public content::WebContentsDelegate,
+                     public favicon::FaviconDriverObserver,
+                     public zoom::ZoomObserver,
+                     public content::PeerConnectionTrackerHostObserver,
+                     public media_session::mojom::MediaSessionObserver {
+ public:
+  using content::WebContentsObserver::BeforeUnloadFired;
+  explicit PageDelegate(AVPageImpl* page)
+      : content::WebContentsObserver(page->_contents.get()), page_(page) {
+    favicon::ContentFaviconDriver::FromWebContents(web_contents())
+        ->AddObserver(this);
+    zoom::ZoomController::FromWebContents(web_contents())->AddObserver(this);
+    content::MediaSession::Get(web_contents())
+        ->AddObserver(media_receiver_.BindNewPipeAndPassRemote());
+  }
+  ~PageDelegate() override {
+    if (history_url_.is_valid()) {
+      if (auto* service = HistoryService())
+        service->ClearCachedDataForContextID(
+            history::ContextIDForWebContents(web_contents()));
+    }
+    favicon::ContentFaviconDriver::FromWebContents(web_contents())
+        ->RemoveObserver(this);
+    if (auto* zoom = zoom::ZoomController::FromWebContents(web_contents()))
+      zoom->RemoveObserver(this);
+    dialogs_.CancelDialogs(web_contents(), true);
+  }
+
+  bool HasAction(media_session::mojom::MediaSessionAction action) const {
+    auto* session = content::MediaSession::GetIfExists(web_contents());
+    if (!session)
+      return false;
+    auto actions = session->GetMediaSessionActionsSync();
+    return std::ranges::find(actions, action) != actions.end();
+  }
+  bool IsMeeting() const {
+    auto indicator = MediaCaptureDevicesDispatcher::GetInstance()
+                         ->GetMediaStreamCaptureIndicator();
+    bool active_media = !players_.empty() ||
+                        indicator->IsCapturingUserMedia(web_contents()) ||
+                        indicator->IsCapturingDisplay(web_contents()) ||
+                        indicator->IsCapturingWindow(web_contents()) ||
+                        indicator->IsCapturingTab(web_contents());
+    return active_media &&
+           (HasAction(media_session::mojom::MediaSessionAction::kHangUp) ||
+            !connections_.empty());
+  }
+  void OnPeerConnectionUpdated(content::GlobalRenderFrameHostId frame,
+                               int lid,
+                               const std::string& type,
+                               const std::string& value) override {
+    auto* host = content::RenderFrameHost::FromID(frame);
+    if (!host ||
+        content::WebContents::FromRenderFrameHost(host) != web_contents())
+      return;
+    if (type == "onconnectionstatechange" || type == "connectionstatechange") {
+      if ((value == "connected" || value == "\"connected\""))
+        connections_.insert({frame, lid});
+      else if (value == "closed" || value == "failed" ||
+               value == "\"closed\"" || value == "\"failed\"")
+        connections_.erase({frame, lid});
+    } else if (type == "close")
+      connections_.erase({frame, lid});
+  }
+  void OnPeerConnectionRemoved(content::GlobalRenderFrameHostId frame,
+                               int lid) override {
+    connections_.erase({frame, lid});
+  }
+  void RenderFrameDeleted(content::RenderFrameHost* host) override {
+    std::erase_if(connections_, [host](const auto& item) {
+      return item.first == host->GetGlobalId();
+    });
+    std::erase_if(media_players_, [host](const auto& item) {
+      return item.first.frame_routing_id == host->GetGlobalId();
+    });
+    std::erase_if(players_, [host](const auto& id) {
+      return id.frame_routing_id == host->GetGlobalId();
+    });
+    std::erase_if(unmuted_players_, [host](const auto& id) {
+      return id.frame_routing_id == host->GetGlobalId();
+    });
+    std::erase_if(sidebar_videos_, [host](const auto& id) {
+      return id.frame_routing_id == host->GetGlobalId();
+    });
+    [page_ notifyChange];
+  }
+  void MediaStartedPlaying(const MediaPlayerInfo& info,
+                           const content::MediaPlayerId& id) override {
+    const bool first_playback = !media_players_.contains(id);
+    media_players_.insert_or_assign(id, info);
+    players_.insert(id);
+    auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
+    // Resuming an existing autoplay video can happen during an unrelated click.
+    if (first_playback && info.has_video && frame &&
+        frame->HasTransientUserActivation()) {
+      sidebar_videos_.insert(id);
+    }
+    RememberUnmutedVideo(id);
+    [page_ notifyChange];
+  }
+  void MediaStoppedPlaying(const MediaPlayerInfo& info,
+                           const content::MediaPlayerId& id,
+                           MediaStoppedReason reason) override {
+    players_.erase(id);
+    if (info.has_video && reason == MediaStoppedReason::kReachedEndOfStream) {
+      sidebar_videos_.erase(id);
+      media_players_.erase(id);
+    }
+    [page_ notifyChange];
+  }
+  void MediaMetadataChanged(const MediaPlayerInfo& info,
+                            const content::MediaPlayerId& id) override {
+    if (media_players_.contains(id))
+      media_players_.insert_or_assign(id, info);
+    RememberUnmutedVideo(id);
+    [page_ notifyChange];
+  }
+  void MediaMutedStatusChanged(const content::MediaPlayerId& id,
+                               bool muted) override {
+    if (muted) {
+      unmuted_players_.erase(id);
+    } else {
+      unmuted_players_.insert(id);
+      RememberUnmutedVideo(id);
+    }
+    [page_ notifyChange];
+  }
+  void MediaEffectivelyFullscreenChanged(bool) override {
+    [page_ notifyChange];
+  }
+  void MediaDestroyed(const content::MediaPlayerId& id) override {
+    players_.erase(id);
+    media_players_.erase(id);
+    unmuted_players_.erase(id);
+    sidebar_videos_.erase(id);
+    [page_ notifyChange];
+  }
+  AVMediaKind MediaKind() const {
+    if (web_contents()->IsCrashed())
+      return AVMediaKindNone;
+    if (HasPresentedVideo())
+      return AVMediaKindVideo;
+    bool audio = web_contents()->IsCurrentlyAudible();
+    for (const auto& [id, info] : media_players_) {
+      const AVMediaKind kind = SidebarPlayerKind(id, info);
+      if (kind == AVMediaKindVideo)
+        return AVMediaKindVideo;
+      audio |= kind == AVMediaKindAudio;
+    }
+    auto* session = content::MediaSession::GetIfExists(web_contents());
+    if (!audio && session) {
+      auto info = session->GetMediaSessionInfoSync();
+      if (info->audio_video_states) {
+        for (auto state : *info->audio_video_states) {
+          if (state == media_session::mojom::MediaAudioVideoState::kAudioOnly)
+            return AVMediaKindAudio;
+        }
+      }
+    }
+    return audio ? AVMediaKindAudio : AVMediaKindNone;
+  }
+  std::optional<bool> SidebarMediaPlaying() const {
+    if (HasPresentedVideo())
+      return HasPlayingMedia();
+    std::optional<bool> playing;
+    for (const auto& [id, info] : media_players_) {
+      if (SidebarPlayerKind(id, info) == AVMediaKindNone)
+        continue;
+      if (players_.contains(id))
+        return true;
+      playing = false;
+    }
+    return playing;
+  }
+  void OnAudioStateChanged(bool) override { [page_ notifyChange]; }
+  void DidUpdateAudioMutingState(bool) override { [page_ notifyChange]; }
+  void MediaSessionInfoChanged(
+      media_session::mojom::MediaSessionInfoPtr) override {
+    [page_ notifyChange];
+  }
+  void MediaSessionActionsChanged(
+      const std::vector<media_session::mojom::MediaSessionAction>&) override {
+    [page_ notifyChange];
+  }
+  void MediaSessionMetadataChanged(
+      const std::optional<media_session::MediaMetadata>&) override {}
+  void MediaSessionImagesChanged(
+      const base::flat_map<media_session::mojom::MediaSessionImageType,
+                           std::vector<media_session::MediaImage>>&) override {}
+  void MediaSessionPositionChanged(
+      const std::optional<media_session::MediaPosition>&) override {}
+  bool HasPlayingMedia() const { return !players_.empty(); }
+  bool EnterPlayingVideoPictureInPicture() {
+    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
+                      ->media_web_contents_observer();
+    std::optional<content::MediaPlayerId> candidate;
+    for (const auto& [id, info] : media_players_) {
+      auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
+      if (!info.has_video || !players_.contains(id) || !frame ||
+          !frame->IsActive() || !media->IsMediaPlayerRemoteAvailable(id))
+        continue;
+      if (candidate)
+        return false;
+      candidate = id;
+    }
+    if (!candidate)
+      return false;
+    media->GetMediaPlayerRemote(*candidate)
+        ->RequestEnterPictureInPicture(std::nullopt);
+    return true;
+  }
+  std::vector<content::MediaPlayerId> ControllableAudioPlayers() const {
+    std::vector<content::MediaPlayerId> result;
+    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
+                      ->media_web_contents_observer();
+    for (const auto& [id, info] : media_players_) {
+      auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
+      if (info.has_audio && !info.has_video && frame && frame->IsActive() &&
+          media->IsMediaPlayerRemoteAvailable(id))
+        result.push_back(id);
+    }
+    return result;
+  }
+  void SetAudioPlaying(bool playing) {
+    auto* media = static_cast<content::WebContentsImpl*>(web_contents())
+                      ->media_web_contents_observer();
+    for (const auto& id : ControllableAudioPlayers()) {
+      if (players_.contains(id) == playing)
+        continue;
+      if (playing)
+        media->GetMediaPlayerRemote(id)->RequestPlay(true);
+      else
+        media->GetMediaPlayerRemote(id)->RequestPause(true);
+    }
+  }
+  bool IsPictureInPictureEnabled() const override {
+    return !page_->_linkPreview;
+  }
+  content::PictureInPictureResult EnterPictureInPicture(
+      content::WebContents* contents) override {
+    if (page_->_linkPreview)
+      return content::PictureInPictureResult::kNotSupported;
+    if (page_->_engine->_meetingPage)
+      [page_->_engine->_meetingPage exitPictureInPicture];
+    return PictureInPictureWindowManager::GetInstance()
+        ->EnterVideoPictureInPicture(contents);
+  }
+  void ExitPictureInPicture() override {
+    auto* manager = PictureInPictureWindowManager::GetInstance();
+    if (manager->GetWebContents() == web_contents())
+      PictureInPictureWindowManager::ExitPictureInPictureSoon();
+  }
+  void MediaPictureInPictureChanged(bool active) override {
+    if (!active && page_->_pipBackground)
+      page_->_pipDismissed = YES;
+    [page_ notifyChange];
+  }
+  void ActivateContents(content::WebContents*) override {
+    AVPageImpl* page = page_;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (page && page->_contents)
+        [page activatePageHost];
+    });
+  }
+
+  void OnFaviconUpdated(favicon::FaviconDriver*,
+                        NotificationIconType,
+                        const GURL&,
+                        bool,
+                        const gfx::Image&) override {
+    [page_ notifyChange];
+  }
+
+  void OnZoomChanged(
+      const zoom::ZoomController::ZoomChangedEventData&) override {
+    [page_ notifyChange];
+  }
+  void OnZoomControllerDestroyed(zoom::ZoomController* controller) override {
+    controller->RemoveObserver(this);
+  }
+  void DidReceiveFindReply(int request_id,
+                           int number_of_matches,
+                           const gfx::Rect&,
+                           int active_match_ordinal,
+                           bool) override {
+    AVPageImpl* page = page_;
+    if (!page || request_id != page->_findRequestID)
+      return;
+    if (number_of_matches >= 0)
+      page->_findMatchCount = number_of_matches;
+    if (number_of_matches == 0)
+      page->_findActiveMatch = 0;
+    if (active_match_ordinal >= 0)
+      page->_findActiveMatch = active_match_ordinal;
+    [page notifyChange];
+  }
+
+  bool PreHandleMouseEvent(content::WebContents*,
+                           const blink::WebMouseEvent& event) override {
+    if (event.GetType() == blink::WebInputEvent::Type::kMouseDown) {
+      page_->_lastClick = NSEvent.mouseLocation;
+      const int flags = event.GetModifiers();
+      page_->_lastClickModifiers = 0;
+      if (flags & blink::WebInputEvent::kShiftKey)
+        page_->_lastClickModifiers |= NSEventModifierFlagShift;
+      if (flags & blink::WebInputEvent::kControlKey)
+        page_->_lastClickModifiers |= NSEventModifierFlagControl;
+      if (flags & blink::WebInputEvent::kAltKey)
+        page_->_lastClickModifiers |= NSEventModifierFlagOption;
+      if (flags & blink::WebInputEvent::kMetaKey)
+        page_->_lastClickModifiers |= NSEventModifierFlagCommand;
+      page_->_lastClickTime = base::TimeTicks::Now();
+    }
+    return false;
+  }
+  void DidStartLoading() override {
+    page_->_failure = nil;
+    [page_ notifyChange];
+  }
+  void OnWebContentsFocused(content::RenderWidgetHost*) override {
+    [page_->_engine.eventSink pageDidFocus:page_.identifier];
+  }
+  void DidStopLoading() override {
+    TitleWasSet(web_contents()->GetController().GetLastCommittedEntry());
+  }
+  void DidStartNavigation(content::NavigationHandle* handle) override {
+    if (handle->IsInPrimaryMainFrame() && !handle->IsSameDocument()) {
+      UpdateTargetURL(web_contents(), GURL());
+      [page_ cancelPasswordPrompt];
+      [page_ applyTransparencyBackgroundToFrame:web_contents()
+                                                    ->GetPrimaryMainFrame()
+                                            URL:handle->GetURL()];
+    }
+  }
+  void DidRedirectNavigation(content::NavigationHandle* handle) override {
+    if (handle->IsInPrimaryMainFrame()) {
+      [page_ applyTransparencyBackgroundToFrame:web_contents()
+                                                    ->GetPrimaryMainFrame()
+                                            URL:handle->GetURL()];
+    }
+  }
+  void ReadyToCommitNavigation(content::NavigationHandle* handle) override {
+    if (handle->IsInPrimaryMainFrame()) {
+      [page_ applyTransparencyToFrame:handle->GetRenderFrameHost()
+                                  URL:handle->GetURL()
+                      forNextDocument:!handle->IsPageActivation()];
+    }
+  }
+  void RenderFrameHostChanged(content::RenderFrameHost* old_frame,
+                              content::RenderFrameHost* new_frame) override {
+    if (AVPageImpl* page = page_;
+        page && page->_linkPreview && old_frame && !old_frame->GetParent()) {
+      ClearLinkPreviewZoom(old_frame);
+    }
+  }
+  void RenderViewReady() override { [page_ applyTransparency]; }
+  void LoadProgressChanged(double) override { [page_ notifyChange]; }
+  void DidChangeVisibleSecurityState() override { [page_ notifyChange]; }
+  history::HistoryService* HistoryService() const {
+    auto* profile =
+        Profile::FromBrowserContext(web_contents()->GetBrowserContext());
+    return profile->IsOffTheRecord()
+               ? nullptr
+               : HistoryServiceFactory::GetForProfile(
+                     profile, ServiceAccessType::IMPLICIT_ACCESS);
+  }
+  void TitleWasSet(content::NavigationEntry* entry) override {
+    if (entry && history_url_ == entry->GetVirtualURL()) {
+      if (auto* service = HistoryService())
+        service->SetPageTitle(history_url_, entry->GetTitleForDisplay());
+    }
+    [page_ notifyChange];
+  }
+  void DidFinishNavigation(content::NavigationHandle* handle) override {
+    if (handle->IsInPrimaryMainFrame() && handle->HasCommitted()) {
+      if (page_->_linkPreview && !handle->IsSameDocument()) {
+        auto* frame = handle->GetRenderFrameHost();
+        content::HostZoomMap::Get(frame->GetSiteInstance())
+            ->SetTemporaryZoomLevel(frame->GetGlobalId(),
+                                    blink::ZoomFactorToZoomLevel(0.4));
+      }
+      history_url_ = GURL();
+      const GURL& url = handle->GetURL();
+      if (!page_->_linkPreview && !handle->IsErrorPage() &&
+          handle->ShouldUpdateHistory() &&
+          (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsFile())) {
+        if (auto* service = HistoryService()) {
+          auto* entry = web_contents()->GetController().GetLastCommittedEntry();
+          service->AddPage(
+              url, entry->GetTimestamp(),
+              history::ContextIDForWebContents(web_contents()),
+              entry->GetUniqueID(), handle->GetReferrer().url,
+              handle->GetRedirectChain(), handle->GetPageTransition(),
+              history::SOURCE_BROWSED,
+              handle->GetResponseHeaders() &&
+                      handle->GetResponseHeaders()->response_code() == 404
+                  ? history::VisitResponseCodeCategory::k404
+                  : history::VisitResponseCodeCategory::kNot404,
+              handle->DidReplaceEntry());
+          history_url_ = url;
+          if (handle->IsSameDocument() ||
+              handle->GetReloadType() != content::ReloadType::NONE)
+            service->SetPageTitle(url, web_contents()->GetTitle());
+        }
+      }
+      [page_ applyTransparencyToFrame:handle->GetRenderFrameHost()
+                                  URL:handle->GetURL()
+                      forNextDocument:NO];
+    }
+    if (handle->IsInPrimaryMainFrame() && handle->HasCommitted() &&
+        !handle->IsSameDocument()) {
+      connections_.clear();
+      ClearMediaPlayers();
+      [page_ exitPictureInPicture];
+      [page_ stopFinding];
+    }
+    if (handle->IsInPrimaryMainFrame() && handle->IsErrorPage())
+      page_->_failure = base::SysUTF8ToNSString(
+          net::ErrorToString(handle->GetNetErrorCode()));
+    [page_ notifyChange];
+  }
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
+    [page_ cancelPasswordPrompt];
+    connections_.clear();
+    ClearMediaPlayers();
+    [page_ exitPictureInPicture];
+    page_->_failure = @"The page's renderer stopped. Reload to try again.";
+    [page_ notifyChange];
+  }
+  void NavigationStateChanged(content::WebContents*,
+                              content::InvalidateTypes) override {
+    [page_ notifyChange];
+  }
+  void UpdateTargetURL(content::WebContents*, const GURL& url) override {
+    if (page_->_linkPreview || !page_->_visible)
+      return;
+    NSURL* link = url.SchemeIsHTTPOrHTTPS() && !url.has_username() &&
+                          !url.has_password()
+                      ? [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())]
+                      : nil;
+    [page_->_engine.eventSink pageHoveredLink:page_.identifier URL:link];
+  }
+  void CanDownload(const GURL& url,
+                   const std::string& request_method,
+                   base::OnceCallback<void(bool)> callback) override {
+    if (page_->_linkPreview) {
+      std::move(callback).Run(false);
+      return;
+    }
+    content::WebContentsDelegate::CanDownload(url, request_method,
+                                              std::move(callback));
+  }
+  void RequestMediaAccessPermission(
+      content::WebContents* contents,
+      const content::MediaStreamRequest& request,
+      content::MediaResponseCallback callback) override {
+    if (page_->_linkPreview) {
+      std::move(callback).Run(
+          {}, blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED,
+          nullptr);
+      return;
+    }
+    MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
+        contents, request, std::move(callback), nullptr);
+  }
+  bool CheckMediaAccessPermission(content::RenderFrameHost* frame,
+                                  const url::Origin& origin,
+                                  blink::mojom::MediaStreamType type) override {
+    if (page_->_linkPreview)
+      return false;
+    return MediaCaptureDevicesDispatcher::GetInstance()
+        ->CheckMediaAccessPermission(frame, origin, type);
+  }
+  content::JavaScriptDialogManager* GetJavaScriptDialogManager(
+      content::WebContents*) override {
+    return page_->_linkPreview ? nullptr : &dialogs_;
+  }
+  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
+      content::WebContents*,
+      const input::NativeWebKeyboardEvent& event) override {
+    NSEvent* native = event.os_event.Get();
+    if (native.keyCode != 53 ||
+        (native.modifierFlags &
+         (NSEventModifierFlagShift | NSEventModifierFlagControl |
+          NSEventModifierFlagOption | NSEventModifierFlagCommand)))
+      return content::KeyboardEventProcessingResult::NOT_HANDLED;
+    if (native.type == NSEventTypeKeyUp && escape_handled_) {
+      escape_handled_ = false;
+      return content::KeyboardEventProcessingResult::HANDLED;
+    }
+    if (native.type == NSEventTypeKeyDown) {
+      if (native.isARepeat)
+        return escape_handled_
+                   ? content::KeyboardEventProcessingResult::HANDLED
+                   : content::KeyboardEventProcessingResult::NOT_HANDLED;
+      if ([page_->_engine.eventSink pageEscapePressed:page_.identifier]) {
+        escape_handled_ = true;
+        return content::KeyboardEventProcessingResult::HANDLED;
+      }
+    }
+    return content::KeyboardEventProcessingResult::NOT_HANDLED;
+  }
+  bool HandleKeyboardEvent(
+      content::WebContents*,
+      const input::NativeWebKeyboardEvent& event) override {
+    if (event.skip_if_unhandled)
+      return false;
+    NSEvent* native = event.os_event.Get();
+    if (native.type == NSEventTypeKeyDown && native.keyCode == 53 &&
+        !(native.modifierFlags &
+          (NSEventModifierFlagShift | NSEventModifierFlagControl |
+           NSEventModifierFlagOption | NSEventModifierFlagCommand)) &&
+        [page_->_engine.eventSink pageEscapeUnhandled:page_.identifier])
+      return true;
+    return native.type == NSEventTypeKeyDown &&
+           [NSApp.mainMenu performKeyEquivalent:native];
+  }
+  void BeforeUnloadFired(content::WebContents*,
+                         bool proceed,
+                         bool* fire_unload) override {
+    *fire_unload = false;
+    // This is a preflight; another page can still cancel the overall close.
+    DevToolsWindow::OnPageCloseCanceled(web_contents());
+    auto completion = page_->_closeCompletion;
+    page_->_closeCompletion = nil;
+    if (completion)
+      completion(proceed);
+  }
+  void CloseContents(content::WebContents*) override {
+    AVPageImpl* page = page_;
+    if (!page)
+      return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (page->_closing)
+        [page->_engine closePage:page.identifier];
+      else
+        [page->_engine.eventSink pageRequestedClose:page.identifier];
+    });
+  }
+  content::WebContents* OpenURLFromTab(
+      content::WebContents*,
+      const content::OpenURLParams& params,
+      base::OnceCallback<void(content::NavigationHandle&)> callback) override {
+    if (page_->_linkPreview ||
+        (web_contents()->GetBrowserContext()->IsOffTheRecord() &&
+         IsPrivateInternalURL(params.url))) {
+      return nullptr;
+    }
+    if (params.disposition == WindowOpenDisposition::kCurrentTab &&
+        params.user_gesture && !params.post_data &&
+        !params.started_from_context_menu &&
+        ui::PageTransitionCoreTypeIs(params.transition,
+                                     ui::PAGE_TRANSITION_LINK) &&
+        params.url.SchemeIsHTTPOrHTTPS() &&
+        base::TimeTicks::Now() - page_->_lastClickTime < base::Seconds(1) &&
+        [page_->_engine.eventSink
+               openLink:[NSURL URLWithString:base::SysUTF8ToNSString(
+                                                 params.url.spec())]
+                 opener:page_.identifier
+              modifiers:page_->_lastClickModifiers
+            screenPoint:page_->_lastClick])
+      return nullptr;
+    content::WebContents* target = web_contents();
+    switch (params.disposition) {
+      case WindowOpenDisposition::kCurrentTab:
+        break;
+      case WindowOpenDisposition::kNewPopup:
+      case WindowOpenDisposition::kNewWindow:
+      case WindowOpenDisposition::kNewBackgroundTab:
+      case WindowOpenDisposition::kNewForegroundTab: {
+        content::WebContents::CreateParams create(target->GetBrowserContext(),
+                                                  params.source_site_instance);
+        create.initially_hidden = true;
+        auto contents = content::WebContents::Create(create);
+        target = contents.get();
+        [page_->_engine
+            adoptContents:std::move(contents)
+                  profile:page_->_profileID
+                   opener:page_->_identifier
+               foreground:params.disposition !=
+                          WindowOpenDisposition::kNewBackgroundTab
+                      URL:params.url
+                modifiers:base::TimeTicks::Now() - page_->_lastClickTime <
+                                  base::Seconds(1)
+                              ? page_->_lastClickModifiers
+                              : 0
+              contextMenu:params.started_from_context_menu];
+        break;
+      }
+      default:
+        return nullptr;
+    }
+    auto navigation = target->GetController().LoadURLWithParams(
+        content::NavigationController::LoadURLParams(params));
+    if (callback && navigation)
+      std::move(callback).Run(*navigation);
+    return target;
+  }
+  content::WebContents* AddNewContents(
+      content::WebContents*,
+      std::unique_ptr<content::WebContents> contents,
+      const GURL& target_url,
+      WindowOpenDisposition disposition,
+      const blink::mojom::WindowFeatures&,
+      bool user_gesture,
+      bool* blocked) override {
+    if (page_->_linkPreview) {
+      if (blocked)
+        *blocked = true;
+      return nullptr;
+    }
+    if (disposition == WindowOpenDisposition::kNewPictureInPicture) {
+      auto* manager = PictureInPictureWindowManager::GetInstance();
+      if (!contents->GetPictureInPictureOptions() ||
+          !manager->IsSupportedForDocumentPictureInPicture(
+              web_contents()->GetLastCommittedURL())) {
+        if (blocked)
+          *blocked = true;
+        return nullptr;
+      }
+      if (page_->_engine->_meetingPage)
+        [page_->_engine->_meetingPage exitPictureInPicture];
+      auto* result = contents.get();
+      auto options = *contents->GetPictureInPictureOptions();
+      manager->EnterStandaloneDocumentPictureInPicture(
+          web_contents(), std::move(contents), std::move(options),
+          user_gesture);
+      return result;
+    }
+    if (!user_gesture) {
+      if (blocked)
+        *blocked = true;
+      return nullptr;
+    }
+    content::WebContents* result = contents.get();
+    [page_->_engine
+        adoptContents:std::move(contents)
+              profile:page_->_profileID
+               opener:page_->_identifier
+           foreground:disposition != WindowOpenDisposition::kNewBackgroundTab
+                  URL:target_url
+            modifiers:base::TimeTicks::Now() - page_->_lastClickTime <
+                              base::Seconds(1)
+                          ? page_->_lastClickModifiers
+                          : 0
+          contextMenu:NO];
+    return result;
+  }
+
+ private:
+  void RememberUnmutedVideo(const content::MediaPlayerId& id) {
+    auto it = media_players_.find(id);
+    if (it != media_players_.end() && it->second.has_video &&
+        it->second.has_audio && players_.contains(id) &&
+        unmuted_players_.contains(id)) {
+      sidebar_videos_.insert(id);
+    }
+  }
+  bool HasPresentedVideo() const {
+    return web_contents()->HasPictureInPictureVideo() ||
+           web_contents()->HasActiveEffectivelyFullscreenVideo();
+  }
+  AVMediaKind SidebarPlayerKind(const content::MediaPlayerId& id,
+                                const MediaPlayerInfo& info) const {
+    if (info.has_video)
+      return sidebar_videos_.contains(id) ? AVMediaKindVideo : AVMediaKindNone;
+    return info.has_audio ? AVMediaKindAudio : AVMediaKindNone;
+  }
+  void ClearMediaPlayers() {
+    players_.clear();
+    media_players_.clear();
+    unmuted_players_.clear();
+    sidebar_videos_.clear();
+  }
+
+  __weak AVPageImpl* page_;
+  GURL history_url_;
+  PageDialogs dialogs_;
+  bool escape_handled_ = false;
+  std::set<std::pair<content::GlobalRenderFrameHostId, int>> connections_;
+  std::set<content::MediaPlayerId> players_;
+  // Retain started players while paused so their controls remain available.
+  std::map<content::MediaPlayerId, MediaPlayerInfo> media_players_;
+  std::set<content::MediaPlayerId> unmuted_players_;
+  std::set<content::MediaPlayerId> sidebar_videos_;
+  mojo::Receiver<media_session::mojom::MediaSessionObserver> media_receiver_{
+      this};
+};
+
+// The page stays interactive beneath the native controls, including its chat.
+@interface AVMeetingChrome : NSView
+@property(nonatomic, strong) NSView* topBar;
+@property(nonatomic, strong) NSView* bottomBar;
+@end
+
+@implementation AVMeetingChrome {
+  NSTrackingArea* _tracking;
+}
+@synthesize topBar = _topBar;
+@synthesize bottomBar = _bottomBar;
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  if (_tracking)
+    [self removeTrackingArea:_tracking];
+  _tracking = [[NSTrackingArea alloc]
+      initWithRect:NSZeroRect
+           options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways |
+                   NSTrackingInVisibleRect
+             owner:self
+          userInfo:nil];
+  [self addTrackingArea:_tracking];
+}
+- (void)mouseEntered:(NSEvent*)event {
+  self.topBar.hidden = self.bottomBar.hidden = NO;
+}
+- (void)mouseExited:(NSEvent*)event {
+  self.topBar.hidden = self.bottomBar.hidden = YES;
+}
+- (NSView*)hitTest:(NSPoint)point {
+  NSView* view = [super hitTest:point];
+  if ([view isKindOfClass:NSButton.class])
+    return view;
+  NSPoint local = [self convertPoint:point fromView:self.superview];
+  return !self.topBar.hidden && NSPointInRect(local, self.topBar.frame) ? self
+                                                                        : nil;
+}
+- (void)mouseDown:(NSEvent*)event {
+  [self.window performWindowDragWithEvent:event];
+}
+@end
+
+namespace {
+NSButton* MeetingButton(NSString* label,
+                        NSString* symbol,
+                        id target,
+                        SEL action) {
+  NSButton* button = [NSButton buttonWithTitle:label
+                                        target:target
+                                        action:action];
+  if (symbol) {
+    button.image = [NSImage imageWithSystemSymbolName:symbol
+                             accessibilityDescription:label];
+  }
+  button.bordered = NO;
+  button.imagePosition = NSImageOnly;
+  button.contentTintColor = NSColor.whiteColor;
+  button.accessibilityLabel = label;
+  button.toolTip = label;
+  [button.widthAnchor constraintEqualToConstant:28].active = YES;
+  [button.heightAnchor constraintEqualToConstant:28].active = YES;
+  return button;
+}
+
+void AddMeetingGradient(NSView* bar, BOOL top) {
+  CAGradientLayer* gradient = [CAGradientLayer layer];
+  gradient.colors = @[
+    (__bridge id)[NSColor.blackColor colorWithAlphaComponent:0.82].CGColor,
+    (__bridge id)NSColor.clearColor.CGColor
+  ];
+  gradient.startPoint = CGPointMake(0.5, top ? 1 : 0);
+  gradient.endPoint = CGPointMake(0.5, top ? 0 : 1);
+  bar.wantsLayer = YES;
+  bar.layer = gradient;
+}
+}  // namespace
+
+// The live page keeps its own participants, controls and chat; no provider DOM
+// rules.
+@interface AVMeetingPanel : NSPanel <NSWindowDelegate> {
+  __weak AVPageImpl* _page;
+  __weak NSWindow* _sourceWindow;
+  __weak NSView* _originalHost;
+  NSView* _pageView;
+  NSButton* _soundButton;
+  NSButton* _microphoneButton;
+  NSButton* _hangUpButton;
+}
+- (instancetype)initWithPage:(AVPageImpl*)page;
+- (NSWindow*)sourceWindow;
+- (void)detach;
+- (void)updateControls;
+@end
+
+@implementation AVMeetingPanel
+- (instancetype)initWithPage:(AVPageImpl*)page {
+  NSView* native = page.nativeView;
+  NSScreen* screen = native.window.screen ?: NSScreen.mainScreen;
+  NSRect area = screen.visibleFrame;
+  constexpr CGFloat gap = kAvenFloatingPopupGap;
+  NSSize size = NSMakeSize(MIN(640, area.size.width - 2 * gap),
+                           MIN(480, area.size.height - 2 * gap));
+  NSRect frame = NSMakeRect(NSMaxX(area) - size.width - gap,
+                            NSMinY(area) + gap, size.width, size.height);
+  if ((self = [super initWithContentRect:frame
+                               styleMask:NSWindowStyleMaskBorderless |
+                                         NSWindowStyleMaskResizable |
+                                         NSWindowStyleMaskNonactivatingPanel
+                                 backing:NSBackingStoreBuffered
+                                   defer:NO])) {
+    _page = page;
+    _sourceWindow = native.window;
+    _pageView = native;
+    _originalHost = native.superview;
+    self.title =
+        [NSString stringWithFormat:@"Meeting — %@", page.URL.host ?: @"Aven"];
+    self.hidesOnDeactivate = NO;
+    self.releasedWhenClosed = NO;
+    self.minSize = NSMakeSize(360, 260);
+    self.backgroundColor = NSColor.blackColor;
+    self.delegate = self;
+    AvenInstallFloatingPopup(gfx::NativeWindow(self));
+    NSView* root = self.contentView;
+    [native removeFromSuperview];
+    native.frame = root.bounds;
+    native.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    native.hidden = NO;
+    native.alphaValue = 1;
+    [root addSubview:native];
+
+    AVMeetingChrome* chrome =
+        [[AVMeetingChrome alloc] initWithFrame:root.bounds];
+    chrome.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    NSView* topBar =
+        [[NSView alloc] initWithFrame:NSMakeRect(0, NSHeight(root.bounds) - 40,
+                                                 NSWidth(root.bounds), 40)];
+    topBar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    AddMeetingGradient(topBar, YES);
+    NSTextField* origin =
+        [NSTextField labelWithString:page.URL.host ?: @"Aven"];
+    origin.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+    origin.textColor = NSColor.whiteColor;
+    origin.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    origin.translatesAutoresizingMaskIntoConstraints = NO;
+    [topBar addSubview:origin];
+    NSStackView* actions = [NSStackView stackViewWithViews:@[
+      MeetingButton(@"Expand or Restore", @"arrow.up.left.and.arrow.down.right",
+                    self, @selector(toggleSize:)),
+      MeetingButton(@"Return to Tab", @"arrow.up.forward.app", self,
+                    @selector(returnToTab:)),
+      MeetingButton(@"Close Meeting Popup", @"xmark", self,
+                    @selector(performClose:)),
+    ]];
+    actions.spacing = 4;
+    actions.translatesAutoresizingMaskIntoConstraints = NO;
+    [topBar addSubview:actions];
+    [NSLayoutConstraint activateConstraints:@[
+      [origin.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor
+                                           constant:12],
+      [origin.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
+      [origin.trailingAnchor
+          constraintLessThanOrEqualToAnchor:actions.leadingAnchor
+                                   constant:-8],
+      [actions.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor
+                                             constant:-8],
+      [actions.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
+    ]];
+    [chrome addSubview:topBar];
+    chrome.topBar = topBar;
+
+    NSView* bottomBar = [[NSView alloc]
+        initWithFrame:NSMakeRect(0, 0, NSWidth(root.bounds),
+                                 28 + 2 * kAvenFloatingPopupControlInset)];
+    bottomBar.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
+    AddMeetingGradient(bottomBar, NO);
+    _soundButton =
+        MeetingButton(@"Mute Sound", nil, self, @selector(toggleSound:));
+    _microphoneButton = MeetingButton(@"Toggle Microphone", @"mic.fill", self,
+                                      @selector(toggleMicrophone:));
+    _hangUpButton =
+        MeetingButton(@"Hang Up", @"phone.down.fill", self, @selector(hangUp:));
+    _hangUpButton.contentTintColor = NSColor.systemRedColor;
+    NSStackView* controls = [NSStackView
+        stackViewWithViews:@[ _soundButton, _microphoneButton, _hangUpButton ]];
+    controls.spacing = 12;
+    controls.translatesAutoresizingMaskIntoConstraints = NO;
+    [bottomBar addSubview:controls];
+    [NSLayoutConstraint activateConstraints:@[
+      [controls.centerXAnchor constraintEqualToAnchor:bottomBar.centerXAnchor],
+      [controls.centerYAnchor constraintEqualToAnchor:bottomBar.centerYAnchor],
+    ]];
+    [chrome addSubview:bottomBar];
+    chrome.bottomBar = bottomBar;
+    topBar.hidden = bottomBar.hidden = YES;
+    [root addSubview:chrome];
+    [self updateControls];
+    page->_contents->WasShown();
+    [self orderFrontRegardless];
+    [page resizeTo:native.bounds.size];
+  }
+  return self;
+}
+- (BOOL)canBecomeKeyWindow {
+  return YES;
+}
+- (NSWindow*)sourceWindow {
+  return _sourceWindow;
+}
+- (void)toggleSize:(id)sender {
+  AvenToggleFloatingPopupSize(gfx::NativeWindow(self));
+}
+- (void)performClose:(id)sender {
+  [self windowShouldClose:self];
+}
+- (void)returnToTab:(id)sender {
+  [_page activateFromPictureInPicture];
+}
+- (void)windowDidResize:(NSNotification*)notification {
+  __weak AVMeetingPanel* weak_self = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    AVMeetingPanel* panel = weak_self;
+    if (panel && panel->_pageView.window == panel)
+      [panel->_page resizeTo:panel->_pageView.bounds.size];
+  });
+}
+- (void)updateControls {
+  if (!_page)
+    return;
+  _soundButton.title = _page.audioMuted ? @"Unmute Sound" : @"Mute Sound";
+  _soundButton.image = [NSImage
+      imageWithSystemSymbolName:_page.audioMuted ? @"speaker.slash.fill"
+                                                 : @"speaker.wave.2.fill"
+       accessibilityDescription:_soundButton.title];
+  _soundButton.accessibilityLabel = _soundButton.title;
+  _soundButton.toolTip = _soundButton.title;
+  _microphoneButton.hidden = !_page->_delegate->HasAction(
+      media_session::mojom::MediaSessionAction::kToggleMicrophone);
+  _hangUpButton.hidden = !_page->_delegate->HasAction(
+      media_session::mojom::MediaSessionAction::kHangUp);
+}
+- (void)toggleSound:(NSButton*)sender {
+  _page.audioMuted = !_page.audioMuted;
+  [self updateControls];
+}
+- (void)toggleMicrophone:(id)sender {
+  if (_page && _page->_delegate->HasAction(
+                   media_session::mojom::MediaSessionAction::kToggleMicrophone))
+    content::MediaSession::Get(_page->_contents.get())->ToggleMicrophone();
+}
+- (void)hangUp:(id)sender {
+  if (_page && _page->_delegate->HasAction(
+                   media_session::mojom::MediaSessionAction::kHangUp))
+    content::MediaSession::Get(_page->_contents.get())->HangUp();
+}
+- (BOOL)windowShouldClose:(NSWindow*)sender {
+  AVPageImpl* page = _page;
+  if (page) {
+    page->_pipDismissed = page->_pipBackground;
+    [page exitPictureInPicture];
+  }
+  return NO;
+}
+- (void)detach {
+  self.delegate = nil;
+  if (_pageView.window == self) {
+    [_pageView removeFromSuperview];
+    _pageView.autoresizingMask = NSViewNotSizable;
+    NSView* host = _originalHost;
+    if (host && host.subviews.count == 0) {
+      _pageView.frame = host.bounds;
+      [host addSubview:_pageView];
+      [_page resizeTo:_pageView.bounds.size];
+    }
+  }
+  _originalHost = nil;
+  _pageView = nil;
+  _page = nil;
+  [self close];
+}
+@end
+
+@implementation AVPageImpl
+@synthesize permissionRequest = _permissionRequest;
+@synthesize ignoresSiteStyles = _ignoresSiteStyles;
+- (void)setIgnoresSiteStyles:(BOOL)ignoresSiteStyles {
+  if (_ignoresSiteStyles == ignoresSiteStyles)
+    return;
+  _ignoresSiteStyles = ignoresSiteStyles;
+  [self applyTransparency];
+}
+- (void)applyTransparency {
+  if (!_contents || !_engine)
+    return;
+  if (auto* pending = _contents->GetController().GetPendingEntry()) {
+    [self applyTransparencyBackgroundToFrame:_contents->GetPrimaryMainFrame()
+                                         URL:pending->GetURL()];
+    return;
+  }
+  [self applyTransparencyToFrame:_contents->GetPrimaryMainFrame()
+                             URL:_contents->GetLastCommittedURL()
+                 forNextDocument:NO];
+}
+- (NSString*)applyTransparencyBackgroundToFrame:(content::RenderFrameHost*)frame
+                                            URL:(const GURL&)url {
+  if (!_contents || !_engine)
+    return nil;
+  NSString* css = nil;
+  bool transparent = false;
+  if (!_ignoresSiteStyles && url.SchemeIsHTTPOrHTTPS()) {
+    NSString* host = base::SysUTF8ToNSString(url.host());
+    if ([host hasPrefix:@"www."])
+      host = [host substringFromIndex:4];
+    for (NSDictionary* rules in @[
+           _engine->_transparencyOverrides ?: @{},
+           _engine->_transparencyStyles ?: @{}
+         ]) {
+      NSString* candidate = host;
+      while (candidate.length) {
+        css = rules[candidate];
+        if (css != nil) {
+          transparent = css.length > 0 &&
+                        ![_engine->_opaqueStyleHosts containsObject:candidate];
+          break;
+        }
+        NSRange dot = [candidate rangeOfString:@"."];
+        if (dot.location == NSNotFound)
+          break;
+        candidate = [candidate substringFromIndex:dot.location + 1];
+      }
+      if (css != nil)
+        break;
+    }
+  }
+  _contents->SetPageBaseBackgroundColor(
+      transparent ? std::make_optional(SK_ColorTRANSPARENT) : std::nullopt);
+  if (frame) {
+    if (auto* view = frame->GetView()) {
+      view->SetBackgroundColor(transparent ? SK_ColorTRANSPARENT
+                                           : SK_ColorWHITE);
+    }
+  }
+  return css;
+}
+- (void)applyTransparencyToFrame:(content::RenderFrameHost*)frame
+                             URL:(const GURL&)url
+                 forNextDocument:(BOOL)forNextDocument {
+  if (!_contents || !_engine)
+    return;
+  NSString* css = [self applyTransparencyBackgroundToFrame:frame URL:url];
+  if (!frame || !frame->IsRenderFrameLive())
+    return;
+  // Associated messages arrive before the frame's navigation commit message.
+  mojo::AssociatedRemote<aven::mojom::Transparency> receiver;
+  frame->GetRemoteAssociatedInterfaces()->GetInterface(&receiver);
+  receiver->SetStyle(base::SysNSStringToUTF8(css ?: @""), forNextDocument);
+  if (forNextDocument) {
+    receiver->SetPlayerAdFilteringForNextDocument(
+        AvenShouldFilterYouTubePlayerAds(url));
+  }
+}
+- (instancetype)initWithContents:(std::unique_ptr<content::WebContents>)contents
+                         profile:(NSString*)profileID
+                      identifier:(NSString*)identifier
+                          engine:(AVEngineImpl*)engine {
+  if ((self = [super init])) {
+    _identifier = [identifier copy];
+    _profileID = [profileID copy];
+    _engine = engine;
+    _findRequestID = -1;
+    _contents = std::move(contents);
+    _nativeHost = [[AVPageNativeHost alloc] initWithFrame:NSZeroRect];
+    _nativeHost.page = self;
+    [_nativeHost addSubview:_contents->GetNativeView().GetNativeNSView()];
+    content_settings::PageSpecificContentSettings::CreateForWebContents(
+        _contents.get(),
+        std::make_unique<PageSpecificContentSettingsDelegate>(_contents.get()));
+    CreateSubresourceFilterWebContentsHelper(_contents.get());
+    blocked_content::SafeBrowsingTriggeredPopupBlocker::MaybeCreate(
+        _contents.get());
+    permissions::PermissionRequestManager::CreateForWebContents(
+        _contents.get());
+    printing::InitializePrintingForWebContents(_contents.get());
+    zoom::ZoomController::CreateForWebContents(_contents.get())
+        ->SetShowsNotificationBubble(false);
+    auto* profile = Profile::FromBrowserContext(_contents->GetBrowserContext());
+    if (!profile->IsOffTheRecord()) {
+      autofill::ChromeAutofillClient::CreateForWebContents(_contents.get());
+      ChromePasswordManagerClient::CreateForWebContents(_contents.get());
+    }
+    favicon::ContentFaviconDriver::CreateForWebContents(
+        _contents.get(),
+        profile->IsOffTheRecord()
+            ? nullptr
+            : FaviconServiceFactory::GetForProfile(
+                  profile, ServiceAccessType::EXPLICIT_ACCESS));
+    _profileKeepAlive = ScopedProfileKeepAlive::TryAcquire(
+        profile->GetOriginalProfile(),
+        ProfileKeepAliveOrigin::kBrowserWindow);
+    CHECK(_profileKeepAlive);
+    _delegate = std::make_unique<PageDelegate>(self);
+    _contents->SetDelegate(_delegate.get());
+    __weak AVPageImpl* weak_page = self;
+    _extensions = [[AVExtensions alloc] initWithContents:_contents.get()
+                                                 changed:^{
+                                                   [weak_page notifyChange];
+                                                 }];
+  }
+  return self;
+}
+- (void)dealloc {
+  [self invalidate];
+}
+- (void)invalidate {
+  if (!_contents)
+    return;
+  [self cancelPasswordPrompt];
+  [self exitPictureInPicture];
+  for (NSView* view in [_nativeHost.subviews copy])
+    [view removeFromSuperview];
+  _nativeHost.page = nil;
+  _devTools = nullptr;
+  _extensions = nil;
+  _contents->SetDelegate(nullptr);
+  _delegate.reset();
+  _contents.reset();
+  _profileKeepAlive.reset();
+}
+- (void)cancelPasswordPrompt {
+  if (!_pendingPassword)
+    return;
+  ++_passwordPromptGeneration;
+  _pendingPassword.reset();
+  NSWindow* sheet = _passwordPrompt;
+  _passwordPrompt = nil;
+  [sheet.sheetParent endSheet:sheet returnCode:NSModalResponseCancel];
+}
+- (NSUInteger)blockedAds {
+  return AvenGetBlockedCounts(_contents.get()).ads;
+}
+- (NSUInteger)blockedTrackers {
+  return AvenGetBlockedCounts(_contents.get()).trackers;
+}
+- (NSArray<NSDictionary<NSString*, id>*>*)extensionActions {
+  return _extensions.actions ?: @[];
+}
+- (void)performExtensionAction:(NSString*)identifier
+                    completion:
+                        (void (^)(id<AVExtensionPopup>, NSString*))completion {
+  if (!_extensions) {
+    completion(nil, @"The page is closed.");
+    return;
+  }
+  [_extensions performAction:identifier completion:completion];
+}
+- (NSString*)identifier {
+  return _identifier;
+}
+- (NSURL*)openingURL {
+  return _openingURL;
+}
+- (NSUInteger)openingModifiers {
+  return _openingModifiers;
+}
+- (NSValue*)openingScreenPoint {
+  return _openingScreenPoint;
+}
+- (BOOL)openedFromContextMenu {
+  return _openedFromContextMenu;
+}
+- (NSView*)nativeView {
+  return _nativeHost;
+}
+- (NSRect)screenshotViewport {
+  if (!_contents || !_visible)
+    return NSZeroRect;
+  NSView* web = _contents->GetNativeView().GetNativeNSView();
+  return web.hidden || web.superview != _nativeHost
+             ? NSZeroRect
+             : [web convertRect:web.bounds toView:_nativeHost];
+}
+- (void)captureScreenshotInRegion:(NSRect)region
+                       completion:(void (^)(NSImage*))completion {
+  auto screenshots_disabled = [](const PrefService* prefs) {
+    return prefs && prefs->FindPreference(prefs::kDisableScreenshots) &&
+           prefs->GetBoolean(prefs::kDisableScreenshots);
+  };
+  if (NSIsEmptyRect(self.screenshotViewport) ||
+      !std::isfinite(NSMinX(region)) || !std::isfinite(NSMinY(region)) ||
+      !std::isfinite(NSMaxX(region)) || !std::isfinite(NSMaxY(region)) ||
+      NSIsEmptyRect(region) ||
+      !NSContainsRect(NSMakeRect(0, 0, 1, 1), region) ||
+      screenshots_disabled(g_browser_process->local_state()) ||
+      screenshots_disabled(
+          Profile::FromBrowserContext(_contents->GetBrowserContext())
+              ->GetPrefs())) {
+    completion(nil);
+    return;
+  }
+  auto* view = _contents->GetRenderWidgetHostView();
+  if (!view || !view->IsSurfaceAvailableForCopy()) {
+    completion(nil);
+    return;
+  }
+  const auto viewport = view->GetViewBounds().size();
+  gfx::Rect source = gfx::ToEnclosingRect(gfx::RectF(
+      region.origin.x * viewport.width(), region.origin.y * viewport.height(),
+      region.size.width * viewport.width(),
+      region.size.height * viewport.height()));
+  source.Intersect(gfx::Rect(viewport));
+  if (source.IsEmpty()) {
+    completion(nil);
+    return;
+  }
+  const float scale =
+      std::min(view->GetDeviceScaleFactor(),
+               4096.f / std::max(source.width(), source.height()));
+  const auto document = _contents->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+  view->CopyFromSurface(
+      source, gfx::ScaleToCeiledSize(source.size(), scale), base::Seconds(3),
+      base::BindPostTaskToCurrentDefault(base::BindOnce(^(
+          const content::CopyFromSurfaceResult& result) {
+        if (!document.AsRenderFrameHostIfValid() || !result ||
+            result->bitmap.drawsNothing()) {
+          completion(nil);
+          return;
+        }
+        completion(gfx::Image::CreateFrom1xBitmap(result->bitmap).AsNSImage());
+      })));
+}
+- (void)screenshotElementAtPoint:(NSPoint)point
+                      completion:(void (^)(NSValue*))completion {
+  if (NSIsEmptyRect(self.screenshotViewport) ||
+      !_contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
+      !(point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1)) {
+    completion(nil);
+    return;
+  }
+  auto* frame = _contents->GetPrimaryMainFrame();
+  const auto document = frame->GetWeakDocumentPtr();
+  const auto script = base::StringPrintf(R"JS(
+    (() => {
+      const w = innerWidth, h = innerHeight;
+      const node = document.elementFromPoint(%f * w, %f * h);
+      if (!node || node === document.body || node === document.documentElement)
+        return null;
+      const r = node.getBoundingClientRect();
+      const left = Math.max(0, r.left), top = Math.max(0, r.top);
+      const width = Math.min(w, r.right) - left;
+      const height = Math.min(h, r.bottom) - top;
+      return width > 0 && height > 0
+          ? [left / w, top / h, width / w, height / h] : null;
+    })()
+    )JS",
+                                         point.x, point.y);
+  frame->ExecuteJavaScriptInIsolatedWorld(
+      base::UTF8ToUTF16(script), base::BindOnce(^(base::Value value) {
+        const auto* rect = value.GetIfList();
+        if (!document.AsRenderFrameHostIfValid() || !rect ||
+            rect->size() != 4 ||
+            !std::ranges::all_of(*rect, [](const base::Value& component) {
+              const auto number = component.GetIfDouble();
+              return number && *number >= 0 && *number <= 1;
+            })) {
+          completion(nil);
+          return;
+        }
+        completion([NSValue valueWithRect:NSMakeRect((*rect)[0].GetDouble(),
+                                                     (*rect)[1].GetDouble(),
+                                                     (*rect)[2].GetDouble(),
+                                                     (*rect)[3].GetDouble())]);
+      }),
+      ISOLATED_WORLD_ID_CHROME_INTERNAL);
+}
+- (void)showPendingDevToolsPanel:(content::WebContents*)tools {
+  if (!tools || _pendingDevToolsPanel.empty())
+    return;
+  auto* bindings = DevToolsUIBindings::ForWebContents(tools);
+  if (bindings && bindings->IsTrustedLocalFrontend()) {
+    bindings->CallClientMethod("InspectorFrontendAPI", "showPanel",
+                               base::Value(_pendingDevToolsPanel));
+    _pendingDevToolsPanel.clear();
+  }
+}
+- (void)openDevToolsPanel:(const char*)panel {
+  auto* existing =
+      DevToolsWindow::GetInstanceForInspectedWebContents(_contents.get());
+  _pendingDevToolsPanel = existing ? panel : "";
+  const content::DevToolsManagerDelegate::DevToolsOptions options{
+      std::string(panel)};
+  DevToolsWindow::OpenDevToolsWindow(
+      _contents.get(), nullptr, DevToolsOpenedByAction::kMainMenuOrMainShortcut,
+      options);
+  if (existing && !existing->IsDocked())
+    [self showPendingDevToolsPanel:existing->GetDevToolsWebContents()];
+}
+- (void)layoutContent {
+  if (!_contents || _layingOut)
+    return;
+  base::AutoReset<BOOL> layout(&_layingOut, YES);
+  DevToolsContentsResizingStrategy strategy;
+  content::WebContents* tools =
+      DevToolsWindow::GetInTabWebContents(_contents.get(), &strategy);
+  if (tools != _devTools) {
+    for (NSView* view in [_nativeHost.subviews copy])
+      if (view != _contents->GetNativeView().GetNativeNSView())
+        [view removeFromSuperview];
+    _devTools = tools;
+    if (tools)
+      [_nativeHost addSubview:tools->GetNativeView().GetNativeNSView()
+                   positioned:NSWindowBelow
+                   relativeTo:_contents->GetNativeView().GetNativeNSView()];
+  }
+  NSSize size = _nativeHost.bounds.size;
+  if (!std::isfinite(size.width) || !std::isfinite(size.height) ||
+      size.width < 1 || size.height < 1 ||
+      size.width > std::numeric_limits<int>::max() ||
+      size.height > std::numeric_limits<int>::max())
+    return;
+  gfx::Rect bounds(0, 0, static_cast<int>(std::ceil(size.width)),
+                   static_cast<int>(std::ceil(size.height)));
+  gfx::Rect page_bounds = bounds;
+  gfx::Rect tools_bounds = bounds;
+  if (tools)
+    ApplyDevToolsContentsResizingStrategy(strategy, bounds, &tools_bounds,
+                                          &page_bounds);
+  auto place = [](content::WebContents* contents, const gfx::Rect& rect) {
+    NSView* native = contents->GetNativeView().GetNativeNSView();
+    NSRect frame = NSMakeRect(rect.x(), rect.y(), rect.width(), rect.height());
+    bool resized = !NSEqualSizes(native.frame.size, frame.size);
+    if (!NSEqualRects(native.frame, frame))
+      native.frame = frame;
+    if (auto* view = contents->GetRenderWidgetHostView();
+        view && (resized || view->GetViewBounds().size() != rect.size())) {
+      view->SetSize(rect.size());
+      if (auto* host = view->GetRenderWidgetHost())
+        host->SynchronizeVisualProperties();
+    }
+  };
+  place(_contents.get(), page_bounds);
+  BOOL visible = _visible || _meetingPanel != nil;
+  _contents->GetNativeView().GetNativeNSView().hidden =
+      !visible || (tools && strategy.hide_inspected_contents());
+  if (tools) {
+    place(tools, tools_bounds);
+    tools->GetNativeView().GetNativeNSView().hidden = !visible;
+    if (visible)
+      tools->WasShown();
+    else
+      tools->WasHidden();
+    [self showPendingDevToolsPanel:tools];
+  }
+}
+- (NSString*)title {
+  return base::SysUTF16ToNSString(_contents->GetTitle());
+}
+- (NSImage*)favicon {
+  auto image = favicon::ContentFaviconDriver::FromWebContents(_contents.get())
+                   ->GetFavicon();
+  return image.IsEmpty() ? nil : image.AsNSImage();
+}
+- (NSURL*)URL {
+  return [NSURL
+      URLWithString:base::SysUTF8ToNSString(_contents->GetVisibleURL().spec())];
+}
+- (NSURL*)committedURL {
+  if (!_contents)
+    return nil;
+  return [NSURL URLWithString:base::SysUTF8ToNSString(
+                                 _contents->GetLastCommittedURL().spec())];
+}
+- (BOOL)loading {
+  return _contents->IsLoading();
+}
+- (BOOL)requiresCloseConfirmation {
+  return _contents && _contents->NeedToFireBeforeUnload();
+}
+- (double)loadingProgress {
+  return _contents->GetLoadProgress();
+}
+- (AVConnectionSecurity)connectionSecurity {
+  switch (chrome_security_state::GetSecurityLevel(_contents.get())) {
+    case security_state::SECURE:
+      return AVConnectionSecuritySecure;
+    case security_state::WARNING:
+      return AVConnectionSecurityWarning;
+    case security_state::DANGEROUS:
+      return AVConnectionSecurityDangerous;
+    default:
+      return AVConnectionSecurityUnknown;
+  }
+}
+- (BOOL)hasCertificate {
+  auto* entry =
+      _contents ? _contents->GetController().GetVisibleEntry() : nullptr;
+  return entry && entry->GetURL().SchemeIs("https") &&
+         entry->GetSSL().initialized && entry->GetSSL().certificate;
+}
+- (BOOL)audioMuted {
+  return _contents->IsAudioMuted();
+}
+- (BOOL)audible {
+  return _contents->IsCurrentlyAudible();
+}
+- (AVMediaKind)mediaKind {
+  return _contents ? _delegate->MediaKind() : AVMediaKindNone;
+}
+- (BOOL)mediaPlaying {
+  if (!_contents)
+    return NO;
+  if (auto playing = _delegate->SidebarMediaPlaying())
+    return *playing;
+  auto* session = content::MediaSession::GetIfExists(_contents.get());
+  return _contents->IsCurrentlyAudible() ||
+         (session && self.mediaKind == AVMediaKindAudio &&
+          session->GetMediaSessionInfoSync()->playback_state ==
+              media_session::mojom::MediaPlaybackState::kPlaying);
+}
+- (BOOL)canTogglePlayback {
+  auto* session =
+      _contents ? content::MediaSession::GetIfExists(_contents.get()) : nullptr;
+  return _contents &&
+         (!_delegate->ControllableAudioPlayers().empty() ||
+          (session &&
+           (session->GetMediaSessionInfoSync()->is_controllable ||
+            _delegate->HasAction(
+                self.mediaPlaying
+                    ? media_session::mojom::MediaSessionAction::kPause
+                    : media_session::mojom::MediaSessionAction::kPlay))));
+}
+- (BOOL)canGoToPreviousTrack {
+  return _contents &&
+         _delegate->HasAction(
+             media_session::mojom::MediaSessionAction::kPreviousTrack);
+}
+- (BOOL)canGoToNextTrack {
+  return _contents && _delegate->HasAction(
+                          media_session::mojom::MediaSessionAction::kNextTrack);
+}
+- (BOOL)pictureInPicture {
+  return _contents && (_meetingPanel || _contents->HasPictureInPictureVideo() ||
+                       _contents->HasPictureInPictureDocument());
+}
+- (BOOL)meeting {
+  return _contents && _delegate->IsMeeting();
+}
+- (void)setAudioMuted:(BOOL)muted {
+  _contents->SetAudioMuted(muted);
+  [self notifyChange];
+}
+- (BOOL)canGoBack {
+  return _contents->GetController().CanGoBack();
+}
+- (BOOL)canGoForward {
+  return _contents->GetController().CanGoForward();
+}
+- (NSDictionary<NSString*, id>*)navigationHistory {
+  if (!_contents || _contents->GetBrowserContext()->IsOffTheRecord())
+    return nil;
+  auto& controller = _contents->GetController();
+  const int selected = controller.GetLastCommittedEntryIndex();
+  if (selected < 0)
+    return nil;
+  NSMutableArray<NSString*>* urls = [NSMutableArray array];
+  NSInteger restored_index = -1;
+  for (int index = std::max(0, selected - 24);
+       index < std::min(controller.GetEntryCount(), selected + 25); ++index) {
+    const auto* entry = controller.GetEntryAtIndex(index);
+    const auto& url = entry->GetURL();
+    if (entry->IsInitialEntry() || entry->GetHasPostData() ||
+        entry->GetPageType() != content::PAGE_TYPE_NORMAL ||
+        url != entry->GetVirtualURL() || !url.SchemeIsHTTPOrHTTPS() ||
+        url.has_username() || url.has_password() || url.spec().size() > 8192) {
+      continue;
+    }
+    if (index == selected)
+      restored_index = urls.count;
+    [urls addObject:base::SysUTF8ToNSString(url.spec())];
+  }
+  if (restored_index < 0 || urls.count < 2)
+    return nil;
+  return @{ @"urls" : urls, @"selectedIndex" : @(restored_index) };
+}
+- (BOOL)restoreNavigationURLs:(NSArray<NSString*>*)URLs
+                selectedIndex:(NSInteger)selectedIndex {
+  if (!_contents || _contents->GetBrowserContext()->IsOffTheRecord() ||
+      URLs.count < 2 || URLs.count > 49 || selectedIndex < 0 ||
+      static_cast<NSUInteger>(selectedIndex) >= URLs.count) {
+    return NO;
+  }
+  auto& controller = _contents->GetController();
+  if (!controller.GetLastCommittedEntry() ||
+      !controller.GetLastCommittedEntry()->IsInitialEntry() ||
+      controller.GetPendingEntry()) {
+    return NO;
+  }
+  auto context = content::NavigationEntryRestoreContext::Create();
+  std::vector<std::unique_ptr<content::NavigationEntry>> entries;
+  for (NSString* value in URLs) {
+    if (![value isKindOfClass:NSString.class] || value.length > 8192)
+      return NO;
+    const GURL url(base::SysNSStringToUTF8(value));
+    if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
+        url.has_password() || url.spec().size() > 8192) {
+      return NO;
+    }
+    auto entry = content::NavigationEntry::Create();
+    entry->SetURL(url);
+    entry->SetPageState(blink::PageState::CreateFromURL(url), context.get());
+    entries.push_back(std::move(entry));
+  }
+  controller.Restore(static_cast<int>(selectedIndex),
+                     content::RestoreType::kRestored, &entries);
+  controller.LoadIfNecessary();
+  return YES;
+}
+- (void)extractReaderArticle:(void (^)(NSDictionary<NSString*, id>*))completion {
+  if (!_contents || _contents->IsLoading() ||
+      !_contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
+      _contents->GetController().GetLastCommittedEntry()->GetPageType() !=
+          content::PAGE_TYPE_NORMAL) {
+    completion(nil);
+    return;
+  }
+  auto* frame = _contents->GetPrimaryMainFrame();
+  const auto document = frame->GetWeakDocumentPtr();
+  const std::string script = "(() => { const article = " +
+      dom_distiller::GetReadabilityDistillerScript({}) + R"JS(
+    if (!article?.content || article.content.length > 2000000) return null;
+    const fragment = document.createElement('template');
+    fragment.innerHTML = article.content;
+    const blocks = [];
+    let remaining = 160000;
+    const selector = 'p,h1,h2,h3,h4,h5,h6,li,pre,blockquote';
+    for (const node of fragment.content.querySelectorAll(selector)) {
+      if (node.querySelector(selector)) continue;
+      const text = node.textContent.trim().slice(0, Math.min(remaining, 4000));
+      if (!text || (node.tagName === 'H1' && text === article.title)) continue;
+      blocks.push({text, heading: /^H[1-6]$/.test(node.tagName)});
+      remaining -= text.length;
+      if (!remaining || blocks.length >= 400) break;
+    }
+    if (!blocks.length && article.textContent?.trim()) {
+      blocks.push({text: article.textContent.trim().slice(0, 4000), heading: false});
+    }
+    return {title: article.title?.slice(0, 512) ?? '', blocks};
+  })()
+  )JS";
+  frame->ExecuteJavaScriptInIsolatedWorld(
+      base::UTF8ToUTF16(script), base::BindOnce(^(base::Value result) {
+        const auto* article = result.GetIfDict();
+        if (!document.AsRenderFrameHostIfValid() || !article) {
+          completion(nil);
+          return;
+        }
+        const auto* title = article->FindString("title");
+        const auto* blocks = article->FindList("blocks");
+        if (!title || !blocks || title->size() > 2048 || blocks->size() > 400) {
+          completion(nil);
+          return;
+        }
+        NSMutableArray* rows = [NSMutableArray array];
+        size_t total = 0;
+        for (const auto& block : *blocks) {
+          const auto* row = block.GetIfDict();
+          const auto* text = row ? row->FindString("text") : nullptr;
+          if (!text || text->size() > 16000 || (total += text->size()) > 640000)
+            continue;
+          [rows addObject:@{
+            @"text" : base::SysUTF8ToNSString(*text),
+            @"heading" : @(row->FindBool("heading").value_or(false)),
+          }];
+        }
+        completion(rows.count ? @{ @"title" : base::SysUTF8ToNSString(*title),
+                                   @"blocks" : rows } : nil);
+      }),
+      ISOLATED_WORLD_ID_CHROME_INTERNAL);
+}
+- (double)zoomFactor {
+  return blink::ZoomLevelToZoomFactor(
+      zoom::ZoomController::GetZoomLevelForWebContents(_contents.get()));
+}
+- (NSInteger)findMatchCount {
+  return _findMatchCount;
+}
+- (NSInteger)findActiveMatch {
+  return _findActiveMatch;
+}
+- (NSString*)failure {
+  return _failure;
+}
+- (void)notifyChange {
+  [_engine.eventSink pageDidChange:_identifier];
+}
+- (void)loadLinkPreview:(NSURL*)URL {
+  _linkPreview = YES;
+  self.ignoresSiteStyles = YES;
+  self.audioMuted = YES;
+  [self loadWebLink:URL];
+}
+- (void)promoteLinkPreview {
+  if (!_linkPreview)
+    return;
+  _linkPreview = NO;
+  ClearLinkPreviewZoom(_contents->GetPrimaryMainFrame());
+  self.audioMuted = NO;
+}
+- (void)loadURL:(NSURL*)URL {
+  [self loadURL:URL webLink:NO];
+}
+- (void)loadWebLink:(NSURL*)URL {
+  [self loadURL:URL webLink:YES];
+}
+- (void)loadURL:(NSURL*)URL webLink:(BOOL)webLink {
+  GURL url(base::SysNSStringToUTF8(URL.absoluteString));
+  if (!IsBrowserNavigationURL(url) ||
+      (_linkPreview && !url.SchemeIsHTTPOrHTTPS()) ||
+      (_contents->GetBrowserContext()->IsOffTheRecord() &&
+       IsPrivateInternalURL(url))) {
+    _failure = @"This address cannot be opened.";
+    [self notifyChange];
+    return;
+  }
+  // SettingsUI reads its Autofill client even when opening only site
+  // permissions.
+  if (url.SchemeIs("chrome") && url.host() == "settings")
+    autofill::ChromeAutofillClient::CreateForWebContents(_contents.get());
+  content::NavigationController::LoadURLParams params(url);
+  // Like Chromium's web-originated toolbar drops, this URL came from a page
+  // and must not get browser-initiated cookie or Fetch Metadata semantics.
+  if (webLink)
+    params.initiator_origin = url::Origin();
+  _contents->GetController().LoadURLWithParams(params);
+}
+- (void)goBack {
+  if ([self canGoBack])
+    _contents->GetController().GoBack();
+}
+- (void)goForward {
+  if ([self canGoForward])
+    _contents->GetController().GoForward();
+}
+- (void)reload {
+  _contents->GetController().Reload(content::ReloadType::NORMAL, true);
+}
+- (void)stop {
+  _contents->Stop();
+}
+- (void)performAction:(AVPageAction)action {
+  switch (action) {
+    case AVPageActionReloadBypassingCache:
+      _contents->GetController().Reload(content::ReloadType::BYPASSING_CACHE,
+                                        true);
+      break;
+    case AVPageActionZoomIn:
+      zoom::PageZoom::Zoom(_contents.get(), content::PAGE_ZOOM_IN);
+      break;
+    case AVPageActionZoomOut:
+      zoom::PageZoom::Zoom(_contents.get(), content::PAGE_ZOOM_OUT);
+      break;
+    case AVPageActionResetZoom:
+      zoom::PageZoom::Zoom(_contents.get(), content::PAGE_ZOOM_RESET);
+      break;
+    case AVPageActionPrint:
+      if (Profile::FromBrowserContext(_contents->GetBrowserContext())
+              ->GetPrefs()
+              ->GetBoolean(prefs::kPrintingEnabled) &&
+          !_contents->IsCrashed() && !self.nativeView.window.attachedSheet)
+        printing::StartBasicPrint(_contents.get());
+      break;
+    case AVPageActionSavePage:
+      if (content::IsSavableURL(_contents->GetLastCommittedURL()) &&
+          DownloadPrefs::FromBrowserContext(_contents->GetBrowserContext())
+                  ->download_restriction() !=
+              policy::DownloadRestriction::ALL_FILES &&
+          (!g_browser_process->local_state() ||
+           g_browser_process->local_state()->GetBoolean(
+               prefs::kAllowFileSelectionDialogs)))
+        _contents->OnSavePage();
+      break;
+    case AVPageActionDeveloperTools:
+      _pendingDevToolsPanel.clear();
+      DevToolsWindow::OpenDevToolsWindow(
+          _contents.get(), DevToolsToggleAction::Toggle(),
+          DevToolsOpenedByAction::kMainMenuOrMainShortcut);
+      break;
+    case AVPageActionJavaScriptConsole:
+      [self openDevToolsPanel:"console"];
+      break;
+    case AVPageActionNetworkInspector:
+      [self openDevToolsPanel:"network"];
+      break;
+    case AVPageActionPerformancePanel:
+      [self openDevToolsPanel:"timeline"];
+      break;
+    case AVPageActionSourcesPanel:
+      [self openDevToolsPanel:"sources"];
+      break;
+    case AVPageActionPictureInPicture:
+      [self enterPictureInPictureAutomatically:NO];
+      break;
+    case AVPageActionExitPictureInPicture:
+      _pipDismissed = _pipBackground;
+      [self exitPictureInPicture];
+      break;
+    case AVPageActionTogglePlayback:
+      if (self.canTogglePlayback) {
+        auto* session = content::MediaSession::GetIfExists(_contents.get());
+        BOOL playing = self.mediaPlaying;
+        if (session && session->GetMediaSessionInfoSync()->is_controllable) {
+          if (playing)
+            session->Suspend(content::MediaSession::SuspendType::kUI);
+          else
+            session->Resume(content::MediaSession::SuspendType::kUI);
+        } else {
+          auto command = playing
+                             ? media_session::mojom::MediaSessionAction::kPause
+                             : media_session::mojom::MediaSessionAction::kPlay;
+          // Muted tabs lose session players; honor page handlers or control the
+          // live audio players directly.
+          if (session && _delegate->HasAction(command))
+            session->DidReceiveAction(command);
+          else
+            _delegate->SetAudioPlaying(!playing);
+        }
+      }
+      break;
+    case AVPageActionPreviousTrack:
+      if (self.canGoToPreviousTrack)
+        content::MediaSession::GetIfExists(_contents.get())->PreviousTrack();
+      break;
+    case AVPageActionNextTrack:
+      if (self.canGoToNextTrack)
+        content::MediaSession::GetIfExists(_contents.get())->NextTrack();
+      break;
+    case AVPageActionInspectElements:
+      _pendingDevToolsPanel.clear();
+      DevToolsWindow::OpenDevToolsWindow(
+          _contents.get(), DevToolsToggleAction::Inspect(),
+          DevToolsOpenedByAction::kInspectorModeShortcut);
+      break;
+    case AVPageActionShowCertificate: {
+      NSWindow* window = self.nativeView.window;
+      if (!self.hasCertificate || !window || window.attachedSheet)
+        break;
+      auto* entry = _contents->GetController().GetVisibleEntry();
+      auto chain = net::x509_util::CreateSecCertificateArrayForX509Certificate(
+          entry->GetSSL().certificate.get());
+      if (!chain)
+        break;
+      auto policy = base::apple::ScopedCFTypeRef<SecPolicyRef>(
+          SecPolicyCreateSSL(true, (__bridge CFStringRef)self.URL.host));
+      if (!policy)
+        break;
+      SFCertificatePanel* panel = [[SFCertificatePanel alloc] init];
+      [panel setPolicies:(__bridge id)policy.get()];
+      [panel beginSheetForWindow:window
+                   modalDelegate:nil
+                  didEndSelector:nil
+                     contextInfo:nil
+                    certificates:(__bridge NSArray*)chain.get()
+                       showGroup:YES];
+      [panel.certificateView setEditableTrust:NO];
+      break;
+    }
+    case AVPageActionViewSource:
+      if (DevToolsWindow::AllowDevToolsFor(
+              Profile::FromBrowserContext(_contents->GetBrowserContext()),
+              _contents.get()) &&
+          _contents->GetController().CanViewSource())
+        _contents->GetPrimaryMainFrame()->ViewSource();
+      break;
+  }
+}
+- (void)findText:(NSString*)text forward:(BOOL)forward next:(BOOL)next {
+  if (text.length == 0) {
+    [self stopFinding];
+    return;
+  }
+  auto query = base::SysNSStringToUTF16(text);
+  auto options = blink::mojom::FindOptions::New();
+  options->forward = forward;
+  options->new_session = !next || _findRequestID < 0 || query != _findText;
+  if (options->new_session) {
+    _findMatchCount = 0;
+    _findActiveMatch = 0;
+  }
+  _findText = query;
+  _contents->Find(query, std::move(options), false,
+                  [self](int request_id) { _findRequestID = request_id; });
+  [self notifyChange];
+}
+- (void)stopFinding {
+  _findRequestID = -1;
+  _findText.clear();
+  _findMatchCount = 0;
+  _findActiveMatch = 0;
+  _contents->StopFinding(content::STOP_FIND_ACTION_CLEAR_SELECTION);
+  [self notifyChange];
+}
+- (void)setVisible:(BOOL)visible {
+  _visible = visible;
+  if (!visible)
+    [self cancelPasswordPrompt];
+  [self updatePictureInPicture];
+  if (!_meetingPanel) {
+    _nativeHost.hidden = !visible;
+    _contents->GetNativeView().GetNativeNSView().hidden = !visible;
+    if (visible)
+      _contents->WasShown();
+    else
+      _contents->WasHidden();
+    [self layoutContent];
+  }
+}
+- (void)resizeTo:(NSSize)size {
+  if (!_contents || _closing || !std::isfinite(size.width) ||
+      !std::isfinite(size.height) || size.width < 1 || size.height < 1 ||
+      size.width > std::numeric_limits<int>::max() ||
+      size.height > std::numeric_limits<int>::max())
+    return;
+  if (!NSEqualSizes(_nativeHost.frame.size, size))
+    [_nativeHost setFrameSize:size];
+  else
+    [self layoutContent];
+}
+- (void)updatePictureInPicture {
+  if (!_contents || _closing)
+    return;
+  NSWindow* source =
+      _meetingPanel ? _meetingPanel.sourceWindow : self.nativeView.window;
+  BOOL background = !_visible || !NSApp.active || source.miniaturized ||
+                    (self.pictureInPicture && !source.keyWindow);
+  BOOL wasBackground = _pipBackground;
+  _pipBackground = background;
+  if (_meetingPanel && self.nativeView.window != _meetingPanel) {
+    [self exitPictureInPicture];
+    return;
+  }
+  if (!background) {
+    _pipDismissed = NO;
+    if (_pipAutomatic && self.pictureInPicture)
+      [self exitPictureInPicture];
+  }
+  if (background && !wasBackground && !_pipDismissed && !self.pictureInPicture)
+    [self enterPictureInPictureAutomatically:YES];
+  if (_meetingPanel && !self.meeting)
+    [self exitPictureInPicture];
+  else
+    [_meetingPanel updateControls];
+}
+- (void)enterPictureInPictureAutomatically:(BOOL)automatic {
+  if (!_contents || _closing || _linkPreview || self.pictureInPicture ||
+      (automatic && _pipDismissed))
+    return;
+  auto* session = content::MediaSession::GetIfExists(_contents.get());
+  auto action =
+      media_session::mojom::MediaSessionAction::kEnterPictureInPicture;
+  if (self.meeting) {
+    // Prefer the site's document PiP; otherwise keep its whole live UI usable.
+    if (session &&
+        _delegate->HasAction(media_session::mojom::MediaSessionAction::
+                                 kEnterAutoPictureInPicture)) {
+      _pipAutomatic = automatic;
+      if (automatic)
+        session->EnterAutoPictureInPicture();
+      else
+        session->EnterPictureInPicture();
+      return;
+    }
+    if (_engine->_meetingPage)
+      [_engine->_meetingPage exitPictureInPicture];
+    PictureInPictureWindowManager::GetInstance()->ExitPictureInPicture();
+    _pipAutomatic = automatic;
+    _meetingPanel = [[AVMeetingPanel alloc] initWithPage:self];
+    [self layoutContent];
+    _engine->_meetingPage = self;
+    [self notifyChange];
+  } else if (_delegate->HasPlayingMedia()) {
+    _pipAutomatic = automatic;
+    if (session && _delegate->HasAction(action))
+      session->EnterPictureInPicture();
+    else if (!_delegate->EnterPlayingVideoPictureInPicture())
+      _pipAutomatic = NO;
+  }
+}
+- (void)exitPictureInPicture {
+  if (_meetingPanel) {
+    [_meetingPanel detach];
+    _meetingPanel = nil;
+    if (_engine->_meetingPage == self)
+      _engine->_meetingPage = nil;
+    self.nativeView.hidden = !_visible;
+    if (_visible)
+      _contents->WasShown();
+    else
+      _contents->WasHidden();
+    [self layoutContent];
+  }
+  auto* manager = PictureInPictureWindowManager::GetInstance();
+  if (_contents && manager->GetWebContents() == _contents.get())
+    manager->ExitPictureInPicture();
+  _pipAutomatic = NO;
+  [self notifyChange];
+}
+- (void)activateFromPictureInPicture {
+  [self exitPictureInPicture];
+  [_engine.eventSink pageRequestedActivation:_identifier];
+}
+- (void)activatePageHost {
+  if (_meetingPanel)
+    [_meetingPanel makeKeyAndOrderFront:nil];
+  else
+    [self activateFromPictureInPicture];
+}
+- (void)focus {
+  _contents->Focus();
+}
+- (void)requestClose:(void (^)(BOOL))completion {
+  if (_closeCompletion) {
+    completion(NO);
+    return;
+  }
+  if (!_contents->NeedToFireBeforeUnload() &&
+      !DevToolsWindow::NeedsToInterceptBeforeUnload(_contents.get())) {
+    completion(YES);
+    return;
+  }
+  _closeCompletion = [completion copy];
+  if (!DevToolsWindow::InterceptPageBeforeUnload(_contents.get()))
+    _contents->DispatchBeforeUnload(false);
+}
+@end
+
+class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
+ public:
+  AvenDownloads(AVEngineImpl* engine, Profile* profile, NSString* identifier)
+      : engine_(engine),
+        profile_id_(identifier),
+        notifier_(profile->GetDownloadManager(), this) {
+    PublishAll();
+    if (!profile->IsOffTheRecord()) {
+      DownloadCoreServiceFactory::GetForBrowserContext(profile)
+          ->InitializeHistory(
+              DownloadCoreService::DownloadHistoryLoadTrigger::kDownloadsPage);
+    }
+  }
+  content::DownloadManager* manager() { return notifier_.GetManager(); }
+  void Refresh() { PublishAll(); }
+  void OnManagerInitialized(content::DownloadManager*) override {
+    PublishAll();
+  }
+  void OnDownloadCreated(content::DownloadManager*,
+                         download::DownloadItem* item) override {
+    Publish(item);
+    if (!Included(item) || item->GetDownloadCreationType() ==
+                               download::DownloadItem::TYPE_HISTORY_IMPORT)
+      return;
+    AVEngineImpl* engine = engine_;
+    auto* contents = content::DownloadItemUtils::GetOriginalWebContents(item);
+    for (AVPageImpl* page in engine->_pages.allValues) {
+      if (page->_contents.get() != contents)
+        continue;
+      NSPoint origin = page->_lastClick;
+      if (page->_lastClickTime.is_null() ||
+          base::TimeTicks::Now() - page->_lastClickTime > base::Seconds(5)) {
+        NSView* view = page.nativeView;
+        origin = [view.window
+            convertPointToScreen:[view convertPoint:NSMakePoint(
+                                                        NSMidX(view.bounds),
+                                                        NSMidY(view.bounds))
+                                             toView:nil]];
+      }
+      [engine.eventSink downloadDidStart:Identifier(item) screenPoint:origin];
+      break;
+    }
+  }
+  void OnDownloadUpdated(content::DownloadManager*,
+                         download::DownloadItem* item) override {
+    Publish(item);
+  }
+  void OnDownloadRemoved(content::DownloadManager*,
+                         download::DownloadItem* item) override {
+    [engine_.eventSink downloadWasRemoved:Identifier(item)];
+  }
+
+ private:
+  bool Included(download::DownloadItem* item) {
+    return !item->IsTransient() && !item->IsSavePackageDownload();
+  }
+  NSString* Identifier(download::DownloadItem* item) {
+    return [profile_id_ stringByAppendingFormat:@":%@", base::SysUTF8ToNSString(
+                                                            item->GetGuid())];
+  }
+  void PublishAll() {
+    if (!manager())
+      return;
+    download::SimpleDownloadManager::DownloadVector items;
+    manager()->GetAllDownloads(&items);
+    for (auto& item : items)
+      Publish(item.get());
+  }
+  void Publish(download::DownloadItem* item) {
+    if (!Included(item))
+      return;
+    NSString* path = base::SysUTF8ToNSString(item->GetTargetFilePath().value());
+    [engine_.eventSink downloadDidChange:@{
+      @"id" : Identifier(item),
+      @"profile" : profile_id_,
+      @"name" :
+          base::SysUTF8ToNSString(item->GetFileNameToReportUser().value()),
+      @"path" : path,
+      @"source" : base::SysUTF8ToNSString(item->GetURL().spec()),
+      @"mime" : base::SysUTF8ToNSString(item->GetMimeType()),
+      @"state" : @(item->GetState()),
+      @"started" : @(item->GetStartTime().InSecondsFSinceUnixEpoch()),
+      @"received" : @(item->GetReceivedBytes()),
+      @"total" : @(item->GetTotalBytes()),
+      @"speed" : @(item->CurrentSpeed()),
+      @"paused" : @(item->IsPaused()),
+      @"canResume" : @(item->CanResume()),
+      @"blocked" : @(item->IsDangerous() || item->IsInsecure())
+    }];
+  }
+  __weak AVEngineImpl* engine_;
+  __strong NSString* profile_id_;
+  download::AllDownloadItemNotifier notifier_;
+};
+
+@implementation AVEngineImpl
+@synthesize eventSink = _eventSink;
+- (instancetype)init {
+  if ((self = [super init])) {
+    _pages = [[NSMutableDictionary alloc] init];
+    auto* prefs = g_browser_process->local_state();
+    if (prefs &&
+        !prefs->IsManagedPreference(prefs::kDevToolsRemoteDebuggingEnabled))
+      prefs->SetBoolean(prefs::kDevToolsRemoteDebuggingEnabled, false);
+    __weak AVEngineImpl* weak_self = self;
+    _pipTimer =
+        [NSTimer scheduledTimerWithTimeInterval:0.5
+                                        repeats:YES
+                                          block:^(NSTimer*) {
+                                            AVEngineImpl* engine = weak_self;
+                                            if (engine) {
+                                              [engine reportDebuggingState];
+                                              for (AVPageImpl* page in engine
+                                                       ->_pages.allValues)
+                                                [page updatePictureInPicture];
+                                              AVEngineImpl* private_engine =
+                                                  engine->_privateSession;
+                                              if (private_engine) {
+                                                for (AVPageImpl* page in
+                                                     private_engine->_pages
+                                                         .allValues) {
+                                                  [page updatePictureInPicture];
+                                                }
+                                              }
+                                            }
+                                          }];
+  }
+  return self;
+}
+- (instancetype)initWithPrivateProfile:(Profile*)profile
+                            identifier:(NSString*)identifier
+                                parent:(AVEngineImpl*)parent {
+  if ((self = [super init])) {
+    _pages = [[NSMutableDictionary alloc] init];
+    _privateProfile = profile;
+    _privateProfileID = [identifier copy];
+    _regularEngine = parent;
+  }
+  return self;
+}
+- (void)createPrivateSessionForProfile:(NSString*)profileID
+                            completion:(void (^)(id<AVEngine>, NSString*))completion {
+  auto* command = base::CommandLine::ForCurrentProcess();
+  if (_shuttingDown || _privateProfile || _privateSession ||
+      self.remoteDebuggingEnabled || command->HasSwitch("remote-debugging-port") ||
+      command->HasSwitch("remote-debugging-pipe")) {
+    completion(nil, @"Close the active private session or turn off remote debugging first.");
+    return;
+  }
+  if (![[NSUUID alloc] initWithUUIDString:profileID]) {
+    completion(nil, @"Invalid profile identifier.");
+    return;
+  }
+  auto* manager = g_browser_process->profile_manager();
+  auto path = manager->user_data_dir().AppendASCII(
+      "Profile " + base::SysNSStringToUTF8(profileID));
+  __weak AVEngineImpl* weak_self = self;
+  manager->CreateProfileAsync(path, base::BindOnce(^(Profile* profile) {
+    AVEngineImpl* owner = weak_self;
+    if (!owner || owner->_shuttingDown || owner->_privateSession || !profile ||
+        owner.remoteDebuggingEnabled ||
+        !IncognitoModePrefs::IsIncognitoTypeAllowed(
+            profile, IncognitoModePrefs::IncognitoModeType::kStandard)) {
+      completion(nil, @"Private browsing is unavailable for this profile.");
+      return;
+    }
+    if (profile->HasPrimaryOTRProfile()) {
+      completion(nil, @"A private session for this profile is still closing. Try again shortly.");
+      return;
+    }
+    auto keep_alive = ScopedProfileKeepAlive::TryAcquire(
+        profile, ProfileKeepAliveOrigin::kBrowserWindow);
+    if (!keep_alive) {
+      completion(nil, @"The browser profile is closing.");
+      return;
+    }
+    Profile* otr = profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+    CHECK(otr && otr->IsOffTheRecord());
+    AVEngineImpl* session = [[AVEngineImpl alloc]
+        initWithPrivateProfile:otr identifier:profileID parent:owner];
+    session->_privateParentKeepAlive = std::move(keep_alive);
+    owner->_privateSession = session;
+    [owner reportDebuggingState];
+    completion(session, nil);
+  }));
+}
+- (void)endPrivateSession {
+  if (!_privateProfile || _shuttingDown)
+    return;
+  [self shutdown];
+  Profile* profile = _privateProfile;
+  _privateProfile = nullptr;
+  ProfileDestroyer::DestroyOTRProfileWhenAppropriate(profile);
+  _privateParentKeepAlive.reset();
+  AVEngineImpl* parent = _regularEngine;
+  if (parent && parent->_privateSession == self) {
+    parent->_privateSession = nil;
+    [parent reportDebuggingState];
+  }
+}
+- (NSInteger)bridgeVersion {
+  return AVBridgeVersion;
+}
+- (BOOL)remoteDebuggingAllowed {
+  auto* prefs = g_browser_process->local_state();
+  auto* command = base::CommandLine::ForCurrentProcess();
+  return !_privateProfile && !_privateSession && prefs &&
+         base::FeatureList::IsEnabled(
+             ::features::kDevToolsAcceptDebuggingConnections) &&
+         prefs->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed) &&
+         !prefs->IsManagedPreference(prefs::kDevToolsRemoteDebuggingEnabled) &&
+         !command->HasSwitch("remote-debugging-port") &&
+         !command->HasSwitch("remote-debugging-pipe");
+}
+- (BOOL)remoteDebuggingEnabled {
+  auto* prefs = g_browser_process->local_state();
+  return prefs && prefs->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed) &&
+         prefs->GetBoolean(prefs::kDevToolsRemoteDebuggingEnabled);
+}
+- (void)setRemoteDebuggingEnabled:(BOOL)enabled {
+  if (!self.remoteDebuggingAllowed)
+    return;
+  g_browser_process->local_state()->SetBoolean(
+      prefs::kDevToolsRemoteDebuggingEnabled, enabled);
+  [self reportDebuggingState];
+}
+- (NSString*)remoteDebuggingAddress {
+  return base::SysUTF8ToNSString(
+      content::DevToolsAgentHost::GetRemoteDebuggingServerAddress());
+}
+- (void)reportDebuggingState {
+  BOOL enabled = self.remoteDebuggingEnabled;
+  BOOL allowed = self.remoteDebuggingAllowed;
+  NSString* address = self.remoteDebuggingAddress;
+  if (enabled == _reportedDebugging && allowed == _reportedDebuggingAllowed &&
+      [address isEqualToString:_reportedDebuggingAddress])
+    return;
+  _reportedDebugging = enabled;
+  _reportedDebuggingAllowed = allowed;
+  _reportedDebuggingAddress = address;
+  [_eventSink debuggingDidChange];
+}
+- (void)setContentBlockingAds:(BOOL)ads
+                     trackers:(BOOL)trackers
+                   exceptions:(NSDictionary<NSString*, NSNumber*>*)exceptions {
+  if (_privateProfile || _shuttingDown)
+    return;
+  AvenSetContentBlocking(ads, trackers, exceptions);
+}
+- (void)setTransparencyStyles:(NSDictionary<NSString*, NSString*>*)styles
+                    overrides:(NSDictionary<NSString*, NSString*>*)overrides
+                  opaqueHosts:(NSArray<NSString*>*)opaqueHosts {
+  _transparencyStyles = [styles copy];
+  _transparencyOverrides = [overrides copy];
+  _opaqueStyleHosts = [NSSet setWithArray:opaqueHosts];
+  for (AVPageImpl* page in _pages.allValues)
+    [page applyTransparency];
+}
+- (NSString*)chromiumVersion {
+  return base::SysUTF8ToNSString(version_info::GetVersionNumber());
+}
+- (NSArray<NSMenuItem*>*)applicationMenuItems {
+  NSMutableArray<NSMenuItem*>* items = [[NSMutableArray alloc] init];
+  for (int tag : {IDC_BOOKMARKS_MENU, IDC_HISTORY_MENU}) {
+    NSMenuItem* item = [NSApp.mainMenu itemWithTag:tag];
+    if (item)
+      [items addObject:item];
+  }
+  return items;
+}
+- (void)watchProfile:(Profile*)profile identifier:(NSString*)identifier {
+  const std::string key = base::SysNSStringToUTF8(identifier);
+  if (_privateProfile) {
+    if (profile == _privateProfile && !_downloads.contains(key)) {
+      _downloads.emplace(
+          key, std::make_unique<AvenDownloads>(self, profile, identifier));
+    }
+    return;
+  }
+  if (!_profiles.contains(key)) {
+    auto keep_alive = ScopedProfileKeepAlive::TryAcquire(
+        profile, ProfileKeepAliveOrigin::kBrowserWindow);
+    if (!keep_alive)
+      return;
+    _profiles.emplace(key, std::move(keep_alive));
+  }
+  profile->GetPrefs()->SetDefaultPrefValue(
+      password_manager::prefs::kCredentialsEnableAutosignin,
+      base::Value(false));
+  profile->GetPrefs()->SetDefaultPrefValue(
+      password_manager::prefs::kPasswordLeakDetectionEnabled,
+      base::Value(false));
+  profile->GetPrefs()->SetDefaultPrefValue(prefs::kSearchSuggestEnabled,
+                                           base::Value(true));
+  auto result = base::CommandLine::ForCurrentProcess()->GetSwitchValuePath(
+      "aven-smoke-result");
+  if (!result.empty() && !_downloads.contains(key)) {
+    CHECK(!BUILDFLAG(ENABLE_WIDEVINE));
+    CHECK(BUILDFLAG(USE_PROPRIETARY_CODECS));
+    CHECK(profile->GetPrefs()->GetBoolean(prefs::kEnableEncryptedMedia));
+    CHECK(profile->GetPrefs()
+              ->FindPreference(prefs::kEnableEncryptedMedia)
+              ->IsDefaultValue());
+    auto directory = result.DirName().AppendASCII("Downloads");
+    DownloadPrefs::FromBrowserContext(profile)->SetDownloadPath(directory);
+  }
+  if (!_downloads.contains(key))
+    _downloads.emplace(
+        key, std::make_unique<AvenDownloads>(self, profile, identifier));
+  else
+    _downloads.at(key)->Refresh();
+}
+- (void)observeDownloadsForProfiles:(NSArray<NSString*>*)identifiers {
+  if (_privateProfile || _shuttingDown)
+    return;
+  ProfileManager* manager = g_browser_process->profile_manager();
+  for (NSString* identifier in identifiers) {
+    if (![[NSUUID alloc] initWithUUIDString:identifier])
+      continue;
+    auto path = manager->user_data_dir().AppendASCII(
+        "Profile " + base::SysNSStringToUTF8(identifier));
+    __weak AVEngineImpl* weak_self = self;
+    manager->CreateProfileAsync(path, base::BindOnce(^(Profile* profile) {
+                                  AVEngineImpl* owner = weak_self;
+                                  if (owner && profile && !owner->_shuttingDown)
+                                    [owner watchProfile:profile
+                                             identifier:identifier];
+                                }));
+  }
+}
+- (void)performDownloadAction:(NSString*)action
+                   identifier:(NSString*)identifier
+                 resolvedPath:(NSString*)path {
+  NSArray<NSString*>* parts = [identifier componentsSeparatedByString:@":"];
+  if (parts.count != 2)
+    return;
+  auto found = _downloads.find(base::SysNSStringToUTF8(parts[0]));
+  if (found == _downloads.end() || !found->second->manager())
+    return;
+  auto* manager = found->second->manager();
+  auto* item = manager->GetDownloadByGuid(base::SysNSStringToUTF8(parts[1]));
+  if (!item)
+    return;
+  if ([action isEqualToString:@"pause"] &&
+      item->GetState() == download::DownloadItem::IN_PROGRESS)
+    item->Pause();
+  else if ([action isEqualToString:@"resume"] && item->CanResume())
+    item->Resume(true);
+  else if ([action isEqualToString:@"cancel"])
+    item->Cancel(true);
+  else if ([action isEqualToString:@"remove"])
+    item->Remove();
+  else if (item->GetState() == download::DownloadItem::COMPLETE &&
+           !item->IsDangerous() && !item->IsInsecure() &&
+           !item->IsTemporary()) {
+    base::FilePath resolved(base::SysNSStringToUTF8(path));
+    if (!resolved.IsAbsolute() || resolved.ReferencesParent())
+      return;
+    Profile* profile =
+        Profile::FromBrowserContext(manager->GetBrowserContext());
+    if ([action isEqualToString:@"reveal"])
+      platform_util::ShowItemInFolder(profile, resolved);
+    else if ([action isEqualToString:@"open"]) {
+      if (resolved == item->GetTargetFilePath())
+        item->OpenDownload();
+      // The index resolves an identity-preserving file bookmark after external
+      // moves/renames.
+      else
+        platform_util::OpenItem(profile, resolved, platform_util::OPEN_FILE,
+                                {});
+    }
+  }
+}
+- (NSURL*)searchURLForQuery:(NSString*)query profile:(NSString*)identifier {
+  auto found = _profiles.find(base::SysNSStringToUTF8(identifier));
+  if (found == _profiles.end())
+    return nil;
+  auto* service =
+      TemplateURLServiceFactory::GetForProfile(found->second->profile());
+  if (!service)
+    return nil;
+  GURL url = service->GenerateSearchURLForDefaultSearchProvider(
+      base::SysNSStringToUTF16(query));
+  return url.SchemeIsHTTPOrHTTPS()
+             ? [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())]
+             : nil;
+}
+- (NSURL*)suggestionURLForQuery:(NSString*)query profile:(NSString*)identifier {
+  auto found = _profiles.find(base::SysNSStringToUTF8(identifier));
+  if (found == _profiles.end() ||
+      !found->second->profile()->GetPrefs()->GetBoolean(
+          prefs::kSearchSuggestEnabled))
+    return nil;
+  auto* service =
+      TemplateURLServiceFactory::GetForProfile(found->second->profile());
+  const auto* provider =
+      service ? service->GetDefaultSearchProvider() : nullptr;
+  if (!provider)
+    return nil;
+  TemplateURLRef::SearchTermsArgs args(base::SysNSStringToUTF16(query));
+  GURL url(provider->suggestions_url_ref().ReplaceSearchTerms(
+      args, service->search_terms_data()));
+  return url.SchemeIs("https")
+             ? [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())]
+             : nil;
+}
+- (void)historyForQuery:(NSString*)query
+                profile:(NSString*)identifier
+             completion:(void (^)(NSArray<NSDictionary<NSString*, id>*>*,
+                                  NSString*))completion {
+  auto found = _profiles.find(base::SysNSStringToUTF8(identifier));
+  if (_shuttingDown || found == _profiles.end() || query.length > 2048) {
+    completion(nil, @"History is unavailable for this profile.");
+    return;
+  }
+  auto* profile = found->second->profile();
+  auto* service = profile->IsOffTheRecord()
+                      ? nullptr
+                      : HistoryServiceFactory::GetForProfile(
+                            profile, ServiceAccessType::EXPLICIT_ACCESS);
+  if (!service) {
+    completion(nil, @"History is unavailable for this profile.");
+    return;
+  }
+  history::QueryOptions options;
+  options.max_count = 20;
+  options.matching_algorithm =
+      query_parser::MatchingAlgorithm::ALWAYS_PREFIX_SEARCH;
+  options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
+  service->QueryHistory(
+      base::SysNSStringToUTF16(query), options,
+      base::BindOnce(
+          [](decltype(completion) completion, history::QueryResults results) {
+            NSMutableArray* rows = [NSMutableArray array];
+            for (const auto& result : results) {
+              if ((!result.url().SchemeIsHTTPOrHTTPS() &&
+                   !result.url().SchemeIsFile()) ||
+                  result.url().spec().size() > 16384 ||
+                  result.url().has_username() || result.url().has_password())
+                continue;
+              [rows addObject:@{
+                @"url" : base::SysUTF8ToNSString(result.url().spec()),
+                @"title" :
+                    base::SysUTF16ToNSString(result.title().substr(0, 2048)),
+                @"visited" : @(result.visit_time().InSecondsFSinceUnixEpoch())
+              }];
+            }
+            completion(rows, nil);
+          },
+          completion),
+      &_historyTasks);
+}
+namespace {
+
+using MigrationCount = void (^)(NSInteger, NSString*);
+using PasswordMigrationCount = void (^)(NSInteger, NSInteger, NSString*);
+
+class ImportHistoryTask final : public history::HistoryDBTask {
+ public:
+  ImportHistoryTask(history::URLRows rows, MigrationCount completion)
+      : rows_(std::move(rows)), completion_(completion) {}
+
+  bool RunOnDBThread(history::HistoryBackend* backend,
+                     history::HistoryDatabase* db) override {
+    if (!db) {
+      failed_ = true;
+      return true;
+    }
+
+    std::vector<base::Time> times;
+    for (const auto& row : rows_)
+      times.push_back(row.last_visit());
+    std::ranges::sort(times);
+    times.erase(std::unique(times.begin(), times.end()), times.end());
+    history::VisitVector visits;
+    if (!db->GetVisitsForTimes(times, &visits)) {
+      failed_ = true;
+      return true;
+    }
+    std::set<std::pair<history::URLID, base::Time>> existing;
+    for (const auto& visit : visits)
+      existing.emplace(visit.url_id, visit.visit_time);
+
+    history::URLRows additions;
+    for (const auto& row : rows_) {
+      if (backend->IsExpiredVisitTime(row.last_visit()))
+        continue;
+      const auto id = db->GetRowForURL(row.url(), nullptr);
+      if (!existing.contains({id, row.last_visit()}))
+        additions.push_back(row);
+    }
+    if (additions.empty())
+      return true;
+    backend->AddPagesWithDetails(additions,
+                                 history::SOURCE_OS_MIGRATION_IMPORTED);
+
+    if (!db->GetVisitsForTimes(times, &visits)) {
+      failed_ = true;
+      return true;
+    }
+    existing.clear();
+    for (const auto& visit : visits)
+      existing.emplace(visit.url_id, visit.visit_time);
+    for (const auto& row : additions) {
+      const auto id = db->GetRowForURL(row.url(), nullptr);
+      if (existing.contains({id, row.last_visit()}))
+        ++imported_;
+    }
+    return true;
+  }
+
+  void DoneRunOnMainThread() override {
+    completion_(imported_,
+                failed_ ? @"Could not verify the history import." : nil);
+  }
+
+ private:
+  history::URLRows rows_;
+  MigrationCount completion_;
+  NSInteger imported_ = 0;
+  bool failed_ = false;
+};
+
+class ImportPasswordsJob final {
+ public:
+  explicit ImportPasswordsJob(
+      affiliations::AffiliationService* affiliations,
+      scoped_refptr<password_manager::PasswordStoreInterface> passwords)
+      : presenter(affiliations, std::move(passwords), nullptr),
+        importer(presenter) {}
+
+  password_manager::SavedPasswordsPresenter presenter;
+  password_manager::PasswordImporter importer;
+};
+
+void FinishPasswordImport(std::shared_ptr<ImportPasswordsJob> job,
+                          PasswordMigrationCount completion,
+                          size_t conflicts,
+                          const password_manager::ImportResults& result) {
+  using Result = password_manager::ImportResults;
+  if (result.status == Result::CONFLICTS) {
+    auto next = base::BindOnce(&FinishPasswordImport, job, completion,
+                               result.displayed_entries.size());
+    job->importer.ContinueImport({}, std::move(next));
+    return;
+  }
+  NSString* error = nil;
+  switch (result.status) {
+    case Result::SUCCESS:
+      break;
+    case Result::BAD_FORMAT:
+      error =
+          @"Choose a password CSV with URL, username, and password columns.";
+      break;
+    case Result::MAX_FILE_SIZE:
+    case Result::NUM_PASSWORDS_EXCEEDED:
+      error = @"This export exceeds Chromium’s password import limit.";
+      break;
+    default:
+      error = @"Could not import passwords from this file.";
+      break;
+  }
+
+  // Release the importer after returning from its completion callback.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](std::shared_ptr<ImportPasswordsJob>,
+                        PasswordMigrationCount completion, NSInteger imported,
+                        NSInteger skipped, NSString* error) {
+                       completion(imported, skipped, error);
+                     },
+                     std::move(job), completion, result.number_imported,
+                     conflicts + result.displayed_entries.size(), error));
+}
+
+struct MigrationCookie {
+  GURL source;
+  net::CanonicalCookie cookie;
+};
+
+std::optional<MigrationCookie> ParseMigrationCookie(
+    NSDictionary<NSString*, id>* row,
+    HostContentSettingsMap* settings) {
+  const std::string host = base::SysNSStringToUTF8(row[@"host"]);
+  if (host.empty())
+    return std::nullopt;
+  const bool secure = [row[@"secure"] boolValue];
+  const bool source_https = secure || [row[@"sourceHTTPS"] boolValue];
+  const GURL source((source_https ? "https://" : "http://") + host + "/");
+  if (!source.is_valid() || source.host() != host ||
+      settings->GetContentSetting(source, source,
+                                  ContentSettingsType::COOKIES) ==
+          CONTENT_SETTING_BLOCK) {
+    return std::nullopt;
+  }
+  const base::Time now = base::Time::Now();
+  const double expires = [row[@"expires"] doubleValue];
+  if (!std::isfinite(expires) || expires < 0)
+    return std::nullopt;
+  const base::Time expiry =
+      expires == 0 ? base::Time()
+                   : base::Time::FromSecondsSinceUnixEpoch(expires);
+  if (!expiry.is_null() && expiry <= now)
+    return std::nullopt;
+
+  const std::string domain = [row[@"hostOnly"] boolValue] ? "" : "." + host;
+  auto cookie = net::CanonicalCookie::CreateSanitizedCookie(
+      source, base::SysNSStringToUTF8(row[@"name"]),
+      base::SysNSStringToUTF8(row[@"value"]), domain,
+      base::SysNSStringToUTF8(row[@"path"]), now, expiry, now, secure,
+      [row[@"httpOnly"] boolValue],
+      static_cast<net::CookieSameSite>([row[@"sameSite"] integerValue]),
+      net::COOKIE_PRIORITY_DEFAULT, std::nullopt, nullptr);
+  if (!cookie)
+    return std::nullopt;
+  return MigrationCookie{source, std::move(*cookie)};
+}
+
+}  // namespace
+
+- (void)withMigrationProfile:(NSString*)identifier
+                       ready:(void (^)(Profile*))ready {
+  if (_privateProfile || _shuttingDown ||
+      ![[NSUUID alloc] initWithUUIDString:identifier]) {
+    ready(nullptr);
+    return;
+  }
+  ProfileManager* manager = g_browser_process->profile_manager();
+  auto profile_path = manager->user_data_dir().AppendASCII(
+      "Profile " + base::SysNSStringToUTF8(identifier));
+  __weak AVEngineImpl* weak_self = self;
+  manager->CreateProfileAsync(profile_path, base::BindOnce(^(Profile* profile) {
+                                AVEngineImpl* owner = weak_self;
+                                if (!owner || owner->_shuttingDown ||
+                                    !profile || profile->IsOffTheRecord()) {
+                                  ready(nullptr);
+                                  return;
+                                }
+                                [owner watchProfile:profile
+                                         identifier:identifier];
+                                ready(profile);
+                              }));
+}
+
+- (void)importHistory:(NSArray<NSDictionary<NSString*, id>*>*)records
+              profile:(NSString*)identifier
+           completion:(MigrationCount)completion {
+  [self withMigrationProfile:identifier
+                       ready:^(Profile* profile) {
+                         auto* service =
+                             profile &&
+                                     !profile->GetPrefs()->GetBoolean(
+                                         prefs::kSavingBrowserHistoryDisabled)
+                                 ? HistoryServiceFactory::GetForProfile(
+                                       profile,
+                                       ServiceAccessType::EXPLICIT_ACCESS)
+                                 : nullptr;
+                         if (!service) {
+                           completion(
+                               0, @"History is unavailable for this profile.");
+                           return;
+                         }
+                         history::URLRows rows;
+                         std::set<std::pair<GURL, base::Time>> seen;
+                         const auto now = base::Time::Now();
+                         for (NSDictionary<NSString*, id>* record in records) {
+                           GURL url(base::SysNSStringToUTF8(record[@"url"]));
+                           const double seconds = [record[@"time"] doubleValue];
+                           if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
+                               url.has_username() || url.has_password() ||
+                               !std::isfinite(seconds) || seconds <= 0)
+                             continue;
+                           const auto time =
+                               base::Time::FromSecondsSinceUnixEpoch(seconds);
+                           if (time > now || !seen.emplace(url, time).second)
+                             continue;
+                           history::URLRow row(std::move(url));
+                           row.set_title(
+                               base::SysNSStringToUTF16(record[@"title"]));
+                           row.set_visit_count(1);
+                           row.set_last_visit(time);
+                           rows.push_back(std::move(row));
+                         }
+                         service->ScheduleDBTask(
+                             FROM_HERE,
+                             std::make_unique<ImportHistoryTask>(
+                                 std::move(rows), completion),
+                             &self->_historyTasks);
+                       }];
+}
+
+- (void)importPasswords:(NSURL*)file
+                profile:(NSString*)identifier
+             completion:(PasswordMigrationCount)completion {
+  [self
+      withMigrationProfile:identifier
+                     ready:^(Profile* profile) {
+                       auto passwords =
+                           profile && profile->GetPrefs()->GetBoolean(
+                                          password_manager::prefs::
+                                              kCredentialsEnableService)
+                               ? ProfilePasswordStoreFactory::GetForProfile(
+                                     profile,
+                                     ServiceAccessType::EXPLICIT_ACCESS)
+                               : nullptr;
+                       auto* affiliations =
+                           passwords ? AffiliationServiceFactory::GetForProfile(
+                                           profile)
+                                     : nullptr;
+                       if (!affiliations || !file.isFileURL) {
+                         completion(0, 0,
+                                    @"Password import is unavailable for this "
+                                    @"profile.");
+                         return;
+                       }
+                       auto job = std::make_shared<ImportPasswordsJob>(
+                           affiliations, std::move(passwords));
+                       job->presenter.Init(base::BindOnce(
+                           [](std::shared_ptr<ImportPasswordsJob> job,
+                              const base::FilePath& path,
+                              PasswordMigrationCount completion) {
+                             auto abandoned =
+                                 base::ScopedClosureRunner(base::BindOnce(
+                                     [](PasswordMigrationCount completion) {
+                                       base::SequencedTaskRunner::
+                                           GetCurrentDefault()
+                                               ->PostTask(
+                                                   FROM_HERE, base::BindOnce(^{
+                                                     completion(
+                                                         0, 0,
+                                                         @"The password import "
+                                                         @"stopped before "
+                                                         @"finishing.");
+                                                   }));
+                                     },
+                                     completion));
+                             auto finished = base::BindOnce(
+                                 [](std::shared_ptr<ImportPasswordsJob> job,
+                                    PasswordMigrationCount completion,
+                                    base::ScopedClosureRunner abandoned,
+                                    const password_manager::ImportResults&
+                                        result) {
+                                   std::ignore = abandoned.Release();
+                                   FinishPasswordImport(std::move(job),
+                                                        completion, 0, result);
+                                 },
+                                 job, completion, std::move(abandoned));
+                             job->importer.Import(
+                                 path,
+                                 password_manager::PasswordForm::Store::
+                                     kProfileStore,
+                                 std::move(finished));
+                           },
+                           job, base::apple::NSURLToFilePath(file),
+                           completion));
+                     }];
+}
+
+- (void)importCookies:(NSArray<NSDictionary<NSString*, id>*>*)rows
+              profile:(NSString*)identifier
+           completion:(MigrationCount)completion {
+  [self
+      withMigrationProfile:identifier
+                     ready:^(Profile* profile) {
+                       if (!profile) {
+                         completion(
+                             0, @"Cookies are unavailable for this profile.");
+                         return;
+                       }
+                       auto* manager =
+                           profile->GetDefaultStoragePartition()
+                               ->GetCookieManagerForBrowserProcess();
+                       auto* settings =
+                           HostContentSettingsMapFactory::GetForProfile(
+                               profile);
+                       std::vector<MigrationCookie> candidates;
+                       for (NSDictionary<NSString*, id>* row in rows) {
+                         if (auto cookie = ParseMigrationCookie(row, settings))
+                           candidates.push_back(std::move(*cookie));
+                       }
+                       manager->GetAllCookies(mojo::WrapCallbackWithDropHandler(
+                           base::BindOnce(
+                               [](network::mojom::CookieManager* manager,
+                                  std::vector<MigrationCookie> candidates,
+                                  MigrationCount completion,
+                                  const net::CookieList& existing) {
+                                 std::set<net::UniqueCookieKey> keys;
+                                 for (const auto& cookie : existing)
+                                   keys.insert(cookie.LegacyUniqueKey());
+                                 std::vector<MigrationCookie> additions;
+                                 for (auto& candidate : candidates) {
+                                   if (keys.insert(candidate.cookie
+                                                       .LegacyUniqueKey())
+                                           .second)
+                                     additions.push_back(std::move(candidate));
+                                 }
+                                 if (additions.empty()) {
+                                   completion(0, nil);
+                                   return;
+                                 }
+                                 auto finished = base::BarrierCallback<bool>(
+                                     additions.size(),
+                                     base::BindOnce(
+                                         [](MigrationCount completion,
+                                            std::vector<bool> results) {
+                                           completion(std::ranges::count(
+                                                          results, true),
+                                                      nil);
+                                         },
+                                         completion));
+                                 for (const auto& entry : additions) {
+                                   manager->SetCanonicalCookie(
+                                       entry.cookie, entry.source,
+                                       net::CookieOptions::MakeAllInclusive(),
+                                       mojo::WrapCallbackWithDropHandler(
+                                           base::BindOnce(
+                                               [](base::RepeatingCallback<void(
+                                                      bool)> finished,
+                                                  net::CookieAccessResult
+                                                      result) {
+                                                 finished.Run(
+                                                     result.status.IsInclude());
+                                               },
+                                               finished),
+                                           base::BindOnce(finished, false)));
+                                 }
+                               },
+                               manager, std::move(candidates), completion),
+                           base::BindOnce(^{
+                             completion(0, @"The cookie store is unavailable.");
+                           })));
+                     }];
+}
+
+- (void)faviconForURL:(NSURL*)URL
+              profile:(NSString*)identifier
+           completion:(void (^)(NSImage*))completion {
+  auto found = _profiles.find(base::SysNSStringToUTF8(identifier));
+  GURL url(base::SysNSStringToUTF8(URL.absoluteString));
+  if (_shuttingDown || found == _profiles.end() || !url.SchemeIsHTTPOrHTTPS()) {
+    completion(nil);
+    return;
+  }
+  auto* service = FaviconServiceFactory::GetForProfile(
+      found->second->profile(), ServiceAccessType::EXPLICIT_ACCESS);
+  if (!service) {
+    completion(nil);
+    return;
+  }
+  service->GetFaviconImageForPageURL(
+      url,
+      base::BindOnce(
+          [](decltype(completion) completion,
+             const favicon_base::FaviconImageResult& result) {
+            completion(result.image.IsEmpty() ? nil : result.image.AsNSImage());
+          },
+          completion),
+      &_historyTasks);
+}
+- (void)profileSettings:(NSString*)identifier
+                changes:(NSDictionary<NSString*, id>*)changes
+             completion:
+                 (void (^)(NSDictionary<NSString*, id>*, NSString*))completion {
+  if (_privateProfile || _shuttingDown ||
+      ![[NSUUID alloc] initWithUUIDString:identifier]) {
+    completion(nil, @"Invalid profile.");
+    return;
+  }
+  static constexpr std::pair<const char*, const char*> autofill_prefs[] = {
+      {"offerToSavePasswords",
+       password_manager::prefs::kCredentialsEnableService},
+      {"automaticSignIn",
+       password_manager::prefs::kCredentialsEnableAutosignin},
+      {"fillAddresses", autofill::prefs::kAutofillProfileEnabled},
+      {"fillPaymentMethods", autofill::prefs::kAutofillCreditCardEnabled},
+  };
+  for (NSString* key in changes) {
+    const bool autofill =
+        std::ranges::any_of(autofill_prefs, [key](const auto& setting) {
+          return [base::SysUTF8ToNSString(setting.first) isEqualToString:key];
+        });
+    if (!autofill && ![@[
+          @"searchKeyword", @"searchSuggestions", @"downloadPath",
+          @"askDownloadLocation"
+        ] containsObject:key]) {
+      completion(nil, @"Unsupported profile preference.");
+      return;
+    }
+    id value = changes[key];
+    BOOL text = [key isEqualToString:@"searchKeyword"] ||
+                [key isEqualToString:@"downloadPath"];
+    if ((text && ![value isKindOfClass:NSString.class]) ||
+        (!text &&
+         (![value isKindOfClass:NSNumber.class] ||
+          CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID()))) {
+      completion(nil, @"Invalid preference value.");
+      return;
+    }
+  }
+  NSString* path = changes[@"downloadPath"];
+  BOOL is_directory = NO;
+  if (path &&
+      (![path isAbsolutePath] ||
+       ![[NSFileManager defaultManager] fileExistsAtPath:path
+                                             isDirectory:&is_directory] ||
+       !is_directory ||
+       ![[NSFileManager defaultManager] isWritableFileAtPath:path])) {
+    completion(nil, @"Choose a writable download folder.");
+    return;
+  }
+  ProfileManager* manager = g_browser_process->profile_manager();
+  auto profile_path = manager->user_data_dir().AppendASCII(
+      "Profile " + base::SysNSStringToUTF8(identifier));
+  __weak AVEngineImpl* weak_self = self;
+  manager->CreateProfileAsync(
+      profile_path, base::BindOnce(^(Profile* profile) {
+        AVEngineImpl* owner = weak_self;
+        if (!owner || !profile || owner->_shuttingDown) {
+          completion(nil, @"The profile is unavailable.");
+          return;
+        }
+        [owner watchProfile:profile identifier:identifier];
+        auto* service = TemplateURLServiceFactory::GetForProfile(profile);
+        if (!service) {
+          completion(nil, @"The search service is unavailable.");
+          return;
+        }
+        auto apply = base::BindOnce(^{
+          AVEngineImpl* current = weak_self;
+          if (!current || current->_shuttingDown) {
+            completion(nil, @"The browser is closing.");
+            return;
+          }
+          auto* prefs = profile->GetPrefs();
+          for (const auto& [key, pref] : autofill_prefs) {
+            if (changes[base::SysUTF8ToNSString(key)] &&
+                !prefs->FindPreference(pref)->IsUserModifiable()) {
+              completion(nil, @"This Autofill setting is managed.");
+              return;
+            }
+          }
+          if (NSString* keyword = changes[@"searchKeyword"]) {
+            auto* provider = service->GetTemplateURLForKeyword(
+                base::SysNSStringToUTF16(keyword));
+            if (!provider ||
+                !service->CanDefaultSearchProviderBeModifiedByUser()) {
+              completion(nil, @"This search engine is unavailable or managed. "
+                              @"Use Search Settings to add it.");
+              return;
+            }
+            service->SetUserSelectedDefaultSearchProvider(provider);
+          }
+          if (NSNumber* value = changes[@"searchSuggestions"])
+            prefs->SetBoolean(prefs::kSearchSuggestEnabled, value.boolValue);
+          if (NSNumber* value = changes[@"askDownloadLocation"])
+            prefs->SetBoolean(prefs::kPromptForDownload, value.boolValue);
+          if (NSString* directory = changes[@"downloadPath"])
+            DownloadPrefs::FromBrowserContext(profile)->SetDownloadPath(
+                base::FilePath(base::SysNSStringToUTF8(directory)));
+          NSMutableArray* engines = [NSMutableArray array];
+          for (const auto& item : service->GetTemplateURLs()) {
+            if (item->type() == TemplateURL::NORMAL)
+              [engines addObject:@{
+                @"name" : base::SysUTF16ToNSString(item->short_name()),
+                @"keyword" : base::SysUTF16ToNSString(item->keyword())
+              }];
+          }
+          const auto* provider = service->GetDefaultSearchProvider();
+          NSMutableArray<NSString*>* managed = [NSMutableArray array];
+          NSMutableDictionary<NSString*, id>* autofillSettings =
+              [NSMutableDictionary dictionary];
+          for (const auto& [name, pref] : autofill_prefs) {
+            NSString* key = base::SysUTF8ToNSString(name);
+            if (NSNumber* value = changes[key]) {
+              if (pref == autofill::prefs::kAutofillProfileEnabled)
+                autofill::prefs::SetAutofillProfileEnabled(prefs,
+                                                           value.boolValue);
+              else if (pref == autofill::prefs::kAutofillCreditCardEnabled)
+                autofill::prefs::SetAutofillPaymentMethodsEnabled(
+                    prefs, value.boolValue);
+              else
+                prefs->SetBoolean(pref, value.boolValue);
+            }
+            if (pref == autofill::prefs::kAutofillProfileEnabled)
+              autofillSettings[key] =
+                  @(autofill::prefs::IsAutofillProfileEnabled(prefs));
+            else if (pref == autofill::prefs::kAutofillCreditCardEnabled)
+              autofillSettings[key] =
+                  @(autofill::prefs::IsAutofillPaymentMethodsEnabled(prefs));
+            else
+              autofillSettings[key] = @(prefs->GetBoolean(pref));
+            if (!prefs->FindPreference(pref)->IsUserModifiable())
+              [managed addObject:key];
+          }
+          autofillSettings[@"managedAutofillSettings"] = managed;
+          [autofillSettings addEntriesFromDictionary:@{
+            @"searchKeyword" : provider
+                ? base::SysUTF16ToNSString(provider->keyword())
+                : @"",
+            @"searchName" : provider
+                ? base::SysUTF16ToNSString(provider->short_name())
+                : @"Search",
+            @"searchEngines" : engines,
+            @"searchSuggestions" :
+                @(prefs->GetBoolean(prefs::kSearchSuggestEnabled)),
+            @"downloadPath" : base::SysUTF8ToNSString(
+                DownloadPrefs::FromBrowserContext(profile)
+                    ->DownloadPath()
+                    .value()),
+            @"askDownloadLocation" :
+                @(prefs->GetBoolean(prefs::kPromptForDownload))
+          }];
+          completion(autofillSettings, nil);
+        });
+        service->Load();
+        if (service->loaded())
+          std::move(apply).Run();
+        else {
+          auto subscription =
+              std::make_shared<base::CallbackListSubscription>();
+          *subscription = service->RegisterOnLoadedCallback(base::BindOnce(
+              [](std::shared_ptr<base::CallbackListSubscription> subscription,
+                 base::OnceClosure callback) { std::move(callback).Run(); },
+              subscription, std::move(apply)));
+        }
+      }));
+}
+- (void)createPage:(NSString*)identifier
+           profile:(NSString*)profileID
+        completion:(void (^)(id<AVPage>, NSString*))completion {
+  CHECK([NSThread isMainThread]);
+  if (_shuttingDown || ![[NSUUID alloc] initWithUUIDString:identifier] ||
+      ![[NSUUID alloc] initWithUUIDString:profileID]) {
+    completion(nil, @"Invalid page or profile identifier.");
+    return;
+  }
+  if (_pages[identifier]) {
+    completion(_pages[identifier], nil);
+    return;
+  }
+  if (_privateProfile) {
+    if (![profileID isEqualToString:_privateProfileID]) {
+      completion(nil, @"This profile does not belong to the private window.");
+      return;
+    }
+    [self createPage:identifier withProfile:_privateProfile
+            profileID:profileID completion:completion];
+    return;
+  }
+  ProfileManager* manager = g_browser_process->profile_manager();
+  auto path = manager->user_data_dir().AppendASCII(
+      "Profile " + base::SysNSStringToUTF8(profileID));
+  __weak AVEngineImpl* weak_self = self;
+  manager->CreateProfileAsync(
+      path, base::BindOnce(^(Profile* profile) {
+        AVEngineImpl* owner = weak_self;
+        if (!owner || !profile || owner->_shuttingDown) {
+          completion(nil, @"Could not initialize the browser profile.");
+          return;
+        }
+        const std::string key = base::SysNSStringToUTF8(profileID);
+        if (!owner->_profiles.contains(key)) {
+          // A space may temporarily have no pages without ending its profile's
+          // session.
+          auto keep_alive = ScopedProfileKeepAlive::TryAcquire(
+              profile, ProfileKeepAliveOrigin::kBrowserWindow);
+          if (!keep_alive) {
+            completion(nil, @"The browser profile is closing.");
+            return;
+          }
+          owner->_profiles.emplace(key, std::move(keep_alive));
+        }
+        [owner createPage:identifier withProfile:profile
+                profileID:profileID completion:completion];
+      }));
+}
+- (void)createPage:(NSString*)identifier
+       withProfile:(Profile*)profile
+         profileID:(NSString*)profileID
+        completion:(void (^)(id<AVPage>, NSString*))completion {
+  content::WebContents::CreateParams params(profile);
+  params.initially_hidden = true;
+  AVPageImpl* page = [[AVPageImpl alloc]
+      initWithContents:content::WebContents::Create(params)
+               profile:profileID
+            identifier:identifier
+                engine:self];
+  _pages[identifier] = page;
+  [self watchProfile:profile identifier:profileID];
+  completion(page, nil);
+}
+- (AVPageImpl*)adoptContents:(std::unique_ptr<content::WebContents>)contents
+                     profile:(NSString*)profileID
+                      opener:(NSString*)opener
+                  foreground:(BOOL)foreground
+                         URL:(const GURL&)url
+                   modifiers:(NSUInteger)modifiers
+                 contextMenu:(BOOL)contextMenu {
+  NSString* identifier = NSUUID.UUID.UUIDString;
+  AVPageImpl* page = [[AVPageImpl alloc] initWithContents:std::move(contents)
+                                                  profile:profileID
+                                               identifier:identifier
+                                                   engine:self];
+  page->_openingURL =
+      url.is_valid() ? [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())]
+                     : nil;
+  page->_openingModifiers = modifiers;
+  AVPageImpl* source = _pages[opener];
+  if (source &&
+      base::TimeTicks::Now() - source->_lastClickTime < base::Seconds(1))
+    page->_openingScreenPoint = [NSValue valueWithPoint:source->_lastClick];
+  page->_openedFromContextMenu = contextMenu;
+  _pages[identifier] = page;
+  [_eventSink didCreatePage:page
+                    profile:profileID
+                     opener:opener
+                 foreground:foreground];
+  page->_contents->GetController().LoadIfNecessary();
+  return page;
+}
+- (void)closePage:(NSString*)identifier {
+  CHECK([NSThread isMainThread]);
+  AVPageImpl* page = _pages[identifier];
+  if (!page)
+    return;
+  if (!page->_closing) {
+    page->_closing = YES;
+    page->_contents->ClosePage();
+  } else
+    [_pages removeObjectForKey:identifier];
+}
+- (void)shutdown {
+  if (!_privateProfile) {
+    [_privateSession endPrivateSession];
+    self.remoteDebuggingEnabled = NO;
+  }
+  _shuttingDown = YES;
+  _historyTasks.TryCancelAll();
+  [_pipTimer invalidate];
+  _pipTimer = nil;
+  _eventSink = nil;
+  for (AVPageImpl* page in _pages.allValues)
+    [page invalidate];
+  [_pages removeAllObjects];
+  _downloads.clear();
+  _profiles.clear();
+}
+@end
+
+namespace {
+void (*request_quit_ui)(void (^)(BOOL)) = nullptr;
+void (*reopen_ui)() = nullptr;
+void (*shutdown_ui)() = nullptr;
+void (*open_url_ui)(NSURL*, NSUInteger) = nullptr;
+NSMutableArray<NSDictionary*>* pending_urls;
+__weak AVEngineImpl* active_engine;
+
+class AvenNativeExtraParts : public ChromeBrowserMainExtraParts,
+                             public BrowserCollectionObserver {
+ public:
+  void PostBrowserStart() override {
+    const auto path = base::apple::OuterBundlePath().AppendASCII(
+        "Contents/Frameworks/AvenUI.dylib");
+    ui_handle_ = dlopen(path.value().c_str(), RTLD_NOW | RTLD_LOCAL);
+    CHECK(ui_handle_) << "Cannot load native browser UI: " << dlerror();
+    auto start =
+        reinterpret_cast<void (*)(void*)>(dlsym(ui_handle_, "AvenUIStart"));
+    CHECK(start) << "Native browser UI entry point is missing";
+    request_quit_ui = reinterpret_cast<decltype(request_quit_ui)>(
+        dlsym(ui_handle_, "AvenUIRequestQuit"));
+    reopen_ui = reinterpret_cast<decltype(reopen_ui)>(
+        dlsym(ui_handle_, "AvenUIReopen"));
+    open_url_ui = reinterpret_cast<decltype(open_url_ui)>(
+        dlsym(ui_handle_, "AvenUIOpenURL"));
+    shutdown_ui = reinterpret_cast<decltype(shutdown_ui)>(
+        dlsym(ui_handle_, "AvenUIShutdown"));
+    show_web_prompt_ui = reinterpret_cast<decltype(show_web_prompt_ui)>(
+        dlsym(ui_handle_, "AvenUIShowWebPrompt"));
+    CHECK(request_quit_ui && reopen_ui && shutdown_ui && open_url_ui);
+    engine_ = [[AVEngineImpl alloc] init];
+    active_engine = engine_;
+    // Keep any legacy windows outside Aven's native UI until BrowserWindow
+    // integration is complete.
+    GlobalBrowserCollection::GetInstance()->ForEach(
+        [this](BrowserWindowInterface* browser) {
+          if (!IsAvenDevToolsWindow(browser))
+            browser->GetWindow()->Hide();
+          return true;
+        });
+    browser_observation_.Observe(GlobalBrowserCollection::GetInstance());
+    start((__bridge void*)engine_);
+    for (NSDictionary* item in pending_urls)
+      if (open_url_ui)
+        open_url_ui(item[@"url"], [item[@"flags"] unsignedIntegerValue]);
+    pending_urls = nil;
+  }
+  void OnBrowserActivated(BrowserWindowInterface* browser) override {
+    if (IsAvenDevToolsWindow(browser))
+      return;
+    NSWindow* legacy =
+        browser->GetWindow()->GetNativeWindow().GetNativeNSWindow();
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!reopen_ui)
+        return;
+      [legacy orderOut:nil];
+      reopen_ui();
+    });
+  }
+  void PostMainMessageLoopRun() override {
+    browser_observation_.Reset();
+    request_quit_ui = nullptr;
+    reopen_ui = nullptr;
+    open_url_ui = nullptr;
+    show_web_prompt_ui = nullptr;
+    if (shutdown_ui)
+      shutdown_ui();
+    shutdown_ui = nullptr;
+    [engine_ shutdown];
+    active_engine = nil;
+    engine_ = nil;
+    // SwiftUI/AppKit may retain metadata until process exit; keep the UI image
+    // loaded.
+  }
+
+ private:
+  bool IsAvenDevToolsWindow(BrowserWindowInterface* browser) {
+    if (browser->GetType() != BrowserWindowInterface::Type::TYPE_DEVTOOLS)
+      return false;
+    auto* devtools = DevToolsWindow::AsDevToolsWindow(browser);
+    if (!devtools || devtools->IsDocked())
+      return false;
+    for (AVPageImpl* page in engine_->_pages.allValues) {
+      if (page->_contents.get() == devtools->GetInspectedWebContents())
+        return true;
+    }
+    return false;
+  }
+  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
+      browser_observation_{this};
+  // dlopen returns an opaque loader handle, not an owned memory pointer.
+  RAW_PTR_EXCLUSION void* ui_handle_ = nullptr;
+  __strong AVEngineImpl* engine_;
+};
+}  // namespace
+
+std::unique_ptr<ChromeBrowserMainExtraParts> CreateAvenNativeExtraParts() {
+  return std::make_unique<AvenNativeExtraParts>();
+}
+
+content::WebContents* AvenFindExtensionTab(content::BrowserContext* context,
+                                           int tab_id) {
+  CHECK([NSThread isMainThread]);
+  AVEngineImpl* engine = active_engine;
+  if (!engine || engine->_shuttingDown || !context || tab_id <= 0)
+    return nullptr;
+  AVEngineImpl* session = engine->_privateSession;
+  AVEngineImpl* owner = session && context == session->_privateProfile
+                            ? session : engine;
+  for (AVPageImpl* page in owner->_pages.allValues) {
+    auto* contents = page->_contents.get();
+    if (contents && contents->GetBrowserContext() == context &&
+        sessions::SessionTabHelper::IdForTab(contents).id() == tab_id)
+      return contents;
+  }
+  return nullptr;
+}
+
+static AVPageImpl* AvenPageForContents(content::WebContents* contents) {
+  AVEngineImpl* engine = active_engine;
+  if (!engine || !contents)
+    return nil;
+  AVEngineImpl* session = engine->_privateSession;
+  AVEngineImpl* owner = session && contents->GetBrowserContext() ==
+                                      session->_privateProfile
+                            ? session : engine;
+  for (AVPageImpl* page in owner->_pages.allValues) {
+    if (page->_contents.get() == contents)
+      return page;
+  }
+  return nil;
+}
+
+bool AvenOwnsWebContents(content::WebContents* contents) {
+  return AvenPageForContents(contents) != nil;
+}
+
+bool AvenIsLinkPreview(content::WebContents* contents) {
+  AVPageImpl* page = AvenPageForContents(contents);
+  return page && page->_linkPreview;
+}
+
+bool AvenAllowsCredentialUse(content::WebContents* contents,
+                             const url::Origin& origin) {
+  return !AvenIsLinkPreview(contents) &&
+         !contents->GetBrowserContext()->IsOffTheRecord() &&
+         origin.scheme() == url::kHttpsScheme &&
+         origin == contents->GetPrimaryMainFrame()->GetLastCommittedOrigin() &&
+         chrome_security_state::GetSecurityLevel(contents) ==
+             security_state::SECURE;
+}
+
+bool AvenOfferPasswordSave(
+    content::WebContents* contents,
+    std::unique_ptr<password_manager::PasswordFormManagerForUI> form,
+    bool update) {
+  AVPageImpl* page = AvenPageForContents(contents);
+  NSWindow* window = page ? page->_nativeHost.window : nil;
+  if (!page || page->_linkPreview || page->_closing || !page->_visible ||
+      !window.isKeyWindow ||
+      window.attachedSheet || !show_web_prompt_ui || page->_pendingPassword ||
+      form->IsBlocklisted()) {
+    return false;
+  }
+  const url::Origin origin = url::Origin::Create(form->GetURL());
+  const auto& pending = form->GetPendingCredentials();
+  if (!AvenAllowsCredentialUse(contents, origin) ||
+      pending.signon_realm != origin.GetURL().spec() ||
+      form->GetPasswordStoreForSaving(pending) !=
+          password_manager::PasswordForm::Store::kProfileStore) {
+    return false;
+  }
+
+  page->_pendingPassword = std::move(form);
+  const uint64_t generation = ++page->_passwordPromptGeneration;
+  __weak AVPageImpl* weak_page = page;
+  __weak NSWindow* weak_window = window;
+  page->_passwordPrompt = show_web_prompt_ui(
+      window, update ? @"Update password?" : @"Save password?",
+      @"This login will be saved in the current Aven profile.",
+      base::SysUTF8ToNSString(origin.Serialize()), nil,
+      update ? @"Update Password" : @"Save Password", @"Cancel", NO,
+      ^(NSString* response) {
+        AVPageImpl* current = weak_page;
+        if (!current || generation != current->_passwordPromptGeneration)
+          return;
+        auto pending_form = std::move(current->_pendingPassword);
+        current->_passwordPrompt = nil;
+        if (!response || !pending_form || !current->_visible ||
+            current->_closing || current->_nativeHost.window != weak_window ||
+            !AvenAllowsCredentialUse(current->_contents.get(), origin)) {
+          return;
+        }
+        auto* client = ChromePasswordManagerClient::FromWebContents(
+            current->_contents.get());
+        if (client && client->IsSavingAndFillingEnabled(origin) &&
+            pending_form->GetPasswordStoreForSaving(
+                pending_form->GetPendingCredentials()) ==
+                password_manager::PasswordForm::Store::kProfileStore) {
+          pending_form->Save();
+        }
+      });
+  if (!page->_passwordPrompt)
+    page->_pendingPassword.reset();
+  return page->_passwordPrompt != nil;
+}
+
+bool AvenUpdateDevTools(content::WebContents* contents) {
+  AVPageImpl* page = AvenPageForContents(contents);
+  if (!page)
+    return false;
+  [page layoutContent];
+  return true;
+}
+
+bool AvenRequestDebuggingConnection(
+    content::DevToolsManagerDelegate::AcceptCallback& callback) {
+  AVEngineImpl* engine = active_engine;
+  if (!engine)
+    return false;
+  using Result = content::DevToolsManagerDelegate::AcceptConnectionResult;
+  NSWindow* window = NSApp.keyWindow ?: NSApp.mainWindow;
+  if (engine->_privateSession || !engine.remoteDebuggingEnabled || !window ||
+      window.attachedSheet) {
+    std::move(callback).Run(Result::kDeny);
+    return true;
+  }
+  auto pending =
+      std::make_shared<content::DevToolsManagerDelegate::AcceptCallback>(
+          std::move(callback));
+  __weak AVEngineImpl* weak_engine = engine;
+  NSAlert* alert = [[NSAlert alloc] init];
+  alert.messageText = @"Allow a debugging connection to Aven?";
+  alert.informativeText =
+      @"The connected tool can read and control tabs, including signed-in "
+      @"pages. "
+      @"Stop access by turning off remote debugging in Settings → Advanced.";
+  [alert addButtonWithTitle:@"Deny"];
+  [alert addButtonWithTitle:@"Allow"];
+  alert.buttons[0].keyEquivalent = @"\r";
+  alert.buttons[1].keyEquivalent = @"";
+  [NSApp activateIgnoringOtherApps:YES];
+  [window makeKeyAndOrderFront:nil];
+  [alert beginSheetModalForWindow:window
+                completionHandler:^(NSModalResponse response) {
+                  AVEngineImpl* current = weak_engine;
+                  BOOL enabled = current && !current->_shuttingDown &&
+                                 !current->_privateSession &&
+                                 current.remoteDebuggingEnabled;
+                  std::move(*pending).Run(
+                      enabled && response == NSAlertSecondButtonReturn
+                          ? Result::kAllow
+                          : Result::kDeny);
+                }];
+  return true;
+}
+
+namespace {
+class AvenSitePermissionPrompt : public permissions::PermissionPrompt {
+ public:
+  AvenSitePermissionPrompt(AVPageImpl* page, Delegate* delegate) : page_(page) {
+    request_ = [[AVSitePermissionRequest alloc] init];
+    const GURL origin = delegate->GetRequestingOrigin();
+    const GURL embedding = delegate->GetEmbeddingOrigin();
+    request_.origin = base::SysUTF8ToNSString(origin.GetWithEmptyPath().spec());
+    if (origin != embedding) {
+      request_.embeddingOrigin =
+          base::SysUTF8ToNSString(embedding.GetWithEmptyPath().spec());
+    }
+    NSMutableArray<NSString*>* messages = [[NSMutableArray alloc] init];
+    request_.allowsOnce = YES;
+    for (const auto& request : delegate->Requests()) {
+      [messages addObject:base::SysUTF16ToNSString(
+                              request->GetMessageTextFragment())];
+      auto type = permissions::RequestTypeToContentSettingsType(
+          request->request_type());
+      if (!type ||
+          !permissions::PermissionUtil::DoesSupportTemporaryGrants(*type))
+        request_.allowsOnce = NO;
+    }
+    const auto& first = delegate->Requests().front();
+    request_.message = [messages componentsJoinedByString:@" and "];
+    request_.allowTitle = base::SysUTF16ToNSString(
+        first->GetAllowAlwaysText().value_or(u"Allow"));
+    request_.blockTitle = base::SysUTF16ToNSString(
+        first->GetBlockText().value_or(u"Don't Allow"));
+    request_.quiet = delegate->ShouldCurrentRequestUseQuietUI() ||
+                     !first->ShouldBubbleStartOpen();
+    auto weak_delegate = delegate->GetWeakPtr();
+    request_.shown = ^{
+      if (weak_delegate) {
+        weak_delegate->SetPromptShown();
+        weak_delegate->SetDismissOnTabClose();
+      }
+    };
+    const bool allows_once = request_.allowsOnce;
+    request_.response = ^(AVPermissionDecision decision) {
+      if (!weak_delegate)
+        return;
+      PromptOptions options = std::monostate{};
+      if (weak_delegate->Requests().front()->GetContentSettingsType() ==
+          ContentSettingsType::GEOLOCATION_WITH_OPTIONS) {
+        options = GeolocationPromptOptions{
+            weak_delegate->GetInitialGeolocationAccuracySelection()};
+      }
+      weak_delegate->SetDecisionTime();
+      switch (decision) {
+        case AVPermissionDecisionAllow:
+          weak_delegate->Accept(options);
+          break;
+        case AVPermissionDecisionAllowOnce:
+          if (allows_once)
+            weak_delegate->AcceptThisTime(options);
+          break;
+        case AVPermissionDecisionBlock:
+          weak_delegate->Deny(options);
+          break;
+        case AVPermissionDecisionDismiss:
+          weak_delegate->Dismiss(options);
+          break;
+      }
+    };
+    page.permissionRequest = request_;
+    NotifyPage();
+  }
+
+  ~AvenSitePermissionPrompt() override {
+    request_.response = nil;
+    request_.shown = nil;
+    AVPageImpl* page = page_;
+    if (page.permissionRequest == request_) {
+      page.permissionRequest = nil;
+      NotifyPage();
+    }
+  }
+
+  bool UpdateAnchor() override { return true; }
+  TabSwitchingBehavior GetTabSwitchingBehavior() override {
+    return kDestroyPromptButKeepRequestPending;
+  }
+  permissions::PermissionPromptDisposition GetPromptDisposition()
+      const override {
+    return request_.quiet
+               ? permissions::PermissionPromptDisposition::
+                     LOCATION_BAR_LEFT_QUIET_CHIP
+               : permissions::PermissionPromptDisposition::ANCHORED_BUBBLE;
+  }
+  bool IsAskPrompt() const override { return true; }
+  std::optional<gfx::Rect> GetViewBoundsInScreen() const override {
+    return std::nullopt;
+  }
+  std::vector<permissions::ElementAnchoredBubbleVariant> GetPromptVariants()
+      const override {
+    return {};
+  }
+  std::optional<permissions::feature_params::PermissionElementPromptPosition>
+  GetPromptPosition() const override {
+    return std::nullopt;
+  }
+
+ private:
+  void NotifyPage() {
+    __weak AVPageImpl* page = page_;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [page notifyChange];
+    });
+  }
+
+  __weak AVPageImpl* page_;
+  __strong AVSitePermissionRequest* request_;
+};
+}  // namespace
+
+std::unique_ptr<permissions::PermissionPrompt> AvenCreatePermissionPrompt(
+    content::WebContents* contents,
+    permissions::PermissionPrompt::Delegate* delegate) {
+  AVPageImpl* page = AvenPageForContents(contents);
+  if (!page || page->_linkPreview || delegate->Requests().empty())
+    return nullptr;
+  return std::make_unique<AvenSitePermissionPrompt>(page, delegate);
+}
+
+bool AvenAllowsContextMenuCommand(content::WebContents* contents, int command) {
+  if (!AvenOwnsWebContents(contents))
+    return true;
+  if (command >= IDC_CONTENT_CONTEXT_SEND_TAB_TO_SELF_DEVICE1 &&
+      command <= IDC_CONTENT_CONTEXT_SEND_TAB_TO_SELF_SIGN_IN)
+    return false;
+  switch (command) {
+    case IDC_SEND_TAB_TO_SELF:
+    case IDC_CONTENT_CONTEXT_GLIC:
+    case IDC_CONTENT_CONTEXT_GLIC_SMART_SUGGESTION:
+    case IDC_CONTENT_CONTEXT_GLICSHAREIMAGE:
+    case IDC_CONTENT_CONTEXT_RELOAD_GLIC:
+    case IDC_CONTENT_CONTEXT_ARCHIVE_GLIC:
+    case IDC_CONTENT_CONTEXT_SAVE_TO_MEMORY_BANKS:
+    case IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_AT_MEMORY:
+    case IDC_CONTEXT_COMPOSE:
+    case IDC_CONTENT_CONTEXT_SEARCHLENSFORIMAGE:
+    case IDC_CONTENT_CONTEXT_SEARCHLENSFORVIDEOFRAME:
+    case IDC_CONTENT_CONTEXT_LENS_REGION_SEARCH:
+    case IDC_CONTENT_CONTEXT_LENS_OVERLAY:
+    case IDC_CONTENT_CONTEXT_ACCESSIBILITY_LABELS:
+    case IDC_CONTENT_CONTEXT_ACCESSIBILITY_LABELS_TOGGLE:
+    case IDC_CONTENT_CONTEXT_ACCESSIBILITY_LABELS_TOGGLE_ONCE:
+    case IDC_CONTENT_CONTEXT_LISTEN_TO_THIS_PAGE:
+    case IDC_CONTENT_CONTEXT_TRANSLATE:
+    case IDC_CONTENT_CONTEXT_PARTIAL_TRANSLATE:
+    // These require an upstream BrowserWindow or a feature Aven does not own.
+    case IDC_CONTENT_CONTEXT_OPENLINKNEWWINDOW:
+    case IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD:
+    case IDC_CONTENT_CONTEXT_OPENLINK_ISOLATED:
+    case IDC_CONTENT_CONTEXT_OPENLINKINPROFILE:
+    case IDC_CONTENT_CONTEXT_OPENLINKBOOKMARKAPP:
+    case IDC_CONTENT_CONTEXT_OPENLINKSPLITVIEW:
+    case IDC_CONTENT_CONTEXT_ADD_LINK_TO_READING_LIST:
+    case IDC_CONTENT_CONTEXT_OPEN_IN_READING_MODE:
+    case IDC_CONTENT_CONTEXT_GENERATE_QR_CODE:
+      return false;
+    default:
+      return true;
+  }
+}
+
+bool AvenRequestApplicationTermination() {
+  if (!request_quit_ui)
+    return false;
+  request_quit_ui(^(BOOL allowed) {
+    if (!allowed)
+      return;
+    [AppController.sharedController tryToTerminateApplication];
+    if (browser_shutdown::IsTryingToQuit()) {
+      if (shutdown_ui)
+        shutdown_ui();
+      [active_engine shutdown];
+    }
+  });
+  return true;
+}
+
+bool AvenHandleApplicationReopen() {
+  if (!reopen_ui)
+    return false;
+  reopen_ui();
+  return true;
+}
+
+bool AvenHandleOpenURLs(NSArray<NSURL*>* urls) {
+  for (NSURL* url in urls) {
+    if (![@[ @"http", @"https", @"file" ]
+            containsObject:url.scheme.lowercaseString])
+      continue;
+    if (open_url_ui)
+      open_url_ui(url, NSEvent.modifierFlags);
+    else {
+      if (!pending_urls)
+        pending_urls = [NSMutableArray array];
+      if (pending_urls.count < 100)
+        [pending_urls addObject:@{
+          @"url" : url,
+          @"flags" : @(NSEvent.modifierFlags)
+        }];
+    }
+  }
+  return true;
+}
+
+namespace {
+class AvenLinkThrottle : public content::NavigationThrottle {
+ public:
+  explicit AvenLinkThrottle(content::NavigationThrottleRegistry& registry)
+      : content::NavigationThrottle(registry) {}
+  const char* GetNameForLogging() override { return "AvenLinkThrottle"; }
+  ThrottleCheckResult WillRedirectRequest() override {
+    if (BlockRestrictedURL())
+      return CANCEL;
+    AVPageImpl* page = PageForHTTPNavigation();
+    return page && RouteWebsiteProfile(page) ? CANCEL_AND_IGNORE : PROCEED;
+  }
+  ThrottleCheckResult WillStartRequest() override {
+    if (BlockRestrictedURL())
+      return CANCEL;
+    AVPageImpl* page = PageForHTTPNavigation();
+    if (!page)
+      return PROCEED;
+    auto* handle = navigation_handle();
+    if (!page->_linkPreview && handle->IsRendererInitiated() &&
+        handle->HasUserGesture() &&
+        !handle->WasStartedFromContextMenu() &&
+        handle->GetRequestMethod() == "GET" &&
+        ui::PageTransitionCoreTypeIs(handle->GetPageTransition(),
+                                     ui::PAGE_TRANSITION_LINK)) {
+      NSUInteger flags =
+          base::TimeTicks::Now() - page->_lastClickTime < base::Seconds(1)
+              ? page->_lastClickModifiers
+              : 0;
+      if ([active_engine.eventSink
+                 openLink:[NSURL URLWithString:base::SysUTF8ToNSString(
+                                                   handle->GetURL().spec())]
+                   opener:page.identifier
+                modifiers:flags
+              screenPoint:page->_lastClick])
+        return CANCEL_AND_IGNORE;
+    }
+    return RouteWebsiteProfile(page) ? CANCEL_AND_IGNORE : PROCEED;
+  }
+  ThrottleCheckResult WillCommitWithoutUrlLoader() override {
+    return BlockRestrictedURL() ? CANCEL : PROCEED;
+  }
+
+ private:
+  AVPageImpl* PageForHTTPNavigation() {
+    auto* handle = navigation_handle();
+    if (!handle->IsInPrimaryMainFrame() ||
+        !handle->GetURL().SchemeIsHTTPOrHTTPS())
+      return nil;
+    return AvenPageForContents(handle->GetWebContents());
+  }
+
+  bool RouteWebsiteProfile(AVPageImpl* page) {
+    auto* handle = navigation_handle();
+    // Swift reopens the URL with an opaque web initiator in the new context.
+    return [page->_engine.eventSink
+        routeWebsiteNavigation:[NSURL
+                                   URLWithString:base::SysUTF8ToNSString(
+                                                     handle->GetURL().spec())]
+                          page:page.identifier
+                       profile:page->_profileID
+                     canReopen:handle->GetRequestMethod() == "GET"];
+  }
+
+  bool BlockRestrictedURL() {
+    auto* handle = navigation_handle();
+    if (!handle->IsInPrimaryMainFrame())
+      return false;
+    auto* contents = handle->GetWebContents();
+    return (IsPrivateInternalURL(handle->GetURL()) &&
+            contents->GetBrowserContext()->IsOffTheRecord() &&
+            AvenOwnsWebContents(contents)) ||
+           (!handle->GetURL().SchemeIsHTTPOrHTTPS() &&
+            AvenIsLinkPreview(contents));
+  }
+};
+}  // namespace
+void AvenAddNavigationThrottle(content::NavigationThrottleRegistry& registry) {
+  if (active_engine)
+    registry.AddThrottle(std::make_unique<AvenLinkThrottle>(registry));
+}

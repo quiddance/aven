@@ -1,0 +1,546 @@
+import AppKit
+import AvenKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+    let store: AvenStore
+    private let navigation = SettingsNavigation()
+
+    init(store: AvenStore, updates: BrowserUpdates, openGlance: @escaping () -> Void) {
+        self.store = store
+        let contentRect = NSRect(x: 0, y: 0, width: 880, height: 670)
+        let window = NSWindow(
+            contentRect: contentRect,
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.title = "Aven Settings"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.contentMinSize = contentRect.size
+        window.contentMaxSize = contentRect.size
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(
+            rootView: AvenSettings(store: store, updates: updates, navigation: navigation, openGlance: openGlance))
+        // Keep pane and sheet layout from resizing the window.
+        let content = NSView(frame: contentRect)
+        host.sizingOptions = []
+        host.frame = content.bounds
+        host.autoresizingMask = [.width, .height]
+        content.addSubview(host)
+        window.contentView = content
+        super.init(window: window)
+        window.delegate = self
+    }
+
+    override func showWindow(_ sender: Any?) {
+        if let window, let screen = NSApp.keyWindow?.screen ?? window.screen ?? NSScreen.main {
+            window.setFrameOrigin(Self.centeredOrigin(for: window.frame.size, in: screen.frame))
+        }
+        super.showWindow(sender)
+    }
+
+    static func centeredOrigin(for size: NSSize, in screen: NSRect) -> NSPoint {
+        NSPoint(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        store.settingsWindowVisible = true; store.refreshProfileSettings(store.space.profileID)
+    }
+    func windowDidResignKey(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window?.isKeyWindow != true, self.window?.attachedSheet == nil else { return }
+            self.store.settingsWindowVisible = false
+        }
+    }
+    func windowWillClose(_ notification: Notification) { store.settingsWindowVisible = false }
+    func window(_ window: NSWindow, willPositionSheet sheet: NSWindow, using rect: NSRect) -> NSRect {
+        AvenPrompt.position(sheet, in: window, using: rect)
+    }
+    func select(_ section: SettingsSection, migration: WorkspaceMigrationMode? = nil) {
+        guard window?.attachedSheet == nil else { return }
+        navigation.section = section
+        navigation.migration = migration
+    }
+    required init?(coder: NSCoder) { fatalError("Not used") }
+}
+
+enum SettingsSection: String, CaseIterable, Identifiable {
+    case general = "General", privacy = "Privacy", profiles = "Profiles"
+    case autofill = "Passwords & Autofill", links = "Links", shortcuts = "Shortcuts"
+    case icon = "Dock Icon", advanced = "Advanced"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .privacy: "hand.raised"
+        case .profiles: "person"
+        case .autofill: "key"
+        case .links: "rectangle.on.rectangle"
+        case .shortcuts: "keyboard"
+        case .icon: "app"
+        case .advanced: "slider.horizontal.3"
+        }
+    }
+
+    var summary: String? {
+        switch self {
+        case .general, .icon: nil
+        case .privacy: "Control ad and tracker blocking and manage exceptions for individual sites."
+        case .profiles: "Keep browsing data separate. Assign profiles to Spaces from the Space menu."
+        case .autofill: "Manage password saving and autofill for each browsing profile."
+        case .links: "Choose how links open in Glance, Quick View, and your Spaces."
+        case .shortcuts: "Change or disable Aven’s keyboard shortcuts."
+        case .advanced: "Manage browser tools, Chromium settings, and workspace exports."
+        }
+    }
+}
+
+@Observable
+private final class SettingsNavigation {
+    var section = SettingsSection.general {
+        didSet { showsSiteTransparency = false }
+    }
+    var showsSiteTransparency = false
+    var migration: WorkspaceMigrationMode?
+}
+
+private struct AvenSettings: View {
+    @ObservedObject var store: AvenStore
+    @ObservedObject var updates: BrowserUpdates
+    @Bindable var navigation: SettingsNavigation
+    @AppStorage(QuitWarning.key) private var warnBeforeQuitting = QuitWarning.defaultValue
+    @Environment(\.colorScheme) private var colorScheme
+    let openGlance: () -> Void
+    @State private var trafficPresented = false
+    @State private var websiteProfilesPresented = false
+    @State private var advancedProfile: UUID?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                paneHeader
+                switch navigation.section {
+                case .general:
+                    if navigation.showsSiteTransparency {
+                        SiteTransparencySettings(store: store)
+                    } else {
+                        general
+                    }
+                case .privacy: ContentBlockingSettings(store: store)
+                case .profiles: ProfileSettings(store: store)
+                case .autofill: AutofillSettings(store: store)
+                case .links: links
+                case .shortcuts: ShortcutSettings(store: store)
+                case .icon: IconSettings(store: store)
+                case .advanced: ScrollView { advanced }
+                }
+            }
+            .frame(maxWidth: 740, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .ignoresSafeArea(.container, edges: .top)
+        .tint(accent)
+        .buttonStyle(.bordered)
+        .sheet(isPresented: $trafficPresented) { TrafficSettings(store: store) }
+        .sheet(isPresented: $websiteProfilesPresented) { WebsiteProfileSettings(store: store) }
+        .sheet(item: $navigation.migration) { WorkspaceMigrationView(store: store, mode: $0) }
+        .alert(
+            "Aven Settings",
+            isPresented: Binding(
+                get: { store.error != nil && store.settingsWindowVisible }, set: { if !$0 { store.error = nil } })
+        ) {
+            Button("OK") { store.error = nil }
+        } message: {
+            Text(store.error ?? "")
+        }
+    }
+    private var accent: Color {
+        .spaceAccent(gradient: store.space.theme?.gradient, tint: store.space.themeColor, scheme: colorScheme)
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Aven Settings")
+                .font(.system(size: 18, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 16)
+            List(
+                selection: Binding<SettingsSection?>(
+                    get: { navigation.section },
+                    set: { if let section = $0 { navigation.section = section } }
+                )
+            ) {
+                sectionRow(.general)
+                Section {
+                    sectionRow(.privacy)
+                    sectionRow(.profiles)
+                    sectionRow(.autofill)
+                    sectionRow(.links)
+                } header: {
+                    Text("Browsing").foregroundStyle(.secondary)
+                }
+                Section {
+                    sectionRow(.shortcuts)
+                    sectionRow(.icon)
+                    sectionRow(.advanced)
+                } header: {
+                    Text("App").foregroundStyle(.secondary)
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .accessibilityLabel("Settings sections")
+        }
+        .padding(.top, 44)
+        .frame(width: 208)
+        .background(accent.opacity(0.055))
+    }
+
+    private func sectionRow(_ section: SettingsSection) -> some View {
+        Label(section.rawValue, systemImage: section.symbol)
+            .tag(section)
+    }
+
+    private var paneHeader: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if navigation.showsSiteTransparency {
+                Button {
+                    navigation.showsSiteTransparency = false
+                } label: {
+                    Label("General", systemImage: "chevron.left")
+                }
+                .accessibilityLabel("Back to General")
+                .padding(.bottom, 7)
+            }
+            Text(navigation.showsSiteTransparency ? "Site Transparency" : navigation.section.rawValue)
+                .font(.system(size: 28, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            if let summary = navigation.showsSiteTransparency
+                ? "Manage transparency for supported and custom sites." : navigation.section.summary
+            {
+                Text(summary).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 44)
+        .padding(.bottom, 18)
+    }
+
+    private func preference<Value>(_ key: WritableKeyPath<BrowserPreferences, Value>) -> Binding<Value> {
+        Binding(
+            get: { store.preferences[keyPath: key] },
+            set: { value in store.updatePreferences { $0[keyPath: key] = value } })
+    }
+    private var general: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 19) {
+                SettingsGroup("Startup") {
+                    SettingsToggle("Restore browsing windows when Aven opens", isOn: preference(\.restoreSession))
+                    Divider()
+                    SettingsToggle("Warn before quitting", isOn: $warnBeforeQuitting)
+                }
+                SettingsGroup("Default browser") {
+                    HStack(spacing: 16) {
+                        Text("Open web links in Aven by default.")
+                        Spacer(minLength: 0)
+                        Button("Make Default…", action: store.makeDefaultBrowser)
+                            .accessibilityLabel("Make Aven the default browser")
+                    }
+                }
+                SettingsGroup("Sidebar and address bar") {
+                    HStack {
+                        Text("Sidebar position"); Spacer()
+                        Picker(
+                            "Sidebar position",
+                            selection: Binding(get: { store.sidebarPosition }, set: store.setSidebarPosition)
+                        ) {
+                            Text("Left").tag(SidebarPosition.left); Text("Right").tag(SidebarPosition.right)
+                        }.labelsHidden().fixedSize()
+                    }
+                    Divider()
+                    SettingsToggle("Show full URL in the address bar", isOn: preference(\.showFullURL))
+                }
+                SettingsGroup("Web transparency") {
+                    SettingsToggle(
+                        "Make supported websites transparent", isOn: preference(\.transparentWebContent))
+                    Divider()
+                    settingsLink(
+                        "Site Transparency", symbol: "globe", detail: "Find supported sites and manage custom rules"
+                    ) {
+                        navigation.showsSiteTransparency = true
+                    }
+                }
+                SettingsGroup("Updates") {
+                    SettingsToggle("Download updates automatically", isOn: $updates.automatic)
+                }
+            }.settingsPaneInsets()
+        }
+    }
+
+    private func settingsLink(_ title: String, symbol: String, detail: String, action: @escaping () -> Void)
+        -> some View
+    {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).frame(width: 18).foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).fontWeight(.medium)
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }.padding(.horizontal, 6).frame(minHeight: 36).contentShape(Rectangle())
+        }.buttonStyle(AvenButtonStyle(layout: .row))
+    }
+    private var links: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                SettingsGroup("Glance") {
+                    HStack(spacing: 12) {
+                        Image(systemName: "macwindow.on.rectangle").font(.system(size: 19))
+                            .foregroundStyle(.tint).frame(width: 38, height: 38)
+                            .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+                            .accessibilityHidden(true)
+                        Text("A small window for quick lookups. Move it into a Space to keep it.")
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        Button("Open Glance", action: openGlance)
+                    }
+                    Divider()
+                    SettingsToggle(
+                        "Open Glance with \(store.shortcuts(for: .glance).first?.display ?? "a shortcut") in any app",
+                        isOn: preference(\.glanceGlobalShortcut))
+                    Divider()
+                    SettingsToggle(
+                        "Open Glance when clicking links with ⌥⌘ held", isOn: preference(\.glanceModifierClick))
+                    Divider()
+                    SettingsToggle(
+                        "Links from other apps open in Glance",
+                        isOn: Binding(
+                            get: { store.preferences.externalLinksInGlance },
+                            set: { enabled in
+                                store.updatePreferences {
+                                    $0.externalLinksInGlance = enabled; $0.defaultLinkSpaceID = nil
+                                }
+                            }))
+                    Divider()
+                    HStack {
+                        Text("Archive inactive Glance windows after"); Spacer();
+                        Picker(
+                            "Archive Glance windows",
+                            selection: Binding(
+                                get: { store.preferences.glanceArchiveHours },
+                                set: { value in store.updatePreferences { $0.glanceArchiveHours = value } })
+                        ) {
+                            Text("Never").tag(0)
+                            Text("1 hour").tag(1)
+                            Text("6 hours").tag(6)
+                            Text("12 hours").tag(12)
+                            Text("24 hours").tag(24)
+                            Text("7 days").tag(168)
+                            Text("30 days").tag(720)
+                        }.labelsHidden().frame(width: 160, alignment: .trailing)
+                    }
+                }
+                SettingsGroup("Quick View") {
+                    HStack {
+                        Text("Preview links on hover")
+                        Spacer()
+                        Picker("Preview links on hover", selection: preference(\.quickViewHoverModifier)) {
+                            ForEach(QuickViewHoverModifier.allCases, id: \.self) { modifier in
+                                Text(modifier == .off ? "Off" : "Hold \(modifier.rawValue.capitalized)").tag(modifier)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 160, alignment: .trailing)
+                    }
+                    Divider()
+                    SettingsToggle(
+                        "Open Quick View when clicking links with Shift held", isOn: preference(\.quickViewShiftClick))
+                    Divider()
+                    SettingsToggle(
+                        "Preview links that open a new tab or window from pinned tabs",
+                        isOn: preference(\.quickViewPinnedLinks))
+                }
+                SettingsGroup("Link routing") {
+                    HStack(spacing: 16) {
+                        Text("Choose which profile opens each website.")
+                        Spacer(minLength: 0)
+                        Button("Website Profiles…") { websiteProfilesPresented = true }
+                    }
+                    Divider()
+                    HStack(spacing: 16) {
+                        Text("Choose which Space receives links from other apps.")
+                        Spacer(minLength: 0)
+                        Button("Traffic Control…") { trafficPresented = true }
+                    }
+                    Text(
+                        "Traffic Control rules take priority over the default external-link behavior. Aven receives external web links when it is your default browser, or when another app explicitly opens them in Aven."
+                    ).font(.caption).foregroundStyle(.secondary)
+                }
+            }.settingsPaneInsets()
+        }
+    }
+    private var advanced: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            SettingsGroup("Feedback") {
+                SettingsToggle("Haptic feedback when dragging tabs", isOn: preference(\.tabDragHaptics))
+            }
+            DebuggingSettings(store: store)
+            SettingsGroup("Chromium settings") {
+                Text("Manage site permissions, languages, accessibility, and other engine settings by profile.")
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Picker(
+                        "Profile",
+                        selection: Binding(
+                            get: { advancedProfile ?? store.space.profileID }, set: { advancedProfile = $0 })
+                    ) {
+                        ForEach(store.workspace.profiles) { Text($0.name).tag($0.id) }
+                    }.frame(maxWidth: 240)
+                    Spacer()
+                    Button("More Settings…") {
+                        store.openSettingsPage("chrome://settings", profileID: advancedProfile ?? store.space.profileID)
+                    }
+                }
+            }
+            SettingsGroup("Workspace data") {
+                Text(
+                    "Import browser data into a Space or profile, or back up and restore your Aven workspace."
+                ).foregroundStyle(.secondary)
+                Button("Import Browser Data…") { navigation.migration = .links }
+                if store.workspaceRestoreScheduled {
+                    HStack {
+                        Text("Restore scheduled for the next launch.")
+                        Spacer()
+                        Button("Cancel Restore") {
+                            do { try store.cancelWorkspaceRestore() } catch { store.error = error.localizedDescription }
+                        }
+                    }
+                } else {
+                    Button("Restore Aven Backup…") { navigation.migration = .backup }
+                }
+                Button("Export Aven Data…") {
+                    let panel = NSSavePanel()
+                    panel.allowedContentTypes = [.json]
+                    panel.nameFieldStringValue = "Aven Workspace.json"
+                    panel.begin { response in
+                        guard response == .OK, let url = panel.url else { return }
+                        do { try store.workspace.save(to: url, includeSessionHistory: false) } catch {
+                            store.error = error.localizedDescription
+                        }
+                    }
+                }
+                let directory = WorkspaceRestore.recoveryDirectory(for: store.workspaceURL)
+                if FileManager.default.fileExists(atPath: directory.path) {
+                    Button("Show Recovery Backups in Finder") { NSWorkspace.shared.open(directory) }
+                }
+            }
+        }.settingsPaneInsets()
+    }
+}
+
+struct SettingsBackdrop: View {
+    let themeColor: String?
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        BrowserBackground(opacity: 1, themeColor: themeColor)
+            .overlay(.primary.opacity(colorScheme == .dark ? 0.035 : 0.02))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+struct SettingsGroup<Content: View>: View {
+    let title: String?
+    let content: Content
+
+    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title {
+                Text(title).font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+            }
+            VStack(alignment: .leading, spacing: 10) { content }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .settingsSurface()
+        }
+    }
+}
+
+extension View {
+    func settingsPaneInsets() -> some View {
+        padding(.horizontal, 28).padding(.bottom, 24).padding(.top, 2)
+    }
+
+    func settingsSurface(selected: Bool = false) -> some View {
+        background(.primary.opacity(selected ? 0.105 : 0.035), in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(.primary.opacity(selected ? 0.16 : 0.075))
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+struct SettingsSearchField: View {
+    let prompt: String
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField(prompt, text: $text).textFieldStyle(.plain).focused($focused)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                    focused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }.buttonStyle(AvenButtonStyle(layout: .icon(22))).accessibilityLabel("Clear Search")
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 33)
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8).strokeBorder(
+                focused ? AnyShapeStyle(.tint.opacity(0.7)) : AnyShapeStyle(.primary.opacity(0.09))
+            ).allowsHitTesting(false)
+        }
+    }
+}
+
+struct SettingsToggle: View {
+    let title: String
+    @Binding var isOn: Bool
+    init(_ title: String, isOn: Binding<Bool>) { self.title = title; self._isOn = isOn }
+    var body: some View {
+        HStack {
+            Text(title)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityHidden(true)
+            Toggle(title, isOn: $isOn).labelsHidden()
+        }
+    }
+}

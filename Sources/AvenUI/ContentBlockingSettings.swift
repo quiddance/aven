@@ -1,0 +1,89 @@
+import AvenKit
+import SwiftUI
+
+struct ContentBlockingSettings: View {
+    @ObservedObject var store: AvenStore
+    @State private var site = ""
+    @State private var validation: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                SettingsGroup("Content blocking") {
+                    SettingsToggle("Block ads", isOn: setting(\.blockAds))
+                    Divider()
+                    SettingsToggle("Block trackers", isOn: setting(\.blockTrackers))
+                    Text("Ads and trackers can overlap. Reload open pages after changing these settings.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                SettingsGroup("Site exceptions") {
+                    Text(
+                        "Allow ads, trackers, or both on a host across all profiles. Subdomains have their own settings."
+                    ).font(.callout).foregroundStyle(.secondary)
+                    HStack {
+                        TextField("Site address, e.g. example.com", text: $site).onSubmit(addSite)
+                        Button("Add Site", action: addSite).disabled(
+                            site.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let validation { Text(validation).foregroundStyle(.red) }
+                }
+                ForEach(store.preferences.contentBlocking.exceptions.sorted { $0.host < $1.host }) { rule in
+                    SettingsGroup {
+                        HStack {
+                            Text(rule.host).font(.headline)
+                            Spacer()
+                            Button("Remove") { store.removeSiteBlockingException(rule.host) }
+                        }
+                        SiteBlockingControls(store: store, host: rule.host)
+                    }
+                }
+                Text(
+                    "Powered by the open-source Brave adblock-rust engine, EasyList, and EasyPrivacy. Filter lists are bundled with Aven and updated with browser builds."
+                )
+                .font(.footnote).foregroundStyle(.secondary)
+            }.settingsPaneInsets()
+        }
+    }
+
+    private func setting(_ key: WritableKeyPath<ContentBlockingPreferences, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { store.preferences.contentBlocking[keyPath: key] },
+            set: { value in store.updatePreferences { $0.contentBlocking[keyPath: key] = value } })
+    }
+
+    private func addSite() {
+        do {
+            guard let host = SiteBlockingException.normalizedHost(site) else {
+                validation = "Enter a valid website address."; return
+            }
+            let existing = store.preferences.contentBlocking.exception(for: host)
+            if !existing.allowAds && !existing.allowTrackers {
+                try store.setSiteBlockingException(
+                    SiteBlockingException(host: host, allowAds: true, allowTrackers: true))
+            }
+            site = ""; validation = nil
+        } catch { validation = "Could not save this site exception." }
+    }
+}
+
+struct SiteBlockingControls: View {
+    @ObservedObject var store: AvenStore
+    let host: String
+
+    var body: some View {
+        SettingsToggle("Allow ads on this site", isOn: exception(\.allowAds))
+        SettingsToggle("Allow trackers on this site", isOn: exception(\.allowTrackers))
+    }
+
+    private func exception(_ key: WritableKeyPath<SiteBlockingException, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { store.preferences.contentBlocking.exception(for: host)[keyPath: key] },
+            set: { value in
+                var rule = store.preferences.contentBlocking.exception(for: host)
+                rule[keyPath: key] = value
+                do { try store.setSiteBlockingException(rule) } catch {
+                    store.error = "Could not save this site exception."
+                }
+            })
+    }
+}

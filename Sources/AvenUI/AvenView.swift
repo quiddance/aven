@@ -1,0 +1,775 @@
+import AppKit
+import AvenBridge
+import AvenKit
+import SwiftUI
+
+struct AvenView: View {
+    static let minimumWindowSize = NSSize(width: 560, height: 520)
+    static let privateWindowColor = NSColor(srgbRed: 0.018, green: 0.024, blue: 0.033, alpha: 1)
+    static let windowedControlsInset: CGFloat = 52
+
+    @ObservedObject var store: AvenStore
+    var glances: GlanceCoordinator? = nil
+    private let updates: BrowserUpdates?
+    private let restartToUpdate: () -> Void
+    private let promptWindow: () -> NSWindow?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @StateObject private var tabDrag: TabDragSession
+    @StateObject private var linkHoverPreview: LinkHoverPreview
+    @StateObject private var developerCapture = DeveloperCapture()
+    @State private var sidebarWidth: CGFloat = 320
+    @State private var quickViewPresented = false
+    @State private var availableWidth: CGFloat = 1240
+    @State private var resizeStart: CGFloat?
+    @State private var resizeHovered = false
+    @State private var creation: SpaceEditRequest?
+    @State private var editingSpace: UUID?
+    @State private var spaceDraft = SpaceEditorDraft()
+    @State private var tabEdit: TabEditRequest?
+    @State private var downloadPreview = false
+    @State private var insideDownloadPreview = false
+    @State private var downloadHoverTask: Task<Void, Never>?
+    @State private var sidebarHovered = false
+    @State private var sidebarControlsHovered = false
+    @State private var sidebarControlsHeld = false
+    @State private var sidebarHoverTask: Task<Void, Never>?
+    @State private var sidebarDropID = UUID()
+    @State private var sidebarRevealedForDrag = false
+    @State private var popoverPresented = false
+    @State private var sidebarPresentations = Set<ObjectIdentifier>()
+
+    init(
+        store: AvenStore, glances: GlanceCoordinator? = nil, drag: TabDragSession? = nil,
+        updates: BrowserUpdates? = nil, restartToUpdate: @escaping () -> Void = {},
+        hoverPreview: LinkHoverPreview? = nil,
+        promptWindow: @escaping () -> NSWindow? = { NSApp.keyWindow }
+    ) {
+        self.store = store
+        self.glances = glances
+        self.updates = updates
+        self.restartToUpdate = restartToUpdate
+        self.promptWindow = promptWindow
+        _tabDrag = StateObject(wrappedValue: drag ?? TabDragSession())
+        _linkHoverPreview = StateObject(
+            wrappedValue: hoverPreview ?? LinkHoverPreview(store: store))
+    }
+
+    private var panelPosition: SidebarPosition { store.librarySection == nil ? store.sidebarPosition : .left }
+    private var sidebarEdge: Edge { panelPosition == .left ? .leading : .trailing }
+    private var sidebarAlignment: Alignment { panelPosition == .left ? .leading : .trailing }
+    private var sidebarSymbol: String { store.sidebarPosition == .left ? "sidebar.left" : "sidebar.right" }
+    private var sidebarTransition: AnyTransition { reduceMotion ? .opacity : .move(edge: sidebarEdge) }
+    private var previewingTheme: Bool { editingSpace == store.space.id }
+    private var activeTheme: SpaceTheme? { previewingTheme ? spaceDraft.theme : store.space.theme }
+    private var activeTint: String? { previewingTheme ? spaceDraft.tint : store.space.themeColor }
+    private var browserScheme: ColorScheme {
+        store.isPrivate ? .dark : activeTheme?.appearance.colorScheme ?? colorScheme
+    }
+    private var browserAccent: Color {
+        .spaceAccent(gradient: activeTheme?.gradient, tint: activeTint, scheme: browserScheme)
+    }
+    private var sidebarAnimation: Animation? {
+        reduceMotion ? nil : .timingCurve(0.32, 0.72, 0, 1, duration: 0.26)
+    }
+    private var permissionRequest: AVPermissionRequest? {
+        guard store.librarySection == nil, !store.commandBarPresented, !quickViewPresented,
+            store.recentTabIDs.isEmpty
+        else { return nil }
+        return store.selectedPage?.permissionRequest
+    }
+    private var sidebarRevealed: Bool { store.sidebarRevealed || permissionRequest?.quiet == false }
+    private var panelPinned: Bool { store.sidebarVisible || store.librarySection != nil }
+    private var linkHoverEnabled: Bool {
+        store.librarySection == nil && !store.commandBarPresented && glances?.quickView == nil
+            && !store.onboardingPresented && store.recentTabIDs.isEmpty && tabDrag.tabID == nil
+            && !store.selectingScreenshotRegion
+            && editingSpace == nil && creation == nil && tabEdit == nil && !popoverPresented
+    }
+    private var panelWidth: CGFloat {
+        guard let section = store.librarySection else { return sidebarWidth }
+        if section == .spaces { return max(0, availableWidth - 6) }
+        let limit = max(360, availableWidth - 280)
+        return min(limit, 540)
+    }
+    private var sidebarBackground: some View {
+        (browserScheme == .dark ? Color.black : Color.white).opacity(quickViewPresented ? 0 : 0.35)
+            .animation(reduceMotion ? nil : .timingCurve(0.22, 1, 0.36, 1, duration: 0.24), value: quickViewPresented)
+            .animation(
+                reduceMotion || previewingTheme ? nil : .timingCurve(0.32, 0.72, 0, 1, duration: 0.24),
+                value: browserScheme)
+    }
+
+    @ViewBuilder private var windowBackground: some View {
+        if store.isPrivate {
+            Color(nsColor: Self.privateWindowColor).allowsHitTesting(false).accessibilityHidden(true)
+        } else {
+            BrowserBackground(
+                opacity: activeTheme?.opacity ?? store.backgroundOpacity,
+                themeColor: activeTint,
+                grain: activeTheme?.grain ?? store.preferences.grain, gradient: activeTheme?.gradient,
+                previewingTheme: previewingTheme)
+        }
+    }
+
+    private var commandBarOverlay: some View {
+        let presented = store.commandBarPresented
+        let entrance: AnyTransition = reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -6))
+        return ZStack {
+            if presented {
+                Color.black.opacity(0.12)
+                    .contentShape(Rectangle())
+                    .onTapGesture { store.commandBarPresented = false }
+                    .transition(.opacity)
+                CommandBar(store: store)
+                    .transition(.asymmetric(insertion: entrance, removal: .opacity))
+            }
+        }
+        .animation(.timingCurve(0.22, 1, 0.36, 1, duration: presented ? 0.15 : 0.09), value: presented)
+        .allowsHitTesting(presented)
+        .accessibilityHidden(!presented)
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            windowBackground
+            HStack(spacing: 0) {
+                if panelPinned && panelPosition == .left { sidebarPanel.transition(sidebarTransition) }
+                libraryContent
+                if panelPinned && panelPosition == .right { sidebarPanel.transition(sidebarTransition) }
+            }
+            .animation(sidebarAnimation, value: panelPinned)
+            .overlay(alignment: sidebarAlignment) {
+                if !store.sidebarVisible && store.librarySection == nil && !store.commandBarPresented {
+                    ZStack(alignment: sidebarAlignment) {
+                        WindowHoverRegion(region: .sidebar(store.sidebarPosition)) {
+                            sidebarHovered = $0
+                            scheduleSidebarReveal()
+                        }
+                        .frame(width: sidebarRevealed ? panelWidth + 6 : 8)
+                        .frame(maxHeight: .infinity)
+                        .transaction { $0.animation = nil }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        if sidebarRevealed {
+                            sidebarPanel.background(windowBackground)
+                                .shadow(
+                                    color: .black.opacity(0.24), radius: 16, x: store.sidebarPosition == .left ? 6 : -6
+                                )
+                                .transition(sidebarTransition)
+                        }
+                    }
+                }
+            }
+            .animation(sidebarAnimation, value: store.librarySection)
+            .overlay(alignment: .topLeading) {
+                if store.sidebarPosition == .right && store.librarySection == nil {
+                    WindowControlsPanel(
+                        background: windowBackground.overlay(sidebarBackground),
+                        compact: store.developerMode
+                            || (store.space.activeSplit == nil && store.readerArticle?.tabID == store.selectedTab?.id
+                                && store.readerArticle != nil)
+                    )
+                        .padding(.trailing, store.sidebarShown || sidebarRevealed ? panelWidth + 6 : 0)
+                        .animation(sidebarAnimation, value: store.sidebarShown || sidebarRevealed)
+                }
+            }
+            commandBarOverlay
+            if !store.recentTabIDs.isEmpty { RecentTabSwitcher(store: store) }
+        }
+        .allowsHitTesting(editingSpace == nil)
+        .accessibilityHidden(editingSpace != nil)
+        .overlay { TabDragOverlay(store: store) }
+        .onAppear {
+            tabDrag.detachSplit = { [weak store] in store?.unsplitTab($0) }
+            tabDrag.joinSplit = { [weak store] tab, plan in
+                guard let store, store.space.split(containing: tab) == nil else { return }
+                let existing = store.space.split(containing: plan.anchor)?.tabIDs ?? [plan.anchor]
+                guard existing == plan.ids.filter({ $0 != tab }) else { return }
+                store.applySplit(plan.ids, layout: plan.layout, focus: tab, beside: plan.anchor)
+            }
+            tabDrag.placeSplit = { [weak store] tab, preview in
+                store?.applySplit(preview.ids, layout: preview.layout, focus: tab)
+            }
+            tabDrag.hapticFeedback = { [weak store] in
+                guard store?.preferences.tabDragHaptics == true else { return }
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .drawCompleted)
+            }
+        }
+        .environment(\.quickViewCoordinator, glances)
+        .onPreferenceChange(QuickViewPresentedKey.self) { quickViewPresented = $0 }
+        .ignoresSafeArea()
+        .frame(minWidth: Self.minimumWindowSize.width, minHeight: Self.minimumWindowSize.height)
+        .background(
+            GeometryReader { geometry in
+                Color.clear.onAppear { availableWidth = geometry.size.width }
+                    .onChange(of: geometry.size.width) { availableWidth = geometry.size.width }
+            }
+        )
+        .overlay(alignment: .bottom) {
+            ToastView(store: store).padding(.horizontal, 20).padding(.bottom, 22)
+                .padding(.leading, panelPinned && panelPosition == .left ? panelWidth + 6 : 0)
+                .padding(.trailing, panelPinned && panelPosition == .right ? panelWidth + 6 : 0)
+                .animation(sidebarAnimation, value: panelPinned)
+                .allowsHitTesting(store.toast != nil)
+        }
+        .avenPopoverHost(
+            enabled: editingSpace == nil && !store.commandBarPresented && store.recentTabIDs.isEmpty
+        ) { presented in
+            popoverPresented = presented
+            if presented {
+                sidebarHoverTask?.cancel()
+                if sidebarControlsHovered { sidebarControlsHeld = true }
+            } else {
+                if sidebarPresentations.isEmpty { sidebarControlsHeld = false }
+                scheduleSidebarReveal()
+            }
+        }
+        .overlay { spaceEditor }
+        .environmentObject(tabDrag)
+        .environment(\.colorScheme, browserScheme)
+        .tint(browserAccent)
+        .alert(
+            "Aven",
+            isPresented: Binding(
+                get: { store.error != nil && !store.settingsWindowVisible && !store.onboardingPresented },
+                set: { if !$0 { store.error = nil } })
+        ) {
+            Button("OK") { store.error = nil }
+        } message: {
+            Text(store.error ?? "")
+        }
+        .sheet(item: $tabEdit) { TabEditor(edit: $0.edit, store: store, spaceID: $0.spaceID) }
+        .sheet(item: $creation) { request in
+            SpaceSettings(kind: request.kind, store: store, spaceID: request.spaceID)
+        }
+        .onChange(of: tabDrag.splitPreview) {
+            if tabDrag.splitPreview != nil { store.previewSplitTab(tabDrag.tabID) }
+        }
+        .onChange(of: tabDrag.tabID) {
+            if tabDrag.tabID == nil {
+                store.previewSplitTab(nil)
+                sidebarRevealedForDrag = false
+                scheduleSidebarReveal()
+            } else {
+                sidebarHoverTask?.cancel()
+            }
+        }
+        .onChange(of: tabDrag.location) {
+            guard tabDrag.isSplitSource, !store.sidebarVisible, store.librarySection == nil else { return }
+            let x = tabDrag.location.x
+            let distance = store.sidebarPosition == .left ? x : availableWidth - x
+            let reveal = distance >= 0 && distance <= (store.sidebarRevealed ? panelWidth + 6 : 8)
+            if reveal { sidebarRevealedForDrag = true }
+            if sidebarRevealedForDrag && store.sidebarRevealed != reveal {
+                withAnimation(sidebarAnimation) { store.setSidebarRevealed(reveal) }
+            }
+        }
+        .onChange(of: store.sidebarVisible) {
+            resetSidebarHover(); tabDrag.cancel()
+        }
+        .onChange(of: store.sidebarPosition) {
+            resetSidebarHover(); tabDrag.cancel()
+        }
+        .onChange(of: store.sidebarShown) {
+            if !store.sidebarShown {
+                downloadHoverTask?.cancel(); downloadPreview = false; insideDownloadPreview = false
+            }
+        }
+        .onChange(of: store.librarySection) {
+            resetSidebarHover(); tabDrag.cancel()
+        }
+        .onChange(of: store.workspace.selectedSpaceID) {
+            tabDrag.cancel()
+            closeSpaceEditor()
+        }
+        .onChange(of: editingSpace) { if editingSpace == nil { scheduleSidebarReveal() } }
+        .onChange(of: store.commandBarPresented) { _, presented in
+            if presented {
+                resetSidebarHover()
+            } else {
+                store.selectedPage?.focus()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            resetSidebarHover(); tabDrag.cancel(); store.finishRecentTabs(commit: false)
+            closeSpaceEditor()
+        }
+        .onChange(of: store.requestedEditor) {
+            if let request = store.requestedEditor {
+                let kinds: [BrowserCommand: SpaceSheet] = [
+                    .newFolder: .folder, .newSpace: .space, .newProfile: .profile, .editSpace: .edit,
+                ]
+                if let kind = kinds[request] { begin(kind) }; store.requestedEditor = nil
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) {
+            holdSidebar($0, presented: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) {
+            holdSidebar($0, presented: false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSControl.textDidEndEditingNotification)) { _ in
+            scheduleSidebarReveal()
+        }
+        .onDisappear {
+            sidebarHoverTask?.cancel(); tabDrag.cancel(); tabDrag.hapticFeedback = nil
+            tabDrag.detachSplit = nil
+            tabDrag.joinSplit = nil
+            tabDrag.placeSplit = nil
+            store.previewSplitTab(nil)
+        }
+    }
+
+    private var spaceEditor: some View {
+        let spaceID = editingSpace.flatMap { id in store.workspace.spaces.contains { $0.id == id } ? id : nil }
+        return AvenPopoverPresentation(item: spaceID, identity: \.self) { editingSpace in
+            GeometryReader { geometry in
+                let width: CGFloat = 354
+                let preferredInset = store.sidebarShown && store.librarySection == nil ? sidebarWidth + 14 : 12
+                let inset = min(preferredInset, max(12, geometry.size.width - width - 12))
+                let scheme = spaceDraft.theme.appearance.colorScheme ?? colorScheme
+                SpaceEditor(
+                    draft: $spaceDraft, defaultOpacity: store.backgroundOpacity, defaultGrain: store.preferences.grain,
+                    dismiss: closeSpaceEditor
+                )
+                .frame(width: width)
+                .environment(\.colorScheme, scheme)
+                .tint(Color.spaceAccent(gradient: spaceDraft.theme.gradient, tint: spaceDraft.tint, scheme: scheme))
+                .padding(panelPosition == .left ? .leading : .trailing, inset)
+                .padding(.bottom, 14)
+                .frame(
+                    maxWidth: .infinity, maxHeight: .infinity,
+                    alignment: panelPosition == .left ? .bottomLeading : .bottomTrailing)
+            }
+            .task(id: spaceDraft) {
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled, self.editingSpace == editingSpace else { return }
+                persistSpaceEdits(editingSpace)
+            }
+        }
+    }
+
+    private func persistSpaceEdits(_ id: UUID) {
+        guard let space = store.workspace.spaces.first(where: { $0.id == id }) else { return }
+        let name = spaceDraft.trimmedName
+        store.editSpace(
+            id, name: name.isEmpty ? space.name : name, symbol: spaceDraft.symbol,
+            themeColor: spaceDraft.tint, theme: spaceDraft.theme)
+    }
+
+    private func closeSpaceEditor() {
+        guard let editingSpace else { return }
+        persistSpaceEdits(editingSpace)
+        self.editingSpace = nil
+    }
+
+    private var sidebarPanel: some View {
+        ZStack(alignment: .topLeading) {
+            Group {
+                if let section = store.librarySection {
+                    LibraryView(
+                        store: store, section: section, editSpace: begin, editTab: beginTab,
+                        removeSpace: confirmSpaceDeletion)
+                } else {
+                    sidebar
+                }
+            }.transition(.opacity)
+            if panelPosition == .left {
+                WindowControls().frame(width: 71, height: 28).padding(.leading, 6).padding(.top, 12)
+            }
+        }.frame(width: panelWidth + 6).background(sidebarBackground)
+            .background {
+                GeometryReader { geometry in
+                    let frame = geometry.frame(in: .global)
+                    Color.clear.onAppear { registerSidebarDrop(frame) }
+                        .onChange(of: frame) { registerSidebarDrop(frame) }
+                }
+            }
+            .overlay(alignment: panelPosition == .left ? .trailing : .leading) { sidebarResizeHandle }
+            .contentShape(Rectangle())
+            .onHover { sidebarControlsHovered = $0 }
+            .onDisappear {
+                sidebarControlsHovered = false; sidebarControlsHeld = false
+                tabDrag.remove(sidebarDropID)
+            }
+            .environment(\.sidebarControlsVisible, sidebarControlsHovered || sidebarControlsHeld)
+            .accessibilityElement(children: .contain).accessibilityLabel("Sidebar")
+    }
+
+    private func confirmSpaceDeletion(_ space: AvenSpace) {
+        AvenPrompt(
+            title: "Delete “\(space.name)”?",
+            message:
+                "This removes its folders, tabs, pins, and Traffic Control rules. Your profiles and browsing data will stay.",
+            accept: "Delete Space", destructive: true
+        ).confirm(in: promptWindow()) { store.deleteSpace(space.id) }
+    }
+
+    private func registerSidebarDrop(_ frame: CGRect) {
+        tabDrag.register(
+            sidebarDropID, frame: frame, priority: -1,
+            accepts: { [weak tabDrag] _, _ in tabDrag?.isSplitSource == true }
+        ) { _, _ in }
+    }
+
+    private var sidebarResizeHandle: some View {
+        let highlighted = (resizeHovered || resizeStart != nil) && store.librarySection == nil
+        return Rectangle().fill(.primary.opacity(highlighted ? 0.14 : 0)).frame(width: 6).contentShape(Rectangle())
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: highlighted)
+            .onHover(perform: hoverResizeHandle)
+            .gesture(
+                DragGesture(coordinateSpace: .global).onChanged { value in
+                    sidebarHoverTask?.cancel()
+                    if resizeStart == nil { resizeStart = sidebarWidth }
+                    let delta = store.sidebarPosition == .left ? value.translation.width : -value.translation.width
+                    sidebarWidth = min(480, max(256, resizeStart! + delta))
+                }.onEnded { _ in
+                    resizeStart = nil; scheduleSidebarReveal()
+                }
+            )
+            .onDisappear {
+                hoverResizeHandle(false); resizeStart = nil
+            }
+            .allowsHitTesting(store.librarySection == nil)
+    }
+
+    private func hoverResizeHandle(_ inside: Bool) {
+        guard resizeHovered != inside else { return }
+        resizeHovered = inside
+        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+    }
+
+    private func scheduleSidebarReveal() {
+        sidebarHoverTask?.cancel()
+        guard !store.sidebarVisible, resizeStart == nil, tabDrag.tabID == nil, editingSpace == nil else { return }
+        let inside = sidebarHovered
+        guard inside || (!popoverPresented && sidebarPresentations.isEmpty) else { return }
+        sidebarHoverTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(inside ? 100 : 220))
+            guard !Task.isCancelled else { return }
+            if !inside, let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor { return }
+            withAnimation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.22, dampingFraction: 0.95)) {
+                store.setSidebarRevealed(inside)
+            }
+        }
+    }
+
+    private func resetSidebarHover() {
+        sidebarHoverTask?.cancel()
+        sidebarHovered = false
+        store.setSidebarRevealed(false)
+    }
+
+    private func holdSidebar(_ notification: Notification, presented: Bool) {
+        guard let object = notification.object as AnyObject? else { return }
+        let id = ObjectIdentifier(object)
+        if presented {
+            if sidebarControlsHovered { sidebarControlsHeld = true }
+            sidebarPresentations.insert(id); sidebarHoverTask?.cancel()
+        } else {
+            sidebarPresentations.remove(id); scheduleSidebarReveal()
+            if !popoverPresented, sidebarPresentations.isEmpty { sidebarControlsHeld = false }
+        }
+    }
+
+    private var sidebar: some View {
+        VStack(spacing: 8) {
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    if store.sidebarPosition == .left { Color.clear.frame(width: 71, height: 28) }
+                    sidebarToggle
+                    Spacer(minLength: 0)
+                    HStack(spacing: 6.5) {
+                        icon(
+                            "arrow.left", help: store.shortcutHelp("Back", .back),
+                            disabled: !(store.selectedPage?.canGoBack ?? false), header: true
+                        ) { store.selectedPage?.goBack() }
+                        icon(
+                            "arrow.right", help: store.shortcutHelp("Forward", .forward),
+                            disabled: !(store.selectedPage?.canGoForward ?? false), header: true
+                        ) { store.selectedPage?.goForward() }
+                        icon(
+                            store.selectedPage?.loading == true ? "xmark" : "arrow.clockwise",
+                            help: store.shortcutHelp(
+                                store.selectedPage?.loading == true ? "Stop Loading" : "Reload",
+                                store.selectedPage?.loading == true ? .stop : .reload), header: true
+                        ) {
+                            if store.selectedPage?.loading == true {
+                                store.selectedPage?.stop()
+                            } else {
+                                store.selectedPage?.reload()
+                            }
+                        }
+                    }
+                }.frame(height: 44).padding(.top, 4).padding(.horizontal, 6)
+
+                AddressBar(store: store, permissionRequest: permissionRequest).padding(.horizontal, 6)
+            }
+
+            SidebarSpaces(store: store, pane: sidebarSpace)
+            if !store.mediaTabs.isEmpty {
+                SidebarMediaControls(store: store).padding(.horizontal, 8)
+            }
+            if let updates {
+                SidebarUpdateBadge(updates: updates, restart: restartToUpdate).padding(.horizontal, 8)
+            }
+        }.padding(.bottom, 52)  // Reserve the footer and its spacing beneath the preview.
+            .overlay(alignment: .bottom) {
+                if downloadPreview {
+                    VStack(spacing: 0) {
+                        RecentDownloads(store: store, downloads: store.downloads)
+                            .onHover {
+                                insideDownloadPreview = $0; hoverDownloads($0)
+                            }
+                        Color.clear.frame(height: 48).allowsHitTesting(false)
+                    }.background(alignment: .bottom) {
+                        LinearGradient(
+                            colors: [.black.opacity(0), .black.opacity(0.88), .black.opacity(0.96)], startPoint: .top,
+                            endPoint: .bottom
+                        ).allowsHitTesting(false)
+                    }.transition(.opacity.combined(with: .offset(y: 10)))
+                }
+            }
+            .overlay(alignment: .bottom) { sidebarFooter }
+    }
+
+    private func displayedSpace(_ saved: AvenSpace) -> AvenSpace {
+        var space = saved
+        if store.showingReleaseNotes && space.id == store.space.id { space.selectedTabID = nil }
+        if saved.id == editingSpace {
+            if !spaceDraft.trimmedName.isEmpty { space.name = spaceDraft.trimmedName }
+            space.symbol = spaceDraft.symbol
+        }
+        return space
+    }
+
+    private func sidebarSpace(_ saved: AvenSpace) -> some View {
+        let space = displayedSpace(saved)
+        return VStack(spacing: 8) {
+            if !store.isPrivate {
+                EssentialsGrid(store: store, space: space, edit: { beginTab($0, inSpace: space.id) })
+                    .padding(.horizontal, 8)
+            }
+            VStack(spacing: 3) {
+                Group {
+                    if store.isPrivate {
+                        Label("Private Browsing", systemImage: "eye.slash.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(height: 28)
+                            .accessibilityAddTraits(.isHeader)
+                    } else {
+                        HStack(spacing: 4) {
+                            SpaceHeader(space: space) {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                    store.togglePinnedSection(inSpace: space.id)
+                                }
+                            }
+                            SpaceMenu(store: store, space: space, edit: begin, remove: confirmSpaceDeletion)
+                        }
+                    }
+                }.padding(.horizontal, 8).padding(.top, 14)
+
+                TabList(store: store, space: space, edit: { beginTab($0, inSpace: space.id) })
+            }
+        }
+    }
+
+    private var sidebarFooter: some View {
+        HStack(spacing: 12) {
+            if store.sidebarPosition == .left { downloadsButton } else { addMenu }
+            Spacer(minLength: 0)
+            ForEach(store.isPrivate ? [] : store.workspace.spaces) { saved in
+                let space = displayedSpace(saved)
+                Button {
+                    store.selectSpace(space.id)
+                } label: {
+                    SpaceIcon(symbol: space.symbol).font(.system(size: 13))
+                        .foregroundStyle(space.id == store.space.id ? .primary : .secondary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            Color.primary.opacity(space.id == store.space.id ? 0.10 : 0),
+                            in: RoundedRectangle(cornerRadius: 7))
+                }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help(space.name).accessibilityLabel(
+                    "Space \(space.name)"
+                )
+                .contextMenu { SpaceActions(store: store, space: space, edit: begin, remove: confirmSpaceDeletion) }
+            }
+            Spacer(minLength: 0)
+            if store.sidebarPosition == .left { addMenu } else { downloadsButton }
+        }.padding(.horizontal, 12).frame(height: 36).padding(.bottom, 8)
+    }
+
+    private var downloadsButton: some View {
+        DownloadButton(store: store, downloads: store.downloads) {
+            downloadPreview = false
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { store.librarySection = .downloads }
+        }.onHover(perform: hoverDownloads)
+    }
+
+    @ViewBuilder private var addMenu: some View {
+        if store.isPrivate {
+            icon("plus", help: store.shortcutHelp("New Tab", .newTab)) { store.showCommandBar() }
+        } else {
+            Menu {
+                Button("New Tab") { store.showCommandBar() }
+                Button("New Folder…") { begin(.folder) }
+                Button("New Space…") { begin(.space) }
+                Button("New Profile…") { begin(.profile) }
+            } label: {
+                Image(systemName: "plus").font(.system(size: 15))
+            }
+            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(AvenButtonStyle(layout: .icon(28)))
+            .help("Create New")
+        }
+    }
+
+    private var sidebarToggle: some View {
+        icon(
+            sidebarSymbol,
+            help: store.shortcutHelp(store.sidebarVisible ? "Hide Sidebar" : "Keep Sidebar Open", .sidebar),
+            header: true
+        ) { store.toggleSidebar() }
+    }
+
+    private func hoverDownloads(_ inside: Bool) {
+        downloadHoverTask?.cancel()
+        downloadHoverTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(inside ? 240 : 180))
+            guard !Task.isCancelled else { return }
+            if inside || !insideDownloadPreview {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { downloadPreview = inside }
+            }
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            if store.developerMode, store.librarySection == nil {
+                DeveloperToolbar(store: store, capture: developerCapture)
+            }
+            webContent
+        }
+        .onChange(of: store.selectedTab?.id) { cancelDeveloperCapture() }
+        .onChange(of: store.selectedPage?.committedURL) { cancelDeveloperCapture() }
+        .onChange(of: store.developerMode) { if !store.developerMode { cancelDeveloperCapture() } }
+        .onChange(of: store.librarySection) { cancelDeveloperCapture() }
+        .onChange(of: store.readerArticle?.tabID) { cancelDeveloperCapture() }
+        .onChange(of: store.commandBarPresented) { if store.commandBarPresented { cancelDeveloperCapture() } }
+        .onChange(of: quickViewPresented) { if quickViewPresented { cancelDeveloperCapture() } }
+    }
+
+    private func cancelDeveloperCapture() {
+        store.selectingScreenshotRegion = false
+        developerCapture.cancel()
+    }
+
+    private var webContent: some View {
+        ZStack(alignment: store.sidebarPosition == .left ? .topLeading : .topTrailing) {
+            if store.showingReleaseNotes, let release = store.releaseNotes {
+                WhatsNewView(release: release, accent: browserAccent) { url in
+                    store.navigate(url.absoluteString)
+                }
+            } else if store.selectedTab != nil {
+                SplitBoard(
+                    store: store, acceptsDrop: !quickViewPresented && !store.selectingScreenshotRegion,
+                    developerCapture: developerCapture)
+            } else {
+                VStack(spacing: 16) {
+                    Image(systemName: "globe").font(.system(size: 30, weight: .ultraLight)).foregroundStyle(.tertiary)
+                    if store.engine == nil {
+                        Text("Interface preview").font(.system(size: 16, weight: .medium))
+                        Text("Chromium is not connected in this preview.").font(.system(size: 12)).foregroundStyle(
+                            .secondary)
+                    } else {
+                        Text(store.isPrivate ? "Private Browsing" : "A little room to explore.")
+                            .font(.system(size: 17, weight: .medium))
+                        if store.isPrivate {
+                            Text("Cookies and browsing activity are cleared when this window closes.")
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center).padding(.horizontal, 12)
+                        }
+                        Button(store.shortcutHelp("Search or enter a URL", .newTab)) { store.showCommandBar() }
+                            .buttonStyle(AvenButtonStyle()).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if store.findPresented {
+                PageFindBar(store: store).padding(.top, Self.windowedControlsInset).padding(.trailing, 12)
+            }
+        }
+        .overlay(alignment: .top) { PageLoadingIndicator(store: store) }
+    }
+
+    private var libraryContent: some View {
+        ZStack {
+            Group {
+                if let glances { QuickViewHost(coordinator: glances) { content } } else { content }
+            }.opacity(store.librarySection == nil ? 1 : 0)
+                .allowsHitTesting(store.librarySection == nil)
+                .accessibilityHidden(store.librarySection != nil)
+            if let section = store.librarySection {
+                if section == .downloads || section == .media {
+                    DownloadPreview(store: store, downloads: store.downloads, media: section == .media)
+                        .transition(.opacity)
+                } else if section == .archived {
+                    ContentUnavailableView(
+                        "Archived Tabs", systemImage: "archivebox",
+                        description: Text("Select a tab to return to browsing."))
+                }
+            }
+        }
+        .overlay {
+            GeometryReader { geometry in
+                AvenPopoverPresentation(item: linkHoverEnabled ? linkHoverPreview.preview : nil, identity: \.id) {
+                    LinkHoverPreviewCard(preview: $0, area: geometry.size)
+                }
+            }.allowsHitTesting(false)
+        }
+        .frame(width: store.librarySection == .spaces ? 0 : nil)
+        .clipped()
+        .onAppear { linkHoverPreview.attach(to: promptWindow()) }
+        .onDisappear { linkHoverPreview.detach() }
+        .onChange(of: linkHoverEnabled, initial: true) { linkHoverPreview.setEnabled(linkHoverEnabled) }
+        .onChange(of: store.visibleTabIDs) { linkHoverPreview.reset() }
+        .onChange(of: store.readerArticle?.tabID) { linkHoverPreview.reset() }
+        .onChange(of: store.sidebarPosition) { linkHoverPreview.reset() }
+        .onChange(of: store.preferences.quickViewHoverModifier) { linkHoverPreview.reset() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if note.object as? NSWindow === promptWindow() { linkHoverPreview.reset() }
+        }
+    }
+
+    private func icon(
+        _ name: String, help: String, disabled: Bool = false, header: Bool = false, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: name).font(.system(size: header ? 16 : 12, weight: .medium))
+        }
+        .buttonStyle(AvenButtonStyle(layout: .icon(28), hoverOpacity: header ? 0.12 : 0.08))
+        .foregroundStyle(.secondary)
+        .opacity(disabled ? 0.42 : 1)
+        .disabled(disabled)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private func begin(_ kind: SpaceSheet, inSpace id: UUID) {
+        if kind == .edit {
+            guard let space = store.workspace.spaces.first(where: { $0.id == id }) else { return }
+            sidebarHoverTask?.cancel()
+            spaceDraft = SpaceEditorDraft(
+                name: space.name, symbol: space.symbol, tint: space.themeColor, theme: space.theme ?? SpaceTheme())
+            editingSpace = id
+        } else {
+            creation = SpaceEditRequest(kind: kind, spaceID: id)
+        }
+    }
+    private func begin(_ kind: SpaceSheet) { begin(kind, inSpace: store.space.id) }
+    private func beginTab(_ edit: TabEdit, inSpace id: UUID) { tabEdit = TabEditRequest(edit: edit, spaceID: id) }
+}

@@ -1,0 +1,181 @@
+import AppKit
+
+public enum SearchEngine: String, Codable, CaseIterable, Identifiable, Sendable {
+    case duckDuckGo = "DuckDuckGo", google = "Google", bing = "Bing", brave = "Brave", ecosia = "Ecosia"
+    public var id: String { rawValue }
+    public var keyword: String {
+        switch self {
+        case .duckDuckGo: "duckduckgo.com";
+        case .google: "google.com";
+        case .bing: "bing.com";
+        case .brave: "search.brave.com";
+        case .ecosia: "ecosia.org"
+        }
+    }
+    public func url(_ query: String) -> URL {
+        var url = URLComponents(
+            string: "https://\(keyword)/\(self == .google || self == .bing || self == .brave ? "search" : "")")!
+        url.queryItems = [URLQueryItem(name: "q", value: query)]
+        return url.url!
+    }
+}
+
+public struct ProfilePreferences: Codable, Equatable, Sendable {
+    public static let extensionPinLimit = 3
+    public var searchEngine: SearchEngine = .duckDuckGo
+    public var suggestions = true
+    public var searchProviders: [SearchProvider] = []
+    public var archiveHours = 12
+    public var newDocument = "https://docs.new"
+    public private(set) var pinnedExtensionIDs: [String] = []
+    public init() {}
+    private enum CodingKeys: String, CodingKey {
+        case searchEngine, suggestions, searchProviders, archiveHours, newDocument, pinnedExtensionIDs
+    }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        searchEngine = (try? values.decode(SearchEngine.self, forKey: .searchEngine)) ?? .duckDuckGo
+        suggestions = (try? values.decode(Bool.self, forKey: .suggestions)) ?? true
+        searchProviders = (try? values.decode([SearchProvider].self, forKey: .searchProviders)) ?? []
+        archiveHours =
+            (try? values.decode(Int.self, forKey: .archiveHours)).flatMap {
+                [0, 12, 24, 168, 720].contains($0) ? $0 : nil
+            } ?? 12
+        newDocument =
+            (try? values.decode(String.self, forKey: .newDocument)).flatMap {
+                URL(string: $0)?.scheme == "https" ? $0 : nil
+            } ?? "https://docs.new"
+        let pins = (try? values.decode([String].self, forKey: .pinnedExtensionIDs)) ?? []
+        for id in pins where Self.isExtensionID(id) && !pinnedExtensionIDs.contains(id) {
+            pinnedExtensionIDs.append(id)
+            if pinnedExtensionIDs.count == Self.extensionPinLimit { break }
+        }
+    }
+
+    public static func isExtensionID(_ id: String) -> Bool {
+        id.utf8.count == 32 && id.utf8.allSatisfy { (97...112).contains($0) }
+    }
+
+    public mutating func toggleExtensionPin(_ id: String, availableIDs: Set<String>) {
+        guard Self.isExtensionID(id), availableIDs.contains(id) else { return }
+        if let index = pinnedExtensionIDs.firstIndex(of: id) {
+            pinnedExtensionIDs.remove(at: index)
+        } else {
+            let availablePins = pinnedExtensionIDs.filter(availableIDs.contains)
+            guard availablePins.count < Self.extensionPinLimit else { return }
+            pinnedExtensionIDs = availablePins + [id]
+        }
+    }
+}
+
+public enum TrafficMatch: String, Codable, CaseIterable, Sendable {
+    case host = "Host", contains = "URL contains", prefix = "URL starts with", equals = "URL equals"
+}
+public struct TrafficRule: Codable, Identifiable, Equatable, Sendable {
+    public var id = UUID()
+    public var match: TrafficMatch = .contains
+    public var pattern: String
+    public var spaceID: UUID
+    public var enabled = true
+    public init(pattern: String, spaceID: UUID) { self.pattern = pattern; self.spaceID = spaceID }
+    public func matches(_ url: URL) -> Bool {
+        guard enabled, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+            !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return false }
+        let pattern = pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch match {
+        case .host:
+            let host = url.host?.lowercased() ?? ""
+            return host == pattern || host.hasSuffix("." + pattern)
+        case .equals: return url.absoluteString.lowercased() == pattern
+        case .contains: return url.absoluteString.lowercased().contains(pattern)
+        case .prefix: return url.absoluteString.lowercased().hasPrefix(pattern)
+        }
+    }
+}
+
+public enum QuickViewHoverModifier: String, CaseIterable, Codable, Sendable {
+    case shift, option, control, command, off
+}
+
+public struct BrowserPreferences: Codable, Equatable, Sendable {
+    public var contentBlocking = ContentBlockingPreferences()
+    public var grain = 0.0
+    public var transparentWebContent = false
+    public var automaticSiteStyleUpdates = false
+    public var siteTransparencyRules: [SiteTransparencyRule] = []
+    public var restoreSession = true
+    public var showFullURL = false
+    public var tabDragHaptics = true
+    public var glanceGlobalShortcut = false
+    public var glanceModifierClick = true
+    public var externalLinksInGlance = true
+    public var glanceArchiveHours = 6
+    public var quickViewShiftClick = true
+    public var quickViewHoverModifier = QuickViewHoverModifier.shift
+    public var quickViewPinnedLinks = true
+    public var icon = "ivory"
+    public var trafficRules: [TrafficRule] = []
+    public var defaultLinkSpaceID: UUID?
+    public init() {}
+    private enum CodingKeys: String, CodingKey {
+        case contentBlocking
+        case quickViewHoverModifier
+        case grain, transparentWebContent, automaticSiteStyleUpdates, siteTransparencyRules
+        case restoreSession, showFullURL, tabDragHaptics, glanceGlobalShortcut, glanceModifierClick,
+            externalLinksInGlance, glanceArchiveHours, quickViewShiftClick = "peekShiftClick", quickViewPinnedLinks =
+            "peekPinnedLinks", icon, trafficRules, defaultLinkSpaceID
+    }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        contentBlocking =
+            (try? values.decode(ContentBlockingPreferences.self, forKey: .contentBlocking))
+            ?? ContentBlockingPreferences()
+        grain =
+            (try? values.decode(Double.self, forKey: .grain)).flatMap {
+                $0.isFinite && (0...1).contains($0) ? $0 : nil
+            } ?? 0
+        transparentWebContent = (try? values.decode(Bool.self, forKey: .transparentWebContent)) ?? false
+        automaticSiteStyleUpdates = (try? values.decode(Bool.self, forKey: .automaticSiteStyleUpdates)) ?? false
+        let rules = (try? values.decode([SiteTransparencyRule].self, forKey: .siteTransparencyRules)) ?? []
+        var hosts = Set<String>()
+        siteTransparencyRules = rules.compactMap { rule in
+            guard let host = SiteTransparencyRule.normalizedHost(rule.host), rule.hasValidContent,
+                hosts.insert(host).inserted
+            else { return nil }
+            return SiteTransparencyRule(host: host, enabled: rule.enabled, css: rule.css, cleanup: rule.cleanup)
+        }
+        restoreSession = (try? values.decode(Bool.self, forKey: .restoreSession)) ?? true
+        showFullURL = (try? values.decode(Bool.self, forKey: .showFullURL)) ?? false
+        tabDragHaptics = (try? values.decode(Bool.self, forKey: .tabDragHaptics)) ?? true
+        glanceGlobalShortcut = (try? values.decode(Bool.self, forKey: .glanceGlobalShortcut)) ?? false
+        glanceModifierClick = (try? values.decode(Bool.self, forKey: .glanceModifierClick)) ?? true
+        externalLinksInGlance = (try? values.decode(Bool.self, forKey: .externalLinksInGlance)) ?? true
+        glanceArchiveHours =
+            (try? values.decode(Int.self, forKey: .glanceArchiveHours)).flatMap {
+                [0, 1, 6, 12, 24, 168, 720].contains($0) ? $0 : nil
+            } ?? 6
+        quickViewShiftClick = (try? values.decode(Bool.self, forKey: .quickViewShiftClick)) ?? true
+        quickViewHoverModifier =
+            (try? values.decode(QuickViewHoverModifier.self, forKey: .quickViewHoverModifier)) ?? .shift
+        quickViewPinnedLinks = (try? values.decode(Bool.self, forKey: .quickViewPinnedLinks)) ?? true
+        icon =
+            (try? values.decode(String.self, forKey: .icon)).flatMap {
+                ["ivory", "cobalt", "midnight", "ember"].contains($0) ? $0 : nil
+            } ?? "ivory"
+        trafficRules = (try? values.decode([TrafficRule].self, forKey: .trafficRules)) ?? []
+        defaultLinkSpaceID = try? values.decode(UUID.self, forKey: .defaultLinkSpaceID)
+    }
+}
+
+public struct GlanceRecord: Codable, Identifiable, Equatable, Sendable {
+    public var id = UUID()
+    public var url: URL
+    public var title: String
+    public var profileID: UUID
+    public var updatedAt = Date()
+    public var pendingWebNavigation: Bool?
+    public init(url: URL, title: String, profileID: UUID) {
+        self.url = url; self.title = title; self.profileID = profileID
+    }
+}

@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>tab-media-loading</title>
+<style>button { width: 70px; height: 40px; } video { display: block; width: 320px; }</style>
+<button id="start">Play audio</button><button id="film">Play video</button><button id="remove">Remove media</button>
+<audio id="audio" loop></audio><video id="video" muted playsinline></video>
+<video id="decoration" muted autoplay loop playsinline aria-hidden="true"></video>
+<script>
+// Aven-authored PCM tone and canvas video; no external media or service account.
+const wav = new ArrayBuffer(44 + 80000 * 2), bytes = new DataView(wav);
+function text(offset, value) { for (let i = 0; i < value.length; i++) bytes.setUint8(offset + i, value.charCodeAt(i)); }
+text(0, 'RIFF'); bytes.setUint32(4, wav.byteLength - 8, true); text(8, 'WAVEfmt ');
+bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 1, true);
+bytes.setUint32(24, 8000, true); bytes.setUint32(28, 16000, true); bytes.setUint16(32, 2, true); bytes.setUint16(34, 16, true);
+text(36, 'data'); bytes.setUint32(40, wav.byteLength - 44, true);
+for (let i = 0; i < 80000; i++) bytes.setInt16(44 + i * 2, Math.sin(i * 2 * Math.PI * 220 / 8000) * 1500, true);
+const audio = document.getElementById('audio'), video = document.getElementById('video');
+audio.src = URL.createObjectURL(new Blob([wav], {type: 'audio/wav'}));
+function canvasVideo() {
+  const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180;
+  const context = canvas.getContext('2d');
+  function draw() { context.fillStyle = '#2458aa'; context.fillRect(0, 0, 320, 180); requestAnimationFrame(draw); }
+  draw();
+  return canvas.captureStream(10);
+}
+const decoration = document.getElementById('decoration');
+decoration.addEventListener('playing', () => { document.title = 'tab-media-ready'; }, {once: true});
+const decorativeStream = canvasVideo();
+const silentContext = new AudioContext();
+const silentAudio = silentContext.createMediaStreamDestination();
+decorativeStream.addTrack(silentAudio.stream.getAudioTracks()[0]);
+decoration.srcObject = decorativeStream;
+let next = 0, previous = 0;
+audio.onplay = () => { navigator.mediaSession.playbackState = 'playing'; document.title = 'audio-playing'; };
+audio.onpause = () => { navigator.mediaSession.playbackState = 'paused'; document.title = 'audio-paused'; };
+start.onclick = () => audio.play().catch(error => document.title = 'media-error:' + error.name);
+navigator.mediaSession.setActionHandler('nexttrack', () => document.title = 'next-' + ++next);
+navigator.mediaSession.setActionHandler('previoustrack', () => document.title = 'previous-' + ++previous);
+film.onclick = async () => {
+  audio.pause();
+  video.srcObject = canvasVideo();
+  await video.play(); document.title = 'video-playing';
+};
+remove.onclick = () => {
+  audio.pause(); audio.removeAttribute('src'); audio.load();
+  video.pause(); video.srcObject?.getTracks().forEach(track => track.stop()); video.srcObject = null; video.load();
+  navigator.mediaSession.setActionHandler('nexttrack', null); navigator.mediaSession.setActionHandler('previoustrack', null);
+  document.title = 'media-removed';
+};
+</script>

@@ -1,0 +1,36 @@
+.DS_Store
+
+# Local Chromium checkouts, tooling, and browser data
+/.local/
+/depot_tools/
+/chromium/depot_tools/
+/chromium/src/
+/chromium/out/
+/chromium/.gclient*
+WidevineCdm/
+
+# Build and packaging outputs
+/.build/
+/.swiftpm/
+/build/
+/dist/
+/out/
+/chromium/adblock/target/
+*.app/
+*.dSYM/
+*.xcarchive/
+*.dmg
+*.pkg
+*.xcodeproj/
+*.xcworkspace/
+
+# Local configuration, signing exports, and tool caches
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Aven Popup Fixture",
+  "version": "1.0",
+  "action": {
+    "default_title": "Aven Popup Fixture",
+    "default_icon": "icon.png",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "worker.js"
+  }
+}

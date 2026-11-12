@@ -1,0 +1,3 @@
+BasedOnStyle: Chromium
+# Include order can affect macros and compilation; review those changes manually.
+SortIncludes: Never

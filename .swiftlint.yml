@@ -1,0 +1,26 @@
+# Correctness checks only; swift-format owns layout. Keep this list explicit so
+# tool upgrades do not silently enable new style or complexity restrictions.
+only_rules:
+  - class_delegate_protocol
+  - compiler_protocol_init
+  - duplicate_conditions
+  - duplicate_enum_cases
+  - duplicate_imports
+  - duplicated_key_in_dictionary_literal
+  - force_cast
+  - force_try
+  - notification_center_detachment
+  - self_in_property_initialization
+  - unused_closure_parameter
+  - unused_control_flow_label
+  - unused_enumerated
+  - unused_optional_binding
+  - unused_setter_value
+  - valid_ibinspectable
+  - weak_delegate
+
+excluded:
+  - .local
+  - .build
+  - .swiftpm
+  - research

@@ -1,0 +1,44 @@
+Aven Fold / White Transparent
+Date: 2026-11-08
+Tool: built-in image-generation tool; sips and iconutil for native size packaging.
+Task: additional Fold icon with no background, white front faces, and a semitransparent right descending face. Retain the existing Aven symbol's shape and style.
+
+Artwork provenance
+Source: assets/aven-icon/fold/ivory.png, generated in this chat on 2026-11-06 and selected by the user.
+Source SHA-256: 0350bec6e616895696034b8fbf55f97f27e98f648f112bc73e86a90458068a16
+Only this existing Aven artwork and the user's request were supplied as visual/design inputs for this variant. No proprietary third-party assets, binary analysis, proprietary implementation extracts, or REA outputs were used for this edit. This note records the artwork edit, not a review or clearance of the wider project.
+
+Selected generated artifact: exec-48f450ed-9e48-4113-a4fc-f1b42e38356c.png
+Cleanup experiment exec-0169da12-f587-4a0d-9cee-56be6413fd82.png was rejected because it made the right face opaque. A further opacity edit, exec-6f86ab2b-0c10-4ba0-b789-079b9272a558.png, restored transparency but lost some fold shading and did not improve the matte. Neither experiment is a delivered icon.
+Validation: native AppKit PNG inspection confirms transparent background and counter, near-opaque front faces, and approximately 52% alpha in the right diagonal interior. Check this raster's edges at intended use size; not a vector master. Runtime icon switching and installed Dock rendering are outside this artwork-only change.
+Deliverables: fold/white-transparent.png and fold/white-transparent.icns.
+No application code or runtime icon picker changes.
+
+Generation prompt
+Use case: precise-object-edit.
+Asset: one additional AVEN Fold app icon variant, based exclusively on the supplied Aven icon.
+Input image is the edit target: existing Aven Fold ivory app icon. Preserve the EXACT folded-A ribbon silhouette, the leg widths and angles, rounded corners, arch fold, open triangular negative space, and the upturned flap at lower right. Keep its style, subtle satin surface, optical center, scale and pose unchanged.
+
+Make ONLY these edits:
+1. Remove the entire rounded-square ivory background tile, tile edge, halo and cast shadow. The background must be genuinely TRANSPARENT alpha, including the triangular space inside the A. No tile or container of any kind.
+2. Turn the broad ascending front ribbon face and the lower-right upturned flap WHITE, almost fully opaque (alpha 1), keeping only very subtle white-on-white modeling and existing curved highlights.
+3. The descending RIGHT diagonal face, currently dark blue between the apex fold and the upturned flap, must be WHITE with TRUE SEMITRANSPARENT ALPHA, about 45% opacity. Its interior must let the user's wallpaper show through. It must NOT be opaque gray: white RGB with alpha around 0.45, and only restrained soft shading. The transparent right diagonal must still connect the opaque left ascending strip to the opaque white upturned flap.
+4. Absolutely no blue, cream, colored tint, black shadow, backdrop, paper or gray painted rectangle.
+
+Deliver a clean isolated white folded A symbol as a square high-resolution PNG with actual alpha. Keep the symbol at the same scale and same placement as in the source image. Smooth precise antialiased edges, clean transparent margins, no stray specks, no checkerboard baked into the pixels. One icon only, no text, labels or mockups. The negative space and surrounding canvas must have alpha 0, the two front faces alpha near 1, the descending right diagonal interior alpha near 0.45. Preserve the fold design; change only the background, white color, and specified face opacity.
+
+Cleanup prompt
+Use case: precise-object-edit.
+Input is the approved white transparent Aven Fold symbol. Keep its exact silhouette, layout, scale, white satin style, white RGB, and existing face opacity. The left ascending ribbon and lower-right folded flap remain opaque white; the RIGHT descending diagonal remains semitransparent white at approximately 50% alpha. Do not change the shape of any face, the fold, the leg angles, tip rounding, or internal opening.
+
+ONLY CLEAN THE ALPHA MATTE: remove every stray speck, thin dark outline, grainy white halo and fuzzy drop shadow around the silhouette, including all white debris inside the triangular opening. The ribbon should have an extremely clean precise smoothly antialiased cutout edge. No cast shadows whatsoever outside the A. Empty pixels must be exactly zero alpha. The space inside the A and the entire canvas outside the symbol must be absolutely transparent. Keep the actual right-diagonal interior genuinely semitransparent white, not solid gray. Do not add a background, plate, rounded square, checkerboard, glow, stroke, labels or other elements.
+Return one isolated high-resolution production PNG with clean alpha and matching unchanged symbol geometry.
+
+
+Opacity restoration experiment prompt
+Use case: precise-object-edit.
+Edit target: this cleaned AVEN white Fold icon, already isolated without any background.
+Change ONLY the opacity of the right descending diagonal ribbon face. It is the long strip between the top fold and the lower-right upturned flap. Make that entire descending diagonal truly translucent white: WHITE RGB with ALPHA 0.45 (45% opaque, 55% transparent). The wallpaper behind it must actually show through the PNG. DO NOT simulate transparency by coloring it gray. DO NOT leave this face opaque. Produce real semitransparency within the face, not just antialiasing along its edges.
+Keep the left rising face and the bottom-right upturned flap opaque white at 100% opacity. Keep exactly the same shape, satin styling, highlights, dimensions, clean edges, placement and scale. The empty background and triangular hole remain alpha 0 with no cast shadow, no plate, no container. Do not add any outlines, specks or shadows. No other changes. Transparent PNG with real partially transparent pixels throughout the right diagonal's interior.
+
+

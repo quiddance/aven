@@ -1,0 +1,6 @@
+module aven.mojom;
+
+interface Transparency {
+  SetStyle(string css, bool for_next_document);
+  SetPlayerAdFilteringForNextDocument(bool enabled);
+};

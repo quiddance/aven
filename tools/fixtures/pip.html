@@ -1,0 +1,85 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>pip-ready</title>
+<style>
+body { margin: 0; font: 16px system-ui; background: #18232c; color: white }
+button { position: absolute; top: 10px; width: 110px; height: 40px }
+video { position: absolute; top: 160px; width: 320px; height: 180px }
+#participants { padding-top: 120px }
+</style>
+<button style="left:0" onclick="playVideo()">Play video</button>
+<button style="left:120px" onclick="openDocument()">Document PiP</button>
+<button style="left:240px" onclick="joinMeeting()">Join meeting</button>
+<button style="left:360px" onclick="captureDevices()">Use devices</button>
+<button style="left:0;top:65px" onclick="document.title='meeting-muted'">Mute microphone</button>
+<button style="left:120px;top:65px" onclick="endMeeting()">Hang up</button>
+<button style="left:360px;top:65px" onclick="capture.getTracks().forEach(t=>t.stop());document.title='capture-stopped'">Stop devices</button>
+<button style="left:480px;top:65px" onclick="reportSize()">Report size</button>
+<button style="left:600px;top:65px" onclick="video.requestPictureInPicture()">Float video</button>
+<div id="participants">Aven participant fixture</div>
+<video id="video" playsinline></video>
+<input aria-label="Meeting chat" placeholder="Chat" oninput="document.title='chat-'+this.value" style="position:absolute;top:360px">
+<script>
+const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180;
+function reportSize() { document.title = 'pip-viewport:'+innerWidth+':'+innerHeight; }
+addEventListener('resize', () => { if(document.title.startsWith('pip-viewport:')) reportSize(); });
+const context = canvas.getContext('2d');
+video.addEventListener('pause', () => {
+  if (document.title === 'video-playing') document.title = 'video-paused';
+});
+setInterval(() => { context.fillStyle='#286ba0'; context.fillRect(0,0,320,180); context.fillStyle='white'; context.fillText('Aven video '+Date.now(),20,80); }, 50);
+let audio, oscillator, capture, peers = [];
+async function captureDevices() {
+  try { capture = await navigator.mediaDevices.getUserMedia({audio:true, video:true}); document.title = 'capture-ready'; }
+  catch(error) { document.title = 'capture-error:'+error; }
+}
+function stream() {
+  audio ??= new AudioContext(); audio.resume();
+  const destination = audio.createMediaStreamDestination();
+  oscillator = audio.createOscillator(); oscillator.connect(destination); oscillator.start();
+  return new MediaStream([...canvas.captureStream(20).getVideoTracks(), ...destination.stream.getAudioTracks()]);
+}
+async function playVideo() {
+  try {
+    const source = stream(), recorder = new MediaRecorder(source), chunks = [];
+    recorder.ondataavailable = event => chunks.push(event.data);
+    const stopped = new Promise(resolve => recorder.onstop = resolve);
+    recorder.start(); setTimeout(() => recorder.stop(), 500); await stopped;
+    video.src = URL.createObjectURL(new Blob(chunks, {type: recorder.mimeType}));
+    video.loop = true; await video.play();
+    source.getTracks().forEach(track => track.stop());
+    document.title = 'video-playing';
+  } catch (error) { document.title = 'pip-error:'+error; }
+}
+async function openDocument() {
+  try {
+    const pip = await documentPictureInPicture.requestWindow({width:400,height:300});
+    pip.document.body.textContent = 'Aven document PiP fixture';
+    pip.addEventListener('pagehide', () => document.title = 'document-closed');
+    document.title = 'document-open';
+  } catch (error) { document.title = 'pip-error:'+error; }
+}
+async function joinMeeting() {
+  try {
+    navigator.mediaSession.setActionHandler('togglemicrophone', () => document.title='meeting-native-muted');
+    navigator.mediaSession.setActionHandler('hangup', endMeeting);
+    video.pause(); video.removeAttribute('src'); video.load();
+    const sender = new RTCPeerConnection(), receiver = new RTCPeerConnection(); peers = [sender,receiver];
+    sender.onicecandidate = event => { if(event.candidate) receiver.addIceCandidate(event.candidate); };
+    receiver.onicecandidate = event => { if(event.candidate) sender.addIceCandidate(event.candidate); };
+    receiver.ontrack = event => { video.srcObject = event.streams[0]; video.play(); };
+    receiver.onconnectionstatechange = () => { if(receiver.connectionState==='connected') document.title='meeting-connected'; };
+    const source = stream(); source.getTracks().forEach(track => sender.addTrack(track, source));
+    await sender.setLocalDescription(await sender.createOffer());
+    await receiver.setRemoteDescription(sender.localDescription);
+    await receiver.setLocalDescription(await receiver.createAnswer());
+    await sender.setRemoteDescription(receiver.localDescription);
+  } catch (error) { document.title = 'pip-error:'+error; }
+}
+function endMeeting() {
+  peers.forEach(peer => peer.close()); video.pause();
+  navigator.mediaSession.setActionHandler('togglemicrophone', null);
+  navigator.mediaSession.setActionHandler('hangup', null);
+  document.title = 'meeting-ended';
+}
+</script>

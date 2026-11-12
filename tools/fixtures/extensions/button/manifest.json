@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Aven Button Fixture",
+  "version": "1.0",
+  "action": {
+    "default_title": "Aven Button Fixture",
+    "default_icon": "icon.png"
+  },
+  "background": {
+    "service_worker": "worker.js"
+  }
+}

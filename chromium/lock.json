@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "version": "158.0.8127.18",
+  "commit": "6449d9f9a6a906edff724b7b220199b3fde4615c",
+  "depot_tools_commit": "500126d6e351e4f0834b70f71b454ce5c3733c54",
+  "upstream": "https://chromium.googlesource.com/chromium/src.git",
+  "target": "arm64-mac"
+}

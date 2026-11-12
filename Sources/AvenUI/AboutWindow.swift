@@ -1,0 +1,166 @@
+import AppKit
+import AvenKit
+import SwiftUI
+
+@MainActor
+final class AboutWindowController: NSWindowController {
+    init(store: AvenStore) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 390), styleMask: [.titled, .closable],
+            backing: .buffered, defer: false)
+        window.title = "About Aven"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: AboutView(store: store))
+        super.init(window: window)
+        window.center()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Not used") }
+}
+
+struct AboutView: View {
+    @ObservedObject var store: AvenStore
+    @State private var acknowledgmentsPresented = false
+
+    var body: some View {
+        VStack(spacing: 20) {
+            VStack(spacing: 12) {
+                Image(nsImage: avenIcon(store.preferences.icon) ?? NSApp.applicationIconImage)
+                    .resizable().interpolation(.high).frame(width: 80, height: 80)
+                    .accessibilityHidden(true)
+                Text("Aven").font(.system(size: 23, weight: .bold))
+            }
+            VStack(spacing: 4) {
+                Text(
+                    "Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development")"
+                )
+                Text(
+                    store.engine.map { "Chromium Engine Version \($0.chromiumVersion)" }
+                        ?? "Chromium Engine Not Running · Interface Preview"
+                )
+                .foregroundStyle(.secondary)
+            }.textSelection(.enabled)
+            Text("Copyright © 2026 Aven LLC. All rights reserved.")
+                .textSelection(.enabled)
+            VStack(spacing: 8) {
+                Text("Powered by [Chromium](https://www.chromium.org/) and the work of the open source community.")
+                Button("Open Source Acknowledgments…") { acknowledgmentsPresented = true }
+                    .buttonStyle(.link)
+            }
+        }
+        .font(.system(size: 13))
+        .multilineTextAlignment(.center)
+        .padding(32)
+        .frame(width: 560)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $acknowledgmentsPresented) { AcknowledgmentsView(store: store) }
+        .environment(
+            \.openURL,
+            OpenURLAction { url in
+                if store.engine != nil {
+                    store.openProfileURL(url, profileID: store.space.profileID)
+                    return .handled
+                }
+                return .systemAction
+            })
+    }
+}
+
+private struct AcknowledgmentsView: View {
+    @ObservedObject var store: AvenStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("Open Source Acknowledgments").font(.title2.bold())
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    acknowledgment(
+                        "Chromium",
+                        text:
+                            "Aven’s browser engine and its third-party libraries. Copyright The Chromium Authors and contributors."
+                    ) {
+                        Text(
+                            "[Chromium Project](https://www.chromium.org/) · [Chromium License](https://chromium.googlesource.com/chromium/src/+/main/LICENSE)"
+                        )
+                        Link(
+                            "Third-Party Sources and Licenses",
+                            destination: URL(
+                                string: "https://chromium.googlesource.com/chromium/src/+/main/third_party/"
+                            )!)
+                    }
+                    acknowledgment(
+                        "Swift",
+                        text:
+                            "Swift language, standard library, and runtime. Apache License 2.0 with Runtime Library Exception."
+                    ) {
+                        Text("[Swift License](https://github.com/swiftlang/swift/blob/main/LICENSE.txt)")
+                    }
+                    acknowledgment(
+                        "SQLite", text: "Local browser data storage. Dedicated to the public domain by its authors."
+                    ) {
+                        Text("[SQLite Copyright and Public Domain Dedication](https://sqlite.org/copyright.html)")
+                    }
+                    acknowledgment(
+                        "Brave adblock-rust, EasyList & EasyPrivacy",
+                        text:
+                            "Content blocking uses Brave’s adblock-rust (MPL-2.0) and filter lists by The EasyList authors (CC BY-SA 3.0). Bundled notices also credit the blocker’s Rust dependencies."
+                    ) {
+                        Text(
+                            "[adblock-rust](https://github.com/brave/adblock-rust) · [The EasyList authors](https://easylist.to/) · [Filter List License](https://easylist.to/pages/licence.html)"
+                        )
+                        noticeLink("Content Blocking Notices", path: "ContentBlockingNotices.txt")
+                    }
+                    acknowledgment(
+                        "Zen Internet",
+                        text:
+                            "Bundled website transparency and cleanup styles. Copyright © 2025 Transparent Zen. MIT License."
+                    ) {
+                        Text(
+                            "[Zen Internet](https://github.com/sameerasw/zeninternet) · [Website Styles](https://github.com/sameerasw/my-internet)"
+                        )
+                        noticeLink(
+                            "Zen Internet License", path: "Aven_AvenKit.bundle/Resources/Zen-Internet-LICENSE.txt")
+                    }
+                    acknowledgment(
+                        "Apple Frameworks",
+                        text:
+                            "Aven’s native interface uses AppKit, SwiftUI, Foundation, Combine, and other macOS system frameworks provided by Apple."
+                    ) {
+                        Text("[Apple Developer Documentation](https://developer.apple.com/documentation/)")
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.buttonStyle(AvenButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .font(.system(size: 13))
+        .padding(24)
+        .frame(width: 560, height: 520)
+        .onExitCommand { dismiss() }
+    }
+
+    private func acknowledgment<Content: View>(
+        _ title: String, text: String, @ViewBuilder links: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            Text(text).foregroundStyle(.secondary)
+            links()
+        }
+    }
+
+    @ViewBuilder
+    private func noticeLink(_ title: String, path: String) -> some View {
+        if let url = Bundle.main.resourceURL?.appendingPathComponent(path),
+            FileManager.default.fileExists(atPath: url.path)
+        {
+            Button(title) { NSWorkspace.shared.open(url) }.buttonStyle(.link)
+        }
+    }
+}

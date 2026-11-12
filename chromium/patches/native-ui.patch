@@ -1,0 +1,887 @@
+--- a/chrome/browser/chrome_browser_main_mac.mm
++++ b/chrome/browser/chrome_browser_main_mac.mm
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/chrome_browser_main_mac.h"
++#include "aven_embedder/aven_engine.h"
++#include "chrome/browser/chrome_browser_main_extra_parts.h"
+ 
+ #import <Cocoa/Cocoa.h>
+ 
+@@ -75,7 +77,15 @@
+ ChromeBrowserMainPartsMac::ChromeBrowserMainPartsMac(bool is_integration_test,
+                                                      StartupData* startup_data)
+     : ChromeBrowserMainPartsPosix(is_integration_test, startup_data),
+-      code_sign_clone_manager_(GetBundlePath(), GetMainExecutableName()) {}
++      code_sign_clone_manager_(GetBundlePath(), GetMainExecutableName()) {
++  if (!is_integration_test) {
++    auto* command = base::CommandLine::ForCurrentProcess();
++    command->AppendSwitch(switches::kNoFirstRun);
++    command->AppendSwitch(switches::kNoDefaultBrowserCheck);
++    command->AppendSwitch(switches::kNoStartupWindow);
++    AddParts(CreateAvenNativeExtraParts());
++  }
++}
+ 
+ ChromeBrowserMainPartsMac::~ChromeBrowserMainPartsMac() = default;
+ 
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1800,11 +1800,22 @@
+   }
+ 
+   if (is_mac) {
++    deps += [ "//aven_embedder:transparency_mojom" ]
++    libs = [ rebase_path("//aven_embedder/libaven_adblock.dylib", root_build_dir) ]
+     sources += [
+       "app_controller_mac.mm",
+       "browser_process_platform_part_mac.mm",
+       "chrome_browser_application_mac.mm",
+       "chrome_browser_main_mac.mm",
++      "//aven_embedder/aven_content_blocking.h",
++      "//aven_embedder/aven_content_blocking.mm",
++      "//aven_embedder/aven_extensions.h",
++      "//aven_embedder/aven_extensions.mm",
++      "//aven_embedder/aven_engine.h",
++      "//aven_embedder/aven_engine.mm",
++      "//aven_embedder/aven_floating_popup.h",
++      "//aven_embedder/aven_floating_popup.mm",
++      "//aven_embedder/AvenBridge.h",
+       "file_select_helper_mac.mm",
+       "fullscreen_mac.mm",
+       "global_keyboard_shortcuts_mac.mm",
+--- a/chrome/app/theme/chromium/BRANDING
++++ b/chrome/app/theme/chromium/BRANDING
+@@ -1,10 +1,10 @@
+ COMPANY_FULLNAME=The Chromium Authors
+ COMPANY_SHORTNAME=The Chromium Authors
+-PRODUCT_FULLNAME=Chromium
+-PRODUCT_SHORTNAME=Chromium
+-PRODUCT_INSTALLER_FULLNAME=Chromium Installer
+-PRODUCT_INSTALLER_SHORTNAME=Chromium Installer
++PRODUCT_FULLNAME=Aven
++PRODUCT_SHORTNAME=Aven
++PRODUCT_INSTALLER_FULLNAME=Aven Installer
++PRODUCT_INSTALLER_SHORTNAME=Aven Installer
+ COPYRIGHT=Copyright @LASTCHANGE_YEAR@ The Chromium Authors. All rights reserved.
+-MAC_BUNDLE_ID=org.chromium.Chromium
+-MAC_CREATOR_CODE=Cr24
++MAC_BUNDLE_ID=dev.aven.browser
++MAC_CREATOR_CODE=Aven
+ MAC_TEAM_ID=
+--- a/chrome/browser/chrome_browser_application_mac.mm
++++ b/chrome/browser/chrome_browser_application_mac.mm
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #import "chrome/browser/chrome_browser_application_mac.h"
++#include "aven_embedder/aven_engine.h"
+ 
+ #include <Carbon/Carbon.h>  // for <HIToolbox/Events.h>
+ 
+@@ -316,6 +317,7 @@
+ // NSApplication event loop, so final post- MessageLoop::Run() work is done
+ // before exiting.
+ - (void)terminate:(id)sender {
++  if (AvenRequestApplicationTermination()) return;
+   [AppController.sharedController tryToTerminateApplication];
+   // Return, don't exit. The application is responsible for exiting on its own.
+ }
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #import "chrome/browser/app_controller_mac.h"
++#include "aven_embedder/aven_engine.h"
+ 
+ #include <AppKit/AppKit.h>
+ #include <dispatch/dispatch.h>
+@@ -1856,6 +1857,7 @@
+   // to prevent AppKit from doing anything.
+   if (browser_shutdown::IsTryingToQuit())
+     return NO;
++  if (AvenHandleApplicationReopen()) return NO;
+ 
+   // Bring all browser windows to the front. Specifically, this brings them in
+   // front of any app windows. FocusWindowSet will also unminimize the most
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -2060,6 +2060,7 @@
+ }
+ 
+ - (void)application:(NSApplication*)sender openURLs:(NSArray<NSURL*>*)urls {
++  if (AvenHandleOpenURLs(urls)) return;
+   StartupTabs startupTabs;
+   for (NSURL* url in urls) {
+     // Handle the google-chrome:// scheme (and chromium://).
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -4,4 +4,9 @@
+ 
+ #include "chrome/browser/chrome_content_browser_client.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#include "aven_embedder/aven_content_blocking.h"
++#endif
++
+ #include <algorithm>
+@@ -5782,4 +5786,7 @@
+ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForNavigation(registry);
++#if BUILDFLAG(IS_MAC)
++  AvenAddNavigationThrottle(registry);
++#endif
+ }
+@@ -6950,6 +6958,10 @@
+     bool is_for_network_service) {
++#if BUILDFLAG(IS_MAC)
++  if (frame && is_for_network_service)
++    AvenProxyContentBlockingFactory(frame, factory_builder);
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   auto* web_request_api =
+       extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
+           browser_context);
+ 
+@@ -7549,6 +7561,11 @@
+     mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) {
+   CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+ 
++#if BUILDFLAG(IS_MAC)
++  if (AvenIsLinkPreview(web_contents_getter.Run()))
++    return false;
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+     BUILDFLAG(IS_WIN)
+   // Handle the google-chrome:// scheme (and chromium://).
+--- a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
++++ b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
+@@ -5,6 +5,8 @@
+ #include "chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.h"
+ 
+ #include <utility>
++
++#include "aven_embedder/aven_engine.h"
+ 
+ #include "base/compiler_specific.h"
+ #include "base/mac/mac_util.h"
+@@ -78,12 +80,15 @@
+   views::Widget* widget = views::Widget::GetTopLevelWidgetForNativeView(
+       source_web_contents_->GetNativeView());
+ 
+-  if (!widget || headless::IsHeadlessMode()) {
++  if (headless::IsHeadlessMode() || !parent_view_.window ||
++      (!widget && !AvenOwnsWebContents(source_web_contents_))) {
+     return;
+   }
+ 
+-  menu_controller_delegate_ = [[MenuControllerCocoaDelegateImpl alloc]
+-      initWithParams:MenuControllerParamsForWidget(widget)];
++  if (widget) {
++    menu_controller_delegate_ = [[MenuControllerCocoaDelegateImpl alloc]
++        initWithParams:MenuControllerParamsForWidget(widget)];
++  }
+   menu_controller_ =
+       [[MenuControllerCocoa alloc] initWithModel:&menu_model_
+                                    isContextMenu:YES
+@@ -97,7 +102,14 @@
+ 
++  if (AvenOwnsWebContents(source_web_contents_)) {
++    menu_controller_.menu.allowsContextMenuPlugIns = NO;
++    if (@available(macOS 15.2, *))
++      menu_controller_.menu.automaticallyInsertsWritingToolsItems = NO;
++  }
++
+   ui::ShowContextMenu(menu_controller_.menu, clickEvent, parent_view_,
+                       /*allow_nested_tasks=*/true,
+-                      views::ElementTrackerViews::GetContextForWidget(widget));
++                      widget ? views::ElementTrackerViews::GetContextForWidget(widget)
++                             : ui::ElementContext());
+ }
+ 
+ void RenderViewContextMenuMacCocoa::CancelToolkitMenu() {
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -38,6 +38,9 @@
+ #include "base/system/sys_info.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/app_mode/app_mode_utils.h"
+@@ -3478,6 +3481,9 @@
+ // Menu delegate functions -----------------------------------------------------
+ 
+ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
++#if BUILDFLAG(IS_MAC)
++  if (!AvenAllowsContextMenuCommand(source_web_contents_, id)) return false;
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   // Disable context menu in locked fullscreen mode to prevent users from
+   // exiting this mode (the menu is not really disabled as the user can still
+@@ -3892,6 +3898,9 @@
+ }
+ 
+ bool RenderViewContextMenu::IsCommandIdVisible(int id) const {
++#if BUILDFLAG(IS_MAC)
++  if (!AvenAllowsContextMenuCommand(source_web_contents_, id)) return false;
++#endif
+   if (ContextMenuMatcher::IsExtensionsCustomCommandId(id)) {
+     return extension_items_.IsCommandIdVisible(id);
+   }
+@@ -3914,6 +3923,9 @@
+ }
+ 
+ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
++#if BUILDFLAG(IS_MAC)
++  if (!AvenAllowsContextMenuCommand(source_web_contents_, id)) return;
++#endif
+   RenderViewContextMenuBase::ExecuteCommand(id, event_flags);
+   if (command_executed_) {
+     return;
+
+--- a/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
++++ b/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
+@@ -4,5 +4,6 @@
+ 
+ #include "chrome/browser/ui/views/permissions/permission_prompt_factory.h"
++#include "aven_embedder/aven_engine.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -315,5 +316,8 @@
+     content::WebContents* web_contents,
+     permissions::PermissionPrompt::Delegate* delegate) {
++  if (AvenOwnsWebContents(web_contents))
++    return AvenCreatePermissionPrompt(web_contents, delegate);
++
+   if (delegate->ShouldDropCurrentRequestIfCannotShowQuietly() &&
+       IsFullScreenMode(web_contents)) {
+     return nullptr;
+
+--- a/ui/accelerated_widget_mac/display_ca_layer_tree.mm
++++ b/ui/accelerated_widget_mac/display_ca_layer_tree.mm
+@@ -65,6 +65,13 @@
+ }
+ 
+ void DisplayCALayerTree::UpdateCALayerTree(gfx::CALayerParams ca_layer_params) {
++#if BUILDFLAG(IS_MAC)
++  // A host transfer can leave autoresizing at the previous viewport size.
++  {
++    ScopedCAActionDisabler disabler;
++    maybe_flipped_layer_.frame = root_layer_.bounds;
++  }
++#endif
+   // TODO(danakj): We should avoid lossy conversions to integer DIPs. The OS
+   // wants a floating point value.
+   gfx::Size dip_size = gfx::ToFlooredSize(gfx::ConvertSizeToDips(
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -23,5 +23,8 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include "chrome/browser/extensions/browser_extension_window_controller.h"
+ #include "chrome/browser/extensions/browser_window_util.h"
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
+@@ -724,7 +727,15 @@
+ bool ExtensionTabUtil::GetTabById(int tab_id,
+                                   content::BrowserContext* browser_context,
+                                   bool include_incognito,
+                                   WebContents** contents) {
++#if BUILDFLAG(IS_MAC)
++  // Aven supplies content-only lookups, not BrowserWindow metadata.
++  if (auto* tab = AvenFindExtensionTab(browser_context, tab_id)) {
++    if (contents)
++      *contents = tab;
++    return true;
++  }
++#endif
+   return GetTabById(tab_id, browser_context, include_incognito, nullptr,
+                     contents, nullptr);
+ }
+--- a/chrome/renderer/BUILD.gn
++++ b/chrome/renderer/BUILD.gn
+@@ -243,6 +243,14 @@
+     "//v8",
+   ]
+ 
++  if (is_mac) {
++    sources += [
++      "//aven_embedder/aven_transparency_renderer.cc",
++      "//aven_embedder/aven_transparency_renderer.h",
++    ]
++    deps += [ "//aven_embedder:transparency_mojom" ]
++  }
++
+   if (is_mac || is_win || is_linux || is_chromeos) {
+     deps += [ "//components/webapps/isolated_web_apps:scheme" ]
+   }
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -32,6 +32,9 @@
+ #include "base/values.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_transparency_renderer.h"
++#endif
+ #include "chrome/common/buildflags.h"
+ #include "chrome/common/channel_info.h"
+ #include "chrome/common/chrome_content_client.h"
+@@ -652,6 +655,9 @@
+ 
+ void ChromeContentRendererClient::RenderFrameCreated(
+     content::RenderFrame* render_frame) {
++#if BUILDFLAG(IS_MAC)
++  AvenInstallTransparencyObserver(render_frame);
++#endif
+   ChromeRenderFrameObserver* render_frame_observer =
+       new ChromeRenderFrameObserver(render_frame, web_cache_impl_.get());
+   service_manager::BinderRegistry* registry = render_frame_observer->registry();
+@@ -1489,6 +1495,9 @@
+ 
+ void ChromeContentRendererClient::RunScriptsAtDocumentStart(
+     content::RenderFrame* render_frame) {
++#if BUILDFLAG(IS_MAC)
++  AvenRunTransparencyAtDocumentStart(render_frame);
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   extensions::ExtensionsRendererClient::Get()->RunScriptsAtDocumentStart(
+       render_frame);
+--- a/chrome/browser/devtools/devtools_window.cc
++++ b/chrome/browser/devtools/devtools_window.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/devtools/devtools_window.h"
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -771,7 +776,12 @@
+     content::WebContents* inspected_web_contents,
+     const DevToolsToggleAction& action,
+     DevToolsOpenedByAction opened_by) {
+-  ToggleDevToolsWindow(inspected_web_contents, nullptr, true, action, "",
++  bool force_open = true;
++#if BUILDFLAG(IS_MAC)
++  force_open = !AvenOwnsWebContents(inspected_web_contents) ||
++               action.type() != DevToolsToggleAction::kToggle;
++#endif
++  ToggleDevToolsWindow(inspected_web_contents, nullptr, force_open, action, "",
+                        opened_by);
+ }
+ 
+@@ -1055,6 +1065,18 @@
+ 
+   OverrideAndSyncDevToolsRendererPrefs();
+ #else
++#if BUILDFLAG(IS_MAC)
++  if (is_docked_ && AvenOwnsWebContents(GetInspectedWebContents())) {
++    main_web_contents_->SetDelegate(this);
++    main_web_contents_->SetIgnoreZoomGestures(true);
++    AvenUpdateDevTools(GetInspectedWebContents());
++    main_web_contents_->SetInitialFocus();
++    PrefsTabHelper::CreateForWebContents(main_web_contents_);
++    OverrideAndSyncDevToolsRendererPrefs();
++    DoAction(action);
++    return;
++  }
++#endif
+   if (is_docked_) {
+     CHECK(can_dock_, base::NotFatalUntil::M161);
+     content::WebContents* inspected_web_contents = GetInspectedWebContents();
+@@ -1418,7 +1440,15 @@
+ #endif  // BUILDFLAG(IS_MAC)
+     DevtoolsUIController* devtools_ui_controller =
+         browser ? DevtoolsUIController::From(browser) : nullptr;
+-    if (!devtools_ui_controller || !devtools_ui_controller->CanDockDevtools()) {
++#if BUILDFLAG(IS_MAC)
++    if (AvenOwnsWebContents(inspected_web_contents)) {
++      can_dock = true;
++      if (DevToolsSettings::GetDockSide(profile) == devtools::DockSide::kNone)
++        DevToolsSettings(profile).Set("currentDockState", "\"bottom\"");
++    } else
++#endif
++        if (!devtools_ui_controller ||
++            !devtools_ui_controller->CanDockDevtools()) {
+       can_dock = false;
+     }
+   }
+@@ -1728,7 +1758,11 @@
+ #if BUILDFLAG(IS_ANDROID)
+   NOTIMPLEMENTED();
+ #else
+-  if (is_docked_ && GetInspectedBrowserWindow()) {
++  bool has_window = GetInspectedBrowserWindow() != nullptr;
++#if BUILDFLAG(IS_MAC)
++  has_window = has_window || AvenOwnsWebContents(GetInspectedWebContents());
++#endif
++  if (is_docked_ && has_window) {
+     main_web_contents_->Focus();
+   } else if (!is_docked_ && browser_ && !browser_->GetWindow()->IsActive()) {
+     browser_->GetWindow()->Activate();
+--- a/chrome/browser/devtools/devtools_window_views.cc
++++ b/chrome/browser/devtools/devtools_window_views.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/devtools/devtools_ui_controller.h"
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -131,6 +136,10 @@
+   if (!inspected_web_contents) {
+     return;
+   }
++#if BUILDFLAG(IS_MAC)
++  if (AvenUpdateDevTools(inspected_web_contents))
++    return;
++#endif
+   BrowserWindowInterface* inspected_browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+           inspected_web_contents);
+--- a/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
++++ b/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
+@@ -14,6 +14,10 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/devtools/chrome_devtools_session.h"
+ #include "chrome/browser/devtools/device/android_device_manager.h"
+@@ -315,6 +319,10 @@
+     return ChromeDevToolsManagerDelegate::kTypeApp;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (AvenOwnsWebContents(web_contents))
++    return DevToolsAgentHost::kTypePage;
++#endif
+   if (tabs::TabInterface::MaybeGetFromContents(web_contents)) {
+     return DevToolsAgentHost::kTypePage;
+   }
+@@ -551,6 +559,10 @@
+         std::move(inner_callback).Run(result);
+       },
+       std::move(callback));
++#if BUILDFLAG(IS_MAC)
++  if (AvenRequestDebuggingConnection(wrapped_callback))
++    return;
++#endif
+   Profile* profile = Profile::FromBrowserContext(GetDefaultBrowserContext());
+   ProfileBrowserCollection* collection =
+       profile ? ProfileBrowserCollection::GetForProfile(profile) : nullptr;
+
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+@@ -99,7 +99,10 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_floating_popup.h"
++#include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h"
++#include "ui/views/accessibility/view_accessibility.h"
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+ namespace {
+@@ -313,6 +316,13 @@
+ 
+   ~OverlayWindowWidgetDelegate() override = default;
+ 
++#if BUILDFLAG(IS_MAC)
++  // Mouse controls work without taking keyboard focus from the active app.
++  bool CanActivate() const override {
++    return AvenCanVideoPopupTakeKeyboardFocus();
++  }
++#endif
++
+   // views::WidgetDelegate:
+   std::unique_ptr<views::FrameView> CreateFrameView(
+       views::Widget* widget) override {
+@@ -368,6 +378,9 @@
+ #endif
+ 
+   overlay_window->Init(std::move(params));
++#if BUILDFLAG(IS_MAC)
++  overlay_window->SetActivationIndependence(true);
++#endif
+   overlay_window->OnRootViewReady();
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -515,9 +528,13 @@
+   int window_diff_width = work_area.right() - window_size.width();
+   int window_diff_height = work_area.bottom() - window_size.height();
+ 
++#if BUILDFLAG(IS_MAC)
++  const int buffer = kAvenFloatingPopupGap;
++#else
+   // Keep a margin distance of 2% the average of the two window size
+   // differences, keeping the margins consistent.
+   int buffer = (window_diff_width + window_diff_height) / 2 * 0.02;
++#endif
+ 
+   gfx::Point default_origin =
+       gfx::Point(window_diff_width - buffer, window_diff_height - buffer);
+@@ -690,9 +707,12 @@
+       break;
+   }
+ 
+-  // If the user interacts with the window using a mouse, stop the timer to
+-  // automatically hide the controls.
++  // Mouse interaction keeps controls visible until the pointer leaves.
++#if BUILDFLAG(IS_MAC)
++  hide_controls_timer_.Stop();
++#else
+   hide_controls_timer_.Reset();
++#endif
+ 
+   MaybeUpdateMeetsUserInteraction(*event);
+ 
+@@ -1121,6 +1141,20 @@
+                 PictureInPictureWindowManager::UiBehavior::kCloseWindowOnly);
+       },
+       base::Unretained(this)));
++
++#if BUILDFLAG(IS_MAC)
++  minimize_button->SetCallback(base::BindRepeating(
++      [](VideoOverlayWindowViews* overlay) {
++        AvenToggleFloatingPopupSize(overlay->GetNativeWindow());
++      },
++      base::Unretained(this)));
++  minimize_button->SetImageModel(
++      views::Button::STATE_NORMAL,
++      ui::ImageModel::FromVectorIcon(kFullscreenIcon, kColorPipWindowForeground,
++                                     16));
++  minimize_button->GetViewAccessibility().SetName(u"Expand or Restore");
++  minimize_button->SetTooltipText(u"Expand or Restore");
++#endif
+ 
+   auto back_to_tab_button =
+       std::make_unique<OverlayWindowBackToTabButton>(base::BindRepeating(
+@@ -1489,6 +1523,57 @@
+   gfx::Rect larger_window_bounds = gfx::Rect(GetBounds().size());
+   larger_window_bounds.Inset(-1);
+   controls_scrim_view_->SetBoundsRect(larger_window_bounds);
++#if BUILDFLAG(IS_MAC)
++  const int width = GetBounds().width();
++  const int height = GetBounds().height();
++  const int center = width / 2;
++  const int row_center =
++      height - kAvenFloatingPopupControlInset - kCenterButtonSize / 2;
++  minimize_button_->SetBounds(10, 8, 24, 24);
++  back_to_tab_button_->SetBounds(width - 64, 8, 24, 24);
++  close_controls_view_->SetBounds(width - 36, 8, 24, 24);
++  controls_top_scrim_view_->SetBounds(0, 0, width, 70);
++  controls_bottom_scrim_view_->SetBounds(0, height - 90, width, 90);
++  controls_scrim_view_->SetBackground(nullptr);
++  title_view_->SetSize(GetBounds().size());
++  favicon_view_->SetPosition({42, 8});
++  origin_->SetBounds(70, 8, std::max(0, width - 144), 24);
++
++  playback_controls_container_view_->SetSize(GetBounds().size());
++  vc_controls_container_view_->SetSize(GetBounds().size());
++  const bool conference = show_toggle_camera_button_ ||
++                          show_toggle_microphone_button_ || show_hang_up_button_;
++  playback_controls_container_view_->SetVisible(!conference);
++  vc_controls_container_view_->SetVisible(conference);
++  toggle_microphone_button_->SetVisible(show_toggle_microphone_button_);
++  toggle_camera_button_->SetVisible(show_toggle_camera_button_);
++  hang_up_button_->SetVisible(show_hang_up_button_);
++  toggle_microphone_button_->SetPosition(
++      {center - 54, row_center - toggle_microphone_button_->height() / 2});
++  toggle_camera_button_->SetPosition(
++      {center - 14, row_center - toggle_camera_button_->height() / 2});
++  hang_up_button_->SetPosition(
++      {center + 26, row_center - kCenterButtonSize / 2});
++
++  play_pause_controls_view_->SetPosition(
++      {center - kCenterButtonSize / 2, row_center - kCenterButtonSize / 2});
++  play_pause_controls_view_->SetVisible(show_play_pause_button_);
++  const int track_top = row_center - kActionButtonSize.height() / 2;
++  previous_track_controls_view_->SetPosition({center - 62, track_top});
++  next_track_controls_view_->SetPosition({center + 34, track_top});
++  previous_track_controls_view_->SetEnabled(show_previous_track_button_ ||
++                                           show_previous_slide_button_);
++  next_track_controls_view_->SetEnabled(show_next_track_button_ ||
++                                       show_next_slide_button_);
++  replay_10_seconds_button_->SetVisible(false);
++  forward_10_seconds_button_->SetVisible(false);
++  progress_view_->SetVisible(false);
++  timestamp_->SetVisible(false);
++  live_status_->SetVisible(false);
++  live_caption_button_->SetVisible(false);
++  if (toggle_mute_button_)
++    toggle_mute_button_->SetVisible(false);
++#else
+ 
+   WindowQuadrant quadrant = GetCurrentWindowQuadrant(GetBounds(), controller_);
+   close_controls_view_->SetPosition(GetBounds().size(), quadrant);
+@@ -1703,6 +1788,7 @@
+   replay_10_seconds_button_->SetVisible(!is_dragging_progress_bar && !is_live_);
+   forward_10_seconds_button_->SetVisible(!is_dragging_progress_bar &&
+                                          !is_live_);
++#endif  // BUILDFLAG(IS_MAC)
+ }
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -1744,6 +1830,9 @@
+ #endif
+ 
+   views::Widget::SetVisibleOnAllWorkspaces(true);
++#if BUILDFLAG(IS_MAC)
++  AvenInstallFloatingPopup(GetNativeWindow(), /*drag_over_content=*/true);
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   non_client_view()->frame_view()->UpdateWindowRoundedCorners();
+ #endif
+@@ -1770,8 +1859,10 @@
+     SetBounds(CalculateAndUpdateWindowBounds());
+   }
+ 
+-  // When the window is first shown, make the title and top controls
+-  // visible for a few seconds.
++  // When the window is first shown, disclose the source for untrusted media.
++#if BUILDFLAG(IS_MAC)
++  if (!IsTrustedForMediaPlayback())
++#endif
+   initial_title_hide_timer_.Start(
+       FROM_HERE, kTitleShowDuration,
+       // base::Unretained() is safe since the callback will not be called
+@@ -1818,6 +1909,9 @@
+ void VideoOverlayWindowViews::Hide() {
++#if BUILDFLAG(IS_MAC)
++  AvenRestoreFloatingPopup(GetNativeWindow());
++#endif
+   // If there is an existing overlay view, remove it now.
+   RemoveOverlayViewIfExists();
+   views::Widget::Hide();
+   if (fade_animator_) {
+     fade_animator_->CancelAndReset();
+@@ -2202,7 +2296,13 @@
+ 
+ void VideoOverlayWindowViews::CloseAndPauseIfAvailable() {
+   // Only pause the video if play/pause is available.
++#if BUILDFLAG(IS_MAC)
++  const bool should_pause_video = !show_toggle_camera_button_ &&
++                                 !show_toggle_microphone_button_ &&
++                                 !show_hang_up_button_;
++#else
+   const bool should_pause_video = !!show_play_pause_button_;
++#endif
+   PictureInPictureWindowManager::GetInstance()->ExitPictureInPictureViaWindowUi(
+       should_pause_video
+           ? PictureInPictureWindowManager::UiBehavior::kCloseWindowAndPauseVideo
+
+--- a/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc
++++ b/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h"
++
++#if defined(__APPLE__)
++#include "aven_embedder/aven_floating_popup.h"
++#endif
+ 
+ #include <memory>
+ 
+@@ -552,6 +556,12 @@
+ 
+ void PictureInPictureBrowserFrameView::AddedToWidget() {
+   widget_observation_.Observe(GetWidget());
++#if BUILDFLAG(IS_MAC)
++  if (GetBrowserView()->GetIsPictureInPictureType()) {
++    GetWidget()->SetActivationIndependence(true);
++    AvenInstallFloatingPopup(GetWidget()->GetNativeWindow());
++  }
++#endif
+   window_event_observer_ = std::make_unique<WindowEventObserver>(this);
+   child_dialog_observer_helper_ =
+       std::make_unique<PipChildDialogObserverHelper>(this);
+--- a/chrome/browser/password_manager/chrome_password_manager_client.cc
++++ b/chrome/browser/password_manager/chrome_password_manager_client.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/password_manager/chrome_password_manager_client.h"
++
++#include "aven_embedder/aven_engine.h"
+ 
+ #include <memory>
+ #include <optional>
+@@ -300,6 +302,12 @@
+ bool ChromePasswordManagerClient::IsFillingEnabled(
+     const url::Origin& origin,
+     base::optional_ref<const GURL> url) const {
++#if BUILDFLAG(IS_MAC)
++  if (AvenOwnsWebContents(web_contents()) &&
++      !AvenAllowsCredentialUse(web_contents(), origin)) {
++    return false;
++  }
++#endif
+   if (origin.opaque() &&
+       base::FeatureList::IsEnabled(
+           password_manager::features::kPasswordBlockOpaqueOrigins)) {
+@@ -406,6 +414,12 @@
+   save_update_password_message_delegate_.DisplaySaveUpdatePasswordPrompt(
+       web_contents(), std::move(form_to_save), update_password, this);
+ #else
++#if BUILDFLAG(IS_MAC)
++  if (AvenOwnsWebContents(web_contents())) {
++    return AvenOfferPasswordSave(web_contents(), std::move(form_to_save),
++                                 update_password);
++  }
++#endif
+   PasswordsClientUIDelegate* manage_passwords_ui_controller =
+       PasswordsClientUIDelegateFromWebContents(web_contents());
+   if (!manage_passwords_ui_controller) {
+@@ -1061,6 +1075,11 @@
+ 
+ password_manager::PasswordStoreInterface*
+ ChromePasswordManagerClient::GetAccountPasswordStore() const {
++#if BUILDFLAG(IS_MAC)
++  if (AvenOwnsWebContents(web_contents())) {
++    return nullptr;
++  }
++#endif
+   // Always use EXPLICIT_ACCESS as the password manager checks IsOffTheRecord
+   // itself when it shouldn't access the PasswordStore.
+   return AccountPasswordStoreFactory::GetForProfile(
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -1193,6 +1193,33 @@
+ 
+ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+   crash_reporter::InitializeCrashKeys();
++#if BUILDFLAG(IS_MAC) && !defined(BUILDING_CHROME_RENDERER)
++  auto* aven_command_line = base::CommandLine::ForCurrentProcess();
++  if (!aven_command_line->HasSwitch(switches::kProcessType)) {
++    // Aven uses local Autofill and Apple Translation, without Chromium AI Mode.
++    std::string disabled_features =
++        aven_command_line->GetSwitchValueASCII("disable-features");
++    if (!disabled_features.empty()) {
++      disabled_features += ",";
++    }
++    disabled_features +=
++        "AutofillServerCommunication,AutofillAiWithDataSchema,"
++        "AutofillActorMode,AutofillAtMemory,"
++        "AutofillPersonalizationAndTrustPasswordSurvey,"
++        "AutofillShowGmailOtpSuggestions,GmailOtpRetrievalService,"
++        "AimEnabled,TranslateRankerQuery,TranslateRankerEnforcement";
++    aven_command_line->AppendSwitchASCII("disable-features",
++                                         disabled_features);
++    aven_command_line->AppendSwitch("disable-sync");
++    // Keep component downloads, but omit optional component event pings.
++    std::string component_options =
++        aven_command_line->GetSwitchValueASCII("component-updater");
++    if (!component_options.empty())
++      component_options += ",";
++    aven_command_line->AppendSwitchASCII("component-updater",
++                                         component_options + "disable-pings");
++  }
++#endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+   ash::BootTimesRecorder::Get()->SaveChromeMainStats();
+
+--- a/components/network_time/network_time_tracker.cc
++++ b/components/network_time/network_time_tracker.cc
+@@ -115,7 +115,7 @@
+ };
+ constexpr base::FeatureParam<NetworkTimeTracker::FetchBehavior> kFetchBehavior{
+     &kNetworkTimeServiceQuerying, "FetchBehavior",
+-    NetworkTimeTracker::FETCHES_IN_BACKGROUND_AND_ON_DEMAND,
++    NetworkTimeTracker::FETCHES_ON_DEMAND_ONLY,
+     &kFetchBehaviorOptions};
+ 
+ // Number of time measurements performed in a given network time calculation.
+--- a/chrome/browser/devtools/remote_debugging_server.cc
++++ b/chrome/browser/devtools/remote_debugging_server.cc
+@@ -165,7 +165,7 @@
+         RemoteDebuggingServer::NotStartedReason::kDisabledByPolicy);
+   }
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
++#if BUILDFLAG(GOOGLE_CHROME_BRANDING) || BUILDFLAG(IS_MAC)
+   constexpr bool default_user_data_dir_check_enabled = true;
+ #else
+   const bool default_user_data_dir_check_enabled =
+--- a/components/blocked_content/popup_blocker.cc
++++ b/components/blocked_content/popup_blocker.cc
+@@ -130,8 +130,16 @@
+ 
+   // Check |popup_blocker| first since it is cheaper than ShouldBlockPopup().
+   auto* popup_blocker = PopupBlockerTabHelper::FromWebContents(web_contents);
+-  if (!popup_blocker)
++  if (!popup_blocker) {
++    // Native Aven tabs attach the abusive-site observer without TabInterface.
++    if (SafeBrowsingTriggeredPopupBlocker::FromWebContents(web_contents) &&
++        ShouldBlockPopup(web_contents, opener_url,
++                         delegate->GetOriginalUserGesture(), open_url_params,
++                         settings_map) == PopupBlockType::kAbusive) {
++      return nullptr;
++    }
+     return delegate;
++  }
+ 
+   PopupBlockType block_type = ShouldBlockPopup(
+       web_contents, opener_url, delegate->GetOriginalUserGesture(),
+--- a/third_party/blink/renderer/core/exported/web_view_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
+@@ -1570,10 +1570,17 @@
+ 
+ void WebViewImpl::SetMouseOverURL(const KURL& url) {
+   mouse_over_url_ = url;
++#if BUILDFLAG(IS_MAC)
++  // Aven uses target URL notifications to preview links under the pointer.
++  UpdateTargetURL(mouse_over_url_, KURL());
++#else
+   UpdateTargetURL(mouse_over_url_, focus_url_);
++#endif
+ }
+ 
+ void WebViewImpl::SetKeyboardFocusURL(const KURL& url) {
+   focus_url_ = url;
++#if !BUILDFLAG(IS_MAC)
+   UpdateTargetURL(focus_url_, mouse_over_url_);
++#endif
+ }
+diff --git a/components/search_engines/template_url_prepopulate_data_resolver.cc b/components/search_engines/template_url_prepopulate_data_resolver.cc
+--- a/components/search_engines/template_url_prepopulate_data_resolver.cc
++++ b/components/search_engines/template_url_prepopulate_data_resolver.cc
+@@ -67,6 +67,9 @@
+ }
+ 
+ std::unique_ptr<TemplateURLData> Resolver::GetFallbackSearch() const {
++  if (auto engine = GetEngineFromFullList(u"duckduckgo.com")) {
++    return engine;
++  }
+   return TemplateURLPrepopulateData::GetPrepopulatedFallbackSearch(
+       profile_prefs_.get(),
+       regional_capabilities_->GetRegionalPrepopulatedEngines());

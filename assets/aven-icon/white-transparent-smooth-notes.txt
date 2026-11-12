@@ -1,0 +1,31 @@
+Aven Fold / White Transparent / Smooth Surface
+Date: 2026-11-08
+Source PNG SHA-256: e04ecc8fdc76c252b69b479fb28075d3f883005bcc6dd89eaffdef7111d6de6c
+Delivered PNG SHA-256: 5a1377fedc01e2dfa6192451b9ea8b7f0776b3a08a6ecd89d309d7d2868b7e1d
+Tool: built-in image-generation tool; native sips/iconutil packaging.
+User request: remove cloudy surface texture from the semitransparent right diagonal, preserving the existing white Fold shape and style.
+Inputs: existing Aven artwork assets/aven-icon/fold/white-transparent.png from this chat; user-supplied crop codex-clipboard-836d199a-33c7-4666-9009-a0bc1d9b1a59.png identifying the surface issue. Only the full existing Aven icon was supplied to the image-generation tool. No proprietary third-party artwork, binary-analysis output, REA result, or implementation extract was used in this edit.
+
+Selected generated artifact: exec-973728dc-e15a-4ab2-94db-615597733866.png
+Intermediate surface pass exec-5b468b7c-925b-4ab3-8b6d-a38eee0273e4.png was rejected because it made the right diagonal opaque; the selected second pass restores partial opacity.
+Deliverables: fold/white-transparent-smooth.png and fold/white-transparent-smooth.icns. Previous icon files are preserved. No application code or runtime picker changes.
+Validation: native PNG inspection for actual background/face alpha; compare surface variation within the same interior region after removing a smooth lighting gradient. The selected result has lower irregular variation than the previous version. A generated raster is not an exact vector reconstruction. Installed Dock rendering remains unchecked.
+
+Surface correction prompt
+Use case: precise-object-edit.
+Edit target: the supplied FULL Aven Fold white transparent app icon. This is a surface correction, NOT a redesign.
+
+The right DESCENDING DIAGONAL face currently looks cloudy and mottled. Replace its noisy texture with a perfectly SMOOTH, CLEAN, EVEN SATIN SURFACE. Remove all cloudiness, blotches, grain, smoky patches, dither and irregular alpha. This face must be white with CONSISTENT TRUE ALPHA around 50 percent across its broad interior. Use a single calm continuous tone, with at most one extremely subtle smooth directional lighting gradient close to its top fold. NO mottled light and dark spots. The background behind the ribbon must show through evenly. Do not simulate translucency with opaque gray. Alpha within this face must be genuinely partially transparent and spatially smooth.
+
+Preserve the exact current silhouette, leg widths, diagonal angles, rounded ends, top fold, curved dividing boundaries, open triangle and lower-right upturned flap. Keep the ascending left face and upturned front flap opaque white with their smooth gentle modeling. Keep the current symbol scale and placement on the square canvas. No tile, backdrop or shadow. Background and inner negative space are true alpha zero. Remove stray detached pixels around the edges as part of the same cleanup. Maintain clean precise smoothly antialiased contours. No new elements, labels, text, outlines, glow, crossbar or any blue tint.
+
+Deliver a single square transparent PNG of the SAME white folded A with an even, smooth, semitransparent right diagonal. The dominant requirement is to remove cloudy surface noise WITHOUT changing shape or making that face opaque.
+
+Opacity restoration prompt
+Use case: precise-object-edit.
+Edit target is the provided Aven white Fold icon. The right descending diagonal now has the desired SMOOTH EVEN SATIN shading, but its opacity is too high.
+Change ONLY THE ALPHA OF THAT FACE: its entire interior must be a uniformly semitransparent white ribbon, 50% opacity (alpha 0.50). Preserve the smooth surface color and gentle continuous lighting of the supplied image. Uniform even opacity, NO cloudy mottling, NO smoky patches, NO noise, NO irregular translucent spots. Do not render the face as solid pale gray: pixels throughout its interior must actually have alpha close to 0.50.
+This right face starts at the curved fold near the top apex and descends toward the lower-right white flap. Keep the two front faces (left ascending strip and lower-right flap) 100% opaque white. Background and inside triangular opening remain fully transparent.
+Keep all geometry, silhouette, leg width, round tips, fold curves, face borders, scale, alignment and composition unchanged. No shadows outside the ribbon, no halo, no extra pixels around silhouette. One transparent PNG, no background plate or mockup. This is a matching icon correction, not a new design.
+CRITICAL: smooth continuous satin surface AND actual uniform 50% alpha through the diagonal interior. No speckle texture or cloud effect.
+

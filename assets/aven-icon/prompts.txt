@@ -1,0 +1,42 @@
+Generated with the built-in image-generation tool.
+
+Selected direction: 02 / Fold. Colorways share a folded-ribbon A.
+
+Round 2: Ivory master
+
+Use case: logo-brand.
+Input image: reference sheet showing three icon concepts. Use ONLY THE MIDDLE "02 / FOLD" icon as the design reference. Ignore both other icons and all text.
+Create ONE final production app icon for Aven, a native macOS browser. The selected identity is the cobalt folded A on warm ivory.
+Reproduce and refine the MIDDLE icon's exact distinctive ribbon geometry: broad cobalt strip ascends diagonally from lower-left round tip to a softly curved apex, folds over to form a darker blue right leg descending to lower-right; at bottom right the ribbon folds upwards and outwards into a short periwinkle flap pointing to the right. Open triangular counter, NO crossbar. The identity is one continuous folded ribbon with only three broad faces. Keep it robust and calm with rounded ends. A few carefully restrained soft shadows convey the fold. Satin material, NOT shiny plastic, NOT chrome, NOT glass. Keep the same proportions as the reference. Do not redesign it into an ordinary letter A or chevron. No outlines.
+Colorway IVORY: softly shaded warm ivory rounded-square tile, electric cobalt front face, deeper ultramarine descending face, light periwinkle upturned flap. Strong clean contrast.
+Output specification: square 1024x1024 image, one straight-on icon centered. macOS rounded-square tile occupies about 824x824 pixels, evenly inset about 100 pixels on all sides; smooth continuous corners about 180px radius. TRANSPARENT pixels everywhere outside the tile, with only a restrained soft grounding shadow. Main ribbon about 610px wide and 590px tall, optically centered within the tile with comfortable internal margins. This is an actual icon asset, no contact sheet, no presentation background, no labels or wordmark, no small copies, no devices, no mockup, no perspective. Sharp polished edges and subtly tactile native macOS icon quality.
+
+Round 3: alternative colorways
+
+MIDNIGHT
+Use case: precise-object-edit / logo-brand.
+Input image is the APPROVED AVEN FOLD app-icon master. Create a matching alternative colorway of this SAME icon. Change COLORS ONLY. Strictly preserve the folded-ribbon silhouette, the width and angle of both legs, all three faces, the upturned flap at lower right, exact positioning, corner radii, size, canvas, and transparent outer margins. No new shapes, no crossbar, no outline, no logo redesign. Keep existing restrained satin material and softly shaded native macOS tile. The icon must remain easily readable at small Dock sizes. Transparent pixels outside the tile; clean alpha edge, remove any stray isolated halo specks beyond the immediate soft shadow. One isolated square production icon, no text, no labels, no other objects.
+MIDNIGHT colorway: tile is deep near-black charcoal navy (#191E2D), slightly lighter at upper left, no bright rim. Main ascending ribbon face is luminous soft cornflower periwinkle (#8297FF), descending face is rich mid cobalt (#3C59C8), upturned flap is pale icy lavender (#BBC8FF). Keep all three ribbon faces clearly separated from the dark tile. Subtle restrained lighting, no glow. Elegant dark appearance.
+
+COBALT
+Use case: precise-object-edit / logo-brand.
+Input image is the APPROVED AVEN FOLD app-icon master. Create a matching alternative colorway of this SAME icon. Change COLORS ONLY. Strictly preserve the folded-ribbon silhouette, the width and angle of both legs, all three faces, the upturned flap at lower right, exact positioning, corner radii, size, canvas, and transparent outer margins. No new shapes, no crossbar, no outline, no logo redesign. Keep existing restrained satin material and softly shaded native macOS tile. The icon must remain easily readable at small Dock sizes. Transparent pixels outside the tile; clean alpha edge, remove any stray isolated halo specks beyond the immediate soft shadow. One isolated square production icon, no text, no labels, no other objects.
+COBALT colorway: tile is saturated rich cobalt blue (#1945D8), subtly darker toward the bottom. Ribbon front face is warm porcelain white (#F7F4EC), descending face is soft cool pale blue (#B3C6EF), upturned flap is nearly white ice (#E3EDFF). Clear separated faces with subtle shading, not metallic. Strong bright blue Dock presence, crisp ivory ribbon.
+
+EMBER
+Use case: precise-object-edit / logo-brand.
+Input image is the APPROVED AVEN FOLD app-icon master. Create a matching alternative colorway of this SAME icon. Change COLORS ONLY. Strictly preserve the folded-ribbon silhouette, the width and angle of both legs, all three faces, the upturned flap at lower right, exact positioning, corner radii, size, canvas, and transparent outer margins. No new shapes, no crossbar, no outline, no logo redesign. Keep existing restrained satin material and softly shaded native macOS tile. The icon must remain easily readable at small Dock sizes. Transparent pixels outside the tile; clean alpha edge, remove any stray isolated halo specks beyond the immediate soft shadow. One isolated square production icon, no text, no labels, no other objects.
+EMBER colorway: tile is rich warm burnt coral vermilion (#E95638), subtly darker toward the bottom. Ribbon front face is pale warm ivory (#FFF0D6), descending face is muted warm peach (#EFB58E), upturned flap is pale butter cream (#FFE2AD). Same geometry, no different ribbon pose. Warm expressive browser personality with disciplined color and soft satin material.
+
+Round 1: three icon directions
+
+Use case: logo-brand.
+Create a polished app-icon exploration contact sheet for AVEN, a new native macOS web browser. This is an ICON DESIGN STUDY, not a brand deck or website. Explore original symbols with the approachable, expressive feeling of a creative browser. Do not reproduce the reference browser's logo.
+
+Canvas: wide 1536x1024 light warm gray presentation background, three equally spaced columns, generous margins. Each column has one large front-facing macOS rounded-square icon at identical size, a small exact label beneath it, and a much smaller identical version showing its readability. No other text, no devices or perspective.
+
+Column 1 label "01 / OPEN A". An original flowing open A glyph: a broad cream ribbon rises from the lower left into a soft rounded asymmetric arch and descends toward lower right; one short curved crossing stroke implies a path through it. Confident, nearly flat silhouette with carefully controlled soft dimensional shading. Rich warm vermilion icon tile, cream main glyph with a little peach shading. Welcoming, fluid, memorable, legible. An A transformed into a passage rather than typeset lettering.
+Column 2 label "02 / FOLD". An original sculptural folded ribbon forming an abstract A / inverted V with an open center, one end folding sideways like a browser tab. Broad and simple with only two visible facets. Pale warm ivory tile; ribbon in saturated cobalt blue with one pale periwinkle facet. Elegant soft material, subtle depth, no chrome or glass. Keep the mark unmistakably unlike the reference browser's multicolor A.
+Column 3 label "03 / PORTAL". An original broad rounded arch with a deliberate diagonal opening at its bottom right, like a window opening onto the web, suggesting a lowercase a without drawing a literal letter. Pale butter yellow symbol against a rich midnight indigo tile. A monolithic almost-flat mark with very subtle edge light, bold and distinctive.
+
+All three: premium native macOS app icon craft, straight-on square framing, rounded-square containers with consistent proportions, optical centering, strong silhouettes, readable at 32px, restrained tactile depth, no extra symbols, no globes, no compass needles, no sparkles, no arrows, no illustration, no tiny details, no gradients across a rainbow, no fake interface. Balanced whitespace between columns. Exact labels only.

@@ -1,0 +1,59 @@
+import AppKit
+import AvenKit
+import Quartz
+import SwiftUI
+
+struct DownloadPreview: View {
+    @ObservedObject var store: AvenStore
+    @ObservedObject var downloads: DownloadStore
+    let media: Bool
+    var body: some View {
+        VStack(spacing: 0) {
+            if let item = downloads.selection {
+                HStack(spacing: 10) {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: item.path)).resizable().scaledToFit().frame(width: 20, height: 24)
+                    Text(item.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if item.previewURL != nil {
+                        Button { store.downloadAction("reveal", item: item) } label: {
+                            Image(systemName: "magnifyingglass")
+                        }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Show in Finder").accessibilityLabel("Show Previewed File in Finder")
+                    }
+                }.padding(.horizontal, 16).frame(height: 48)
+                Divider()
+                if let url = item.previewURL {
+                    FilePreview(url: url).id(url).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel("Preview of \(item.name)")
+                } else if item.blocked {
+                    ContentUnavailableView("Preview Unavailable", systemImage: "exclamationmark.shield", description: Text("Chromium blocked this download."))
+                } else if item.state == .running {
+                    VStack(spacing: 12) {
+                        ProgressView(value: item.progress).frame(maxWidth: 200)
+                        Text(item.paused ? "Download paused" : "Downloading…").foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView("Preview Unavailable", systemImage: "doc", description: Text(item.state == .complete ? "This file is no longer available." : "The download has not completed."))
+                }
+            } else {
+                ContentUnavailableView(media ? "Select Media" : "Select a Download", systemImage: media ? "photo.on.rectangle" : "doc.viewfinder", description: Text("Choose an item to preview it here."))
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct FilePreview: NSViewRepresentable {
+    let url: URL
+    func makeNSView(context: Context) -> QLPreviewView {
+        let view = QLPreviewView(frame: .zero, style: .normal)!
+        view.identifier = NSUserInterfaceItemIdentifier("AvenFilePreview")
+        view.autostarts = false
+        view.shouldCloseWithWindow = false
+        view.previewItem = url as NSURL
+        return view
+    }
+    func updateNSView(_ view: QLPreviewView, context: Context) {}
+    static func dismantleNSView(_ view: QLPreviewView, coordinator: ()) { view.close() }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: QLPreviewView, context: Context) -> CGSize? {
+        CGSize(width: max(0, proposal.width ?? 0), height: max(0, proposal.height ?? 0))
+    }
+}

@@ -1,0 +1,27 @@
+import AvenKit
+import SwiftUI
+
+struct StyleUpdateControls: View {
+    @ObservedObject var updates: SiteStyleUpdates
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Group {
+                    if updates.updating {
+                        Text("Updating styles…")
+                    } else if let date = updates.lastChecked {
+                        Text("Checked \(date.formatted(date: .abbreviated, time: .shortened))")
+                    } else {
+                        Text("Community styles")
+                    }
+                }.foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button("Update now") { Task { await updates.check(force: true) } }
+                    .disabled(updates.updating).accessibilityLabel("Update site styles now")
+                    .help("Download and apply community CSS from GitHub")
+            }
+            if let error = updates.updateError { Text(error).foregroundStyle(.secondary) }
+        }.font(.system(size: 10)).fixedSize(horizontal: false, vertical: true)
+    }
+}
