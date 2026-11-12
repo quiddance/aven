@@ -1,7 +1,8 @@
 import AppKit
 import AvenBridge
+import AvenCore
 
-public enum LinkPresentation: Equatable { case glance, quickView }
+public typealias LinkPresentation = AvenCore.LinkPresentation
 
 public enum ExtensionPage: String {
     case webStore = "https://chromewebstore.google.com/"
@@ -67,36 +68,23 @@ extension AvenStore {
         workspace.profiles[index].preferences = next; persist()
     }
     public func createProfile(_ name: String, icon: String? = nil) -> UUID? {
-        guard !isPrivate else { return nil }
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, icon == nil || icon?.count == 1 else { return nil }
-        let profile = AvenProfile(name: name, icon: icon)
-        workspace.profiles.append(profile)
-        engine?.observeDownloads(forProfiles: [profile.id.uuidString]); refreshProfileSettings(profile.id); persist()
+        guard let profile = applyWorkspace({ $0.addProfile(name: name, icon: icon, isPrivate: isPrivate) })
+        else { return nil }
+        engine?.observeDownloads(forProfiles: [profile.id.uuidString])
+        refreshProfileSettings(profile.id)
+        persist()
         return profile.id
     }
     public func renameProfile(_ id: UUID, name: String) {
         editProfile(id, name: name, icon: workspace.profiles.first { $0.id == id }?.icon)
     }
     public func editProfile(_ id: UUID, name: String, icon: String?) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, icon == nil || icon?.count == 1,
-            let index = workspace.profiles.firstIndex(where: { $0.id == id })
-        else { return }
-        workspace.profiles[index].name = name
-        workspace.profiles[index].icon = icon
-        persist()
+        if applyWorkspace({ $0.editProfile(id, name: name, icon: icon) }) { persist() }
     }
     public func removeProfile(_ id: UUID) -> Bool {
-        guard !profilesImporting.contains(id), workspace.profiles.count > 1,
-            !workspace.spaces.contains(where: { $0.profileID == id }),
-            !workspace.spaces.contains(where: { $0.tabs.contains { $0.profileID == id } }),
-            !(workspace.glances ?? []).contains(where: { $0.profileID == id }),
-            !(workspace.archivedTabs ?? []).contains(where: { $0.profileID == id })
-        else { return false }
-        workspace.profiles.removeAll { $0.id == id }
-        workspace.websiteProfiles = workspace.websiteProfiles?.filter { $0.value != id }
-        if workspace.websiteProfiles?.isEmpty == true { workspace.websiteProfiles = nil }
+        guard applyWorkspace({ $0.removeProfile(id, isImporting: profilesImporting.contains(id)) }) else {
+            return false
+        }
         persist()
         return true
     }
@@ -151,16 +139,11 @@ extension AvenStore {
         _ url: URL, opener id: UUID, modifiers: NSEvent.ModifierFlags, fromContextMenu: Bool = false,
         opensNewPage: Bool = false
     ) -> LinkPresentation? {
-        guard !fromContextMenu, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
-            return nil
-        }
         let flags = modifiers.intersection(ShortcutBinding.modifierMask)
-        if preferences.glanceModifierClick && flags.isSuperset(of: [.command, .option]) { return .glance }
-        if preferences.quickViewShiftClick && flags == .shift { return .quickView }
-        if preferences.quickViewPinnedLinks, let tab = tab(id), tab.pinned, opensNewPage, flags.isEmpty {
-            return .quickView
-        }
-        return nil
+        return preferences.linkPresentation(
+            url, openerPinned: tab(id)?.pinned == true, glanceChord: flags.isSuperset(of: [.command, .option]),
+            shiftOnly: flags == .shift, noModifiers: flags.isEmpty, fromContextMenu: fromContextMenu,
+            opensNewPage: opensNewPage)
     }
     public func trafficSpace(for url: URL) -> AvenSpace? {
         workspace.trafficSpace(for: url)
@@ -170,50 +153,31 @@ extension AvenStore {
         selectSpace(id); librarySection = nil; commandBarEditsCurrentTab = false; navigate(url.absoluteString)
     }
     public func adoptPage(_ page: AVPage, profileID: UUID, inSpace id: UUID) -> Bool {
-        guard let si = workspace.spaces.firstIndex(where: { $0.id == id }),
-            let tabID = UUID(uuidString: page.identifier), tab(tabID) == nil
+        guard let tabID = UUID(uuidString: page.identifier),
+            applyWorkspace({
+                $0.adoptAuxiliaryTab(
+                    tabID, url: page.url, title: page.title, profile: profileID, inSpace: id, isPrivate: isPrivate,
+                    visitedAt: Date())
+            })
         else { return false }
-        let url = page.url.flatMap { NavigationInput.isAllowed($0) ? $0 : nil } ?? URL(string: "about:blank")!
-        let binding = websiteProfile(for: url)
-        guard profileID == (binding ?? workspace.spaces[si].profileID) else { return false }
-        var tab = AvenTab(id: tabID, url: url, title: page.title); tab.lastVisitedAt = Date()
-        tab.profileID = binding
-        workspace.glances?.removeAll { $0.id == tabID }
-        workspace.spaces[si].tabs.append(tab); pages[tabID] = page
-        librarySection = nil; selectTab(tabID); return true
+        engineOwner.pages[tabID] = page
+        librarySection = nil
+        selectTab(tabID)
+        return true
     }
     public func saveGlance(_ record: GlanceRecord) {
-        guard workspace.profiles.contains(where: { $0.id == record.profileID }), NavigationInput.isAllowed(record.url)
-        else { return }
-        if workspace.glances == nil { workspace.glances = [] }
-        if let index = workspace.glances?.firstIndex(where: { $0.id == record.id }) {
-            workspace.glances?[index] = record
-        } else {
-            workspace.glances?.append(record)
-        }
-        persist()
+        if applyWorkspace({ $0.saveGlance(record) }) { persist() }
     }
     public func removeGlance(_ id: UUID, archive: Bool) {
-        guard let record = workspace.glances?.first(where: { $0.id == id }) else { return }
-        if archive, record.url.absoluteString != "about:blank" {
-            if workspace.archivedTabs == nil { workspace.archivedTabs = [] }
-            workspace.archivedTabs?.append(
-                ArchivedTab(
-                    tab: AvenTab(url: record.url, title: record.title), spaceID: space.id, profileID: record.profileID))
-        }
-        workspace.glances?.removeAll { $0.id == id }; persist()
+        if applyWorkspace({ $0.removeGlance(id, archive: archive) }) { persist() }
     }
     public func archiveInactiveTabs(now: Date = Date()) {
-        let candidates = workspace.spaces.flatMap { space -> [AvenTab] in
-            return space.tabs.filter {
-                let hours = profilePreferences($0.profileID ?? space.profileID).archiveHours
-                return hours > 0 && !$0.pinned && $0.id != space.selectedTabID && space.split(containing: $0.id) == nil
-                    && regularWindows?.isSelected($0.id) != true
-                    && now.timeIntervalSince($0.lastVisitedAt ?? now) >= Double(hours) * 3600
-                    && pages[$0.id]?.audible != true
-                    && pages[$0.id]?.meeting != true && pages[$0.id]?.pictureInPicture != true
-            }
-        }
+        let candidates = workspace.archivableTabs(
+            now: now, isSelected: { regularWindows?.isSelected($0) == true },
+            hasProtectedMedia: { id in
+                let page = pages[id]
+                return page?.audible == true || page?.meeting == true || page?.pictureInPicture == true
+            })
         for tab in candidates {
             // Leave pages with unload handlers alone rather than interrupting with a periodic prompt.
             if pages[tab.id]?.requiresCloseConfirmation != true { finishClosing(tab) }

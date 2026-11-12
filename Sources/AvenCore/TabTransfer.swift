@@ -103,7 +103,7 @@ package struct TabTransfer: Equatable {
     }
 }
 
-package struct TabTransferRequests {
+package struct TabUnloadRequests {
     private var active = [UUID: UUID]()
     package var pendingTabs: Dictionary<UUID, UUID>.Keys { active.keys }
 

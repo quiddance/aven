@@ -35,7 +35,7 @@ final class LinkHoverPreview: ObservableObject {
     private weak var window: NSWindow?
     private var monitor: Any?
     private var dwell: Task<Void, Never>?
-    private var target: (tab: UUID, url: URL)?
+    private var target: HoverPreviewTarget?
     private var pointer: NSPoint?
     private var flags: NSEvent.ModifierFlags = []
     private var enabled = false
@@ -55,7 +55,10 @@ final class LinkHoverPreview: ObservableObject {
         store.hoverPreviewClosed = { [weak self] in self?.reset() }
         store.hoverPreviewRedirect = { [weak self] url, profile, canReopen in
             guard let self, let preview else { return }
-            guard canReopen, store.websiteProfile(for: url) == profile else {
+            guard
+                HoverPreviewTarget.canFollowRedirect(
+                    assignedProfile: store.websiteProfile(for: url), requestedProfile: profile, canReopen: canReopen)
+            else {
                 reset()
                 return
             }
@@ -98,10 +101,10 @@ final class LinkHoverPreview: ObservableObject {
         if url == nil, target?.tab != tab { return }
         if let target, target.tab == tab, target.url == url { return }
         reset()
-        guard let url, WebsiteProfile.host(of: url) != nil, let window,
-            pointerIsOver(tab, in: window)
+        guard let window,
+            let target = HoverPreviewTarget(tab: tab, url: url, overSource: pointerIsOver(tab, in: window))
         else { return }
-        target = (tab, url)
+        self.target = target
         update()
     }
 

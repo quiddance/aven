@@ -47,8 +47,8 @@ public final class RegularWindows {
     }
 
     public func add(_ store: AvenStore) {
-        store.regularWindows = self
         store.pages = primary.pages
+        store.regularWindows = self
         stores.append(store)
     }
 
@@ -75,13 +75,22 @@ public final class RegularWindows {
     private var allStores: [AvenStore] { [primary] + stores }
 
     func displayStore(for id: UUID) -> AvenStore? {
-        if let focused, focused.displaysPage(id) { return focused }
-        return allStores.first { ($0 !== primary || primaryVisible) && $0.displaysPage(id) }
+        let focusedID = focused.map(ObjectIdentifier.init)
+        let visible = allStores.lazy.filter { ($0 !== self.primary || self.primaryVisible) && $0.displaysPage(id) }
+        let host = WindowPageRouting.displayHost(
+            focused: focusedID, focusedDisplaysPage: focused?.displaysPage(id) == true,
+            visibleHosts: visible.map(ObjectIdentifier.init))
+        if host == focusedID { return focused }
+        return allStores.first { ObjectIdentifier($0) == host }
     }
 
     func eventStore(for identifier: String) -> AvenStore? {
         if let id = UUID(uuidString: identifier), primary.tab(id) != nil {
-            return displayStore(for: id) ?? focused ?? primary
+            let displayed = displayStore(for: id)
+            let host = WindowPageRouting.eventHost(
+                display: displayed.map(ObjectIdentifier.init), focused: focused.map(ObjectIdentifier.init),
+                primary: ObjectIdentifier(primary))
+            return [displayed, focused, primary].compactMap { $0 }.first { ObjectIdentifier($0) == host }
         }
         return allStores.first {
             $0.hoverPreviewPageID?.uuidString == identifier || $0.ownsAuxiliaryPage?(identifier) == true
@@ -96,37 +105,32 @@ public final class RegularWindows {
     }
 
     func isSelected(_ id: UUID) -> Bool {
-        allStores.contains { $0.workspace.spaces.contains { $0.selectedTabID == id } }
+        allStores.contains { $0.workspace.isTabSelected(id) }
     }
 
     func deselect(_ id: UUID, outside source: AvenStore) {
-        for store in allStores where store !== source {
-            for index in store.workspace.spaces.indices where store.workspace.spaces[index].selectedTabID == id {
-                store.workspace.spaces[index].selectedTabID = nil
-            }
-        }
+        replaceSelection(id, with: nil, outside: source)
     }
 
-    func replaceSelection(_ id: UUID, with replacement: UUID, outside source: AvenStore) {
+    func replaceSelection(_ id: UUID, with replacement: UUID?, outside source: AvenStore) {
         for store in allStores where store !== source {
-            for index in store.workspace.spaces.indices where store.workspace.spaces[index].selectedTabID == id {
-                store.workspace.spaces[index].selectedTabID = replacement
-            }
+            store.applyWorkspace { $0.replaceSelection(id, with: replacement) }
         }
     }
 
     func publishPages(from source: AvenStore) {
         guard !publishingPages else { return }
         publishingPages = true
-        for store in allStores where store !== source { store.pages = source.pages }
-        publishingPages = false
+        defer { publishingPages = false }
+        if source !== primary { primary.pages = source.pages }
+        for store in stores where store !== source { store.pages = primary.pages }
     }
 
     func save(from source: AvenStore) {
         guard !synchronizing else { return }
         synchronizing = true
         for store in allStores where store !== source {
-            let selection = RegularWindowState(id: UUID(), frame: nil, workspace: store.workspace)
+            let selection = RegularWindowSelection(workspace: store.workspace)
             let projected = selection.applying(to: source.workspace)
             if projected != store.workspace { store.workspace = projected }
             if let reader = store.readerArticle, store.tab(reader.tabID)?.url != reader.sourceURL {

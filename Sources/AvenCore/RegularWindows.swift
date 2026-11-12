@@ -48,8 +48,28 @@ public struct RegularWindowState: Codable, Equatable, Sendable, Identifiable {
     package init(id: UUID, placement: WindowPlacement?, workspace: Workspace, keepSelection: Bool = true) {
         self.id = id
         self.placement = placement
+        let selection = RegularWindowSelection(workspace: workspace, keepSelection: keepSelection)
+        spaceID = selection.spaceID
+        selections = selection.tabs
+    }
+
+    package func applying(to workspace: Workspace) -> Workspace {
+        RegularWindowSelection(spaceID: spaceID, tabs: selections).applying(to: workspace)
+    }
+}
+
+package struct RegularWindowSelection {
+    let spaceID: UUID
+    let tabs: [UUID: UUID]
+
+    init(spaceID: UUID, tabs: [UUID: UUID]) {
+        self.spaceID = spaceID
+        self.tabs = tabs
+    }
+
+    package init(workspace: Workspace, keepSelection: Bool = true) {
         spaceID = workspace.selectedSpaceID
-        selections =
+        tabs =
             keepSelection
             ? Dictionary(
                 uniqueKeysWithValues: workspace.spaces.compactMap { space in
@@ -61,9 +81,49 @@ public struct RegularWindowState: Codable, Equatable, Sendable, Identifiable {
         var result = workspace
         if workspace.spaces.contains(where: { $0.id == spaceID }) { result.selectedSpaceID = spaceID }
         for index in result.spaces.indices {
-            let id = selections[result.spaces[index].id]
+            let id = tabs[result.spaces[index].id]
             result.spaces[index].selectedTabID = result.spaces[index].tabs.contains(where: { $0.id == id }) ? id : nil
         }
         return result
+    }
+}
+
+package struct WindowPageVisibility {
+    private let tabs: [UUID]
+    private let preview: UUID?
+    private let reader: UUID?
+    private let browsing: Bool
+
+    package init(tabs: [UUID], preview: UUID?, reader: UUID?, browsing: Bool) {
+        self.tabs = tabs
+        self.preview = preview
+        self.reader = reader
+        self.browsing = browsing
+    }
+
+    package func displays(_ id: UUID) -> Bool {
+        browsing && reader != id && (tabs.contains(id) || preview == id)
+    }
+}
+
+package enum WindowPageRouting {
+    package static func displayHost<ID>(
+        focused: ID?, focusedDisplaysPage: Bool, visibleHosts: some Sequence<ID>
+    ) -> ID? {
+        focusedDisplaysPage ? focused : visibleHosts.first { _ in true }
+    }
+
+    package static func eventHost<ID>(display: ID?, focused: ID?, primary: ID) -> ID {
+        display ?? focused ?? primary
+    }
+}
+
+extension Workspace {
+    package func isTabSelected(_ id: UUID) -> Bool { spaces.contains { $0.selectedTabID == id } }
+
+    package mutating func replaceSelection(_ id: UUID, with replacement: UUID?) {
+        for index in spaces.indices where spaces[index].selectedTabID == id {
+            spaces[index].selectedTabID = replacement
+        }
     }
 }

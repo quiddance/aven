@@ -13,8 +13,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @Published public var pages: [UUID: AVPage] = [:] {
         didSet {
             if shared == nil {
-                for id in tabTransferRequests.pendingTabs where oldValue[id] !== pages[id] {
-                    tabTransferRequests.cancel(for: id)
+                for id in tabUnloadRequests.pendingTabs where oldValue[id] !== pages[id] {
+                    tabUnloadRequests.cancel(for: id)
                 }
             }
             regularWindows?.publishPages(from: self)
@@ -60,12 +60,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @Published public private(set) var findFocusRequest = 0
     @Published public private(set) var readerArticle: ReaderArticle?
     @Published private var detectedReaderArticle: ReaderArticle?
-    private var readerRequest: UUID?
-    private struct ReaderSource: Equatable {
-        let page: ObjectIdentifier
-        let url: URL
-    }
-    private var readerDetection: (source: ReaderSource, request: UUID)?
+    private var readerRequest: ReaderRequest<ObjectIdentifier>?
+    private var readerDetection: ReaderRequest<ObjectIdentifier>?
     @Published public var findQuery = "" { didSet { if findPresented { findInPage() } } }
     @Published public var requestedEditor: BrowserCommand?
     @Published public private(set) var recentTabIDs = [UUID]()
@@ -98,19 +94,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     private let stateURL: URL
     public var workspaceURL: URL { stateURL }
     private let pasteboard: NSPasteboard
-    @Published private var pendingPages = Set<UUID>()
-    private var discardedPages = Set<UUID>()
-    private var tabTransferRequests = TabTransferRequests()
+    @Published private var pageCreation = PageCreationRequests()
+    private var tabUnloadRequests = TabUnloadRequests()
     weak var regularWindows: RegularWindows?
     private let shared: AvenStore?
-    private var pending: Set<UUID> {
-        get { (shared ?? self).pendingPages }
-        set { (shared ?? self).pendingPages = newValue }
-    }
-    private var discardedWhileCreating: Set<UUID> {
-        get { (shared ?? self).discardedPages }
-        set { (shared ?? self).discardedPages = newValue }
-    }
+    var engineOwner: AvenStore { shared ?? self }
     private var canPersist = true
     var profilesImporting = Set<UUID>()
 
@@ -227,8 +215,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     func displaysPage(_ id: UUID) -> Bool {
-        !showingReleaseNotes && librarySection == nil && readerArticle?.tabID != id
-            && (visibleTabIDs.contains(id) || splitDragTabID == id)
+        WindowPageVisibility(
+            tabs: visibleTabIDs, preview: splitDragTabID, reader: readerArticle?.tabID,
+            browsing: !showingReleaseNotes && librarySection == nil
+        ).displays(id)
     }
 
     func refreshWindowPages() { ensureSelectedPage() }
@@ -324,28 +314,19 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         librarySection = nil; selectedPage?.focus()
     }
 
+    private var recentTabs: RecentTabs {
+        get { RecentTabs(ids: recentTabIDs, index: recentTabIndex) }
+        set { recentTabIDs = newValue.ids; recentTabIndex = newValue.index }
+    }
+
     public func cycleRecentTabs(backward: Bool = false) {
-        if recentTabIDs.isEmpty {
-            let tabs = workspace.spaces.flatMap(\.tabs).enumerated().sorted {
-                let a = $0.element.lastVisitedAt ?? .distantPast, b = $1.element.lastVisitedAt ?? .distantPast
-                return a == b ? $0.offset < $1.offset : a > b
-            }.map(\.element.id)
-            if let selected = selectedTab?.id {
-                recentTabIDs = [selected] + tabs.filter { $0 != selected }
-            } else {
-                recentTabIDs = tabs
-            }
-            recentTabIndex = selectedTab == nil && !backward ? -1 : 0
-        }
-        recentTabIDs = recentTabIDs.filter { tab($0) != nil }
-        guard !recentTabIDs.isEmpty else { recentTabIndex = 0; return }
-        recentTabIndex = (recentTabIndex + (backward ? -1 : 1) + recentTabIDs.count) % recentTabIDs.count
+        recentTabs.advance(in: workspace, selected: selectedTab?.id, backward: backward)
     }
 
     public func finishRecentTabs(commit: Bool = true, selecting selected: UUID? = nil) {
-        let id = selected ?? (recentTabIDs.indices.contains(recentTabIndex) ? recentTabIDs[recentTabIndex] : nil)
-        recentTabIDs = []; recentTabIndex = 0
-        if commit, let id, tab(id) != nil { selectFromShortcut(id) }
+        let id = commit ? recentTabs.choice(selected, in: workspace) : nil
+        recentTabs = RecentTabs(ids: [], index: 0)
+        if let id, tab(id) != nil { selectFromShortcut(id) }
     }
 
     public func dismissFind(focusPage: Bool = true) {
@@ -354,40 +335,36 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func dismissActiveFeature() -> Bool {
-        if selectingScreenshotRegion {
+        let action = FeatureDismissal.resolve(
+            screenshot: selectingScreenshotRegion, recentTabs: !recentTabIDs.isEmpty, commandBar: commandBarPresented,
+            library: librarySection != nil, find: findPresented,
+            reader: readerArticle != nil && readerArticle?.tabID == selectedTab?.id)
+        switch action {
+        case .screenshot:
             selectingScreenshotRegion = false
             selectedPage?.focus()
-        } else if !recentTabIDs.isEmpty {
-            finishRecentTabs(commit: false)
-        } else if commandBarPresented {
+        case .recentTabs: finishRecentTabs(commit: false)
+        case .commandBar:
             commandBarPresented = false
             selectedPage?.focus()
-        } else if librarySection != nil {
-            librarySection = nil
-        } else if findPresented {
-            dismissFind()
-        } else if readerArticle?.tabID == selectedTab?.id, readerArticle != nil {
-            closeReader()
-        } else {
-            return false
+        case .library: librarySection = nil
+        case .find: dismissFind()
+        case .reader: closeReader()
+        case .none: return false
         }
         return true
     }
 
-    public var canToggleReader: Bool {
-        guard let page = selectedPage, let url = page.url, let scheme = url.scheme,
-            ["http", "https"].contains(scheme), librarySection == nil
-        else { return false }
-        return !page.loading
-    }
+    public var canToggleReader: Bool { readerSource != nil }
 
     public var readerAvailable: Bool {
         (readerArticle != nil && readerArticle?.tabID == selectedTab?.id) || preparedReaderArticle != nil
     }
 
-    private var readerSource: ReaderSource? {
-        guard canToggleReader, let page = selectedPage, let url = page.url else { return nil }
-        return ReaderSource(page: ObjectIdentifier(page), url: url)
+    private var readerSource: ReaderSource<ObjectIdentifier>? {
+        guard let page = selectedPage else { return nil }
+        return ReaderSource(
+            page: ObjectIdentifier(page), url: page.url, loading: page.loading, browsing: librarySection == nil)
     }
 
     private var preparedReaderArticle: ReaderArticle? {
@@ -401,11 +378,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         readerDetection = nil
         if detectedReaderArticle != nil { detectedReaderArticle = nil }
         guard let source, let page = selectedPage, let tab = selectedTab else { return }
-        let request = UUID()
-        readerDetection = (source, request)
+        let request = ReaderRequest(source: source)
+        readerDetection = request
         page.extractReaderArticle { [weak self] snapshot in
             MainActor.assumeIsolated {
-                guard let self, self.readerDetection?.request == request, self.readerSource == source else { return }
+                guard let self, request.matches(self.readerDetection, source: self.readerSource) else { return }
                 self.detectedReaderArticle = snapshot.flatMap {
                     ReaderArticle(tabID: tab.id, sourceURL: source.url, fallbackTitle: tab.displayTitle, snapshot: $0)
                 }
@@ -427,16 +404,21 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             showReader(article)
             return
         }
-        guard canToggleReader, let page = selectedPage, let url = page.url else { return }
-        let request = UUID()
+        guard let source = readerSource, let page = selectedPage else { return }
+        let request = ReaderRequest(source: source)
         readerRequest = request
         page.extractReaderArticle { [weak self, weak page] snapshot in
             MainActor.assumeIsolated {
                 guard let self, self.readerRequest == request else { return }
                 self.readerRequest = nil
-                guard let page, self.selectedPage === page, page.url == url, !page.loading else { return }
-                guard let snapshot, let article = ReaderArticle(
-                    tabID: tab.id, sourceURL: url, fallbackTitle: tab.displayTitle, snapshot: snapshot)
+                guard let page, self.selectedPage === page,
+                    source
+                        == ReaderSource(
+                            page: ObjectIdentifier(page), url: page.url, loading: page.loading, browsing: true)
+                else { return }
+                guard let snapshot,
+                    let article = ReaderArticle(
+                        tabID: tab.id, sourceURL: source.url, fallbackTitle: tab.displayTitle, snapshot: snapshot)
                 else {
                     self.showToast("Reader Mode isn’t available for this page", symbol: "text.page")
                     return
@@ -459,19 +441,28 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func findInPage(forward: Bool = true, next: Bool = false) {
-        guard !findQuery.isEmpty else { selectedPage?.stopFinding(); return }
-        selectedPage?.findText(findQuery, forward: forward, next: next)
+        switch FindAction(query: findQuery, forward: forward, next: next) {
+        case .stop: selectedPage?.stopFinding()
+        case .search(let text, let forward, let next): selectedPage?.findText(text, forward: forward, next: next)
+        }
     }
 
     public func performCommand(_ command: BrowserCommand) {
         guard !isPrivate || !command.requiresRegularWorkspace else { return }
-        if let index = BrowserCommand.numberedSpaces.firstIndex(of: command) {
-            if workspace.spaces.indices.contains(index) {
-                selectSpace(workspace.spaces[index].id); librarySection = nil
-            }; return
-        }
-        if let index = BrowserCommand.numberedTabs.firstIndex(of: command) {
-            if sidebarTabIDs.indices.contains(index) { selectFromShortcut(sidebarTabIDs[index]) }; return
+        switch workspace.navigationShortcut(command, selectedTab: selectedTab?.id) {
+        case .tab(let id):
+            if let id { selectFromShortcut(id) }
+            return
+        case .space(let id, let focus):
+            if focus { commandBarPresented = false }
+            selectSpace(id)
+            librarySection = nil
+            if focus { selectedPage?.focus() }
+            return
+        case .unavailable:
+            return
+        case .unhandled:
+            break
         }
         switch command {
         case .newTab, .openLocation:
@@ -500,21 +491,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 if allowed { for pin in pins { self?.finishClosing(pin) } }
             }
         case .clearArchive: workspace.archivedTabs = []; persist()
-        case .nextTab, .previousTab:
-            let ids = sidebarTabIDs
-            guard !ids.isEmpty else { return }
-            let current = (space.activeSplit?.anchor ?? selectedTab?.id).flatMap { ids.firstIndex(of: $0) }
-                ?? (command == .nextTab ? -1 : 0)
-            selectFromShortcut(ids[(current + (command == .nextTab ? 1 : -1) + ids.count) % ids.count])
         case .recentTab, .previousRecentTab:
             commandBarPresented = false; librarySection = nil
             cycleRecentTabs(backward: command == .previousRecentTab)
-        case .nextSpace, .previousSpace:
-            let index =
-                (spaceIndex + (command == .nextSpace ? 1 : -1) + workspace.spaces.count) % workspace.spaces.count
-            commandBarPresented = false
-            selectSpace(workspace.spaces[index].id); librarySection = nil; selectedPage?.focus()
-        case .lastTab: if let id = sidebarTabIDs.last { selectFromShortcut(id) }
         case .sidebar: toggleSidebar()
         case .library: commandBarPresented = false; librarySection = librarySection == nil ? .downloads : nil
         case .downloads: commandBarPresented = false; librarySection = librarySection == .downloads ? nil : .downloads
@@ -644,10 +623,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     func openTab(_ url: URL, profileID: UUID?, addingSplit: Bool = false) {
-        var tab = AvenTab(url: url, title: url.host ?? "New Tab")
-        tab.profileID = profileID
-        workspace.spaces[spaceIndex].tabs.append(tab)
-        if addingSplit && commandBarAddsSplit { addTabToSplit(tab.id) } else { selectTab(tab.id) }
+        let index = spaceIndex
+        let tab = workspace.appendNavigationTab(url, profileID: profileID, inSpace: index)
+        if addingSplit && commandBarAddsSplit { addTabToSplit(tab) } else { selectTab(tab) }
     }
 
     public func assignWebsiteProfile(_ profile: UUID, toTab id: UUID) {
@@ -663,50 +641,38 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     private func navigateTab(_ id: UUID, to url: URL, fromProfile: UUID? = nil, updateURL: Bool = true) {
-        guard let position = location(of: id), let current = fromProfile ?? profile(forTab: id) else { return }
-        let bound = websiteProfile(for: url)
+        guard
+            let action = workspace.navigationAction(
+                tab: id, to: url, originatingProfile: fromProfile, isPrivate: isPrivate)
+        else { return }
         let page = pages[id]
-        if let bound, bound != current {
-            let replace: (Bool) -> Void = { [weak self] allowed in
-                guard let self, allowed, self.websiteProfile(for: url) == bound else { return }
-                self.replaceTabPage(id, url: url, profile: bound, webLink: fromProfile != nil)
+        switch action {
+        case .replace(let binding):
+            let replace: () -> Void = { [weak self] in
+                guard let self, self.websiteProfile(for: url) == binding else { return }
+                self.replaceTabPage(id, url: url, profile: binding, webLink: fromProfile != nil)
             }
-            if let page {
-                page.requestClose { allowed in MainActor.assumeIsolated { replace(allowed) } }
-            } else {
-                replace(true)
-            }
-            return
+            if let page { confirmTabUnload(id, page: page, completion: replace) } else { replace() }
+        case .load(let binding):
+            workspace.prepareNavigation(
+                tab: id, url: url, binding: binding, updatesURL: updateURL || page == nil, visitedAt: Date())
+            persist()
+            if let page { page.load(url) } else { ensureSelectedPage() }
         }
-        if let bound { workspace.spaces[position.space].tabs[position.tab].profileID = bound }
-        if updateURL || page == nil { workspace.spaces[position.space].tabs[position.tab].url = url }
-        workspace.spaces[position.space].tabs[position.tab].pendingWebNavigation = nil
-        workspace.spaces[position.space].tabs[position.tab].lastVisitedAt = Date()
-        persist()
-        if let page { page.load(url) } else { ensureSelectedPage() }
     }
 
     private func replaceTabPage(_ id: UUID, url: URL, profile: UUID?, webLink: Bool = false) {
-        guard let position = location(of: id) else { return }
+        guard location(of: id) != nil else { return }
         if selectedTab?.id == id { dismissFind(focusPage: false) }
         finishRecentTabs(commit: false)
         if readerArticle?.tabID == id { readerArticle = nil }
-        var tab = workspace.spaces[position.space].tabs[position.tab]
-        tab.id = UUID()
-        tab.pendingWebNavigation = webLink ? true : nil
-        tab.profileID = profile
-        tab.url = url
-        tab.title = url.host ?? "New Tab"
-        tab.faviconData = nil
-        tab.lastVisitedAt = Date()
-        workspace.spaces[position.space].tabs[position.tab] = tab
-        workspace.spaces[position.space].replaceSplitTab(id, with: tab.id)
-        if workspace.spaces[position.space].selectedTabID == id {
-            workspace.spaces[position.space].selectedTabID = tab.id
-        }
-        workspace.tabNavigation?.removeValue(forKey: id)
+        guard
+            let tab = applyWorkspace({
+                $0.replaceNavigationTab(id, url: url, profile: profile, webLink: webLink, visitedAt: Date())
+            })
+        else { return }
         regularWindows?.replaceSelection(id, with: tab.id, outside: self)
-        if let old = pages.removeValue(forKey: id) {
+        if let old = engineOwner.pages.removeValue(forKey: id) {
             old.setVisible(false)
             engine?.closePage(id.uuidString)
         }
@@ -715,15 +681,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func selectTab(_ id: UUID) {
-        guard let owner = space(containingTab: id) else { return }
+        guard workspace.tabLocation(id) != nil else { return }
         if selectedTab?.id != id { dismissFind(focusPage: false) }
         finishRecentTabs(commit: false)
         releaseNotesSelected = false
-        workspace.selectedSpaceID = owner.id
-        workspace.spaces[spaceIndex].selectedTabID = id
-        if let position = location(of: id) {
-            workspace.spaces[position.space].tabs[position.tab].lastVisitedAt = Date()
-        }
+        guard applyWorkspace({ $0.selectTab(id, visitedAt: Date()) }) else { return }
         ensureSelectedPage()
         if librarySection == nil { selectedPage?.focus() }
         persist()
@@ -770,91 +732,60 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func addSpace(name: String, profileID: UUID) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isPrivate, !name.isEmpty, workspace.profiles.contains(where: { $0.id == profileID }) else { return }
-        let space = AvenSpace(name: name, profileID: profileID)
-        workspace.spaces.append(space)
-        selectSpace(space.id)
+        guard let id = applyWorkspace({ $0.addSpace(name: name, profileID: profileID, isPrivate: isPrivate) })
+        else { return }
+        selectSpace(id)
     }
 
     public func addProfile(name: String, icon: String? = nil, assigningTo spaceID: UUID? = nil) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isPrivate, !name.isEmpty, icon == nil || icon?.count == 1,
-            spaceID == nil || workspace.spaces.contains(where: { $0.id == spaceID })
+        guard
+            let profile = applyWorkspace({
+                $0.addProfile(name: name, icon: icon, isPrivate: isPrivate, spaceID: spaceID)
+            })
         else { return }
-        let profile = AvenProfile(name: name, icon: icon)
-        workspace.profiles.append(profile)
         engine?.observeDownloads(forProfiles: [profile.id.uuidString])
         refreshProfileSettings(profile.id)
         if let spaceID {
-            assignProfile(profile.id, toSpace: spaceID); persist()
+            assignProfile(profile.id, toSpace: spaceID)
+            persist()
         } else {
-            addSpace(name: name, profileID: profile.id)
+            addSpace(name: profile.name, profileID: profile.id)
         }
     }
 
     public func editSpace(_ id: UUID, name: String, symbol: String, themeColor: String?, theme: SpaceTheme? = nil) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !symbol.isEmpty, Self.isValidSpaceTheme(themeColor), theme?.isValid != false,
-            let index = workspace.spaces.firstIndex(where: { $0.id == id })
-        else { return }
-        var space = workspace.spaces[index]
-        space.name = name
-        space.symbol = symbol
-        space.themeColor = themeColor
-        if let theme { space.theme = theme == SpaceTheme() ? nil : theme }
-        guard space != workspace.spaces[index] else { return }
-        workspace.spaces[index] = space
-        persist()
+        if applyWorkspace({ $0.editSpace(id, name: name, symbol: symbol, themeColor: themeColor, theme: theme) }) {
+            persist()
+        }
     }
 
     public func setSpaceTheme(_ id: UUID, color: String?) {
-        guard Self.isValidSpaceTheme(color),
-            let index = workspace.spaces.firstIndex(where: { $0.id == id })
-        else { return }
-        var space = workspace.spaces[index]
-        space.themeColor = color
-        space.theme?.gradient = nil
-        workspace.spaces[index] = space
-        persist()
-    }
-
-    private static func isValidSpaceTheme(_ color: String?) -> Bool {
-        color == nil || color?.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil
+        if applyWorkspace({ $0.setSpaceTheme(id, color: color) }) { persist() }
     }
 
     public func moveSpace(_ id: UUID, by offset: Int) {
-        guard let index = workspace.spaces.firstIndex(where: { $0.id == id }),
-            workspace.spaces.indices.contains(index + offset)
-        else { return }
-        workspace.spaces.swapAt(index, index + offset)
-        persist()
+        if applyWorkspace({ $0.moveSpace(id, by: offset) }) { persist() }
     }
 
     public func assignProfile(_ profileID: UUID, toSpace id: UUID) {
-        guard workspace.profiles.contains(where: { $0.id == profileID }),
-            let original = workspace.spaces.first(where: { $0.id == id }), original.profileID != profileID
-        else { return }
-        confirmClose(original.tabs.filter { $0.profileID == nil }.compactMap { pages[$0.id] }) { [weak self] allowed in
-            guard let self, allowed,
-                let index = self.workspace.spaces.firstIndex(where: { $0.id == id }),
-                self.workspace.spaces[index].profileID == original.profileID
+        guard let original = workspace.profileChangeSource(id, to: profileID) else { return }
+        let inherited = original.tabs.filter { $0.profileID == nil }
+        confirmClose(inherited.compactMap { pages[$0.id] }) { [weak self] allowed in
+            guard let self, allowed, let index = self.workspace.spaceIndex(id),
+                self.workspace.spaces[index].profileID == original.profileID,
+                self.workspace.profiles.contains(where: { $0.id == profileID })
             else { return }
-            guard Set(self.workspace.spaces[index].tabs.map(\.id)) == Set(original.tabs.map(\.id)) else {
+            let current = self.workspace.spaces[index]
+            guard current.hasSameTabs(as: original),
+                Set(current.tabs.filter { $0.profileID == nil }.map(\.id)) == Set(inherited.map(\.id))
+            else {
                 self.error = "The space changed while switching profiles. Please try again."
                 return
             }
-            self.releasePages(self.workspace.spaces[index].tabs.filter { $0.profileID == nil })
-            self.workspace.spaces[index].profileID = profileID
-            // Fresh page identities prevent delayed creation and close callbacks from reusing the old profile.
-            for ti in self.workspace.spaces[index].tabs.indices where self.workspace.spaces[index].tabs[ti].profileID == nil {
-                let previous = self.workspace.spaces[index].tabs[ti].id
-                let replacement = UUID()
-                self.workspace.spaces[index].tabs[ti].id = replacement
-                self.workspace.spaces[index].replaceSplitTab(previous, with: replacement)
-                if self.workspace.spaces[index].selectedTabID == previous {
-                    self.workspace.spaces[index].selectedTabID = replacement
-                }
+            self.releasePages(current.tabs.filter { $0.profileID == nil })
+            let replacements = self.workspace.changeSpaceProfile(at: index, to: profileID)
+            for (previous, replacement) in replacements {
+                self.regularWindows?.replaceSelection(previous, with: replacement, outside: self)
             }
             self.ensureSelectedPage()
             self.persist()
@@ -862,25 +793,18 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func deleteSpace(_ id: UUID) {
-        guard workspace.spaces.count > 1, let original = workspace.spaces.first(where: { $0.id == id }) else { return }
+        guard workspace.spaces.count > 1, let index = workspace.spaceIndex(id) else { return }
+        let original = workspace.spaces[index]
         confirmClose(original.tabs.compactMap { pages[$0.id] }) { [weak self] allowed in
-            guard let self, allowed, self.workspace.spaces.count > 1,
-                let index = self.workspace.spaces.firstIndex(where: { $0.id == id })
+            guard let self, allowed, self.workspace.spaces.count > 1, let index = self.workspace.spaceIndex(id)
             else { return }
-            guard Set(self.workspace.spaces[index].tabs.map(\.id)) == Set(original.tabs.map(\.id)) else {
+            let current = self.workspace.spaces[index]
+            guard current.hasSameTabs(as: original) else {
                 self.error = "The space changed while deleting it. Please try again."
                 return
             }
-            self.releasePages(self.workspace.spaces[index].tabs)
-            self.workspace.spaces.remove(at: index)
-            if var preferences = self.workspace.preferences {
-                preferences.trafficRules.removeAll { $0.spaceID == id }
-                if preferences.defaultLinkSpaceID == id { preferences.defaultLinkSpaceID = nil }
-                self.workspace.preferences = preferences
-            }
-            if self.workspace.selectedSpaceID == id {
-                self.workspace.selectedSpaceID = self.workspace.spaces[min(index, self.workspace.spaces.count - 1)].id
-            }
+            self.releasePages(current.tabs)
+            self.workspace.deleteSpace(at: index)
             self.ensureSelectedPage()
             self.persist()
         }
@@ -889,26 +813,12 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     private func releasePages(_ tabs: [AvenTab]) {
         for tab in tabs {
             pages[tab.id]?.setVisible(false)
-            if pages.removeValue(forKey: tab.id) != nil { engine?.closePage(tab.id.uuidString) }
+            if engineOwner.pages.removeValue(forKey: tab.id) != nil { engine?.closePage(tab.id.uuidString) }
         }
     }
 
     public func exportSpace(_ id: UUID, toSpace target: UUID) {
-        guard id != target, let source = workspace.spaces.first(where: { $0.id == id }), !source.tabs.isEmpty,
-            let index = workspace.spaces.firstIndex(where: { $0.id == target })
-        else { return }
-        let folder = AvenFolder(name: source.name)
-        workspace.spaces[index].folders.append(folder)
-        // shortcut: export flattens pin folders; preserve their hierarchy when nested folders are supported.
-        workspace.spaces[index].tabs += source.tabs.map { tab in
-            var copy = AvenTab(url: tab.pinnedURL ?? tab.url, title: tab.displayTitle, pinned: true)
-            copy.customTitle = tab.activeCustomTitle
-            copy.icon = tab.icon
-            copy.faviconData = tab.faviconData
-            copy.folderID = folder.id
-            return copy
-        }
-        selectSpace(target)
+        if applyWorkspace({ $0.exportSpace(id, toSpace: target) }) { selectSpace(target) }
     }
 
     public func togglePin(_ id: UUID) {
@@ -925,30 +835,18 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func renameTab(_ id: UUID, name: String) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let position = location(of: id), var tab = tab(id), name != tab.displayTitle else {
-            return
-        }
-        tab.customTitle = name
-        tab.customTitleURL = tab.pinned ? nil : tab.url
-        workspace.spaces[position.space].tabs[position.tab] = tab
-        persist()
+        if applyWorkspace({ $0.renameTab(id, name: name) }) { persist() }
     }
 
     public func setTabIcon(_ id: UUID, icon: String?) {
-        guard icon == nil || icon?.count == 1, let position = location(of: id) else { return }
-        workspace.spaces[position.space].tabs[position.tab].icon = icon
-        persist()
+        if applyWorkspace({ $0.setTabIcon(id, icon: icon) }) { persist() }
     }
 
     public func editPinnedURL(_ id: UUID, address: String) {
-        guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
-            NavigationInput.isAllowed(url),
-            let position = location(of: id), workspace.spaces[position.space].tabs[position.tab].pinned
-        else {
-            error = "Enter a valid browser address for the pinned page."; return
+        guard applyWorkspace({ $0.editPinnedURL(id, address: address) }) else {
+            error = "Enter a valid browser address for the pinned page."
+            return
         }
-        workspace.spaces[position.space].tabs[position.tab].pinnedURL = url
         persist()
     }
 
@@ -958,23 +856,18 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func toggleMute(_ id: UUID) {
-        guard let position = location(of: id) else { return }
-        let muted = !(workspace.spaces[position.space].tabs[position.tab].muted ?? false)
-        workspace.spaces[position.space].tabs[position.tab].muted = muted
+        guard let muted = applyWorkspace({ $0.toggleMute(id) }) else { return }
         pages[id]?.audioMuted = muted
         persist()
     }
 
     @discardableResult
     public func duplicateTab(_ id: UUID) -> UUID? {
-        guard let position = location(of: id), let original = tab(id) else { return nil }
-        var copy = AvenTab(url: original.url, title: original.title)
-        copy.profileID = websiteProfile(for: original.url) ?? original.profileID
-        copy.customTitle = original.activeCustomTitle
-        workspace.spaces[position.space].tabs.append(copy)
-        selectTab(copy.id)
+        let profile = tab(id).flatMap { websiteProfile(for: $0.url) }
+        guard let copy = applyWorkspace({ $0.duplicateTab(id, websiteProfile: profile) }) else { return nil }
+        selectTab(copy)
         showToast("Tab duplicated", symbol: "doc.on.doc")
-        return copy.id
+        return copy
     }
 
     public func openInSplit(_ id: UUID) {
@@ -1005,12 +898,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func applySplit(_ ids: [UUID], layout: SplitLayout, focus: UUID, beside anchor: UUID? = nil) {
-        let members = Set(ids)
-        guard ids.count == layout.tileCount, members.count == ids.count, members.contains(focus),
-            anchor.map(members.contains) ?? true, members.isSubset(of: Set(space.tabs.map(\.id)))
-        else { return }
-        workspace.spaces[spaceIndex].setSplit(ids, layout: layout, beside: anchor)
-        selectTab(focus)
+        let index = spaceIndex
+        if applyWorkspace({ $0.spaces[index].applySplit(ids, layout: layout, focus: focus, beside: anchor) }) {
+            selectTab(focus)
+        }
     }
 
     public func closeSplit() {
@@ -1018,23 +909,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     private func moveSplitPane(row: Int, column: Int) {
-        guard canControlSplit, let split = space.activeSplit, let focus = space.selectedTabID,
-            let source = split.tabIDs.firstIndex(of: focus)
-        else { return }
-        let destination: (layout: SplitLayout, slot: Int)
-        if split.layout == .grid {
-            let targetRow = row == 1 ? source / 2 : row / 2
-            let targetColumn = column == 1 ? source % 2 : column / 2
-            destination = (.grid, targetRow * 2 + targetColumn)
-        } else if let placement = SplitLayout.dropPlacement(tileCount: split.tabIDs.count, row: row, column: column) {
-            destination = placement
-        } else {
-            return
-        }
-        guard destination.layout != split.layout || destination.slot != source else { return }
-        let order = destination.layout.orderByMovingPane(
-            in: split.tabIDs, from: source, to: destination.slot, fromLayout: split.layout)
-        applySplit(order, layout: destination.layout, focus: focus)
+        guard canControlSplit, let move = space.paneMove(row: row, column: column) else { return }
+        applySplit(move.ids, layout: move.layout, focus: move.focus)
     }
 
     public func unsplitTab(_ id: UUID) {
@@ -1044,21 +920,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func reorderSplit(_ anchor: UUID, before: UUID?, inSpace spaceID: UUID) {
-        guard before != anchor, let position = location(of: anchor),
-            workspace.spaces[position.space].id == spaceID,
-            workspace.spaces[position.space].split(containing: anchor)?.anchor == anchor
-        else { return }
-        var tabs = workspace.spaces[position.space].tabs
-        let row = tabs.remove(at: position.tab)
-        let index = before.flatMap { id in tabs.firstIndex { $0.id == id } } ?? tabs.endIndex
-        tabs.insert(row, at: index)
-        workspace.spaces[position.space].tabs = tabs
-        persist()
+        if applyWorkspace({ $0.reorderSplit(anchor, before: before, inSpace: spaceID) }) { persist() }
     }
 
     public func dissolveSplit(_ id: UUID, inSpace spaceID: UUID) {
-        guard let index = workspace.spaces.firstIndex(where: { $0.id == spaceID }) else { return }
-        workspace.spaces[index].splits.removeAll { $0.id == id }
+        guard applyWorkspace({ $0.dissolveSplit(id, inSpace: spaceID) }) else { return }
         ensureSelectedPage()
         persist()
     }
@@ -1077,8 +943,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     public func previewSplitTab(_ id: UUID?) {
         guard splitDragTabID != id else { return }
         if let previous = splitDragTabID, splitDragCreatedPage, !visibleTabIDs.contains(previous) {
-            if pending.contains(previous) { discardedWhileCreating.insert(previous) }
-            if let page = pages.removeValue(forKey: previous) {
+            if engineOwner.pageCreation.contains(previous) { engineOwner.pageCreation.discard(previous) }
+            if let page = engineOwner.pages.removeValue(forKey: previous) {
                 page.setVisible(false)
                 engine?.closePage(previous.uuidString)
             }
@@ -1086,7 +952,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         splitDragTabID = id
         splitDragCreatedPage = false
         if let id, let tab = space.tabs.first(where: { $0.id == id }) {
-            splitDragCreatedPage = pages[id] == nil && !pending.contains(id)
+            splitDragCreatedPage = pages[id] == nil && !engineOwner.pageCreation.contains(id)
             ensurePage(tab)
         }
         ensureSelectedPage()
@@ -1099,10 +965,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         guard librarySection == nil, let id = UUID(uuidString: identifier), visibleTabIDs.contains(id),
             space.selectedTabID != id
         else { return }
-        workspace.spaces[spaceIndex].selectedTabID = id
-        if let position = location(of: id) {
-            workspace.spaces[position.space].tabs[position.tab].lastVisitedAt = Date()
-        }
+        let index = spaceIndex
+        workspace.focusTab(id, inSpace: index, visitedAt: Date())
         persist()
     }
 
@@ -1146,15 +1010,17 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             return true
         case .needsUnload(let sourceID):
             guard let page else { return false }
-            confirmTabTransfer(request.tabID, page: page) { [weak self] in
+            confirmTabUnload(request.tabID, page: page) { [weak self] in
                 self?.runTabTransfer(request, approvedSource: sourceID)
             }
         case .ready(let plan):
-            if plan.movesBetweenSpaces { (shared ?? self).tabTransferRequests.cancel(for: request.tabID) }
+            if plan.movesBetweenSpaces { engineOwner.tabUnloadRequests.cancel(for: request.tabID) }
             let moving = plan.removeTab(from: &workspace)
             if plan.replacesIdentity {
                 pages[request.tabID]?.setVisible(false)
-                if pages.removeValue(forKey: request.tabID) != nil { engine?.closePage(request.tabID.uuidString) }
+                if engineOwner.pages.removeValue(forKey: request.tabID) != nil {
+                    engine?.closePage(request.tabID.uuidString)
+                }
             }
             plan.insertTab(moving, replacementID: plan.replacesIdentity ? UUID() : moving.id, in: &workspace)
             ensureSelectedPage()
@@ -1163,14 +1029,14 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         return true
     }
 
-    private func confirmTabTransfer(_ tabID: UUID, page: AVPage, completion: @escaping () -> Void) {
-        let owner = shared ?? self
-        guard let request = owner.tabTransferRequests.begin(for: tabID) else { return }
+    private func confirmTabUnload(_ tabID: UUID, page: AVPage, completion: @escaping () -> Void) {
+        let owner = engineOwner
+        guard let request = owner.tabUnloadRequests.begin(for: tabID) else { return }
         page.requestClose { [weak self, weak owner, weak page] allowed in
             MainActor.assumeIsolated {
                 guard let owner else { return }
                 let samePage = page.map { self?.pages[tabID] === $0 } ?? false
-                if owner.tabTransferRequests.finish(request, for: tabID, allowed: allowed, samePage: samePage) {
+                if owner.tabUnloadRequests.finish(request, for: tabID, allowed: allowed, samePage: samePage) {
                     completion()
                 }
             }
@@ -1193,7 +1059,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                     activate: false), approvedSource: current.sourceID)
         }
         if grouping.replacesIdentity, let page = pages[movingID] {
-            confirmTabTransfer(movingID, page: page, completion: create)
+            confirmTabUnload(movingID, page: page, completion: create)
         } else {
             create()
         }
@@ -1207,28 +1073,15 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func addFolder(name: String, inSpace id: UUID? = nil) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isPrivate, !name.isEmpty,
-            let index = workspace.spaces.firstIndex(where: { $0.id == (id ?? workspace.selectedSpaceID) })
-        else { return }
-        workspace.spaces[index].folders.append(AvenFolder(name: name))
-        persist()
+        if applyWorkspace({ $0.addFolder(name: name, inSpace: id, isPrivate: isPrivate) }) { persist() }
     }
 
     public func togglePinnedSection(inSpace spaceID: UUID? = nil) {
-        guard let index = workspace.spaces.firstIndex(where: { $0.id == (spaceID ?? workspace.selectedSpaceID) }) else {
-            return
-        }
-        workspace.spaces[index].pinsCollapsed.toggle()
-        persist()
+        if applyWorkspace({ $0.togglePinnedSection(inSpace: spaceID) }) { persist() }
     }
 
     public func toggleFolder(_ id: UUID, inSpace spaceID: UUID? = nil) {
-        guard let si = workspace.spaces.firstIndex(where: { $0.id == (spaceID ?? workspace.selectedSpaceID) }),
-            let index = workspace.spaces[si].folders.firstIndex(where: { $0.id == id })
-        else { return }
-        workspace.spaces[si].folders[index].collapsed.toggle()
-        persist()
+        if applyWorkspace({ $0.toggleFolder(id, inSpace: spaceID) }) { persist() }
     }
 
     public func moveTab(_ id: UUID, toFolder folderID: UUID?) {
@@ -1236,47 +1089,32 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func renameFolder(_ id: UUID, name: String, inSpace spaceID: UUID? = nil) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty,
-            let si = workspace.spaces.firstIndex(where: { $0.id == (spaceID ?? workspace.selectedSpaceID) }),
-            let index = workspace.spaces[si].folders.firstIndex(where: { $0.id == id })
-        else { return }
-        workspace.spaces[si].folders[index].name = name
-        persist()
+        if applyWorkspace({ $0.renameFolder(id, name: name, inSpace: spaceID) }) { persist() }
     }
 
     public func setFolderIcon(_ id: UUID, icon: String, inSpace spaceID: UUID? = nil) {
-        guard icon.count == 1,
-            let si = workspace.spaces.firstIndex(where: { $0.id == (spaceID ?? workspace.selectedSpaceID) }),
-            let index = workspace.spaces[si].folders.firstIndex(where: { $0.id == id })
-        else { return }
-        workspace.spaces[si].folders[index].icon = icon
-        persist()
+        if applyWorkspace({ $0.setFolderIcon(id, icon: icon, inSpace: spaceID) }) { persist() }
     }
 
     public func removeFolder(_ id: UUID, inSpace spaceID: UUID? = nil) {
-        guard let si = workspace.spaces.firstIndex(where: { $0.id == (spaceID ?? workspace.selectedSpaceID) }) else {
-            return
-        }
-        workspace.spaces[si].folders.removeAll { $0.id == id }
-        for index in workspace.spaces[si].tabs.indices where workspace.spaces[si].tabs[index].folderID == id {
-            workspace.spaces[si].tabs[index].folderID = nil
-        }
-        persist()
+        if applyWorkspace({ $0.removeFolder(id, inSpace: spaceID) }) { persist() }
     }
 
     public func clearTabs(inSpace id: UUID) {
         guard let space = workspace.spaces.first(where: { $0.id == id }) else { return }
-        for tab in space.tabs
-        where !tab.pinned && pages[tab.id]?.audible != true
-            && pages[tab.id]?.meeting != true && pages[tab.id]?.pictureInPicture != true
-        { closeTab(tab.id) }
+        for tab in space.tabs {
+            let page = pages[tab.id]
+            if tab.canClear(
+                audible: page?.audible == true, meeting: page?.meeting == true,
+                pictureInPicture: page?.pictureInPicture == true)
+            {
+                closeTab(tab.id)
+            }
+        }
     }
 
     public func returnToPinnedURL(_ id: UUID) {
-        guard let position = location(of: id), let tab = tab(id), tab.pinned,
-            let saved = tab.pinnedURL, NavigationInput.isAllowed(saved)
-        else { return }
+        guard let position = location(of: id), let tab = tab(id), let saved = tab.pinnedDestination else { return }
         if pages[id] != nil {
             selectTab(id)
             // Follow Chromium's navigation events rather than optimistically changing the current URL.
@@ -1289,42 +1127,32 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func canRemoveUnloadedPin(_ id: UUID) -> Bool {
-        pages[id] == nil && !pending.contains(id) && tab(id)?.pinned == true
+        pages[id] == nil && !engineOwner.pageCreation.contains(id) && tab(id)?.pinned == true
     }
 
     public func removeUnloadedPin(_ id: UUID) {
-        guard canRemoveUnloadedPin(id), var tab = tab(id) else { return }
-        tab.url = tab.pinnedURL ?? tab.url
-        tab.title = tab.pinnedTitle ?? tab.title
-        tab.pinned = false
-        tab.pinnedURL = nil
-        tab.pinnedTitle = nil
-        tab.folderID = nil
-        tab.essential = nil
-        finishClosing(tab)
+        guard canRemoveUnloadedPin(id), let tab = tab(id) else { return }
+        finishClosing(tab.removedPin())
     }
 
     public func closeSelectedTab(closeWindowIfLast: (() -> Void)? = nil) {
-        if showingReleaseNotes && librarySection == nil && !commandBarPresented {
-            closeReleaseNotes()
-        } else if selectedTab == nil, !showingReleaseNotes, let closeWindowIfLast {
-            closeWindowIfLast()
-        } else if commandBarPresented {
-            commandBarPresented = false
-        } else if librarySection != nil {
-            librarySection = nil
-        } else if let id = selectedTab?.id {
-            closeTab(id, closeWindowIfLast: closeWindowIfLast)
+        let action = SelectedCloseAction.resolve(
+            releaseNotes: showingReleaseNotes, commandBar: commandBarPresented, library: librarySection != nil,
+            selectedTab: selectedTab?.id, canCloseWindow: closeWindowIfLast != nil)
+        switch action {
+        case .releaseNotes: closeReleaseNotes()
+        case .window: closeWindowIfLast?()
+        case .commandBar: commandBarPresented = false
+        case .library: librarySection = nil
+        case .tab(let id): closeTab(id, closeWindowIfLast: closeWindowIfLast)
+        case .none: break
         }
     }
 
     private func hasOpenTabs(excluding excludedID: UUID? = nil) -> Bool {
-        workspace.spaces.contains { space in
-            space.tabs.contains { tab in
-                tab.id != excludedID
-                    && (!tab.pinned || pages[tab.id] != nil
-                        || (pending.contains(tab.id) && !discardedWhileCreating.contains(tab.id)))
-            }
+        let creation = engineOwner.pageCreation
+        return workspace.hasOpenTabs(excluding: excludedID) { id in
+            pages[id] != nil || (creation.contains(id) && !creation.isDiscarded(id))
         }
     }
 
@@ -1333,58 +1161,36 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     private func closeTab(_ id: UUID, closeWindowIfLast: (() -> Void)?) {
-        guard let tab = tab(id) else { return }
+        guard tab(id) != nil else { return }
         let close = { [weak self] in
-            guard let self, self.tab(id) != nil else { return }
+            guard let self, let tab = self.tab(id) else { return }
             let closeWindow = closeWindowIfLast != nil && !self.hasOpenTabs(excluding: id)
             self.finishClosing(tab, selectNext: !closeWindow)
             if closeWindow { closeWindowIfLast?() }
         }
-        if let page = pages[id] {
-            page.requestClose { allowed in
-                MainActor.assumeIsolated {
-                    if allowed { close() }
-                }
-            }
-        } else {
-            close()
-        }
+        if let page = pages[id] { confirmTabUnload(id, page: page, completion: close) } else { close() }
     }
 
     func finishClosing(_ tab: AvenTab, selectNext: Bool = true) {
-        guard let si = workspace.spaces.firstIndex(where: { $0.tabs.contains(where: { $0.id == tab.id }) }),
-            let ti = workspace.spaces[si].tabs.firstIndex(where: { $0.id == tab.id })
-        else { return }
+        guard location(of: tab.id) != nil else { return }
         let wasSelected = selectedTab?.id == tab.id
         if wasSelected { dismissFind(focusPage: false) }
-        if let index = recentTabIDs.firstIndex(of: tab.id) {
-            recentTabIDs.remove(at: index)
-            recentTabIndex = max(0, min(recentTabIndex - (index < recentTabIndex ? 1 : 0), recentTabIDs.count - 1))
-        }
-        if pending.contains(tab.id) { discardedWhileCreating.insert(tab.id) }
+        var recent = recentTabs
+        if recent.remove(tab.id) { recentTabs = recent }
+        let owner = engineOwner
+        if owner.pageCreation.contains(tab.id) { owner.pageCreation.discard(tab.id) }
         if readerArticle?.tabID == tab.id { readerArticle = nil }
         pages[tab.id]?.setVisible(false)
         if pages[tab.id] != nil { engine?.closePage(tab.id.uuidString) }
-        pages.removeValue(forKey: tab.id)
-        let remainingSplit = workspace.spaces[si].removeSplitTab(tab.id)
+        engineOwner.pages.removeValue(forKey: tab.id)
         if tab.pinned {
             regularWindows?.deselect(tab.id, outside: self)
-            workspace.tabNavigation?.removeValue(forKey: tab.id)
-            workspace.spaces[si].tabs[ti].url = tab.pinnedURL ?? tab.url
-            workspace.spaces[si].tabs[ti].title = tab.pinnedTitle ?? tab.title
         } else {
             developerModeOverrides.removeValue(forKey: tab.id)
-            if workspace.archivedTabs == nil { workspace.archivedTabs = [] }
-            workspace.archivedTabs?.append(
-                ArchivedTab(tab: tab, spaceID: workspace.spaces[si].id, profileID: tab.profileID ?? workspace.spaces[si].profileID))
-            workspace.spaces[si].tabs.remove(at: ti)
         }
-        if workspace.spaces[si].selectedTabID == tab.id {
-            workspace.spaces[si].selectedTabID =
-                remainingSplit ?? (selectNext && !tab.pinned ? workspace.spaces[si].tabs.last?.id : nil)
-        }
+        guard let result = applyWorkspace({ $0.finishClosing(tab, selectNext: selectNext) }) else { return }
         ensureSelectedPage()
-        if wasSelected && remainingSplit != nil && librarySection == nil { selectedPage?.focus() }
+        if wasSelected && result.remainingSplit != nil && librarySection == nil { selectedPage?.focus() }
         persist()
     }
 
@@ -1403,51 +1209,20 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         objectWillChange.send()
         regularWindows?.notifyPageChange(id, page: page)
         readerPageDidChange(id, page: page)
-        for si in workspace.spaces.indices {
-            guard let ti = workspace.spaces[si].tabs.firstIndex(where: { $0.id == id }) else { continue }
-            var changed = false
-            if (workspace.spaces[si].tabs[ti].muted ?? false) != page.audioMuted {
-                workspace.spaces[si].tabs[ti].muted = page.audioMuted; changed = true
-            }
-            if let data = page.favicon?.tiffRepresentation, workspace.spaces[si].tabs[ti].faviconData != data {
-                workspace.spaces[si].tabs[ti].faviconData = data; changed = true
-            }
-            if !page.title.isEmpty, workspace.spaces[si].tabs[ti].title != page.title {
-                workspace.spaces[si].tabs[ti].title = page.title; changed = true
-            }
-            let pendingWebNavigation = workspace.spaces[si].tabs[ti].pendingWebNavigation == true
-            let committedWebNavigation = !page.loading && page.failure == nil && page.url == page.committedURL
-                && page.committedURL.flatMap(WebsiteProfile.host(of:)) != nil
-            if pendingWebNavigation && committedWebNavigation {
-                workspace.spaces[si].tabs[ti].pendingWebNavigation = nil
-                changed = true
-            }
-            if let url = page.url, NavigationInput.isAllowed(url), workspace.spaces[si].tabs[ti].url != url,
-                !pendingWebNavigation || committedWebNavigation
-            {
-                workspace.spaces[si].tabs[ti].url = url; changed = true
-            }
-            if !page.loading, let url = page.url, let bound = websiteProfile(for: url),
-                workspace.spaces[si].tabs[ti].profileID == nil, workspace.spaces[si].profileID == bound
-            {
-                workspace.spaces[si].tabs[ti].profileID = bound
-                changed = true
-            }
-            if !isPrivate, preferences.restoreSession, !page.loading, let url = page.url {
-                let history = page.navigationHistory.flatMap(TabNavigation.init(snapshot:))
-                let matching = history.flatMap { $0.matches(url) ? $0 : nil }
-                if workspace.tabNavigation?[id] != matching {
-                    if let matching {
-                        if workspace.tabNavigation == nil { workspace.tabNavigation = [:] }
-                        workspace.tabNavigation?[id] = matching
-                    } else {
-                        workspace.tabNavigation?.removeValue(forKey: id)
-                    }
-                    changed = true
-                }
-            }
-            if changed { persist() }
-            break
+        guard location(of: id) != nil else { return }
+        let restore = preferences.restoreSession
+        let loading = page.loading
+        let url = page.url
+        let history =
+            !isPrivate && restore && !loading && url != nil
+            ? page.navigationHistory.flatMap(TabNavigation.init(snapshot:)) : nil
+        let snapshot = PageNavigationSnapshot(
+            url: url, committedURL: page.committedURL, title: page.title, favicon: page.favicon?.tiffRepresentation,
+            muted: page.audioMuted, loading: loading, failed: page.failure != nil, history: history)
+        if applyWorkspace({
+            $0.updateNavigation(tab: id, from: snapshot, isPrivate: isPrivate, restoreSession: restore)
+        }) {
+            persist()
         }
     }
 
@@ -1472,22 +1247,26 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         }
         if auxiliaryPageCreated?(page, profileID, openerIdentifier) == true { return }
         guard let id = UUID(uuidString: page.identifier) else { engine?.closePage(page.identifier); return }
-        if workspace.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) }) { return }
-        guard let profile = UUID(uuidString: profileID),
-            let opener = UUID(uuidString: openerIdentifier),
-            self.profile(forTab: opener) == profile, let si = location(of: opener)?.space
-        else { engine?.closePage(page.identifier); return }
-        let url = page.url.flatMap { NavigationInput.isAllowed($0) ? $0 : nil } ?? URL(string: "about:blank")!
-        var tab = AvenTab(id: id, url: url, title: page.title.isEmpty ? "New Tab" : page.title)
-        tab.profileID = self.tab(opener)?.profileID
-        workspace.spaces[si].tabs.append(tab)
-        pages[id] = page
-        if foreground {
-            selectSpace(workspace.spaces[si].id)
-            selectTab(id)
-        } else {
-            page.setVisible(false); persist()
-            showToast("Opened tab in background", symbol: "plus.square.on.square")
+        let adoption = applyWorkspace {
+            $0.adoptRendererTab(
+                id, opener: UUID(uuidString: openerIdentifier), profile: UUID(uuidString: profileID),
+                url: page.url, title: page.title)
+        }
+        switch adoption {
+        case .duplicate:
+            return
+        case .rejected:
+            engine?.closePage(page.identifier)
+        case .adopted(let spaceID):
+            engineOwner.pages[id] = page
+            if foreground {
+                selectSpace(spaceID)
+                selectTab(id)
+            } else {
+                page.setVisible(false)
+                persist()
+                showToast("Opened tab in background", symbol: "plus.square.on.square")
+            }
         }
     }
 
@@ -1507,15 +1286,23 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     public func routeWebsiteNavigation(_ url: URL, page identifier: String, profile: String, canReopen: Bool) -> Bool {
         guard let id = UUID(uuidString: identifier), let sourceProfile = UUID(uuidString: profile),
-            let target = websiteProfile(for: url), target != sourceProfile
+            let target = workspace.redirectProfile(for: url, originatingProfile: sourceProfile, isPrivate: isPrivate)
         else { return false }
+        let origin = pages[id]
+        let regular = tab(id) != nil
         // Run after Chromium's throttle returns so it can cancel the request before the page is replaced.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.websiteProfile(for: url) == target else { return }
             let owner = self.regularWindows?.eventStore(for: identifier) ?? self
-            if owner.tab(id) != nil {
-                if canReopen { owner.navigateTab(id, to: url, fromProfile: sourceProfile) }
-                else { owner.showToast("Open this site in its assigned profile before submitting.", symbol: "person.crop.circle.badge.exclamationmark") }
+            if regular {
+                guard owner.profile(forTab: id) == sourceProfile, owner.pages[id] === origin else { return }
+                if canReopen {
+                    owner.navigateTab(id, to: url, fromProfile: sourceProfile)
+                } else {
+                    owner.showToast(
+                        "Open this site in its assigned profile before submitting.",
+                        symbol: "person.crop.circle.badge.exclamationmark")
+                }
             } else if owner.hoverPreviewPageID == id {
                 owner.hoverPreviewRedirect?(url, target, canReopen)
             } else {
@@ -1566,41 +1353,37 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     public func restoreArchivedTab(_ id: UUID) {
         guard let archived = workspace.archivedTabs?.first(where: { $0.id == id }) else { return }
         let target: UUID
-        if workspace.spaces.contains(where: {
-            $0.id == archived.spaceID && (archived.tab.profileID != nil || $0.profileID == archived.profileID)
-        }) {
-            target = archived.spaceID
-        } else if let matching = workspace.spaces.first(where: { $0.profileID == archived.profileID }) {
-            target = matching.id
+        if let existing = workspace.restorationSpace(for: archived) {
+            target = existing
         } else {
             addSpace(name: "Restored Tabs", profileID: archived.profileID)
             target = space.id
         }
-        guard let si = workspace.spaces.firstIndex(where: { $0.id == target }) else { return }
-        var tab = archived.tab; tab.id = UUID()
-        if let history = workspace.tabNavigation?.removeValue(forKey: archived.tab.id) {
-            workspace.tabNavigation?[tab.id] = history
-        }
-        workspace.spaces[si].tabs.append(tab)
-        workspace.archivedTabs?.removeAll { $0.id == id }
-        librarySection = nil; selectTab(tab.id)
+        guard let tab = applyWorkspace({ $0.restoreArchivedTab(archived, to: target) }) else { return }
+        librarySection = nil
+        selectTab(tab)
     }
 
     public func confirmQuit(_ completion: @escaping (Bool) -> Void) {
         confirmClose(Array(pages.values), completion: completion)
     }
 
-    func confirmClose(_ pages: [AVPage], completion: @escaping (Bool) -> Void) {
-        guard let page = pages.first else { completion(true); return }
-        page.requestClose { [weak self] allowed in
-            MainActor.assumeIsolated {
-                if !allowed {
-                    completion(false)
-                } else {
-                    self?.confirmClose(Array(pages.dropFirst()), completion: completion)
+    package func confirmClose(_ pages: [AVPage], completion: @escaping (Bool) -> Void) {
+        var preflight = ClosePreflight(pageCount: pages.count)
+        func continuePreflight() {
+            switch preflight.next {
+            case .finished(let allowed):
+                completion(allowed)
+            case .confirm(let index):
+                pages[index].requestClose { [weak self] allowed in
+                    MainActor.assumeIsolated {
+                        guard preflight.receive(allowed, at: index), self != nil || !allowed else { return }
+                        continuePreflight()
+                    }
                 }
             }
         }
+        continuePreflight()
     }
 
     public func shutdown() {
@@ -1609,6 +1392,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         archiveTimer?.invalidate(); archiveTimer = nil
         toast = nil
         engine?.eventSink = nil
+        pageCreation = PageCreationRequests()
         pages.removeAll()
     }
 
@@ -1628,58 +1412,44 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     private func ensurePage(_ tab: AvenTab) {
         if let shared { shared.ensurePage(tab); return }
-        if pages[tab.id] != nil { return }
-        guard let engine, engine.bridgeVersion == AVBridgeVersion, !pending.contains(tab.id),
-            let fallback = profile(forTab: tab.id) else { return }
-        let profile = websiteProfile(for: tab.url) ?? fallback
-        pending.insert(tab.id)
-        engine.createPage(tab.id.uuidString, profile: profile.uuidString) { [weak self] page, failure in
+        guard pages[tab.id] == nil, let engine, engine.bridgeVersion == AVBridgeVersion,
+            let wanted = workspace.createdPage(for: tab.id, isPrivate: isPrivate),
+            let request = pageCreation.begin(tab: tab.id, profile: wanted.profile)
+        else { return }
+        engine.createPage(request.tab.uuidString, profile: request.profile.uuidString) { [weak self] page, failure in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.pending.remove(tab.id)
-                if self.discardedWhileCreating.remove(tab.id) != nil && !self.pageShouldBeVisible(tab.id) {
-                    engine.closePage(tab.id.uuidString)
-                    return
+                let visible = self.pageShouldBeVisible(request.tab)
+                switch self.pageCreation.finish(request, visible: visible) {
+                case .obsolete: return
+                case .discard: engine.closePage(request.tab.uuidString); return
+                case .install: break
                 }
-                guard let position = self.location(of: tab.id),
-                    let currentProfile = self.profile(forTab: tab.id)
-                else {
-                    engine.closePage(tab.id.uuidString)
+                guard let current = self.workspace.createdPage(for: request.tab, isPrivate: self.isPrivate) else {
+                    engine.closePage(request.tab.uuidString)
                     return
                 }
                 if let failure { self.error = failure; return }
                 guard let page else { self.error = "Chromium did not create the page."; return }
-                let current = self.workspace.spaces[position.space].tabs[position.tab]
-                let webLink = current.pendingWebNavigation == true
-                let bound = self.websiteProfile(for: current.url)
-                guard (bound ?? currentProfile) == profile else {
-                    engine.closePage(tab.id.uuidString)
+                guard current.profile == request.profile else {
+                    engine.closePage(request.tab.uuidString)
                     self.replaceTabPage(
-                        tab.id, url: current.url, profile: bound ?? current.profileID, webLink: webLink)
+                        request.tab, url: current.tab.url, profile: current.replacementBinding,
+                        webLink: current.isWebLink)
                     return
                 }
-                let updateBinding = bound != nil && self.workspace.spaces[position.space].tabs[position.tab].profileID != bound
-                if updateBinding {
-                    self.workspace.spaces[position.space].tabs[position.tab].profileID = bound
-                    if profile != currentProfile {
-                        self.workspace.spaces[position.space].tabs[position.tab].faviconData = nil
-                        self.workspace.spaces[position.space].tabs[position.tab].title = current.url.host ?? "New Tab"
-                        self.workspace.tabNavigation?.removeValue(forKey: tab.id)
-                    }
+                if current.changesBinding { self.workspace.acceptPageBinding(current) }
+                self.pages[request.tab] = page
+                if current.changesBinding { self.persist() }
+                page.audioMuted = current.tab.muted ?? false
+                if current.isWebLink {
+                    page.loadWebLink(current.tab.url)
+                } else if self.workspace.restorableHistory(
+                    for: current.tab, isPrivate: self.isPrivate, restoreSession: self.preferences.restoreSession
+                ).map({ page.restoreNavigation($0.urls, selectedIndex: $0.selectedIndex) }) != true {
+                    page.load(current.tab.url)
                 }
-                self.pages[tab.id] = page
-                if updateBinding { self.persist() }
-                page.audioMuted = current.muted ?? false
-                if webLink {
-                    page.loadWebLink(current.url)
-                } else if self.isPrivate || !self.preferences.restoreSession
-                    || self.workspace.tabNavigation?[tab.id].map({ history in
-                        history.matches(current.url) && page.restoreNavigation(history.urls, selectedIndex: history.selectedIndex)
-                    }) != true
-                {
-                    page.load(current.url)
-                }
-                page.setVisible(self.pageShouldBeVisible(tab.id))
+                page.setVisible(self.pageShouldBeVisible(request.tab))
             }
         }
     }
@@ -1770,10 +1540,14 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     func pruneSavedNavigation() {
-        if let history = workspace.tabNavigation {
-            let tabIDs = Set(workspace.spaces.flatMap(\.tabs).map(\.id) + (workspace.archivedTabs ?? []).map(\.tab.id))
-            let retained = history.filter { tabIDs.contains($0.key) }
-            if retained != history { workspace.tabNavigation = retained.isEmpty ? nil : retained }
-        }
+        applyWorkspace { $0.pruneSavedNavigation() }
+    }
+
+    @discardableResult
+    func applyWorkspace<Result>(_ change: (inout Workspace) -> Result) -> Result {
+        var updated = workspace
+        let result = change(&updated)
+        if updated != workspace { workspace = updated }
+        return result
     }
 }

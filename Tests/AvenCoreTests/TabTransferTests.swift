@@ -86,7 +86,7 @@ final class TabTransferTests: XCTestCase {
     }
 
     func testImmediateVetoAndDeferredApprovalsAreScopedToTheRequestAndPage() throws {
-        var requests = TabTransferRequests()
+        var requests = TabUnloadRequests()
         let tab = UUID()
         let denied = try XCTUnwrap(requests.begin(for: tab))
         XCTAssertFalse(requests.finish(denied, for: tab, allowed: false, samePage: true))
