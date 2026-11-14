@@ -1,0 +1,48 @@
+name: Aven
+options:
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  Aven:
+    path: ../..
+targets:
+  Aven:
+    type: application
+    platform: iOS
+    sources:
+      - path: App.swift
+    dependencies:
+      - package: Aven
+        product: AvenMobile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.aven.browser
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Aven
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+  AvenUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+        excludes: [Fixtures]
+    dependencies:
+      - target: Aven
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.aven.browser.uitests
+schemes:
+  Aven:
+    build:
+      targets:
+        Aven: all
+    test:
+      targets:
+        - AvenUITests

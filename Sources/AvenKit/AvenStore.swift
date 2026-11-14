@@ -90,6 +90,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     public let styleUpdates: SiteStyleUpdates
     public let downloads: DownloadStore
     public let engine: AVEngine?
+    private let driver: ChromiumDriver?
     public let isPrivate: Bool
     private let stateURL: URL
     public var workspaceURL: URL { stateURL }
@@ -107,6 +108,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         privateProfile: AvenProfile? = nil, mirror: Workspace? = nil, shared: AvenStore? = nil
     ) {
         self.engine = engine
+        driver = engine.map(ChromiumDriver.init)
         self.shared = shared
         self.isPrivate = privateProfile != nil
         self.pasteboard = pasteboard
@@ -674,7 +676,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         regularWindows?.replaceSelection(id, with: tab.id, outside: self)
         if let old = engineOwner.pages.removeValue(forKey: id) {
             old.setVisible(false)
-            engine?.closePage(id.uuidString)
+            driver?.closePage(id)
         }
         persist()
         ensurePage(tab)
@@ -813,7 +815,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     private func releasePages(_ tabs: [AvenTab]) {
         for tab in tabs {
             pages[tab.id]?.setVisible(false)
-            if engineOwner.pages.removeValue(forKey: tab.id) != nil { engine?.closePage(tab.id.uuidString) }
+            if engineOwner.pages.removeValue(forKey: tab.id) != nil { driver?.closePage(tab.id) }
         }
     }
 
@@ -946,7 +948,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             if engineOwner.pageCreation.contains(previous) { engineOwner.pageCreation.discard(previous) }
             if let page = engineOwner.pages.removeValue(forKey: previous) {
                 page.setVisible(false)
-                engine?.closePage(previous.uuidString)
+                driver?.closePage(previous)
             }
         }
         splitDragTabID = id
@@ -1022,7 +1024,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             if plan.replacesIdentity {
                 pages[request.tabID]?.setVisible(false)
                 if engineOwner.pages.removeValue(forKey: request.tabID) != nil {
-                    engine?.closePage(request.tabID.uuidString)
+                    driver?.closePage(request.tabID)
                 }
             }
             ensureSelectedPage()
@@ -1183,7 +1185,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         if owner.pageCreation.contains(tab.id) { owner.pageCreation.discard(tab.id) }
         if readerArticle?.tabID == tab.id { readerArticle = nil }
         pages[tab.id]?.setVisible(false)
-        if pages[tab.id] != nil { engine?.closePage(tab.id.uuidString) }
+        if pages[tab.id] != nil { driver?.closePage(tab.id) }
         engineOwner.pages.removeValue(forKey: tab.id)
         if tab.pinned {
             regularWindows?.deselect(tab.id, outside: self)
@@ -1415,27 +1417,29 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     private func ensurePage(_ tab: AvenTab) {
         if let shared { shared.ensurePage(tab); return }
-        guard pages[tab.id] == nil, let engine, engine.bridgeVersion == AVBridgeVersion,
+        guard pages[tab.id] == nil, let driver,
             let wanted = workspace.createdPage(for: tab.id, isPrivate: isPrivate),
             let request = pageCreation.begin(tab: tab.id, profile: wanted.profile)
         else { return }
-        engine.createPage(request.tab.uuidString, profile: request.profile.uuidString) { [weak self] page, failure in
+        driver.createPage(request.tab, profile: request.profile) { [weak self] page, failure in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let visible = self.pageShouldBeVisible(request.tab)
                 switch self.pageCreation.finish(request, visible: visible) {
                 case .obsolete: return
-                case .discard: engine.closePage(request.tab.uuidString); return
+                case .discard:
+                    driver.closePage(request.tab)
+                    return
                 case .install: break
                 }
                 guard let current = self.workspace.createdPage(for: request.tab, isPrivate: self.isPrivate) else {
-                    engine.closePage(request.tab.uuidString)
+                    driver.closePage(request.tab)
                     return
                 }
                 if let failure { self.error = failure; return }
                 guard let page else { self.error = "Chromium did not create the page."; return }
                 guard current.profile == request.profile else {
-                    engine.closePage(request.tab.uuidString)
+                    driver.closePage(request.tab)
                     self.replaceTabPage(
                         request.tab, url: current.tab.url, profile: current.replacementBinding,
                         webLink: current.isWebLink)

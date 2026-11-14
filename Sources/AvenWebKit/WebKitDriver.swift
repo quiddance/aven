@@ -1,0 +1,269 @@
+import AvenCore
+import Foundation
+import WebKit
+
+@MainActor
+package final class WebKitDriver: BrowserDriver {
+    package let engine: BrowserEngine = .webKit
+    private let privateStore: WKWebsiteDataStore?
+    private var pages: [UUID: WebKitPage] = [:]
+    private var dataStores: [UUID: WKWebsiteDataStore] = [:]
+    package let downloads: WebKitDownloads
+
+    package init(isPrivate: Bool = false) {
+        privateStore = isPrivate ? .nonPersistent() : nil
+        downloads = WebKitDownloads(isPrivate: isPrivate)
+    }
+
+    package func createPage(_ id: UUID, profile: UUID, completion: @escaping (WebKitPage?, String?) -> Void) {
+        if let page = pages[id] {
+            if page.profile == profile {
+                completion(page, nil)
+            } else {
+                completion(nil, "The tab already belongs to another profile.")
+            }
+            return
+        }
+        let configuration = WKWebViewConfiguration()
+        let dataStore = privateStore ?? dataStores[profile] ?? WKWebsiteDataStore(forIdentifier: profile)
+        if privateStore == nil { dataStores[profile] = dataStore }
+        configuration.websiteDataStore = dataStore
+        #if os(iOS)
+            configuration.allowsPictureInPictureMediaPlayback = true
+            configuration.allowsInlineMediaPlayback = true
+        #endif
+        let page = WebKitPage(configuration: configuration, profile: profile, downloads: downloads)
+        pages[id] = page
+        completion(page, nil)
+    }
+
+    package func closePage(_ id: UUID) {
+        pages.removeValue(forKey: id)?.close()
+    }
+}
+
+@MainActor
+package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+    package let view: WKWebView
+    package let profile: UUID
+    package private(set) var failure: String?
+    package private(set) var committedURL: URL?
+    package private(set) var requestedURL: URL?
+    package var requestedClose: (() -> Void)?
+    package var didChange: (() -> Void)?
+    package var openTab: ((URL) -> Void)?
+    package var route: ((URL, Bool) -> Bool)?
+    package var dialog: ((WebKitDialog) -> Void)?
+
+    private let downloads: WebKitDownloads
+    private var observations: [NSKeyValueObservation] = []
+    private var currentNavigation: WKNavigation?
+
+    init(configuration: WKWebViewConfiguration, profile: UUID, downloads: WebKitDownloads) {
+        view = WKWebView(frame: .zero, configuration: configuration)
+        self.profile = profile
+        self.downloads = downloads
+        super.init()
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        view.allowsBackForwardNavigationGestures = true
+        #if os(iOS)
+            view.isFindInteractionEnabled = true
+        #endif
+        observations = [
+            observe(\.title), observe(\.url), observe(\.isLoading), observe(\.estimatedProgress),
+            observe(\.canGoBack), observe(\.canGoForward),
+        ]
+    }
+
+    private func observe<Value>(_ key: KeyPath<WKWebView, Value>) -> NSKeyValueObservation {
+        view.observe(key) { [weak self] _, _ in
+            Task { @MainActor in self?.didChange?() }
+        }
+    }
+
+    package static func supports(_ url: URL) -> Bool {
+        url.absoluteString == "about:blank"
+            || (["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host?.isEmpty == false)
+    }
+
+    @discardableResult
+    package func load(_ url: URL) -> Bool {
+        guard Self.supports(url) else {
+            failure = "This address can’t open in WebKit."
+            didChange?()
+            return false
+        }
+        requestedURL = url
+        failure = nil
+        currentNavigation = view.load(URLRequest(url: url))
+        didChange?()
+        return true
+    }
+
+    package func close() {
+        observations.removeAll()
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+        view.stopLoading()
+    }
+
+    package func snapshot() -> PageNavigationSnapshot {
+        PageNavigationSnapshot(
+            url: committedURL == view.url ? committedURL : nil, committedURL: committedURL,
+            title: committedURL == view.url ? view.title ?? "" : "", favicon: nil, muted: false,
+            loading: view.isLoading, failed: failure != nil, history: nil)
+    }
+
+    package func readerArticle(tabID: UUID) async -> ReaderArticle? {
+        guard let url = committedURL, !view.isLoading else { return nil }
+        let script = """
+            const article = document.querySelector('article, main, [role=main]');
+            if (!article) return null;
+            const blocks = Array.from(article.querySelectorAll('h1,h2,h3,h4,h5,h6,p,blockquote'))
+                .slice(0, 400)
+                .map(node => ({text: node.innerText.trim().slice(0, 4000), heading: /^H[1-6]$/.test(node.tagName)}))
+                .filter(block => block.text.length);
+            return {title: document.title, blocks};
+            """
+        let result = try? await view.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .defaultClient)
+        guard let snapshot = result as? [String: Any], committedURL == url, !view.isLoading else { return nil }
+        return ReaderArticle(tabID: tabID, sourceURL: url, fallbackTitle: view.title ?? "", snapshot: snapshot)
+    }
+
+    package func webView(
+        _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = action.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        let webDownload = action.shouldPerformDownload && ["blob", "data"].contains(url.scheme?.lowercased() ?? "")
+        if let frame = action.targetFrame, !frame.isMainFrame {
+            decisionHandler(action.shouldPerformDownload ? .download : .allow)
+        } else if webDownload {
+            decisionHandler(.download)
+        } else if !Self.supports(url) {
+            decisionHandler(.cancel)
+        } else if action.targetFrame == nil {
+            decisionHandler(.cancel)
+            if action.navigationType == .linkActivated, action.request.httpMethod == "GET" {
+                openTab?(url)
+            }
+        } else if route?(url, action.request.httpMethod == "GET") == true {
+            decisionHandler(.cancel)
+        } else {
+            decisionHandler(action.shouldPerformDownload ? .download : .allow)
+        }
+    }
+
+    package func webView(
+        _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        if response.isForMainFrame, let url = response.response.url, route?(url, false) == true {
+            decisionHandler(.cancel)
+        } else {
+            let headers = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+            let attachment = headers?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
+            decisionHandler(!response.canShowMIMEType || attachment == "attachment" ? .download : .allow)
+        }
+    }
+
+    package func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        currentNavigation = navigation
+        requestedURL = webView.url ?? requestedURL
+        failure = nil
+        didChange?()
+    }
+
+    package func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        committedURL = webView.url
+        requestedURL = committedURL
+        didChange?()
+    }
+
+    package func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        didChange?()
+    }
+
+    package func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard navigation === currentNavigation else { return }
+        let failure = error as NSError
+        if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
+        self.failure = error.localizedDescription
+        didChange?()
+    }
+
+    package func webView(
+        _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error
+    ) {
+        self.webView(webView, didFail: navigation, withError: error)
+    }
+
+    package func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        failure = "The page stopped responding. Reload to try again."
+        didChange?()
+    }
+
+    package func webViewDidClose(_ webView: WKWebView) { requestedClose?() }
+
+    package func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        downloads.add(download)
+    }
+
+    package func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload)
+    {
+        downloads.add(download)
+    }
+
+    package func webView(
+        _ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        present(WebKitDialog(frame: frame, message: message, kind: .notice, finish: { _ in completionHandler() }))
+    }
+
+    package func webView(
+        _ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        present(
+            WebKitDialog(frame: frame, message: message, kind: .confirmation, finish: { completionHandler($0 != nil) }))
+    }
+
+    package func webView(
+        _ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void
+    ) {
+        present(WebKitDialog(frame: frame, message: prompt, kind: .text(defaultText ?? ""), finish: completionHandler))
+    }
+
+    private func present(_ request: WebKitDialog) {
+        if let dialog {
+            dialog(request)
+        } else {
+            request.finish(nil)
+        }
+    }
+}
+
+package struct WebKitDialog: Identifiable {
+    package enum Kind { case notice, confirmation, text(String) }
+
+    package let id = UUID()
+    package let origin: String
+    package let message: String
+    package let kind: Kind
+    package let finish: (String?) -> Void
+
+    init(frame: WKFrameInfo, message: String, kind: Kind, finish: @escaping (String?) -> Void) {
+        let source = frame.securityOrigin
+        let port = source.port == 0 ? "" : ":\(source.port)"
+        origin = source.host.isEmpty ? "Web page" : "\(source.protocol)://\(source.host)\(port)"
+        self.message = String(message.prefix(2000))
+        self.kind = kind
+        self.finish = finish
+    }
+}

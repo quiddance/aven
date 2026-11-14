@@ -9,11 +9,16 @@ var targets: [Target] = [
 
 #if os(macOS)
     products += [
+        .library(name: "AvenMobile", targets: ["AvenMobile"]),
+        .library(name: "AvenWebKit", targets: ["AvenWebKit"]),
         .library(name: "AvenKit", targets: ["AvenKit"]),
         .library(name: "AvenUI", type: .dynamic, targets: ["AvenUI"]),
         .executable(name: "AvenPreview", targets: ["AvenPreview"]),
     ]
     targets += [
+        .target(name: "AvenWebKit", dependencies: ["AvenCore"]),
+        .target(name: "AvenMobile", dependencies: ["AvenCore", "AvenWebKit"]),
+        .testTarget(name: "AvenWebKitTests", dependencies: ["AvenWebKit", "AvenCore"]),
         .target(name: "AvenBridge", path: "chromium/bridge", publicHeadersPath: "include"),
         .systemLibrary(name: "CSQLite"),
         .target(name: "AvenKit", dependencies: ["AvenCore", "AvenBridge", "CSQLite"], resources: [.copy("Resources")]),
@@ -26,7 +31,7 @@ var targets: [Target] = [
 
 let package = Package(
     name: "Aven",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: products,
     targets: targets,
     swiftLanguageModes: [.v5]

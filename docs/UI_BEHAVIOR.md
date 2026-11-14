@@ -1,6 +1,6 @@
 # Aven current UI behavior
 
-This reference describes the Aven macOS client. The client uses SwiftUI and AppKit with a Chromium page host. The values below describe this client. The [Aven design philosophy](../DESIGN.md) guides UI on every platform.
+The macOS client uses SwiftUI and AppKit with a Chromium page host. The iPhone and iPad section describes the WebKit client and its own values. The [Aven design philosophy](../DESIGN.md) guides UI on every platform.
 
 **How to read this reference.** Point sizes, timings, and color values come from Aven's source. Colors written as primary, secondary, tint, system background, or material resolve through the current appearance and system. Percentages describe opacity unless otherwise stated. The behavioral scope includes visible controls, native menus and windows, alerts, focus, transient panels, and browser-owned UI as it appears inside Aven. Website-authored content and the internals of stock Chromium settings pages vary with the page and Chromium version. The sections identify when Aven opens a native system surface or a Chromium page.
 
@@ -23,6 +23,7 @@ This reference describes the Aven macOS client. The client uses SwiftUI and AppK
 - [Browser-owned and operating-system surfaces](#browser-owned-and-operating-system-surfaces)
 - [Motion and appearance reference](#motion-and-appearance-reference)
 - [Evidence and maintenance](#evidence-and-maintenance)
+- [iPhone and iPad](#iphone-and-ipad)
 
 ## Application lifecycle and windows
 
@@ -446,6 +447,21 @@ This is a lookup for the authored motion families and recurring visual values. T
 The behavior and values here come from Aven's [macOS UI](../Sources/AvenUI), [shared models](../Sources/AvenCore), [browser framework](../Sources/AvenKit), and [Chromium integration](../chromium/embedder). [UI tests](../Tests/AvenUITests), [framework tests](../Tests/AvenKitTests), and the [signed-browser checks](../Sources/AvenUI/EngineSmoke.swift) cover interactions and browser integration. [Source and release notes](PROVENANCE.md) record provenance and outstanding verification.
 
 When changing the UI, update the affected behavior, its source references, and how it was checked. Follow the [repository rule](../AGENTS.md#ui-behavior-and-design-documentation) and [design principles](../DESIGN.md).
+
+## iPhone and iPad
+
+Aven opens one SwiftUI browser scene with a WebKit page host on iOS and iPadOS 17 or later. Regular tabs, pins, Spaces, split membership, and the last selected page are restored from the local workspace. Live Back and Forward history belongs to the page and starts fresh after a relaunch. An unreadable workspace opens with an error and preserves the original file.
+
+- In regular horizontal size classes the 300-point sidebar docks to the left and can be hidden. In compact size classes, navigation and the address control stay above the page and Sidebar opens a native sheet. Choose a tab or tap Done to close it. The sidebar uses system material, with an opaque system background for Reduce Transparency. It lists the selected Space, its pins, folders and open tabs, with Spaces and library actions below. The active tab has a selection trait and highlight. Buttons use labeled touch targets at least 44 points high. Sheets, menus and keyboard focus use system presentation and motion.
+- Address edits the current tab. New Tab and the empty browser open the command bar for a new tab. The field takes focus, Go submits an HTTP or HTTPS address or uses the current profile's search engine, and Cancel dismisses the sheet. Matching open tabs can be selected directly. Back and Forward follow the live page's history, including horizontal swipe gestures. Reload becomes Stop during loading, and a failed page shows an error and retry action. Unsupported top-level schemes are rejected. Ordinary links that request a new window open as tabs when WebKit reports a user-activated GET.
+- Page Actions offers New Tab, Find in Page, Reader for pages with extractable text, Share, page zoom, Add Split when available, Close Tab and Private Browsing. Connected keyboards can use Command-L, Command-T, Command-F and Command-W. A split shows two to four live panes with a selected pane title button. Compact widths adapt the arrangement to the available viewport. The sidebar context menu pins or unpins eligible tabs, assigns a website to a profile and closes tabs. A closed regular tab can be restored from Archived Tabs. A closed pin remains available at its pinned destination.
+- A new Space uses the current profile. New Profile creates an isolated persistent WebKit store and an associated Space. A website assignment can reopen a GET in the chosen profile. An incompatible response or request that cannot be replayed is stopped with a message. Private Browsing uses a dark, labeled, separate workspace with an ephemeral WebKit store. Exit closes its tabs and discards its workspace and temporary downloads, then restores the live regular session. Private browsing disables profile assignments, pins and archive access.
+- Downloads shows active, completed, cancelled and failed transfers from the current app session. Completed files can be shared. Regular files stay in the app's Documents directory. JavaScript alerts, confirmations and text prompts use native dialogs labeled with the originating site. Camera and microphone access use WebKit and iOS permission prompts. Sites can use system media playback and Picture in Picture where supported.
+- Chromium-specific settings and extension actions, Aven's Chromium content blocking, saved navigation stacks, and desktop window features such as Glance, Quick View and hover controls currently have no mobile surface. The mobile client also lacks desktop import, the full history and download libraries, and Chromium's unload approval before a tab closes.
+
+[Mobile shell](../Sources/AvenMobile/MobileBrowser.swift) · [Workspace](../Sources/AvenMobile/MobileWorkspace.swift) · [WebKit page and profile driver](../Sources/AvenWebKit/WebKitDriver.swift) · [Simulator tests](../platforms/ios/UITests/BrowserTests.swift) · [Driver tests](../Tests/AvenWebKitTests/WebKitDriverTests.swift)
+
+On 14 November 2026, Xcode 26.6 ran the navigation test on iOS 26.5 with an iPhone 17 Pro and 13-inch iPad Pro (M5). Both passed address entry, link navigation, Back, private-session switching, opening a tab from the sidebar, and restoring the selected tab after relaunch. The driver tests verified page lifetime and profile store identity on macOS.
 
 ## Widevine availability
 
