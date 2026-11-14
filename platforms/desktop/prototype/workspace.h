@@ -378,6 +378,7 @@ class CommandBarSession {
   friend class Workspace;
   friend class RegularWindow;
   friend class PrivateWindow;
+  friend class Glance;
 
   explicit CommandBarSession(AvenCoreCommandBarHandle handle)
       : handle_(handle, aven_core_command_close) {}
@@ -621,8 +622,89 @@ class PrivateWindow {
   std::string parent_profile_id_;
 };
 
+class Glance {
+ public:
+  Glance(Glance&&) = default;
+  Glance& operator=(Glance&&) = default;
+
+  const std::string& id() const { return id_; }
+  const std::string& generation() const { return generation_; }
+  const std::string& profile() const { return profile_; }
+
+  std::string Resolve(std::string_view input,
+                      std::string_view actual_profile) const {
+    if (input.find('\0') != input.npos ||
+        actual_profile.find('\0') != actual_profile.npos) {
+      return {};
+    }
+    const auto handle = workspace_.lock();
+    int32_t kind = AVEN_CORE_INVALID_NAVIGATION;
+    return CommandBarSession::TakeString(
+        aven_core_workspace_resolve_glance_input(
+            handle.get(), id_.c_str(), generation_.c_str(),
+            std::string(actual_profile).c_str(), std::string(input).c_str(),
+            &kind));
+  }
+
+  NavigationProfileDecision Check(std::string_view url,
+                                  std::string_view actual_profile) const {
+    if (url.find('\0') != url.npos ||
+        actual_profile.find('\0') != actual_profile.npos) {
+      return NavigationProfileDecision::kInvalid;
+    }
+    const auto handle = workspace_.lock();
+    return static_cast<NavigationProfileDecision>(
+        aven_core_workspace_check_glance_navigation(
+            handle.get(), id_.c_str(), generation_.c_str(),
+            std::string(actual_profile).c_str(), std::string(url).c_str()));
+  }
+
+  std::string RequestClose() const {
+    const auto handle = workspace_.lock();
+    return CommandBarSession::TakeString(
+        aven_core_workspace_request_glance_close(handle.get(), id_.c_str(),
+                                                 generation_.c_str()));
+  }
+
+  bool FinishClose(std::string_view token, bool closed) const {
+    if (token.find('\0') != token.npos)
+      return false;
+    const auto handle = workspace_.lock();
+    return aven_core_workspace_finish_glance_close(
+               handle.get(), id_.c_str(), generation_.c_str(),
+               std::string(token).c_str(), closed) != 0;
+  }
+
+  bool Discard() const {
+    const auto handle = workspace_.lock();
+    return aven_core_workspace_discard_glance(handle.get(), id_.c_str(),
+                                              generation_.c_str()) != 0;
+  }
+
+ private:
+  friend class Workspace;
+
+  Glance(const std::shared_ptr<void>& workspace,
+         std::string id,
+         std::string_view profile,
+         std::string_view generation)
+      : workspace_(workspace),
+        id_(std::move(id)),
+        profile_(profile),
+        generation_(generation) {}
+
+  // Releasing the native wrapper is not a close callback.
+  std::weak_ptr<void> workspace_;
+  std::string id_;
+  std::string profile_;
+  std::string generation_;
+};
+
 class Workspace {
  public:
+  Workspace(Workspace&&) = default;
+  Workspace& operator=(Workspace&&) = default;
+
   std::optional<bool> GetBrowserPreference(BrowserPreference key) const {
     int32_t value = 0;
     if (aven_core_workspace_get_browser_preference(
@@ -694,6 +776,19 @@ class Workspace {
     return PrivateWindow(aven_core_private_window_open(
         handle_.get(), source ? source->handle_.get() : nullptr, nullptr,
         nullptr));
+  }
+
+  std::optional<Glance> NewGlance(const RegularWindow* source,
+                                  std::string_view profile,
+                                  std::string_view generation) {
+    if ((source && !*source) || HasEmbeddedNull({profile, generation}))
+      return std::nullopt;
+    auto id = TakeString(aven_core_workspace_begin_glance(
+        handle_.get(), source ? source->handle_.get() : nullptr,
+        std::string(profile).c_str(), std::string(generation).c_str()));
+    if (id.empty())
+      return std::nullopt;
+    return Glance(handle_, std::move(id), profile, generation);
   }
 
   std::vector<WorkspaceRow> rows() const {
@@ -956,7 +1051,7 @@ class Workspace {
     return CommandBarSession::TakeString(value);
   }
 
-  std::unique_ptr<void, decltype(&aven_core_workspace_close)> handle_;
+  std::shared_ptr<void> handle_;
 };
 
 }  // namespace aven::desktop

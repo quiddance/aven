@@ -85,7 +85,8 @@ final class DesktopWorkspace {
     private weak var privateWindow: DesktopPrivateWindow?
     private var visiting = false
     private var quickView: (id: UUID, page: UUID, profile: UUID, closeRequest: UUID?)?
-    private var quickViewPages: Set<UUID> = []
+    private var auxiliaryPages: Set<UUID> = []
+    let glances = DesktopGlances()
     private var childRevisions: [UUID: Revisions] = [:]
     private var tabCloses: [UUID: PendingTabClose] = [:]
     private(set) var revision: UInt64 = 0
@@ -98,6 +99,31 @@ final class DesktopWorkspace {
     }
 
     var snapshot: Workspace? { session.snapshot(in: session.primaryWindowID) }
+
+    func beginGlance(from child: DesktopRegularWindow?, profile: UUID, page: UUID) -> UUID? {
+        let window = child?.id ?? session.primaryWindowID
+        guard !visiting, child == nil || child?.owner === self, !auxiliaryPages.contains(page),
+            let snapshot = session.snapshot(in: window), let space = snapshot.spaceIndex(snapshot.selectedSpaceID),
+            snapshot.spaces[space].profileID == profile,
+            snapshot.profiles.contains(where: { $0.id == profile }),
+            case .create(let record) = snapshot.auxiliaryOpen(
+                nil, profileID: profile, quickView: false, isPrivate: false, onboarding: false, webLink: false,
+                existingGlances: []),
+            glances.register(record.id, in: window, profile: record.profileID, page: page)
+        else { return nil }
+        auxiliaryPages.insert(page)
+        return record.id
+    }
+
+    func glanceNavigationContext(_ id: UUID, page: UUID) -> (Workspace, AvenProfile)? {
+        guard let glance = glances.openContext(for: id, page: page),
+            let snapshot = session.snapshot(in: glance.window),
+            let profile = snapshot.profiles.first(where: { $0.id == glance.profile })
+        else { return nil }
+        return (snapshot, profile)
+    }
+
+    var canChangeAuxiliarySession: Bool { !visiting }
 
     func openPrivateWindow(from source: DesktopRegularWindow?) throws -> DesktopPrivateWindow {
         guard !visiting, source == nil || source?.owner === self,
@@ -229,13 +255,13 @@ final class DesktopWorkspace {
     }
 
     func beginQuickView(source: UUID, page: UUID, profile: UUID) -> UUID? {
-        guard !visiting, quickView == nil, !quickViewPages.contains(page), tabCloses[source] == nil,
+        guard !visiting, quickView == nil, !auxiliaryPages.contains(page), tabCloses[source] == nil,
             let lifecycle = session.auxiliarySessions(in: session.primaryWindowID)
         else { return nil }
         let id = UUID()
         guard lifecycle.register(id, kind: .quickView(source: source)) else { return nil }
         quickView = (id, page, profile, nil)
-        quickViewPages.insert(page)
+        auxiliaryPages.insert(page)
         return id
     }
 

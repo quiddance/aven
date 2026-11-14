@@ -2324,6 +2324,177 @@ void CheckWebsiteProfileSettings(const std::filesystem::path& root) {
         "Saved history for existing and archived tabs must survive rule edits");
 }
 
+void CheckBlankGlance(const std::filesystem::path& root) {
+  constexpr char kPersonal[] = "41000000-0000-0000-0000-000000000001";
+  constexpr char kWork[] = "41000000-0000-0000-0000-000000000002";
+  constexpr char kPersonalSpace[] = "41000000-0000-0000-0000-000000000003";
+  constexpr char kWorkSpace[] = "41000000-0000-0000-0000-000000000004";
+  constexpr char kPrimaryPage[] = "41000000-0000-0000-0000-000000000005";
+  constexpr char kChildPage[] = "41000000-0000-0000-0000-000000000006";
+  constexpr char kReplacementPage[] = "41000000-0000-0000-0000-000000000007";
+  const auto path = root / "Glance-Workspace.json";
+  std::ofstream(path) << R"json({
+    "version":1,
+    "profiles":[
+      {"id":"41000000-0000-0000-0000-000000000001","name":"Personal"},
+      {"id":"41000000-0000-0000-0000-000000000002","name":"Work",
+       "preferences":{"searchEngine":"Brave","suggestions":true}}],
+    "spaces":[
+      {"id":"41000000-0000-0000-0000-000000000003","name":"Personal","symbol":"house.fill",
+       "profileID":"41000000-0000-0000-0000-000000000001","tabs":[]},
+      {"id":"41000000-0000-0000-0000-000000000004","name":"Work","symbol":"briefcase.fill",
+       "profileID":"41000000-0000-0000-0000-000000000002","tabs":[]}],
+    "selectedSpaceID":"41000000-0000-0000-0000-000000000003",
+    "websiteProfiles":{"personal.invalid":"41000000-0000-0000-0000-000000000001"}
+  })json";
+
+  using Owner = std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  const auto open = [](const std::filesystem::path& file) {
+    const auto raw = file.u8string();
+    return Owner(
+        aven_core_workspace_open(reinterpret_cast<const char*>(raw.c_str()),
+                                 nullptr, nullptr),
+        aven_core_workspace_close);
+  };
+  auto owner = open(path);
+  auto foreign = open(root / "Glance-Outside.json");
+  Check(owner && foreign, "Glance Workspace owners should open");
+  Child child(aven_core_regular_window_open(owner.get(), nullptr),
+              aven_core_regular_window_close);
+  Child foreign_child(aven_core_regular_window_open(foreign.get(), nullptr),
+                      aven_core_regular_window_close);
+  Check(child && foreign_child &&
+            aven_core_regular_window_select(
+                child.get(), AVEN_WORKSPACE_SELECT_SPACE, kWorkSpace,
+                nullptr) == AVEN_WORKSPACE_OK,
+        "Glance must start from the initiating regular window's Space");
+  const auto saved = Read(path);
+  const auto begin = [&](const Child* source, const char* profile,
+                         const char* page) {
+    return String(
+        aven_core_workspace_begin_glance(
+            owner.get(), source ? source->get() : nullptr, profile, page),
+        aven_core_dispose_string);
+  };
+  Check(!begin(&foreign_child, kPersonal, kPrimaryPage) &&
+            !begin(nullptr, kWork, kPrimaryPage) &&
+            !begin(&child, kPersonal, kChildPage),
+        "Foreign owners and wrong Chromium profiles may not open Glance");
+  auto primary = begin(nullptr, kPersonal, kPrimaryPage);
+  auto work = begin(&child, kWork, kChildPage);
+  Check(primary && work && std::string_view(primary.get()) != work.get() &&
+            !begin(nullptr, kPersonal, kReplacementPage) &&
+            !begin(&child, kWork, kPrimaryPage),
+        "One independent Glance may open per regular window");
+
+  const auto check = [&](const char* url, const char* profile = nullptr,
+                         const char* page = nullptr) {
+    return aven_core_workspace_check_glance_navigation(
+        owner.get(), work.get(), page ? page : kChildPage,
+        profile ? profile : kWork, url);
+  };
+  int32_t kind = -1;
+  const auto resolve = [&](const char* input) {
+    return String(aven_core_workspace_resolve_glance_input(
+                      owner.get(), work.get(), kChildPage, kWork, input, &kind),
+                  aven_core_dispose_string);
+  };
+  auto query = resolve("two words");
+  Check(query && kind == AVEN_CORE_SEARCH &&
+            std::string_view(query.get())
+                .starts_with("https://search.brave.com/"),
+        "Glance uses its initiating profile's configured search provider");
+  auto address = resolve("https://example.org/typed");
+  Check(address && kind == AVEN_CORE_PAGE &&
+            std::string_view(address.get()) == "https://example.org/typed" &&
+            !resolve("") && kind == AVEN_CORE_INVALID_NAVIGATION &&
+            !resolve("https://personal.invalid/typed") &&
+            !resolve("https://name:secret@example.org/") && !resolve("\xff"),
+        "Typed Glance navigation allows only valid same-profile HTTP(S)");
+  Check(check("https://example.org/redirect") ==
+                AVEN_NAVIGATION_PROFILE_ALLOWED &&
+            check("https://personal.invalid/redirect") ==
+                AVEN_NAVIGATION_PROFILE_MISMATCH &&
+            check("https://example.org", kPersonal) ==
+                AVEN_NAVIGATION_PROFILE_MISMATCH &&
+            check("https://example.org", kWork, kPrimaryPage) ==
+                AVEN_NAVIGATION_PROFILE_INVALID &&
+            check("about:blank") == AVEN_NAVIGATION_PROFILE_INVALID &&
+            check("https://name:secret@example.org/") ==
+                AVEN_NAVIGATION_PROFILE_INVALID,
+        "Every main-frame request must match the actual context and rules");
+  Check(aven_core_regular_window_select(
+            child.get(), AVEN_WORKSPACE_SELECT_SPACE, kPersonalSpace,
+            nullptr) == AVEN_WORKSPACE_OK &&
+            check("https://example.org") == AVEN_NAVIGATION_PROFILE_ALLOWED &&
+            check("https://example.org", kPersonal) ==
+                AVEN_NAVIGATION_PROFILE_MISMATCH,
+        "Glance profile stays fixed after the regular window changes Space");
+
+  const auto close = [&] {
+    return String(aven_core_workspace_request_glance_close(
+                      owner.get(), work.get(), kChildPage),
+                  aven_core_dispose_string);
+  };
+  const auto finish = [&](const char* page, const char* token, int32_t closed) {
+    return aven_core_workspace_finish_glance_close(owner.get(), work.get(),
+                                                   page, token, closed);
+  };
+  const auto veto = close();
+  Check(veto && !close() && !finish(kPrimaryPage, veto.get(), 1) &&
+            check("https://example.org") == AVEN_NAVIGATION_PROFILE_INVALID &&
+            !aven_core_workspace_discard_glance(owner.get(), work.get(),
+                                                kChildPage) &&
+            finish(kChildPage, veto.get(), 0) &&
+            check("https://example.org") == AVEN_NAVIGATION_PROFILE_ALLOWED,
+        "Pending close stays live, ignores stale replies, and resumes on exact "
+        "veto");
+  const auto terminal = close();
+  child.reset();
+  Check(terminal && !finish(kChildPage, veto.get(), 1) &&
+            check("https://example.org") == AVEN_NAVIGATION_PROFILE_INVALID &&
+            finish(kChildPage, terminal.get(), 1) &&
+            !finish(kChildPage, terminal.get(), 1),
+        "A detached generation may settle only through its exact terminal "
+        "callback");
+  Check(
+      aven_core_workspace_discard_glance(owner.get(), primary.get(),
+                                         kPrimaryPage) &&
+          !begin(nullptr, kPersonal, kPrimaryPage) &&
+          !begin(nullptr, kPersonal, kChildPage),
+      "Failed creation releases the slot without recycling a page generation");
+  auto replacement = begin(nullptr, kPersonal, kReplacementPage);
+  Check(replacement &&
+            !aven_core_workspace_discard_glance(owner.get(), primary.get(),
+                                                kReplacementPage) &&
+            Read(path) == saved,
+        "Blank Glance leaves regular tabs, selections, and persisted bytes "
+        "intact");
+
+  std::string error;
+  auto native = Workspace::Open(root / "Glance-Native.json", error);
+  Check(native.has_value(), "Native Glance Workspace should open");
+  const auto profile = Find(*native, WorkspaceRowKind::kProfile);
+  Check(profile.has_value(), "Native Glance needs a real profile");
+  auto wrapped = native->NewGlance(nullptr, profile->id, kPrimaryPage);
+  Check(wrapped && wrapped->generation() == kPrimaryPage &&
+            wrapped->profile() == profile->id &&
+            wrapped->Resolve("https://example.org/", profile->id) ==
+                "https://example.org/" &&
+            wrapped->Check("https://example.org/", kWork) ==
+                NavigationProfileDecision::kProfileMismatch,
+        "Native Glance wrapper passes the actual profile before each load");
+  const auto pending = wrapped->RequestClose();
+  native.reset();
+  Check(!pending.empty() && wrapped->RequestClose().empty() &&
+            wrapped->Resolve("example.org", profile->id).empty() &&
+            !wrapped->FinishClose(pending, true) && !wrapped->Discard(),
+        "The native wrapper cannot access a released Workspace");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2342,6 +2513,7 @@ int main(int argc, char** argv) {
   CheckLinkPresentation(root);
   CheckQuickViewLifecycle(root);
   CheckQuickViewPromotion(root);
+  CheckBlankGlance(root);
   CheckRecentTabs(root);
   CheckBrowserPreferences(root);
   CheckArchive(root);

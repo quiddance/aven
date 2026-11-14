@@ -31,6 +31,11 @@ public final class AuxiliarySessions<PageID: Equatable> {
 
     public func isClosing(_ id: UUID) -> Bool { pending[id] != nil }
 
+    package func matchesClose(_ token: UUID, session: UUID, page: PageID) -> Bool {
+        guard let request = pending[session] else { return false }
+        return request.id == token && request.page == page && !request.approved
+    }
+
     public func requestClose(_ id: UUID, page: PageID?) -> Close {
         guard kinds[id] != nil, pending[id] == nil else { return .unavailable }
         if let child = quickViewID, child != id, kinds[child]?.sourceID == id { return .closeChild(child) }

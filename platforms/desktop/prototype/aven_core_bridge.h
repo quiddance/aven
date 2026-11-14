@@ -525,6 +525,53 @@ char* aven_core_workspace_promote_quick_view(AvenCoreWorkspaceHandle workspace,
                                              int32_t* status,
                                              char** error);
 
+// Reserve one blank, in-memory Glance per regular window. Null source means
+// primary. Use the initiating Space's verified regular Chromium profile and a
+// fresh page UUID. Creates no browser or tab and starts no request. Keep the
+// parent alive or report native terminal before releasing it. A detached
+// Glance can settle close/discard, but cannot navigate. Park retains the
+// parent. Call these APIs on the owning UI thread outside visitors. Free
+// returned strings with aven_core_dispose_string.
+char* aven_core_workspace_begin_glance(AvenCoreWorkspaceHandle workspace,
+                                       AvenCoreRegularWindowHandle source,
+                                       const char* context_profile_uuid,
+                                       const char* page_instance_uuid);
+// Resolve explicit address-field input using this profile's configured search.
+// Result is an AvenCoreNavigationKind and optional HTTP(S) URL. Hosts still
+// must allow each exact main-frame request or redirect through the check below.
+char* aven_core_workspace_resolve_glance_input(
+    AvenCoreWorkspaceHandle workspace,
+    const char* glance_uuid,
+    const char* page_instance_uuid,
+    const char* context_profile_uuid,
+    const char* input,
+    int32_t* kind);
+// Returns AvenCoreNavigationProfileDecision. Pass the actual profile of the
+// page's Chromium context. This permits no route to a different profile.
+int32_t aven_core_workspace_check_glance_navigation(
+    AvenCoreWorkspaceHandle workspace,
+    const char* glance_uuid,
+    const char* page_instance_uuid,
+    const char* context_profile_uuid,
+    const char* url);
+char* aven_core_workspace_request_glance_close(
+    AvenCoreWorkspaceHandle workspace,
+    const char* glance_uuid,
+    const char* page_instance_uuid);
+// Pass closed=0 for veto/cancel, or closed=1 only after the exact native page
+// closes. An approval to begin unload is insufficient to report closed=1.
+int32_t aven_core_workspace_finish_glance_close(
+    AvenCoreWorkspaceHandle workspace,
+    const char* glance_uuid,
+    const char* page_instance_uuid,
+    const char* close_token,
+    int32_t closed);
+// Use only for exact failed creation or confirmed teardown without a pending
+// close. Readiness, loss of focus and renderer hangs do not authorize discard.
+int32_t aven_core_workspace_discard_glance(AvenCoreWorkspaceHandle workspace,
+                                           const char* glance_uuid,
+                                           const char* page_instance_uuid);
+
 enum AvenCoreNavigationShortcut {
   AVEN_SHORTCUT_NEXT_TAB = 0,
   AVEN_SHORTCUT_PREVIOUS_TAB,
