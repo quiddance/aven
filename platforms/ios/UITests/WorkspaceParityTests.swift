@@ -178,10 +178,16 @@ final class WorkspaceParityTests: XCTestCase {
                 withVelocity: .slow, thenHoldForDuration: 0.5)
         XCTAssertTrue(waitUntil { second.frame.midY < first.frame.midY }, "Touch drag must reorder the tabs")
 
-        second.press(forDuration: 0.9)
-        tap("Add to Essentials", in: app)
+        let dropTarget = app.staticTexts["Drag tabs here for Essentials"]
+        XCTAssertTrue(dropTarget.waitForExistence(timeout: 5))
+        grip.press(forDuration: 0.8, thenDragTo: dropTarget, withVelocity: .slow, thenHoldForDuration: 0.5)
         let essential = app.buttons["Essential Second page"]
         XCTAssertTrue(essential.waitForExistence(timeout: 5))
+        essential.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 5))
+        showSidebar(app)
+        XCTAssertTrue(essential.waitForExistence(timeout: 5))
+        XCTAssertTrue(essential.isSelected)
         essential.press(forDuration: 0.9)
         tap("Remove from Essentials", in: app)
         XCTAssertTrue(second.waitForExistence(timeout: 5))
@@ -826,14 +832,36 @@ final class WorkspaceParityTests: XCTestCase {
         app.buttons["Fixture 13"].press(forDuration: 0.9)
         XCTAssertTrue(app.buttons["Add to Essentials"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Add to Essentials"].isEnabled)
-        let viewport = app.frame
-        app.coordinate(withNormalizedOffset: CGVector(dx: (viewport.width - 15) / viewport.width, dy: 0.18)).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["Essentials is full (12 tabs)"].firstMatch.exists)
+        let window = app.windows.firstMatch
+        let viewport = window.frame
+        window.coordinate(withNormalizedOffset: CGVector(dx: (viewport.width - 15) / viewport.width, dy: 0.18)).tap()
         let first = app.buttons["Essential Fixture 1"]
         let second = app.buttons["Essential Fixture 2"]
         XCTAssertTrue(first.isHittable)
-        first.press(forDuration: 0.9)
-        tap("Move Down", in: app)
-        XCTAssertLessThan(second.frame.minX, first.frame.minX)
+        let grip = app.images["Drag Fixture 1"]
+        let destination = app.buttons["Essential Fixture 6"]
+        grip.press(forDuration: 0.8, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.5)
+        XCTAssertTrue(waitUntil { first.frame.midY > second.frame.midY })
+        let order = [2, 3, 4, 5, 6, 1, 7, 8, 9, 10, 11, 12]
+        assertEssentialOrder(order, app: app)
+        app.terminate()
+        app.launch()
+        showSidebar(app)
+        assertEssentialOrder(order, app: app)
+    }
+
+    @MainActor
+    private func assertEssentialOrder(_ expected: [Int], app: XCUIApplication) {
+        let frames = expected.map { app.buttons["Essential Fixture \($0)"].frame }
+        XCTAssertTrue(frames.allSatisfy { !$0.isEmpty })
+        for (before, after) in zip(frames, frames.dropFirst()) {
+            if abs(after.midY - before.midY) < 2 {
+                XCTAssertLessThan(before.midX, after.midX)
+            } else {
+                XCTAssertLessThan(before.midY, after.midY)
+            }
+        }
     }
 
     private func fixtureWorkspace(tabCount: Int) -> Workspace {
