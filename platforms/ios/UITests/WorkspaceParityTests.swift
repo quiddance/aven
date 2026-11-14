@@ -282,7 +282,8 @@ final class WorkspaceParityTests: XCTestCase {
         tab.press(forDuration: 0.9)
         tap("Move to Space", in: app)
         tap(destination, in: app)
-        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertTrue(waitUntil { app.buttons["Space \(destination)"].isSelected })
+        XCTAssertFalse(app.alerts["Move “\(title)” to \(destination)?"].exists)
         showSidebar(app)
     }
 
