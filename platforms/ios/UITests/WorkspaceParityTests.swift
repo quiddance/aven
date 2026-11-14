@@ -114,6 +114,285 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveTransfersKeepDocumentForSameProfileAndExplicitBinding() throws {
+        var seed = Workspace()
+        let original = seed.profiles[0].id
+        let separate = AvenProfile(name: "Separate Container")
+        seed.profiles.append(separate)
+        seed.spaces.append(AvenSpace(name: "Shared Space", profileID: original))
+        seed.spaces.append(AvenSpace(name: "Separate Space", profileID: separate.id))
+
+        let normal = try transferTab("Inherited", stage: "write")
+        var bound = try transferTab("Bound", stage: "start")
+        bound.profileID = original
+        let source = try transferTab("Remaining", stage: "start")
+        let target = try transferTab("Independent", stage: "start")
+        seed.spaces[0].tabs = [source, bound, normal]
+        seed.spaces[0].selectedTabID = normal.id
+        seed.spaces[2].tabs = [target]
+        seed.spaces[2].selectedTabID = target.id
+        let app = launch(seed)
+
+        let before = openLiveNote("Inherited", text: "Keep inherited input", in: app)
+        moveLiveTab("Inherited Note", to: "Shared Space", in: app)
+        XCTAssertTrue(app.buttons["Space Shared Space"].isSelected)
+        XCTAssertTrue(app.buttons["Inherited Note"].isSelected)
+        closeDrawer(app)
+        verifyLiveNote("Inherited", original: before, text: "Keep inherited input", in: app)
+        tap("Back", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Inherited Start"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Forward"].isEnabled)
+
+        showSidebar(app)
+        tap("Space Personal", in: app)
+        XCTAssertTrue(app.buttons["Inherited Note"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Bound Start"].isSelected, "The source falls back to its last remaining tab.")
+        closeDrawer(app)
+        let boundDocument = openLiveNote("Bound", text: "Keep bound input", in: app)
+        moveLiveTab("Bound Note", to: "Separate Space", in: app)
+        XCTAssertTrue(app.buttons["Space Separate Space"].isSelected)
+        XCTAssertTrue(app.buttons["Bound Note"].isSelected)
+        closeDrawer(app)
+        verifyLiveNote("Bound", original: boundDocument, text: "Keep bound input", in: app)
+        tap("Back", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Bound Start"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Forward"].isEnabled)
+
+        showSidebar(app)
+        tap("Independent Start", in: app)
+        closeDrawer(app)
+        XCTAssertTrue(app.webViews.staticTexts["Fresh profile"].waitForExistence(timeout: 8))
+        showSidebar(app)
+        tap("Space Personal", in: app)
+        XCTAssertTrue(app.buttons["Remaining Start"].isSelected)
+        XCTAssertTrue(app.buttons["Bound Start"].waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        XCTAssertTrue(app.buttons["Remaining Start"].isSelected)
+        tap("Space Separate Space", in: app)
+        XCTAssertTrue(app.buttons["Bound Start"].isHittable)
+        XCTAssertTrue(app.buttons["Independent Start"].isSelected)
+    }
+
+    @MainActor
+    func testSpaceProfileChangePreservesExplicitLiveTabAndReopensOnlyInheritedTab() throws {
+        var seed = Workspace()
+        let original = seed.profiles[0].id
+        let separate = AvenProfile(name: "Destination Container")
+        seed.profiles.append(separate)
+        seed.spaces.append(AvenSpace(name: "Original Space", profileID: original))
+
+        let inherited = try transferTab("Inherited", stage: "write")
+        var bound = try transferTab("Bound", stage: "start")
+        bound.profileID = original
+        seed.spaces[0].tabs = [inherited, bound]
+        seed.spaces[0].selectedTabID = inherited.id
+        let app = launch(seed)
+        let inheritedDocument = openLiveNote("Inherited", text: "Discard only on approval", in: app)
+        showSidebar(app)
+        tap("Bound Start", in: app)
+        closeDrawer(app)
+        let boundDocument = openLiveNote("Bound", text: "Keep my bound input", in: app)
+        showSidebar(app)
+        tap("Inherited Note", in: app)
+        closeDrawer(app)
+
+        func requestReassignment() -> XCUIElement {
+            showSidebar(app)
+            tap("Space Settings", in: app)
+            tap("Set Profile", in: app)
+            tap(separate.name, in: app)
+            let confirmation = app.alerts["Change Profile for “Personal”?"]
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+            return confirmation
+        }
+
+        requestReassignment().buttons["Cancel"].tap()
+        closeDrawer(app)
+        verifyLiveNote("Inherited", original: inheritedDocument, text: "Discard only on approval", in: app)
+
+        requestReassignment().buttons["Change Profile"].tap()
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        let inheritedRow = app.buttons.matching(identifier: "Inherited Note")
+        XCTAssertTrue(waitUntil { inheritedRow.count == 1 && inheritedRow.firstMatch.isSelected })
+        closeDrawer(app)
+        let note = app.webViews.textFields["Live note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        XCTAssertNotEqual(note.value as? String, "Discard only on approval")
+        XCTAssertTrue(app.webViews.staticTexts["Fresh profile"].waitForExistence(timeout: 8))
+        XCTAssertNotEqual(livePageMarker(app).label, inheritedDocument)
+        XCTAssertFalse(app.buttons["Back"].isEnabled)
+
+        showSidebar(app)
+        tap("Bound Note", in: app)
+        closeDrawer(app)
+        verifyLiveNote("Bound", original: boundDocument, text: "Keep my bound input", in: app)
+        tap("Back", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Bound Start"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Forward"].isEnabled)
+    }
+
+    private func transferTab(_ role: String, stage: String) throws -> AvenTab {
+        let encoded = try XCTUnwrap(role.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        let url = try XCTUnwrap(
+            URL(string: "http://127.0.0.1:8769/workspace-live-transfer.html?role=\(encoded)&stage=\(stage)"))
+        return AvenTab(url: url, title: "\(role) Start")
+    }
+
+    @MainActor
+    private func openLiveNote(_ role: String, text: String, in app: XCUIApplication) -> String {
+        XCTAssertTrue(app.webViews.staticTexts["\(role) Start"].waitForExistence(timeout: 8))
+        let page = app.webViews.firstMatch
+        page.links["Open live note"].tap()
+        let note = page.textFields["Live note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        note.tap()
+        note.typeText(text)
+        page.staticTexts["\(role) Note"].tap()
+        XCTAssertEqual(note.value as? String, text)
+        XCTAssertTrue(page.staticTexts["Original cookie"].exists)
+        XCTAssertTrue(app.buttons["Back"].isEnabled)
+        return livePageMarker(app).label
+    }
+
+    @MainActor
+    private func verifyLiveNote(_ role: String, original: String, text: String, in app: XCUIApplication) {
+        XCTAssertTrue(app.webViews.staticTexts["\(role) Note"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.webViews.textFields["Live note"].value as? String, text)
+        XCTAssertEqual(livePageMarker(app).label, original, "The move should keep the existing page instance.")
+        XCTAssertTrue(app.webViews.staticTexts["Original cookie"].exists)
+        XCTAssertTrue(app.buttons["Back"].isEnabled)
+    }
+
+    @MainActor
+    private func livePageMarker(_ app: XCUIApplication) -> XCUIElement {
+        let marker = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Page instance "))
+            .firstMatch
+        XCTAssertTrue(marker.waitForExistence(timeout: 8))
+        return marker
+    }
+
+    @MainActor
+    private func moveLiveTab(_ title: String, to destination: String, in app: XCUIApplication) {
+        showSidebar(app)
+        let tab = app.buttons[title]
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.press(forDuration: 0.9)
+        tap("Move to Space", in: app)
+        tap(destination, in: app)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        showSidebar(app)
+    }
+
+    @MainActor
+    private func closeDrawer(_ app: XCUIApplication) {
+        let close = app.buttons["Close Sidebar"]
+        if close.isHittable { close.tap() }
+    }
+
+    @MainActor
+    func testNativeDragReordersFolderChildrenPinsAndSplitWithoutInvalidDropChangingWorkspace() throws {
+        var seed = Workspace()
+        let folder = AvenFolder(name: "Research")
+        let empty = AvenFolder(name: "Holding")
+        let address = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/second.html"))
+
+        func tab(_ name: String, pinned: Bool = false, folderID: UUID? = nil) -> AvenTab {
+            var result = AvenTab(url: address, title: name, pinned: pinned)
+            result.customTitle = name
+            result.folderID = folderID
+            return result
+        }
+        let folderFirst = tab("Folder First", pinned: true, folderID: folder.id)
+        let folderSecond = tab("Folder Second", pinned: true, folderID: folder.id)
+        let pinFirst = tab("Pin First", pinned: true)
+        let pinSecond = tab("Pin Second", pinned: true)
+        let regular = tab("Regular Anchor")
+        let splitFirst = tab("Split First")
+        let splitSecond = tab("Split Second")
+        seed.spaces[0].tabs = [folderFirst, folderSecond, pinFirst, pinSecond, regular, splitFirst, splitSecond]
+        seed.spaces[0].folders = [folder, empty]
+        seed.spaces[0].selectedTabID = splitFirst.id
+        seed.spaces[0].splits = [
+            AvenSplit(tabIDs: [splitFirst.id, splitSecond.id], layout: .sideBySide, anchor: splitFirst.id)
+        ]
+        let app = launch(seed)
+        let note = app.webViews.firstMatch.textFields["Second pane note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        note.tap()
+        note.typeText("Keep the split document")
+        app.webViews.firstMatch.staticTexts["Second page"].tap()
+        showSidebar(app)
+
+        func row(_ name: String) -> XCUIElement { app.buttons[name].firstMatch }
+        let firstChild = row("Folder First")
+        let secondChild = row("Folder Second")
+        let firstPin = row("Pin First")
+        let secondPin = row("Pin Second")
+        let regularRow = row("Regular Anchor")
+        let splitGrip = app.images["Drag Split View"]
+        let emptyFolder = row("Folder Holding")
+        XCTAssertTrue(firstChild.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(firstChild.frame.minX, firstPin.frame.minX + 8)
+        XCTAssertLessThan(firstChild.frame.midY, secondChild.frame.midY)
+        XCTAssertLessThan(firstPin.frame.midY, secondPin.frame.midY)
+        XCTAssertLessThan(regularRow.frame.midY, splitGrip.frame.midY)
+
+        dragWorkspaceRow("Split View", to: emptyFolder, y: 0.5, in: app)
+        XCTAssertTrue(splitGrip.exists, "A split cannot be moved into a pin folder.")
+        XCTAssertFalse(app.textFields["workspace-name"].exists)
+        XCTAssertLessThan(regularRow.frame.midY, splitGrip.frame.midY)
+
+        dragWorkspaceRow("Folder Second", to: firstChild, y: 0.2, in: app)
+        XCTAssertTrue(waitUntil { secondChild.frame.midY < firstChild.frame.midY })
+        dragWorkspaceRow("Pin Second", to: firstPin, y: 0.2, in: app)
+        XCTAssertTrue(waitUntil { secondPin.frame.midY < firstPin.frame.midY })
+        dragWorkspaceRow("Split View", to: regularRow, y: 0.2, in: app)
+        XCTAssertTrue(waitUntil { splitGrip.frame.midY < regularRow.frame.midY })
+        closeDrawer(app)
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        XCTAssertEqual(note.value as? String, "Keep the split document")
+
+        showSidebar(app)
+        let research = row("Folder Research")
+        research.press(forDuration: 0.9)
+        tap("Search Folder", in: app)
+        let search = app.textFields["Search Research"]
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.typeText("Folder Second")
+        XCTAssertTrue(app.navigationBars["Research"].waitForExistence(timeout: 8))
+        let matches = app.collectionViews.cells.buttons
+        XCTAssertTrue(
+            matches.matching(NSPredicate(format: "label BEGINSWITH %@", "Folder Second"))
+                .firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(matches.matching(NSPredicate(format: "label BEGINSWITH %@", "Folder First")).firstMatch.exists)
+        tap("Done", in: app)
+        showSidebar(app)
+        XCTAssertTrue(waitUntil { splitGrip.frame.midY < regularRow.frame.midY })
+
+        app.terminate()
+        app.launch()
+        showSidebar(app)
+        XCTAssertTrue(firstChild.waitForExistence(timeout: 8))
+        XCTAssertLessThan(secondChild.frame.midY, firstChild.frame.midY)
+        XCTAssertLessThan(secondPin.frame.midY, firstPin.frame.midY)
+        XCTAssertLessThan(splitGrip.frame.midY, regularRow.frame.midY)
+    }
+
+    @MainActor
+    private func dragWorkspaceRow(_ name: String, to destination: XCUIElement, y: Double, in app: XCUIApplication) {
+        let grip = app.images["Drag \(name)"]
+        XCTAssertTrue(grip.waitForExistence(timeout: 8))
+        XCTAssertTrue(destination.waitForExistence(timeout: 8))
+        grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+            forDuration: 0.8,
+            thenDragTo: destination.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: y)),
+            withVelocity: .slow, thenHoldForDuration: 0.5)
+    }
+
+    @MainActor
     func testCrossProfileMoveRequiresConsentAndKeepsCookieStoresSeparate() throws {
         let app = launch()
         showSidebar(app)

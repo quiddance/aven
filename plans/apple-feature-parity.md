@@ -40,7 +40,7 @@ The narrow iPhone 17 Pro Space Manager test held a drag at the right edge until 
 | W2–W3 | Edit a noncurrent Space. Verify saved symbols and emoji, blank and cancelled edits, live theme preview and restored appearance, gradients, opacity and grain in each Space. |
 | W4 | Drag a new Essential to a chosen slot and reorder a full grid. Verify selection, exact order after relaunch and the accessibility label for the limit. |
 | W5–W6 | Change a folder icon, search members, reorder and extract children, cancel a drop over the page, reorder a split group, and verify live WebKit form and Back history alongside persisted order. |
-| W7 | Move a live page between same-profile Spaces and move an explicitly bound page across different default profiles. Verify form, cookies and Back, both Spaces’ selection, and mixed inherited and explicit bindings after changing a Space’s profile. |
+| W7 | Repeat the live ownership cases on a compact client. Verify a removed drop destination or a stale assignment target during confirmation and private action restrictions as applicable. The regular iPad run verified same-profile and explicitly bound moves, mixed Space reassignment with cancellation and approval, form and document identity, cookies, Back and Forward, and selection across relaunch. [Simulator cases](../platforms/ios/UITests/WorkspaceParityTests.swift) |
 | W8 | Check an interrupted Space switch with ordinary motion, final focus and row order, large Dynamic Type, and VoiceOver move actions. Verify hardware keyboard and pointer behavior. |
 
 ## Remaining workstreams
