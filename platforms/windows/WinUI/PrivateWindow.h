@@ -136,12 +136,23 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     close_queued_ =
         window_.DispatcherQueue().TryEnqueue([weak = weak_from_this()] {
           if (auto self = weak.lock(); self && self->window_) {
+            const auto closing = self->window_;
+            const auto key = self->key_;
             const auto foreground = GetForegroundWindow();
             self->return_focus_ =
-                foreground == self->key_.window ||
-                (foreground &&
-                 GetWindow(foreground, GW_OWNER) == self->key_.window);
-            self->window_.Close();
+                foreground == key.window ||
+                (foreground && GetWindow(foreground, GW_OWNER) == key.window);
+            const auto owner = GetWindow(key.window, GW_OWNER);
+            if (self->return_focus_ && owner && IsWindowVisible(owner) &&
+                !IsIconic(owner) &&
+                GetWindowThreadProcessId(owner, nullptr) ==
+                    GetCurrentThreadId()) {
+              // Activate the visible owner before destroying the foreground
+              // window, while both still share the foreground thread.
+              SetActiveWindow(owner);
+            }
+            if (self->key_ == key)
+              closing.Close();
           }
         });
   }

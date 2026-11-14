@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$WindowCapture,
-    [string]$OutputRoot = (Join-Path $PSScriptRoot '..\..\..\.local\windows-e2e')
+    [string]$OutputRoot = (Join-Path $PSScriptRoot '..\..\..\.local\windows-e2e'),
+    [switch]$VisibleOwnerOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,6 +13,7 @@ $run = Join-Path $OutputRoot (([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'
 New-Item -ItemType Directory -Path $profile,$run | Out-Null
 $report = [ordered]@{ executable=$exe; status='failed'; architecture=$env:PROCESSOR_ARCHITECTURE
     started_utc=[DateTime]::UtcNow.ToString('o')
+    visible_owner_only=$VisibleOwnerOnly.IsPresent
     checks=[Collections.Generic.List[string]]::new(); captures=[Collections.Generic.List[object]]::new()
     keyboard_activation=[Collections.Generic.List[string]]::new(); hashes=[ordered]@{} }
 $main = [IntPtr]::Zero
@@ -268,7 +270,8 @@ public static class PrivateNative {
         if ($Shortcut) {
             Send-OwnedKeys $main '^+n'
         } else {
-            Invoke-Owned $main 'Create New'
+            $menu = if ($VisibleOwnerOnly) { 'Aven Menu' } else { 'Create New' }
+            Invoke-Owned $main $menu
             Invoke-Owned $main 'New Private Window'
         }
         Wait-Result 'exact owned Private Browsing window' { Read-PrivateWindow }
@@ -310,6 +313,35 @@ public static class PrivateNative {
         (Element $private 'Cookies and browsing activity are cleared when this window closes.')
     } | Out-Null
     Capture $private 'private-empty'
+    if ($VisibleOwnerOnly) {
+        $regularChild = Wait-Result 'ordinary Chromium child' { BrowserChild $main }
+        Wait-Result 'new blank private window owns foreground' {
+            (OwnsForeground $private) -and [PrivateNative]::IsWindowVisible($main)
+        } | Out-Null
+        if (BrowserChild $private) { throw 'The private window is not empty.' }
+        $report.visible_owner_before_close = @{ ordinary=(WindowState $main); private=(WindowState $private) }
+        PrivateClose $private
+        $restored = Wait-Result 'visible owner, original Chromium and original field regain foreground focus' {
+            if ([PrivateNative]::IsWindow($private) -or !(OwnsForeground $main) -or
+                [PrivateNative]::GetParent($regularChild) -ne $main) { return }
+            $draft = Element $regularChild 'Regular fixture draft'
+            if ($draft -and $draft.Current.HasKeyboardFocus) { $draft }
+        }
+        if ($restored.GetCurrentPattern($vp).Current.Value -cne 'retained original regular draft') {
+            throw 'The original ordinary draft changed when the blank private window closed.'
+        }
+        $report.visible_owner_restored = WindowState $main
+        Capture $main 'regular-restored' 0xc62e75
+        $report.checks.Add('Aven Menu opened the foreground private window. Closing it returned foreground and keyboard focus to the original visible Chromium draft.')
+        RegularClose
+        Invoke-Owned $main 'Leave'
+        if (!$process.WaitForExit(12000) -or $process.ExitCode -ne 0) {
+            throw 'The ordinary window did not close cleanly after restoring focus.'
+        }
+        $report.checks.Add('The ordinary page honored beforeunload and closed the browser cleanly.')
+        $report.status='passed'
+        exit 0
+    }
     $privateChild = Load-Private $private
     Wait-Result 'isolated private site data' { $fixture.Data('/state/private') -eq 'none|none' } | Out-Null
     $privateField = Wait-Result 'private Chromium editable draft' { Element $privateChild 'Private fixture draft' }
