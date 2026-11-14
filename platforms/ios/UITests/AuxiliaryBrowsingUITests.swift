@@ -357,6 +357,75 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
     }
 
     @MainActor
+    func testTrafficEditorCreatesReordersCancelsAndSavesFirstMatch() throws {
+        var workspace = Workspace()
+        let work = AvenSpace(name: "Work", profileID: workspace.spaces[0].profileID)
+        workspace.spaces.append(work)
+        var preferences = BrowserPreferences()
+        preferences.externalLinksInGlance = false
+        preferences.defaultLinkSpaceID = work.id
+        preferences.trafficRules = [TrafficRule(pattern: "/second.html", spaceID: work.id)]
+        workspace.preferences = preferences
+        let app = try launch(workspace)
+        tap("Page Actions", in: app)
+        tap("browser-settings", in: app)
+        tap("settings-links", in: app)
+
+        func editor() {
+            tap("Traffic Control", in: app)
+            XCTAssertTrue(app.navigationBars["Traffic Control"].waitForExistence(timeout: 5))
+        }
+
+        func insertRule() {
+            tap("Add Rule", in: app)
+            let fields = app.textFields.matching(identifier: "Pattern")
+            XCTAssertEqual(fields.count, 2)
+            XCTAssertFalse(app.buttons["Save"].isEnabled)
+            fields.element(boundBy: 1).tap()
+            fields.element(boundBy: 1).typeText("/second.html")
+            XCTAssertTrue(app.buttons["Save"].isEnabled)
+        }
+
+        func preview(_ destination: String) {
+            let field = app.textFields["Test a URL"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap()
+            field.typeText("http://127.0.0.1:8769/second.html\n")
+            let form = app.collectionViews.containing(.textField, identifier: "Test a URL").firstMatch
+            let result = form.cells.containing(.staticText, identifier: "Opens in").firstMatch
+            for _ in 0..<2 where !result.isHittable { form.swipeUp() }
+            XCTAssertTrue(result.waitForExistence(timeout: 5))
+            XCTAssertTrue(result.staticTexts["Opens in, \(destination)"].exists, result.debugDescription)
+        }
+
+        func moveNewRuleFirst() {
+            let up = app.buttons.matching(identifier: "Move Rule Up")
+            let down = app.buttons.matching(identifier: "Move Rule Down")
+            XCTAssertFalse(up.firstMatch.isEnabled)
+            XCTAssertFalse(down.element(boundBy: 1).isEnabled)
+            up.element(boundBy: 1).tap()
+        }
+
+        editor()
+        insertRule()
+        moveNewRuleFirst()
+        preview("Personal")
+        tap("Cancel", in: app)
+        editor()
+        XCTAssertEqual(app.textFields.matching(identifier: "Pattern").count, 1)
+        insertRule()
+        moveNewRuleFirst()
+        tap("Save", in: app)
+        app.terminate()
+        app.launchEnvironment["AVEN_UI_TEST_INCOMING_URL"] = "http://127.0.0.1:8769/second.html"
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.navigationBars["Glance"].exists)
+        if !app.buttons["Spaces"].isHittable { tap("Sidebar", in: app) }
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+    }
+
+    @MainActor
     private func launch(
         _ workspace: Workspace, incoming: String? = nil, failSettingsSave: Bool = false, privateIncoming: [String] = []
     ) throws -> XCUIApplication {
