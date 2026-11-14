@@ -29,6 +29,7 @@ class TabSidebar {
   }
 
   ScrollViewer Root() const { return scroll_; }
+  void SetCloseAvailable(bool available) { close_available_ = available; }
   size_t SelectedIndex() const {
     if (split_projection_) {
       for (const auto& group : split_rows_) {
@@ -256,7 +257,8 @@ class TabSidebar {
     row->root.CornerRadius(Radius(appearance::kTabRowCornerRadius));
     row->root.ColumnDefinitions().Append(ColumnDefinition());
     ColumnDefinition close_column;
-    close_column.Width({segment ? 22.0 : 34.0, GridUnitType::Pixel});
+    close_column.Width(
+        {close_available_ ? (segment ? 22.0 : 34.0) : 0, GridUnitType::Pixel});
     row->root.ColumnDefinitions().Append(close_column);
     row->select = style_.MakeButton(L"New Tab");
     auto resources = row->select.Resources();
@@ -283,6 +285,8 @@ class TabSidebar {
     label.Children().Append(row->title);
     row->select.Content(label);
     row->close = style_.MakeButton(L"Close tab", true);
+    if (!close_available_)
+      row->close.Visibility(Visibility::Collapsed);
     row->close.Content(Glyph(L"\uE711", 11));
     row->close.CornerRadius(Radius(6));
     row->close.Width(segment ? 20 : 24);
@@ -345,6 +349,7 @@ class TabSidebar {
   std::vector<SplitRow> split_rows_;
   void* split_context_ = nullptr;
   SplitTabAction split_action_ = nullptr;
+  bool close_available_ = true;
   size_t split_tab_count_ = 0;
   bool split_projection_ = false;
 };

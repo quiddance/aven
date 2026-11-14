@@ -40,6 +40,7 @@
 #include "glance_window.h"
 #include "private_window.h"
 #include "profile_contexts.h"
+#include "regular_child.h"
 #include "../../desktop/prototype/split_geometry.h"
 #include "workspace.h"
 #endif
@@ -148,7 +149,8 @@ class BrowserShell : public CefClient,
                const aven::ArchiveApi* archive_api,
                const aven::ReopenArchiveApi* reopen_archive_api,
                const aven::PrivateWindowApi* private_window_api,
-               const aven::GlanceApi* glance_api)
+               const aven::GlanceApi* glance_api,
+               const aven::RegularChildApi* regular_child_api)
       : ui_(ui),
         workspace_(std::move(workspace)),
         data_root_(std::move(profile_root)),
@@ -164,7 +166,8 @@ class BrowserShell : public CefClient,
         archive_api_(archive_api),
         reopen_archive_api_(reopen_archive_api),
         private_window_api_(private_window_api),
-        glance_api_(glance_api) {}
+        glance_api_(glance_api),
+        regular_child_api_(regular_child_api) {}
 #else
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
 #endif
@@ -285,6 +288,11 @@ class BrowserShell : public CefClient,
     if (window_ && glance_api_) {
       glance_api_->bind(this, [](void* context) {
         static_cast<BrowserShell*>(context)->OpenGlance();
+      });
+    }
+    if (window_ && regular_child_api_) {
+      regular_child_api_->bind(this, [](void* context) {
+        static_cast<BrowserShell*>(context)->OpenRegularChild();
       });
     }
 #endif
@@ -757,6 +765,15 @@ class BrowserShell : public CefClient,
         !(event.modifiers & (EVENTFLAG_COMMAND_DOWN | EVENTFLAG_ALTGR_DOWN))) {
       if (!(event.modifiers & EVENTFLAG_IS_REPEAT)) {
         CefPostTask(TID_UI, base::BindOnce(&BrowserShell::ReopenLastClosed,
+                                           CefRefPtr<BrowserShell>(this)));
+      }
+      return true;
+    }
+    if (key == 'N' && regular_child_api_ &&
+        modifiers == EVENTFLAG_CONTROL_DOWN &&
+        !(event.modifiers & (EVENTFLAG_COMMAND_DOWN | EVENTFLAG_ALTGR_DOWN))) {
+      if (!(event.modifiers & EVENTFLAG_IS_REPEAT)) {
+        CefPostTask(TID_UI, base::BindOnce(&BrowserShell::OpenRegularChild,
                                            CefRefPtr<BrowserShell>(this)));
       }
       return true;
@@ -1648,6 +1665,11 @@ class BrowserShell : public CefClient,
   }
 
   void SelectRecentTab(const std::string& id, bool allow_initialize) {
+    if (regular_child_ && regular_child_->OwnsTab(id)) {
+      ShowWorkspaceStatus(L"This tab is open in another window.");
+      FocusPage();
+      return;
+    }
     const auto rows = workspace_.rows();
     const auto row = std::ranges::find_if(rows, [&](const auto& candidate) {
       return candidate.id == id && candidate.kind == WorkspaceRowKind::kTab;
@@ -1687,7 +1709,7 @@ class BrowserShell : public CefClient,
     if (!recent_tabs_ || recent_closing_browser_ || pending_unload_browser_)
       return;
     const auto id = recent_tabs_->Choice();
-    if (id.empty())
+    if (id.empty() || (regular_child_ && regular_child_->OwnsTab(id)))
       return;
     const auto tab = std::ranges::find_if(
         tabs_, [&](const auto& item) { return item.identity.tab == id; });
@@ -1707,6 +1729,10 @@ class BrowserShell : public CefClient,
                       std::string_view id = {},
                       std::string_view value = {},
                       std::string_view argument = {}) {
+    if (regular_child_ && regular_child_->OwnsTab(id)) {
+      ShowWorkspaceStatus(L"This tab is open in another window.");
+      return false;
+    }
     const auto result = workspace_.Apply(action, id, value, argument);
     if (result && action == WorkspaceAction::kSelectSpace && pending_glance_ &&
         pending_glance_->first != id)
@@ -1800,7 +1826,8 @@ class BrowserShell : public CefClient,
   }
 
   void EnsurePage(const WorkspaceRow& row) {
-    if ((row.flags & WorkspaceRow::kUnsupportedNavigation) ||
+    if ((regular_child_ && regular_child_->OwnsTab(row.id)) ||
+        (row.flags & WorkspaceRow::kUnsupportedNavigation) ||
         std::ranges::any_of(
             tabs_, [&](const auto& tab) { return tab.identity.tab == row.id; }))
       return;
@@ -1891,12 +1918,68 @@ class BrowserShell : public CefClient,
       ui_.workspace_status(workspace_status_.c_str());
   }
 
+  void OpenRegularChild() {
+    if (!regular_child_api_ || !window_ || !initialized_ || close_pending_ ||
+        window_close_browser_ || pending_unload_browser_ || private_window_ ||
+        glance_ || pending_glance_ || pending_archive_ || archive_open_ ||
+        !quick_view_.id.empty() || recent_tabs_ ||
+        store_.command_bar_presented()) {
+      return;
+    }
+    const HWND foreground = GetForegroundWindow();
+    if (!foreground || GetAncestor(foreground, GA_ROOTOWNER) != window_)
+      return;
+    if (regular_child_) {
+      regular_child_->Activate();
+      return;
+    }
+    auto session = workspace_.NewRegularWindow();
+    if (!session) {
+      ShowWorkspaceStatus(L"Could not open a new window.");
+      return;
+    }
+    const auto opening =
+        CefRefPtr<aven::windows::RegularChild>(new aven::windows::RegularChild(
+            *regular_child_api_, std::move(session), profiles_,
+            workspace_.GetBrowserPreference(BrowserPreference::kShowFullURL)
+                .value_or(false),
+            base::BindRepeating(&BrowserShell::UpdateWorkspace,
+                                base::Unretained(this)),
+            base::BindOnce(&BrowserShell::RegularChildClosed,
+                           CefRefPtr<BrowserShell>(this))));
+    regular_child_ = opening;
+    if (!opening->Open(window_)) {
+      regular_child_ = nullptr;
+      ShowWorkspaceStatus(L"Could not open a new window for this profile.");
+      return;
+    }
+    DismissFind(false);
+    regular_child_api_->main_status(L"");
+    ShowWorkspaceStatus(L"");
+  }
+
+  void RegularChildClosed() {
+    regular_child_ = nullptr;
+    if (!window_)
+      return;
+    regular_child_api_->main_status(L"");
+    ShowWorkspaceStatus(L"");
+    RestoreSelection(false);
+    if (GetForegroundWindow() == window_)
+      FocusPage();
+  }
+
   void OpenGlance(bool deferred = false) {
     if (!glance_api_ || !window_ || !initialized_ || close_pending_ ||
         window_close_browser_ || pending_unload_browser_ || private_window_ ||
         !quick_view_.id.empty() || recent_tabs_ || archive_open_ ||
         store_.command_bar_presented())
       return;
+    if (regular_child_) {
+      regular_child_api_->main_status(
+          L"Close the other window before opening Glance.");
+      return;
+    }
     const HWND foreground = GetForegroundWindow();
     if (foreground != window_ &&
         (deferred || !foreground ||
@@ -1964,6 +2047,11 @@ class BrowserShell : public CefClient,
         window_close_browser_ || pending_unload_browser_ ||
         !quick_view_.id.empty() || recent_tabs_ || archive_open_ ||
         store_.command_bar_presented()) {
+      return;
+    }
+    if (regular_child_) {
+      regular_child_api_->main_status(
+          L"Close the other window before opening Private Browsing.");
       return;
     }
     const auto foreground = GetForegroundWindow();
@@ -2364,6 +2452,8 @@ class BrowserShell : public CefClient,
     if (!result)
       return false;
     settings_api_->update(ReadSettings());
+    if (regular_child_ && setting == aven::Setting::kShowFullURL)
+      regular_child_->SetShowFullURL(value);
     Update();
     return true;
   }
@@ -2439,6 +2529,8 @@ class BrowserShell : public CefClient,
     display.reserve(rows.size());
     split_panes.reserve(groups.size());
     for (const auto& row : rows) {
+      if (regular_child_ && regular_child_->OwnsTab(row.id))
+        continue;
       using aven::SidebarRowKind;
       SidebarRowKind kind;
       switch (row.kind) {
@@ -2744,6 +2836,10 @@ class BrowserShell : public CefClient,
     if (window_close_browser_ || !quick_view_.id.empty() || recent_tabs_ ||
         archive_open_)
       return;
+    if (regular_child_ && regular_child_->OwnsTab(id)) {
+      ShowWorkspaceStatus(L"This tab is open in another window.");
+      return;
+    }
     pending_recent_selection_.reset();
     using Command = aven::WorkspaceCommand;
     WorkspaceAction action;
@@ -2904,9 +3000,13 @@ class BrowserShell : public CefClient,
           kind = CommandRowKind::kClosedTab;
           break;
       }
-      display.push_back({kind, converted.title.c_str(),
-                         converted.detail.c_str(), converted.action.c_str(),
-                         row.selected, row.enabled});
+      const bool available = row.kind != CommandBarRowKind::kOpenTab ||
+                             !regular_child_ ||
+                             !regular_child_->OwnsTab(row.id);
+      display.push_back(
+          {kind, converted.title.c_str(), converted.detail.c_str(),
+           available ? converted.action.c_str() : L"In another window",
+           row.selected, row.enabled && available});
     }
     const auto provider = CefString(command_->provider_name()).ToWString();
     results(sink, display.data(), display.size(), provider.c_str());
@@ -2952,6 +3052,10 @@ class BrowserShell : public CefClient,
       case CommandBarSubmissionKind::kProvider:
         return CommandResult::kProvider;
       case CommandBarSubmissionKind::kSelectTab:
+        if (regular_child_ && regular_child_->OwnsTab(submission.value)) {
+          ShowWorkspaceStatus(L"This tab is open in another window.");
+          return CommandResult::kNone;
+        }
         if (!ApplyWorkspace(WorkspaceAction::kSelectTab, submission.value))
           return CommandResult::kNone;
         RestoreSelection(false);
@@ -3252,6 +3356,11 @@ class BrowserShell : public CefClient,
     if (window_close_browser_)
       return;
 #if defined(AVEN_CORE_BRIDGE)
+    if (action == Action::kCloseWindow && regular_child_) {
+      regular_child_api_->main_status(
+          L"Close the other window before closing this window.");
+      return;
+    }
     if (archive_open_) {
       if (action != Action::kCloseWindow)
         return;
@@ -3416,6 +3525,8 @@ class BrowserShell : public CefClient,
   CefRefPtr<aven::windows::PrivateBrowserWindow> private_window_;
   const aven::GlanceApi* glance_api_;
   CefRefPtr<aven::windows::GlanceBrowser> glance_;
+  const aven::RegularChildApi* regular_child_api_;
+  CefRefPtr<aven::windows::RegularChild> regular_child_;
   std::optional<std::pair<std::string, std::string>> pending_glance_;
   bool primary_parked_ = false;
   QuickViewState quick_view_;
@@ -3569,6 +3680,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       GetProcAddress(winui, aven::kGetPrivateWindowApiSymbol));
   const auto get_glance = reinterpret_cast<aven::GetGlanceApi>(
       GetProcAddress(winui, aven::kGetGlanceApiSymbol));
+  const auto get_regular_child = reinterpret_cast<aven::GetRegularChildApi>(
+      GetProcAddress(winui, aven::kGetRegularChildApiSymbol));
   CefRefPtr<BrowserShell> shell = new BrowserShell(
       *get_ui(), std::move(*workspace), profile, profile_row->id,
       reinterpret_cast<aven::SplitCommandPreview>(
@@ -3583,7 +3696,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       get_archive ? get_archive() : nullptr,
       get_reopen_archive ? get_reopen_archive() : nullptr,
       get_private_window ? get_private_window() : nullptr,
-      get_glance ? get_glance() : nullptr);
+      get_glance ? get_glance() : nullptr,
+      get_regular_child ? get_regular_child() : nullptr);
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif

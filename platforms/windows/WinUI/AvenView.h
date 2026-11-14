@@ -357,6 +357,37 @@ class AvenView {
     return true;
   }
 
+  void BindRegularChild(void* context, void (*open)(void*)) {
+    const auto show = [this, context, open] {
+      if (CanOpenPrivate())
+        open(context);
+    };
+    title_bar_.new_window = show;
+    Input::KeyboardAccelerator shortcut;
+    shortcut.Key(Windows::System::VirtualKey::N);
+    shortcut.Modifiers(Windows::System::VirtualKeyModifiers::Control);
+    shortcut.Invoked([show](auto&&, const auto& args) {
+      show();
+      args.Handled(true);
+    });
+    root_.KeyboardAccelerators().Append(shortcut);
+  }
+
+  void ConfigureRegularChild(bool right, bool sidebar_visible) {
+    regular_child_ = true;
+    tabs_.SetCloseAvailable(false);
+    title_bar_.new_tab = {};
+    footer_.Visibility(Visibility::Collapsed);
+    sidebar_toggle_.ContextFlyout(nullptr);
+    store_.SetSidebarPosition(right ? desktop::SidebarPosition::kRight
+                                    : desktop::SidebarPosition::kLeft);
+    if (store_.sidebar_visible() != sidebar_visible)
+      store_.ToggleSidebar();
+    Resize(width_, height_, caption_inset_);
+  }
+
+  void CloseRegularChildCommand() { command_bar_.Dismiss(false); }
+
   void BindPrivate(void* context, void (*open)(void*)) {
     const auto show = [context, open] { open(context); };
     title_bar_.private_window = show;
@@ -589,6 +620,8 @@ class AvenView {
       tabs_.Update(tabs, count);
     }
     has_page_ = has_page;
+    if (regular_child_)
+      add_.Visibility(has_page ? Visibility::Collapsed : Visibility::Visible);
     LayoutPage();
   }
 
@@ -722,7 +755,7 @@ class AvenView {
     downloads_.Close();
     CancelReveal();
     store_.ShowCommandBar(!new_tab, has_page_);
-    command_bar_.Open(text);
+    command_bar_.Open(text, regular_child_ && !has_page_);
   }
 
   void RefreshCommandResults() { command_bar_.RefreshResults(); }
@@ -887,6 +920,10 @@ class AvenView {
   }
 
   void Perform(Action action, size_t index = 0) {
+    if (regular_child_ &&
+        (action == Action::kDevTools || action == Action::kClose ||
+         (action == Action::kNewTab && has_page_)))
+      return;
     callbacks_.action(callbacks_.context, action, index);
   }
 
@@ -921,6 +958,8 @@ class AvenView {
 
   void SetBrowsingInputBlocked(bool blocked) {
     browsing_.IsHitTestVisible(!blocked);
+    if (regular_child_)
+      empty_search_.IsEnabled(!blocked);
     using Microsoft::UI::Xaml::Input::KeyboardNavigationMode;
     browsing_.TabFocusNavigation(blocked ? KeyboardNavigationMode::Cycle
                                          : KeyboardNavigationMode::Local);
@@ -949,8 +988,8 @@ class AvenView {
     const bool left = LeftSidebar();
     const bool pinned = store_.sidebar_visible();
     const double inset = pinned ? SidebarWidth() : 0;
-    const bool status_visible =
-        !reopen_status_.Text().empty() && CanReopenArchive();
+    const bool status_visible = !reopen_status_.Text().empty() &&
+                                (regular_child_ || CanReopenArchive());
     reopen_status_.Margin({12, title_height_ + 3, 12, 0});
     reopen_status_.Visibility(status_visible ? Visibility::Visible
                                              : Visibility::Collapsed);
@@ -1021,6 +1060,7 @@ class AvenView {
 
   const UiCallbacks& callbacks_;
   bool native_;
+  bool regular_child_ = false;
   bool menu_workspace_ = false;
   bool naming_presented_ = false;
   bool editing_presented_ = false;

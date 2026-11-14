@@ -240,6 +240,7 @@ class CommandBar {
   Grid Root() const { return host_; }
   bool presented() const { return presented_; }
   bool composing() const { return composing_; }
+
   bool covers_page() const {
     return popup_ && popup_.IsOpen() && !popup_.IsConstrainedToRootBounds();
   }
@@ -283,16 +284,20 @@ class CommandBar {
     ResizeResults();
   }
 
-  void Open(const wchar_t* text) {
+  void Open(const wchar_t* text, bool inline_overlay = false) {
     const bool was_presented = presented_;
     StopTransition();
     presented_ = true;
     input_.Text(text);
     Resolve();
     root_.Visibility(Visibility::Visible);
-    ShowPopup();
+    if (!inline_overlay)
+      ShowPopup();
     root_.IsHitTestVisible(true);
     visibility_changed_(true, false);
+    if (inline_overlay) {
+      input_.UpdateLayout();
+    }
     input_.Focus(FocusState::Programmatic);
     input_.SelectAll();
     if (!was_presented)

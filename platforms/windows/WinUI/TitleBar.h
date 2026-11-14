@@ -149,7 +149,7 @@ class BrowserTitleBar {
   void Dismiss() { menu_.Hide(); }
 
   std::function<void()> new_tab, private_window, glance, settings, close_window;
-  std::function<void()> reopen_archive;
+  std::function<void()> new_window, reopen_archive;
   std::function<bool()> archive_available;
   std::vector<Entry> spaces, tabs;
 
@@ -171,9 +171,16 @@ class BrowserTitleBar {
   void BuildMenu() {
     auto items = menu_.Items();
     items.Clear();
-    auto new_tab_item = Item(L"New Tab", new_tab);
-    new_tab_item.KeyboardAcceleratorTextOverride(L"Ctrl+T");
-    items.Append(new_tab_item);
+    if (new_tab) {
+      auto item = Item(L"New Tab", new_tab);
+      item.KeyboardAcceleratorTextOverride(L"Ctrl+T");
+      items.Append(item);
+    }
+    if (new_window) {
+      auto item = Item(L"New Window", new_window, true);
+      item.KeyboardAcceleratorTextOverride(L"Ctrl+N");
+      items.Append(item);
+    }
     if (reopen_archive) {
       auto reopen = Item(L"Reopen Last Closed Tab", reopen_archive, true);
       reopen.KeyboardAcceleratorTextOverride(L"Ctrl+Shift+T");
