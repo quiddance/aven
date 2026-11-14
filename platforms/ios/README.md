@@ -19,6 +19,14 @@ Start the loopback fixture in a separate terminal for navigation, private browsi
 python3 -m http.server 8769 --bind 127.0.0.1 --directory platforms/ios/UITests/Fixtures
 ```
 
+The mobile Privacy test uses a separate loopback fixture that serves only local resources.
+
+```sh
+python3 platforms/ios/UITests/Fixtures/privacy/server.py --port 8775
+```
+
+With that fixture running, `AVEN_PRIVACY_FRAME_FIXTURE_PORT=8775 swift test --filter WebKitBlockingRulesTests` also checks live frame conditions using macOS WebKit.
+
 List simulator IDs with `xcrun simctl list devices available`, then use an iPhone or iPad ID in the destination below.
 
 ```sh

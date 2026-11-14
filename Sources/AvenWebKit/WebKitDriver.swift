@@ -9,6 +9,8 @@ package final class WebKitDriver: BrowserDriver {
     private var pages: [UUID: WebKitPage] = [:]
     private var dataStores: [UUID: WKWebsiteDataStore] = [:]
     package let downloads: WebKitDownloads
+    private var contentRules: [WKContentRuleList] = []
+    private var allowsNetworkNavigation = true
 
     package init(isPrivate: Bool = false) {
         privateStore = isPrivate ? .nonPersistent() : nil
@@ -28,13 +30,29 @@ package final class WebKitDriver: BrowserDriver {
         let dataStore = privateStore ?? dataStores[profile] ?? WKWebsiteDataStore(forIdentifier: profile)
         if privateStore == nil { dataStores[profile] = dataStore }
         configuration.websiteDataStore = dataStore
+        for rule in contentRules { configuration.userContentController.add(rule) }
         #if os(iOS)
             configuration.allowsPictureInPictureMediaPlayback = true
             configuration.allowsInlineMediaPlayback = true
         #endif
         let page = WebKitPage(configuration: configuration, profile: profile, downloads: downloads)
+        page.allowsNetworkNavigation = allowsNetworkNavigation
         pages[id] = page
         completion(page, nil)
+    }
+
+    package func applyContentRules(_ rules: [WKContentRuleList]) {
+        for page in pages.values {
+            let controller = page.view.configuration.userContentController
+            for rule in contentRules { controller.remove(rule) }
+            for rule in rules { controller.add(rule) }
+        }
+        contentRules = rules
+    }
+
+    package func setAllowsNetworkNavigation(_ allowed: Bool) {
+        allowsNetworkNavigation = allowed
+        for page in pages.values { page.allowsNetworkNavigation = allowed }
     }
 
     package func closePage(_ id: UUID) {
@@ -60,6 +78,12 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     package var openTab: ((URL) -> Void)?
     package var route: ((URL, Bool) -> Bool)?
     package var dialog: ((WebKitDialog) -> Void)?
+    package var allowsNetworkNavigation = true {
+        didSet {
+            view.allowsBackForwardNavigationGestures = allowsNetworkNavigation
+            if !allowsNetworkNavigation && view.isLoading { view.stopLoading() }
+        }
+    }
     #if os(iOS)
         package var linkPreview: ((URL, LinkPresentation) -> Void)?
         package var linkPresentation: ((URL, Bool, Bool, Bool) -> LinkPresentation?)?
@@ -123,6 +147,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             didChange?()
             return false
         }
+        guard allowsNetworkNavigation || url.absoluteString == "about:blank" else { return false }
         requestedURL = url
         pageActionRevision = UUID()
         tlsFailureURL = nil
@@ -171,6 +196,10 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         guard let url = action.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        if !allowsNetworkNavigation, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
             decisionHandler(.cancel)
             return
         }

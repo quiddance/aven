@@ -56,6 +56,15 @@
             NavigationStack {
                 VStack(spacing: 0) {
                     header
+                    if store.blockingPending {
+                        ProgressView("Preparing content blocking…").font(.footnote)
+                    } else if let failure = store.blockingFailure {
+                        VStack(spacing: 3) {
+                            Label(failure, systemImage: "exclamationmark.triangle")
+                            Button("Retry Content Blocking", action: store.retryContentBlocking)
+                                .frame(minHeight: 44)
+                        }.font(.footnote)
+                    }
                     if let message = session.message {
                         HStack {
                             Label(message, systemImage: "exclamationmark.circle")
@@ -81,6 +90,7 @@
                             } actions: {
                                 Button("Try Again") { retry() }
                                     .buttonStyle(.bordered)
+                                    .disabled(!store.allowsNetworkNavigation)
                             }.background(Color(uiColor: .systemBackground))
                         }
                     }
@@ -136,7 +146,7 @@
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 1) {
                     BrowserNavigation(
-                        state: navigation, engineHasPage: true,
+                        state: navigation, engineHasPage: store.allowsNetworkNavigation || view.isLoading,
                         back: { view.goBack() }, forward: { view.goForward() },
                         reload: { if view.isLoading { view.stopLoading() } else { retry() } })
                     Spacer(minLength: 8)
@@ -182,8 +192,8 @@
         private var navigation: MenuPageState {
             var state = MenuPageState()
             state.exists = true
-            state.canGoBack = view.canGoBack
-            state.canGoForward = view.canGoForward
+            state.canGoBack = store.allowsNetworkNavigation && view.canGoBack
+            state.canGoForward = store.allowsNetworkNavigation && view.canGoForward
             state.loading = view.isLoading
             return state
         }
@@ -215,6 +225,7 @@
         }
 
         private func retry() {
+            guard store.allowsNetworkNavigation else { return }
             if view.url != nil { view.reload() } else { _ = session.page.load(session.record.url) }
         }
     }

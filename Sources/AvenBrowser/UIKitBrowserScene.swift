@@ -323,7 +323,19 @@
 
         private func reloadPage() {
             guard let view = store.selectedPage?.view else { return }
-            if view.isLoading { view.stopLoading() } else if !store.blockingPending { view.reload() }
+            if view.isLoading { view.stopLoading() } else if store.allowsNetworkNavigation { view.reload() }
+        }
+
+        @ViewBuilder private var blockingStatus: some View {
+            if let failure = store.blockingFailure {
+                VStack(spacing: 3) {
+                    Label(failure, systemImage: "exclamationmark.triangle")
+                    Button("Retry Content Blocking", action: store.retryContentBlocking)
+                        .frame(minHeight: 44)
+                }.font(.footnote)
+            } else if store.blockingPending && store.selectedPage != nil {
+                ProgressView("Preparing content blocking…").font(.footnote)
+            }
         }
 
         private var browserViewport: some View {
@@ -351,11 +363,14 @@
                             .modifier(MobileWindowControlClearance(enabled: isCompact || showDock))
                             .background { pageHeaderMaterial }
                     }
-                    if let failure = store.blockingFailure {
-                        Label(failure, systemImage: "exclamationmark.triangle")
-                            .font(.footnote)
+                    if store.blockingFailure != nil || (store.blockingPending && store.selectedPage != nil) {
+                        blockingStatus
                             .frame(maxWidth: .infinity)
                             .padding(6)
+                            .modifier(
+                                MobileWindowControlClearance(
+                                    enabled: (isCompact || showDock) && (!store.isPrivate || store.selectedTab == nil))
+                            )
                             .background { pageHeaderMaterial }
                     }
                     content
@@ -444,7 +459,9 @@
                     }
                     .accessibilityFocused($drawerFocus, equals: .open)
                     BrowserNavigation(
-                        state: store.pageState, engineHasPage: store.selectedPage != nil,
+                        state: store.pageState,
+                        engineHasPage: store.selectedPage != nil
+                            && (store.allowsNetworkNavigation || store.pageState.loading),
                         back: { store.selectedPage?.view.goBack() },
                         forward: { store.selectedPage?.view.goForward() },
                         reload: reloadPage)
@@ -523,6 +540,17 @@
             }
             Button("Connection", systemImage: "lock.shield") {
                 afterClosingSidebar { connectionDetails = true }
+            }
+            if !store.isPrivate,
+                let host = page.committedURL.flatMap({
+                    SiteBlockingException.normalizedHost($0.absoluteString)
+                })
+            {
+                Menu("Content Blocking", systemImage: "hand.raised") {
+                    MobileSiteBlockingControls(store: store, host: host)
+                    Button("Reload to Apply", systemImage: "arrow.clockwise", action: reloadPage)
+                        .disabled(!store.allowsNetworkNavigation)
+                }
             }
             Menu("Save Page", systemImage: "square.and.arrow.down") {
                 Button("PDF") { exportPage(.pdf, page: page) }
@@ -883,6 +911,7 @@
                             Button("Try Again") {
                                 if let url = page.requestedURL ?? store.tab(id)?.url { page.load(url) }
                             }
+                            .disabled(!store.allowsNetworkNavigation)
                         }.padding(8).background(.regularMaterial)
                     }
                 }

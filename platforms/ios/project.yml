@@ -12,6 +12,9 @@ targets:
     sources:
       - path: App.swift
       - path: Assets.xcassets
+      - path: ../../chromium/adblock/lists
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: Aven
         product: AvenBrowser

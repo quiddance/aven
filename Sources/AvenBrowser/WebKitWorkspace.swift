@@ -41,8 +41,8 @@
         @Published private(set) var auxiliaryCloseRequest: AuxiliaryCloseRequest?
         @Published var auxiliaryCloseFailure: String?
         @Published private(set) var privateIncomingLink: PrivateIncomingLink?
-        let blockingPending = false
-        let blockingFailure: String? = nil
+        @Published private(set) var blockingPending = true
+        @Published private(set) var blockingFailure: String?
 
         private(set) var driver = WebKitDriver()
         private var regularWorkspace: Workspace?
@@ -55,6 +55,16 @@
         private var canSave = true
         private let stateURL: URL
         private let history: WebKitHistory
+        private let contentBlocker = WebKitContentBlocker()
+        private var blockingTask: Task<Void, Never>?
+        private var activeContentRules: [WKContentRuleList] = []
+        private var tabsRestoringAfterBlocking: Set<UUID> = []
+        #if DEBUG
+            private var failContentBlocking =
+                ProcessInfo.processInfo.environment["AVEN_UI_TEST_WORKSPACE"]
+                    .flatMap(UUID.init(uuidString:)) == nil
+                ? nil : ProcessInfo.processInfo.environment["AVEN_UI_TEST_FAIL_BLOCKING"]
+        #endif
 
         init() {
             let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -85,7 +95,7 @@
                 canSave = false
                 self.error = "Could not open the saved workspace. Your file was kept. \(error.localizedDescription)"
             }
-            prepareVisiblePages(restoringWorkspace: true)
+            refreshBlocking(restoringWorkspace: true)
         }
 
         var spaceIndex: Int { workspace.spaceIndex(workspace.selectedSpaceID) ?? 0 }
@@ -252,8 +262,8 @@
         var pageState: MenuPageState {
             var state = MenuPageState()
             state.exists = selectedPage != nil
-            state.canGoBack = selectedPage?.view.canGoBack == true
-            state.canGoForward = selectedPage?.view.canGoForward == true
+            state.canGoBack = allowsNetworkNavigation && selectedPage?.view.canGoBack == true
+            state.canGoForward = allowsNetworkNavigation && selectedPage?.view.canGoForward == true
             state.loading = selectedPage?.view.isLoading == true
             return state
         }
@@ -300,8 +310,81 @@
 
         func updateGeneralPreferences(_ change: (inout BrowserPreferences) -> Void) throws {
             var updated = workspace
-            guard updated.updateBrowserPreferences(change) != nil else { throw SettingsError.invalidPreference }
+            guard let effects = updated.updateBrowserPreferences(change) else { throw SettingsError.invalidPreference }
             try saveSettings(updated)
+            if effects.contentBlockingChanged { refreshBlocking() }
+        }
+
+        func setBlockingException(_ input: SiteBlockingException) throws {
+            let rule = try input.normalized()
+            try updateGeneralPreferences { $0.contentBlocking.replaceException(rule) }
+        }
+
+        func removeBlockingException(_ host: String) throws {
+            try updateGeneralPreferences { $0.contentBlocking.removeException(host) }
+        }
+
+        func retryContentBlocking() {
+            guard !blockingPending else { return }
+            refreshBlocking()
+        }
+
+        var allowsNetworkNavigation: Bool { !blockingPending && blockingFailure == nil }
+
+        var blockingNavigationMessage: String {
+            blockingFailure ?? "Aven is preparing content blocking. Try again when it’s ready."
+        }
+
+        private func refreshBlocking(restoringWorkspace: Bool = false) {
+            if restoringWorkspace {
+                tabsRestoringAfterBlocking = Set(workspace.spaces.flatMap { $0.tabs.map(\.id) })
+            }
+            blockingTask?.cancel()
+            blockingPending = true
+            blockingFailure = nil
+            driver.setAllowsNetworkNavigation(false)
+            regularDriver?.setAllowsNetworkNavigation(false)
+            let settings = preferences.contentBlocking
+            #if DEBUG
+                let simulateFailure =
+                    (settings.blockAds || settings.blockTrackers)
+                    && (failContentBlocking == "every" || (restoringWorkspace && failContentBlocking == "initial")
+                        || (!restoringWorkspace && failContentBlocking == "update"))
+                if simulateFailure && failContentBlocking != "every" { failContentBlocking = nil }
+            #endif
+            blockingTask = Task { @MainActor [weak self, contentBlocker] in
+                guard !Task.isCancelled else { return }
+                do {
+                    #if DEBUG
+                        if simulateFailure { throw CocoaError(.fileReadCorruptFile) }
+                    #endif
+                    let rules: [WKContentRuleList]
+                    if !settings.blockAds && !settings.blockTrackers {
+                        rules = []
+                    } else if let contentBlocker {
+                        rules = try await contentBlocker.rules(for: settings)
+                    } else {
+                        throw CocoaError(.fileNoSuchFile)
+                    }
+                    guard let self, !Task.isCancelled else { return }
+                    activeContentRules = rules
+                    driver.applyContentRules(rules)
+                    regularDriver?.applyContentRules(rules)
+                } catch {
+                    guard let self, !Task.isCancelled else { return }
+                    blockingFailure =
+                        activeContentRules.isEmpty
+                        ? "Content blocking is unavailable. Page loads are paused until Aven can prepare the filters."
+                        : "Couldn’t update content blocking. Page navigation is paused. Open pages can still make "
+                            + "requests under the previous filters."
+                }
+                guard let self, !Task.isCancelled else { return }
+                blockingPending = false
+                guard allowsNetworkNavigation else { return }
+                driver.setAllowsNetworkNavigation(true)
+                regularDriver?.setAllowsNetworkNavigation(true)
+                prepareVisiblePages()
+            }
         }
 
         func setSidebarPosition(_ position: SidebarPosition) throws {
@@ -433,7 +516,10 @@
             if newTab || selectedTab == nil || split {
                 openTab(url, beside: split ? space.selectedTabID : nil)
             } else if let id = space.selectedTabID {
-                navigate(id, to: url)
+                guard navigate(id, to: url) else {
+                    error = blockingNavigationMessage
+                    return false
+                }
             }
             error = nil
             return true
@@ -534,6 +620,20 @@
 
         private func createAuxiliary(_ record: GlanceRecord, kind: AuxiliarySessionKind, opening: UUID) {
             guard auxiliaryOpening == opening else { return }
+            guard !blockingPending else {
+                let originalDriver = driver
+                let task = blockingTask
+                Task { @MainActor [weak self] in
+                    await task?.value
+                    guard let self, driver === originalDriver else { return }
+                    createAuxiliary(record, kind: kind, opening: opening)
+                }
+                return
+            }
+            guard allowsNetworkNavigation else {
+                auxiliaryOpening = nil
+                return
+            }
             driver.createPage(record.id, profile: record.profileID) { [self] page, failure in
                 guard auxiliaryOpening == opening else { return }
                 auxiliaryOpening = nil
@@ -676,6 +776,10 @@
             case .page(let url), .search(let url):
                 guard WebKitPage.supports(url) else {
                     session.message = "This address cannot open in Glance."
+                    return
+                }
+                guard allowsNetworkNavigation else {
+                    session.message = blockingNavigationMessage
                     return
                 }
                 session.record.pendingWebNavigation = nil
@@ -829,18 +933,22 @@
             selectTab(id)
         }
 
-        private func navigate(_ id: UUID, to url: URL) {
+        @discardableResult
+        private func navigate(_ id: UUID, to url: URL) -> Bool {
             let page = pages[id]
+            guard page == nil || allowsNetworkNavigation else { return false }
             switch workspace.navigationAction(tab: id, to: url, originatingProfile: page?.profile, isPrivate: isPrivate)
             {
             case .replace(let binding):
                 replacePage(id, url: url, profile: binding)
             case .load(let binding):
+                tabsRestoringAfterBlocking.remove(id)
                 workspace.prepareNavigation(tab: id, url: url, binding: binding, updatesURL: true, visitedAt: Date())
                 if let page { page.load(url) } else { prepareVisiblePages() }
                 save()
-            case nil: break
+            case nil: return false
             }
+            return true
         }
 
         private func replacePage(_ id: UUID, url: URL, profile: UUID) {
@@ -1172,6 +1280,8 @@
                 regularAuxiliaryPages = auxiliaryPages
                 auxiliaryPages = [:]
                 driver = WebKitDriver(isPrivate: true)
+                driver.applyContentRules(activeContentRules)
+                driver.setAllowsNetworkNavigation(allowsNetworkNavigation)
                 var session = Workspace()
                 session.spaces[0].name = "Private Browsing"
                 session.spaces[0].symbol = "eye.slash.fill"
@@ -1192,7 +1302,8 @@
             return workspace.spaces[position.space].tabs[position.tab]
         }
 
-        private func prepareVisiblePages(restoringWorkspace: Bool = false) {
+        private func prepareVisiblePages() {
+            guard allowsNetworkNavigation else { return }
             for (id, page) in pages where id != space.selectedTabID {
                 page.answerMediaPermission(allowed: false)
             }
@@ -1202,7 +1313,8 @@
                     guard let page else { error = failure; return }
                     workspace.acceptPageBinding(wanted)
                     installTabPage(page, id: id)
-                    page.load(wanted.tab.url, restoringWorkspace: restoringWorkspace)
+                    let restoring = !isPrivate && tabsRestoringAfterBlocking.remove(id) != nil
+                    page.load(wanted.tab.url, restoringWorkspace: restoring)
                 }
             }
         }
@@ -1241,6 +1353,7 @@
                 if canReplay, pages[id] === page {
                     Task { @MainActor in
                         guard self.pages[id] === page,
+                            self.allowsNetworkNavigation,
                             self.profileToRoute(url, from: page.profile, tab: id) == target
                         else {
                             return
@@ -1291,6 +1404,7 @@
         }
 
         private func retire(_ id: UUID) {
+            tabsRestoringAfterBlocking.remove(id)
             pages[id]?.requestedClose = nil
             pages[id]?.didChange = nil
             pages[id]?.didFinishVisit = nil
@@ -1316,7 +1430,7 @@
                 canSave = true
             }
             workspace = update.workspace
-            if case .restored = update.outcome { prepareVisiblePages(restoringWorkspace: true) }
+            if case .restored = update.outcome { refreshBlocking(restoringWorkspace: true) }
             return update.outcome
         }
 

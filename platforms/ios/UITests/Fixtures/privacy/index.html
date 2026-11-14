@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Content blocking fixture</title></head>
+<body>
+<h1>Content blocking fixture</h1>
+<p id="ad">Ad pending</p>
+<p id="tracker">Tracker pending</p>
+<p id="clean">Clean pending</p>
+<p id="auth">Authentication pending</p>
+<a id="other-host" href="/">Visit the other host</a>
+<a href="/transports">Check request types</a>
+<script>
+const otherHost = location.hostname === "localhost" ? "127.0.0.1" : "localhost";
+document.getElementById("other-host").href = `http://${otherHost}:${location.port}/`;
+for (const [id, label, path] of [
+  ["ad", "Ad", "/ads/cbr.js"],
+  ["tracker", "Tracker", "/google_analytics_gtag.js"],
+  ["clean", "Clean", "/clean.js?host=tracker.example"],
+]) {
+  const script = document.createElement("script");
+  script.src = path;
+  script.onload = () => { document.getElementById(id).textContent = label + " loaded"; };
+  script.onerror = () => { document.getElementById(id).textContent = label + " blocked"; };
+  document.head.appendChild(script);
+}
+if (document.cookie.includes("aven-auth=local")) {
+  document.getElementById("auth").textContent = "Same-origin cookie available";
+} else {
+  document.getElementById("auth").textContent = "No same-origin cookie";
+}
+</script>
+</body>
+</html>

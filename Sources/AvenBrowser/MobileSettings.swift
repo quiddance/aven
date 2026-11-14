@@ -46,6 +46,10 @@
                         Label("Profiles", systemImage: "person.crop.circle")
                     }
                     .accessibilityIdentifier("settings-profiles")
+                    NavigationLink(value: SettingsSection.privacy) {
+                        Label("Privacy", systemImage: "hand.raised")
+                    }
+                    .accessibilityIdentifier("settings-privacy")
                 }
                 .navigationTitle("Settings")
                 .navigationBarTitleDisplayMode(.inline)
@@ -59,6 +63,9 @@
                         MobileLinkSettings(store: store).toolbar { closeButton }
                     case .profiles:
                         MobileProfileSettings(store: store, profileID: profile)
+                            .toolbar { closeButton }
+                    case .privacy:
+                        MobilePrivacySettings(store: store)
                             .toolbar { closeButton }
                     default: EmptyView()
                     }

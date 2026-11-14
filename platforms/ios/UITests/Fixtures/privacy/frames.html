@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Frame conditions pending</title></head>
+<body>
+<script>
+const checkScript = path => new Promise(resolve => {
+  const script = document.createElement("script");
+  script.src = path;
+  script.onload = () => resolve("loaded");
+  script.onerror = () => resolve("blocked");
+  document.head.appendChild(script);
+});
+const results = Promise.all([
+  checkScript("/positive-signal.js"),
+  checkScript("/negative-signal.js"),
+  checkScript("/qualified-signal.js"),
+]);
+if (window === top) {
+  const child = document.createElement("iframe");
+  const childURL = `http://127.0.0.1:${location.port}/frames`;
+  window.addEventListener("message", async event => {
+    if (event.source !== child.contentWindow || event.origin !== new URL(childURL).origin) return;
+    document.title = `${(await results).join(" ")} | ${event.data.join(" ")}`;
+  });
+  child.src = childURL;
+  document.body.appendChild(child);
+} else {
+  results.then(state => window.parent.postMessage(state, "*"));
+}
+</script>
+</body>
+</html>
