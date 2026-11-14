@@ -264,10 +264,22 @@ def browser_driver():
         def request_close(self):
             self.wait_for_active_window()
             frame = self.present("Aven", "frame")
+            toolbar = next(
+                (
+                    item
+                    for item in nodes(frame)
+                    if item.get_name() == "Browser Toolbar"
+                    and item.get_role() == Atspi.Role.TOOL_BAR
+                    and item.get_state_set().contains(Atspi.StateType.SHOWING)
+                ),
+                None,
+            )
+            if toolbar is None:
+                raise RuntimeError("Could not find the fixture window's accessible Browser Toolbar.")
             buttons = [
                 item
-                for item in nodes(frame)
-                if item.get_name() == "Close"
+                for item in nodes(toolbar)
+                if item.get_name() == "Close Window"
                 and item.get_role_name() in {"push button", "button"}
                 and item.get_state_set().contains(Atspi.StateType.SHOWING)
             ]
