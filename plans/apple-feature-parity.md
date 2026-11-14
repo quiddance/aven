@@ -75,6 +75,10 @@ Use iPadOS’s native focus and command discovery. Preserve the shared Aven comm
 | K5 Shortcut discovery and preferences | Supported, enabled commands appear in the native discovery surface. Editing or disabling a supported Aven shortcut updates its displayed and effective binding where customization is available. Check conflicts, hardware layouts, and absent or unsupported actions. |
 | K6 Physical where applicable | Repeat the common workflows and Full Keyboard Access traversal on a physical iPad with Magic Keyboard. Verify trackpad click, secondary click, two-finger scrolling, and tab drag in the same browser session. Simulator evidence records forwarded keys and does not verify the accessory or system gestures. |
 
+## Space switching during motion
+
+On regular-width iPadOS 26.5, a real Space footer tap started the ordinary sidebar slide. A scratch test then issued another selection through the production workspace store 119.7 ms into the 240 ms slide. The active slide completed, and the queued Space became the sole accessible sidebar. Its existing WebKit document and typed form value survived. With native Reduce Motion enabled, the same sequence applied both selections immediately with no animation events. The test restored the original system setting. The two public XCTest taps arrived 495 ms apart, so actual rapid two-touch input remains unverified. At the largest Dynamic Type category, named browser controls remained reachable and native tab reordering preserved selection, while navigation icons overlapped and empty drop instructions clipped. VoiceOver invocation remains open. [Shared transition tests](../Tests/AvenUITests/SidebarControlsTests.swift)
+
 ## Platform constraints and evidence to collect
 
 Public SDK availability below was checked in the Xcode 26.6 `iPhoneSimulator26.5.sdk` headers on 14 November 2026. The current iOS/iPadOS deployment floor is 17.0. Treat supported APIs as implementation entry points. Behavior at the floor, current OS, and on hardware where applicable still needs evidence.
