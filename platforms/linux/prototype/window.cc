@@ -57,6 +57,7 @@
 #include "navigation.h"
 #ifdef AVEN_CORE_BRIDGE
 #include "downloads.h"
+#include "glance_window.h"
 #include "private_window.h"
 #include "profile_contexts.h"
 #include "settings_window.h"
@@ -306,6 +307,7 @@ enum Action {
   kDownloadCancel,
   kDevTools,
   kNewWindow,
+  kNewGlance,
   kNewPrivateWindow,
   kDismiss,
   kSubmit,
@@ -580,6 +582,11 @@ class BrowserProcess final : public CefClient,
 
 #ifdef AVEN_CORE_BRIDGE
   bool OpenChild(AvenWindow& source, const std::string& tab_id = {});
+  void OpenGlance(AvenWindow& source);
+  bool HasGlance(AvenWindow& source) const;
+  void PrepareGlanceContext(const std::string& id,
+                            GlanceWindow::ReadyContext ready);
+  void CompleteGlanceContext(const std::string& id);
   void OpenPrivate(AvenWindow& source);
   void WindowCreated(AvenWindow& host);
   void WindowDestroyed(AvenWindow& host);
@@ -599,6 +606,9 @@ class BrowserProcess final : public CefClient,
   bool VerifyPrivateContext(CefRefPtr<CefRequestContext> context) const;
   const std::string default_profile_;
   CefRefPtr<PrivateBrowserWindow> private_window_;
+  std::map<AvenWindow*, CefRefPtr<GlanceWindow>> glances_;
+  std::map<std::string, std::vector<GlanceWindow::ReadyContext>>
+      glance_context_requests_;
   AvenWindow* primary_ = nullptr;
   std::vector<AvenWindow*> children_;
   bool primary_hidden_ = false;
@@ -829,6 +839,7 @@ class AvenWindow : public CefWindowDelegate,
     window_->SetAccelerator(kAddSplit, 187, true, true, false, true);
     if (workspace_) {
       window_->SetAccelerator(kNewWindow, 'N', false, true, false, true);
+      window_->SetAccelerator(kNewGlance, 'N', false, true, true, true);
       window_->SetAccelerator(kNewPrivateWindow, 'N', true, true, false, true);
     }
     if (workspace_ && !child_) {
@@ -1928,6 +1939,7 @@ class AvenWindow : public CefWindowDelegate,
     kEdit,
     kEditSpace,
     kCreateMenu,
+    kNewGlance,
     kNewPrivateWindow,
     kSettings,
     kArchive
@@ -4148,6 +4160,7 @@ class AvenWindow : public CefWindowDelegate,
   void OnProfileInitialized(const std::string& profile_id,
                             CefRefPtr<CefRequestContext> context) {
     const bool usable = profiles_.Finish(profile_id, std::move(context));
+    process_->CompleteGlanceContext(profile_id);
     if (!window_)
       return;
     if (child_ && pending_child_add_ &&
@@ -4464,6 +4477,8 @@ class AvenWindow : public CefWindowDelegate,
     if (tab_id.empty()) {
       add("New Tab",
           {WorkspaceButtonType::kNewTab, WorkspaceAction::kAddTab, {}, {}});
+      add("New Glance", {WorkspaceButtonType::kNewGlance,
+                        WorkspaceAction::kAddTab, {}, {}});
       add("New Private Window", {WorkspaceButtonType::kNewPrivateWindow,
                                  WorkspaceAction::kAddTab, {}, {}});
       add("New Space",
@@ -4594,6 +4609,7 @@ class AvenWindow : public CefWindowDelegate,
         recent_tabs_.session ||
         (child_ && action.type != WorkspaceButtonType::kSelectTab &&
          action.type != WorkspaceButtonType::kNewTab &&
+         action.type != WorkspaceButtonType::kNewGlance &&
          action.type != WorkspaceButtonType::kNewPrivateWindow &&
          action.type != WorkspaceButtonType::kCreateMenu &&
          action.type != WorkspaceButtonType::kMenu &&
@@ -4605,6 +4621,9 @@ class AvenWindow : public CefWindowDelegate,
     switch (action.type) {
       case WorkspaceButtonType::kNewTab:
         Run(kNew);
+        return;
+      case WorkspaceButtonType::kNewGlance:
+        Run(kNewGlance);
         return;
       case WorkspaceButtonType::kNewPrivateWindow:
         Run(kNewPrivateWindow);
@@ -5888,6 +5907,11 @@ class AvenWindow : public CefWindowDelegate,
         process_->OpenPrivate(*this);
       return;
     }
+    if (action == kNewGlance) {
+      if (workspace_)
+        process_->OpenGlance(*this);
+      return;
+    }
     if (child_ && (action == kSettings || action == kAddSplit ||
                    action == kToggleSidebar || action == kSwapSidebarSide)) {
       return;
@@ -6398,6 +6422,101 @@ void BrowserProcess::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
 }
 
 #ifdef AVEN_CORE_BRIDGE
+bool BrowserProcess::HasGlance(AvenWindow& source) const {
+  return glances_.contains(&source);
+}
+
+void BrowserProcess::OpenGlance(AvenWindow& source) {
+  if (const auto existing = glances_.find(&source); existing != glances_.end()) {
+    existing->second->Show();
+    return;
+  }
+  if (source.closing_ || source.unload_callback_ || !source.quick_view_.id.empty() ||
+      source.recent_tabs_.session || source.store_.command_bar_presented() ||
+      source.workspace_editor_.overlay->IsVisible()) {
+    return;
+  }
+  const auto* space = source.workspace_sidebar_.selected_space();
+  if (!space) {
+    source.ShowWorkspaceStatus("This profile is unavailable.");
+    return;
+  }
+  const auto profile_id = space->profile_id;
+  const auto* profile = source.workspace_sidebar_.Find(WorkspaceRowKind::kProfile,
+                                                       profile_id);
+  if (!profile) {
+    source.ShowWorkspaceStatus("This profile is unavailable.");
+    return;
+  }
+  auto session = workspace->NewGlance(source.child_ ? &*source.child_ : nullptr,
+                                      profile_id, NewPageInstanceID());
+  if (!session) {
+    source.ShowWorkspaceStatus("Could not start Glance.");
+    return;
+  }
+  CefRefPtr<GlanceWindow> glance = new GlanceWindow(
+      std::move(*session), profile->title,
+      base::BindRepeating(
+          [](CefRefPtr<BrowserProcess> owner, const std::string& id) {
+            return owner->profiles.Find(id);
+          }, CefRefPtr<BrowserProcess>(this)),
+      base::BindRepeating(&BrowserProcess::PrepareGlanceContext,
+                          CefRefPtr<BrowserProcess>(this)),
+      base::BindOnce(
+          [](CefRefPtr<BrowserProcess> owner, CefRefPtr<AvenWindow> parent, bool focus) {
+            owner->glances_.erase(parent.get());
+            owner->RestoreParkedPrimary();
+            if (focus && parent->window_ && !owner->IsHiddenPrimary(*parent)) {
+              parent->window_->BringToTop();
+              parent->window_->Activate();
+              parent->FocusPage();
+            }
+          }, CefRefPtr<BrowserProcess>(this), CefRefPtr<AvenWindow>(&source)));
+  glances_.emplace(&source, glance);
+  if (!glance->Show()) {
+    glance->FailedCreation();
+    glances_.erase(&source);
+    source.ShowWorkspaceStatus("Could not open Glance.");
+  }
+}
+
+void BrowserProcess::PrepareGlanceContext(const std::string& id,
+                                          GlanceWindow::ReadyContext ready) {
+  if (auto context = profiles.Find(id)) {
+    std::move(ready).Run(std::move(context));
+    return;
+  }
+  auto& requests = glance_context_requests_[id];
+  requests.push_back(std::move(ready));
+  if (requests.size() != 1)
+    return;
+  if (!profiles.Start(
+          id,
+          base::BindOnce(
+              [](CefRefPtr<BrowserProcess> owner, const std::string& id,
+                 CefRefPtr<CefRequestContext> initialized) {
+                owner->profiles.Finish(id, std::move(initialized));
+                owner->CompleteGlanceContext(id);
+                if (owner->primary_ && owner->primary_->window_)
+                  owner->primary_->AttachSelectedWorkspaceTab();
+                for (auto* child : owner->children_) {
+                  if (child->window_)
+                    child->AttachSelectedWorkspaceTab();
+                }
+              }, CefRefPtr<BrowserProcess>(this), id))) {
+    CompleteGlanceContext(id);
+  }
+}
+
+void BrowserProcess::CompleteGlanceContext(const std::string& id) {
+  auto requests = glance_context_requests_.extract(id);
+  if (requests.empty())
+    return;
+  auto context = profiles.Find(id);
+  for (auto& ready : requests.mapped())
+    std::move(ready).Run(context);
+}
+
 void BrowserProcess::OpenPrivate(AvenWindow& source) {
   if (private_window_) {
     private_window_->Activate();
@@ -6542,7 +6661,7 @@ bool BrowserProcess::HasChildren() const {
 }
 
 bool BrowserProcess::HasSiblingWindows() const {
-  return HasChildren() || private_window_;
+  return HasChildren() || private_window_ || !glances_.empty();
 }
 
 void BrowserProcess::MovePage(Tab& tab, AvenWindow& target) {
@@ -6616,6 +6735,10 @@ void BrowserProcess::CloseRegularWindow(AvenWindow& host) {
     primary_hidden_ = true;
     host.SetPrimaryParked(true);
     host.window_->Hide();
+    return;
+  }
+  if (HasGlance(host)) {
+    host.ShowWorkspaceStatus("Close Glance before closing this window.");
     return;
   }
   if (!primary_ || !primary_->window_)

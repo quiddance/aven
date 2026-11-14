@@ -68,6 +68,18 @@ async function navigate() {
 document.cookie = 'aven_rule_context=work; Path=/';
 state.textContent = document.cookie.includes('aven_rule_context=work') ? 'Work context marker stored' : 'Missing marker';
 </script>""",
+    "/gs": b"""<!doctype html><title>Aven Glance Source</title>
+<label>Glance parent draft <input id=draft></label>
+<button onclick="draft.value = 'kept in parent'">Set parent draft</button>
+<script>document.cookie = 'aven_glance_context=work; Path=/';</script>""",
+    "/gp": b"""<!doctype html><title>Aven Glance Protected</title>
+<label>Glance draft <input id=draft></label><p id=profile></p>
+<button onclick="draft.value = 'kept in glance'">Set Glance draft</button>
+<script>
+profile.textContent = document.cookie.includes('aven_glance_context=work') ? 'Work cookie retained' : 'Work cookie missing';
+addEventListener('beforeunload', e => { if (draft.value) { e.preventDefault(); e.returnValue = ''; } });
+</script>""",
+    "/gb": b"<!doctype html><title>Unexpected Glance request</title>",
     "/wp-route-target": b"""<!doctype html><title>Aven Website Profile Route Target</title>
 <h1>Website Profile destination</h1>""",
     "/quick-target": b"""<!doctype html><title>Aven Quick Target</title>
@@ -1982,6 +1994,128 @@ def exercise_website_live_route(
     ]
 
 
+def exercise_glance(driver):
+    browser = "Aven"
+    glance = "Glance — Aven"
+    source = "Aven Glance Source"
+    protected = "/gp"
+    workspace = driver.data / "AvenPrototype" / "Workspace.json"
+    personal, work, personal_space, project, tab = (str(uuid.uuid4()).upper() for _ in range(5))
+    workspace.parent.mkdir()
+    workspace.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "profiles": [{"id": personal, "name": "Personal"}, {"id": work, "name": "Work"}],
+                "spaces": [
+                    {
+                        "id": personal_space,
+                        "name": "Personal",
+                        "symbol": "circle.fill",
+                        "profileID": personal,
+                        "tabs": [],
+                    },
+                    {
+                        "id": project,
+                        "name": "Project",
+                        "symbol": "circle.fill",
+                        "profileID": work,
+                        "tabs": [{"id": tab, "url": driver.origin + "/gs", "title": source, "pinned": False}],
+                        "selectedTabID": tab,
+                    },
+                ],
+                "selectedSpaceID": project,
+                "websiteProfiles": {"localhost": personal},
+            }
+        ),
+        encoding="utf-8",
+    )
+    driver.launch()
+    driver.frame_scope = browser
+    driver.present(source, "document web")
+    driver.present("Project, current Space", "button")
+    driver.click("Set parent draft", "button")
+    driver.wait(lambda: driver.text("Glance parent draft") == "kept in parent", "the parent draft")
+    before = workspace.read_bytes()
+    requests = list(driver.visited)
+    driver.shortcut("n", "ctrl", "alt")
+    driver.frame_scope = glance
+    driver.wait_for_active_window()
+    field = driver.present("Glance address", "entry")
+    driver.present("Profile: Work", "button")
+    driver.wait(lambda: field.get_state_set().contains(Atspi.StateType.FOCUSED), "blank Glance address focus")
+    driver.capture("glance-blank")
+    if (
+        workspace.read_bytes() != before
+        or requests != driver.visited
+        or any(node.get_role_name() == "document web" for node in driver.showing_nodes())
+    ):
+        raise RuntimeError("Opening a blank Glance issued a request or changed the Workspace")
+    driver.edit("Glance address", driver.origin.replace("127.0.0.1", "localhost") + "/gb")
+    driver.key("Return")
+    driver.present("This address requires a different profile.")
+    if "/gb" in driver.visited:
+        raise RuntimeError("Glance requested a URL assigned to another profile")
+    driver.edit("Glance address", driver.origin + protected)
+    driver.key("Return")
+    driver.present("Aven Glance Protected", "document web")
+    driver.present("Work cookie retained")
+    driver.click("Set Glance draft", "button")
+    driver.wait(lambda: driver.text("Glance draft") == "kept in glance", "the Glance draft")
+    driver.shortcut("l", "ctrl")
+    driver.present("Glance address", "entry")
+    driver.key("Escape")
+    driver.present("Aven Glance Protected", "document web")
+    driver.capture("glance-live")
+
+    driver.frame_scope = browser
+    driver.click("Create New", "button")
+    driver.click("New Glance", "menu item")
+    driver.frame_scope = glance
+    driver.wait_for_active_window()
+    if driver.text("Glance draft") != "kept in glance" or driver.visited.count(protected) != 1:
+        raise RuntimeError("Repeating New Glance replaced or reloaded the existing page")
+    driver.shortcut("w", "ctrl")
+    driver.present("Stay on Page", "button")
+    driver.capture("glance-unload")
+    driver.click("Stay on Page", "button")
+    driver.wait(lambda: not driver.find("Stay on Page", "button"), "Glance close veto")
+    if driver.text("Glance draft") != "kept in glance":
+        raise RuntimeError("Declining Glance close destroyed the page draft")
+    driver.frame_scope = browser
+    driver.click("Close window", "button")
+    driver.wait(lambda: not driver.find(source, "document web"), "the parked regular window")
+    driver.frame_scope = glance
+    driver.shortcut("w", "ctrl")
+    driver.present("Leave Page", "button")
+    driver.click("Leave Page", "button")
+    driver.wait(lambda: not driver.find(glance, "frame"), "Glance closed")
+    driver.frame_scope = browser
+    driver.present(source, "document web")
+    driver.wait_for_active_window()
+    if driver.text("Glance parent draft") != "kept in parent" or workspace.read_bytes() != before:
+        raise RuntimeError("Glance changed the parent tab, profile, draft or Workspace")
+    for _ in range(2):
+        driver.click("Create New", "button")
+        driver.click("New Glance", "menu item")
+        driver.frame_scope = glance
+        driver.wait_for_active_window()
+        driver.present("Glance address", "entry")
+        driver.shortcut("w", "ctrl")
+        driver.wait(lambda: not driver.find(glance, "frame"), "blank Glance closed")
+        driver.frame_scope = browser
+        driver.present(source, "document web")
+    if driver.text("Glance parent draft") != "kept in parent" or workspace.read_bytes() != before:
+        raise RuntimeError("Reopening and closing blank Glance changed the parent or Workspace")
+    driver.close()
+    return [
+        "glance-blank-profile-focus-and-no-request",
+        "glance-current-profile-cookie-and-mismatch-denial",
+        "glance-reuses-window-and-preserves-drafts-through-veto-and-parent-park",
+        "glance-blank-native-close-releases-session",
+    ]
+
+
 def exercise_private_window(driver):
     regular = "Aven"
     private = "Aven — Private Browsing"
@@ -2341,6 +2475,7 @@ def main():
     mode.add_argument("--settings", action="store_true")
     mode.add_argument("--website-profiles", action="store_true")
     mode.add_argument("--website-profile-routing", action="store_true")
+    mode.add_argument("--glance", action="store_true")
     mode.add_argument("--archive", action="store_true")
     mode.add_argument("--regular-windows", action="store_true")
     mode.add_argument("--private-window", action="store_true")
@@ -2394,6 +2529,7 @@ def main():
                             options.website_profile_routing,
                             lambda driver: exercise_website_profiles(driver, server=server),
                         ),
+                        (options.glance, exercise_glance),
                         (options.archive, lambda driver: exercise_archive(driver, server)),
                         (options.regular_windows, exercise_regular_windows),
                         (options.private_window, exercise_private_window),
