@@ -114,10 +114,10 @@ final class WorkspaceParityTests: XCTestCase {
         tap("Gradient", in: app)
         tap("Add Color", in: app)
         XCTAssertFalse(app.buttons["Add Color"].isEnabled)
-        let theme = app.scrollViews.firstMatch
+        let theme = app.scrollViews.containing(.slider, identifier: "Opacity").firstMatch
         let opacity = app.sliders["Opacity"]
         let grain = app.sliders["Grain"]
-        if !grain.isHittable { theme.swipeUp() }
+        if !grain.isHittable { theme.swipeUp(velocity: .slow) }
         XCTAssertTrue(opacity.isHittable)
         XCTAssertTrue(grain.isHittable)
         opacity.adjust(toNormalizedSliderPosition: 0.31)
@@ -139,7 +139,9 @@ final class WorkspaceParityTests: XCTestCase {
         tap("Space Settings", in: app)
         tap("Edit Space", in: app)
         XCTAssertEqual(emoji.value as? String, "🌿")
-        replaceText(app.textFields["space-editor-name"], with: "Temporary name")
+        let editedName = app.textFields["space-editor-name"]
+        XCTAssertTrue(editedName.waitForExistence(timeout: 5))
+        replaceText(editedName, with: "Temporary name")
         tap("Star", in: app)
         tap("Theme", in: app)
         tap("Light", in: app)
@@ -155,13 +157,12 @@ final class WorkspaceParityTests: XCTestCase {
         XCTAssertEqual(emoji.value as? String, "🌿")
         let name = app.textFields["space-editor-name"]
         XCTAssertEqual(name.value as? String, "Studio")
-        name.tap()
-        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Studio".count))
+        replaceText(name, with: "")
         tap("Theme", in: app)
         XCTAssertTrue(app.buttons["Dark"].isSelected)
         XCTAssertTrue(app.buttons["Gradient"].isSelected)
         XCTAssertFalse(app.buttons["Add Color"].isEnabled)
-        if !grain.isHittable { theme.swipeUp() }
+        if !grain.isHittable { theme.swipeUp(velocity: .slow) }
         XCTAssertEqual(opacity.value as? String, savedOpacity)
         XCTAssertEqual(grain.value as? String, savedGrain)
         tap("Save", in: app)
@@ -1147,8 +1148,9 @@ final class WorkspaceParityTests: XCTestCase {
 
     @MainActor
     private func showSidebar(_ app: XCUIApplication) {
-        if !app.buttons["Spaces"].isHittable { tap("Sidebar", in: app) }
-        XCTAssertTrue(app.buttons["Spaces"].waitForExistence(timeout: 5))
+        let disclosure = app.buttons["space-pins-disclosure"]
+        if !disclosure.waitForExistence(timeout: 2) { tap("Sidebar", in: app) }
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -1173,11 +1175,15 @@ final class WorkspaceParityTests: XCTestCase {
 
     @MainActor
     private func replaceText(_ field: XCUIElement, with text: String) {
-        field.tap()
+        if #available(iOS 18, *) {
+            field.tap()
+        } else {
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.5)).tap()
+        }
         if let old = field.value as? String, old != field.placeholderValue, !old.isEmpty {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
         }
-        field.typeText(text)
+        if !text.isEmpty { field.typeText(text) }
     }
 
     @MainActor
