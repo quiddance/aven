@@ -175,7 +175,8 @@ class QuickView {
             ? Microsoft::UI::GetWindowFromWindowId(bridge_.WindowId())
             : nullptr;
     RECT owner{};
-    const bool identity_fits = full_height - height >= px(11);
+    const bool identity_fits =
+        full_height - height >= px(kMinimumIdentityHeight);
     const bool can_shape =
         external_actions_ && site && GetParent(site) == window_ &&
         GetClientRect(owner_, &owner) && identity_fits && height >= rail_height;
@@ -298,6 +299,7 @@ class QuickView {
 
  private:
   static constexpr int kHeaderHeight = 24;
+  static constexpr int kMinimumIdentityHeight = 18;
 
   static constexpr int kRailRadius = 9;
   static constexpr int kRailGap = 8;
