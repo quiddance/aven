@@ -114,6 +114,13 @@ class BrowserApartment {
   HRESULT result_;
 };
 
+#if defined(AVEN_CORE_BRIDGE)
+struct PendingArchive {
+  std::string id, profile, source, space;
+  bool library;
+};
+#endif
+
 class BrowserShell : public CefClient,
                      public CefDisplayHandler,
                      public CefDownloadHandler,
@@ -139,6 +146,7 @@ class BrowserShell : public CefClient,
                const aven::SettingsApi* settings_api,
                aven::BindWebsiteProfileSettings bind_website_profiles,
                const aven::ArchiveApi* archive_api,
+               const aven::ReopenArchiveApi* reopen_archive_api,
                const aven::PrivateWindowApi* private_window_api,
                const aven::GlanceApi* glance_api)
       : ui_(ui),
@@ -154,6 +162,7 @@ class BrowserShell : public CefClient,
         settings_api_(settings_api),
         bind_website_profiles_(bind_website_profiles),
         archive_api_(archive_api),
+        reopen_archive_api_(reopen_archive_api),
         private_window_api_(private_window_api),
         glance_api_(glance_api) {}
 #else
@@ -256,6 +265,18 @@ class BrowserShell : public CefClient,
         static_cast<BrowserShell*>(context)->RunArchive(action, value);
       });
     }
+    if (window_ && archive_api_ && reopen_archive_api_) {
+      reopen_archive_api_->bind(
+          this,
+          [](void* context) {
+            static_cast<BrowserShell*>(context)->ReopenLastClosed();
+          },
+          [](void* context) {
+            auto* shell = static_cast<BrowserShell*>(context);
+            return shell->CanReopenArchive() && !shell->pending_archive_ &&
+                   !shell->workspace_.archive_rows().empty();
+          });
+    }
     if (window_ && private_window_api_) {
       private_window_api_->bind(this, [](void* context) {
         static_cast<BrowserShell*>(context)->OpenPrivateWindow();
@@ -287,6 +308,9 @@ class BrowserShell : public CefClient,
       shell->pumping_ = false;
 #if defined(AVEN_CORE_BRIDGE)
       shell->ObserveRecentModifiers();
+      if (shell->pending_archive_ && !shell->pending_archive_->library &&
+          !shell->ArchiveRestoreCurrent(*shell->pending_archive_))
+        shell->CancelDirectArchiveRestore();
 #endif
       if (shell->close_pending_)
         shell->CloseWindow();
@@ -727,6 +751,15 @@ class BrowserShell : public CefClient,
     if (key == VK_OEM_PLUS &&
         modifiers == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN)) {
       return OpenSplitCommand();
+    }
+    if (key == 'T' && archive_api_ && reopen_archive_api_ &&
+        modifiers == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN) &&
+        !(event.modifiers & (EVENTFLAG_COMMAND_DOWN | EVENTFLAG_ALTGR_DOWN))) {
+      if (!(event.modifiers & EVENTFLAG_IS_REPEAT)) {
+        CefPostTask(TID_UI, base::BindOnce(&BrowserShell::ReopenLastClosed,
+                                           CefRefPtr<BrowserShell>(this)));
+      }
+      return true;
     }
     if (key == 'N' && private_window_api_ &&
         modifiers == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN)) {
@@ -1678,6 +1711,9 @@ class BrowserShell : public CefClient,
     if (result && action == WorkspaceAction::kSelectSpace && pending_glance_ &&
         pending_glance_->first != id)
       pending_glance_.reset();
+    if (result && (action == WorkspaceAction::kSelectSpace ||
+                   action == WorkspaceAction::kSelectTab))
+      CancelDirectArchiveRestore();
     if (!result) {
       const auto error = CefString(result.error).ToWString();
       ShowWorkspaceStatus(error.c_str());
@@ -1798,8 +1834,13 @@ class BrowserShell : public CefClient,
         FocusPage();
       }
       if (pending_archive_ && pending_archive_->profile == profile_id) {
-        pending_archive_.reset();
-        ShowArchive(L"Could not open this profile's browser storage.");
+        const auto pending = std::exchange(pending_archive_, std::nullopt);
+        if (ArchiveRestoreCurrent(*pending)) {
+          ReportArchiveRestore(
+              *pending, L"Could not open this profile's browser storage.");
+        } else if (!pending->library) {
+          CancelDirectArchiveRestore();
+        }
         return;
       }
       ShowWorkspaceStatus(L"Could not open this profile's browser storage.");
@@ -1817,11 +1858,12 @@ class BrowserShell : public CefClient,
     }
     if (pending_archive_ && pending_archive_->profile == profile_id) {
       const auto pending = std::exchange(pending_archive_, std::nullopt);
-      if (archive_open_ && !window_close_browser_ && !pending_unload_browser_ &&
-          pending->source == selected_workspace_tab_) {
-        RestoreArchive(pending->id, profile_id);
-      } else if (archive_open_) {
+      if (ArchiveRestoreCurrent(*pending)) {
+        RestoreArchive(std::move(*pending));
+      } else if (pending->library) {
         ShowArchive(L"Select the archived tab again.");
+      } else {
+        CancelDirectArchiveRestore();
       }
       return;
     }
@@ -2020,6 +2062,7 @@ class BrowserShell : public CefClient,
           return;
         }
         pending_recent_selection_.reset();
+        CancelDirectArchiveRestore();
         archive_query_.clear();
         archive_open_ = true;
         SetSourceInputEnabled(false);
@@ -2049,7 +2092,11 @@ class BrowserShell : public CefClient,
         if (archive_open_ && !window_close_browser_ &&
             !pending_unload_browser_ && !pending_archive_ &&
             !archive_staged_browser_) {
-          RestoreArchive(CefString(text).ToString());
+          RestoreArchive({CefString(text).ToString(),
+                          {},
+                          selected_workspace_tab_,
+                          {},
+                          true});
         }
         break;
     }
@@ -2085,25 +2132,87 @@ class BrowserShell : public CefClient,
                          pending_archive_.has_value());
   }
 
-  void RestoreArchive(const std::string& id,
-                      const std::string& expected_profile = {}) {
-    const auto plan = workspace_.PrepareArchiveRestore(id);
+  std::string SelectedArchiveSourceSpace() const {
+    const auto rows = workspace_.rows();
+    const auto space = std::ranges::find_if(rows, [](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSpace && row.selected();
+    });
+    return space == rows.end() ? std::string() : space->id;
+  }
+
+  bool CanReopenArchive() const {
+    return reopen_archive_api_ && window_ && initialized_ && !close_pending_ &&
+           !window_close_browser_ && !pending_unload_browser_ &&
+           !archive_waiting_to_quit_ && !archive_open_ && !recent_tabs_ &&
+           quick_view_.id.empty() && !private_window_ && !glance_ &&
+           !primary_parked_ && !store_.command_bar_presented() &&
+           GetForegroundWindow() == window_ &&
+           reopen_archive_api_->can_reopen();
+  }
+
+  void ReopenLastClosed() {
+    if (!CanReopenArchive() || pending_archive_ || archive_staged_browser_)
+      return;
+    CancelDirectArchiveRestore();
+    const auto rows = workspace_.archive_rows();
+    if (rows.empty())
+      return;
+    RestoreArchive({rows.front().id,
+                    {},
+                    selected_workspace_tab_,
+                    SelectedArchiveSourceSpace(),
+                    false});
+  }
+
+  bool ArchiveRestoreCurrent(const PendingArchive& request) const {
+    if (!window_ || close_pending_ || pending_unload_browser_ ||
+        window_close_browser_ || archive_waiting_to_quit_ ||
+        request.source != selected_workspace_tab_)
+      return false;
+    return request.library ? archive_open_
+                           : CanReopenArchive() &&
+                                 request.space == SelectedArchiveSourceSpace();
+  }
+
+  void ReportArchiveRestore(const PendingArchive& request,
+                            const wchar_t* message) {
+    if (request.library) {
+      ShowArchive(message);
+    } else if (ArchiveRestoreCurrent(request)) {
+      reopen_archive_api_->status(message);
+    }
+  }
+
+  void CancelDirectArchiveRestore() {
+    if (pending_archive_ && !pending_archive_->library)
+      pending_archive_.reset();
+    if (reopen_archive_api_)
+      reopen_archive_api_->status(L"");
+  }
+
+  void RestoreArchive(PendingArchive request) {
+    if (!ArchiveRestoreCurrent(request))
+      return;
+    const auto plan = workspace_.PrepareArchiveRestore(request.id);
     const auto url = plan ? aven::ValidateHttpURL(plan.url) : std::string();
     if (!plan || url.empty() ||
-        (!expected_profile.empty() && plan.profile_id != expected_profile)) {
-      ShowArchive(L"This archived tab is unavailable.");
+        (!request.profile.empty() && plan.profile_id != request.profile)) {
+      ReportArchiveRestore(request,
+                           L"Could not open this archived tab in its profile.");
       return;
     }
     const auto context = profiles_.Find(plan.profile_id);
     if (!context) {
-      pending_archive_ = {id, plan.profile_id, selected_workspace_tab_};
-      ShowArchive(L"Opening the original profile…");
+      request.profile = plan.profile_id;
+      pending_archive_ = request;
+      ReportArchiveRestore(request, L"Opening the original profile…");
       if (!profiles_.Start(
               plan.profile_id,
               base::BindOnce(&BrowserShell::OnProfileInitialized,
                              CefRefPtr<BrowserShell>(this), plan.profile_id))) {
         pending_archive_.reset();
-        ShowArchive(L"Could not open this profile's browser storage.");
+        ReportArchiveRestore(request,
+                             L"Could not open this profile's browser storage.");
       }
       return;
     }
@@ -2111,34 +2220,35 @@ class BrowserShell : public CefClient,
     info.SetAsChild(window_, bounds_);
     info.style &= ~WS_VISIBLE;
     info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
-    const auto source = selected_workspace_tab_;
     archive_preparing_page_ = true;
     auto browser = CefBrowserHost::CreateBrowserSync(info, this, "about:blank",
                                                      {}, nullptr, context);
     archive_preparing_page_ = false;
     const auto frame = browser ? browser->GetMainFrame() : nullptr;
-    const auto actual =
-        browser ? profiles_.ProfileFor(browser->GetHost()->GetRequestContext())
-                : std::nullopt;
-    if (!frame || !actual || *actual != plan.profile_id ||
-        archive_staged_browser_ != browser->GetIdentifier() || !archive_open_ ||
-        pending_unload_browser_ || window_close_browser_ ||
-        archive_waiting_to_quit_ || source != selected_workspace_tab_) {
+    const auto created_context =
+        browser ? browser->GetHost()->GetRequestContext() : nullptr;
+    const auto actual = profiles_.ProfileFor(created_context);
+    if (!frame || !created_context || !context->IsSame(created_context) ||
+        !actual || *actual != plan.profile_id ||
+        archive_staged_browser_ != browser->GetIdentifier() ||
+        archive_waiting_to_quit_ || !ArchiveRestoreCurrent(request)) {
       if (browser)
         browser->GetHost()->CloseBrowser(true);
-      ShowArchive(L"Could not open the archived tab's browser page.");
+      ReportArchiveRestore(request,
+                           L"Could not open the archived tab's browser page.");
       return;
     }
-    const auto confirmed = workspace_.PrepareArchiveRestore(id);
+    const auto confirmed = workspace_.PrepareArchiveRestore(request.id);
     const auto result =
         confirmed && confirmed.url == plan.url &&
                 confirmed.profile_id == *actual
-            ? workspace_.RestoreArchivedTab(id, *actual)
+            ? workspace_.RestoreArchivedTab(request.id, *actual)
             : aven::desktop::WorkspaceResult{
                   {}, {}, aven::desktop::WorkspaceStatus::kInvalid};
     if (!result) {
       browser->GetHost()->CloseBrowser(true);
-      ShowArchive(
+      ReportArchiveRestore(
+          request,
           L"Could not restore the archived tab. It is still in the Archive.");
       return;
     }
@@ -2150,7 +2260,11 @@ class BrowserShell : public CefClient,
     tabs_.back().identity = {result.id, *actual};
     RestoreSelection(false);
     frame->LoadURL(url);
-    CloseArchive();
+    if (request.library) {
+      CloseArchive();
+    } else {
+      CancelDirectArchiveRestore();
+    }
     if (OwnsRecentForeground())
       FocusPage();
   }
@@ -3131,6 +3245,10 @@ class BrowserShell : public CefClient,
   }
 
   void Run(Action action, size_t index) {
+#if defined(AVEN_CORE_BRIDGE)
+    if (action == Action::kNewTab || action == Action::kLocation)
+      CancelDirectArchiveRestore();
+#endif
     if (window_close_browser_)
       return;
 #if defined(AVEN_CORE_BRIDGE)
@@ -3234,6 +3352,7 @@ class BrowserShell : public CefClient,
         break;
       case Action::kCloseWindow:
 #if defined(AVEN_CORE_BRIDGE)
+        CancelDirectArchiveRestore();
         pending_glance_.reset();
         if (glance_) {
           ShowWorkspaceStatus(L"Close Glance before closing this window.");
@@ -3292,6 +3411,7 @@ class BrowserShell : public CefClient,
   const aven::SettingsApi* settings_api_;
   const aven::BindWebsiteProfileSettings bind_website_profiles_;
   const aven::ArchiveApi* archive_api_;
+  const aven::ReopenArchiveApi* reopen_archive_api_;
   const aven::PrivateWindowApi* private_window_api_;
   CefRefPtr<aven::windows::PrivateBrowserWindow> private_window_;
   const aven::GlanceApi* glance_api_;
@@ -3305,9 +3425,6 @@ class BrowserShell : public CefClient,
     std::string tab, profile, original_tab;
   };
   std::optional<RecentSelection> pending_recent_selection_;
-  struct PendingArchive {
-    std::string id, profile, source;
-  };
   std::optional<PendingArchive> pending_archive_;
   std::string archive_query_;
   bool archive_open_ = false;
@@ -3446,6 +3563,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       GetProcAddress(winui, aven::kGetSettingsApiSymbol));
   const auto get_archive = reinterpret_cast<aven::GetArchiveApi>(
       GetProcAddress(winui, aven::kGetArchiveApiSymbol));
+  const auto get_reopen_archive = reinterpret_cast<aven::GetReopenArchiveApi>(
+      GetProcAddress(winui, aven::kGetReopenArchiveApiSymbol));
   const auto get_private_window = reinterpret_cast<aven::GetPrivateWindowApi>(
       GetProcAddress(winui, aven::kGetPrivateWindowApiSymbol));
   const auto get_glance = reinterpret_cast<aven::GetGlanceApi>(
@@ -3462,6 +3581,7 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       reinterpret_cast<aven::BindWebsiteProfileSettings>(
           GetProcAddress(winui, aven::kBindWebsiteProfileSettingsSymbol)),
       get_archive ? get_archive() : nullptr,
+      get_reopen_archive ? get_reopen_archive() : nullptr,
       get_private_window ? get_private_window() : nullptr,
       get_glance ? get_glance() : nullptr);
 #else

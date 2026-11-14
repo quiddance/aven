@@ -217,6 +217,14 @@ class AvenView {
 
     root_.Children().Append(browsing_);
     root_.Children().Append(title_bar_.Root());
+    reopen_status_.Foreground(style.secondary());
+    reopen_status_.FontSize(12);
+    reopen_status_.TextTrimming(TextTrimming::CharacterEllipsis);
+    reopen_status_.VerticalAlignment(VerticalAlignment::Top);
+    reopen_status_.Visibility(Visibility::Collapsed);
+    Automation::AutomationProperties::SetLiveSetting(
+        reopen_status_, Automation::Peers::AutomationLiveSetting::Polite);
+    root_.Children().Append(reopen_status_);
     root_.Children().Append(library_.Root());
     root_.Children().Append(command_bar_.Root());
     root_.Children().Append(space_editor_.Root());
@@ -386,6 +394,41 @@ class AvenView {
     library_.Bind(context, action);
     spaces_.BindArchive(
         [context, action] { action(context, ArchiveAction::kOpen, L""); });
+  }
+
+  void BindReopenArchive(void* context,
+                         void (*reopen)(void*),
+                         bool (*available)(void*)) {
+    title_bar_.archive_available = [context, available] {
+      return available(context);
+    };
+    title_bar_.reopen_archive = [this, context, reopen] {
+      if (CanReopenArchive())
+        reopen(context);
+    };
+    Input::KeyboardAccelerator accelerator;
+    accelerator.Key(Windows::System::VirtualKey::T);
+    accelerator.Modifiers(Windows::System::VirtualKeyModifiers::Control |
+                          Windows::System::VirtualKeyModifiers::Shift);
+    accelerator.Invoked([this](auto&&, const auto& event) {
+      if (!CanReopenArchive())
+        return;
+      title_bar_.reopen_archive();
+      event.Handled(true);
+    });
+    root_.KeyboardAccelerators().Append(accelerator);
+  }
+
+  bool CanReopenArchive() const {
+    return CanShowRecentTabs() && !recent_tabs_.open() && !library_.open();
+  }
+
+  void ReopenArchiveStatus(const wchar_t* message) {
+    if (reopen_status_.Text() != message) {
+      reopen_status_.Text(message);
+      ToolTipService::SetToolTip(reopen_status_, box_value(hstring(message)));
+      LayoutPage();
+    }
   }
 
   bool OpenArchive() {
@@ -906,7 +949,12 @@ class AvenView {
     const bool left = LeftSidebar();
     const bool pinned = store_.sidebar_visible();
     const double inset = pinned ? SidebarWidth() : 0;
-    const double top = title_height_;
+    const bool status_visible =
+        !reopen_status_.Text().empty() && CanReopenArchive();
+    reopen_status_.Margin({12, title_height_ + 3, 12, 0});
+    reopen_status_.Visibility(status_visible ? Visibility::Visible
+                                             : Visibility::Collapsed);
+    const double top = title_height_ + (status_visible ? 24 : 0);
     title_bar_.SetBlocked(!CanShowRecentTabs() || recent_tabs_.open() ||
                           library_.open());
     library_.Layout(width_, top);
@@ -984,6 +1032,7 @@ class AvenView {
   Border footer_;
   AddressBar address_;
   BrowserTitleBar title_bar_;
+  TextBlock reopen_status_;
   SplitBoard split_board_;
   TabSidebar tabs_;
   DownloadViews downloads_;

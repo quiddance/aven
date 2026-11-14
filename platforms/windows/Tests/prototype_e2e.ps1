@@ -29,6 +29,7 @@ param(
     [switch]$TitleBarCloseOnly,
     [switch]$SettingsAutomationOnly,
     [switch]$ArchiveOnly,
+    [switch]$ReopenArchiveOnly,
     [switch]$ArchiveAutomationOnly,
     [switch]$UseDefaultRendererAccessibility
 )
@@ -68,6 +69,7 @@ $report = [ordered]@{
     glance_work_profile = $GlanceWorkProfile.IsPresent
     settings_automation_only = $SettingsAutomationOnly.IsPresent
     archive_enabled = $ArchiveOnly.IsPresent
+    reopen_archive_enabled = $ReopenArchiveOnly.IsPresent
     archive_automation_only = $ArchiveAutomationOnly.IsPresent
     default_renderer_accessibility = $UseDefaultRendererAccessibility.IsPresent
 }
@@ -415,6 +417,8 @@ public sealed class AvenTestDesktop : IDisposable {
                         string title = second ? "Second fixture" : "First fixture";
                         if (third) title = "Third fixture";
                         if (path == "/archive-seed?archivemark=work") title = "Archived Work fixture";
+                        if (path == "/archive-reopen-key") title = "Keyboard archive fixture";
+                        if (path == "/archive-reopen-menu") title = "Menu archive fixture";
                         if (fourth) title = "Fourth fixture";
                         if (protectedPage) title = "Unsaved fixture";
                         if (storagePage) title = "Profile fixture";
@@ -1009,7 +1013,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $path = Join-Path $profile 'Workspace.json'
         [IO.File]::WriteAllText($path, ($seed | ConvertTo-Json -Depth 16), [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
-    } elseif ($ArchiveOnly) {
+    } elseif ($ArchiveOnly -or $ReopenArchiveOnly) {
         $personal = 'A1000000-0000-0000-0000-000000000001'
         $work = 'A1000000-0000-0000-0000-000000000002'
         $personalSpace = 'A1000000-0000-0000-0000-000000000003'
@@ -1033,6 +1037,18 @@ public sealed class AvenTestDesktop : IDisposable {
             sidebarPosition = 'right'
             websiteProfiles = @{ localhost = $work }
             archivedTabs = $entries
+        }
+        if ($ReopenArchiveOnly) {
+            $menuRecord = 'A1000000-0000-0000-0000-000000000009'
+            $menuTab = 'A1000000-0000-0000-0000-000000000010'
+            $keyboardRecord = 'A1000000-0000-0000-0000-000000000011'
+            $keyboardTab = 'A1000000-0000-0000-0000-000000000012'
+            $seed.archivedTabs += @(
+                @{ id = $menuRecord; closedAt = 31; spaceID = $personalSpace; profileID = $work
+                   tab = @{ id = $menuTab; url = "$origin/archive-reopen-menu"; title = 'Menu archive fixture'; pinned = $false } },
+                @{ id = $keyboardRecord; closedAt = 32; spaceID = $personalSpace; profileID = $work
+                   tab = @{ id = $keyboardTab; url = "$origin/archive-reopen-key"; title = 'Keyboard archive fixture'; pinned = $false } }
+            )
         }
         New-Item -ItemType Directory -Path $profile | Out-Null
         $path = Join-Path $profile 'Workspace.json'
@@ -1224,6 +1240,90 @@ public sealed class AvenTestDesktop : IDisposable {
         $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
 
+    if ($ReopenArchiveOnly) {
+        $button = [Windows.Automation.ControlType]::Button
+        $edit = [Windows.Automation.ControlType]::Edit
+        $menuItem = [Windows.Automation.ControlType]::MenuItem
+        $reopenValue = [Windows.Automation.ValuePattern]::Pattern
+        $draft = Wait-For 'original live Chromium draft' { Find-PageElement 'Draft' $edit }
+        $draft.GetCurrentPattern($reopenValue).SetValue('draft retained through direct reopen')
+        $draft.SetFocus()
+        function Reopen-Key($ExpectedMain) {
+            if (![AvenTestDesktop]::OwnsExactForeground($ExpectedMain, $process.Id)) {
+                throw 'The owned browser lost foreground before the reopening shortcut.'
+            }
+            [AvenTestDesktop]::HoldControl($true)
+            try { [AvenTestDesktop]::RecentKey(0x54, $true) }
+            finally { [AvenTestDesktop]::HoldControl($false) }
+        }
+        function Confirm-DirectRestore([string]$Name, [string]$Request, [string]$Record, [string]$FormerTab) {
+            Wait-For "$Name rendered and selected" {
+                $state = Read-Workspace
+                $selected = $state.spaces | Where-Object id -eq $state.selectedSpaceID
+                $tab = $selected.tabs | Where-Object id -eq $selected.selectedTabID
+                (Find-Named $window "$Name, selected") -and
+                    !$state.archivedTabs.Where({$_.id -eq $Record}) -and
+                    $selected.profileID -eq $work -and $tab.id -ne $FormerTab -and
+                    $tab.url -eq "$origin$Request" -and $fixture.RequestCount($Request) -eq 1 -and
+                    !(Find-AvenElement 'Search Archived Tabs' $edit)
+            } | Out-Null
+        }
+        Wait-For 'Chromium is the physical shortcut recipient' {
+            [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+        } | Out-Null
+        Reopen-Key $hwnd
+        Confirm-DirectRestore 'Keyboard archive fixture' '/archive-reopen-key' $keyboardRecord $keyboardTab
+        if ($fixture.RequestCount('/archive-reopen-menu') -ne 0) { throw 'Reopen did not select only the newest entry.' }
+
+        $report.checks.Add('Physical Ctrl+Shift+T from the focused Chromium page restored the newest saved Work record.')
+        Click-Element (Find-Named $window 'Aven Menu' $button)
+        $reopenItem = Wait-For 'visible native Reopen Last Closed Tab menu item' {
+            Find-AvenElement 'Reopen Last Closed Tab' $menuItem
+        }
+        Save-Capture 'reopen-aven-menu'
+        Click-Element $reopenItem
+        Confirm-DirectRestore 'Menu archive fixture' '/archive-reopen-menu' $menuRecord $menuTab
+        $report.checks.Add('The native Aven menu restored the next record in the same Work profile.')
+
+        Invoke-Button 'Space Personal'
+        $draft = Wait-For 'same original Chromium draft after direct reopen' {
+            $field = Find-PageElement 'Draft' $edit
+            if ($field -and $field.GetCurrentPattern($reopenValue).Current.Value -ceq 'draft retained through direct reopen') { $field }
+        }
+        Invoke-Button 'Hide Sidebar'
+        Wait-For 'sidebar hidden in saved Workspace' { (Read-Workspace).sidebarVisible -eq $false } | Out-Null
+        $before = [IO.File]::ReadAllText($path)
+        $draft.SetFocus()
+        Reopen-Key $hwnd
+        Wait-For 'unavailable restore status outside the sidebar' {
+            Find-Named $window 'Could not open this archived tab in its profile.'
+        } | Out-Null
+        Save-Capture 'reopen-latest-blocked'
+        if ([IO.File]::ReadAllText($path) -cne $before -or
+            $draft.GetCurrentPattern($reopenValue).Current.Value -cne 'draft retained through direct reopen' -or
+            $fixture.RequestCount('/first') -ne 1 -or $fixture.RequestCount('/archive-denied') -ne 0 -or
+            $fixture.RequestCount('/archive-seed?archivemark=work') -ne 0) {
+            throw 'A blocked newest archive changed the original page, Workspace, or issued a request.'
+        }
+        $report.checks.Add('A blocked newest record reported status with the sidebar hidden and preserved the live page, archive, and request counts.')
+        Invoke-Button 'Show Sidebar'
+        Open-FooterMenu
+        Invoke-MenuItem 'Archived Tabs'
+        Invoke-AvenButton 'Restore Archived Work fixture'
+        Confirm-DirectRestore 'Archived Work fixture' '/archive-seed?archivemark=work' $recover $previous
+        $saved = Read-Workspace
+        if ($saved.archivedTabs.Count -ne 1 -or $saved.archivedTabs[0].id -ne $denied -or
+            $fixture.RequestCount('/archive-denied') -ne 0) {
+            throw 'Explicit Archive restore consumed the wrong record.'
+        }
+        Save-Capture 'reopen-older-explicitly'
+        $report.checks.Add('Only explicit selection in Archived Tabs restored the older available record. The unavailable record remained.')
+        Request-WindowClose
+        Wait-ForExit 'the Reopen Last Closed Tab fixture'
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
     if ($ArchiveOnly) {
         $edit = [Windows.Automation.ControlType]::Edit
         $button = [Windows.Automation.ControlType]::Button

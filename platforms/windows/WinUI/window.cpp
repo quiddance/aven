@@ -413,6 +413,23 @@ class AvenWindow {
       view_->BindArchive(context, action);
   }
 
+  void BindReopenArchive(void* context,
+                         void (*reopen)(void*),
+                         bool (*available)(void*)) {
+    if (view_)
+      view_->BindReopenArchive(context, reopen, available);
+  }
+
+  bool CanReopenArchive() const {
+    return native_ && hwnd_ && view_ && view_->CanReopenArchive() &&
+           !settings_.open();
+  }
+
+  void ReopenArchiveStatus(const wchar_t* message) {
+    if (view_)
+      view_->ReopenArchiveStatus(message);
+  }
+
   bool OpenArchive() { return view_ && view_->OpenArchive(); }
 
   void CloseArchive() {
@@ -1294,6 +1311,18 @@ const ArchiveApi archive_api = {
     },
 };
 
+const ReopenArchiveApi reopen_archive_api = {
+    [](void* context, void (*reopen)(void*), bool (*available)(void*)) {
+      if (window && launch)
+        window->BindReopenArchive(context, reopen, available);
+    },
+    [] { return window && window->CanReopenArchive(); },
+    [](const wchar_t* message) {
+      if (window)
+        window->ReopenArchiveStatus(message);
+    },
+};
+
 }  // namespace
 }  // namespace aven
 
@@ -1343,6 +1372,11 @@ extern "C" __declspec(dllexport) void AvenBindWebsiteProfileSettings1(
     aven::WebsiteProfileSettingsCallbacks callbacks) {
   if (aven::window)
     aven::window->BindWebsiteProfiles(callbacks);
+}
+
+extern "C" __declspec(dllexport) const aven::ReopenArchiveApi*
+AvenGetReopenArchiveApi1() {
+  return &aven::reopen_archive_api;
 }
 
 extern "C" __declspec(dllexport) const aven::ArchiveApi* AvenGetArchiveApi() {

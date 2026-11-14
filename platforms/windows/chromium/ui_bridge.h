@@ -385,6 +385,14 @@ struct ArchiveApi {
 using GetArchiveApi = const ArchiveApi* (*)();
 inline constexpr char kGetArchiveApiSymbol[] = "AvenGetArchiveApi";
 
+struct ReopenArchiveApi {
+  void (*bind)(void* context, void (*reopen)(void*), bool (*available)(void*));
+  bool (*can_reopen)();
+  void (*status)(const wchar_t*);
+};
+using GetReopenArchiveApi = const ReopenArchiveApi* (*)();
+inline constexpr char kGetReopenArchiveApiSymbol[] = "AvenGetReopenArchiveApi1";
+
 }  // namespace aven
 
 #endif  // AVEN_DESKTOP_UI_BRIDGE_H_
