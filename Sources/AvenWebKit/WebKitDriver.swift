@@ -210,12 +210,12 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     package func webViewDidClose(_ webView: WKWebView) { requestedClose?() }
 
     package func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        downloads.add(download)
+        downloads.add(download, profile: profile)
     }
 
     package func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload)
     {
-        downloads.add(download)
+        downloads.add(download, profile: profile)
     }
 
     package func webView(

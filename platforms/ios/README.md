@@ -13,7 +13,7 @@ open platforms/ios/Aven.xcodeproj
 
 In Xcode, choose the **Aven** scheme and an iPhone or iPad simulator, then run the app. Install an iOS runtime in Xcode Settings under Components if the simulator list is empty. The deployment target is iOS 17. The generated project and build outputs are local.
 
-For the navigation, private-browsing, and split-pane tests, start the loopback fixture in a separate terminal.
+Start the loopback fixture in a separate terminal for navigation, private browsing, split panes, workspace and compact toolbar tests.
 
 ```sh
 python3 -m http.server 8769 --bind 127.0.0.1 --directory platforms/ios/UITests/Fixtures
@@ -26,3 +26,7 @@ xcodebuild -project platforms/ios/Aven.xcodeproj -scheme Aven \
   -destination "platform=iOS Simulator,id=SIMULATOR_ID" \
   -derivedDataPath .build/ios -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
 ```
+
+In a Debug build the default compact drawer overlays the page. To compare the variant that shifts the full viewport, set `AVEN_COMPACT_SIDEBAR=push` in the Xcode launch environment. Use `overlay` to return to the default. The focused `BrowserTests/testOverlayDrawerPreservesTheLivePage` and `BrowserTests/testPushDrawerPreservesTheLivePage` tests attach screenshots of the same fixture and verify restored form state and history.
+
+Use a compact simulator width to exercise the drawer and bottom controls. An iPad simulator opened at regular width instead exercises the docked sidebar.

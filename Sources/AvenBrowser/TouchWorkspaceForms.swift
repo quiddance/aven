@@ -1,0 +1,174 @@
+#if os(iOS)
+    import AvenCore
+    import SwiftUI
+
+    struct TouchWorkspaceForm: View {
+        enum Request {
+            case space, profile(UUID?), folder(UUID, AvenFolder?), group(UUID, UUID), tab(AvenTab)
+
+            var title: String {
+                switch self {
+                case .space: "New Space"
+                case .profile: "New Profile"
+                case .folder(_, nil), .group: "New Folder"
+                case .folder: "Edit Folder"
+                case .tab: "Rename Tab"
+                }
+            }
+
+            var isEditing: Bool {
+                switch self {
+                case .folder(_, .some), .tab: true
+                default: false
+                }
+            }
+        }
+
+        @ObservedObject var store: WebKitWorkspace
+        let request: Request
+        let dismiss: () -> Void
+        @State private var name = ""
+        @State private var emoji = ""
+        @State private var profileID: UUID?
+        @FocusState private var focused: Bool
+
+        var body: some View {
+            NavigationStack {
+                Form {
+                    Section {
+                        TextField("Name", text: $name).focused($focused).accessibilityIdentifier("workspace-name")
+                    }
+                    switch request {
+                    case .space:
+                        Picker("Profile", selection: $profileID) {
+                            ForEach(store.workspace.profiles) { profile in Text(profile.name).tag(Optional(profile.id))
+                            }
+                        }
+                    case .profile(let spaceID):
+                        TextField("Profile Emoji (optional)", text: $emoji)
+                            .onChange(of: emoji) { _, value in if value.count > 1 { emoji = String(value.suffix(1)) } }
+                        if spaceID != nil {
+                            Text("Open tabs using this Space’s profile will reopen with the new profile.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    case .folder(_, .some):
+                        TextField("Folder Emoji", text: $emoji)
+                            .onChange(of: emoji) { _, value in if value.count > 1 { emoji = String(value.suffix(1)) } }
+                    default: EmptyView()
+                    }
+                }
+                .navigationTitle(request.title).navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: dismiss) }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(request.isEditing ? "Save" : "Create", action: save)
+                            .disabled(BrowserEditorInput.name(name).isEmpty)
+                    }
+                }
+                .task {
+                    switch request {
+                    case .space: profileID = store.space.profileID
+                    case .folder(_, let folder):
+                        name = folder?.name ?? ""
+                        emoji = folder?.icon ?? ""
+                    case .tab(let tab): name = tab.displayTitle
+                    case .profile, .group: break
+                    }
+                    focused = true
+                }
+            }
+        }
+
+        private func save() {
+            switch request {
+            case .space:
+                store.addSpace(name, profile: profileID ?? store.space.profileID)
+            case .profile(let spaceID):
+                store.addProfile(name, icon: emoji.isEmpty ? nil : emoji, assignedTo: spaceID)
+            case .folder(let spaceID, let folder):
+                if let folder {
+                    store.editFolder(folder.id, name: name, icon: emoji.isEmpty ? "📁" : emoji, in: spaceID)
+                } else {
+                    store.addFolder(name, in: spaceID)
+                }
+            case .group(let moving, let pin):
+                store.groupTabs(moving, with: pin, name: name)
+            case .tab(let tab):
+                store.renameTab(tab.id, to: name)
+            }
+            dismiss()
+        }
+    }
+
+    struct TouchFolderSearch: View {
+        let folder: AvenFolder
+        let tabs: [AvenTab]
+        let select: (UUID) -> Void
+        let dismiss: () -> Void
+        @State private var query = ""
+        @FocusState private var focused: Bool
+
+        private var matches: [AvenTab] {
+            tabs.filter {
+                query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query)
+                    || $0.url.absoluteString.localizedCaseInsensitiveContains(query)
+            }
+        }
+
+        var body: some View {
+            NavigationStack {
+                List {
+                    Section {
+                        TextField("Search \(folder.name)", text: $query).focused($focused)
+                            .onSubmit { if let first = matches.first { select(first.id) } }
+                    }
+                    if matches.isEmpty {
+                        Text(query.isEmpty ? "This folder is empty" : "No matching tabs").foregroundStyle(.secondary)
+                    }
+                    ForEach(matches) { tab in
+                        Button {
+                            select(tab.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(tab.displayTitle).lineLimit(1)
+                                if let visited = tab.lastVisitedAt {
+                                    Text(visited, format: .relative(presentation: .named))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else if let host = tab.url.host {
+                                    Text(host).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.frame(minHeight: 44)
+                        }
+                    }
+                }
+                .navigationTitle(folder.name).navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done", action: dismiss) }
+                .task { focused = true }
+            }
+        }
+    }
+
+    struct WorkspaceChangeAlert: ViewModifier {
+        @ObservedObject var store: WebKitWorkspace
+        let enabled: Bool
+
+        func body(content: Content) -> some View {
+            let change = enabled ? store.pendingWorkspaceChange : nil
+            content.alert(
+                change?.title ?? "",
+                isPresented: Binding(
+                    get: { change != nil }, set: { if !$0 { store.pendingWorkspaceChange = nil } })
+            ) {
+                Button("Cancel", role: .cancel) { store.pendingWorkspaceChange = nil }
+                if let change {
+                    Button(change.action, role: change.destructive ? .destructive : nil) {
+                        store.pendingWorkspaceChange = nil
+                        change.apply()
+                    }
+                }
+            } message: {
+                if let change { Text(change.message) }
+            }
+        }
+    }
+#endif

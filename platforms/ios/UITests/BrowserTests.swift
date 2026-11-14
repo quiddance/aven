@@ -40,7 +40,7 @@ final class BrowserTests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Regular cookie"].exists)
 
         let sidebar = app.buttons["Sidebar"]
-        if app.buttons["Spaces"].exists == false { sidebar.tap() }
+        if !app.buttons["Spaces"].isHittable { sidebar.tap() }
         let newTab = app.buttons["New Tab"]
         XCTAssertTrue(newTab.waitForExistence(timeout: 5), "Sidebar did not show New Tab")
         open("second.html", in: app, from: newTab)
@@ -71,6 +71,59 @@ final class BrowserTests: XCTestCase {
         let second = NSPredicate(format: "value ENDSWITH %@", "second.html")
         expectation(for: second, evaluatedWith: address)
         waitForExpectations(timeout: 10)
+    }
+
+    @MainActor
+    func testOverlayDrawerPreservesTheLivePage() throws {
+        try verifyDrawer("overlay")
+    }
+
+    @MainActor
+    func testPushDrawerPreservesTheLivePage() throws {
+        try verifyDrawer("push")
+    }
+
+    @MainActor
+    private func verifyDrawer(_ mode: String) throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_COMPACT_SIDEBAR"] = mode
+        app.launch()
+        if UIDevice.current.userInterfaceIdiom == .pad, app.buttons["Spaces"].isHittable {
+            throw XCTSkip("A compact width is required")
+        }
+        open("first.html", in: app)
+        let firstLink = app.links["Second fixture page"]
+        XCTAssertTrue(firstLink.waitForExistence(timeout: 10))
+        firstLink.tap()
+        let field = app.webViews.textFields["Second pane note"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        let viewport = app.webViews.firstMatch.frame
+        field.tap()
+        field.typeText("Keep this note")
+        let sidebar = app.buttons["Sidebar"]
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
+        sidebar.tap()
+        let close = app.buttons["Close Sidebar"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Compact sidebar – \(mode)"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCTAssertTrue(
+            field.waitForNonExistence(timeout: 5), "Web content is hidden from accessibility while choosing a tab")
+        XCTAssertTrue(app.buttons["Second page"].isSelected)
+
+        let screen = app.frame
+        app.coordinate(withNormalizedOffset: CGVector(dx: 1 - 20 / screen.width, dy: 0.45)).tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "Tapping the exposed strip should dismiss the drawer")
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Keep this note")
+        XCTAssertEqual(app.webViews.firstMatch.frame, viewport)
+        XCTAssertTrue(app.buttons["Back"].isEnabled)
+        app.buttons["Back"].tap()
+        XCTAssertTrue(firstLink.waitForExistence(timeout: 5))
     }
 
     @MainActor

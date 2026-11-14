@@ -27,6 +27,10 @@
         <key>NSAllowsArbitraryLoadsInWebContent</key>
         <true/>
     </dict>
+    <key>UIFileSharingEnabled</key>
+    <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
     <key>NSCameraUsageDescription</key>
     <string>Allow websites you approve to use the camera.</string>
     <key>NSMicrophoneUsageDescription</key>

@@ -1,3 +1,4 @@
+import AvenBrowser
 import AppKit
 import AvenKit
 import CoreImage
@@ -33,25 +34,6 @@ struct BrowserBackground: View {
             } ?? [],
             animateTheme: !reduceMotion && !previewingTheme
         ).allowsHitTesting(false).accessibilityHidden(true)
-    }
-}
-
-extension Color {
-    static func spaceAccent(gradient: SpaceGradient?, tint: String?, scheme: ColorScheme) -> Color {
-        let brightness = scheme == .dark ? 0.88 : 0.57
-        if let gradient {
-            return Color(hue: gradient.hue, saturation: gradient.saturation, brightness: brightness)
-        }
-        if let tint, let color = NSColor(Color(spaceHex: tint)).usingColorSpace(.sRGB) {
-            return Color(hue: color.hueComponent, saturation: color.saturationComponent, brightness: brightness)
-        }
-        return Color(spaceHex: scheme == .dark ? "#8CA7C1" : "#526E89")
-    }
-
-    static func spaceHue(_ hue: Double, saturation: Double, scheme: ColorScheme) -> Color {
-        Color(
-            hue: hue, saturation: scheme == .dark ? saturation : saturation * (0.59 / 0.70),
-            brightness: scheme == .dark ? 0.78 : 0.99)
     }
 }
 

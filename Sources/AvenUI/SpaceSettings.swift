@@ -72,21 +72,6 @@ struct SpaceMenu: View {
     }
 }
 
-extension Color {
-    init(spaceHex: String?) {
-        let value = UInt32(spaceHex?.dropFirst() ?? "", radix: 16) ?? 0x777777
-        self.init(
-            red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255,
-            blue: Double(value & 255) / 255)
-    }
-    var spaceHex: String {
-        let color = NSColor(self).usingColorSpace(.sRGB) ?? .gray
-        return String(
-            format: "#%02X%02X%02X", Int((color.redComponent * 255).rounded()),
-            Int((color.greenComponent * 255).rounded()), Int((color.blueComponent * 255).rounded()))
-    }
-}
-
 struct SpaceSettings: View {
     let kind: SpaceSheet
     @ObservedObject var store: AvenStore

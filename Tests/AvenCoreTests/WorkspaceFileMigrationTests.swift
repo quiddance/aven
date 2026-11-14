@@ -1,0 +1,107 @@
+import AvenCore
+import Foundation
+import XCTest
+
+final class WorkspaceFileMigrationTests: XCTestCase {
+    func testRestoreSavesRecoveryBeforeReplacingAndDoesNotImportConsent() throws {
+        let file = try workspaceFile()
+        var current = Workspace()
+        current.spaces[0].name = "Existing Space"
+        current.preferences = BrowserPreferences()
+        try current.save(to: file)
+        var candidate = Workspace()
+        candidate.preferences = BrowserPreferences()
+        candidate.preferences?.automaticSiteStyleUpdates = true
+        candidate.spaces[0].name = "Imported Space"
+        candidate.primaryWindowHidden = true
+        let tab = AvenTab(url: try XCTUnwrap(URL(string: "https://name:secret@example.test/")))
+        candidate.spaces[0].tabs = [tab]
+        candidate.spaces[0].selectedTabID = tab.id
+
+        let result = try WorkspaceFileMigration.apply(.restore(candidate), current: current, file: file, canSave: true)
+        guard case .restored(let recovery) = result.outcome else { return XCTFail("Expected a recovery backup") }
+        XCTAssertEqual(try Workspace.load(from: recovery).spaces[0].name, "Existing Space")
+        XCTAssertEqual(
+            WorkspaceFileMigration.recoveryFiles(for: file).map(\.lastPathComponent), [recovery.lastPathComponent])
+        let restored = try Workspace.load(from: file)
+        XCTAssertEqual(restored, result.workspace)
+        XCTAssertNil(restored.primaryWindowHidden)
+        XCTAssertEqual(restored.spaces[0].name, "Imported Space")
+        XCTAssertEqual(restored.spaces[0].tabs[0].url.absoluteString, "https://example.test/")
+        XCTAssertNil(restored.spaces[0].selectedTabID)
+        XCTAssertEqual(restored.preferences?.automaticSiteStyleUpdates, false)
+    }
+
+    func testInvalidRestoreAndRecoveryWriteFailureLeaveExistingWorkspaceIntact() throws {
+        let file = try workspaceFile()
+        let current = Workspace()
+        try current.save(to: file)
+        let raw = try Data(contentsOf: file)
+        var invalid = Workspace()
+        invalid.spaces = []
+        XCTAssertThrowsError(
+            try WorkspaceFileMigration.apply(
+                .restore(invalid), current: current, file: file, canSave: true))
+        XCTAssertEqual(try Data(contentsOf: file), raw)
+
+        let directory = file.deletingLastPathComponent().appendingPathComponent("Workspace Backups")
+        try Data().write(to: directory)
+        XCTAssertThrowsError(
+            try WorkspaceFileMigration.apply(
+                .restore(Workspace()), current: current, file: file, canSave: true))
+        XCTAssertEqual(try Data(contentsOf: file), raw)
+    }
+
+    func testRestorePreservesRawUnreadableWorkspaceBeforeRecovery() throws {
+        let file = try workspaceFile()
+        let raw = Data("Unrecognized workspace format".utf8)
+        try raw.write(to: file)
+        let result = try WorkspaceFileMigration.apply(
+            .restore(Workspace()), current: Workspace(), file: file, canSave: false)
+        guard case .restored(let recovery) = result.outcome else { return XCTFail("Expected a recovery backup") }
+        XCTAssertEqual(try Data(contentsOf: recovery), raw)
+        XCTAssertNoThrow(try Workspace.load(from: file))
+    }
+
+    func testBookmarksAreScopedToDestinationAndDeduplicated() throws {
+        let file = try workspaceFile()
+        var current = Workspace()
+        let profile = current.profiles[0].id
+        let selected = current.selectedSpaceID
+        let target = try XCTUnwrap(current.addSpace(name: "Imported", profileID: profile, isPrivate: false))
+        try current.save(to: file)
+        let bookmarks = try BookmarkImport { collect in
+            try collect("https://example.test", "Example", ["Work", "Links"])
+            try collect("https://example.test/", "Duplicate", [])
+            try collect("javascript:alert(1)", "Unsupported", [])
+        }
+
+        let change = WorkspaceFileMigration.Change.bookmarks(bookmarks, space: target)
+        let result = try WorkspaceFileMigration.apply(change, current: current, file: file, canSave: true)
+        guard case .bookmarks(let summary) = result.outcome else { return XCTFail("Expected an import summary") }
+        XCTAssertEqual(summary.pins, 1)
+        XCTAssertEqual(summary.duplicates, 1)
+        XCTAssertEqual(summary.skipped, 1)
+        XCTAssertTrue(summary.flattened)
+        XCTAssertEqual(result.workspace.selectedSpaceID, selected)
+        let updated = try Workspace.load(from: file)
+        XCTAssertTrue(updated.spaces[0].tabs.isEmpty)
+        XCTAssertEqual(updated.spaces[1].tabs.map(\.displayTitle), ["Example"])
+        XCTAssertEqual(updated.spaces[1].folders.map(\.name), ["Work › Links"])
+        let noChange = try WorkspaceFileMigration.apply(change, current: updated, file: file, canSave: true)
+        guard case .bookmarks(let repeatSummary) = noChange.outcome else {
+            return XCTFail("Expected an import summary")
+        }
+        XCTAssertEqual(repeatSummary.pins, 0)
+        XCTAssertEqual(repeatSummary.duplicates, 2)
+        XCTAssertEqual(noChange.workspace, updated)
+    }
+
+    private func workspaceFile() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        return directory.appendingPathComponent("workspace.json")
+    }
+}

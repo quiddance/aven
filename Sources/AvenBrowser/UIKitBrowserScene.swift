@@ -12,15 +12,23 @@
         @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
         @State private var sidebarVisible = true
         @State private var compactSidebar = false
-        @State private var afterSidebar: (() -> Void)?
+        @State private var bottomChromeExpanded = true
+        @AccessibilityFocusState private var drawerFocus: DrawerFocus?
         @State private var command: Command?
         @State private var library: Library?
-        @State private var editor: Editor?
-        @State private var name = ""
+        @State private var migrationPresented = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.colorScheme) private var systemScheme
+        @State private var workspacePanel: WorkspacePanel?
+        @State private var spaceDraft = SpaceEditorDraft()
+        @State private var drag = TouchTabDrag()
+        @State private var footerSelection: UUID?
         @State private var article: ReaderArticle?
         @State private var readerTask: Task<Void, Never>?
 
         public init() {}
+
+        private enum DrawerFocus: Hashable { case open, close }
 
         private enum Command: String, Identifiable {
             case edit, new, split
@@ -28,28 +36,60 @@
         }
 
         private enum Library: String, Identifiable {
-            case downloads, archive
+            case downloads, media, archive
             var id: Self { self }
         }
 
-        private enum Editor: String {
-            case space = "New Space"
-            case profile = "New Profile"
+        private struct WorkspacePanel: Identifiable {
+            enum Content {
+                case manager, editSpace(UUID), form(TouchWorkspaceForm.Request), folderSearch(AvenFolder, UUID)
+            }
+
+            let id = UUID()
+            let content: Content
+            let returnToManager: Bool
+
+            init(_ content: Content, returnToManager: Bool = false) {
+                self.content = content
+                self.returnToManager = returnToManager
+            }
+
+            var isManager: Bool {
+                if case .manager = content { return true }
+                return false
+            }
+        }
+
+        private var activeDraft: SpaceEditorDraft? {
+            guard case .editSpace(let id) = workspacePanel?.content, id == store.space.id else { return nil }
+            return spaceDraft
+        }
+        private var activeTheme: SpaceTheme { activeDraft?.theme ?? store.space.theme ?? .init() }
+        private var activeTint: String? {
+            if let activeDraft { return activeDraft.tint }
+            return store.space.themeColor
         }
 
         private var isCompact: Bool { sizeClass == .compact }
         private var showDock: Bool { !isCompact && sidebarVisible }
+        private var showsPresentation: Bool {
+            compactSidebar || command != nil || library != nil || workspacePanel != nil || article != nil
+                || migrationPresented || store.dialog != nil || store.pendingWorkspaceChange != nil
+                || store.error != nil
+        }
+        private var pageHost: String? { ScrollChromePolicy.displayHost(for: store.selectedTab?.url) }
 
         public var body: some View {
             BrowserSurface(sidebarPosition: showDock ? .left : nil, spacing: 6) {
-                let hue = store.space.theme?.gradient?.hue ?? 0.61
-                Color(hue: hue, saturation: 0.38, brightness: 0.53).opacity(store.isPrivate ? 0 : 0.12)
-                    .ignoresSafeArea()
+                TouchSpaceBackdrop(
+                    theme: activeTheme, tint: activeTint, isPrivate: store.isPrivate, preview: activeDraft != nil
+                )
+                .ignoresSafeArea()
             } sidebar: {
                 sidebar.frame(width: 300)
             } pages: {
                 VStack(spacing: 6) {
-                    if !showDock { toolbar }
+                    if !isCompact && !showDock { toolbar }
                     if store.isPrivate && store.selectedTab != nil {
                         Label("Private Browsing", systemImage: "eye.slash.fill")
                             .font(.caption.weight(.semibold))
@@ -61,20 +101,40 @@
                             }
                         }
                 }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if isCompact {
+                        CompactBottomChrome(
+                            expanded: bottomChromeExpanded, host: pageHost,
+                            expand: { setBottomChrome(true) }
+                        ) {
+                            toolbar
+                        } shortcuts: {
+                            browserKeyboardActions
+                        }
+                    }
+                }
             } columns: { columns in
-                columns.padding(6)
+                CompactBrowserDrawer(
+                    available: isCompact, open: compactSidebar, style: .current,
+                    close: { setCompactSidebar(false) }
+                ) {
+                    columns.padding(6)
+                } sidebar: {
+                    sidebar.padding(.vertical, 6)
+                }
             } panels: {
             }
-            .preferredColorScheme(store.isPrivate ? .dark : nil)
-            .sheet(
-                isPresented: $compactSidebar,
-                onDismiss: {
-                    let action = afterSidebar
-                    afterSidebar = nil
-                    action?()
-                }
-            ) {
-                sidebar.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+            .preferredColorScheme(store.isPrivate ? .dark : activeTheme.appearance.colorScheme)
+            .tint(.spaceAccent(gradient: activeTheme.gradient, tint: activeTint, scheme: systemScheme))
+            .onChange(of: isCompact) { _, compact in
+                if !compact { compactSidebar = false }
+                setBottomChrome(true)
+            }
+            .onChange(of: store.space.id) { _, _ in setBottomChrome(true) }
+            .onChange(of: store.space.selectedTabID) { _, _ in setBottomChrome(true) }
+            .onChange(of: store.selectedTab?.url) { _, _ in setBottomChrome(true) }
+            .onChange(of: showsPresentation) { _, showing in
+                if showing { setBottomChrome(true) }
             }
             .sheet(item: $command) { item in
                 CommandBar(
@@ -108,26 +168,33 @@
                 NavigationStack {
                     Group {
                         switch item {
-                        case .downloads: MobileDownloads(downloads: store.downloads)
+                        case .downloads:
+                            MobileDownloads(downloads: store.downloads, profiles: store.workspace.profiles)
+                        case .media:
+                            MobileDownloads(
+                                downloads: store.downloads, profiles: store.workspace.profiles, mediaOnly: true)
                         case .archive: archive
                         }
                     }
-                    .navigationTitle(item == .downloads ? "Downloads" : "Archived Tabs")
+                    .navigationTitle(
+                        item == .downloads ? "Downloads" : item == .media ? "Media" : "Archived Tabs"
+                    )
                     .toolbar { Button("Done") { library = nil } }
                 }
+            }
+            .sheet(isPresented: $migrationPresented) {
+                UIKitWorkspaceMigration(
+                    workspace: store.workspace, recoveryFiles: store.recoveryWorkspaceFiles,
+                    commit: store.applyWorkspaceMigration)
             }
             .sheet(isPresented: Binding(get: { article != nil }, set: { if !$0 { article = nil } })) {
                 if let article { MobileReader(article: article) { self.article = nil } }
             }
-            .alert(
-                editor?.rawValue ?? "", isPresented: Binding(get: { editor != nil }, set: { if !$0 { editor = nil } })
-            ) {
-                TextField("Name", text: $name)
-                Button("Cancel", role: .cancel) {}
-                Button("Create") {
-                    if editor == .space { store.addSpace(name) } else { store.addProfile(name) }
-                }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .sheet(item: $workspacePanel) { panel in
+                workspacePanelView(panel)
+                    .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel != nil))
             }
+            .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel == nil))
             .alert(
                 "Aven",
                 isPresented: Binding(
@@ -140,8 +207,8 @@
                 Text(store.error ?? "")
             }
             .background {
-                if !compactSidebar, command == nil, library == nil, editor == nil, article == nil,
-                    store.error == nil, let request = store.dialog
+                if !compactSidebar, command == nil, library == nil, workspacePanel == nil, article == nil,
+                    !migrationPresented, store.error == nil, let request = store.dialog
                 {
                     MobilePageDialog(request: request, finish: store.dismissDialog).id(request.id)
                 }
@@ -153,8 +220,9 @@
             return VStack(spacing: 3) {
                 HStack(spacing: 0) {
                     control("Sidebar", "sidebar.left") {
-                        if isCompact { compactSidebar.toggle() } else { sidebarVisible.toggle() }
+                        if isCompact { setCompactSidebar(true) } else { sidebarVisible.toggle() }
                     }
+                    .accessibilityFocused($drawerFocus, equals: .open)
                     BrowserNavigation(
                         state: store.pageState, engineHasPage: store.selectedPage != nil,
                         back: { store.selectedPage?.view.goBack() },
@@ -182,9 +250,8 @@
             Menu {
                 Button("New Tab", systemImage: "plus") { present(.new) }.keyboardShortcut("t")
                 if let page = store.selectedPage {
-                    Button("Find in Page", systemImage: "magnifyingglass") {
-                        page.view.findInteraction?.presentFindNavigator(showingReplace: false)
-                    }.keyboardShortcut("f")
+                    Button("Find in Page", systemImage: "magnifyingglass", action: findInSelectedPage)
+                        .keyboardShortcut("f")
                     Button("Reader", systemImage: "doc.plaintext", action: read)
                         .disabled(page.committedURL == nil || page.view.isLoading)
                     if let url = store.selectedTab?.url { ShareLink(item: url) }
@@ -198,6 +265,11 @@
                 if let selected = store.selectedTab {
                     Button("Close Tab", systemImage: "xmark") { store.close(selected.id) }.keyboardShortcut("w")
                 }
+                if !store.isPrivate {
+                    Button("Workspace Data", systemImage: "externaldrive") {
+                        afterClosingSidebar { migrationPresented = true }
+                    }
+                }
                 Button(store.isPrivate ? "Exit Private Browsing" : "Private Browsing", systemImage: "eye.slash") {
                     store.togglePrivate()
                 }
@@ -205,6 +277,21 @@
                 Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
             }
             .accessibilityLabel("Page Actions")
+        }
+
+        @ViewBuilder private var browserKeyboardActions: some View {
+            Button("Edit Address") { present(.edit) }.keyboardShortcut("l")
+            Button("New Tab") { present(.new) }.keyboardShortcut("t")
+            if store.selectedPage != nil {
+                Button("Find in Page", action: findInSelectedPage).keyboardShortcut("f")
+            }
+            if let selected = store.selectedTab {
+                Button("Close Tab") { store.close(selected.id) }.keyboardShortcut("w")
+            }
+        }
+
+        private func findInSelectedPage() {
+            store.selectedPage?.view.findInteraction?.presentFindNavigator(showingReplace: false)
         }
 
         private var sidebar: some View {
@@ -215,7 +302,18 @@
                     HStack {
                         Text(store.isPrivate ? "Private Browsing" : "Spaces").font(.headline)
                         Spacer()
-                        Button("Done") { compactSidebar = false }.frame(minWidth: 44, minHeight: 44)
+                        Button {
+                            setCompactSidebar(false)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut(compactSidebar ? KeyboardShortcut(.escape, modifiers: []) : nil)
+                        .accessibilityLabel("Close Sidebar")
+                        .accessibilityFocused($drawerFocus, equals: .close)
                     }.padding(.horizontal, 8)
                 }
             } space: {
@@ -229,24 +327,42 @@
                     control("Downloads", "arrow.down.circle") { showLibrary(.downloads) }
                     if !store.isPrivate {
                         control("Archived Tabs", "archivebox") { showLibrary(.archive) }
-                        Spacer()
-                        Menu {
-                            ForEach(store.workspace.spaces) { space in
-                                Button {
-                                    store.selectSpace(space.id)
-                                } label: {
-                                    Label(
-                                        space.name, systemImage: space.id == store.space.id ? "checkmark" : space.symbol
-                                    )
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 4) {
+                                ForEach(store.workspace.spaces) { space in
+                                    SidebarSpaceButton(space: space, selected: space.id == store.space.id) {
+                                        store.selectSpace(space.id)
+                                    }
+                                    .contextMenu { spaceActions(space) }
+                                    .modifier(spaceDropTarget(space))
+                                    .id(space.id)
                                 }
+                            }.scrollTargetLayout()
+                        }
+                        .scrollIndicators(.hidden)
+                        .frame(maxWidth: .infinity)
+                        .onChange(of: store.space.id) { _, id in
+                            footerSelection = id
+                        }
+                        .scrollPosition(id: $footerSelection, anchor: .center)
+                        Menu {
+                            Button("New Tab", systemImage: "plus") { present(.new) }
+                            Button("New Space", systemImage: "square.stack.badge.plus") {
+                                showWorkspacePanel(.form(.space))
                             }
-                            Button("New Space", systemImage: "plus") { showEditor(.space) }
-                            Button("New Profile", systemImage: "person.crop.circle.badge.plus") { showEditor(.profile) }
+                            Button("New Folder", systemImage: "folder.badge.plus") {
+                                showWorkspacePanel(.form(.folder(store.space.id, nil)))
+                            }
+                            Button("New Profile", systemImage: "person.crop.circle.badge.plus") {
+                                showWorkspacePanel(.form(.profile(nil)))
+                            }
+                            Button("Manage Spaces", systemImage: "square.stack") { showWorkspacePanel(.manager) }
+                            Button("Media", systemImage: "photo.on.rectangle") { showLibrary(.media) }
                         } label: {
-                            Image(systemName: "square.stack").frame(width: 44, height: 44)
+                            Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
                         }.accessibilityLabel("Spaces")
                     }
-                }.buttonStyle(.plain)
+                }
             }
             .padding(8)
             .background {
@@ -257,81 +373,143 @@
                 }
             }
             .clipShape(.rect(cornerRadius: 12))
+            .accessibilityAction(.escape) {
+                if compactSidebar { setCompactSidebar(false) }
+            }
         }
 
         private func sidebarSpace(_ space: AvenSpace) -> some View {
             VStack(spacing: 3) {
                 if !store.isPrivate {
-                    SpaceHeader(space: space) { store.togglePinnedSection(space.id) }
-                }
-                ScrollView {
-                    let essentials = space.standaloneTabs.filter(\.isEssential)
-                    let rows = SidebarRows(space: space, manager: false)
-                    if !essentials.isEmpty {
-                        BrowserSidebarRows(essentials.map { .tab($0.id) }) { item in
-                            if case .tab(let id) = item, let tab = store.tab(id) { tabRow(tab, in: space) }
+                    HStack(spacing: 4) {
+                        SpaceHeader(space: space) {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                store.togglePinnedSection(space.id)
+                            }
                         }
-                    }
-                    BrowserSidebarRows(rows.items) { item in
-                        switch item {
-                        case .tab(let id):
-                            if let split = space.split(containing: id) {
-                                ForEach(split.tabIDs, id: \.self) { member in
-                                    if let tab = store.tab(member) { tabRow(tab, in: space) }
-                                }
-                            } else if let tab = store.tab(id) {
-                                tabRow(tab, in: space)
-                            }
-                        case .folder(let id):
-                            if let folder = space.folders.first(where: { $0.id == id }) {
-                                Button {
-                                    store.toggleFolder(id)
-                                } label: {
-                                    Label(folder.name, systemImage: folder.collapsed ? "folder" : "folder.fill")
-                                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                }.buttonStyle(AvenButtonStyle(layout: .row)).padding(.horizontal, 8)
-                            }
-                        case .divider: Divider().padding(.horizontal, 10)
-                        case .newTab:
-                            Button {
-                                present(.new)
-                            } label: {
-                                SidebarNewTabLabel()
-                            }
-                            .buttonStyle(AvenButtonStyle(layout: .row))
-                        case .pinsEnd: EmptyView()
-                        }
+                        spaceMenu(space)
                     }
                 }
+                TouchWorkspaceRows(store: store, space: space, manager: false, drag: $drag, actions: workspaceActions())
             }
         }
 
-        private func tabRow(_ tab: AvenTab, in space: AvenSpace) -> some View {
-            let selected = space.selectedTabID == tab.id
-            return Button {
-                store.selectTab(tab.id)
-                compactSidebar = false
+        private func spaceMenu(_ space: AvenSpace) -> some View {
+            Menu {
+                spaceActions(space)
             } label: {
-                Label(tab.displayTitle, systemImage: tab.pinned ? "pin" : "globe")
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .padding(.horizontal, 12)
+                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .buttonStyle(AvenButtonStyle(layout: .row))
-            .modifier(SidebarTabSurface(selected: selected))
-            .contextMenu {
-                if !store.isPrivate && store.space.split(containing: tab.id) == nil {
-                    Button(tab.pinned ? "Unpin Tab" : "Pin Tab", systemImage: "pin") { store.togglePin(tab.id) }
-                }
-                if !store.isPrivate && tab.url.host != nil {
-                    Menu("Website Profile", systemImage: "person.crop.circle") {
-                        ForEach(store.workspace.profiles) { profile in
-                            Button(profile.name) { store.assignWebsite(tab.id, to: profile.id) }
-                        }
+            .menuStyle(.borderlessButton)
+            .accessibilityLabel("Space Settings")
+        }
+
+        @ViewBuilder private func spaceActions(_ space: AvenSpace) -> some View {
+            Button("Edit Space", systemImage: "pencil") { editSpace(space.id) }
+            Menu("Set Profile", systemImage: "person.crop.circle") {
+                ForEach(store.workspace.profileMenuRows(inSpace: space.id)) { profile in
+                    Button {
+                        store.assignProfile(profile.id, to: space.id)
+                    } label: {
+                        Label(
+                            profile.title,
+                            systemImage: profile.selected ? "checkmark.circle.fill" : "person.crop.circle")
                     }
                 }
-                Button("Close Tab", systemImage: "xmark", role: .destructive) { store.close(tab.id) }
+                Button("New Profile", systemImage: "person.crop.circle.badge.plus") {
+                    showWorkspacePanel(.form(.profile(space.id)))
+                }
             }
+            Button("New Folder", systemImage: "folder.badge.plus") {
+                showWorkspacePanel(.form(.folder(space.id, nil)))
+            }
+            Menu("Export into Folder", systemImage: "tray.and.arrow.up") {
+                ForEach(store.workspace.spaces.filter { $0.id != space.id }) { target in
+                    Button(target.name) { store.exportSpace(space.id, to: target.id) }
+                }
+            }
+            .disabled(!store.workspace.canExportSpace(space))
+            if workspacePanel?.isManager != true {
+                Button("Manage Spaces", systemImage: "square.stack") { showWorkspacePanel(.manager) }
+            }
+            Button("Delete Space", systemImage: "trash", role: .destructive) { store.deleteSpace(space.id) }
+                .disabled(!store.workspace.canDeleteSpace)
+        }
+
+        private func spaceDropTarget(_ space: AvenSpace) -> TouchTabTarget {
+            TouchTabTarget(
+                drag: $drag,
+                resolve: { id, _ in
+                    let target = WorkspacePlacement(space: space.id)
+                    return store.canPlace(id, at: target) ? (target, nil) : nil
+                },
+                commit: { id, target in store.placeTab(id, at: target, activate: true) },
+                haptics: store.workspace.preferences?.tabDragHaptics ?? true)
+        }
+
+        private func workspaceActions(fromManager: Bool = false) -> WorkspaceSidebarActions {
+            WorkspaceSidebarActions(
+                selectTab: { id in
+                    store.selectTab(id)
+                    setCompactSidebar(false)
+                    workspacePanel = nil
+                }, newTab: { present(.new) },
+                renameTab: { showWorkspacePanel(.form(.tab($0)), returnToManager: fromManager) },
+                searchFolder: { showWorkspacePanel(.folderSearch($0, $1), returnToManager: fromManager) },
+                editFolder: { showWorkspacePanel(.form(.folder($1, $0)), returnToManager: fromManager) },
+                groupTabs: { showWorkspacePanel(.form(.group($0, $1)), returnToManager: fromManager) },
+                clearTabs: { id in
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { store.clearTabs(in: id) }
+                })
+        }
+
+        @ViewBuilder private func workspacePanelView(_ panel: WorkspacePanel) -> some View {
+            switch panel.content {
+            case .manager:
+                TouchSpaceManager(
+                    store: store, drag: $drag, actions: workspaceActions(fromManager: true),
+                    options: spaceMenu, edit: editSpace,
+                    create: { showWorkspacePanel(.form(.space), returnToManager: true) },
+                    close: { workspacePanel = nil })
+            case .editSpace(let id):
+                TouchSpaceEditor(
+                    draft: $spaceDraft,
+                    defaultOpacity: store.workspace.backgroundOpacity ?? Workspace.defaultBackgroundOpacity,
+                    defaultGrain: store.workspace.preferences?.grain ?? 0,
+                    save: {
+                        store.editSpace(id, draft: spaceDraft)
+                        closeWorkspacePanel(panel)
+                    }, cancel: { closeWorkspacePanel(panel) })
+            case .form(let request):
+                TouchWorkspaceForm(store: store, request: request) { closeWorkspacePanel(panel) }
+            case .folderSearch(let folder, let id):
+                TouchFolderSearch(
+                    folder: folder,
+                    tabs: store.workspace.spaces.first { $0.id == id }?.tabs.filter { $0.folderID == folder.id } ?? [],
+                    select: { id in
+                        store.selectTab(id)
+                        workspacePanel = nil
+                    }, dismiss: { closeWorkspacePanel(panel) })
+            }
+        }
+
+        private func editSpace(_ id: UUID) {
+            guard let space = store.workspace.spaces.first(where: { $0.id == id }) else { return }
+            let fromManager = workspacePanel?.isManager == true
+            afterClosingSidebar {
+                spaceDraft = SpaceEditorDraft(
+                    name: space.name, symbol: space.symbol, tint: space.themeColor, theme: space.theme ?? .init())
+                workspacePanel = WorkspacePanel(.editSpace(id), returnToManager: fromManager)
+            }
+        }
+
+        private func showWorkspacePanel(_ content: WorkspacePanel.Content, returnToManager: Bool = false) {
+            let shouldReturn = returnToManager || workspacePanel?.isManager == true
+            afterClosingSidebar { workspacePanel = WorkspacePanel(content, returnToManager: shouldReturn) }
+        }
+
+        private func closeWorkspacePanel(_ panel: WorkspacePanel) {
+            workspacePanel = panel.returnToManager ? WorkspacePanel(.manager) : nil
         }
 
         private var archive: some View {
@@ -386,9 +564,15 @@
                     .accessibilityAddTraits(id == store.space.selectedTabID ? .isSelected : [])
                 }
                 if let page = store.page(id) {
-                    MobilePageView(view: page.view) {
-                        if store.space.selectedTabID != id { store.selectTab(id) }
-                    }
+                    let observesScroll = isCompact && store.space.selectedTabID == id && pageHost != nil
+                    MobilePageView(
+                        view: page.view, hidesAccessibility: isCompact && compactSidebar,
+                        chromeVisibility: observesScroll
+                            ? { expanded in
+                                if expanded || !showsPresentation { setBottomChrome(expanded) }
+                            } : nil,
+                        select: { if store.space.selectedTabID != id { store.selectTab(id) } }
+                    )
                     .id(id)
                     if let failure = page.failure {
                         HStack {
@@ -419,19 +603,33 @@
             afterClosingSidebar { library = item }
         }
 
-        private func showEditor(_ item: Editor) {
-            afterClosingSidebar {
-                name = ""
-                editor = item
-            }
+        private func afterClosingSidebar(_ action: @escaping () -> Void) {
+            setCompactSidebar(false, then: action)
         }
 
-        private func afterClosingSidebar(_ action: @escaping () -> Void) {
-            if compactSidebar {
-                afterSidebar = action
-                compactSidebar = false
-            } else {
-                action()
+        private func setBottomChrome(_ expanded: Bool) {
+            guard bottomChromeExpanded != expanded else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { bottomChromeExpanded = expanded }
+        }
+
+        private func setCompactSidebar(_ open: Bool, then finish: (() -> Void)? = nil) {
+            guard isCompact, open != compactSidebar else {
+                finish?()
+                return
+            }
+            if open {
+                for id in store.space.visibleTabIDs { store.page(id)?.view.endEditing(true) }
+            }
+            let motion: Animation? = reduceMotion ? nil : .timingCurve(0.32, 0.72, 0, 1, duration: 0.24)
+            withAnimation(motion, completionCriteria: .logicallyComplete) {
+                compactSidebar = open
+            } completion: {
+                guard compactSidebar == open else { return }
+                if let finish {
+                    finish()
+                } else {
+                    drawerFocus = open ? .close : .open
+                }
             }
         }
 
@@ -448,24 +646,97 @@
 
     private struct MobilePageView: UIViewRepresentable {
         let view: WKWebView
+        let hidesAccessibility: Bool
+        let chromeVisibility: ((Bool) -> Void)?
         let select: () -> Void
 
         func makeCoordinator() -> TapObserver { TapObserver() }
 
-        func makeUIView(context: Context) -> WKWebView {
+        func makeUIView(context: Context) -> PageHost {
             view.addGestureRecognizer(context.coordinator.recognizer)
-            return view
+            return PageHost(page: view)
         }
 
-        func updateUIView(_ uiView: WKWebView, context: Context) {
+        func updateUIView(_ host: PageHost, context: Context) {
             context.coordinator.select = select
+            host.hideAccessibility(hidesAccessibility)
+            if let chromeVisibility {
+                context.coordinator.chrome.attach(to: view, onVisibility: chromeVisibility)
+            } else {
+                context.coordinator.chrome.detach()
+            }
         }
 
-        static func dismantleUIView(_ uiView: WKWebView, coordinator: TapObserver) {
-            uiView.removeGestureRecognizer(coordinator.recognizer)
+        static func dismantleUIView(_ host: PageHost, coordinator: TapObserver) {
+            host.page.removeGestureRecognizer(coordinator.recognizer)
+            coordinator.chrome.detach()
+            host.tearDown()
+        }
+
+        final class PageHost: UIView {
+            let page: WKWebView
+            private let preview = UIImageView()
+            private var hidesPage = false
+            private var revision = 0
+
+            init(page: WKWebView) {
+                self.page = page
+                super.init(frame: .zero)
+                preview.contentMode = .topLeft
+                preview.clipsToBounds = true
+                preview.isAccessibilityElement = false
+                installPage()
+            }
+
+            @available(*, unavailable)
+            required init?(coder: NSCoder) { fatalError() }
+
+            override func layoutSubviews() {
+                super.layoutSubviews()
+                if page.superview === self { page.frame = bounds }
+                preview.frame = bounds
+            }
+
+            func hideAccessibility(_ hide: Bool) {
+                guard hidesPage != hide else { return }
+                hidesPage = hide
+                revision += 1
+                accessibilityElementsHidden = hide
+                page.accessibilityElementsHidden = hide
+                isUserInteractionEnabled = !hide
+                if hide {
+                    // WebKit can keep its remote accessibility tree visible under a SwiftUI overlay.
+                    // Keep the same live view and show its pixels while the native host is detached.
+                    let captured = revision
+                    page.takeSnapshot(with: nil) { [weak self] image, _ in
+                        guard let self, captured == revision, page.superview === self else { return }
+                        preview.image = image
+                        preview.backgroundColor = page.underPageBackgroundColor
+                        preview.frame = bounds
+                        addSubview(preview)
+                        page.removeFromSuperview()
+                    }
+                } else {
+                    installPage()
+                    preview.removeFromSuperview()
+                    preview.image = nil
+                }
+            }
+
+            func tearDown() {
+                revision += 1
+                if page.superview === self { page.removeFromSuperview() }
+                page.accessibilityElementsHidden = false
+            }
+
+            private func installPage() {
+                if page.superview !== self { addSubview(page) }
+                page.frame = bounds
+            }
         }
 
         final class TapObserver: NSObject, UIGestureRecognizerDelegate {
+            let chrome = WebKitScrollChromeObserver()
             var select: (() -> Void)?
             lazy var recognizer: UITapGestureRecognizer = {
                 let recognizer = UITapGestureRecognizer(target: self, action: #selector(tapped))

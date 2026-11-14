@@ -156,27 +156,14 @@ struct EssentialsGrid: View {
             let local = CGPoint(x: drag.location.x - frame.minX, y: drag.location.y - frame.minY)
             let layout = previewIDs.flatMap { _ in drag.tabID.flatMap { normal.preview($0, at: local) } }
                 ?? EssentialsLayout(ids: visibleIDs, width: geometry.size.width)
-            ZStack(alignment: .topLeading) {
-                if layout.ids.isEmpty {
-                    Text("Drag tabs here for Essentials").font(.system(size: 11)).foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity).frame(height: 48)
-                        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+            EssentialsSurface(layout: layout, realIDs: hosts) { id in
+                if let tab = store.tab(id) {
+                    EssentialTile(
+                        tab: tab, space: current, store: store, edit: edit, open: open,
+                        placeholder: previewIDs != nil && drag.tabID == id)
                 }
-                ForEach(hosts, id: \.self) { id in
-                    if let tab = store.tab(id) {
-                        let index = layout.ids.firstIndex(of: id) ?? 0
-                        EssentialTile(
-                            tab: tab, space: current, store: store, edit: edit, open: open,
-                            placeholder: previewIDs != nil && drag.tabID == id
-                        )
-                        .opacity(layout.ids.contains(id) ? 1 : 0)
-                        .frame(width: layout.tileWidth, height: EssentialsLayout.tileHeight)
-                        .offset(x: layout.position(index).x, y: layout.position(index).y)
-                    }
-                }
-            }.frame(width: geometry.size.width, height: layout.height, alignment: .topLeading)
+            }
                 .animation(motion, value: layout.ids)
-                .contentShape(Rectangle())
                 .onAppear { register(frame) }
                 .onChange(of: frame) { register(frame) }
                 .onChange(of: prospectiveIDs) { register(frame) }
@@ -247,20 +234,9 @@ private struct EssentialTile: View {
                         tab: tab, space: space, store: store, edit: edit, rename: { renaming = true }, open: open)
                 }
             }
-        }.opacity(placeholder ? 0 : 1).frame(maxWidth: .infinity)
-            .background { if developer { SidebarDeveloperStripes(radius: 12) } }
-            .background(
-                .primary.opacity(placeholder ? 0 : space.selectedTabID == tab.id ? 0.20 : 0.10),
-                in: RoundedRectangle(cornerRadius: 12)
-            )
-            .overlay {
-                if placeholder {
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(.tint.opacity(0.65), style: StrokeStyle(lineWidth: 1.5, dash: [3, 4]))
-                        .allowsHitTesting(false)
-                }
-            }.accessibilityHidden(placeholder)
-            .environment(\.sidebarHoverEnabled, space.selectedTabID != tab.id)
+        }
+        .background { if developer && !placeholder { SidebarDeveloperStripes(radius: 12) } }
+        .modifier(EssentialTileSurface(selected: space.selectedTabID == tab.id, placeholder: placeholder))
     }
 }
 

@@ -29,29 +29,6 @@
         }
     }
 
-    struct MobileDownloads: View {
-        @ObservedObject var downloads: WebKitDownloads
-
-        var body: some View {
-            List(downloads.items) { item in
-                VStack(alignment: .leading) {
-                    Text(item.name)
-                    switch item.state {
-                    case .transferring:
-                        ProgressView().accessibilityLabel("Downloading")
-                        Button("Cancel Download") { downloads.cancel(item.id) }
-                    case .complete(let file): ShareLink("Share File", item: file)
-                    case .failed(let error): Text(error).foregroundStyle(.secondary)
-                    case .cancelled: Text("Cancelled").foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .overlay {
-                if downloads.items.isEmpty { ContentUnavailableView("No Downloads", systemImage: "arrow.down.circle") }
-            }
-        }
-    }
-
     struct MobilePageDialog: UIViewControllerRepresentable {
         let request: WebKitDialog
         let finish: (String?) -> Void

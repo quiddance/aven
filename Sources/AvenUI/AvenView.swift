@@ -575,18 +575,7 @@ struct AvenView: View {
             Spacer(minLength: 0)
             ForEach(store.isPrivate ? [] : store.workspace.spaces) { saved in
                 let space = displayedSpace(saved)
-                Button {
-                    store.selectSpace(space.id)
-                } label: {
-                    SpaceIcon(symbol: space.symbol).font(.system(size: 13))
-                        .foregroundStyle(space.id == store.space.id ? .primary : .secondary)
-                        .frame(width: 28, height: 28)
-                        .background(
-                            Color.primary.opacity(space.id == store.space.id ? 0.10 : 0),
-                            in: RoundedRectangle(cornerRadius: 7))
-                }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help(space.name).accessibilityLabel(
-                    "Space \(space.name)"
-                )
+                SidebarSpaceButton(space: space, selected: space.id == store.space.id) { store.selectSpace(space.id) }
                 .contextMenu { SpaceActions(store: store, space: space, edit: begin, remove: confirmSpaceDeletion) }
             }
             Spacer(minLength: 0)

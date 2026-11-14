@@ -1,16 +1,32 @@
-import AppKit
-import AvenKit
+import AvenCore
 import SwiftUI
 
-struct SpaceThemeControls: View {
+package struct SpaceThemeControls<Preview: View>: View {
     @Binding var theme: SpaceTheme
     @Binding var tint: String?
     let defaultOpacity: Double
     let defaultGrain: Double
+    let preview: Preview
+    #if os(macOS)
+        private let touchSize: CGFloat = 0
+    #else
+        private let touchSize: CGFloat = 44
+    #endif
+
+    package init(
+        theme: Binding<SpaceTheme>, tint: Binding<String?>, defaultOpacity: Double, defaultGrain: Double,
+        @ViewBuilder preview: () -> Preview
+    ) {
+        _theme = theme
+        _tint = tint
+        self.defaultOpacity = defaultOpacity
+        self.defaultGrain = defaultGrain
+        self.preview = preview()
+    }
     @State private var lastGradient = SpaceGradient()
     @Environment(\.colorScheme) private var colorScheme
 
-    private static let presets = [
+    private let presets = [
         (hex: "#777777", name: "Gray"), (hex: "#6276B8", name: "Blue"),
         (hex: "#8970AD", name: "Lavender"), (hex: "#577C9E", name: "Steel Blue"),
         (hex: "#678C78", name: "Sage"), (hex: "#B17388", name: "Rose"),
@@ -18,7 +34,7 @@ struct SpaceThemeControls: View {
         (hex: "#B85D64", name: "Ruby"), (hex: "#C99151", name: "Amber"),
         (hex: "#75A1A0", name: "Teal"), (hex: "#687A54", name: "Olive"),
     ]
-    private static let gradients = [
+    private let gradients = [
         (name: "Dawn", value: SpaceGradient(hue: 0.04)),
         (name: "Coast", value: SpaceGradient(hue: 0.54)),
         (name: "Dusk", value: SpaceGradient(hue: 0.74)),
@@ -29,14 +45,14 @@ struct SpaceThemeControls: View {
         (name: "Ember", value: SpaceGradient(hue: 0.98, hasThirdColor: true)),
     ]
 
-    private var solidColor: NSColor { NSColor(Color(spaceHex: tint)).usingColorSpace(.sRGB) ?? .gray }
+    private var solidColor: (hue: CGFloat, saturation: CGFloat, brightness: CGFloat) { Color(spaceHex: tint).spaceHSB }
     private var colorCount: Int { theme.gradient.map { $0.hasThirdColor ? 3 : 2 } ?? 1 }
     private var gradient: SpaceGradient {
         if let gradient = theme.gradient { return gradient }
         var gradient = lastGradient
         gradient.hasThirdColor = false
-        let hue = solidColor.saturationComponent > 0 ? solidColor.hueComponent : lastGradient.hue
-        gradient.moveColor(at: 0, to: hue, saturation: solidColor.saturationComponent)
+        let hue = solidColor.saturation > 0 ? solidColor.hue : lastGradient.hue
+        gradient.moveColor(at: 0, to: hue, saturation: solidColor.saturation)
         return gradient
     }
     private var opacity: Binding<Double> {
@@ -46,7 +62,7 @@ struct SpaceThemeControls: View {
         Binding(get: { theme.grain ?? defaultGrain }, set: { theme.grain = $0 })
     }
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker("Appearance", selection: $theme.appearance) {
                 Text("Auto").tag(SpaceTheme.Appearance.automatic)
@@ -68,25 +84,28 @@ struct SpaceThemeControls: View {
                         lastGradient = next
                         selectTint(
                             Color(
-                                hue: next.hue, saturation: next.saturation, brightness: solidColor.brightnessComponent
+                                hue: next.hue, saturation: next.saturation, brightness: solidColor.brightness
                             )
                             .spaceHex)
                     }
                 }
             }
             .aspectRatio(1, contentMode: .fit)
-            .background {
-                BrowserBackground(
-                    opacity: 1, themeColor: tint, gradient: theme.gradient, previewingTheme: true
-                ).opacity(0.55).clipShape(.rect(cornerRadius: 12))
+            .background { preview }
+            .background(.primary.opacity(0.035), in: .rect(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.075)).allowsHitTesting(false)
             }
-            .settingsSurface()
             .overlay(alignment: .bottomLeading) {
-                Button("Gradient") { selectGradient(lastGradient) }
-                    .buttonStyle(AvenButtonStyle())
-                    .background(.primary.opacity(theme.gradient == nil ? 0 : 0.09), in: .rect(cornerRadius: 8))
-                    .accessibilityAddTraits(theme.gradient == nil ? [] : .isSelected)
-                    .padding(6)
+                Button {
+                    selectGradient(lastGradient)
+                } label: {
+                    Text("Gradient").frame(minHeight: touchSize)
+                }
+                .buttonStyle(AvenButtonStyle())
+                .background(.primary.opacity(theme.gradient == nil ? 0 : 0.09), in: .rect(cornerRadius: 8))
+                .accessibilityAddTraits(theme.gradient == nil ? [] : .isSelected)
+                .padding(6)
             }
             .overlay(alignment: .bottomTrailing) {
                 HStack(spacing: 2) {
@@ -100,18 +119,31 @@ struct SpaceThemeControls: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 5) {
                         preset("Default", hex: nil)
-                        ForEach(Self.presets, id: \.hex) { item in preset(item.name, hex: item.hex) }
+                        ForEach(presets, id: \.hex) { item in preset(item.name, hex: item.hex) }
                         ColorPicker(
                             "Custom Solid Color",
                             selection: Binding(get: { Color(spaceHex: tint) }, set: { selectTint($0.spaceHex) }),
                             supportsOpacity: false
-                        ).labelsHidden().controlSize(.mini).frame(width: 31)
+                        ).labelsHidden()
+                            #if os(macOS)
+                                .controlSize(.mini).frame(width: 31)
+                            #else
+                                .frame(minWidth: 44, minHeight: 44)
+                            #endif
                     }
                 }.scrollIndicators(.hidden)
                 Text("Gradients").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
-                HStack(spacing: 5) {
-                    ForEach(Self.gradients, id: \.name) { item in gradientPreset(item.name, value: item.value) }
-                }
+                #if os(macOS)
+                    HStack(spacing: 5) {
+                        ForEach(gradients, id: \.name) { item in gradientPreset(item.name, value: item.value) }
+                    }
+                #else
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 5) {
+                            ForEach(gradients, id: \.name) { item in gradientPreset(item.name, value: item.value) }
+                        }
+                    }.scrollIndicators(.hidden)
+                #endif
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -120,7 +152,11 @@ struct SpaceThemeControls: View {
                     Spacer()
                     percentage(opacity.wrappedValue)
                 }
-                OpacitySlider(value: opacity)
+                #if os(macOS)
+                    OpacitySlider(value: opacity)
+                #else
+                    Slider(value: opacity, in: 0...1).accessibilityLabel("Opacity")
+                #endif
             }
             HStack(spacing: 10) {
                 Text("Grain")
@@ -128,7 +164,11 @@ struct SpaceThemeControls: View {
                 percentage(grain.wrappedValue).frame(width: 35, alignment: .trailing)
             }
         }
-        .font(.system(size: 12, weight: .medium))
+        #if os(macOS)
+            .font(.system(size: 12, weight: .medium))
+        #else
+            .font(.body)
+        #endif
     }
 
     private func selectGradient(_ gradient: SpaceGradient) {
@@ -154,7 +194,7 @@ struct SpaceThemeControls: View {
         } label: {
             Image(systemName: icon).font(.system(size: 12, weight: .semibold))
         }
-        .buttonStyle(AvenButtonStyle(layout: .icon(26)))
+        .buttonStyle(AvenButtonStyle(layout: .icon(max(26, touchSize))))
         .opacity(enabled ? 1 : 0.32)
         .disabled(!enabled)
         .accessibilityLabel(label).help(label)
@@ -174,7 +214,7 @@ struct SpaceThemeControls: View {
                 Circle().strokeBorder(.primary.opacity(selected ? 0.72 : 0)).frame(width: 24, height: 24)
             }
         }
-        .buttonStyle(AvenButtonStyle(layout: .icon(28)))
+        .buttonStyle(AvenButtonStyle(layout: .icon(max(28, touchSize))))
         .accessibilityLabel(name).help(name)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -203,7 +243,7 @@ struct SpaceThemeControls: View {
                 .padding(3)
                 .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(selected ? 0.7 : 0)) }
         }
-        .buttonStyle(AvenButtonStyle(layout: .icon(34)))
+        .buttonStyle(AvenButtonStyle(layout: .icon(max(34, touchSize))))
         .accessibilityLabel("\(name), \(count)-color gradient").help("\(name) · \(count) colors")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

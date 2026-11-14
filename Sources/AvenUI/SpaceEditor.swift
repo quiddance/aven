@@ -22,14 +22,6 @@ struct SpaceEditor: View {
             })
     }
 
-    private static let icons = [
-        (symbol: "circle.fill", name: "Circle"), (symbol: "house.fill", name: "Home"),
-        (symbol: "briefcase.fill", name: "Briefcase"), (symbol: "terminal", name: "Terminal"),
-        (symbol: "globe", name: "Globe"), (symbol: "book.closed.fill", name: "Book"),
-        (symbol: "heart.fill", name: "Heart"), (symbol: "star.fill", name: "Star"),
-        (symbol: "leaf.fill", name: "Leaf"), (symbol: "paintpalette.fill", name: "Palette"),
-        (symbol: "gamecontroller.fill", name: "Game Controller"), (symbol: "cup.and.saucer.fill", name: "Coffee"),
-    ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -65,7 +57,12 @@ struct SpaceEditor: View {
         if section == .theme {
             SpaceThemeControls(
                 theme: $draft.theme, tint: $draft.tint, defaultOpacity: defaultOpacity,
-                defaultGrain: defaultGrain)
+                defaultGrain: defaultGrain
+            ) {
+                BrowserBackground(
+                    opacity: 1, themeColor: draft.tint, gradient: draft.theme.gradient, previewingTheme: true
+                ).opacity(0.55).clipShape(.rect(cornerRadius: 12))
+            }
         } else {
             identity
         }
@@ -90,44 +87,10 @@ struct SpaceEditor: View {
             .settingsSurface()
 
             SettingsGroup("Icon") {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 6) {
-                    ForEach(Self.icons, id: \.symbol) { item in
-                        let selected = draft.symbol == item.symbol
-                        Button {
-                            draft.symbol = item.symbol
-                        } label: {
-                            SpaceIcon(symbol: item.symbol)
-                                .font(.system(size: 16, weight: .medium))
-                                .frame(maxWidth: .infinity).frame(height: 34)
-                                .background(
-                                    selected
-                                        ? AnyShapeStyle(.tint.opacity(0.20)) : AnyShapeStyle(.primary.opacity(0.045)),
-                                    in: .rect(cornerRadius: 8)
-                                )
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .strokeBorder(.tint.opacity(selected ? 0.7 : 0))
-                                        .allowsHitTesting(false)
-                                }
-                        }
-                        .buttonStyle(AvenButtonStyle(layout: .row))
-                        .accessibilityLabel(item.name).help(item.name)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
+                SpaceIcons(selection: $draft.symbol)
                 Divider()
                 EmojiField(value: emoji)
             }
-        }
-    }
-}
-
-extension SpaceTheme.Appearance {
-    var colorScheme: ColorScheme? {
-        switch self {
-        case .automatic: nil
-        case .light: .light
-        case .dark: .dark
         }
     }
 }

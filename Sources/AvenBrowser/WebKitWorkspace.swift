@@ -2,13 +2,24 @@
     import AvenCore
     import AvenWebKit
     import SwiftUI
+    import WebKit
 
     @MainActor
     final class WebKitWorkspace: ObservableObject {
+        struct WorkspaceConfirmation: Identifiable {
+            let id = UUID()
+            let title: String
+            let message: String
+            let action: String
+            var destructive = false
+            let apply: () -> Void
+        }
+
         @Published private(set) var workspace: Workspace
         @Published private(set) var isPrivate = false
         @Published var error: String?
         @Published var dialog: WebKitDialog?
+        @Published var pendingWorkspaceChange: WorkspaceConfirmation?
 
         private(set) var driver = WebKitDriver()
         private var regularWorkspace: Workspace?
@@ -62,18 +73,106 @@
             save()
         }
 
-        func addSpace(_ name: String) {
-            guard let id = workspace.addSpace(name: name, profileID: space.profileID, isPrivate: isPrivate) else {
-                return
-            }
+        func addSpace(_ name: String, profile: UUID) {
+            guard let id = workspace.addSpace(name: name, profileID: profile, isPrivate: isPrivate)
+            else { return }
             selectSpace(id)
         }
 
-        func addProfile(_ name: String) {
-            guard let profile = workspace.addProfile(name: name, icon: nil, isPrivate: isPrivate),
-                let id = workspace.addSpace(name: profile.name, profileID: profile.id, isPrivate: isPrivate)
+        func addProfile(_ name: String, icon: String?, assignedTo spaceID: UUID?) {
+            var updated = workspace
+            guard let profile = updated.addProfile(name: name, icon: icon, isPrivate: isPrivate, spaceID: spaceID)
             else { return }
-            selectSpace(id)
+            if let spaceID {
+                assignProfile(profile.id, to: spaceID, newProfile: profile)
+            } else if let id = updated.addSpace(name: profile.name, profileID: profile.id, isPrivate: isPrivate) {
+                workspace = updated
+                selectSpace(id)
+            }
+        }
+
+        func editSpace(_ id: UUID, draft: SpaceEditorDraft) {
+            guard !isPrivate, let index = workspace.spaceIndex(id),
+                workspace.editSpace(
+                    id, name: draft.nameForCommit(fallback: workspace.spaces[index].name), symbol: draft.symbol,
+                    themeColor: draft.tint, theme: draft.theme)
+            else { return }
+            save()
+        }
+
+        func moveSpace(_ id: UUID, by offset: Int) {
+            if !isPrivate, workspace.moveSpace(id, by: offset) { save() }
+        }
+
+        func assignProfile(_ profile: UUID, to id: UUID, newProfile: AvenProfile? = nil) {
+            guard !isPrivate, let index = workspace.spaceIndex(id) else { return }
+            let original = workspace.spaces[index]
+            guard original.profileID != profile,
+                newProfile != nil || workspace.profileChangeSource(id, to: profile) != nil
+            else { return }
+            let inherited = original.tabs.filter { $0.profileID == nil }
+            let pageIDs = identity(of: inherited.map(\.id))
+            let apply = { [weak self] in
+                guard let self, !isPrivate, let index = workspace.spaceIndex(id),
+                    workspace.spaces[index].profileID == original.profileID,
+                    Set(workspace.spaces[index].tabs.filter { $0.profileID == nil }.map(\.id))
+                        == Set(inherited.map(\.id)),
+                    identity(of: inherited.map(\.id)) == pageIDs
+                else { return }
+                var updated = workspace
+                if let newProfile { updated.profiles.append(newProfile) }
+                guard updated.profileChangeSource(id, to: profile) != nil else { return }
+                for (previous, _) in updated.changeSpaceProfile(at: index, to: profile) {
+                    updated.tabNavigation?.removeValue(forKey: previous)
+                    retire(previous)
+                }
+                workspace = updated
+                prepareVisiblePages()
+                save()
+            }
+            if pageIDs.isEmpty {
+                apply()
+            } else {
+                pendingWorkspaceChange = WorkspaceConfirmation(
+                    title: "Change Profile for “\(original.name)”?",
+                    message:
+                        "Open tabs using this Space’s profile will reopen with the new profile. Unsaved page changes may be lost.",
+                    action: "Change Profile", apply: apply)
+            }
+        }
+
+        func deleteSpace(_ id: UUID) {
+            guard !isPrivate, workspace.canDeleteSpace, let index = workspace.spaceIndex(id) else { return }
+            let original = workspace.spaces[index]
+            let ids = original.tabs.map(\.id)
+            let pageIDs = identity(of: ids)
+            pendingWorkspaceChange = WorkspaceConfirmation(
+                title: "Delete “\(original.name)”?",
+                message:
+                    "Its folders, tabs, pins and Traffic Control rules will be removed. Profiles and browsing data will stay.",
+                action: "Delete Space", destructive: true
+            ) { [weak self] in
+                guard let self, !isPrivate, workspace.canDeleteSpace, let index = workspace.spaceIndex(id),
+                    workspace.spaces[index].hasSameTabs(as: original), identity(of: ids) == pageIDs
+                else { return }
+                var updated = workspace
+                for id in ids {
+                    updated.tabNavigation?.removeValue(forKey: id)
+                    retire(id)
+                }
+                updated.deleteSpace(at: index)
+                workspace = updated
+                prepareVisiblePages()
+                save()
+            }
+        }
+
+        func exportSpace(_ id: UUID, to target: UUID) {
+            if !isPrivate, workspace.exportSpace(id, toSpace: target) { selectSpace(target) }
+        }
+
+        private func identity(of ids: [UUID]) -> [UUID: ObjectIdentifier] {
+            Dictionary(uniqueKeysWithValues: ids.compactMap { id in pages[id].map { (id, ObjectIdentifier($0)) } })
         }
 
         var pageState: MenuPageState {
@@ -206,24 +305,215 @@
             selectTab(id)
         }
 
-        func togglePin(_ id: UUID) {
-            guard let tab = tab(id), !isPrivate, space.split(containing: id) == nil else { return }
+        func canPlace(_ id: UUID, at target: WorkspacePlacement) -> Bool {
+            guard target.isAvailable(for: id, in: workspace) else { return false }
             let request = TabTransfer(
-                tabID: id, destinationID: space.id, placement: tab.pinned ? .tabs : .pins, before: nil, activate: false)
-            let loaded = pages[id] != nil
-            guard case .ready(let plan) = request.decide(in: workspace, isPrivate: isPrivate, hasLivePage: loaded),
-                let updated = plan.applying(to: workspace, replacementID: id, hasLivePage: loaded)
+                tabID: id, destinationID: target.space, placement: target.placement, before: target.before,
+                activate: false)
+            switch request.decide(in: workspace, isPrivate: isPrivate, hasLivePage: pages[id] != nil) {
+            case .ready, .needsUnload: return true
+            case .rejected, .unchanged: return false
+            }
+        }
+
+        func placeTab(_ id: UUID, at target: WorkspacePlacement, activate: Bool = false) {
+            guard target.isAvailable(for: id, in: workspace), let source = workspace.tabLocation(id) else { return }
+            let sourceSpace = workspace.spaces[source.space]
+            if sourceSpace.split(containing: id) != nil {
+                if workspace.reorderSplit(id, before: target.before, inSpace: target.space) { save() }
+                return
+            }
+            let request = TabTransfer(
+                tabID: id, destinationID: target.space, placement: target.placement, before: target.before,
+                activate: activate)
+            applyTransfer(request, target: target)
+        }
+
+        private func applyTransfer(_ request: TabTransfer, target: WorkspacePlacement, approvedSource: UUID? = nil) {
+            let id = request.tabID
+            guard target.isAvailable(for: id, in: workspace) else { return }
+            let page = pages[id]
+            switch request.decide(
+                in: workspace, isPrivate: isPrivate, hasLivePage: page != nil, approvedSource: approvedSource)
+            {
+            case .ready(let plan):
+                guard
+                    var updated = plan.applying(
+                        to: workspace, replacementID: plan.replacesIdentity ? UUID() : id, hasLivePage: page != nil)
+                else { return }
+                if plan.replacesIdentity {
+                    retire(id)
+                    updated.tabNavigation?.removeValue(forKey: id)
+                }
+                workspace = updated
+                prepareVisiblePages()
+                save()
+            case .needsUnload(let source):
+                guard let page, let tab = tab(id),
+                    let destination = workspace.spaceIndex(target.space).map({ workspace.spaces[$0] })
+                else { return }
+                pendingWorkspaceChange = WorkspaceConfirmation(
+                    title: "Move “\(tab.displayTitle)” to \(destination.name)?",
+                    message: "This tab will reopen using the destination profile. Unsaved page changes may be lost.",
+                    action: "Move Tab"
+                ) { [weak self, weak page] in
+                    guard let self, let page, pages[id] === page,
+                        workspace.profile(forTab: id) == page.profile,
+                        workspace.spaceIndex(target.space).map({ self.workspace.spaces[$0].profileID })
+                            == destination.profileID
+                    else { return }
+                    applyTransfer(request, target: target, approvedSource: source)
+                }
+            case .rejected(.essentialsFull):
+                error = "Essentials is full."
+            case .rejected(.unavailable), .unchanged:
+                break
+            }
+        }
+
+        func addFolder(_ name: String, in spaceID: UUID) {
+            if workspace.addFolder(name: name, inSpace: spaceID, isPrivate: isPrivate) { save() }
+        }
+
+        func groupTabs(_ moving: UUID, with pin: UUID, name: String) {
+            guard !isPrivate, let grouping = TabGrouping(moving: moving, beside: pin, name: name, in: workspace),
+                grouping.sourceID == grouping.destinationID,
+                let source = workspace.spaceIndex(grouping.sourceID),
+                workspace.spaces[source].split(containing: moving) == nil
+            else { return }
+            var updated = workspace
+            let folder = grouping.addFolder(to: &updated)
+            for id in [pin, moving] {
+                let request = TabTransfer(
+                    tabID: id, destinationID: grouping.destinationID, placement: .folder(folder),
+                    before: nil, activate: false)
+                guard
+                    case .ready(let plan) = request.decide(in: updated, isPrivate: false, hasLivePage: pages[id] != nil),
+                    let next = plan.applying(to: updated, replacementID: id, hasLivePage: pages[id] != nil)
+                else { return }
+                updated = next
+            }
+            workspace = updated
+            prepareVisiblePages()
+            save()
+        }
+
+        func toggleFolder(_ id: UUID, in spaceID: UUID) {
+            if !isPrivate, workspace.toggleFolder(id, inSpace: spaceID) { save() }
+        }
+
+        func editFolder(_ id: UUID, name: String, icon: String, in spaceID: UUID) {
+            var updated = workspace
+            guard !isPrivate, updated.renameFolder(id, name: name, inSpace: spaceID),
+                updated.setFolderIcon(id, icon: icon, inSpace: spaceID)
             else { return }
             workspace = updated
             save()
         }
 
-        func toggleFolder(_ id: UUID) {
-            if workspace.toggleFolder(id, inSpace: space.id) { save() }
+        func removeFolder(_ id: UUID, in spaceID: UUID) {
+            if !isPrivate, workspace.removeFolder(id, inSpace: spaceID) { save() }
+        }
+
+        func dissolveSplit(_ id: UUID, in spaceID: UUID) {
+            if workspace.dissolveSplit(id, inSpace: spaceID) {
+                prepareVisiblePages()
+                save()
+            }
+        }
+
+        func closeSplit(_ split: AvenSplit) {
+            for id in split.tabIDs { close(id) }
+        }
+
+        func clearTabs(in spaceID: UUID) {
+            guard !isPrivate, pendingWorkspaceChange == nil, let index = workspace.spaceIndex(spaceID) else { return }
+            let space = workspace.spaces[index]
+            let candidates = Set(space.tabs.filter { !$0.pinned }.map(\.id))
+            let pageIDs = identity(of: Array(candidates))
+            guard !pageIDs.isEmpty else {
+                archiveTabs(candidates, in: spaceID, matching: pageIDs)
+                return
+            }
+            Task {
+                let eligible = await clearableTabs(candidates, in: spaceID, matching: pageIDs)
+                guard !isPrivate, pendingWorkspaceChange == nil else { return }
+                if eligible.isDisjoint(with: pageIDs.keys) {
+                    archiveTabs(eligible, in: spaceID, matching: pageIDs)
+                } else {
+                    pendingWorkspaceChange = WorkspaceConfirmation(
+                        title: "Clear Tabs in “\(space.name)”?",
+                        message:
+                            "Open pages will close, and unsaved changes may be lost. Tabs can be reopened from Archived Tabs.",
+                        action: "Archive Tabs", destructive: true
+                    ) { [weak self] in
+                        guard let self else { return }
+                        Task {
+                            let current = await self.clearableTabs(eligible, in: spaceID, matching: pageIDs)
+                            self.archiveTabs(current, in: spaceID, matching: pageIDs)
+                        }
+                    }
+                }
+            }
+        }
+
+        private func clearableTabs(
+            _ candidates: Set<UUID>, in spaceID: UUID, matching pageIDs: [UUID: ObjectIdentifier]
+        )
+            async -> Set<UUID>
+        {
+            guard !isPrivate, let index = workspace.spaceIndex(spaceID) else { return [] }
+            let current = workspace.spaces[index].tabs.filter {
+                candidates.contains($0.id) && !$0.pinned && pages[$0.id].map(ObjectIdentifier.init) == pageIDs[$0.id]
+            }
+            return await withTaskGroup(of: UUID?.self, returning: Set<UUID>.self) { group in
+                for tab in current {
+                    let view = pages[tab.id]?.view
+                    group.addTask { @MainActor in
+                        guard let view else { return tab.id }
+                        let playback = await view.requestMediaPlaybackState()
+                        guard playback != .playing, view.cameraCaptureState != .active,
+                            view.microphoneCaptureState != .active
+                        else { return nil }
+                        return tab.id
+                    }
+                }
+                var eligible: Set<UUID> = []
+                for await id in group { if let id { eligible.insert(id) } }
+                return eligible
+            }
+        }
+
+        private func archiveTabs(_ eligible: Set<UUID>, in spaceID: UUID, matching pageIDs: [UUID: ObjectIdentifier]) {
+            guard !isPrivate, let index = workspace.spaceIndex(spaceID) else { return }
+            var updated = workspace
+            for tab in workspace.spaces[index].tabs where eligible.contains(tab.id) && !tab.pinned {
+                let page = pages[tab.id]
+                guard page.map(ObjectIdentifier.init) == pageIDs[tab.id],
+                    page?.view.cameraCaptureState != .active, page?.view.microphoneCaptureState != .active
+                else { continue }
+                _ = updated.finishClosing(tab, selectNext: false)
+                retire(tab.id)
+            }
+            guard updated != workspace else { return }
+            workspace = updated
+            prepareVisiblePages()
+            save()
+        }
+
+        func returnToPin(_ id: UUID) {
+            guard let destination = tab(id)?.pinnedDestination else { return }
+            selectTab(id)
+            navigate(id, to: destination)
+        }
+
+        func renameTab(_ id: UUID, to name: String) {
+            if workspace.renameTab(id, name: name) { save() }
         }
 
         func togglePrivate() {
             dismissDialog()
+            pendingWorkspaceChange = nil
             if let saved = regularWorkspace, let savedDriver = regularDriver {
                 for id in Array(pages.keys) { retire(id) }
                 driver.downloads.discardPrivateDownloads()
@@ -330,6 +620,23 @@
             dismissDialog()
             pages[id] = nil
             driver.closePage(id)
+        }
+
+        var recoveryWorkspaceFiles: [URL] {
+            isPrivate ? [] : WorkspaceFileMigration.recoveryFiles(for: stateURL)
+        }
+
+        func applyWorkspaceMigration(_ change: WorkspaceFileMigration.Change) throws -> WorkspaceFileMigration.Outcome {
+            guard !isPrivate else { throw WorkspaceMigrationError.unavailableWorkspace }
+            let update = try WorkspaceFileMigration.apply(change, current: workspace, file: stateURL, canSave: canSave)
+            if case .restored = update.outcome {
+                for id in Array(pages.keys) { retire(id) }
+                pendingWorkspaceChange = nil
+                canSave = true
+            }
+            workspace = update.workspace
+            prepareVisiblePages()
+            return update.outcome
         }
 
         private func save() {
