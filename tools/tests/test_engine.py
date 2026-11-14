@@ -627,6 +627,7 @@ class DesktopStagingTests(unittest.TestCase):
                 "platforms/linux/chromium/window.cc": "Linux window source",
                 "platforms/desktop/prototype/appearance.h": "appearance",
                 "platforms/desktop/prototype/aven_store.h": "Linux store",
+                "platforms/desktop/prototype/aven_menu_mark.h": "canonical Aven menu mark",
                 "platforms/desktop/prototype/aven_core_bridge.h": "core ABI",
                 "core/Sources/AvenDownloadRepositoryABI/aven_download_repository_bridge.h": "canonical Downloads ABI",
             }
@@ -694,7 +695,7 @@ class DesktopStagingTests(unittest.TestCase):
                         self.assertEqual((chromium / f"{name}.txt").read_bytes(), b"patched\n")
                     for name, content in sources.items():
                         if name.endswith((".cc", ".h")):
-                            self.assertEqual((overlay / Path(name).name).read_text(encoding="utf-8"), content)
+                            self.assertEqual((overlay / Path(name).name).read_bytes(), content.encode("utf-8"))
 
 
 if __name__ == "__main__":
