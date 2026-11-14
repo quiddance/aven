@@ -50,6 +50,26 @@ addEventListener('beforeunload', e => { if (draft.value) { e.preventDefault(); e
     "/wp": b"""<!doctype html><title>Aven Website Profiles Source</title>
 <h1>Website Profiles fixture</h1><label>Website Profiles draft <input id=draft></label>
 <button onclick="draft.value = 'kept through website profiles'">Set website draft</button>""",
+    "/wp-route-source": b"""<!doctype html><title>Aven Website Profile Route Source</title>
+<h1>Website Profile route fixture</h1><label>Website Profiles draft <input id=draft></label>
+<button onclick="draft.value = 'kept through website profiles'">Set website draft</button>
+<button onclick="navigate()">Attempt redirected navigation</button>
+<p id=progress></p><script>
+let attempts = 0;
+async function navigate() {
+  attempts += 1;
+  await fetch('/wp-route-attempt?sequence=' + attempts);
+  progress.textContent = 'Navigation attempt ' + attempts;
+  location.assign('/wp-route-redirect');
+}
+</script>""",
+    "/wp-route-seed": b"""<!doctype html><title>Aven Website Profile Context Seed</title>
+<p id=state></p><script>
+document.cookie = 'aven_rule_context=work; Path=/';
+state.textContent = document.cookie.includes('aven_rule_context=work') ? 'Work context marker stored' : 'Missing marker';
+</script>""",
+    "/wp-route-target": b"""<!doctype html><title>Aven Website Profile Route Target</title>
+<h1>Website Profile destination</h1>""",
     "/quick-target": b"""<!doctype html><title>Aven Quick Target</title>
 <style>body { background: #f3e9d9; font: 18px sans-serif; }</style>
 <h1>Preview page</h1><label>Preview draft <input id=draft></label>
@@ -128,6 +148,17 @@ SLOW_CHUNKS = 512
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.visited.append(self.path)
+        if self.path.startswith("/wp-route-"):
+            self.server.profile_requests.append((self.path, self.headers.get("Cookie", "")))
+            if self.path.startswith("/wp-route-attempt?"):
+                self.send_response(204)
+                self.end_headers()
+                return
+            if self.path == "/wp-route-redirect":
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{self.server.server_port}/wp-route-target")
+                self.end_headers()
+                return
         if getattr(self.server, "archive_workspace", None) and self.path == "/work-storage":
             contents = json.loads(self.server.archive_workspace.read_text(encoding="utf-8"))
             selected = next((space for space in contents["spaces"] if space["id"] == contents["selectedSpaceID"]), {})
@@ -1656,28 +1687,33 @@ def exercise_archive(driver, server):
     return ["archive-filter-and-source-draft", "archive-profile-policy", "archive-atomic-cross-profile-restore"]
 
 
-def exercise_website_profiles(driver):
+def exercise_website_profiles(driver, *, server=None):
     browser = "Aven"
     settings = "Aven Settings"
-    source = "Aven Website Profiles Source"
-    path = "/wp"
+    live_route = server is not None
+    source = "Aven Website Profile Route Source" if live_route else "Aven Website Profiles Source"
+    source_path = "/wp-route-source" if live_route else "/wp"
+    source_origin = driver.origin
     workspace = driver.data / "AvenPrototype" / "Workspace.json"
     personal, work = (str(uuid.uuid4()).upper() for _ in range(2))
 
-    def space(title, profile):
-        tab = {
+    def tab(address, title):
+        return {
             "id": str(uuid.uuid4()).upper(),
-            "url": driver.origin + path,
-            "title": source,
+            "url": address,
+            "title": title,
             "pinned": False,
         }
+
+    def space(title, profile):
+        initial = tab(source_origin + source_path, source)
         return {
             "id": str(uuid.uuid4()).upper(),
             "name": title,
             "symbol": "circle.fill",
             "profileID": profile,
-            "tabs": [tab],
-            "selectedTabID": tab["id"],
+            "tabs": [initial],
+            "selectedTabID": initial["id"],
             "folders": [],
             "pinsCollapsed": False,
             "splits": [],
@@ -1685,6 +1721,12 @@ def exercise_website_profiles(driver):
 
     personal_space = space("Personal", personal)
     work_space = space("Project", work)
+    if live_route:
+        seed = tab(
+            driver.origin.replace("127.0.0.1", "localhost") + "/wp-route-seed", "Aven Website Profile Context Seed"
+        )
+        work_space["tabs"].append(seed)
+        work_space["selectedTabID"] = seed["id"]
     workspace.parent.mkdir()
     workspace.write_text(
         json.dumps(
@@ -1698,6 +1740,9 @@ def exercise_website_profiles(driver):
         encoding="utf-8",
     )
     driver.launch()
+    if live_route:
+        driver.present("Work context marker stored")
+        driver.click(source, "button")
     driver.present(source, "document web")
     driver.present("Project, current Space", "button")
     driver.click("Set website draft", "button")
@@ -1763,6 +1808,10 @@ def exercise_website_profiles(driver):
     driver.present("No website profiles assigned", "button")
     if driver.present("Add Website Profile").get_state_set().contains(Atspi.StateType.SENSITIVE):
         raise RuntimeError("Add enabled without a host")
+    if live_route:
+        return exercise_website_live_route(
+            driver, server, before, initial_visits, work, personal, open_pane, choose, after_settings
+        )
     driver.capture("website-profiles-empty")
     driver.edit("Website host", "not a host")
     driver.key("Return")
@@ -1856,6 +1905,80 @@ def exercise_website_profiles(driver):
         "website-profiles-add-reassign-remove-and-sorted-rows",
         "website-profiles-save-failure-retains-draft-and-live-renderer",
         "website-profiles-exact-rules-relaunch",
+    ]
+
+
+def exercise_website_live_route(
+    driver, server, before, initial_visits, work, personal, open_pane, choose, after_settings
+):
+    host = "localhost"
+    target = "/wp-route-target"
+    redirect = "/wp-route-redirect"
+
+    def saved_rule(profile):
+        rules = driver.workspace().get("websiteProfiles", {})
+        if rules != ({host: profile} if profile else {}):
+            raise RuntimeError(f"Unexpected live routing rule: {rules!r}")
+
+    def close_editor():
+        driver.click("Done", "button")
+        driver.click("Close Settings", "button")
+        after_settings()
+
+    def require_same_page():
+        current = driver.workspace()
+        current.pop("websiteProfiles", None)
+        if current != before or driver.text("Website Profiles draft") != "kept through website profiles":
+            raise RuntimeError("Routing check changed selected tab, profile, or live renderer draft")
+
+    choose("Website profile: Work", "Personal")
+    driver.present("Website profile: Personal", "button")
+    driver.edit("Website host", host)
+    driver.key("Return")
+    driver.present("Profile for localhost: Personal", "button")
+    saved_rule(personal)
+    close_editor()
+    require_same_page()
+    if list(driver.visited) != initial_visits:
+        raise RuntimeError("Saving a routing rule requested a page")
+
+    first_attempt = "/wp-route-attempt?sequence=1"
+    driver.click("Attempt redirected navigation", "button")
+    driver.wait(lambda: first_attempt in driver.visited, "Chromium's recorded redirect attempt")
+    driver.present("Navigation attempt 1")
+    driver.wait(lambda: redirect in driver.visited, "Chromium reached the intermediate loopback redirect")
+    driver.present("This address requires a different profile.")
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline:
+        if target in driver.visited:
+            raise RuntimeError("The current Chromium context requested a destination assigned to Personal")
+        time.sleep(0.04)
+    require_same_page()
+    driver.capture("website-profile-route-blocked")
+
+    open_pane()
+    choose("Profile for localhost: Personal", "Work")
+    driver.present("Profile for localhost: Work", "button")
+    saved_rule(work)
+    close_editor()
+    require_same_page()
+    if target in driver.visited:
+        raise RuntimeError("Reassignment issued a request before explicit navigation")
+    driver.click("Attempt redirected navigation", "button")
+    driver.present("Aven Website Profile Route Target", "document web")
+    requests = [(path, cookie) for path, cookie in server.profile_requests if path == target]
+    if len(requests) != 1 or "aven_rule_context=work" not in requests[0][1].split("; "):
+        raise RuntimeError(f"The allowed request did not use the original Work context: {requests!r}")
+    workspace = driver.workspace()
+    space = next(space for space in workspace["spaces"] if space["id"] == workspace["selectedSpaceID"])
+    original_space = next(space for space in before["spaces"] if space["id"] == before["selectedSpaceID"])
+    if space["profileID"] != work or space["selectedTabID"] != original_space["selectedTabID"]:
+        raise RuntimeError("Allowed navigation reopened or reassigned the selected tab")
+    driver.capture("website-profile-route-allowed")
+    driver.close()
+    return [
+        "website-profile-live-rule-cancels-redirect-before-target-http",
+        "website-profile-live-reassignment-allows-same-chromium-tab-and-context",
     ]
 
 
@@ -2217,6 +2340,7 @@ def main():
     mode.add_argument("--recent-tabs-paging", action="store_true")
     mode.add_argument("--settings", action="store_true")
     mode.add_argument("--website-profiles", action="store_true")
+    mode.add_argument("--website-profile-routing", action="store_true")
     mode.add_argument("--archive", action="store_true")
     mode.add_argument("--regular-windows", action="store_true")
     mode.add_argument("--private-window", action="store_true")
@@ -2234,6 +2358,7 @@ def main():
     ):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         server.visited = []
+        server.profile_requests = []
         driver = Driver(
             options.executable.resolve(), Path(data), f"http://127.0.0.1:{server.server_port}", log, server.visited
         )
@@ -2265,6 +2390,10 @@ def main():
                         (options.recent_tabs_paging, exercise_recent_tabs_paging),
                         (options.settings, exercise_settings),
                         (options.website_profiles, exercise_website_profiles),
+                        (
+                            options.website_profile_routing,
+                            lambda driver: exercise_website_profiles(driver, server=server),
+                        ),
                         (options.archive, lambda driver: exercise_archive(driver, server)),
                         (options.regular_windows, exercise_regular_windows),
                         (options.private_window, exercise_private_window),
