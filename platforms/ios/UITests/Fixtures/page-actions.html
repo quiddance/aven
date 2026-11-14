@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page Actions Fixture</title>
+</head>
+<body>
+<article>
+<h1>Page Actions Fixture</h1>
+<p>Export and capture this live page.</p>
+<a href="#details">Set fragment</a>
+<button id="route" type="button">Change address</button>
+<p id="details">Live document ready.</p>
+<div style="height: 2400px" aria-hidden="true"></div>
+<p>PDF BELOW FOLD AVEN EXPORT MARKER</p>
+</article>
+<script>
+document.cookie = "page-actions-state=kept; SameSite=Lax";
+document.getElementById("route").addEventListener("click", () => {
+  history.pushState({}, "", "/page-actions-route?view=detail#details");
+  document.getElementById("details").textContent = document.cookie.includes("page-actions-state=kept")
+    ? "History route retained the live page and cookie" : "Cookie missing";
+});
+</script>
+</body>
+</html>

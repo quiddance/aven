@@ -56,6 +56,25 @@ final class UIWorkflowTests: XCTestCase {
         XCTAssertTrue(session.historyUnavailable)
     }
 
+    func testCommandHistoryResultsNeverCrossLookupProfiles() throws {
+        var session = CommandBarSession()
+        session.query = "fixture"
+        let lookup = session.lookup(profileID: UUID(), addingSplit: false)
+        let request = try XCTUnwrap(session.beginHistory(for: lookup))
+        let match = try XCTUnwrap(HistoryMatch(snapshot: ["url": "https://example.test/fixture", "visited": 1.0]))
+        session.finishHistory([match], request: request, current: lookup)
+
+        let results = session.results(
+            tabs: [], providers: [], closed: [], excluding: [], suggestions: nil, history: lookup)
+        XCTAssertEqual(results, [.navigation, .history(match)])
+        let otherLookup = session.lookup(profileID: UUID(), addingSplit: false)
+        let other = session.results(
+            tabs: [], providers: [], closed: [], excluding: [], suggestions: nil, history: otherLookup)
+        XCTAssertEqual(other, [.navigation])
+        let privateResults = session.results(tabs: [], providers: [], closed: [], excluding: [], suggestions: nil)
+        XCTAssertEqual(privateResults, [.navigation])
+    }
+
     func testPermissionResponseIsScopedToTheCurrentRequestAndAllowedChoices() {
         var prompt = PermissionPromptState<Int>()
         prompt.observe(1)

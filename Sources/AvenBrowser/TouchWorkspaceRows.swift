@@ -15,37 +15,97 @@
         private var essentials: [UUID] { space.standaloneTabs.filter(\.isEssential).map(\.id) }
         private var rows: SidebarRows { SidebarRows(space: space, manager: manager) }
 
+        private var selected: UUID? {
+            guard !manager, let id = space.selectedTabID else { return nil }
+            let anchor = space.split(containing: id)?.anchor ?? id
+            return space.sidebarTabIDs.contains(anchor) ? anchor : nil
+        }
+
         var body: some View {
-            ScrollView {
-                VStack(spacing: 5) {
-                    if !store.isPrivate { essentialsGrid }
-                    if !space.pinsCollapsed || manager { pinnedRows.transition(.opacity) }
-                    if !manager {
-                        divider
-                        Button {
-                            actions.newTab()
-                        } label: {
-                            SidebarNewTabLabel().contentShape(Rectangle())
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 5) {
+                        if !store.isPrivate { essentialsGrid }
+                        if !space.pinsCollapsed || manager { pinnedRows.transition(.opacity) }
+                        if !manager {
+                            divider
+                            Button {
+                                actions.newTab()
+                            } label: {
+                                SidebarNewTabLabel().contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                        BrowserSidebarRows(rows.regular) { item in
+                            if case .tab(let id) = item, let tab = tab(id) {
+                                if let split = space.split(containing: id) {
+                                    splitRow(split).modifier(TouchSelectedTabBounds(id: id, target: selected))
+                                } else {
+                                    tabRow(tab).modifier(TouchSelectedTabBounds(id: id, target: selected))
+                                }
+                            }
+                        }
+                        if !manager || !rows.regular.isEmpty {
+                            landingArea("Drop here to move to Tabs", target: .init(space: space.id, placement: .tabs))
+                        }
                     }
-                    BrowserSidebarRows(rows.regular) { item in
-                        if case .tab(let id) = item, let tab = tab(id) {
-                            if let split = space.split(containing: id) {
-                                splitRow(split)
-                            } else {
-                                tabRow(tab)
+                    .padding(.horizontal, 8)
+                    .background { TouchDragScrollRegistration(axis: .vertical, tracking: drag.tracking) }
+                    .animation(rowMotion, value: rows.items)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .overlayPreferenceValue(TouchSelectedTabBounds.Preference.self) { anchors in
+                    if drag.session == nil, let selected {
+                        GeometryReader { viewport in
+                            let order = space.sidebarTabIDs
+                            let direction = selectedTabEdge(
+                                selected, order: order, viewportHeight: viewport.size.height,
+                                frame: { id in anchors[id].map { viewport[$0] } })
+                            if let direction {
+                                revealButton(direction) {
+                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                        proxy.scrollTo(selected, anchor: direction == .top ? .top : .bottom)
+                                    }
+                                }
                             }
                         }
                     }
-                    if !manager || !rows.regular.isEmpty {
-                        landingArea("Drop here to move to Tabs", target: .init(space: space.id, placement: .tabs))
-                    }
                 }
-                .padding(.horizontal, 8)
-                .animation(rowMotion, value: rows.items)
             }
-            .scrollBounceBehavior(.basedOnSize)
+        }
+
+        private func selectedTabEdge(
+            _ id: UUID, order: [UUID], viewportHeight: CGFloat, frame: (UUID) -> CGRect?
+        ) -> VerticalEdge? {
+            guard viewportHeight > 0, let index = order.firstIndex(of: id) else { return nil }
+            if let row = frame(id) {
+                if row.maxY <= 0 { return .top }
+                if row.minY >= viewportHeight { return .bottom }
+                return nil
+            }
+            func visible(_ id: UUID) -> Bool {
+                frame(id).map { $0.maxY > 0 && $0.minY < viewportHeight } ?? false
+            }
+            let precedingVisible = order.prefix(index).contains(where: visible)
+            let followingVisible = order.dropFirst(index + 1).contains(where: visible)
+            if precedingVisible == followingVisible { return nil }
+            return precedingVisible ? .bottom : .top
+        }
+
+        private func revealButton(_ direction: VerticalEdge, action: @escaping () -> Void) -> some View {
+            Button(action: action) {
+                Image(systemName: direction == .top ? "arrow.up" : "arrow.down")
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .background(.regularMaterial, in: .rect(cornerRadius: 10))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Scroll to Selected Tab")
+            .padding(.trailing, 10)
+            .frame(
+                maxWidth: .infinity, maxHeight: .infinity, alignment: direction == .top ? .topTrailing : .bottomTrailing
+            )
         }
 
         private var essentialsGrid: some View {
@@ -64,6 +124,7 @@
                 EssentialsSurface(layout: layout, realIDs: visible) { id in
                     if let tab = store.tab(id) {
                         essentialTile(tab, placeholder: target != nil && id == dragged)
+                            .modifier(TouchSelectedTabBounds(id: id, target: selected))
                     }
                 }
                 .modifier(
@@ -103,7 +164,10 @@
                 case .folder(let id):
                     if let folder = space.folders.first(where: { $0.id == id }) { folderRow(folder) }
                 case .tab(let id):
-                    if let tab = tab(id) { tabRow(tab).padding(.leading, tab.folderID == nil ? 0 : 16) }
+                    if let tab = tab(id) {
+                        tabRow(tab).padding(.leading, tab.folderID == nil ? 0 : 16)
+                            .modifier(TouchSelectedTabBounds(id: id, target: selected))
+                    }
                 default: EmptyView()
                 }
             }
@@ -234,17 +298,28 @@
         }
 
         private func dragGrip(_ id: UUID, title: String, dense: Bool = false) -> some View {
-            TouchDragGrip(title: "Drag \(title)") { drag.start(id) }
-                .frame(width: dense ? 28 : 44, height: 44)
+            TouchDragGrip(title: "Drag \(title)", item: { drag.start(id) }, tracking: drag.tracking) {
+                if drag.acceptedDropToken == nil, drag.session?.tab == id {
+                    drag.session = nil
+                    drag.cue = nil
+                }
+            }
+            .frame(width: dense ? 28 : 44, height: 44)
         }
 
         private func rowTarget(_ tab: AvenTab?) -> TouchTabTarget {
             targetModifier { id, point in
                 guard let tab, tab.id != id else { return nil }
+                let height = rowHeight[tab.id] ?? 44
+                if point.y > height * 0.32, point.y < height * 0.68,
+                    store.canGroupTabs(id, with: tab.id, in: space.id)
+                {
+                    return (.init(space: space.id, groupWith: tab.id), nil)
+                }
                 let section = WorkspacePlacement.section(for: tab, in: space)
                 let members = space.dropMembers(in: section, excluding: id)
                 guard let index = members.firstIndex(where: { $0.id == tab.id }) else { return nil }
-                let after = point.y > (rowHeight[tab.id] ?? 44) / 2
+                let after = point.y > height / 2
                 let before = after ? members.dropFirst(index + 1).first?.id : tab.id
                 return (.init(space: space.id, placement: section, before: before), after ? .bottom : .top)
             }
@@ -256,10 +331,19 @@
             TouchTabTarget(
                 drag: $drag,
                 resolve: { id, point in
-                    guard let result = resolve(id, point), store.canPlace(id, at: result.0) else { return nil }
+                    guard let result = resolve(id, point),
+                        result.0.groupWith != nil || store.canPlace(id, at: result.0)
+                    else { return nil }
                     return result
                 },
-                commit: { id, target in store.placeTab(id, at: target) },
+                commit: { id, target in
+                    if let pin = target.groupWith {
+                        guard store.canGroupTabs(id, with: pin, in: target.space) else { return }
+                        actions.groupTabs(id, pin)
+                    } else {
+                        store.placeTab(id, at: target)
+                    }
+                },
                 haptics: store.workspace.preferences?.tabDragHaptics ?? true)
         }
 
@@ -273,6 +357,9 @@
                     store.placeTab(tab.id, at: .init(space: space.id, placement: tab.isEssential ? .pins : .essentials))
                 }
                 .disabled(!tab.isEssential && essentials.count >= AvenSpace.essentialsLimit)
+                if !tab.isEssential && essentials.count >= AvenSpace.essentialsLimit {
+                    Text("Essentials is full (\(AvenSpace.essentialsLimit) tabs)")
+                }
                 Button(tab.pinned ? "Unpin Tab" : "Pin Tab", systemImage: "pin") {
                     store.placeTab(tab.id, at: .init(space: space.id, placement: tab.pinned ? .tabs : .pins))
                 }
@@ -346,6 +433,25 @@
         }
 
         private func tab(_ id: UUID) -> AvenTab? { space.tabs.first { $0.id == id } }
+    }
+
+    private struct TouchSelectedTabBounds: ViewModifier {
+        struct Preference: PreferenceKey {
+            static let defaultValue: [UUID: Anchor<CGRect>] = [:]
+
+            static func reduce(value: inout [UUID: Anchor<CGRect>], nextValue: () -> [UUID: Anchor<CGRect>]) {
+                value.merge(nextValue(), uniquingKeysWith: { first, _ in first })
+            }
+        }
+
+        let id: UUID
+        let target: UUID?
+
+        func body(content: Content) -> some View {
+            content
+                .id(id)
+                .anchorPreference(key: Preference.self, value: .bounds) { target == nil ? [:] : [id: $0] }
+        }
     }
 
     struct WorkspaceSidebarActions {

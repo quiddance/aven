@@ -20,6 +20,7 @@
         @Published var error: String?
         @Published var dialog: WebKitDialog?
         @Published var pendingWorkspaceChange: WorkspaceConfirmation?
+        @Published var workspaceChangeMessage: String?
 
         private(set) var driver = WebKitDriver()
         private var regularWorkspace: Workspace?
@@ -28,6 +29,7 @@
         private var regularPages: [UUID: WebKitPage] = [:]
         private var canSave = true
         private let stateURL: URL
+        private let history: WebKitHistory
 
         init() {
             let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -39,6 +41,17 @@
             #else
                 stateURL = directory.appendingPathComponent("Aven/workspace.json")
             #endif
+            #if DEBUG
+                if !FileManager.default.fileExists(atPath: stateURL.path), testID != nil,
+                    let seed = ProcessInfo.processInfo.environment["AVEN_UI_TEST_WORKSPACE_SEED"],
+                    let payload = Data(base64Encoded: seed),
+                    let initial = try? JSONDecoder().decode(Workspace.self, from: payload),
+                    (try? initial.validate()) != nil
+                {
+                    try? initial.save(to: stateURL)
+                }
+            #endif
+            history = WebKitHistory(directory: stateURL.deletingLastPathComponent().appendingPathComponent("History"))
             do {
                 workspace = try Workspace.load(from: stateURL, migrateURLCredentials: true)
             } catch {
@@ -46,7 +59,7 @@
                 canSave = false
                 self.error = "Could not open the saved workspace. Your file was kept. \(error.localizedDescription)"
             }
-            prepareVisiblePages()
+            prepareVisiblePages(restoringWorkspace: true)
         }
 
         var spaceIndex: Int { workspace.spaceIndex(workspace.selectedSpaceID) ?? 0 }
@@ -111,17 +124,25 @@
                 newProfile != nil || workspace.profileChangeSource(id, to: profile) != nil
             else { return }
             let inherited = original.tabs.filter { $0.profileID == nil }
-            let pageIDs = identity(of: inherited.map(\.id))
+            let ids = inherited.map(\.id)
+            let documents = documents(for: ids)
             let apply = { [weak self] in
-                guard let self, !isPrivate, let index = workspace.spaceIndex(id),
+                guard let self else { return }
+                guard !isPrivate, let index = workspace.spaceIndex(id),
                     workspace.spaces[index].profileID == original.profileID,
                     Set(workspace.spaces[index].tabs.filter { $0.profileID == nil }.map(\.id))
                         == Set(inherited.map(\.id)),
-                    identity(of: inherited.map(\.id)) == pageIDs
-                else { return }
+                    self.documents(for: ids) == documents
+                else {
+                    expireWorkspaceConfirmation()
+                    return
+                }
                 var updated = workspace
                 if let newProfile { updated.profiles.append(newProfile) }
-                guard updated.profileChangeSource(id, to: profile) != nil else { return }
+                guard updated.profileChangeSource(id, to: profile) != nil else {
+                    expireWorkspaceConfirmation()
+                    return
+                }
                 for (previous, _) in updated.changeSpaceProfile(at: index, to: profile) {
                     updated.tabNavigation?.removeValue(forKey: previous)
                     retire(previous)
@@ -130,7 +151,7 @@
                 prepareVisiblePages()
                 save()
             }
-            if pageIDs.isEmpty {
+            if documents.isEmpty {
                 apply()
             } else {
                 pendingWorkspaceChange = WorkspaceConfirmation(
@@ -145,16 +166,20 @@
             guard !isPrivate, workspace.canDeleteSpace, let index = workspace.spaceIndex(id) else { return }
             let original = workspace.spaces[index]
             let ids = original.tabs.map(\.id)
-            let pageIDs = identity(of: ids)
+            let documents = documents(for: ids)
             pendingWorkspaceChange = WorkspaceConfirmation(
                 title: "Delete “\(original.name)”?",
                 message:
-                    "Its folders, tabs, pins and Traffic Control rules will be removed. Profiles and browsing data will stay.",
+                    "Its folders, tabs, pins and Traffic Control rules will be removed. Unsaved page changes may be lost. Profiles and browsing data will stay.",
                 action: "Delete Space", destructive: true
             ) { [weak self] in
-                guard let self, !isPrivate, workspace.canDeleteSpace, let index = workspace.spaceIndex(id),
-                    workspace.spaces[index].hasSameTabs(as: original), identity(of: ids) == pageIDs
-                else { return }
+                guard let self else { return }
+                guard !isPrivate, workspace.canDeleteSpace, let index = workspace.spaceIndex(id),
+                    workspace.spaces[index].hasSameTabs(as: original), self.documents(for: ids) == documents
+                else {
+                    expireWorkspaceConfirmation()
+                    return
+                }
                 var updated = workspace
                 for id in ids {
                     updated.tabNavigation?.removeValue(forKey: id)
@@ -171,8 +196,31 @@
             if !isPrivate, workspace.exportSpace(id, toSpace: target) { selectSpace(target) }
         }
 
-        private func identity(of ids: [UUID]) -> [UUID: ObjectIdentifier] {
-            Dictionary(uniqueKeysWithValues: ids.compactMap { id in pages[id].map { (id, ObjectIdentifier($0)) } })
+        private struct OpenDocument: Equatable {
+            let page: ObjectIdentifier
+            let revision: UUID
+
+            @MainActor init(_ page: WebKitPage) {
+                self.page = ObjectIdentifier(page)
+                revision = page.documentRevision
+            }
+        }
+
+        private func documents(for ids: some Sequence<UUID>) -> [UUID: OpenDocument] {
+            Dictionary(uniqueKeysWithValues: ids.compactMap { id in pages[id].map { (id, OpenDocument($0)) } })
+        }
+
+        private func approveDocuments(_ expected: [UUID: OpenDocument], for ids: some Sequence<UUID>) -> Bool {
+            guard documents(for: ids) == expected else {
+                expireWorkspaceConfirmation()
+                return false
+            }
+            return true
+        }
+
+        private func expireWorkspaceConfirmation() {
+            workspaceChangeMessage =
+                "The tabs or destination changed while confirmation was open. Review them and try again."
         }
 
         var pageState: MenuPageState {
@@ -185,12 +233,49 @@
         }
 
         func commandProfileID(editingCurrent: Bool) -> UUID {
-            editingCurrent ? selectedPage?.profile ?? space.profileID : space.profileID
+            guard editingCurrent, let selectedTab else { return space.profileID }
+            return selectedPage?.profile ?? workspace.profile(forTab: selectedTab.id) ?? space.profileID
         }
 
         private func commandPreferences(editingCurrent: Bool) -> ProfilePreferences {
             let profile = commandProfileID(editingCurrent: editingCurrent)
             return workspace.profiles.first { $0.id == profile }?.preferences ?? ProfilePreferences()
+        }
+
+        func historyMatches(_ query: String, profile: UUID, limit: Int, offset: Int = 0) async throws -> [HistoryMatch]
+        {
+            guard !isPrivate, workspace.profiles.contains(where: { $0.id == profile }) else { return [] }
+            let rows = try await history.matches(query, profile: profile, limit: limit, offset: offset)
+            guard !isPrivate, workspace.profiles.contains(where: { $0.id == profile }) else { return [] }
+            return rows
+        }
+
+        func clearHistory(profile: UUID) async throws {
+            guard !isPrivate, workspace.profiles.contains(where: { $0.id == profile }) else { return }
+            try await history.clear(profile: profile)
+        }
+
+        func openHistory(_ match: HistoryMatch, profile: UUID) {
+            guard !isPrivate, workspace.profiles.contains(where: { $0.id == profile }) else { return }
+            openTab(match.url, inheriting: profile)
+        }
+
+        func suggestionURL(_ query: String, profile: UUID) -> URL? {
+            guard !isPrivate, let profile = workspace.profiles.first(where: { $0.id == profile }) else { return nil }
+            return SearchSuggestions.address(query, preferences: profile.preferences ?? ProfilePreferences())
+        }
+
+        func updateSearchPreferences(profile: UUID, engine: SearchEngine, suggestions: Bool) throws {
+            guard !isPrivate, canSave, let index = workspace.profiles.firstIndex(where: { $0.id == profile }) else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            var updated = workspace
+            var preferences = updated.profiles[index].preferences ?? ProfilePreferences()
+            preferences.searchEngine = engine
+            preferences.suggestions = suggestions
+            updated.profiles[index].preferences = preferences
+            try updated.save(to: stateURL, includeSessionHistory: false)
+            workspace = updated
         }
 
         func commandProviders(editingCurrent: Bool) -> [SearchProvider] {
@@ -352,16 +437,24 @@
                 guard let page, let tab = tab(id),
                     let destination = workspace.spaceIndex(target.space).map({ workspace.spaces[$0] })
                 else { return }
+                let document = OpenDocument(page)
+                let originalProfile = page.profile
                 pendingWorkspaceChange = WorkspaceConfirmation(
                     title: "Move “\(tab.displayTitle)” to \(destination.name)?",
                     message: "This tab will reopen using the destination profile. Unsaved page changes may be lost.",
                     action: "Move Tab"
-                ) { [weak self, weak page] in
-                    guard let self, let page, pages[id] === page,
-                        workspace.profile(forTab: id) == page.profile,
+                ) { [weak self] in
+                    guard let self else { return }
+                    guard documents(for: [id]) == [id: document],
+                        workspace.profile(forTab: id) == originalProfile,
                         workspace.spaceIndex(target.space).map({ self.workspace.spaces[$0].profileID })
-                            == destination.profileID
-                    else { return }
+                            == destination.profileID,
+                        target.isAvailable(for: id, in: workspace),
+                        workspace.tabLocation(id).map({ self.workspace.spaces[$0.space].id }) == source
+                    else {
+                        expireWorkspaceConfirmation()
+                        return
+                    }
                     applyTransfer(request, target: target, approvedSource: source)
                 }
             case .rejected(.essentialsFull):
@@ -375,27 +468,81 @@
             if workspace.addFolder(name: name, inSpace: spaceID, isPrivate: isPrivate) { save() }
         }
 
-        func groupTabs(_ moving: UUID, with pin: UUID, name: String) {
+        func canGroupTabs(_ moving: UUID, with pin: UUID, in spaceID: UUID) -> Bool {
+            tabGrouping(moving, with: pin, name: "New Folder")?.destinationID == spaceID
+        }
+
+        func groupTabs(_ moving: UUID, with pin: UUID, name: String, finish: @escaping () -> Void) {
+            guard let grouping = tabGrouping(moving, with: pin, name: name) else {
+                finish()
+                return
+            }
+            guard grouping.replacesIdentity, let page = pages[moving],
+                let destination = workspace.spaces.first(where: { $0.id == grouping.destinationID })
+            else {
+                if commitGrouping(grouping, moving: moving, pin: pin) { finish() }
+                return
+            }
+            let document = OpenDocument(page)
+            let originalProfile = page.profile
+            pendingWorkspaceChange = WorkspaceConfirmation(
+                title: "Move Tab to “\(destination.name)”?",
+                message:
+                    "The tab will reopen using the destination profile before it joins the folder. Unsaved page changes may be lost.",
+                action: "Move Tab and Create Folder"
+            ) { [weak self] in
+                guard let self else { return }
+                guard documents(for: [moving]) == [moving: document],
+                    workspace.profile(forTab: moving) == originalProfile,
+                    workspace.spaces.first(where: { $0.id == destination.id })?.profileID == destination.profileID,
+                    let current = tabGrouping(moving, with: pin, name: name),
+                    current.sourceID == grouping.sourceID, current.destinationID == grouping.destinationID,
+                    current.replacesIdentity
+                else {
+                    expireWorkspaceConfirmation()
+                    return
+                }
+                if commitGrouping(current, moving: moving, pin: pin, approvedSource: current.sourceID) { finish() }
+            }
+        }
+
+        private func tabGrouping(_ moving: UUID, with pin: UUID, name: String) -> TabGrouping? {
             guard !isPrivate, let grouping = TabGrouping(moving: moving, beside: pin, name: name, in: workspace),
-                grouping.sourceID == grouping.destinationID,
                 let source = workspace.spaceIndex(grouping.sourceID),
                 workspace.spaces[source].split(containing: moving) == nil
-            else { return }
+            else { return nil }
+            return grouping
+        }
+
+        private func commitGrouping(_ grouping: TabGrouping, moving: UUID, pin: UUID, approvedSource: UUID? = nil)
+            -> Bool
+        {
             var updated = workspace
             let folder = grouping.addFolder(to: &updated)
             for id in [pin, moving] {
                 let request = TabTransfer(
                     tabID: id, destinationID: grouping.destinationID, placement: .folder(folder),
                     before: nil, activate: false)
+                let hasPage = pages[id] != nil
                 guard
-                    case .ready(let plan) = request.decide(in: updated, isPrivate: false, hasLivePage: pages[id] != nil),
-                    let next = plan.applying(to: updated, replacementID: id, hasLivePage: pages[id] != nil)
-                else { return }
+                    case .ready(let plan) = request.decide(
+                        in: updated, isPrivate: false, hasLivePage: hasPage,
+                        approvedSource: id == moving ? approvedSource : nil
+                    ),
+                    let next = plan.applying(
+                        to: updated, replacementID: plan.replacesIdentity ? UUID() : id, hasLivePage: hasPage
+                    )
+                else { return false }
                 updated = next
+            }
+            if grouping.replacesIdentity {
+                retire(moving)
+                updated.tabNavigation?.removeValue(forKey: moving)
             }
             workspace = updated
             prepareVisiblePages()
             save()
+            return true
         }
 
         func toggleFolder(_ id: UUID, in spaceID: UUID) {
@@ -430,16 +577,18 @@
             guard !isPrivate, pendingWorkspaceChange == nil, let index = workspace.spaceIndex(spaceID) else { return }
             let space = workspace.spaces[index]
             let candidates = Set(space.tabs.filter { !$0.pinned }.map(\.id))
-            let pageIDs = identity(of: Array(candidates))
-            guard !pageIDs.isEmpty else {
-                archiveTabs(candidates, in: spaceID, matching: pageIDs)
+            let initialDocuments = documents(for: candidates)
+            guard !initialDocuments.isEmpty else {
+                archiveTabs(candidates, in: spaceID, matching: initialDocuments)
                 return
             }
             Task {
-                let eligible = await clearableTabs(candidates, in: spaceID, matching: pageIDs)
+                let scanned = await clearableTabs(candidates, in: spaceID, matching: initialDocuments)
+                let eligible = scanned.filter { pages[$0].map(OpenDocument.init) == initialDocuments[$0] }
+                let expected = initialDocuments.filter { eligible.contains($0.key) }
                 guard !isPrivate, pendingWorkspaceChange == nil else { return }
-                if eligible.isDisjoint(with: pageIDs.keys) {
-                    archiveTabs(eligible, in: spaceID, matching: pageIDs)
+                if eligible.isDisjoint(with: initialDocuments.keys) {
+                    archiveTabs(eligible, in: spaceID, matching: initialDocuments)
                 } else {
                     pendingWorkspaceChange = WorkspaceConfirmation(
                         title: "Clear Tabs in “\(space.name)”?",
@@ -449,8 +598,10 @@
                     ) { [weak self] in
                         guard let self else { return }
                         Task {
-                            let current = await self.clearableTabs(eligible, in: spaceID, matching: pageIDs)
-                            self.archiveTabs(current, in: spaceID, matching: pageIDs)
+                            guard self.approveDocuments(expected, for: eligible) else { return }
+                            let current = await self.clearableTabs(eligible, in: spaceID, matching: expected)
+                            guard self.approveDocuments(expected, for: eligible) else { return }
+                            self.archiveTabs(current, in: spaceID, matching: expected)
                         }
                     }
                 }
@@ -458,13 +609,13 @@
         }
 
         private func clearableTabs(
-            _ candidates: Set<UUID>, in spaceID: UUID, matching pageIDs: [UUID: ObjectIdentifier]
+            _ candidates: Set<UUID>, in spaceID: UUID, matching documents: [UUID: OpenDocument]
         )
             async -> Set<UUID>
         {
             guard !isPrivate, let index = workspace.spaceIndex(spaceID) else { return [] }
             let current = workspace.spaces[index].tabs.filter {
-                candidates.contains($0.id) && !$0.pinned && pages[$0.id].map(ObjectIdentifier.init) == pageIDs[$0.id]
+                candidates.contains($0.id) && !$0.pinned && pages[$0.id].map(OpenDocument.init) == documents[$0.id]
             }
             return await withTaskGroup(of: UUID?.self, returning: Set<UUID>.self) { group in
                 for tab in current {
@@ -484,12 +635,12 @@
             }
         }
 
-        private func archiveTabs(_ eligible: Set<UUID>, in spaceID: UUID, matching pageIDs: [UUID: ObjectIdentifier]) {
+        private func archiveTabs(_ eligible: Set<UUID>, in spaceID: UUID, matching documents: [UUID: OpenDocument]) {
             guard !isPrivate, let index = workspace.spaceIndex(spaceID) else { return }
             var updated = workspace
             for tab in workspace.spaces[index].tabs where eligible.contains(tab.id) && !tab.pinned {
                 let page = pages[tab.id]
-                guard page.map(ObjectIdentifier.init) == pageIDs[tab.id],
+                guard page.map(OpenDocument.init) == documents[tab.id],
                     page?.view.cameraCaptureState != .active, page?.view.microphoneCaptureState != .active
                 else { continue }
                 _ = updated.finishClosing(tab, selectNext: false)
@@ -513,6 +664,7 @@
 
         func togglePrivate() {
             dismissDialog()
+            selectedPage?.answerMediaPermission(allowed: false)
             pendingWorkspaceChange = nil
             if let saved = regularWorkspace, let savedDriver = regularDriver {
                 for id in Array(pages.keys) { retire(id) }
@@ -550,13 +702,24 @@
             return workspace.spaces[position.space].tabs[position.tab]
         }
 
-        private func prepareVisiblePages() {
+        private func prepareVisiblePages(restoringWorkspace: Bool = false) {
+            for (id, page) in pages where id != space.selectedTabID {
+                page.answerMediaPermission(allowed: false)
+            }
             for id in space.visibleTabIDs where pages[id] == nil {
                 guard let wanted = workspace.createdPage(for: id, isPrivate: isPrivate) else { continue }
                 driver.createPage(id, profile: wanted.profile) { [self] page, failure in
                     guard let page else { error = failure; return }
                     workspace.acceptPageBinding(wanted)
                     pages[id] = page
+                    if !isPrivate {
+                        page.didFinishVisit = { [weak self, weak page] url, title, date in
+                            guard let self, let page, self.acceptsHistory(from: page, tab: id) else { return }
+                            let history = self.history
+                            let profile = page.profile
+                            Task { try? await history.record(url, title: title, profile: profile, visitedAt: date) }
+                        }
+                    }
                     page.requestedClose = { [weak self, weak page] in
                         guard let self, let page, pages[id] === page else { return }
                         close(id)
@@ -599,9 +762,18 @@
                         }
                         dialog = request
                     }
-                    page.load(wanted.tab.url)
+                    page.canPresentMediaPermission = { [weak self, weak page] in
+                        guard let self, let page else { return false }
+                        return selectedPage === page
+                    }
+                    page.load(wanted.tab.url, restoringWorkspace: restoringWorkspace)
                 }
             }
+        }
+
+        private func acceptsHistory(from page: WebKitPage, tab: UUID) -> Bool {
+            if !isPrivate, pages[tab] === page { return workspace.profile(forTab: tab) == page.profile }
+            return isPrivate && regularPages[tab] === page && regularWorkspace?.profile(forTab: tab) == page.profile
         }
 
         private func profileToRoute(_ url: URL, from profile: UUID, tab id: UUID) -> UUID? {
@@ -614,6 +786,7 @@
         private func retire(_ id: UUID) {
             pages[id]?.requestedClose = nil
             pages[id]?.didChange = nil
+            pages[id]?.didFinishVisit = nil
             pages[id]?.openTab = nil
             pages[id]?.route = nil
             pages[id]?.dialog = nil
@@ -635,7 +808,7 @@
                 canSave = true
             }
             workspace = update.workspace
-            prepareVisiblePages()
+            if case .restored = update.outcome { prepareVisiblePages(restoringWorkspace: true) }
             return update.outcome
         }
 

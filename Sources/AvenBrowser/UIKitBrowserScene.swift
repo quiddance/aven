@@ -25,6 +25,11 @@
         @State private var footerSelection: UUID?
         @State private var article: ReaderArticle?
         @State private var readerTask: Task<Void, Never>?
+        @Environment(\.scenePhase) private var scenePhase
+        @State private var connectionDetails = false
+        @State private var pageExport: MobilePageExport?
+        @State private var exportingPage = false
+        @State private var pageExportTask: Task<Void, Never>?
 
         public init() {}
 
@@ -36,7 +41,17 @@
         }
 
         private enum Library: String, Identifiable {
-            case downloads, media, archive
+            case downloads, media, archive, history, searchSettings
+
+            var title: String {
+                switch self {
+                case .downloads: "Downloads"
+                case .media: "Media"
+                case .archive: "Archived Tabs"
+                case .history: "History"
+                case .searchSettings: "Search Settings"
+                }
+            }
             var id: Self { self }
         }
 
@@ -75,9 +90,13 @@
         private var showsPresentation: Bool {
             compactSidebar || command != nil || library != nil || workspacePanel != nil || article != nil
                 || migrationPresented || store.dialog != nil || store.pendingWorkspaceChange != nil
-                || store.error != nil
+                || store.error != nil || connectionDetails || exportingPage
+                || store.selectedPage?.mediaPermission != nil
         }
         private var pageHost: String? { ScrollChromePolicy.displayHost(for: store.selectedTab?.url) }
+        private var pageInsecure: Bool {
+            store.selectedPage?.connection.insecure ?? (store.selectedTab?.url.scheme?.lowercased() == "http")
+        }
 
         public var body: some View {
             BrowserSurface(sidebarPosition: showDock ? .left : nil, spacing: 6) {
@@ -106,8 +125,7 @@
                 ) {
                     if isCompact {
                         CompactBottomChrome(
-                            expanded: bottomChromeExpanded, host: pageHost,
-                            insecure: store.selectedTab?.url.scheme?.lowercased() == "http",
+                            expanded: bottomChromeExpanded, host: pageHost, insecure: pageInsecure,
                             expand: { setBottomChrome(true) }
                         ) {
                             toolbar
@@ -149,6 +167,8 @@
                         providers: store.commandProviders(editingCurrent: item == .edit),
                         archive: store.isPrivate ? [] : store.workspace.archivedTabs ?? []),
                     resolve: { store.resolve($0, editingCurrent: item == .edit) },
+                    suggestionURL: { store.suggestionURL($0, profile: $1) },
+                    history: { try await store.historyMatches($0, profile: $1, limit: 20) },
                     consume: { submission in
                         switch submission {
                         case .none: return nil
@@ -177,11 +197,11 @@
                             MobileDownloads(
                                 downloads: store.downloads, profiles: store.workspace.profiles, mediaOnly: true)
                         case .archive: archive
+                        case .history: MobileBrowsingHistory(store: store) { library = nil }
+                        case .searchSettings: MobileSearchSettings(store: store)
                         }
                     }
-                    .navigationTitle(
-                        item == .downloads ? "Downloads" : item == .media ? "Media" : "Archived Tabs"
-                    )
+                    .navigationTitle(item.title)
                     .toolbar { Button("Done") { library = nil } }
                 }
             }
@@ -192,6 +212,23 @@
             }
             .sheet(isPresented: Binding(get: { article != nil }, set: { if !$0 { article = nil } })) {
                 if let article { MobileReader(article: article) { self.article = nil } }
+            }
+            .sheet(isPresented: $connectionDetails) {
+                if let page = store.selectedPage {
+                    MobileConnectionDetails(connection: page.connection) { connectionDetails = false }
+                }
+            }
+            .fileExporter(
+                isPresented: $exportingPage, document: pageExport,
+                contentTypes: [pageExport?.contentType ?? .data], defaultFilename: pageExport?.defaultName,
+                onCompletion: { result in
+                    pageExport = nil
+                    if case .failure = result { store.error = "Aven couldn’t save the page file." }
+                },
+                onCancellation: { pageExport = nil }
+            )
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { store.selectedPage?.answerMediaPermission(allowed: false) }
             }
             .sheet(item: $workspacePanel) { panel in
                 workspacePanelView(panel)
@@ -211,9 +248,16 @@
             }
             .background {
                 if !compactSidebar, command == nil, library == nil, workspacePanel == nil, article == nil,
-                    !migrationPresented, store.error == nil, let request = store.dialog
+                    !migrationPresented, !connectionDetails, !exportingPage,
+                    store.error == nil, store.pendingWorkspaceChange == nil, scenePhase == .active
                 {
-                    MobilePageDialog(request: request, finish: store.dismissDialog).id(request.id)
+                    if let page = store.selectedPage, let permission = page.mediaPermission {
+                        MobilePagePermission(request: permission) {
+                            page.answerMediaPermission(permission.id, allowed: $0 && scenePhase == .active)
+                        }.id(permission.id)
+                    } else if let request = store.dialog {
+                        MobilePageDialog(request: request, finish: store.dismissDialog).id(request.id)
+                    }
                 }
             }
         }
@@ -244,20 +288,22 @@
         private var address: some View {
             BrowserAddress(
                 address: store.selectedTab.map { CommandBarResult.displayAddress($0.url) },
-                insecure: store.selectedTab?.url.scheme?.lowercased() == "http",
+                insecure: pageInsecure,
                 edit: { present(.edit) }
             ) { EmptyView() }
         }
 
         private var pageActions: some View {
             Menu {
-                Button("New Tab", systemImage: "plus") { present(.new) }.keyboardShortcut("t")
+                Button("New Tab", systemImage: "plus") { present(.new) }
+                    .keyboardShortcut("t")
+                    .accessibilityIdentifier("page-actions-new-tab")
                 if let page = store.selectedPage {
                     Button("Find in Page", systemImage: "magnifyingglass", action: findInSelectedPage)
                         .keyboardShortcut("f")
                     Button("Reader", systemImage: "doc.plaintext", action: read)
                         .disabled(page.committedURL == nil || page.view.isLoading)
-                    if let url = store.selectedTab?.url { ShareLink(item: url) }
+                    documentActions(page)
                     Menu("Page Zoom", systemImage: "textformat.size") {
                         Button("Zoom In") { page.view.pageZoom = min(3, page.view.pageZoom + 0.1) }
                         Button("Zoom Out") { page.view.pageZoom = max(0.5, page.view.pageZoom - 0.1) }
@@ -269,6 +315,8 @@
                     Button("Close Tab", systemImage: "xmark") { store.close(selected.id) }.keyboardShortcut("w")
                 }
                 if !store.isPrivate {
+                    Button("History", systemImage: "clock") { showLibrary(.history) }.keyboardShortcut("y")
+                    Button("Search Settings", systemImage: "magnifyingglass") { showLibrary(.searchSettings) }
                     Button("Workspace Data", systemImage: "externaldrive") {
                         afterClosingSidebar { migrationPresented = true }
                     }
@@ -282,9 +330,63 @@
             .accessibilityLabel("Page Actions")
         }
 
+        @ViewBuilder private func documentActions(_ page: WebKitPage) -> some View {
+            if let url = page.pageActionURL {
+                ShareLink(item: NavigationInput.withoutCredentials(url))
+            }
+            Button("Connection", systemImage: "lock.shield") {
+                afterClosingSidebar { connectionDetails = true }
+            }
+            Menu("Save Page", systemImage: "square.and.arrow.down") {
+                Button("PDF") { exportPage(.pdf, page: page) }
+                Button("Web Archive") { exportPage(.archive, page: page) }
+            }
+            .disabled(!page.canExportPage || pageExportTask != nil)
+            Button("Capture Visible Page", systemImage: "camera") { exportPage(.screenshot, page: page) }
+                .disabled(!page.canExportPage || pageExportTask != nil)
+            Button("Print", systemImage: "printer") {
+                guard let url = page.pageActionURL else { return }
+                let revision = page.pageActionRevision
+                afterClosingSidebar {
+                    guard pageActionStillCurrent(page, url: url, revision: revision) else { return }
+                    printMobilePage(page.view, animated: !reduceMotion) { error in
+                        if error != nil { store.error = "Aven couldn’t open the print options." }
+                    }
+                }
+            }
+            .disabled(!page.canExportPage || !UIPrintInteractionController.isPrintingAvailable)
+        }
+
+        private func exportPage(_ kind: MobilePageExport.Kind, page: WebKitPage) {
+            guard pageExportTask == nil, store.selectedPage === page, let url = page.pageActionURL else { return }
+            let revision = page.pageActionRevision
+            pageExportTask = Task { @MainActor in
+                defer { pageExportTask = nil }
+                do {
+                    let document = try await MobilePageExport(kind: kind, view: page.view)
+                    guard pageActionStillCurrent(page, url: url, revision: revision) else { return }
+                    afterClosingSidebar {
+                        guard pageActionStillCurrent(page, url: url, revision: revision) else { return }
+                        pageExport = document
+                        exportingPage = true
+                    }
+                } catch {
+                    guard pageActionStillCurrent(page, url: url, revision: revision) else { return }
+                    store.error = "Aven couldn’t prepare the page file."
+                }
+            }
+        }
+
+        private func pageActionStillCurrent(_ page: WebKitPage, url: URL, revision: UUID) -> Bool {
+            store.selectedPage === page && page.pageActionRevision == revision && page.pageActionURL == url
+        }
+
         @ViewBuilder private var browserKeyboardActions: some View {
             Button("Edit Address") { present(.edit) }.keyboardShortcut("l")
             Button("New Tab") { present(.new) }.keyboardShortcut("t")
+            if !store.isPrivate {
+                Button("History") { showLibrary(.history) }.keyboardShortcut("y")
+            }
             if store.selectedPage != nil {
                 Button("Find in Page", action: findInSelectedPage).keyboardShortcut("f")
             }

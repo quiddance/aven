@@ -3,6 +3,7 @@
     import SwiftUI
     import UniformTypeIdentifiers
 
+    @MainActor
     struct TouchTabDrag {
         struct Session {
             let tab: UUID
@@ -27,14 +28,17 @@
             let edge: VerticalEdge?
         }
 
-        static let type = UTType(exportedAs: "dev.aven.browser.workspace-tab")
+        nonisolated static let type = UTType(exportedAs: "dev.aven.browser.workspace-tab")
+        let tracking = TouchDragTracking()
         var session: Session?
         var cue: Cue?
+        var acceptedDropToken: UUID?
 
         mutating func start(_ id: UUID) -> NSItemProvider {
             let next = Session(tab: id)
             session = next
             cue = nil
+            acceptedDropToken = nil
             return next.provider
         }
     }
@@ -42,8 +46,10 @@
     struct TouchDragGrip: UIViewRepresentable {
         let title: String
         let item: () -> NSItemProvider
+        let tracking: TouchDragTracking
+        let finish: () -> Void
 
-        func makeCoordinator() -> Coordinator { Coordinator(item) }
+        func makeCoordinator() -> Coordinator { Coordinator(item, tracking: tracking, finish: finish) }
 
         func makeUIView(context: Context) -> UIView {
             let view = UIView()
@@ -66,19 +72,47 @@
 
         func updateUIView(_ view: UIView, context: Context) {
             context.coordinator.item = item
+            context.coordinator.finish = finish
             view.accessibilityLabel = title
             view.accessibilityIdentifier = title
         }
 
         final class Coordinator: NSObject, UIDragInteractionDelegate {
             var item: () -> NSItemProvider
+            let tracking: TouchDragTracking
+            var finish: () -> Void
 
-            init(_ item: @escaping () -> NSItemProvider) { self.item = item }
+            init(_ item: @escaping () -> NSItemProvider, tracking: TouchDragTracking, finish: @escaping () -> Void) {
+                self.item = item
+                self.tracking = tracking
+                self.finish = finish
+            }
 
             func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession)
                 -> [UIDragItem]
             {
                 [UIDragItem(itemProvider: item())]
+            }
+
+            func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: any UIDragSession) {
+                dragInteraction(interaction, sessionDidMove: session)
+            }
+
+            func dragInteraction(_ interaction: UIDragInteraction, sessionDidMove session: any UIDragSession) {
+                guard let window = interaction.view?.window else { return }
+                tracking.move(to: session.location(in: window), in: window)
+            }
+
+            func dragInteraction(
+                _ interaction: UIDragInteraction, session: any UIDragSession, willEndWith operation: UIDropOperation
+            ) {
+                tracking.stop()
+            }
+
+            func dragInteraction(
+                _ interaction: UIDragInteraction, session: any UIDragSession, didEndWith operation: UIDropOperation
+            ) {
+                finish()
             }
 
             func dragInteraction(
@@ -123,12 +157,14 @@
             guard let session = drag.session, let cue = proposed(info),
                 let provider = info.itemProviders(for: [TouchTabDrag.type]).first
             else { return false }
+            drag.acceptedDropToken = session.token
             provider.loadDataRepresentation(forTypeIdentifier: TouchTabDrag.type.identifier) { data, _ in
-                guard let data, String(decoding: data, as: UTF8.self) == session.token.uuidString else { return }
                 DispatchQueue.main.async {
                     guard drag.session?.token == session.token else { return }
                     drag.session = nil
                     drag.cue = nil
+                    drag.acceptedDropToken = nil
+                    guard let data, String(decoding: data, as: UTF8.self) == session.token.uuidString else { return }
                     commit(session.tab, cue.placement)
                 }
             }
@@ -165,10 +201,17 @@
             content
                 .contentShape(Rectangle())
                 .overlay {
-                    if cue?.edge == nil, cue != nil {
+                    if cue?.edge == nil, let cue {
                         RoundedRectangle(cornerRadius: 10)
                             .strokeBorder(.tint.opacity(0.8), style: StrokeStyle(lineWidth: 2, dash: [3, 4]))
                             .background(.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(alignment: .trailing) {
+                                if cue.placement.groupWith != nil {
+                                    Image(systemName: "folder.badge.plus")
+                                        .foregroundStyle(.tint)
+                                        .padding(.trailing, 12)
+                                }
+                            }
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }

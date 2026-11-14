@@ -1,3 +1,4 @@
+import AvenCore
 import XCTest
 
 final class WorkspaceParityTests: XCTestCase {
@@ -149,6 +150,75 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testCrossProfileMoveExpiresWhenTabNavigatesBeforeApproval() throws {
+        var seed = Workspace()
+        let profile = AvenProfile(name: "Studio")
+        seed.profiles.append(profile)
+        seed.spaces.append(AvenSpace(name: "Studio", profileID: profile.id))
+        let app = launch(seed)
+        tap("browser-address", in: app)
+        let field = app.textFields["address-input"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        replaceText(field, with: "http://127.0.0.1:8769/workspace-navigation.html")
+        tap("Submit Address", in: app)
+        let start = app.webViews.buttons["Open another page shortly"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        let mustNavigateAfterPrompt = Date().addingTimeInterval(18)
+
+        func propose(_ title: String) {
+            showSidebar(app)
+            app.buttons[title].press(forDuration: 0.9)
+            tap("Move to Space", in: app)
+            tap("Studio", in: app)
+            XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+        }
+
+        propose("Pending navigation")
+        XCTAssertLessThan(Date(), mustNavigateAfterPrompt)
+        // The alert is native and the browser drawer intentionally hides the backing web content.
+        RunLoop.current.run(until: mustNavigateAfterPrompt)
+        app.alerts.firstMatch.buttons["Move Tab"].tap()
+        XCTAssertTrue(app.alerts["Confirmation Expired"].waitForExistence(timeout: 5))
+        app.alerts["Confirmation Expired"].buttons["OK"].tap()
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        XCTAssertTrue(app.buttons["Second page"].waitForExistence(timeout: 5))
+
+        propose("Second page")
+        app.alerts.firstMatch.buttons["Move Tab"].tap()
+        XCTAssertTrue(app.buttons["Space Studio"].isSelected)
+        if app.buttons["Close Sidebar"].isHittable { tap("Close Sidebar", in: app) }
+        XCTAssertTrue(app.webViews.textFields["Second pane note"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testClearTabsExpiresWhenLiveDocumentChanges() {
+        let app = launch()
+        tap("browser-address", in: app)
+        let field = app.textFields["address-input"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        replaceText(field, with: "http://127.0.0.1:8769/workspace-navigation.html")
+        tap("Submit Address", in: app)
+        let start = app.webViews.buttons["Open another page shortly"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        let mustNavigateAfterPrompt = Date().addingTimeInterval(18)
+        showSidebar(app)
+        tap("Clear Tabs in Personal", in: app)
+        let confirmation = app.alerts.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        XCTAssertLessThan(Date(), mustNavigateAfterPrompt)
+        RunLoop.current.run(until: mustNavigateAfterPrompt)
+        confirmation.buttons["Archive Tabs"].tap()
+        let expired = app.alerts["Confirmation Expired"]
+        XCTAssertTrue(expired.waitForExistence(timeout: 5))
+        expired.buttons["OK"].tap()
+        XCTAssertTrue(app.buttons["Second page"].waitForExistence(timeout: 5))
+        if app.buttons["Close Sidebar"].isHittable { tap("Close Sidebar", in: app) }
+        XCTAssertTrue(app.webViews.textFields["Second pane note"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testClearTabsKeepsLiveFormOnCancelAndArchivesOnConfirm() {
         let app = launch()
         open("second.html", app: app)
@@ -181,6 +251,223 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testDragOntoLoosePinCreatesFolderOnlyAfterNaming() {
+        let app = launch()
+        open("first.html", app: app)
+        showSidebar(app)
+        let first = app.buttons["First page"]
+        first.press(forDuration: 0.9)
+        tap("Pin Tab", in: app)
+        open("second.html", app: app, from: app.buttons["New Tab"])
+        showSidebar(app)
+
+        func dropOntoPin() {
+            let grip = app.images["Drag Second page"]
+            XCTAssertTrue(grip.waitForExistence(timeout: 5))
+            grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(
+                    forDuration: 0.8, thenDragTo: first.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5)),
+                    withVelocity: .slow, thenHoldForDuration: 0.5)
+            XCTAssertTrue(app.textFields["workspace-name"].waitForExistence(timeout: 5))
+        }
+
+        dropOntoPin()
+        tap("Cancel", in: app)
+        showSidebar(app)
+        XCTAssertTrue(first.isHittable)
+        XCTAssertTrue(app.buttons["Second page"].isHittable)
+        dropOntoPin()
+        enterName("Reading", accept: "Create", app: app)
+        showSidebar(app)
+        let folder = app.buttons["Folder Reading"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        folder.tap()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Second page"].waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testSpaceManagerReordersAndDeletesSelectedSpace() {
+        let app = launch()
+        showSidebar(app)
+        tap("Spaces", in: app)
+        tap("New Space", in: app)
+        enterName("Studio", accept: "Create", app: app)
+        showSidebar(app)
+        tap("Spaces", in: app)
+        tap("Manage Spaces", in: app)
+        let move = app.buttons["Move Studio Left"]
+        XCTAssertTrue(move.waitForExistence(timeout: 5))
+        if !move.isHittable { app.swipeLeft() }
+        XCTAssertTrue(move.isEnabled)
+        move.tap()
+        XCTAssertTrue(waitUntil { !move.isEnabled })
+        tap("Done", in: app)
+
+        showSidebar(app)
+        let studio = app.buttons["Space Studio"]
+        let personal = app.buttons["Space Personal"]
+        XCTAssertTrue(studio.isSelected)
+        XCTAssertLessThan(studio.frame.midX, personal.frame.midX)
+        tap("Space Settings", in: app)
+        tap("Delete Space", in: app)
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Delete Space"].tap()
+        XCTAssertTrue(studio.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(personal.isSelected)
+        tap("Space Settings", in: app)
+        XCTAssertFalse(app.buttons["Delete Space"].isEnabled)
+    }
+
+    @MainActor
+    func testSelectedTabRevealAndDraggingScrollsLongSidebar() throws {
+        var seed = fixtureWorkspace(tabCount: 32)
+        seed.spaces[0].selectedTabID = seed.spaces[0].tabs[31].id
+        let app = launch(seed)
+        showSidebar(app)
+        let reveal = app.buttons["Scroll to Selected Tab"]
+        XCTAssertTrue(reveal.waitForExistence(timeout: 5))
+        reveal.tap()
+        XCTAssertTrue(app.buttons["Fixture 32"].isHittable)
+        XCTAssertTrue(reveal.waitForNonExistence(timeout: 5))
+
+        let list = app.scrollViews.containing(.button, identifier: "Fixture 32").firstMatch
+        XCTAssertTrue(list.exists)
+        let grip = app.images["Drag Fixture 32"]
+        grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(
+                forDuration: 0.8, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.015)),
+                withVelocity: .slow, thenHoldForDuration: 2.8)
+        XCTAssertFalse(app.buttons["Fixture 7"].frame.isEmpty)
+        XCTAssertTrue(app.buttons["Fixture 7"].isHittable, "Holding near the top must reveal preceding rows")
+    }
+
+    @MainActor
+    func testManagerDragAcrossProfilesCreatesFolderOnlyAfterConsent() throws {
+        var seed = fixtureWorkspace(tabCount: 2)
+        let source = seed.spaces[0].tabs.removeFirst()
+        seed.spaces[0].tabs = [source]
+        seed.spaces[0].selectedTabID = source.id
+        let profile = AvenProfile(name: "Work")
+        var target = AvenSpace(name: "Work", profileID: profile.id)
+        var pin = AvenTab(url: source.url, title: "Destination pin", pinned: true)
+        pin.customTitle = pin.title
+        target.tabs = [pin]
+        seed.profiles.append(profile)
+        seed.spaces.append(target)
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("Requires two manager columns visible together")
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(seed)
+        showSidebar(app)
+        tap("Spaces", in: app)
+        tap("Manage Spaces", in: app)
+        let destination = app.buttons["Destination pin"]
+        let personalColumn = app.otherElements["Personal Space"]
+        let grip = personalColumn.images["Drag Fixture 1"]
+        XCTAssertTrue(destination.waitForExistence(timeout: 5))
+        XCTAssertTrue(grip.waitForExistence(timeout: 5))
+        XCTAssertTrue(destination.isHittable, "Destination pin at \(destination.frame)")
+        XCTAssertTrue(grip.isHittable, "Source grip at \(grip.frame)")
+
+        func propose(_ name: String) {
+            grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(
+                    forDuration: 0.8,
+                    thenDragTo: destination.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)),
+                    withVelocity: .slow, thenHoldForDuration: 0.5)
+            enterName(name, accept: "Create", app: app)
+            XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+        }
+
+        propose("Cancelled")
+        app.alerts.firstMatch.buttons["Cancel"].tap()
+        tap("Cancel", in: app)
+        XCTAssertTrue(grip.isHittable)
+        XCTAssertTrue(destination.isHittable)
+        XCTAssertFalse(app.buttons["Folder Cancelled"].exists)
+        propose("Research")
+        app.alerts.firstMatch.buttons["Move Tab and Create Folder"].tap()
+        XCTAssertTrue(app.buttons["Folder Research"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.otherElements["Work Space"].buttons["Fixture 1"].isHittable)
+    }
+
+    @MainActor
+    func testEssentialsCapacityRetainsTwelveAndCanReorder() throws {
+        var seed = fixtureWorkspace(tabCount: 13)
+        for index in 0..<12 {
+            seed.spaces[0].tabs[index].pinned = true
+            seed.spaces[0].tabs[index].essential = true
+        }
+        let app = launch(seed)
+        showSidebar(app)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Essential Fixture ")).count, 12)
+        app.buttons["Fixture 13"].press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["Add to Essentials"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Add to Essentials"].isEnabled)
+        let viewport = app.frame
+        app.coordinate(withNormalizedOffset: CGVector(dx: (viewport.width - 15) / viewport.width, dy: 0.18)).tap()
+        let first = app.buttons["Essential Fixture 1"]
+        let second = app.buttons["Essential Fixture 2"]
+        XCTAssertTrue(first.isHittable)
+        first.press(forDuration: 0.9)
+        tap("Move Down", in: app)
+        XCTAssertLessThan(second.frame.minX, first.frame.minX)
+    }
+
+    private func fixtureWorkspace(tabCount: Int) -> Workspace {
+        var workspace = Workspace()
+        let url = URL(string: "http://127.0.0.1:8769/second.html")!
+        workspace.spaces[0].tabs = (1...tabCount).map {
+            var tab = AvenTab(url: url, title: "Fixture \($0)")
+            tab.customTitle = tab.title
+            return tab
+        }
+        return workspace
+    }
+
+    @MainActor
+    func testSpaceSwitchRemainsInteractiveWithSystemReduceMotion() throws {
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.launch()
+        let accessibility = settings.cells.containing(.staticText, identifier: "Accessibility").firstMatch
+        XCTAssertTrue(accessibility.waitForExistence(timeout: 5))
+        accessibility.tap()
+        let motion = settings.cells.containing(.staticText, identifier: "Motion").firstMatch
+        XCTAssertTrue(motion.waitForExistence(timeout: 5))
+        motion.tap()
+        let setting = settings.switches["Reduce Motion"]
+        XCTAssertTrue(setting.waitForExistence(timeout: 5))
+        let initial = setting.value as? String
+        func toggle() {
+            setting.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        if initial != "1" { toggle() }
+        defer {
+            settings.activate()
+            if setting.exists, setting.value as? String != initial { toggle() }
+        }
+        XCTAssertTrue(waitUntil { setting.value as? String == "1" })
+
+        var seed = fixtureWorkspace(tabCount: 1)
+        let profile = seed.spaces[0].profileID
+        let studio = AvenSpace(name: "Studio", profileID: profile)
+        let research = AvenSpace(name: "Research", profileID: profile)
+        seed.spaces.append(contentsOf: [studio, research])
+        let app = launch(seed)
+        showSidebar(app)
+        for name in ["Studio", "Research", "Personal"] {
+            let button = app.buttons["Space \(name)"]
+            button.tap()
+            XCTAssertTrue(button.isSelected)
+        }
+        XCTAssertTrue(app.buttons["Fixture 1"].isHittable)
+    }
+
+    @MainActor
     private func waitUntil(_ condition: () -> Bool) -> Bool {
         let until = Date().addingTimeInterval(5)
         while Date() < until {
@@ -191,10 +478,13 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
-    private func launch() -> XCUIApplication {
+    private func launch(_ seed: Workspace? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        if let seed, let encoded = try? JSONEncoder().encode(seed) {
+            app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = encoded.base64EncodedString()
+        }
         app.launch()
         return app
     }

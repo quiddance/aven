@@ -39,6 +39,20 @@ final class WebKitDriverTests: XCTestCase {
         XCTAssertNotNil(first.failure)
     }
 
+    func testMainFrameNavigationAndTerminationChangeDocumentRevision() throws {
+        let page = try makePage(WebKitDriver(isPrivate: true), profile: UUID())
+        let document = page.documentRevision
+        let action = page.pageActionRevision
+        page.webView(page.view, didStartProvisionalNavigation: nil)
+        XCTAssertNotEqual(page.documentRevision, document)
+        XCTAssertNotEqual(page.pageActionRevision, action)
+        let inFlightDocument = page.documentRevision
+        page.webView(page.view, didCommit: nil)
+        XCTAssertEqual(page.documentRevision, inFlightDocument)
+        page.webViewWebContentProcessDidTerminate(page.view)
+        XCTAssertNotEqual(page.documentRevision, inFlightDocument)
+    }
+
     private func makePage(_ driver: WebKitDriver, id: UUID = UUID(), profile: UUID) throws -> WebKitPage {
         var created: WebKitPage?
         driver.createPage(id, profile: profile) { page, failure in

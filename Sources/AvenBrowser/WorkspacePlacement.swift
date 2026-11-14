@@ -5,15 +5,25 @@ package struct WorkspacePlacement: Equatable {
     package let space: UUID
     package let placement: TabPlacement?
     package let before: UUID?
+    let groupWith: UUID?
 
     package init(space: UUID, placement: TabPlacement? = nil, before: UUID? = nil) {
         self.space = space
         self.placement = placement
         self.before = before
+        groupWith = nil
+    }
+
+    init(space: UUID, groupWith: UUID) {
+        self.space = space
+        placement = nil
+        before = nil
+        self.groupWith = groupWith
     }
 
     package func isAvailable(for tab: UUID, in workspace: Workspace) -> Bool {
-        guard let source = workspace.tabLocation(tab), let destination = workspace.spaceIndex(space) else {
+        guard groupWith == nil, let source = workspace.tabLocation(tab), let destination = workspace.spaceIndex(space)
+        else {
             return false
         }
         let target = workspace.spaces[destination]

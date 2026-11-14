@@ -73,7 +73,7 @@ package struct CommandBar: View {
     private var query: String { workflow.query }
     private var provider: SearchProvider? { workflow.provider }
     private var selectedIndex: Int { workflow.selectedIndex }
-    private var historyUnavailable: Bool { workflow.historyUnavailable }
+    private var historyUnavailable: Bool { !context.isPrivate && workflow.historyUnavailable(for: lookup) }
     private let secondaryText = Color.primary.opacity(0.72)
     private static let rowHeight: CGFloat = 43
     private static let rowSpacing: CGFloat = 3
@@ -124,7 +124,7 @@ package struct CommandBar: View {
                 splitTabIDs: context.addingSplit ? context.visibleTabIDs : []),
             providers: CommandBarResult.providers(matching: query, from: context.providers),
             closed: CommandBarResult.closedTabs(matching: query, in: context.archive, profileID: context.profile),
-            excluding: excludedURLs(), suggestions: request)
+            excluding: excludedURLs(), suggestions: request, history: context.isPrivate ? nil : lookup)
     }
 
     private func excludedURLs() -> [URL] {
@@ -208,7 +208,7 @@ package struct CommandBar: View {
         .task(id: warmup) {
             guard let warmup, !Task.isCancelled, warmup == suggestionWarmup else { return }
             let session = session(for: warmup.profileID)
-            _ = try? await session.data(for: warmup.request, delegate: WarmupDelegate())
+            _ = try? await session.data(for: warmup.request, delegate: SuggestionRequestDelegate())
         }
         .task(id: request) {
             await suggest(request)
@@ -283,7 +283,9 @@ package struct CommandBar: View {
     }
 
     @MainActor private func loadHistory() async {
-        guard !Task.isCancelled, let request = workflow.beginHistory(for: lookup) else { return }
+        guard !Task.isCancelled, !context.isPrivate, let request = workflow.beginHistory(for: lookup) else {
+            return
+        }
         do {
             let rows = try await history(request.lookup.query, request.lookup.profileID)
             if !Task.isCancelled { workflow.finishHistory(rows, request: request, current: lookup) }
@@ -297,7 +299,7 @@ package struct CommandBar: View {
         let request: URLRequest
     }
 
-    private final class WarmupDelegate: NSObject, URLSessionTaskDelegate {
+    private final class SuggestionRequestDelegate: NSObject, URLSessionTaskDelegate {
         func urlSession(
             _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
             newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
@@ -314,7 +316,9 @@ package struct CommandBar: View {
             try await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled, request == suggestionRequest else { return }
             let session = session(for: request.lookup.profileID)
-            let (bytes, response) = try await session.bytes(from: request.url)
+            var urlRequest = URLRequest(url: request.url, cachePolicy: .reloadIgnoringLocalCacheData)
+            urlRequest.httpShouldHandleCookies = false
+            let (bytes, response) = try await session.bytes(for: urlRequest, delegate: SuggestionRequestDelegate())
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                 response.expectedContentLength <= 1_048_576
             else { return }
@@ -410,6 +414,7 @@ package struct CommandBar: View {
                 item, title: match.displayTitle, detail: Self.displayAddress(match.url), subtitle: "History",
                 symbol: "clock", index: index
             ) { submit(item) }
+            .accessibilityIdentifier("command-history-result")
         case .closed(let tab):
             result(
                 item, title: tab.displayTitle, detail: Self.displayAddress(tab.url), subtitle: "Closed Tab",

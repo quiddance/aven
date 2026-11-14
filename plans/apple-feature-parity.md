@@ -6,7 +6,7 @@ Use `6943bfd` on `codex/apple-platforms` as the code baseline and the macOS sect
 
 Aven uses the shared browser surface and AvenCore with Chromium on Mac and WebKit on iPhone and iPad. Both platforms keep their normal launch and packaging paths. A platform equivalent must preserve the user’s outcome, access and state guarantees. It may use different presentation or input. A blocked or unverified capability stays open in this plan. An exception to the parity goal needs the user’s explicit agreement.
 
-**Current implementation workstreams** Workspace organization, Space identity and theme, compact browsing controls, Downloads and Media, and portable Workspace Data. Overall feature parity remains open.
+**Current implementation workstreams** Workspace organization, Space identity and theme, compact browsing controls, Downloads and Media, portable Workspace Data, browsing history, and Page Actions. Overall feature parity remains open.
 
 ## Acceptance and council scoring
 
@@ -73,3 +73,13 @@ The [sidebar comparison](../platforms/ios/UITests/BrowserTests.swift) exercised 
 Both simulators completed the [Files backup and restore](../platforms/ios/UITests/WorkspaceMigrationTests.swift) flow through export, preview, cancellation, recovery and relaunch. The [portable-format tests](../Tests/AvenUITests/WorkspaceFileTests.swift) cover bookmark parsers and bounded reads. Mobile import from ZIP, password, cookie and history exports remains open. Both simulators passed the [download tests](../platforms/ios/UITests/DownloadsTests.swift) for HTTP Range resume, cancel, Quick Look, private isolation and regular catalog restoration. The [download recovery test](../Tests/AvenWebKitTests/WebKitDownloadsTests.swift) covers the interrupted move and destination collisions.
 
 The signed Chromium regression run used the rebuilt Aven UI and the matching native Chromium 158.0.8127.18 runtime, ABI 33. All 95 smoke checks passed with competing window management paused. The original setting was restored. The combined macOS Swift suite passed 276 tests, including the new placement, file migration, scroll interaction policy, and download recovery tests.
+
+## Workspace, history, and Page Actions verification
+
+On iOS 26.5, the [workspace tests](../platforms/ios/UITests/WorkspaceParityTests.swift) confirmed loose-pin grouping and cancellation, 12-item Essentials capacity including full-grid reorder, selected-tab reveal, vertical drag auto-scroll, and Space reorder and deletion on iPhone and iPad. The 13-inch iPad Pro verified a drag between two different profile columns with both cancellation and approval. The iPhone 17 Pro Max verified that a real main-frame navigation while a profile move or Clear Tabs confirmation was open invalidated the previous approval and retained the new page. A fresh move confirmation succeeded. On iPhone and iPad, enabling system Reduce Motion kept the Space switcher usable through three selections. The tests restored the original setting. Some W2–W8 animation, accessibility, motion and persistence cases still need exact evidence.
+
+The [history workflows](../platforms/ios/UITests/WebKitHistoryUITests.swift) passed on iPhone 17 Pro and regular-width 13-inch iPad Pro. Native History and the command bar found saved visits in the chosen profile. Clearing preserved live Back and Forward and kept other profile state. Relaunch retained saved visits and cleared state. Private visits were absent. External suggestion services remain dependent on provider responses. Back and Forward across relaunch and history import remain open.
+
+The [Page Actions workflow](../platforms/ios/UITests/PageActionsTests.swift) passed on iPhone 17. After fragment and History API navigation, the page retained its cookie, HTTP connection details remained available, and Share and Print stayed enabled. Files saved PDF, Web Archive and PNG. The PDF contained content below the viewport. The Web Archive retained live page content and the URL of the initial loaded resource. Native print options opened. The [WebKit tests](../Tests/AvenWebKitTests/WebKitPageTrustTests.swift) verify that a same-document route round trip invalidates a pending export. Secure and failed HTTPS display, camera and microphone from real origins, physical printing, and iPad Page Actions remain open.
+
+The Mac regression suite passed 288 Swift tests. The signed client using Chromium 158.0.8127.18 passed 95 smoke checks. The unsigned iOS device build succeeded. The simulator workflows above establish partial parity within their scopes.

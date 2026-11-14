@@ -92,7 +92,8 @@
                     store.addFolder(name, in: spaceID)
                 }
             case .group(let moving, let pin):
-                store.groupTabs(moving, with: pin, name: name)
+                store.groupTabs(moving, with: pin, name: name, finish: dismiss)
+                return
             case .tab(let tab):
                 store.renameTab(tab.id, to: name)
             }
@@ -154,20 +155,30 @@
 
         func body(content: Content) -> some View {
             let change = enabled ? store.pendingWorkspaceChange : nil
+            let notice = enabled ? store.workspaceChangeMessage : nil
             content.alert(
-                change?.title ?? "",
+                change?.title ?? "Confirmation Expired",
                 isPresented: Binding(
-                    get: { change != nil }, set: { if !$0 { store.pendingWorkspaceChange = nil } })
+                    get: { change != nil || notice != nil },
+                    set: { presented in
+                        guard enabled, !presented else { return }
+                        if let change, store.pendingWorkspaceChange?.id == change.id {
+                            store.pendingWorkspaceChange = nil
+                        }
+                        if notice != nil { store.workspaceChangeMessage = nil }
+                    })
             ) {
-                Button("Cancel", role: .cancel) { store.pendingWorkspaceChange = nil }
                 if let change {
+                    Button("Cancel", role: .cancel) { store.pendingWorkspaceChange = nil }
                     Button(change.action, role: change.destructive ? .destructive : nil) {
                         store.pendingWorkspaceChange = nil
                         change.apply()
                     }
+                } else {
+                    Button("OK") { store.workspaceChangeMessage = nil }
                 }
             } message: {
-                if let change { Text(change.message) }
+                if let message = change?.message ?? notice { Text(message) }
             }
         }
     }

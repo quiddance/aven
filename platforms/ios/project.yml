@@ -36,6 +36,8 @@ targets:
         excludes: [Fixtures]
     dependencies:
       - target: Aven
+      - package: Aven
+        product: AvenCore
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

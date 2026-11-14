@@ -66,6 +66,7 @@
                             .accessibilityAddTraits(column.selected ? .isSelected : [])
                         }
                     }.padding(12)
+                        .background { TouchDragScrollRegistration(axis: .horizontal, tracking: drag.tracking) }
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .navigationTitle("Manage Spaces").navigationBarTitleDisplayMode(.inline)

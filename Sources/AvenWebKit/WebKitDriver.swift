@@ -49,8 +49,14 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     package private(set) var failure: String?
     package private(set) var committedURL: URL?
     package private(set) var requestedURL: URL?
+    package private(set) var tlsFailureURL: URL?
+    package private(set) var pageActionRevision = UUID()
+    package private(set) var documentRevision = UUID()
+    package private(set) var mediaPermission: WebKitMediaPermission?
+    package var canPresentMediaPermission: (() -> Bool)?
     package var requestedClose: (() -> Void)?
     package var didChange: (() -> Void)?
+    package var didFinishVisit: ((URL, String, Date) -> Void)?
     package var openTab: ((URL) -> Void)?
     package var route: ((URL, Bool) -> Bool)?
     package var dialog: ((WebKitDialog) -> Void)?
@@ -58,6 +64,11 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private let downloads: WebKitDownloads
     private var observations: [NSKeyValueObservation] = []
     private var currentNavigation: WKNavigation?
+    private weak var workspaceRestoration: WKNavigation?
+    private var visitStartedAt: Date?
+    private var visitMayBeSaved = false
+    private var credentialedNavigation = false
+    private var finishedVisit: (url: URL, date: Date, recordedTitle: String?)?
 
     init(configuration: WKWebViewConfiguration, profile: UUID, downloads: WebKitDownloads) {
         view = WKWebView(frame: .zero, configuration: configuration)
@@ -71,13 +82,26 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             view.isFindInteractionEnabled = true
         #endif
         observations = [
-            observe(\.title), observe(\.url), observe(\.isLoading), observe(\.estimatedProgress),
+            observe(\.title, changesTitle: true), observePageURL(), observe(\.isLoading), observe(\.estimatedProgress),
             observe(\.canGoBack), observe(\.canGoForward),
+            observe(\.hasOnlySecureContent), observe(\.serverTrust),
         ]
     }
 
-    private func observe<Value>(_ key: KeyPath<WKWebView, Value>) -> NSKeyValueObservation {
+    private func observe<Value>(_ key: KeyPath<WKWebView, Value>, changesTitle: Bool = false) -> NSKeyValueObservation {
         view.observe(key) { [weak self] _, _ in
+            Task { @MainActor in
+                if changesTitle { self?.recordFinishedVisit() }
+                self?.didChange?()
+            }
+        }
+    }
+
+    private func observePageURL() -> NSKeyValueObservation {
+        view.observe(\.url, options: [.old, .new]) { [weak self] _, change in
+            guard change.oldValue != change.newValue else { return }
+            // WKWebView updates its displayed URL on the UI actor.
+            MainActor.assumeIsolated { self?.pageActionRevision = UUID() }
             Task { @MainActor in self?.didChange?() }
         }
     }
@@ -88,20 +112,26 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     @discardableResult
-    package func load(_ url: URL) -> Bool {
+    package func load(_ url: URL, restoringWorkspace: Bool = false) -> Bool {
         guard Self.supports(url) else {
             failure = "This address can’t open in WebKit."
             didChange?()
             return false
         }
         requestedURL = url
+        pageActionRevision = UUID()
+        tlsFailureURL = nil
         failure = nil
         currentNavigation = view.load(URLRequest(url: url))
+        if restoringWorkspace { workspaceRestoration = currentNavigation }
         didChange?()
         return true
     }
 
     package func close() {
+        answerMediaPermission(allowed: false)
+        pageActionRevision = UUID()
+        documentRevision = UUID()
         observations.removeAll()
         view.navigationDelegate = nil
         view.uiDelegate = nil
@@ -165,14 +195,27 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if response.isForMainFrame, let url = response.response.url, route?(url, false) == true {
             decisionHandler(.cancel)
         } else {
-            let headers = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+            let http = response.response as? HTTPURLResponse
+            let headers = http?.value(forHTTPHeaderField: "Content-Disposition")
             let attachment = headers?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
-            decisionHandler(!response.canShowMIMEType || attachment == "attachment" ? .download : .allow)
+            let downloads = !response.canShowMIMEType || attachment == "attachment"
+            if response.isForMainFrame {
+                visitMayBeSaved = !downloads && http.map { (200..<400).contains($0.statusCode) } == true
+            }
+            decisionHandler(downloads ? .download : .allow)
         }
     }
 
     package func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         currentNavigation = navigation
+        visitStartedAt = Date()
+        finishedVisit = nil
+        visitMayBeSaved = true
+        credentialedNavigation = webView.url.map { $0.user != nil || $0.password != nil } ?? false
+        answerMediaPermission(allowed: false)
+        pageActionRevision = UUID()
+        documentRevision = UUID()
+        tlsFailureURL = nil
         requestedURL = webView.url ?? requestedURL
         failure = nil
         didChange?()
@@ -185,7 +228,22 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     package func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let navigation, navigation === currentNavigation, navigation !== workspaceRestoration,
+            visitMayBeSaved, !credentialedNavigation, failure == nil,
+            let url = committedURL, url == webView.url, let date = visitStartedAt
+        {
+            finishedVisit = (url, date, nil)
+            recordFinishedVisit()
+        }
         didChange?()
+    }
+
+    private func recordFinishedVisit() {
+        guard let visit = finishedVisit, visit.url == committedURL, visit.url == view.url else { return }
+        let title = view.title ?? view.backForwardList.currentItem?.title ?? ""
+        guard title != visit.recordedTitle, !title.isEmpty || visit.recordedTitle == nil else { return }
+        finishedVisit?.recordedTitle = title
+        didFinishVisit?(visit.url, title, visit.date)
     }
 
     package func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -193,6 +251,10 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         let failure = error as NSError
         if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
         self.failure = error.localizedDescription
+        if WebKitConnection.isTLSFailure(failure) {
+            tlsFailureURL = (failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? requestedURL
+        }
+        answerMediaPermission(allowed: false)
         didChange?()
     }
 
@@ -203,6 +265,9 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     package func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        answerMediaPermission(allowed: false)
+        pageActionRevision = UUID()
+        documentRevision = UUID()
         failure = "The page stopped responding. Reload to try again."
         didChange?()
     }
@@ -238,6 +303,40 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void
     ) {
         present(WebKitDialog(frame: frame, message: prompt, kind: .text(defaultText ?? ""), finish: completionHandler))
+    }
+
+    package func webView(
+        _ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+        decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
+    ) {
+        guard canPresentMediaPermission?() == true, mediaPermission == nil,
+            let source = WebKitMediaPermission.label(origin),
+            let requester = WebKitMediaPermission.label(frame.securityOrigin)
+        else {
+            decisionHandler(.deny)
+            return
+        }
+        let device: String
+        switch type {
+        case .camera: device = "camera"
+        case .microphone: device = "microphone"
+        case .cameraAndMicrophone: device = "camera and microphone"
+        @unknown default:
+            decisionHandler(.deny)
+            return
+        }
+        let embedding = requester == source ? nil : source
+        mediaPermission = WebKitMediaPermission(
+            origin: requester, embeddingOrigin: embedding, device: device, decision: decisionHandler)
+        didChange?()
+    }
+
+    package func answerMediaPermission(_ id: UUID? = nil, allowed: Bool) {
+        guard let request = mediaPermission, id == nil || request.id == id else { return }
+        mediaPermission = nil
+        request.finish(allowed: allowed && canPresentMediaPermission?() == true)
+        didChange?()
     }
 
     private func present(_ request: WebKitDialog) {

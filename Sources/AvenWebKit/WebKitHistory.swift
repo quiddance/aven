@@ -1,0 +1,218 @@
+import AvenCore
+import Foundation
+import SQLite3
+
+package actor WebKitHistory {
+    private static let retentionInterval: TimeInterval = 90 * 24 * 60 * 60
+
+    private let directory: URL
+    private let now: @Sendable () -> Date
+    private var lastPruned: [UUID: Date] = [:]
+    private var connections: [UUID: HistoryDatabase] = [:]
+    private var clearedAt: [UUID: Date] = [:]
+
+    package init(directory: URL, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.directory = directory
+        self.now = now
+    }
+
+    package func record(_ url: URL, title: String, profile: UUID, visitedAt: Date) throws {
+        guard let destination = Self.destination(for: url),
+            visitedAt.timeIntervalSince1970.isFinite,
+            visitedAt >= cutoff,
+            clearedAt[profile].map({ visitedAt > $0 }) ?? true
+        else { return }
+        let database = try database(for: profile)
+        try pruneExpired(in: database, profile: profile)
+        try database.write(
+            """
+            INSERT INTO visit(url, title, visited) VALUES (?, ?, ?)
+            ON CONFLICT(url) DO UPDATE SET title = excluded.title, visited = excluded.visited
+            WHERE excluded.visited > visit.visited
+                OR (excluded.visited = visit.visited AND excluded.title != '')
+            """,
+            [
+                .text(destination.url.absoluteString),
+                .text(destination.hasSensitiveFields ? "" : String(title.prefix(2048))),
+                .number(visitedAt.timeIntervalSince1970),
+            ]
+        )
+    }
+
+    package func matches(
+        _ query: String, profile: UUID, limit: Int, offset: Int = 0
+    ) throws -> [HistoryMatch] {
+        guard query.utf8.count <= 8192, (1...101).contains(limit), offset >= 0 else { return [] }
+        let terms = query.split(whereSeparator: \.isWhitespace)
+        guard terms.count <= 32 else { return [] }
+        let (sql, values) = Self.lookup(terms: terms, limit: limit, offset: offset)
+        let database = try database(for: profile)
+        try pruneExpired(in: database, profile: profile)
+        let statement = try database.statement(sql, [.number(cutoff.timeIntervalSince1970)] + values)
+        defer { sqlite3_finalize(statement) }
+        var rows: [HistoryMatch] = []
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW {
+            if let url = sqlite3_column_text(statement, 0), let title = sqlite3_column_text(statement, 1),
+                let row = HistoryMatch(
+                    snapshot: [
+                        "url": String(cString: url), "title": String(cString: title),
+                        "visited": sqlite3_column_double(statement, 2),
+                    ]),
+                Self.historyAddress(row.url) == row.url
+            {
+                rows.append(row)
+            }
+            result = sqlite3_step(statement)
+        }
+        guard result == SQLITE_DONE else { throw database.error }
+        return rows
+    }
+
+    package func clear(profile: UUID) throws {
+        try database(for: profile).write("DELETE FROM visit")
+        clearedAt[profile] = now()
+    }
+
+    private var cutoff: Date { now().addingTimeInterval(-Self.retentionInterval) }
+
+    private func pruneExpired(in database: HistoryDatabase, profile: UUID) throws {
+        let date = now()
+        guard lastPruned[profile].map({ date.timeIntervalSince($0) >= 3600 }) ?? true else { return }
+        try database.write("DELETE FROM visit WHERE visited < ?", [.number(cutoff.timeIntervalSince1970)])
+        lastPruned[profile] = date
+    }
+
+    private func database(for profile: UUID) throws -> HistoryDatabase {
+        if let connection = connections[profile] { return connection }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(iOS)
+            var protectedDirectory = directory
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try protectedDirectory.setResourceValues(values)
+            try FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: directory.path)
+        #endif
+        let connection = try HistoryDatabase(url: directory.appendingPathComponent("\(profile.uuidString).sqlite"))
+        connections[profile] = connection
+        return connection
+    }
+
+    package static func historyAddress(_ url: URL) -> URL? { destination(for: url)?.url }
+
+    private static func destination(for url: URL) -> (url: URL, hasSensitiveFields: Bool)? {
+        guard url.absoluteString.utf8.count <= 16_384,
+            url.user == nil, url.password == nil, WebsiteProfile.host(of: url) != nil,
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        let sensitiveFields: Set<String> = [
+            "access_token", "api_key", "apikey", "auth", "auth_token", "authorization", "client_secret", "code",
+            "credential", "credentials", "id_token", "jwt", "otp", "pass", "passwd", "password", "refresh_token",
+            "secret", "session_token", "signature", "sig", "token",
+        ]
+        var hasSensitiveFields = parts.fragment != nil
+        if let items = parts.percentEncodedQueryItems {
+            let publicItems = items.filter {
+                let decoded = $0.name.removingPercentEncoding ?? $0.name
+                let name = decoded.lowercased().replacingOccurrences(of: "-", with: "_")
+                return !sensitiveFields.contains(name) && !name.hasSuffix("_token") && !name.hasSuffix("_signature")
+            }
+            if publicItems.count < items.count {
+                hasSensitiveFields = true
+                parts.percentEncodedQueryItems = publicItems.isEmpty ? nil : publicItems
+            }
+        }
+        parts.fragment = nil
+        return parts.url.map { ($0, hasSensitiveFields) }
+    }
+
+    private static func lookup(terms: [Substring], limit: Int, offset: Int) -> (String, [HistoryDatabase.Value]) {
+        let filters = terms.map { _ in "(instr(fold(title), ?) > 0 OR instr(fold(url), ?) > 0)" }
+        let condition = (["visited >= ?"] + filters).joined(separator: " AND ")
+        let sql =
+            "SELECT url, title, visited FROM visit WHERE " + condition + " ORDER BY visited DESC, url LIMIT ? OFFSET ?"
+        let values: [HistoryDatabase.Value] = terms.flatMap { term -> [HistoryDatabase.Value] in
+            let text = HistoryDatabase.fold(String(term))
+            return [.text(text), .text(text)]
+        }
+        return (sql, values + [.integer(limit), .integer(offset)])
+    }
+}
+
+private final class HistoryDatabase {
+    enum Value { case text(String), number(Double), integer(Int) }
+
+    private let handle: OpaquePointer
+    var error: CocoaError { CocoaError(.fileReadUnknown) }
+
+    init(url: URL) throws {
+        var connection: OpaquePointer?
+        let status = sqlite3_open_v2(
+            url.path, &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
+        guard status == SQLITE_OK, let connection else {
+            if let connection { sqlite3_close(connection) }
+            throw CocoaError(.fileReadUnknown)
+        }
+        handle = connection
+        do {
+            sqlite3_busy_timeout(handle, 1000)
+            guard
+                sqlite3_create_function_v2(
+                    handle, "fold", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil,
+                    { context, _, inputs in
+                        guard let value = inputs?[0], let text = sqlite3_value_text(value) else {
+                            sqlite3_result_null(context)
+                            return
+                        }
+                        let folded = HistoryDatabase.fold(String(cString: text))
+                        sqlite3_result_text(context, folded, -1, HistoryDatabase.transient)
+                    }, nil, nil, nil
+                ) == SQLITE_OK
+            else { throw error }
+            let schema = """
+                PRAGMA secure_delete = ON;
+                CREATE TABLE IF NOT EXISTS visit(url TEXT PRIMARY KEY, title TEXT NOT NULL, visited REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS visit_date ON visit(visited DESC, url);
+                """
+            guard sqlite3_exec(handle, schema, nil, nil, nil) == SQLITE_OK else { throw error }
+        } catch {
+            sqlite3_close(handle)
+            throw error
+        }
+    }
+
+    deinit { sqlite3_close(handle) }
+
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    func write(_ sql: String, _ values: [Value] = []) throws {
+        let statement = try statement(sql, values)
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    func statement(_ sql: String, _ values: [Value]) throws -> OpaquePointer {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw error }
+        for (offset, value) in values.enumerated() {
+            let index = Int32(offset + 1)
+            let result: Int32
+            switch value {
+            case .text(let text): result = sqlite3_bind_text(statement, index, text, -1, Self.transient)
+            case .number(let number): result = sqlite3_bind_double(statement, index, number)
+            case .integer(let number): result = sqlite3_bind_int64(statement, index, Int64(number))
+            }
+            guard result == SQLITE_OK else {
+                sqlite3_finalize(statement)
+                throw error
+            }
+        }
+        return statement
+    }
+}
