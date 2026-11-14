@@ -241,19 +241,28 @@ std::string NewPageInstanceID() {
 }
 #endif
 
-CefRefPtr<CefImage> AvenMenuMark(cef_color_t color) {
+CefRefPtr<CefImage> AvenMenuImage(cef_color_t color) {
   constexpr int size = aven::desktop::kAvenMenuMarkSize;
+  constexpr int width = size + 10;
   auto image = CefImage::CreateImage();
-  std::array<uint8_t, size * size * 4> pixels{};
-  for (size_t index = 0; index < aven::desktop::kAvenMenuMarkAlpha.size();
-       ++index) {
-    auto* pixel = &pixels[index * 4];
+  std::array<uint8_t, width * size * 4> pixels{};
+  const auto tint = [&](int x, int y, uint8_t alpha) {
+    auto* pixel = &pixels[(y * width + x) * 4];
     pixel[0] = CefColorGetR(color);
     pixel[1] = CefColorGetG(color);
     pixel[2] = CefColorGetB(color);
-    pixel[3] = aven::desktop::kAvenMenuMarkAlpha[index];
+    pixel[3] = alpha;
+  };
+  for (int y = 0; y < size; ++y) {
+    for (int x = 0; x < size; ++x)
+      tint(x, y, aven::desktop::kAvenMenuMarkAlpha[y * size + x]);
   }
-  image->AddBitmap(1.0f, size, size, CEF_COLOR_TYPE_RGBA_8888,
+  for (int x = 0; x < 7; ++x) {
+    const int y = size / 2 - 2 + std::min(x, 6 - x);
+    tint(size + 2 + x, y, 224);
+    tint(size + 2 + x, y + 1, 112);
+  }
+  image->AddBitmap(1.0f, width, size, CEF_COLOR_TYPE_RGBA_8888,
                    CEF_ALPHA_TYPE_POSTMULTIPLIED, pixels.data(), pixels.size());
   return image;
 }
@@ -2286,6 +2295,8 @@ class AvenWindow : public CefWindowDelegate,
       button->SetFontList("Sans, 16px");
       button->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
     }
+    for (const auto& button : {back_, forward_, reload_})
+      button->SetFontList("Sans, Medium 17px");
     location_ = Button(browser_toolbar_, kLocation, kSearchOrEnterURL);
     location_->SetFontList("Sans, 13px");
     location_->SetInsets({0, 10, 0, 10});
@@ -5557,7 +5568,7 @@ class AvenWindow : public CefWindowDelegate,
       StyleButton(button, background_.window, background_.foreground,
                   Blend(background_.window, background_.foreground, 0.42));
     app_menu_->SetImage(CEF_BUTTON_STATE_NORMAL,
-                        AvenMenuMark(background_.foreground));
+                        AvenMenuImage(background_.foreground));
     if (add_)
       StyleButton(add_, background_.sidebar, background_.secondary,
                   background_.secondary);
@@ -5684,7 +5695,7 @@ class AvenWindow : public CefWindowDelegate,
   void LayoutBrowserToolbar(int width, int left_sidebar_width) {
     constexpr int kInset = 6;
     constexpr int kButton = kSidebarButtonWidth;
-    constexpr int kLogoWidth = 36;
+    constexpr int kLogoWidth = 44;
     constexpr int kGap = 8;
     constexpr int kNavigationWidth = 3 * kButton;
     constexpr int kCenterHeight = appearance::kAddressHeight;
