@@ -889,6 +889,18 @@
                             ? { expanded in
                                 if expanded || !showsPresentation { setBottomChrome(expanded) }
                             } : nil,
+                        browserCommand: !showsPresentation && scenePhase == .active && store.selectedPage === page
+                            ? { command in
+                                guard !showsPresentation, scenePhase == .active, store.selectedPage === page else {
+                                    return
+                                }
+                                switch command {
+                                case .find: findInSelectedPage()
+                                case .openLocation: present(.edit)
+                                case .newTab: present(.new)
+                                default: break
+                                }
+                            } : nil,
                         select: { if store.space.selectedTabID != id { store.selectTab(id) } }
                     )
                     .id(id)
@@ -967,6 +979,7 @@
         let view: WKWebView
         let hidesAccessibility: Bool
         let chromeVisibility: ((Bool) -> Void)?
+        var browserCommand: ((BrowserCommand) -> Void)? = nil
         let select: () -> Void
 
         func makeCoordinator() -> TapObserver { TapObserver() }
@@ -977,8 +990,20 @@
         }
 
         func updateUIView(_ host: PageHost, context: Context) {
-            context.coordinator.select = select
+            let coordinator = context.coordinator
+            coordinator.select = select
+            coordinator.browserCommand = browserCommand
             host.hideAccessibility(hidesAccessibility)
+            if let browser = host.page as? WebKitBrowserView {
+                if browserCommand != nil, browser.superview === host {
+                    browser.bindBrowserCommands(to: coordinator) { [weak coordinator, weak host] command in
+                        guard let host, host.page.superview === host else { return }
+                        coordinator?.browserCommand?(command)
+                    }
+                } else {
+                    browser.unbindBrowserCommands(from: coordinator)
+                }
+            }
             if let chromeVisibility {
                 context.coordinator.chrome.attach(to: view, onVisibility: chromeVisibility)
             } else {
@@ -987,6 +1012,7 @@
         }
 
         static func dismantleUIView(_ host: PageHost, coordinator: TapObserver) {
+            (host.page as? WebKitBrowserView)?.unbindBrowserCommands(from: coordinator)
             host.page.removeGestureRecognizer(coordinator.recognizer)
             coordinator.chrome.detach()
             host.tearDown()
@@ -1056,6 +1082,7 @@
         }
 
         final class TapObserver: NSObject, UIGestureRecognizerDelegate {
+            var browserCommand: ((BrowserCommand) -> Void)?
             let chrome = WebKitScrollChromeObserver()
             var select: (() -> Void)?
             lazy var recognizer: UITapGestureRecognizer = {

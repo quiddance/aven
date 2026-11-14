@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Keyboard fixture</title>
+</head>
+<body>
+<main>
+  <h1>Keyboard focus fixture</h1>
+  <label>Page Note <input id="note" autocomplete="off"></label>
+  <p><label>Second Note <input id="second-note" autocomplete="off"></label></p>
+  <p id="focus">Page input idle</p>
+  <p id="composition">No composition received by page</p>
+  <p id="event">No combination received by page</p>
+  <p>Indigo glacier is a fictional specimen.</p>
+  <p>The recorded specimen is named Indigo glacier.</p>
+</main>
+<script>
+  const note = document.getElementById("note");
+  const next = document.getElementById("second-note");
+  const focus = document.getElementById("focus");
+  const composition = document.getElementById("composition");
+  note.addEventListener("focus", () => focus.textContent = "Page input focused");
+  note.addEventListener("blur", () => focus.textContent = "Page input idle");
+  next.addEventListener("focus", () => focus.textContent = "Second input focused");
+  next.addEventListener("blur", () => focus.textContent = "Page input idle");
+  document.addEventListener("compositionend", event => {
+    composition.textContent = "Composed “" + event.data + "”";
+  });
+  document.addEventListener("keydown", event => {
+    if (event.metaKey || event.key === "Escape") {
+      document.getElementById("event").textContent = "Page received " + event.key;
+    }
+  });
+</script>
+</body>
+</html>

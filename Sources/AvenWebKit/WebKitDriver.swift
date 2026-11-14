@@ -100,7 +100,11 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var finishedVisit: (url: URL, date: Date, recordedTitle: String?)?
 
     init(configuration: WKWebViewConfiguration, profile: UUID, downloads: WebKitDownloads) {
-        view = WKWebView(frame: .zero, configuration: configuration)
+        #if os(iOS)
+            view = WebKitBrowserView(frame: .zero, configuration: configuration)
+        #else
+            view = WKWebView(frame: .zero, configuration: configuration)
+        #endif
         self.profile = profile
         self.downloads = downloads
         super.init()
