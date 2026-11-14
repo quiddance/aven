@@ -69,6 +69,30 @@ public func commitWorkspaceProfileReplacement(
     }
 }
 
+@c(aven_core_workspace_acknowledge_profile_replacement)
+public func acknowledgeWorkspaceProfileReplacement(
+    _ handle: UnsafeMutableRawPointer?, _ source: OpaquePointer?, _ tab: UnsafePointer<CChar>?,
+    _ space: UnsafePointer<CChar>?, _ actualProfile: UnsafePointer<CChar>?,
+    _ pendingAddress: UnsafePointer<CChar>?, _ committedAddress: UnsafePointer<CChar>?,
+    _ title: UnsafePointer<CChar>?, _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
+    let result: WorkspaceStatus
+    do {
+        let pageTitle = title.flatMap(String.init(validatingCString:))
+        guard let handle, title == nil || pageTitle != nil else { throw WorkspaceStatus.invalid }
+        let request = try DesktopProfileReplacement(
+            tab: tab, space: space, profile: actualProfile, source: pendingAddress, destination: committedAddress)
+        let workspace = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+        try workspace.acknowledgeProfileReplacement(
+            request, from: source.map(DesktopRegularWindow.fromHandle), title: pageTitle ?? "")
+        result = .ok
+    } catch let failure {
+        result = failure as? WorkspaceStatus ?? .ioError
+    }
+    outcome(result, status: nil, error: error)
+    return result.rawValue
+}
+
 private func profileReplacementUUID(_ value: UnsafePointer<CChar>?) -> UUID? {
     value.flatMap(String.init(validatingCString:)).flatMap(UUID.init(uuidString:))
 }

@@ -2720,6 +2720,90 @@ void CheckProfileReplacement(const std::filesystem::path& root) {
               AVEN_WORKSPACE_UNSUPPORTED &&
           (row(replaced_id)->flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION),
       "Replacement intent survives relaunch without synthetic acknowledgement");
+
+  Child acknowledging(aven_core_regular_window_open(owner.get(), nullptr),
+                      aven_core_regular_window_close);
+  Check(
+      acknowledging &&
+          select(acknowledging, AVEN_WORKSPACE_SELECT_SPACE, other),
+      "The requesting window can leave the replacement's Space while loading");
+  Check(aven_core_workspace_set_website_profile(owner.get(), "redirect.example",
+                                                home.profile_id.c_str(),
+                                                nullptr) == AVEN_WORKSPACE_OK,
+        "Redirect policy can change before acknowledgement");
+  constexpr char kRedirect[] = "https://redirect.example/committed";
+  const auto acknowledge = [&](AvenCoreRegularWindowHandle window,
+                               const char* space, const char* profile,
+                               const char* pending, const char* committed,
+                               const char* title) {
+    char* message = nullptr;
+    const auto status = aven_core_workspace_acknowledge_profile_replacement(
+        owner.get(), window, replaced_id.c_str(), space, profile, pending,
+        committed, title, &message);
+    const String error(message, aven_core_dispose_string);
+    Check((status == AVEN_WORKSPACE_OK) == !error,
+          "Acknowledgement reports a typed result and owned error on failure");
+    return status;
+  };
+  const auto valid_window = acknowledging.get();
+  const auto ack = [&](const char* committed) {
+    return acknowledge(valid_window, home.id.c_str(), work.c_str(),
+                       kDestination, committed, "Committed title");
+  };
+  saved = Read(path);
+  Check(
+      ack(kRedirect) == AVEN_WORKSPACE_UNSUPPORTED &&
+          ack("https://name:secret@work.example/") ==
+              AVEN_WORKSPACE_UNSUPPORTED &&
+          ack("file:///tmp/not-a-page") == AVEN_WORKSPACE_UNSUPPORTED &&
+          acknowledge(valid_window, home.id.c_str(), home.profile_id.c_str(),
+                      kDestination, kDestination,
+                      nullptr) == AVEN_WORKSPACE_UNSUPPORTED &&
+          acknowledge(valid_window, home.id.c_str(), work.c_str(),
+                      "https://work.example/stale", kDestination,
+                      nullptr) == AVEN_WORKSPACE_INVALID &&
+          acknowledge(valid_window, other.c_str(), work.c_str(), kDestination,
+                      kDestination, nullptr) == AVEN_WORKSPACE_INVALID &&
+          acknowledge(outsider.get(), home.id.c_str(), work.c_str(),
+                      kDestination, kDestination,
+                      nullptr) == AVEN_WORKSPACE_INVALID &&
+          acknowledge(source.get(), home.id.c_str(), work.c_str(), kDestination,
+                      kDestination, nullptr) == AVEN_WORKSPACE_INVALID &&
+          row(replaced_id)->url == kDestination && Read(path) == saved,
+      "Wrong context, stale intent, or a forbidden redirect cannot "
+      "acknowledge");
+
+  Check(aven_core_workspace_set_website_profile(owner.get(), "redirect.example",
+                                                work.c_str(),
+                                                nullptr) == AVEN_WORKSPACE_OK,
+        "The committed redirect is now allowed in the verified profile");
+  saved = Read(path);
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  Check(ack(kRedirect) != AVEN_WORKSPACE_OK &&
+            (row(replaced_id)->flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION) &&
+            row(replaced_id)->url == kDestination && Read(backup) == saved,
+        "Failed acknowledgement save leaves the pending intent reusable");
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+  Check(
+      ack(kRedirect) == AVEN_WORKSPACE_OK &&
+          !(row(replaced_id)->flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION) &&
+          row(replaced_id)->profile_id == work &&
+          row(replaced_id)->url == kRedirect &&
+          row(replaced_id)->title == "Committed title",
+      "Exact successful acknowledgement saves the redirected address and title "
+      "once");
+  saved = Read(path);
+  Check(ack(kRedirect) == AVEN_WORKSPACE_INVALID && Read(path) == saved,
+        "A duplicate acknowledgement has no effect");
+  owner.reset();
+  owner = open(path);
+  Check(owner && row(replaced_id) && row(replaced_id)->url == kRedirect &&
+            row(replaced_id)->title == "Committed title" &&
+            !(row(replaced_id)->flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION),
+        "An acknowledged replacement restores its committed address and "
+        "cleared intent");
 }
 
 }  // namespace

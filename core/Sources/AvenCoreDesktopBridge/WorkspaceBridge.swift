@@ -571,6 +571,30 @@ final class DesktopWorkspace {
         }
     }
 
+    func acknowledgeProfileReplacement(
+        _ request: DesktopProfileReplacement, from child: DesktopRegularWindow?, title: String
+    ) throws {
+        guard child == nil || child?.owner === self else { throw WorkspaceStatus.invalid }
+        try mutate(in: child?.id ?? session.primaryWindowID) { workspace in
+            guard let position = workspace.tabLocation(request.tab),
+                workspace.spaces[position.space].id == request.space
+            else { throw WorkspaceStatus.invalid }
+            let tab = workspace.spaces[position.space].tabs[position.tab]
+            guard tab.pendingWebNavigation == true, tab.url.absoluteString == request.sourceAddress
+            else { throw WorkspaceStatus.invalid }
+            guard WebsiteProfile.host(of: request.destination) != nil,
+                navigationProfile(
+                    in: workspace, url: request.destination, contextProfile: request.profile, tab: request.tab)
+                    == .allowed
+            else { throw WorkspaceStatus.unsupported }
+            let committed = PageNavigationSnapshot(
+                url: request.destination, committedURL: request.destination, title: title, favicon: nil,
+                muted: tab.muted ?? false, loading: false, failed: false, history: nil)
+            guard workspace.updateNavigation(tab: request.tab, from: committed, isPrivate: false, restoreSession: false)
+            else { throw WorkspaceStatus.invalid }
+        }
+    }
+
     private func profileReplacementTarget(_ request: DesktopProfileReplacement, in workspace: Workspace) throws
         -> UUID
     {

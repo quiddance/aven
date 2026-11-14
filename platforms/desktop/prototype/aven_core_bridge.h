@@ -474,8 +474,7 @@ char* aven_core_workspace_prepare_profile_replacement(
 // Only after the host has the exact target context and source unload approval.
 // Rechecks current routing and saves once, replacing the tab in place with a
 // fresh UUID. Failure does not authorize retiring the source. The target row
-// keeps pending web intent through ordinary UPDATE_TAB. A dedicated native
-// acknowledgement for a successfully committed new document is still needed.
+// keeps pending web intent through ordinary UPDATE_TAB.
 // Free returned UUIDs and errors with aven_core_dispose_string.
 char* aven_core_workspace_commit_profile_replacement(
     AvenCoreWorkspaceHandle workspace,
@@ -487,6 +486,25 @@ char* aven_core_workspace_commit_profile_replacement(
     const char* destination_url,
     const char* verified_target_profile_uuid,
     int32_t* status,
+    char** error);
+
+// Call only for the exact new native page and a successful, non-error,
+// different-document primary main-frame commit in the supplied actual context.
+// The tab must still belong to the owning Space with its original saved
+// pending URL. The initiating window can now have another Space selected. Null
+// window means primary. The latest profile rule must permit the committed URL.
+// Clears the pending flag and saves the committed URL and optional title once.
+// Returns AvenCoreWorkspaceStatus and an owned error on failure. Release the
+// error with aven_core_dispose_string.
+int32_t aven_core_workspace_acknowledge_profile_replacement(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* tab_uuid,
+    const char* owning_space_uuid,
+    const char* actual_profile_uuid,
+    const char* expected_pending_url,
+    const char* committed_url,
+    const char* title,
     char** error);
 
 enum AvenCoreLinkPresentationDecision {
