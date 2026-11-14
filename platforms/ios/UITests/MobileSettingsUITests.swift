@@ -84,11 +84,19 @@ final class MobileSettingsUITests: XCTestCase {
         tap(app.buttons["Edit Profile"])
         replace(name, with: "Studio")
         tap(app.buttons["Save"])
+        XCTAssertTrue(app.navigationBars["Edit Profile"].waitForNonExistence(timeout: 8))
         XCTAssertTrue(profile.label.contains("Studio"), profile.label)
 
         let suggestions = app.switches["settings-search-suggestions"]
+        XCTAssertTrue(suggestions.waitForExistence(timeout: 8))
+        XCTAssertTrue(suggestions.isHittable)
         XCTAssertEqual(suggestions.value as? String, "1")
-        toggle(suggestions)
+        if #available(iOS 18.0, *) {
+            toggle(suggestions)
+        } else {
+            // iOS 17 exposes the entire labeled row as the switch element.
+            suggestions.coordinate(withNormalizedOffset: CGVector(dx: 0.875, dy: 0.5)).tap()
+        }
         XCTAssertEqual(suggestions.value as? String, "0")
         tap(app.buttons["Add Provider"])
         let providerName = app.textFields["settings-provider-name"]
