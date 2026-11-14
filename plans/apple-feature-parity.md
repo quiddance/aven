@@ -6,7 +6,7 @@ Use `6943bfd` on `codex/apple-platforms` as the code baseline and the macOS sect
 
 Aven uses the shared browser surface and AvenCore with Chromium on Mac and WebKit on iPhone and iPad. Both platforms keep their normal launch and packaging paths. A platform equivalent must preserve the user’s outcome, access and state guarantees. It may use different presentation or input. A blocked or unverified capability stays open in this plan. An exception to the parity goal needs the user’s explicit agreement.
 
-**Current implementation workstreams** Workspace organization, Space identity and theme, compact browsing controls, Downloads and Media, portable Workspace Data, browsing history, and Page Actions. Overall feature parity remains open.
+**Current implementation workstreams** Workspace organization, Space identity and theme, compact browsing controls, Downloads and Media, portable Workspace Data, browsing history, Page Actions, and General and Profiles Settings. Overall feature parity remains open.
 
 ## Acceptance and council scoring
 
@@ -89,3 +89,7 @@ The Mac regression suite passed 288 Swift tests. The signed client using Chromiu
 ## Mobile safe-area layout
 
 The [edge layout tests](../platforms/ios/UITests/MobileEdgesTests.swift) exercised the full-width toolbar and edge paint, collapse to hostname, the drawer, and real web buttons placed at viewport edges on iPhone. A low web input remained visible and typed correctly above the software keyboard. Landscape kept the live page clear of lateral device insets, and private browsing kept the browser banner legible over a light site. Regular iPad kept the address dock during scroll. During a real 11-inch iPad Pro window resize, the dock became compact bottom controls; native window buttons stayed clear of the live web content. The resized fixture’s edge buttons worked with the bar expanded and collapsed, and the drawer returned to the same live page. Collapsing now keeps a full 44-point hit region separate from the web viewport. These simulator runs used iOS 26.5. Physical devices and the iOS 17 deployment floor remain open.
+
+## General and Profiles Settings
+
+The [Settings workflows](../platforms/ios/UITests/MobileSettingsUITests.swift) passed on iPhone 17 Pro and regular-width 11-inch iPad Pro in iOS 26.5. General verified the hostname and credential-free full URL, changing the regular iPad dock side, and restarting with no tab selected while retaining the saved tab. Profiles verified protecting an in-use profile, creating and renaming another, isolating its search settings and custom provider, retaining changes across relaunch, and removing the unused profile. The [shared policy tests](../Tests/AvenCoreTests/MobileSettingsTests.swift) cover startup selection, profile references, permission to archive only unloaded tabs, and provider validation. Signed default-browser registration, keyboard commands, live-page auto-archive, and the remaining Mac Settings sections stay open.

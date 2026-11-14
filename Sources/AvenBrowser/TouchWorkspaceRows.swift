@@ -344,7 +344,7 @@
                         store.placeTab(id, at: target)
                     }
                 },
-                haptics: store.workspace.preferences?.tabDragHaptics ?? true)
+                haptics: store.preferences.tabDragHaptics)
         }
 
         @ViewBuilder private func tabMenu(_ tab: AvenTab) -> some View {

@@ -9,6 +9,7 @@
         @StateObject private var store = WebKitWorkspace()
         @Environment(\.dynamicTypeSize) private var typeSize
         @Environment(\.horizontalSizeClass) private var sizeClass
+        @Environment(\.layoutDirection) private var layoutDirection
         @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
         @State private var sidebarVisible = true
         @State private var compactSidebar = false
@@ -41,7 +42,7 @@
         }
 
         private enum Library: String, Identifiable {
-            case downloads, media, archive, history, searchSettings
+            case downloads, media, archive, history, settings, searchSettings
 
             var title: String {
                 switch self {
@@ -49,7 +50,7 @@
                 case .media: "Media"
                 case .archive: "Archived Tabs"
                 case .history: "History"
-                case .searchSettings: "Search Settings"
+                case .settings, .searchSettings: "Settings"
                 }
             }
             var id: Self { self }
@@ -87,7 +88,11 @@
 
         private var isCompact: Bool { UIDevice.current.userInterfaceIdiom == .phone || sizeClass == .compact }
         private var showDock: Bool { !isCompact && sidebarVisible }
-        private var dockPosition: SidebarPosition { .left }
+        private var dockPosition: SidebarPosition {
+            let side = store.sidebarPosition
+            if layoutDirection == .rightToLeft { return side == .left ? .right : .left }
+            return side
+        }
         private var showsPresentation: Bool {
             compactSidebar || command != nil || library != nil || workspacePanel != nil || article != nil
                 || migrationPresented || store.dialog != nil || store.pendingWorkspaceChange != nil
@@ -117,6 +122,7 @@
 
         public var body: some View {
             browserSheets
+                .task(id: scenePhase) { await archiveInactiveTabs() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background { store.selectedPage?.answerMediaPermission(allowed: false) }
                 }
@@ -149,22 +155,6 @@
                             MobilePageDialog(request: request, finish: store.dismissDialog).id(request.id)
                         }
                     }
-                }
-        }
-
-        private var browserChrome: some View {
-            browserViewport
-                .preferredColorScheme(store.isPrivate ? .dark : activeTheme.appearance.colorScheme)
-                .tint(.spaceAccent(gradient: activeTheme.gradient, tint: activeTint, scheme: systemScheme))
-                .onChange(of: isCompact) { _, compact in
-                    if !compact { compactSidebar = false }
-                    setBottomChrome(true)
-                }
-                .onChange(of: store.space.id) { _, _ in setBottomChrome(true) }
-                .onChange(of: store.space.selectedTabID) { _, _ in setBottomChrome(true) }
-                .onChange(of: store.selectedTab?.url) { _, _ in setBottomChrome(true) }
-                .onChange(of: showsPresentation) { _, showing in
-                    if showing { setBottomChrome(true) }
                 }
         }
 
@@ -202,24 +192,7 @@
                             command = nil; store.error = nil
                         })
                 }
-                .sheet(item: $library) { item in
-                    NavigationStack {
-                        Group {
-                            switch item {
-                            case .downloads:
-                                MobileDownloads(downloads: store.downloads, profiles: store.workspace.profiles)
-                            case .media:
-                                MobileDownloads(
-                                    downloads: store.downloads, profiles: store.workspace.profiles, mediaOnly: true)
-                            case .archive: archive
-                            case .history: MobileBrowsingHistory(store: store) { library = nil }
-                            case .searchSettings: MobileSearchSettings(store: store)
-                            }
-                        }
-                        .navigationTitle(item.title)
-                        .toolbar { Button("Done") { library = nil } }
-                    }
-                }
+                .sheet(item: $library, content: libraryView)
                 .sheet(isPresented: $migrationPresented) {
                     UIKitWorkspaceMigration(
                         workspace: store.workspace, recoveryFiles: store.recoveryWorkspaceFiles,
@@ -239,6 +212,22 @@
                     onCompletion: finishPageExport,
                     onCancellation: { pageExport = nil }
                 )
+        }
+
+        private var browserChrome: some View {
+            browserViewport
+                .preferredColorScheme(store.isPrivate ? .dark : activeTheme.appearance.colorScheme)
+                .tint(.spaceAccent(gradient: activeTheme.gradient, tint: activeTint, scheme: systemScheme))
+                .onChange(of: isCompact) { _, compact in
+                    if !compact { compactSidebar = false }
+                    setBottomChrome(true)
+                }
+                .onChange(of: store.space.id) { _, _ in setBottomChrome(true) }
+                .onChange(of: store.space.selectedTabID) { _, _ in setBottomChrome(true) }
+                .onChange(of: store.selectedTab?.url) { _, _ in setBottomChrome(true) }
+                .onChange(of: showsPresentation) { _, showing in
+                    if showing { setBottomChrome(true) }
+                }
         }
 
         private func finishPageExport(_ result: Result<URL, any Error>) {
@@ -323,11 +312,46 @@
             }
         }
 
+        private func archiveInactiveTabs() async {
+            guard scenePhase == ScenePhase.active else { return }
+            while !Task.isCancelled {
+                if !showsPresentation && drag.session == nil { store.archiveInactiveTabs() }
+                do { try await Task.sleep(for: .seconds(60)) } catch { break }
+            }
+        }
+
+        @ViewBuilder private func libraryView(_ item: Library) -> some View {
+            switch item {
+            case .settings, .searchSettings:
+                MobileSettings(
+                    store: store, dockAvailable: !isCompact, section: item == .searchSettings ? .profiles : nil,
+                    profile: item == .searchSettings ? store.commandProfileID(editingCurrent: true) : nil
+                ) { library = nil }
+            default:
+                NavigationStack {
+                    Group {
+                        switch item {
+                        case .downloads:
+                            MobileDownloads(downloads: store.downloads, profiles: store.workspace.profiles)
+                        case .media:
+                            MobileDownloads(
+                                downloads: store.downloads, profiles: store.workspace.profiles, mediaOnly: true)
+                        case .archive: archive
+                        case .history: MobileBrowsingHistory(store: store) { library = nil }
+                        case .settings, .searchSettings: EmptyView()
+                        }
+                    }
+                    .navigationTitle(item.title)
+                    .toolbar { Button("Done") { library = nil } }
+                }
+            }
+        }
+
         private var toolbar: some View {
             let wrapAddress = showDock || typeSize.isAccessibilitySize
             return VStack(spacing: 3) {
                 HStack(spacing: 0) {
-                    control("Sidebar", "sidebar.left") {
+                    control("Sidebar", !isCompact && dockPosition == .right ? "sidebar.right" : "sidebar.left") {
                         if isCompact { setCompactSidebar(true) } else { sidebarVisible.toggle() }
                     }
                     .accessibilityFocused($drawerFocus, equals: .open)
@@ -348,7 +372,10 @@
 
         private var address: some View {
             BrowserAddress(
-                address: store.selectedTab.map { CommandBarResult.displayAddress($0.url) },
+                address: store.selectedTab.map { tab in
+                    let url = NavigationInput.withoutCredentials(tab.url)
+                    return store.preferences.showFullURL ? url.absoluteString : url.host ?? url.absoluteString
+                },
                 insecure: pageInsecure,
                 edit: { present(.edit) }
             ) { EmptyView() }
@@ -377,6 +404,10 @@
                 }
                 if !store.isPrivate {
                     Button("History", systemImage: "clock") { showLibrary(.history) }.keyboardShortcut("y")
+                    Button("New Document", systemImage: "doc.badge.plus", action: store.openNewDocument)
+                    Button("Settings", systemImage: "gearshape") { showLibrary(.settings) }
+                        .keyboardShortcut(",")
+                        .accessibilityIdentifier("browser-settings")
                     Button("Search Settings", systemImage: "magnifyingglass") { showLibrary(.searchSettings) }
                     Button("Workspace Data", systemImage: "externaldrive") {
                         afterClosingSidebar { migrationPresented = true }
@@ -447,6 +478,7 @@
             Button("New Tab") { present(.new) }.keyboardShortcut("t")
             if !store.isPrivate {
                 Button("History") { showLibrary(.history) }.keyboardShortcut("y")
+                Button("Settings") { showLibrary(.settings) }.keyboardShortcut(",")
             }
             if store.selectedPage != nil {
                 Button("Find in Page", action: findInSelectedPage).keyboardShortcut("f")
@@ -615,7 +647,7 @@
                     return store.canPlace(id, at: target) ? (target, nil) : nil
                 },
                 commit: { id, target in store.placeTab(id, at: target, activate: true) },
-                haptics: store.workspace.preferences?.tabDragHaptics ?? true)
+                haptics: store.preferences.tabDragHaptics)
         }
 
         private func workspaceActions(fromManager: Bool = false) -> WorkspaceSidebarActions {

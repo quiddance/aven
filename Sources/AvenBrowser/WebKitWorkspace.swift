@@ -54,6 +54,7 @@
             history = WebKitHistory(directory: stateURL.deletingLastPathComponent().appendingPathComponent("History"))
             do {
                 workspace = try Workspace.load(from: stateURL, migrateURLCredentials: true)
+                workspace.applyMobileStartupSelection()
             } catch {
                 workspace = Workspace()
                 canSave = false
@@ -238,8 +239,7 @@
         }
 
         private func commandPreferences(editingCurrent: Bool) -> ProfilePreferences {
-            let profile = commandProfileID(editingCurrent: editingCurrent)
-            return workspace.profiles.first { $0.id == profile }?.preferences ?? ProfilePreferences()
+            profilePreferences(commandProfileID(editingCurrent: editingCurrent))
         }
 
         func historyMatches(_ query: String, profile: UUID, limit: Int, offset: Int = 0) async throws -> [HistoryMatch]
@@ -265,17 +265,103 @@
             return SearchSuggestions.address(query, preferences: profile.preferences ?? ProfilePreferences())
         }
 
-        func updateSearchPreferences(profile: UUID, engine: SearchEngine, suggestions: Bool) throws {
-            guard !isPrivate, canSave, let index = workspace.profiles.firstIndex(where: { $0.id == profile }) else {
-                throw CocoaError(.fileWriteNoPermission)
-            }
+        var preferences: BrowserPreferences {
+            (isPrivate ? regularWorkspace?.preferences : workspace.preferences) ?? BrowserPreferences()
+        }
+
+        var sidebarPosition: SidebarPosition {
+            (isPrivate ? regularWorkspace?.sidebarPosition : workspace.sidebarPosition) ?? .left
+        }
+
+        func updateGeneralPreferences(_ change: (inout BrowserPreferences) -> Void) throws {
             var updated = workspace
-            var preferences = updated.profiles[index].preferences ?? ProfilePreferences()
-            preferences.searchEngine = engine
-            preferences.suggestions = suggestions
-            updated.profiles[index].preferences = preferences
-            try updated.save(to: stateURL, includeSessionHistory: false)
-            workspace = updated
+            guard updated.updateBrowserPreferences(change) != nil else { throw SettingsError.invalidPreference }
+            try saveSettings(updated)
+        }
+
+        func setSidebarPosition(_ position: SidebarPosition) throws {
+            var updated = workspace
+            updated.sidebarPosition = position
+            try saveSettings(updated)
+        }
+
+        func profilePreferences(_ id: UUID) -> ProfilePreferences {
+            workspace.profiles.first { $0.id == id }?.preferences ?? ProfilePreferences()
+        }
+
+        func updateProfilePreferences(_ id: UUID, _ change: (inout ProfilePreferences) -> Void) throws {
+            var updated = workspace
+            guard updated.updateProfilePreferences(id, change) else { throw SettingsError.invalidPreference }
+            try saveSettings(updated)
+        }
+
+        func saveProfile(_ profile: UUID?, name: String, icon: String?) throws -> UUID {
+            var updated = workspace
+            let id: UUID
+            if let profile {
+                guard updated.editProfile(profile, name: name, icon: icon) else { throw SettingsError.invalidProfile }
+                id = profile
+            } else {
+                guard let created = updated.addProfile(name: name, icon: icon, isPrivate: isPrivate) else {
+                    throw SettingsError.invalidProfile
+                }
+                id = created.id
+            }
+            try saveSettings(updated)
+            return id
+        }
+
+        func removeProfile(_ id: UUID) throws {
+            var updated = workspace
+            guard updated.removeProfile(id, isImporting: false) else { throw SettingsError.profileInUse }
+            try saveSettings(updated)
+        }
+
+        func saveSearchProvider(_ id: UUID?, name: String, address: String, profile: UUID) throws {
+            let preferences = profilePreferences(profile)
+            guard let provider = preferences.validatedProvider(name, address: address, editing: id)
+            else { throw SettingsError.invalidSearchProvider }
+            var providers = preferences.searchProviders
+            if let id {
+                guard let index = providers.firstIndex(where: { $0.id == id }) else {
+                    throw SettingsError.invalidSearchProvider
+                }
+                providers[index] = provider
+            } else {
+                providers.append(provider)
+            }
+            try updateProfilePreferences(profile) { $0.searchProviders = providers }
+        }
+
+        func clearArchivedTabs(profile: UUID) throws {
+            guard workspace.profiles.contains(where: { $0.id == profile }) else { throw SettingsError.invalidProfile }
+            var updated = workspace
+            updated.clearArchivedTabs(profile: profile)
+            try saveSettings(updated)
+        }
+
+        func openNewDocument() {
+            guard let url = URL(string: profilePreferences(space.profileID).newDocument),
+                url.scheme == "https", url.host?.isEmpty == false, url.user == nil, url.password == nil
+            else { return }
+            openTab(url)
+        }
+
+        func archiveInactiveTabs(now: Date = Date()) {
+            guard !isPrivate, canSave else { return }
+            var updated = workspace
+            guard updated.archiveUnloadedTabs(now: now, loaded: Set(pages.keys)) else { return }
+            try? saveSettings(updated)
+        }
+
+        private func saveSettings(_ updated: Workspace) throws {
+            guard !isPrivate, canSave else { throw SettingsError.unavailable }
+            do {
+                try updated.save(to: stateURL, includeSessionHistory: false)
+                workspace = updated
+            } catch {
+                throw SettingsError.saveFailed
+            }
         }
 
         func commandProviders(editingCurrent: Bool) -> [SearchProvider] {

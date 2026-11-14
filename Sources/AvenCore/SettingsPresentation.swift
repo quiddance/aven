@@ -172,10 +172,11 @@ package struct TrafficRulesDraft {
 }
 
 extension ProfilePreferences {
-    package func hasSearchProvider(named name: String) -> Bool {
+    package func hasSearchProvider(named name: String, excluding id: UUID? = nil) -> Bool {
         searchProviders.contains {
-            $0.name.compare(BrowserEditorInput.name(name), options: [.caseInsensitive, .diacriticInsensitive])
-                == .orderedSame
+            $0.id != id
+                && $0.name.compare(BrowserEditorInput.name(name), options: [.caseInsensitive, .diacriticInsensitive])
+                    == .orderedSame
         }
     }
 }
