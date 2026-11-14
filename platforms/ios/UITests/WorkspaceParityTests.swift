@@ -53,7 +53,12 @@ final class WorkspaceParityTests: XCTestCase {
 
         folder.press(forDuration: 0.9)
         tap("Edit Folder", in: app)
-        enterName("Research", accept: "Save", app: app)
+        let folderName = app.textFields["workspace-name"]
+        XCTAssertTrue(folderName.waitForExistence(timeout: 5))
+        replaceText(folderName, with: "Research")
+        let folderEmoji = app.textFields["Folder Emoji"]
+        replaceText(folderEmoji, with: "🗂️")
+        tap("Save", in: app)
         app.terminate()
         app.launch()
         showSidebar(app)
@@ -61,6 +66,18 @@ final class WorkspaceParityTests: XCTestCase {
         XCTAssertTrue(projects.isSelected)
         let research = app.buttons["Folder Research"]
         XCTAssertTrue(research.waitForExistence(timeout: 5))
+        research.press(forDuration: 0.9)
+        tap("Edit Folder", in: app)
+        XCTAssertTrue(folderEmoji.waitForExistence(timeout: 5))
+        XCTAssertEqual(folderEmoji.value as? String, "🗂️")
+        tap("Cancel", in: app)
+        showSidebar(app)
+        tab.press(forDuration: 0.9)
+        tap("Move to Folder", in: app)
+        tap("Remove from Folder", in: app)
+        XCTAssertTrue(waitUntil { tab.frame.minX < research.frame.minX + 2 })
+        research.tap()
+        XCTAssertTrue(tab.isHittable, "A loose pin stays visible when the folder closes.")
         research.press(forDuration: 0.9)
         tap("Remove Folder, Keep Pins", in: app)
         XCTAssertFalse(research.exists)
