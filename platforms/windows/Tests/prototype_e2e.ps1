@@ -22,6 +22,9 @@ param(
     [switch]$RecentTabsOnly,
     [switch]$SettingsOnly,
     [switch]$WebsiteProfileSettingsOnly,
+    [switch]$TitleBarOnly,
+    [switch]$TitleBarCaptionClose,
+    [switch]$TitleBarCloseOnly,
     [switch]$SettingsAutomationOnly,
     [switch]$ArchiveOnly,
     [switch]$ArchiveAutomationOnly,
@@ -58,6 +61,7 @@ $report = [ordered]@{
     recent_tabs_enabled = $RecentTabsOnly.IsPresent
     settings_enabled = $SettingsOnly.IsPresent
     website_profile_settings_enabled = $WebsiteProfileSettingsOnly.IsPresent
+    title_bar_enabled = $TitleBarOnly.IsPresent
     settings_automation_only = $SettingsAutomationOnly.IsPresent
     archive_enabled = $ArchiveOnly.IsPresent
     archive_automation_only = $ArchiveAutomationOnly.IsPresent
@@ -974,7 +978,7 @@ public sealed class AvenTestDesktop : IDisposable {
     $window = Wait-BrowserWindow $process 'Aven window'
     $hwnd = if ($WebsiteProfileSettingsOnly -or ($SettingsOnly -and $SettingsAutomationOnly) -or ($ArchiveOnly -and $ArchiveAutomationOnly)) {
         [IntPtr]$window.Current.NativeWindowHandle
-    } elseif ($QuickViewOnly -and $TestQuickViewRail) {
+    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly) {
         $handle = [IntPtr]$window.Current.NativeWindowHandle
         Wait-For 'natural foreground ownership by the exact disposable Aven window' {
             [AvenTestDesktop]::OwnsExactForeground($handle, $process.Id)
@@ -1444,7 +1448,7 @@ public sealed class AvenTestDesktop : IDisposable {
         exit 0
     }
 
-    if ($SettingsOnly -or $WebsiteProfileSettingsOnly) {
+    if ($SettingsOnly -or $WebsiteProfileSettingsOnly -or $TitleBarOnly) {
         $buttonType = [Windows.Automation.ControlType]::Button
         function Find-SettingsWindow {
             $owner = [Windows.Automation.PropertyCondition]::new(
@@ -1484,6 +1488,100 @@ public sealed class AvenTestDesktop : IDisposable {
         function Open-SettingsMenu {
             Open-FooterMenu
             Invoke-MenuItem 'Settings'
+        }
+        if ($TitleBarOnly) {
+            function Title-Control([string]$Label) {
+                Wait-For "title control $Label" {
+                    $control = Find-Named $window $Label $buttonType
+                    if ($control -and !$control.Current.IsOffscreen) { $control }
+                }
+            }
+            function Click-TitleMenu {
+                if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) {
+                    throw 'Aven lost exact foreground before title menu input.'
+                }
+                Click-Element (Title-Control 'Aven Menu')
+            }
+            $labels = @('Aven Menu', 'Hide Sidebar', 'Back', 'Forward', 'Reload', 'Not secure, 127.0.0.1')
+            $rectangles = @($labels | ForEach-Object { (Title-Control $_).Current.BoundingRectangle })
+            for ($i = 1; $i -lt $rectangles.Count; $i++) {
+                if ($rectangles[$i].Left -lt $rectangles[$i - 1].Right -or
+                    [Math]::Abs($rectangles[$i].Top + $rectangles[$i].Height / 2 -
+                        ($rectangles[0].Top + $rectangles[0].Height / 2)) -gt 3) {
+                    throw 'Aven title controls are not in one ordered row.'
+                }
+            }
+            $page = Wait-For 'live renderer below title bar' {
+                $edit = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+                if ($edit -and !$edit.Current.IsOffscreen) { $edit }
+            }
+            $value = [Windows.Automation.ValuePattern]::Pattern
+            $page.GetCurrentPattern($value).SetValue('title-bar kept draft')
+            $sourceRequests = $fixture.RequestCount('/first')
+            if ($sourceRequests -ne 1) { throw 'Expected one original fixture request.' }
+            Save-Capture 'title-left-dock'
+            Click-TitleMenu
+            Wait-For 'anchored app menu' {
+                Find-AvenElement 'Close Window' ([Windows.Automation.ControlType]::MenuItem)
+            } | Out-Null
+            foreach ($item in @('New Tab', 'New Private Window', 'Spaces', 'Tabs',
+                    ('Settings' + [char]0x2026))) {
+                Wait-For "Aven menu item $item" {
+                    Find-AvenElement $item ([Windows.Automation.ControlType]::MenuItem)
+                } | Out-Null
+            }
+            Save-Capture 'title-menu'
+            if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) {
+                throw 'Aven lost exact foreground before menu dismissal.'
+            }
+            Press '{ESC}'
+            Wait-For 'app menu dismissed' {
+                !(Find-AvenElement 'Close Window' ([Windows.Automation.ControlType]::MenuItem))
+            } | Out-Null
+            if (!$TitleBarCloseOnly) {
+                Click-TitleMenu
+                Invoke-MenuItem ('Settings' + [char]0x2026)
+                $settings = Wait-For 'Settings from Aven menu' { Find-SettingsWindow }
+                Select-Setting $settings 'Right'
+                $close = Find-Named $settings 'Close Settings' $buttonType
+                $close.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Wait-For 'Settings closed' { !(Find-SettingsWindow) } | Out-Null
+                if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) {
+                    throw 'Aven did not regain exact foreground after Settings.'
+                }
+                $after = (Title-Control 'Not secure, 127.0.0.1').Current.BoundingRectangle
+                $rightNav = (Title-Control 'Reload').Current.BoundingRectangle
+                if ($after.Left -lt $rightNav.Right -or
+                    (Title-Control 'Hide Sidebar').Current.BoundingRectangle.Left -ne $rectangles[1].Left) {
+                    throw 'The title toggle moved off the left or the address overlapped navigation.'
+                }
+                Click-Element (Title-Control 'Not secure, 127.0.0.1')
+                Wait-CommandInput | Out-Null
+                Press '{ESC}'
+                Save-Capture 'title-right-dock'
+                $report.checks.Add('The title toggle stayed on the left after a dock change from Settings, and the address opened the command bar.')
+            }
+            Wait-For 'unchanged title-bar draft' {
+                $edit = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+                $edit -and $edit.GetCurrentPattern($value).Current.Value -eq 'title-bar kept draft'
+            } | Out-Null
+            if ($fixture.RequestCount('/first') -ne $sourceRequests) {
+                throw 'The title-bar interactions reloaded the live page.'
+            }
+            $report.checks.Add('The WinUI logo, toggle, navigation and address share the title row. The pointer opened the native flyout and Escape dismissed it.')
+            $report.checks.Add('The live Chromium draft and request count remained unchanged.')
+            if ($TitleBarCaptionClose) {
+                Request-WindowClose
+            } else {
+                Click-TitleMenu
+                Invoke-MenuItem 'Close Window'
+            }
+            Wait-ForExit 'the title-bar session'
+            $exitSource = if ($TitleBarCaptionClose) { 'Windows caption' } else { 'app menu' }
+            $report.checks.Add("The $exitSource close exited cleanly.")
+            $report.status = 'passed'
+            $exitCode = 0
+            exit 0
         }
         if ($WebsiteProfileSettingsOnly) {
             $editType = [Windows.Automation.ControlType]::Edit
@@ -1682,7 +1780,7 @@ public sealed class AvenTestDesktop : IDisposable {
             } | Out-Null
             Press '^,'
         }
-        $initialSidebar = Find-Named $window 'Hide Sidebar' ([Windows.Automation.ControlType]::Button)
+        $initialSidebar = Find-Named $window 'Sidebar'
         if (!$initialSidebar) { throw 'Could not locate original sidebar.' }
         $initialSidebarX = $initialSidebar.Current.BoundingRectangle.X
         if (!(Find-Named $window 'Not secure, 127.0.0.1' $buttonType)) { throw 'Default address does not show the hostname.' }
@@ -1692,7 +1790,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Test-Switch $settings 'Show full URL in the address bar' $true -Change
         Select-Setting $settings 'Right'
         Wait-For 'sidebar docked to the right' {
-            $sidebar = Find-Named $window 'Hide Sidebar' ([Windows.Automation.ControlType]::Button)
+            $sidebar = Find-Named $window 'Sidebar'
             $sidebar -and $sidebar.Current.BoundingRectangle.X -gt ($initialSidebarX + 100)
         } | Out-Null
         Wait-For 'address bar showing complete live URL' {

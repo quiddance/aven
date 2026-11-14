@@ -47,6 +47,7 @@
     <ClInclude Include="BrowserBackground.h" />
     <ClInclude Include="CommandBar.h" />
     <ClInclude Include="CommandScrim.h" />
+    <ClInclude Include="TitleBar.h" />
     <ClInclude Include="PageFindBar.h" />
     <ClInclude Include="QuickView.h" />
     <ClInclude Include="PrivateWindow.h" />

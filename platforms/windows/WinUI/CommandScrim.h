@@ -9,7 +9,7 @@
 
 namespace aven::winui {
 
-inline constexpr int kCaptionHeight = 32;
+inline constexpr int kCaptionHeight = 40;
 
 // Keep the nonactivating dimmer smaller than the owner caption and under the
 // WinUI panel. A window-sized XAML popup can obscure Chromium after resizing.

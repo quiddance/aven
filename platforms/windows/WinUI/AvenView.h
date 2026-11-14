@@ -21,6 +21,7 @@
 #include "SpacePicker.h"
 #include "SplitBoard.h"
 #include "TabSidebar.h"
+#include "TitleBar.h"
 
 namespace aven::winui {
 
@@ -30,6 +31,7 @@ class AvenView {
       : callbacks_(callbacks),
         native_(native != nullptr),
         address_(background_.style()),
+        title_bar_(background_.style()),
         split_board_(background_.style()),
         tabs_(background_.style(),
               [this](Action action, size_t index) { Perform(action, index); }),
@@ -104,11 +106,6 @@ class AvenView {
     using Windows::System::VirtualKeyModifiers;
     const auto& style = background_.style();
 
-    title_bar_.Background(style.clear());
-    title_bar_.Height(kCaptionHeight);
-    title_bar_.VerticalAlignment(VerticalAlignment::Top);
-    root_.Children().Append(title_bar_);
-
     empty_.Spacing(16);
     empty_.HorizontalAlignment(HorizontalAlignment::Center);
     empty_.VerticalAlignment(VerticalAlignment::Center);
@@ -135,18 +132,12 @@ class AvenView {
     sidebar_.HorizontalAlignment(HorizontalAlignment::Left);
     Name(sidebar_, L"Sidebar");
     sidebar_.Padding({0, 0, appearance::kSidebarDividerWidth, 0});
-    for (int index = 0; index < 5; ++index) {
+    for (int index = 0; index < 3; ++index) {
       RowDefinition row;
-      row.Height(index == 3 ? GridLength{1, GridUnitType::Star}
+      row.Height(index == 1 ? GridLength{1, GridUnitType::Star}
                             : GridLength{0, GridUnitType::Auto});
       sidebar_.RowDefinitions().Append(row);
     }
-    header_.Height(appearance::kSidebarHeaderHeight);
-    header_.Margin({6, appearance::kSidebarHeaderTopInset, 6, 0});
-    header_.ColumnDefinitions().Append(ColumnDefinition());
-    ColumnDefinition nav_column;
-    nav_column.Width({0, GridUnitType::Auto});
-    header_.ColumnDefinitions().Append(nav_column);
     sidebar_toggle_ = style.MakeButton(L"Hide Sidebar", true);
     sidebar_toggle_.HorizontalAlignment(HorizontalAlignment::Left);
     sidebar_toggle_.VerticalAlignment(VerticalAlignment::Center);
@@ -172,27 +163,15 @@ class AvenView {
     add_side(L"Move Sidebar Left", desktop::SidebarPosition::kLeft);
     add_side(L"Move Sidebar Right", desktop::SidebarPosition::kRight);
     sidebar_toggle_.ContextFlyout(position);
-    header_.Children().Append(sidebar_toggle_);
-    StackPanel navigation;
-    navigation.Orientation(Orientation::Horizontal);
-    navigation.VerticalAlignment(VerticalAlignment::Center);
-    navigation.Spacing(6.5);
     back_ = NavigationButton(L"Back", L"\uE72B", Action::kBack);
     forward_ = NavigationButton(L"Forward", L"\uE72A", Action::kForward);
     reload_ = NavigationButton(L"Reload", L"\uE72C", Action::kReload);
-    navigation.Children().Append(back_);
-    navigation.Children().Append(forward_);
-    navigation.Children().Append(reload_);
-    Grid::SetColumn(navigation, 1);
-    header_.Children().Append(navigation);
-    sidebar_.Children().Append(header_);
-
-    const auto address_root = address_.Root();
-    address_root.Margin({6, 0, 6, 0});
     address_.Control().Click(
         [this](auto&&, auto&&) { Perform(Action::kLocation); });
-    Grid::SetRow(address_root, 1);
-    sidebar_.Children().Append(address_root);
+    title_bar_.SetControls({sidebar_toggle_, back_, forward_, reload_},
+                           address_);
+    title_bar_.new_tab = [this] { Perform(Action::kNewTab); };
+    title_bar_.close_window = [this] { Perform(Action::kCloseWindow); };
 
     add_ = style.MakeButton(L"New Tab");
     add_.Height(36);
@@ -209,16 +188,16 @@ class AvenView {
     new_label.Children().Append(new_text);
     add_.Content(new_label);
     add_.Click([this](auto&&, auto&&) { Perform(Action::kNewTab); });
-    Grid::SetRow(add_, 2);
+    Grid::SetRow(add_, 0);
     sidebar_.Children().Append(add_);
 
     const auto tab_root = tabs_.Root();
     tab_root.Margin({8, 0, 8, 0});
-    Grid::SetRow(tab_root, 3);
+    Grid::SetRow(tab_root, 1);
     sidebar_.Children().Append(tab_root);
     const auto workspace_tabs = spaces_.Root();
     workspace_tabs.Margin({8, 8, 8, 0});
-    Grid::SetRow(workspace_tabs, 3);
+    Grid::SetRow(workspace_tabs, 1);
     sidebar_.Children().Append(workspace_tabs);
 
     footer_.MinHeight(appearance::kSidebarFooterReservedHeight);
@@ -227,7 +206,7 @@ class AvenView {
     } else {
       footer_.Child(space_picker_.Control());
     }
-    Grid::SetRow(footer_, 4);
+    Grid::SetRow(footer_, 2);
     sidebar_.Children().Append(footer_);
     browsing_.Children().Append(sidebar_);
 
@@ -237,6 +216,7 @@ class AvenView {
     browsing_.Children().Append(divider_);
 
     root_.Children().Append(browsing_);
+    root_.Children().Append(title_bar_.Root());
     root_.Children().Append(library_.Root());
     root_.Children().Append(command_bar_.Root());
     root_.Children().Append(space_editor_.Root());
@@ -321,7 +301,7 @@ class AvenView {
   }
 
   Grid Root() const { return root_; }
-  Border TitleBar() const { return title_bar_; }
+  Grid TitleBar() const { return title_bar_.Root(); }
   Windows::UI::Color CaptionForeground() const {
     return background_.caption_foreground();
   }
@@ -330,6 +310,7 @@ class AvenView {
 
   void ApplyTheme() {
     background_.Apply(root_, sidebar_, native_);
+    title_bar_.ApplyTheme(CaptionForeground());
     command_bar_.ApplyTheme(background_.command_surface());
     find_bar_.ApplyTheme(background_.command_surface());
     downloads_.ApplyTheme(background_.command_surface());
@@ -348,6 +329,7 @@ class AvenView {
 
   void BindSettings(void* context, void (*open)(void*)) {
     auto show = [context, open] { open(context); };
+    title_bar_.settings = show;
     spaces_.BindSettings(show);
     Microsoft::UI::Xaml::Input::KeyboardAccelerator shortcut;
     shortcut.Key(static_cast<Windows::System::VirtualKey>(VK_OEM_COMMA));
@@ -369,6 +351,7 @@ class AvenView {
 
   void BindPrivate(void* context, void (*open)(void*)) {
     const auto show = [context, open] { open(context); };
+    title_bar_.private_window = show;
     spaces_.BindPrivate(show);
     Input::KeyboardAccelerator shortcut;
     shortcut.Key(Windows::System::VirtualKey::N);
@@ -425,6 +408,7 @@ class AvenView {
         !recent_tabs_.Open(root_.XamlRoot(), recent_context_, recent_action_))
       return false;
     SetBrowsingInputBlocked(true);
+    LayoutPage();
     return true;
   }
 
@@ -438,9 +422,11 @@ class AvenView {
     recent_tabs_.Close();
     SetBrowsingInputBlocked(command_bar_.presented() || editing_presented_ ||
                             quick_view_.open());
+    LayoutPage();
   }
 
   void Deactivate() {
+    title_bar_.Dismiss();
     if (recent_tabs_.open() && recent_action_)
       recent_action_(recent_context_, RecentTabsAction::kCancel, "");
     ResetReveal();
@@ -461,6 +447,7 @@ class AvenView {
     if (const auto window =
             quick_view_.Open(context, close, source, external_actions)) {
       SetBrowsingInputBlocked(true);
+      LayoutPage();
       return window;
     }
     return nullptr;
@@ -486,6 +473,7 @@ class AvenView {
     if (quick_view_.open()) {
       quick_view_.Close();
       SetBrowsingInputBlocked(command_bar_.presented() || editing_presented_);
+      LayoutPage();
     }
   }
 
@@ -540,8 +528,9 @@ class AvenView {
     Name(reload_, reload_label);
     ToolTipService::SetToolTip(reload_, box_value(reload_label));
     reload_.Content(Glyph(loading ? L"\uE711" : L"\uE72C"));
-    if (!spaces_.active())
+    if (!spaces_.active()) {
       tabs_.Update(tabs, count);
+    }
     has_page_ = has_page;
     LayoutPage();
   }
@@ -551,6 +540,44 @@ class AvenView {
       return;
     const std::span<const SidebarRowDisplay> display(rows, count);
     spaces_.Update(display);
+    menu_workspace_ = true;
+    title_bar_.spaces.clear();
+    title_bar_.tabs.clear();
+    const auto add_tab = [this](const char* id, const wchar_t* title,
+                                bool selected) {
+      title_bar_.tabs.push_back({title, selected, [this, id = std::string(id)] {
+                                   callbacks_.workspace_action(
+                                       callbacks_.context,
+                                       WorkspaceCommand::kSelectTab, id.c_str(),
+                                       L"");
+                                 }});
+    };
+    for (const auto& row : display) {
+      switch (row.kind) {
+        case SidebarRowKind::kSpace:
+          title_bar_.spaces.push_back(
+              {row.title, row.selected, [this, id = std::string(row.id)] {
+                 callbacks_.workspace_action(callbacks_.context,
+                                             WorkspaceCommand::kSelectSpace,
+                                             id.c_str(), L"");
+               }});
+          break;
+        case SidebarRowKind::kEssential:
+        case SidebarRowKind::kPin:
+        case SidebarRowKind::kFolderTab:
+        case SidebarRowKind::kRegular:
+          add_tab(row.id, row.title, row.selected);
+          break;
+        case SidebarRowKind::kSplit:
+          for (size_t i = 0; i < row.split_pane_count; ++i) {
+            const auto& pane = row.split_panes[i];
+            add_tab(pane.id, pane.title, pane.selected);
+          }
+          break;
+        default:
+          break;
+      }
+    }
     const bool active = spaces_.active();
     add_.Visibility(active ? Visibility::Collapsed : Visibility::Visible);
     tabs_.Root().Visibility(active ? Visibility::Collapsed
@@ -584,6 +611,17 @@ class AvenView {
                        void* context,
                        SplitTabAction action) {
     tabs_.UpdateSplits(tabs, count, groups, group_count, context, action);
+    if (!menu_workspace_) {
+      title_bar_.tabs.clear();
+      for (const auto& tab : std::span(tabs, count)) {
+        if (action && tab.id) {
+          title_bar_.tabs.push_back(
+              {tab.title, tab.selected, [context, action, id = tab.id] {
+                 action(context, Action::kSelect, id);
+               }});
+        }
+      }
+    }
   }
 
   void UpdateSpacePicker(const SidebarRowDisplay* rows,
@@ -592,6 +630,18 @@ class AvenView {
                          SelectSpaceFromPicker select) {
     space_picker_.Update(std::span<const SidebarRowDisplay>(rows, count),
                          context, select);
+    if (!menu_workspace_) {
+      title_bar_.spaces.clear();
+      for (const auto& row : std::span(rows, count)) {
+        if (row.kind == SidebarRowKind::kSpace && select) {
+          title_bar_.spaces.push_back(
+              {row.title, row.selected,
+               [context, select, id = std::string(row.id)] {
+                 select(context, id.c_str());
+               }});
+        }
+      }
+    }
   }
 
   void FocusEmptyPage() {
@@ -692,7 +742,7 @@ class AvenView {
       const double outer = SidebarWidth();
       const bool over_divider =
           edge >= outer - appearance::kSidebarDividerWidth && edge < outer &&
-          y >= (native_ ? kCaptionHeight : 0) && y < height_;
+          y >= title_height_ && y < height_;
       if (over_divider && began_press) {
         resizing_ = true;
         resize_origin_ = edge;
@@ -710,7 +760,7 @@ class AvenView {
       return;
     }
     const double corridor = store_.sidebar_revealed() ? SidebarWidth() : 8;
-    ScheduleReveal(edge >= -24 && edge < corridor && y >= -8 &&
+    ScheduleReveal(edge >= -24 && edge < corridor && y >= title_height_ &&
                    y < height_ + 8);
     const auto now = std::chrono::steady_clock::now();
     if (pending_reveal_ != std::chrono::steady_clock::time_point{} &&
@@ -734,7 +784,9 @@ class AvenView {
              : Thickness{appearance::kSidebarDividerWidth, 0, 0, 0});
     sidebar_.HorizontalAlignment(left ? HorizontalAlignment::Left
                                       : HorizontalAlignment::Right);
-    sidebar_.Margin({0, !left && native_ ? double(kCaptionHeight) : 0, 0, 0});
+    sidebar_.Margin({0, title_height_, 0, 0});
+    title_bar_.Layout(width, left_caption_inset_, caption_inset_, title_height_,
+                      left && store_.sidebar_visible() ? sidebar_width : 0);
     sidebar_.Visibility(shown ? Visibility::Visible : Visibility::Collapsed);
     spaces_.SetLeft(left);
     downloads_.SetLeft(left);
@@ -748,9 +800,8 @@ class AvenView {
                                       : HorizontalAlignment::Right);
     const double divider_position =
         std::max(0.0, sidebar_width - appearance::kSidebarDividerWidth);
-    divider_.Margin(left ? Thickness{divider_position, 0, 0, 0}
-                         : Thickness{0, native_ ? double(kCaptionHeight) : 0,
-                                     divider_position, 0});
+    divider_.Margin(left ? Thickness{divider_position, title_height_, 0, 0}
+                         : Thickness{0, title_height_, divider_position, 0});
     divider_.Visibility(store_.sidebar_visible() ? Visibility::Visible
                                                  : Visibility::Collapsed);
     command_bar_.Resize(width, height);
@@ -760,7 +811,12 @@ class AvenView {
   }
 
   std::vector<FrameworkElement> TitleControls() const {
-    return {sidebar_toggle_, back_, forward_, reload_};
+    return title_bar_.Controls();
+  }
+
+  void SetCaptionMetrics(double left, double height) {
+    left_caption_inset_ = left;
+    title_height_ = std::max(double(kCaptionHeight), height);
   }
 
  private:
@@ -836,8 +892,9 @@ class AvenView {
     const bool left = LeftSidebar();
     const bool pinned = store_.sidebar_visible();
     const double inset = pinned ? SidebarWidth() : 0;
-    // Windows reserves the caption-button strip above the browser HWND.
-    const double top = native_ ? kCaptionHeight : 0;
+    const double top = title_height_;
+    title_bar_.SetBlocked(!CanShowRecentTabs() || recent_tabs_.open() ||
+                          library_.open());
     library_.Layout(width_, top);
     find_bar_.Layout(left ? inset : 0, left ? width_ : width_ - inset, height_);
     empty_.Visibility(has_page_ ? Visibility::Collapsed : Visibility::Visible);
@@ -902,15 +959,17 @@ class AvenView {
 
   const UiCallbacks& callbacks_;
   bool native_;
+  bool menu_workspace_ = false;
   bool naming_presented_ = false;
   bool editing_presented_ = false;
   bool editing_covers_page_ = false;
   desktop::AvenStore store_;
   BrowserBackground background_;
-  Grid root_, browsing_, sidebar_, header_;
-  Border title_bar_, divider_;
+  Grid root_, browsing_, sidebar_;
+  Border divider_;
   Border footer_;
   AddressBar address_;
+  BrowserTitleBar title_bar_;
   SplitBoard split_board_;
   TabSidebar tabs_;
   DownloadViews downloads_;
@@ -932,6 +991,8 @@ class AvenView {
   double width_ = 0;
   double height_ = 0;
   double caption_inset_ = 0;
+  double left_caption_inset_ = 0;
+  double title_height_ = kCaptionHeight;
   double resize_origin_ = 0;
   double resize_start_ = 0;
   bool has_page_ = false;

@@ -147,10 +147,29 @@ class AvenWindow {
       native_ = Microsoft::UI::Xaml::Window();
       check_hresult(native_.as<::IWindowNative>()->get_WindowHandle(&hwnd_));
       native_.Title(L"Aven");
-      native_.ExtendsContentIntoTitleBar(true);
+      custom_title_bar_ = Microsoft::UI::Windowing::AppWindowTitleBar::
+          IsCustomizationSupported();
+      if (custom_title_bar_) {
+        try {
+          using namespace Microsoft::UI::Input;
+          title_input_ = InputNonClientPointerSource::GetForWindowId(
+              native_.AppWindow().Id());
+          custom_title_bar_ = title_input_ != nullptr;
+          if (custom_title_bar_)
+            native_.ExtendsContentIntoTitleBar(true);
+        } catch (const hresult_error&) {
+          UseSystemTitleBar();
+        }
+      }
       Build();
       native_.Content(view_->Root());
-      native_.SetTitleBar(view_->TitleBar());
+      if (custom_title_bar_) {
+        try {
+          native_.SetTitleBar(view_->TitleBar());
+        } catch (const hresult_error&) {
+          UseSystemTitleBar();
+        }
+      }
       SetWindowSubclass(hwnd_, WindowSubclass, 1,
                         reinterpret_cast<DWORD_PTR>(this));
       if (callbacks_.clip_page)
@@ -708,7 +727,7 @@ class AvenWindow {
     if (!view_)
       return;
     view_->ApplyTheme();
-    if (!native_)
+    if (!custom_title_bar_)
       return;
     auto title = native_.AppWindow().TitleBar();
     const auto foreground = view_->CaptionForeground();
@@ -733,13 +752,20 @@ class AvenWindow {
       site_.MoveInZOrderAtBottom();
     }
     const double scale = Scale();
-    const double caption_inset =
-        native_ ? native_.AppWindow().TitleBar().RightInset() / scale : 0;
-    view_->Resize(rect.right / scale, rect.bottom / scale, caption_inset);
+    if (custom_title_bar_) {
+      const auto title = native_.AppWindow().TitleBar();
+      view_->SetCaptionMetrics(title.LeftInset() / scale,
+                               title.Height() / scale);
+      view_->Resize(rect.right / scale, rect.bottom / scale,
+                    title.RightInset() / scale);
+    } else {
+      view_->SetCaptionMetrics(0, 0);
+      view_->Resize(rect.right / scale, rect.bottom / scale, 0);
+    }
   }
 
   void UpdateTitleBarRegions() {
-    if (!native_ || !hwnd_ || !view_ || !view_->Root().XamlRoot())
+    if (!custom_title_bar_ || !hwnd_ || !view_ || !view_->Root().XamlRoot())
       return;
     using namespace Microsoft::UI::Input;
     std::vector<Windows::Graphics::RectInt32> next;
@@ -752,18 +778,32 @@ class AvenWindow {
           control.TransformToVisual(view_->Root())
               .TransformBounds({0, 0, static_cast<float>(control.ActualWidth()),
                                 static_cast<float>(control.ActualHeight())});
-      const auto pixels = [scale](double value) {
-        return static_cast<int>(std::round(value * scale));
-      };
-      next.push_back({pixels(bounds.X), pixels(bounds.Y), pixels(bounds.Width),
-                      pixels(bounds.Height)});
+      const int left = static_cast<int>(std::floor(bounds.X * scale));
+      const int top = static_cast<int>(std::floor(bounds.Y * scale));
+      next.push_back(
+          {left, top,
+           static_cast<int>(std::ceil((bounds.X + bounds.Width) * scale)) -
+               left,
+           static_cast<int>(std::ceil((bounds.Y + bounds.Height) * scale)) -
+               top});
     }
     if (next == title_regions_)
       return;
     title_regions_ = std::move(next);
-    const auto source =
-        InputNonClientPointerSource::GetForWindowId(native_.AppWindow().Id());
-    source.SetRegionRects(NonClientRegionKind::Passthrough, title_regions_);
+    try {
+      title_input_.SetRegionRects(NonClientRegionKind::Passthrough,
+                                  title_regions_);
+    } catch (const hresult_error&) {
+      UseSystemTitleBar();
+      Resize();
+    }
+  }
+
+  void UseSystemTitleBar() {
+    custom_title_bar_ = false;
+    title_input_ = nullptr;
+    title_regions_.clear();
+    native_.ExtendsContentIntoTitleBar(false);
   }
 
   static LRESULT CALLBACK WindowSubclass(HWND hwnd,
@@ -860,6 +900,8 @@ class AvenWindow {
   winui::SettingsWindow settings_;
   ContentDialog unload_dialog_{nullptr};
   std::vector<Windows::Graphics::RectInt32> title_regions_;
+  Microsoft::UI::Input::InputNonClientPointerSource title_input_{nullptr};
+  bool custom_title_bar_ = false;
   event_token theme_changed_{}, layout_updated_{};
   UINT_PTR sidebar_pointer_timer_ = 0;
   bool island_initialized_ = false;
