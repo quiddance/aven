@@ -30,6 +30,8 @@ Aven uses the shared browser surface and AvenCore with Chromium on Mac and WebKi
 
 Shared seams to retain are `SpaceEditorDraft`, `Workspace.editSpace`, `SpaceTheme` and `SpaceGradient` for validation and identity; `SidebarRows`, `EssentialsLayout`, `TabTransfer`, `TabGrouping`, and the existing folder and split commands for placement. Share the incumbent controls, arrangement, and motion through AvenBrowser. Keep touch tracking, AppKit events, modal placement, native text editing, and backdrop composition in their platform hosts where necessary. Test preview and commit against the same stable tab/Space/folder identities. Use the actual core transfer result and recheck the advertised before-anchor where it matters. Stage grouping on a workspace copy so failed placement cannot leave a half-created folder. Retain Mac behavior while extending it to WebKit.
 
+The narrow iPhone 17 Pro Space Manager test held a drag at the right edge until the offscreen Research column arrived, created a folder by dropping onto its pin, and selected the moved tab in Research. [Workspace simulator tests](../platforms/ios/UITests/WorkspaceParityTests.swift)
+
 ## Remaining workstreams
 
 | Workstream | Pending user-action coverage |

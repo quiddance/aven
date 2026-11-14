@@ -164,7 +164,6 @@ final class WorkspaceParityTests: XCTestCase {
         let start = app.webViews.buttons["Open another page shortly"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         start.tap()
-        let mustNavigateAfterPrompt = Date().addingTimeInterval(18)
 
         func propose(_ title: String) {
             showSidebar(app)
@@ -175,9 +174,11 @@ final class WorkspaceParityTests: XCTestCase {
         }
 
         propose("Pending navigation")
-        XCTAssertLessThan(Date(), mustNavigateAfterPrompt)
-        // The alert is native and the browser drawer intentionally hides the backing web content.
-        RunLoop.current.run(until: mustNavigateAfterPrompt)
+        XCTAssertTrue(
+            app.alerts.firstMatch.staticTexts.containing(
+                NSPredicate(format: "label CONTAINS %@", "Pending navigation")
+            ).firstMatch.exists)
+        XCTAssertTrue(app.buttons["Second page"].waitForExistence(timeout: 30))
         app.alerts.firstMatch.buttons["Move Tab"].tap()
         XCTAssertTrue(app.alerts["Confirmation Expired"].waitForExistence(timeout: 5))
         app.alerts["Confirmation Expired"].buttons["OK"].tap()
@@ -202,13 +203,12 @@ final class WorkspaceParityTests: XCTestCase {
         let start = app.webViews.buttons["Open another page shortly"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         start.tap()
-        let mustNavigateAfterPrompt = Date().addingTimeInterval(18)
         showSidebar(app)
         tap("Clear Tabs in Personal", in: app)
         let confirmation = app.alerts.firstMatch
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
-        XCTAssertLessThan(Date(), mustNavigateAfterPrompt)
-        RunLoop.current.run(until: mustNavigateAfterPrompt)
+        XCTAssertTrue(app.buttons["Pending navigation"].exists)
+        XCTAssertTrue(app.buttons["Second page"].waitForExistence(timeout: 30))
         confirmation.buttons["Archive Tabs"].tap()
         let expired = app.alerts["Confirmation Expired"]
         XCTAssertTrue(expired.waitForExistence(timeout: 5))
@@ -393,6 +393,56 @@ final class WorkspaceParityTests: XCTestCase {
         app.alerts.firstMatch.buttons["Move Tab and Create Folder"].tap()
         XCTAssertTrue(app.buttons["Folder Research"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.otherElements["Work Space"].buttons["Fixture 1"].isHittable)
+    }
+
+    @MainActor
+    func testManagerDragScrollsToAnOffscreenSpace() {
+        var seed = fixtureWorkspace(tabCount: 1)
+        let profile = seed.spaces[0].profileID
+        for name in ["Study", "Studio", "Research"] {
+            var space = AvenSpace(name: name, profileID: profile)
+            let url = seed.spaces[0].tabs[0].url
+            var pin = AvenTab(url: url, title: "\(name) pin", pinned: true)
+            pin.customTitle = pin.title
+            space.tabs = [pin]
+            seed.spaces.append(space)
+        }
+        let app = launch(seed)
+        showSidebar(app)
+        tap("Spaces", in: app)
+        tap("Manage Spaces", in: app)
+        let grip = app.otherElements["Personal Space"].images["Drag Fixture 1"]
+        let destination = app.otherElements["Research Space"].buttons["Research pin"]
+        XCTAssertTrue(grip.waitForExistence(timeout: 5))
+        XCTAssertTrue(grip.isHittable)
+        XCTAssertFalse(destination.isHittable)
+        let columns = app.scrollViews.containing(.other, identifier: "Research Space").firstMatch
+        XCTAssertTrue(columns.exists)
+        let pin = app.otherElements["Study Space"].buttons["Study pin"]
+        let y = (pin.frame.midY - columns.frame.minY) / columns.frame.height
+        let width = columns.frame.width
+        grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(
+                forDuration: 0.8,
+                thenDragTo: columns.coordinate(withNormalizedOffset: CGVector(dx: 1 - 37 / width, dy: y)),
+                withVelocity: .slow, thenHoldForDuration: 7.2)
+        guard app.textFields["workspace-name"].waitForExistence(timeout: 5) else {
+            XCTFail("Research pin at \(destination.frame); release at \(columns.frame.maxX - 37), \(pin.frame.midY)")
+            return
+        }
+        enterName("Reading", accept: "Create", app: app)
+        let folder = app.otherElements["Research Space"].buttons["Folder Reading"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        if !folder.isHittable {
+            columns.swipeLeft()
+            columns.swipeLeft()
+        }
+        XCTAssertTrue(folder.isHittable)
+        let moved = app.otherElements["Research Space"].buttons["Fixture 1"]
+        XCTAssertTrue(moved.isHittable)
+        moved.tap()
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Space Research"].isSelected)
     }
 
     @MainActor
