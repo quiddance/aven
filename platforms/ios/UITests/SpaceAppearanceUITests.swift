@@ -70,6 +70,66 @@ final class SpaceAppearanceUITests: XCTestCase {
     }
 
     @MainActor
+    func testLargeTypeReachableSpaceAndReorderActions() throws {
+        try XCTSkipUnless(
+            UIApplication.shared.preferredContentSizeCategory == .accessibilityExtraExtraExtraLarge,
+            "Set the simulator system text size to Accessibility XXXL for this check.")
+        let app = try launch(extraTab: true)
+        verifySpace("Saffron", in: app)
+        let row = app.buttons["Saffron probe"]
+        let second = app.buttons["Saffron second"]
+        XCTAssertTrue(row.isHittable)
+        XCTAssertTrue(second.isHittable)
+        XCTAssertTrue(app.buttons["New Tab"].firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["Page Actions"].isHittable)
+        XCTAssertTrue(app.buttons["browser-address"].isHittable)
+        assertExpandedDropHints(in: app)
+        XCTAssertGreaterThanOrEqual(row.frame.height, 44)
+        XCTAssertGreaterThan(second.frame.minY, row.frame.minY)
+        capture("accessibility-text-before-reorder", app: app)
+
+        row.press(forDuration: 0.9)
+        let move = app.buttons["Move Down"].firstMatch
+        XCTAssertTrue(move.waitForExistence(timeout: 5))
+        move.tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(row.frame.minY, second.frame.minY)
+        XCTAssertTrue(row.isSelected)
+        capture("accessibility-text-after-reorder", app: app)
+
+        var audit = [String]()
+        try app.performAccessibilityAudit(for: [.sufficientElementDescription, .dynamicType]) { issue in
+            audit.append(issue.compactDescription + " | " + (issue.element?.label ?? ""))
+            return true
+        }
+        let report = XCTAttachment(string: audit.isEmpty ? "No matching audit findings" : audit.joined(separator: "\n"))
+        report.name = "native-type-and-description-audit"
+        report.lifetime = .keepAlways
+        add(report)
+
+        let essentials = app.otherElements["Essentials"]
+        let grip = app.images["Drag Saffron second"]
+        XCTAssertTrue(grip.isHittable)
+        grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+            forDuration: 0.8,
+            thenDragTo: essentials.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82)),
+            withVelocity: .slow, thenHoldForDuration: 0.6
+        )
+        XCTAssertTrue(app.buttons["Essential Saffron second"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Drag tabs here for Essentials"].exists)
+    }
+
+    @MainActor
+    private func assertExpandedDropHints(in app: XCUIApplication) {
+        let essentialsHint = app.staticTexts["Drag tabs here for Essentials"]
+        let pinHint = app.staticTexts["Drag tabs here to pin"]
+        XCTAssertTrue(essentialsHint.isHittable)
+        XCTAssertTrue(pinHint.isHittable)
+        XCTAssertGreaterThan(essentialsHint.frame.height, 48)
+        XCTAssertGreaterThan(pinHint.frame.height, 36)
+    }
+
+    @MainActor
     private func setSwitch(_ element: XCUIElement, to value: String) {
         if element.value as? String != value {
             element.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
@@ -86,7 +146,7 @@ final class SpaceAppearanceUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch() throws -> XCUIApplication {
+    private func launch(extraTab: Bool = false) throws -> XCUIApplication {
         continueAfterFailure = false
         var seed = Workspace()
         var preferences = BrowserPreferences()
@@ -122,6 +182,11 @@ final class SpaceAppearanceUITests: XCTestCase {
             space.theme = theme
             space.themeColor = tint
             space.tabs = [tab]
+            if extraTab && name == "Saffron" {
+                var second = AvenTab(url: url, title: "Saffron second")
+                second.customTitle = second.title
+                space.tabs.append(second)
+            }
             space.selectedTabID = tab.id
             if name == "Saffron" { seed.spaces = [space] } else { seed.spaces.append(space) }
         }

@@ -12,6 +12,9 @@ package struct SpaceHeader: View {
     @State private var hovered = false
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+        @Environment(\.dynamicTypeSize) private var typeSize
+    #endif
 
     package init(space: AvenSpace, toggle: @escaping () -> Void) {
         self.space = space
@@ -32,14 +35,18 @@ package struct SpaceHeader: View {
                         )
                         #if os(macOS)
                             .opacity(hovered || focused ? 1 : 0)
+                        #else
+                            .font(.system(size: 14, weight: .semibold))
                         #endif
                 }
                 .frame(width: 16, height: 16)
                 .accessibilityHidden(true)
                 #if os(iOS)
-                    SpaceIcon(symbol: space.symbol)
+                    SpaceIcon(symbol: space.symbol).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    Text(space.name).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                #else
+                    Text(space.name).lineLimit(1)
                 #endif
-                Text(space.name).lineLimit(1)
                 Spacer(minLength: 0)
             }
             #if os(macOS)

@@ -38,6 +38,9 @@ package struct SidebarSpaceButton: View {
                     }
                 #endif
             }
+            #if os(iOS)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            #endif
             .foregroundStyle(selected ? .primary : .secondary)
             .frame(width: size, height: size)
             .background(.primary.opacity(selected ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 7))

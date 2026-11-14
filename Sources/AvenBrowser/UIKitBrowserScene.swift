@@ -520,7 +520,8 @@
                     store.togglePrivate()
                 }
             } label: {
-                Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                Image(systemName: "ellipsis.circle").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .frame(width: 44, height: 44)
             }
             .accessibilityLabel("Page Actions")
         }
@@ -682,7 +683,8 @@
                             Button("Manage Spaces", systemImage: "square.stack") { showWorkspacePanel(.manager) }
                             Button("Media", systemImage: "photo.on.rectangle") { showLibrary(.media) }
                         } label: {
-                            Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+                            Image(systemName: "plus").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
                         }.accessibilityLabel("Spaces")
                     }
                 }
@@ -726,7 +728,8 @@
             Menu {
                 spaceActions(space)
             } label: {
-                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+                Image(systemName: "ellipsis").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .accessibilityLabel("Space Settings")

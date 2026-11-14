@@ -57,6 +57,7 @@ package struct BrowserIconButton: View {
                 Image(systemName: symbol).font(.system(size: header ? 16 : 12, weight: .medium))
             #else
                 Image(systemName: symbol).font(.body.weight(.medium))
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             #endif

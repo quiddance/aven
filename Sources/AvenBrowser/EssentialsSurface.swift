@@ -15,16 +15,7 @@ package struct EssentialsSurface<Tile: View>: View {
     package var body: some View {
         ZStack(alignment: .topLeading) {
             if layout.ids.isEmpty {
-                Text("Drag tabs here for Essentials")
-                    #if os(macOS)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                    #else
-                        .font(.caption)
-                        .foregroundStyle(.primary.opacity(0.72))
-                    #endif
-                    .frame(maxWidth: .infinity).frame(height: 48)
-                    .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+                EssentialsEmptyDropHint()
             }
             ForEach(realIDs, id: \.self) { id in
                 let index = layout.ids.firstIndex(of: id)
@@ -37,6 +28,25 @@ package struct EssentialsSurface<Tile: View>: View {
         }
         .frame(width: layout.width, height: layout.height, alignment: .topLeading)
         .contentShape(Rectangle())
+    }
+}
+
+struct EssentialsEmptyDropHint: View {
+    var body: some View {
+        Text("Drag tabs here for Essentials")
+            #if os(macOS)
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity).frame(height: 48)
+            #else
+                .font(.caption)
+                .foregroundStyle(.primary.opacity(0.72))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .frame(maxWidth: .infinity, minHeight: 48)
+            #endif
+            .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

@@ -9,6 +9,7 @@
         @Binding var drag: TouchTabDrag
         let actions: WorkspaceSidebarActions
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.dynamicTypeSize) private var typeSize
         @State private var rowHeight: [UUID: CGFloat] = [:]
 
         private var rowMotion: Animation? { reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82) }
@@ -119,25 +120,51 @@
                 ids.insert(dragged, at: index)
             }
             let visible = ids
-            return GeometryReader { geometry in
-                let layout = EssentialsLayout(ids: visible, width: geometry.size.width)
-                EssentialsSurface(layout: layout, realIDs: visible) { id in
-                    if let tab = store.tab(id) {
-                        essentialTile(tab, placeholder: target != nil && id == dragged)
-                            .modifier(TouchSelectedTabBounds(id: id, target: selected))
+            let height = EssentialsLayout(ids: visible, width: 0).height
+            let placeholder = target == nil ? nil : dragged
+            return Group {
+                if essentials.isEmpty, typeSize.isAccessibilitySize {
+                    // Keep the expanded drop target in place while previewing its first tile.
+                    EssentialsEmptyDropHint()
+                        .opacity(visible.isEmpty ? 1 : 0)
+                        .accessibilityHidden(!visible.isEmpty)
+                        .overlay {
+                            if !visible.isEmpty {
+                                GeometryReader { geometry in
+                                    essentialsTiles(visible, width: geometry.size.width, placeholder: placeholder)
+                                }
+                                .frame(height: height)
+                            }
+                        }
+                        .modifier(targetModifier { _, _ in (.init(space: space.id, placement: .essentials), nil) })
+                } else {
+                    GeometryReader { geometry in
+                        essentialsTiles(visible, width: geometry.size.width, placeholder: placeholder)
+                            .modifier(
+                                targetModifier { id, point in
+                                    let layout = EssentialsLayout(ids: essentials, width: geometry.size.width)
+                                    guard let next = layout.preview(id, at: point) else { return nil }
+                                    return (
+                                        .init(space: space.id, placement: .essentials, before: next.next(after: id)),
+                                        nil
+                                    )
+                                })
                     }
+                    .frame(height: height)
                 }
-                .modifier(
-                    targetModifier { id, point in
-                        let layout = EssentialsLayout(ids: essentials, width: geometry.size.width)
-                        guard let next = layout.preview(id, at: point) else { return nil }
-                        return (.init(space: space.id, placement: .essentials, before: next.next(after: id)), nil)
-                    })
             }
-            .frame(height: EssentialsLayout(ids: visible, width: 0).height)
             .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88), value: visible)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Essentials")
+        }
+
+        private func essentialsTiles(_ ids: [UUID], width: CGFloat, placeholder: UUID?) -> some View {
+            EssentialsSurface(layout: .init(ids: ids, width: width), realIDs: ids) { id in
+                if let tab = store.tab(id) {
+                    essentialTile(tab, placeholder: placeholder == id)
+                        .modifier(TouchSelectedTabBounds(id: id, target: selected))
+                }
+            }
         }
 
         private func essentialTile(_ tab: AvenTab, placeholder: Bool) -> some View {
@@ -193,7 +220,10 @@
         private func landingArea(_ title: String, target: WorkspacePlacement, always: Bool = false) -> some View {
             Text(title).font(.caption).foregroundStyle(.primary.opacity(0.72))
                 .opacity(always || drag.cue?.placement == target ? 1 : 0)
-                .frame(maxWidth: .infinity).frame(height: always ? 36 : 22)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8).padding(.vertical, typeSize.isAccessibilitySize ? 4 : 0)
+                .frame(maxWidth: .infinity, minHeight: always ? 36 : 22)
                 .background(
                     always ? Color.primary.opacity(0.035) : Color.clear,
                     in: RoundedRectangle(cornerRadius: 8)
