@@ -798,6 +798,88 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testDeletingSpaceRemovesItsIncomingRoutesAndPreservesRemainingSpaces() throws {
+        var seed = Workspace()
+        let workProfile = AvenProfile(name: "Work Container")
+        let removedProfile = AvenProfile(name: "Retired Container")
+        seed.profiles += [workProfile, removedProfile]
+        var work = AvenSpace(name: "Work", profileID: workProfile.id)
+        let removed = AvenSpace(name: "Retire", profileID: removedProfile.id)
+        let start = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/auxiliary.html"))
+        var personalTab = AvenTab(url: start, title: "Personal note")
+        personalTab.customTitle = personalTab.title
+        seed.spaces[0].tabs = [personalTab]
+        seed.spaces[0].selectedTabID = personalTab.id
+        var workTab = AvenTab(url: start, title: "Work note")
+        workTab.customTitle = workTab.title
+        work.tabs = [workTab]
+        work.selectedTabID = workTab.id
+        seed.spaces += [work, removed]
+        var prefs = BrowserPreferences()
+        prefs.externalLinksInGlance = false
+        prefs.defaultLinkSpaceID = removed.id
+        prefs.trafficRules = [
+            TrafficRule(pattern: "/second.html", spaceID: removed.id),
+            TrafficRule(pattern: "/second.html", spaceID: work.id),
+        ]
+        seed.preferences = prefs
+        let app = launch(seed)
+        showSidebar(app)
+        tap("Spaces", in: app)
+        tap("Manage Spaces", in: app)
+        let personalLeft = app.buttons["Move Personal Left"]
+        XCTAssertTrue(personalLeft.waitForExistence(timeout: 5))
+        XCTAssertFalse(personalLeft.isEnabled)
+        XCTAssertTrue(app.buttons["Move Personal Right"].isEnabled)
+        let removedRight = app.buttons["Move Retire Right"]
+        for _ in 0..<3 where !removedRight.isHittable { app.swipeLeft() }
+        XCTAssertTrue(removedRight.waitForExistence(timeout: 5))
+        XCTAssertFalse(removedRight.isEnabled)
+        XCTAssertTrue(app.buttons["Move Retire Left"].isEnabled)
+        tap("Done", in: app)
+
+        showSidebar(app)
+        tap("Space Retire", in: app)
+        tap("Space Settings", in: app)
+        tap("Delete Space", in: app)
+        let confirmation = app.alerts["Delete “Retire”?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Delete Space"].tap()
+        XCTAssertTrue(app.buttons["Space Retire"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Space Work"].isSelected)
+        XCTAssertTrue(app.buttons["Work note"].isSelected)
+        tap("Space Personal", in: app)
+        XCTAssertTrue(app.buttons["Personal note"].isSelected)
+
+        func deliver(_ path: String) {
+            app.terminate()
+            app.launchEnvironment["AVEN_UI_TEST_INCOMING_URL"] = "http://127.0.0.1:8769/\(path)"
+            app.launch()
+        }
+
+        deliver("second.html")
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.navigationBars["Glance"].exists)
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Space Work"].isSelected)
+        XCTAssertTrue(app.buttons["Work note"].exists)
+        tap("Space Personal", in: app)
+        XCTAssertTrue(app.buttons["Personal note"].isSelected)
+        closeDrawer(app)
+
+        deliver("first.html")
+        XCTAssertTrue(app.webViews.staticTexts["First page"].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.navigationBars["Glance"].exists)
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        XCTAssertTrue(app.buttons["Personal note"].exists)
+        XCTAssertFalse(app.buttons["Space Retire"].exists)
+        tap("Spaces", in: app)
+        tap("Manage Spaces", in: app)
+        XCTAssertTrue(app.otherElements["Work Space"].staticTexts["Work Container"].exists)
+    }
+
+    @MainActor
     func testSelectedTabRevealAndDraggingScrollsLongSidebar() throws {
         var seed = fixtureWorkspace(tabCount: 32)
         seed.spaces[0].selectedTabID = seed.spaces[0].tabs[31].id
