@@ -296,8 +296,10 @@ All three independent reviewers rejected full Windows and Linux parity at the 9.
 | Review | Architecture | Behavior | Design | Build evidence | Weighted score | Reported score |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Architecture | 8.6 | 7.4 | 6.7 | 6.5 | 7.345 | 7.3/10 |
-| Behavior | 8.7 | 7.3 | 6.9 | 6.9 | 7.490 | 7.5/10 |
+| Behavior | 8.7 | 7.3 | 6.9 | 6.9 | 7.470 | 7.5/10 |
 | Design | 8.4 | 7.4 | 7.0 | 6.5 | 7.370 | 7.4/10 |
+
+The Behavior reviewer reported 7.490. The four recorded component scores recompute to 7.470 and round to the same 7.5.
 
 - Ubuntu ARM64 run `.local/linux-e2e/20261114-website-routing-a/result.json` passed two live Website Profiles checks on the earlier Website Profiles candidate. Editing a rule blocked a redirect before the destination received an HTTP request. Assigning the host back to the current Chromium profile restored access with the existing renderer and context. The shared profile replacement and acknowledgment fixtures passed on macOS and Ubuntu. Reopening an eligible navigation in a different profile still needs an integrated browser result. [Linux profile routing](UI_BEHAVIOR.md#linux-swift-backed-workspace-prototype) · [Profile replacement bridge](../core/Sources/AvenCoreDesktopBridge/DesktopProfileReplacement.swift)
 - Ubuntu ARM64 ELF `2a4838bad69b0525ba78e62b336e18e473bfe7b8` passed 13 checks with one Swift library. The reports under `.local/linux-e2e/` are `20261114-glance-frame-e` for six borderless Glance checks, `20261114-glance-minimize-overview-custom` for physical restoration through the GNOME dock picker, `20261114-glance-smoke` for one Settings check, and `20261114-glance-private-smoke` for five private browsing regressions. The exact build and reports are indexed in `.local/linux-e2e/20261114-glance-frameless-index.json`. The blank Glance ABI also passed on macOS, Ubuntu and Windows ARM64. Windows still needs a native Glance run. [Linux Glance evidence](UI_BEHAVIOR.md#linux-swift-backed-workspace-prototype) · [macOS Glance](UI_BEHAVIOR.md#hover-preview-and-glance)
