@@ -28,6 +28,8 @@ Give browsing content first claim on the window. Keep navigation, address entry,
 
 Treat overlays as temporary context. A hidden sidebar can appear over the page without forcing it to relayout. A library can temporarily take over the content area while preserving the browsing session. A command bar should hold its input and list in place as results change. When a panel closes, return to the same useful place in the browsing hierarchy.
 
+Extend backgrounds, materials, and scrims to physical window edges where the platform provides safe areas. Keep labels, page content, controls, focus rings, and hit targets within the usable bounds. Let the keyboard and native window chrome set those bounds as they change. The surface can continue behind a system overlay while its controls remain reachable.
+
 Adapt to resize, full screen, mixed display scales, text scaling, and platform window rules. Keep related controls aligned and the focused pane easy to locate. Use platform window controls and the current desktop's placement conventions. Document capability-dependent behavior, such as global shortcuts or window-edge tracking, alongside the fallback on each client.
 
 ## Elevation & Depth

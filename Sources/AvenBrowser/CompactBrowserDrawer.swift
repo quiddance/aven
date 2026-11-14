@@ -16,11 +16,23 @@
         }()
     }
 
+    private struct WindowControlInsetKey: EnvironmentKey {
+        static let defaultValue: CGFloat = 0
+    }
+
+    extension EnvironmentValues {
+        var windowControlTopInset: CGFloat {
+            get { self[WindowControlInsetKey.self] }
+            set { self[WindowControlInsetKey.self] = newValue }
+        }
+    }
+
     struct CompactBrowserDrawer<Pages: View, Sidebar: View>: View {
         let available: Bool
         let open: Bool
         let style: CompactDrawerStyle
         let close: () -> Void
+        @State private var windowControlInset: CGFloat = 0
         @ViewBuilder let pages: () -> Pages
         @ViewBuilder let sidebar: () -> Sidebar
 
@@ -36,10 +48,17 @@
                         .allowsHitTesting(!presented)
                         .accessibilityHidden(presented)
                     if presented {
-                        (style == .overlay ? Color.black.opacity(0.22) : Color.clear)
+                        Color.clear
                             .frame(width: geometry.size.width, height: geometry.size.height)
                             .contentShape(Rectangle())
                             .onTapGesture(perform: close)
+                            .background {
+                                if style == .overlay {
+                                    Color.black.opacity(0.22)
+                                        .ignoresSafeArea(.container)
+                                        .allowsHitTesting(false)
+                                }
+                            }
                             .accessibilityHidden(true)
                             .transition(.opacity)
                             .zIndex(1)
@@ -47,11 +66,15 @@
                         sidebar()
                             .frame(width: width, height: geometry.size.height)
                             .accessibilityAddTraits(.isModal)
-                            .transition(.offset(x: -width - 8))
+                            .transition(.offset(x: -width - geometry.safeAreaInsets.leading))
                             .zIndex(2)
                     }
                 }
-                .clipped()
+                .environment(\.windowControlTopInset, windowControlInset)
+                .background {
+                    MobileWindowTopInset(extraTopInset: $windowControlInset)
+                        .ignoresSafeArea(.container)
+                }
             }
         }
     }

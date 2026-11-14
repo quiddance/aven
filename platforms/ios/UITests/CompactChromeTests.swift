@@ -55,7 +55,7 @@ final class CompactChromeTests: XCTestCase {
         XCTAssertEqual(badge.value as? String, "127.0.0.1", "The badge should expose only the site’s hostname.")
         XCTAssertGreaterThanOrEqual(badge.frame.height, 44)
         XCTAssertLessThan(badge.frame.width, referenceFrame.width / 2)
-        let gainedSpace = NSPredicate { _, _ in page.frame.height >= expandedHeight + 20 }
+        let gainedSpace = NSPredicate { _, _ in page.frame.height >= expandedHeight + 6 }
         expectation(for: gainedSpace, evaluatedWith: nil)
         waitForExpectations(timeout: 5)
         XCTAssertFalse(address.exists)

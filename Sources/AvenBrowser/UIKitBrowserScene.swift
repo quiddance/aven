@@ -87,6 +87,7 @@
 
         private var isCompact: Bool { UIDevice.current.userInterfaceIdiom == .phone || sizeClass == .compact }
         private var showDock: Bool { !isCompact && sidebarVisible }
+        private var dockPosition: SidebarPosition { .left }
         private var showsPresentation: Bool {
             compactSidebar || command != nil || library != nil || workspacePanel != nil || article != nil
                 || migrationPresented || store.dialog != nil || store.pendingWorkspaceChange != nil
@@ -98,20 +99,190 @@
             store.selectedPage?.connection.insecure ?? (store.selectedTab?.url.scheme?.lowercased() == "http")
         }
 
+        private var pageEdges: Edge.Set {
+            guard showDock else { return .all }
+            return dockPosition == .right ? [.top, .leading, .bottom] : [.top, .trailing, .bottom]
+        }
+
+        private var sidebarEdges: Edge.Set {
+            showDock && dockPosition == .right ? [.top, .trailing, .bottom] : [.top, .leading, .bottom]
+        }
+
+        private var pageBackdrop: Color {
+            guard let page = store.selectedPage, page.committedURL != nil, page.failure == nil else {
+                return Color(uiColor: .systemBackground)
+            }
+            return Color(uiColor: page.view.underPageBackgroundColor)
+        }
+
         public var body: some View {
-            BrowserSurface(sidebarPosition: showDock ? .left : nil, spacing: 6) {
+            browserSheets
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .background { store.selectedPage?.answerMediaPermission(allowed: false) }
+                }
+                .sheet(item: $workspacePanel) { panel in
+                    workspacePanelView(panel)
+                        .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel != nil))
+                }
+                .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel == nil))
+                .alert(
+                    "Aven",
+                    isPresented: Binding(
+                        get: { store.error != nil && command == nil },
+                        set: { if !$0 { store.error = nil } }
+                    )
+                ) {
+                    Button("OK") { store.error = nil }
+                } message: {
+                    Text(store.error ?? "")
+                }
+                .background {
+                    if !compactSidebar, command == nil, library == nil, workspacePanel == nil, article == nil,
+                        !migrationPresented, !connectionDetails, !exportingPage,
+                        store.error == nil, store.pendingWorkspaceChange == nil, scenePhase == .active
+                    {
+                        if let page = store.selectedPage, let permission = page.mediaPermission {
+                            MobilePagePermission(request: permission) {
+                                page.answerMediaPermission(permission.id, allowed: $0 && scenePhase == .active)
+                            }.id(permission.id)
+                        } else if let request = store.dialog {
+                            MobilePageDialog(request: request, finish: store.dismissDialog).id(request.id)
+                        }
+                    }
+                }
+        }
+
+        private var browserChrome: some View {
+            browserViewport
+                .preferredColorScheme(store.isPrivate ? .dark : activeTheme.appearance.colorScheme)
+                .tint(.spaceAccent(gradient: activeTheme.gradient, tint: activeTint, scheme: systemScheme))
+                .onChange(of: isCompact) { _, compact in
+                    if !compact { compactSidebar = false }
+                    setBottomChrome(true)
+                }
+                .onChange(of: store.space.id) { _, _ in setBottomChrome(true) }
+                .onChange(of: store.space.selectedTabID) { _, _ in setBottomChrome(true) }
+                .onChange(of: store.selectedTab?.url) { _, _ in setBottomChrome(true) }
+                .onChange(of: showsPresentation) { _, showing in
+                    if showing { setBottomChrome(true) }
+                }
+        }
+
+        private var browserSheets: some View {
+            browserChrome
+                .sheet(item: $command) { item in
+                    CommandBar(
+                        context: .init(
+                            space: store.space, profile: store.commandProfileID(editingCurrent: item == .edit),
+                            selectedTab: store.selectedTab, visibleTabIDs: store.space.visibleTabIDs,
+                            isPrivate: store.isPrivate,
+                            editingCurrent: item == .edit, addingSplit: item == .split,
+                            providers: store.commandProviders(editingCurrent: item == .edit),
+                            archive: store.isPrivate ? [] : store.workspace.archivedTabs ?? []),
+                        resolve: { store.resolve($0, editingCurrent: item == .edit) },
+                        suggestionURL: { store.suggestionURL($0, profile: $1) },
+                        history: { try await store.historyMatches($0, profile: $1, limit: 20) },
+                        consume: { submission in
+                            switch submission {
+                            case .none: return nil
+                            case .navigate(let text, let split):
+                                guard store.submit(text, newTab: item != .edit, split: split) else {
+                                    return store.error
+                                }
+                            case .search(let text, let provider, let split):
+                                guard store.search(text, provider: provider, newTab: item != .edit, split: split)
+                                else { return store.error }
+                            case .selectTab(let id, let split):
+                                if split { store.addTabToSplit(id) } else { store.selectTab(id) }
+                            }
+                            command = nil
+                            return nil
+                        },
+                        dismiss: {
+                            command = nil; store.error = nil
+                        })
+                }
+                .sheet(item: $library) { item in
+                    NavigationStack {
+                        Group {
+                            switch item {
+                            case .downloads:
+                                MobileDownloads(downloads: store.downloads, profiles: store.workspace.profiles)
+                            case .media:
+                                MobileDownloads(
+                                    downloads: store.downloads, profiles: store.workspace.profiles, mediaOnly: true)
+                            case .archive: archive
+                            case .history: MobileBrowsingHistory(store: store) { library = nil }
+                            case .searchSettings: MobileSearchSettings(store: store)
+                            }
+                        }
+                        .navigationTitle(item.title)
+                        .toolbar { Button("Done") { library = nil } }
+                    }
+                }
+                .sheet(isPresented: $migrationPresented) {
+                    UIKitWorkspaceMigration(
+                        workspace: store.workspace, recoveryFiles: store.recoveryWorkspaceFiles,
+                        commit: store.applyWorkspaceMigration)
+                }
+                .sheet(isPresented: Binding(get: { article != nil }, set: { if !$0 { article = nil } })) {
+                    if let article { MobileReader(article: article) { self.article = nil } }
+                }
+                .sheet(isPresented: $connectionDetails) {
+                    if let page = store.selectedPage {
+                        MobileConnectionDetails(connection: page.connection) { connectionDetails = false }
+                    }
+                }
+                .fileExporter(
+                    isPresented: $exportingPage, document: pageExport,
+                    contentTypes: [pageExport?.contentType ?? .data], defaultFilename: pageExport?.defaultName,
+                    onCompletion: finishPageExport,
+                    onCancellation: { pageExport = nil }
+                )
+        }
+
+        private func finishPageExport(_ result: Result<URL, any Error>) {
+            pageExport = nil
+            if case .failure = result { store.error = "Aven couldn’t save the page file." }
+        }
+
+        @ViewBuilder private var pageHeaderMaterial: some View {
+            Group {
+                if reduceTransparency {
+                    Color(uiColor: .systemBackground)
+                } else {
+                    Rectangle().fill(.regularMaterial)
+                }
+            }
+            .ignoresSafeArea(.container, edges: pageEdges.intersection([.top, .horizontal]))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+
+        private var browserViewport: some View {
+            BrowserSurface(sidebarPosition: showDock ? dockPosition : nil, spacing: 6) {
                 TouchSpaceBackdrop(
                     theme: activeTheme, tint: activeTint, isPrivate: store.isPrivate, preview: activeDraft != nil
                 )
-                .ignoresSafeArea()
+                .ignoresSafeArea(.container)
             } sidebar: {
                 sidebar.frame(width: 300)
             } pages: {
-                VStack(spacing: 6) {
-                    if !isCompact && !showDock { toolbar }
+                VStack(spacing: 0) {
+                    if !isCompact && !showDock {
+                        toolbar
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .modifier(MobileWindowControlClearance())
+                            .background { pageHeaderMaterial }
+                    }
                     if store.isPrivate && store.selectedTab != nil {
                         Label("Private Browsing", systemImage: "eye.slash.fill")
                             .font(.caption.weight(.semibold))
+                            .padding(.vertical, 4)
+                            .frame(maxWidth: .infinity)
+                            .modifier(MobileWindowControlClearance(enabled: isCompact || showDock))
+                            .background { pageHeaderMaterial }
                     }
                     content
                         .overlay(alignment: .top) {
@@ -120,9 +291,11 @@
                             }
                         }
                 }
-                .safeAreaInset(
-                    edge: .bottom, spacing: isCompact && !bottomChromeExpanded && pageHost != nil ? -16 : 0
-                ) {
+                .modifier(
+                    MobileWindowControlClearance(
+                        enabled: (isCompact || showDock) && (!store.isPrivate || store.selectedTab == nil))
+                )
+                .safeAreaInset(edge: .bottom, spacing: 0) {
                     if isCompact {
                         CompactBottomChrome(
                             expanded: bottomChromeExpanded, host: pageHost, insecure: pageInsecure,
@@ -134,131 +307,19 @@
                         }
                     }
                 }
+                .background {
+                    MobilePageEdgePaint(color: pageBackdrop, edges: pageEdges)
+                }
             } columns: { columns in
                 CompactBrowserDrawer(
                     available: isCompact, open: compactSidebar, style: .current,
                     close: { setCompactSidebar(false) }
                 ) {
-                    columns.padding(6)
+                    columns
                 } sidebar: {
-                    sidebar.padding(.vertical, 6)
+                    sidebar
                 }
             } panels: {
-            }
-            .preferredColorScheme(store.isPrivate ? .dark : activeTheme.appearance.colorScheme)
-            .tint(.spaceAccent(gradient: activeTheme.gradient, tint: activeTint, scheme: systemScheme))
-            .onChange(of: isCompact) { _, compact in
-                if !compact { compactSidebar = false }
-                setBottomChrome(true)
-            }
-            .onChange(of: store.space.id) { _, _ in setBottomChrome(true) }
-            .onChange(of: store.space.selectedTabID) { _, _ in setBottomChrome(true) }
-            .onChange(of: store.selectedTab?.url) { _, _ in setBottomChrome(true) }
-            .onChange(of: showsPresentation) { _, showing in
-                if showing { setBottomChrome(true) }
-            }
-            .sheet(item: $command) { item in
-                CommandBar(
-                    context: .init(
-                        space: store.space, profile: store.commandProfileID(editingCurrent: item == .edit),
-                        selectedTab: store.selectedTab, visibleTabIDs: store.space.visibleTabIDs,
-                        isPrivate: store.isPrivate,
-                        editingCurrent: item == .edit, addingSplit: item == .split,
-                        providers: store.commandProviders(editingCurrent: item == .edit),
-                        archive: store.isPrivate ? [] : store.workspace.archivedTabs ?? []),
-                    resolve: { store.resolve($0, editingCurrent: item == .edit) },
-                    suggestionURL: { store.suggestionURL($0, profile: $1) },
-                    history: { try await store.historyMatches($0, profile: $1, limit: 20) },
-                    consume: { submission in
-                        switch submission {
-                        case .none: return nil
-                        case .navigate(let text, let split):
-                            guard store.submit(text, newTab: item != .edit, split: split) else { return store.error }
-                        case .search(let text, let provider, let split):
-                            guard store.search(text, provider: provider, newTab: item != .edit, split: split)
-                            else { return store.error }
-                        case .selectTab(let id, let split):
-                            if split { store.addTabToSplit(id) } else { store.selectTab(id) }
-                        }
-                        command = nil
-                        return nil
-                    },
-                    dismiss: {
-                        command = nil; store.error = nil
-                    })
-            }
-            .sheet(item: $library) { item in
-                NavigationStack {
-                    Group {
-                        switch item {
-                        case .downloads:
-                            MobileDownloads(downloads: store.downloads, profiles: store.workspace.profiles)
-                        case .media:
-                            MobileDownloads(
-                                downloads: store.downloads, profiles: store.workspace.profiles, mediaOnly: true)
-                        case .archive: archive
-                        case .history: MobileBrowsingHistory(store: store) { library = nil }
-                        case .searchSettings: MobileSearchSettings(store: store)
-                        }
-                    }
-                    .navigationTitle(item.title)
-                    .toolbar { Button("Done") { library = nil } }
-                }
-            }
-            .sheet(isPresented: $migrationPresented) {
-                UIKitWorkspaceMigration(
-                    workspace: store.workspace, recoveryFiles: store.recoveryWorkspaceFiles,
-                    commit: store.applyWorkspaceMigration)
-            }
-            .sheet(isPresented: Binding(get: { article != nil }, set: { if !$0 { article = nil } })) {
-                if let article { MobileReader(article: article) { self.article = nil } }
-            }
-            .sheet(isPresented: $connectionDetails) {
-                if let page = store.selectedPage {
-                    MobileConnectionDetails(connection: page.connection) { connectionDetails = false }
-                }
-            }
-            .fileExporter(
-                isPresented: $exportingPage, document: pageExport,
-                contentTypes: [pageExport?.contentType ?? .data], defaultFilename: pageExport?.defaultName,
-                onCompletion: { result in
-                    pageExport = nil
-                    if case .failure = result { store.error = "Aven couldn’t save the page file." }
-                },
-                onCancellation: { pageExport = nil }
-            )
-            .onChange(of: scenePhase) { _, phase in
-                if phase == .background { store.selectedPage?.answerMediaPermission(allowed: false) }
-            }
-            .sheet(item: $workspacePanel) { panel in
-                workspacePanelView(panel)
-                    .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel != nil))
-            }
-            .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel == nil))
-            .alert(
-                "Aven",
-                isPresented: Binding(
-                    get: { store.error != nil && command == nil },
-                    set: { if !$0 { store.error = nil } }
-                )
-            ) {
-                Button("OK") { store.error = nil }
-            } message: {
-                Text(store.error ?? "")
-            }
-            .background {
-                if !compactSidebar, command == nil, library == nil, workspacePanel == nil, article == nil,
-                    !migrationPresented, !connectionDetails, !exportingPage,
-                    store.error == nil, store.pendingWorkspaceChange == nil, scenePhase == .active
-                {
-                    if let page = store.selectedPage, let permission = page.mediaPermission {
-                        MobilePagePermission(request: permission) {
-                            page.answerMediaPermission(permission.id, allowed: $0 && scenePhase == .active)
-                        }.id(permission.id)
-                    } else if let request = store.dialog {
-                        MobilePageDialog(request: request, finish: store.dismissDialog).id(request.id)
-                    }
-                }
             }
         }
 
@@ -470,14 +531,19 @@
                 }
             }
             .padding(8)
+            .modifier(MobileWindowControlClearance())
             .background {
-                if reduceTransparency {
-                    Color(uiColor: .secondarySystemBackground)
-                } else {
-                    Rectangle().fill(.regularMaterial)
+                Group {
+                    if reduceTransparency {
+                        Color(uiColor: .secondarySystemBackground)
+                    } else {
+                        Rectangle().fill(.regularMaterial)
+                    }
                 }
+                .ignoresSafeArea(.container, edges: sidebarEdges)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            .clipShape(.rect(cornerRadius: 12))
             .accessibilityAction(.escape) {
                 if compactSidebar { setCompactSidebar(false) }
             }
@@ -690,7 +756,7 @@
                 }
             }
             .background(Color(uiColor: .systemBackground))
-            .clipShape(.rect(cornerRadius: 10))
+            .clipShape(.rect(cornerRadius: store.space.visibleTabIDs.count > 1 ? 10 : 0))
         }
 
         private func control(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
@@ -787,6 +853,7 @@
             init(page: WKWebView) {
                 self.page = page
                 super.init(frame: .zero)
+                clipsToBounds = true
                 preview.contentMode = .topLeft
                 preview.clipsToBounds = true
                 preview.isAccessibilityElement = false

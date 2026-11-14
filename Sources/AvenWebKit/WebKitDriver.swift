@@ -84,7 +84,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         observations = [
             observe(\.title, changesTitle: true), observePageURL(), observe(\.isLoading), observe(\.estimatedProgress),
             observe(\.canGoBack), observe(\.canGoForward),
-            observe(\.hasOnlySecureContent), observe(\.serverTrust),
+            observe(\.hasOnlySecureContent), observe(\.serverTrust), observe(\.underPageBackgroundColor),
         ]
     }
 

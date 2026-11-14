@@ -47,6 +47,7 @@ package struct ScrollChromePolicy {
     import WebKit
 
     struct CompactBottomChrome<Controls: View, Shortcuts: View>: View {
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
         let expanded: Bool
         let host: String?
         let insecure: Bool
@@ -61,7 +62,12 @@ package struct ScrollChromePolicy {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .frame(maxWidth: .infinity)
-                        .background(.bar)
+                        .background {
+                            toolbarMaterial
+                                .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                 } else if let host {
                     Button(action: expand) {
                         HStack(spacing: 5) {
@@ -73,7 +79,7 @@ package struct ScrollChromePolicy {
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 5)
-                        .background(.bar, in: Capsule())
+                        .background { toolbarMaterial.clipShape(Capsule()) }
                         .padding(.horizontal, 6)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
@@ -93,6 +99,14 @@ package struct ScrollChromePolicy {
             }
             .padding(.horizontal, expanded ? 0 : 12)
             .frame(maxWidth: .infinity)
+        }
+
+        @ViewBuilder private var toolbarMaterial: some View {
+            if reduceTransparency {
+                Color(uiColor: .secondarySystemBackground)
+            } else {
+                Rectangle().fill(.bar)
+            }
         }
     }
 
