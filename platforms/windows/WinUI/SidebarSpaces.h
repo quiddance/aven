@@ -116,6 +116,10 @@ class SidebarSpaces {
       if (lifetime.expired())
         return;
       const auto tab = std::exchange(pending_split_tab_, {});
+      if (std::exchange(private_after_menu_, false) && open_private_) {
+        open_private_();
+        return;
+      }
       if (std::exchange(archive_after_menu_, false) && open_archive_) {
         open_archive_();
         return;
@@ -134,6 +138,10 @@ class SidebarSpaces {
     item(L"New Profile…", [this](auto&&, auto&&) {
       AskName(L"New Profile", WorkspaceCommand::kAddProfile, "");
     });
+    private_.Text(L"New Private Window");
+    private_.Visibility(Visibility::Collapsed);
+    private_.Click([this](auto&&, auto&&) { private_after_menu_ = true; });
+    menu.Items().Append(private_);
     settings_.Text(L"Settings");
     settings_.Visibility(Visibility::Collapsed);
     settings_.Click([this](auto&&, auto&&) {
@@ -171,6 +179,12 @@ class SidebarSpaces {
     open_settings_ = std::move(open);
     settings_.Visibility(open_settings_ ? Visibility::Visible
                                         : Visibility::Collapsed);
+  }
+
+  void BindPrivate(std::function<void()> open) {
+    open_private_ = std::move(open);
+    private_.Visibility(open_private_ ? Visibility::Visible
+                                      : Visibility::Collapsed);
   }
 
   void BindArchive(std::function<void()> open) {
@@ -695,6 +709,9 @@ class SidebarSpaces {
   std::function<void()> open_settings_;
   std::function<void()> open_archive_;
   MenuFlyoutItem settings_;
+  MenuFlyoutItem private_;
+  std::function<void()> open_private_;
+  bool private_after_menu_ = false;
   MenuFlyoutItem archive_;
   bool archive_after_menu_ = false;
   ModalVisibility modal_visibility_;

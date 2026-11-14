@@ -40,6 +40,7 @@
 #include <winrt/Windows.UI.Xaml.Interop.h>
 
 #include "AvenView.h"
+#include "PrivateWindow.h"
 #include "SettingsWindow.h"
 
 namespace aven {
@@ -479,6 +480,31 @@ class AvenWindow {
   }
 
   HWND hwnd() const { return hwnd_; }
+
+  bool SetVisibilityForPrivateWindow(bool visible, bool activate) {
+    if (!native_ || !hwnd_)
+      return false;
+    try {
+      const auto window = native_.AppWindow();
+      if (visible)
+        window.Show(activate);
+      else
+        window.Hide();
+      return window.IsVisible() == visible &&
+             (IsWindowVisible(hwnd_) != FALSE) == visible;
+    } catch (const hresult_error&) {
+      return false;
+    }
+  }
+
+  void BindPrivate(void* context, void (*open)(void*)) {
+    if (native_ && view_)
+      view_->BindPrivate(context, open);
+  }
+
+  bool CanOpenPrivate() const {
+    return native_ && view_ && view_->CanOpenPrivate() && !settings_.open();
+  }
   bool can_retire_regular_window() const { return regular_closed_; }
   void ArmRegularCallbacks() { regular_callbacks_armed_ = true; }
 
@@ -1062,6 +1088,87 @@ const SettingsApi settings_api = {
     },
 };
 
+std::shared_ptr<winui::PrivateWindow> private_window;
+uint64_t private_window_generation = 0;
+
+std::shared_ptr<winui::PrivateWindow> FindPrivateWindow(PrivateWindowKey key) {
+  if (!private_window || !key.window ||
+      GetWindowThreadProcessId(key.window, nullptr) != GetCurrentThreadId() ||
+      private_window->key() != key) {
+    return {};
+  }
+  return private_window;
+}
+
+const PrivateWindowApi private_window_api = {
+    [](void* context, void (*open)(void*)) {
+      if (window)
+        window->BindPrivate(context, open);
+    },
+    [](HWND owner, bool right, PrivateWindowCallbacks callbacks) {
+      if (!launch || !window || window->hwnd() != owner || private_window ||
+          !window->CanOpenPrivate() ||
+          GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId()) {
+        return PrivateWindowKey{};
+      }
+      auto opening = std::make_shared<winui::PrivateWindow>(
+          callbacks, [] { private_window.reset(); });
+      try {
+        if (opening->Open(owner, ++private_window_generation, right)) {
+          private_window = opening;
+          return opening->key();
+        }
+      } catch (const hresult_error&) {
+        opening->AbortOpen();
+      }
+      return PrivateWindowKey{};
+    },
+    [](PrivateWindowKey key) {
+      if (const auto child = FindPrivateWindow(key))
+        child->Activate();
+    },
+    [](PrivateWindowKey key) {
+      if (const auto child = FindPrivateWindow(key))
+        child->Close();
+    },
+    [](HWND owner, PrivateWindowKey key) {
+      const auto child = FindPrivateWindow(key);
+      if (!child || !window || window->hwnd() != owner ||
+          GetWindow(key.window, GW_OWNER) != owner ||
+          !IsWindowVisible(key.window) || !child->ShowInSwitchers(true)) {
+        return false;
+      }
+      if (window->SetVisibilityForPrivateWindow(false, false) &&
+          IsWindowVisible(key.window) &&
+          GetWindow(key.window, GW_OWNER) == owner) {
+        return true;
+      }
+      window->SetVisibilityForPrivateWindow(true, false);
+      child->ShowInSwitchers(false);
+      return false;
+    },
+    [](HWND owner, bool activate) {
+      return window && window->hwnd() == owner &&
+             window->SetVisibilityForPrivateWindow(true, activate);
+    },
+    [](PrivateWindowKey key, PrivateWindowPage page) {
+      if (const auto child = FindPrivateWindow(key))
+        child->Update(page);
+    },
+    [](PrivateWindowKey key, bool visible) {
+      if (const auto child = FindPrivateWindow(key))
+        child->Sidebar(visible);
+    },
+    [](PrivateWindowKey key, const wchar_t* text) {
+      if (const auto child = FindPrivateWindow(key))
+        child->ShowCommand(text);
+    },
+    [](PrivateWindowKey key, uint64_t prompt, bool reload) {
+      if (const auto child = FindPrivateWindow(key))
+        child->Unload(prompt, reload);
+    },
+};
+
 const ArchiveApi archive_api = {
     [](void* context, ArchiveActionCallback action) {
       if (window)
@@ -1115,6 +1222,11 @@ AvenGetRecentTabsApi() {
 
 extern "C" __declspec(dllexport) const aven::SettingsApi* AvenGetSettingsApi() {
   return &aven::settings_api;
+}
+
+extern "C" __declspec(dllexport) const aven::PrivateWindowApi*
+AvenGetPrivateWindowApi1() {
+  return &aven::private_window_api;
 }
 
 extern "C" __declspec(dllexport) void AvenBindWebsiteProfileSettings1(

@@ -37,6 +37,7 @@
 #if defined(AVEN_CORE_BRIDGE)
 #include "download_path.h"
 #include "downloads.h"
+#include "private_window.h"
 #include "profile_contexts.h"
 #include "../../desktop/prototype/split_geometry.h"
 #include "workspace.h"
@@ -136,7 +137,8 @@ class BrowserShell : public CefClient,
                const aven::RecentTabsApi* recent_tabs_api,
                const aven::SettingsApi* settings_api,
                aven::BindWebsiteProfileSettings bind_website_profiles,
-               const aven::ArchiveApi* archive_api)
+               const aven::ArchiveApi* archive_api,
+               const aven::PrivateWindowApi* private_window_api)
       : ui_(ui),
         workspace_(std::move(workspace)),
         data_root_(std::move(profile_root)),
@@ -149,7 +151,8 @@ class BrowserShell : public CefClient,
         recent_tabs_api_(recent_tabs_api),
         settings_api_(settings_api),
         bind_website_profiles_(bind_website_profiles),
-        archive_api_(archive_api) {}
+        archive_api_(archive_api),
+        private_window_api_(private_window_api) {}
 #else
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
 #endif
@@ -248,6 +251,11 @@ class BrowserShell : public CefClient,
       archive_api_->bind(this, [](void* context, aven::ArchiveAction action,
                                   const wchar_t* value) {
         static_cast<BrowserShell*>(context)->RunArchive(action, value);
+      });
+    }
+    if (window_ && private_window_api_) {
+      private_window_api_->bind(this, [](void* context) {
+        static_cast<BrowserShell*>(context)->OpenPrivateWindow();
       });
     }
 #endif
@@ -711,6 +719,11 @@ class BrowserShell : public CefClient,
     if (key == VK_OEM_PLUS &&
         modifiers == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN)) {
       return OpenSplitCommand();
+    }
+    if (key == 'N' && private_window_api_ &&
+        modifiers == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN)) {
+      OpenPrivateWindow();
+      return true;
     }
     if (modifiers == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN)) {
       std::optional<SidebarNavigation> shortcut;
@@ -1806,6 +1819,98 @@ class BrowserShell : public CefClient,
     workspace_status_ = message;
     if (window_)
       ui_.workspace_status(workspace_status_.c_str());
+  }
+
+  void OpenPrivateWindow() {
+    if (!private_window_api_ || !window_ || !initialized_ || close_pending_ ||
+        window_close_browser_ || pending_unload_browser_ ||
+        !quick_view_.id.empty() || recent_tabs_ || archive_open_ ||
+        store_.command_bar_presented()) {
+      return;
+    }
+    const auto foreground = GetForegroundWindow();
+    if ((!foreground || GetAncestor(foreground, GA_ROOTOWNER) != window_) &&
+        (!private_window_ || foreground != private_window_->key().window)) {
+      return;
+    }
+    if (private_window_) {
+      private_window_->Activate();
+      return;
+    }
+    const auto flags = CefCommandLine::GetGlobalCommandLine();
+    if (flags->HasSwitch("single-process") ||
+        flags->HasSwitch("remote-debugging-port") ||
+        flags->HasSwitch("remote-debugging-pipe") ||
+        flags->HasSwitch("auto-open-devtools-for-tabs") ||
+        flags->HasSwitch("ignore-certificate-errors") ||
+        flags->HasSwitch("enable-media-stream") ||
+        flags->HasSwitch("use-fake-ui-for-media-stream")) {
+      ShowWorkspaceStatus(
+          L"Private browsing is unavailable with the current browser flags.");
+      return;
+    }
+    const auto rows = workspace_.rows();
+    const auto space = std::ranges::find_if(rows, [](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSpace && row.selected();
+    });
+    if (space == rows.end() || space->profile_id != default_profile_id_) {
+      ShowWorkspaceStatus(
+          L"Private browsing is available from the default profile only.");
+      return;
+    }
+    auto session = workspace_.NewPrivateWindow();
+    if (!session || session.parent_profile_id() != default_profile_id_) {
+      ShowWorkspaceStatus(L"Could not start a private browsing session.");
+      return;
+    }
+    private_window_ = new aven::windows::PrivateBrowserWindow(
+        *private_window_api_, std::move(session),
+        base::BindOnce(&BrowserShell::VerifyPrivateContext,
+                       CefRefPtr<BrowserShell>(this)),
+        base::BindOnce(&BrowserShell::PrivateWindowClosed,
+                       CefRefPtr<BrowserShell>(this)));
+    const auto starting = private_window_;
+    if (!starting->Start(window_)) {
+      private_window_ = nullptr;
+      ShowWorkspaceStatus(L"Could not start a private browsing session.");
+      return;
+    }
+    ShowWorkspaceStatus(L"");
+    DismissFind(false);
+  }
+
+  bool VerifyPrivateContext(CefRefPtr<CefRequestContext> context) const {
+    if (!profiles_.Find(default_profile_id_))
+      return false;
+    for (const auto& row : workspace_.rows()) {
+      if (row.kind != WorkspaceRowKind::kProfile)
+        continue;
+      const auto regular = profiles_.Find(row.id);
+      if (regular &&
+          (context->IsSame(regular) || context->IsSharingWith(regular) ||
+           regular->IsSharingWith(context))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void PrivateWindowClosed(bool return_focus, const wchar_t* error) {
+    private_window_ = nullptr;
+    if (!window_)
+      return;
+    if (std::exchange(primary_parked_, false) &&
+        !private_window_api_->restore_primary(window_, return_focus)) {
+      ShowWindow(window_, SW_SHOWNA);
+    }
+    if (return_focus && GetForegroundWindow() == window_) {
+      if (Current())
+        FocusPage();
+      else
+        RestoreSelection();
+    }
+    if (*error)
+      ShowWorkspaceStatus(error);
   }
 
   void RunArchive(aven::ArchiveAction action, const wchar_t* text) {
@@ -3033,6 +3138,21 @@ class BrowserShell : public CefClient,
         break;
       case Action::kCloseWindow:
 #if defined(AVEN_CORE_BRIDGE)
+        if (private_window_) {
+          if (!primary_parked_) {
+            if (store_.command_bar_presented()) {
+              store_.DismissCommandBar();
+              ui_.command_bar(false, L"");
+            }
+            DismissFind(false);
+            primary_parked_ = private_window_api_->park_primary(
+                window_, private_window_->key());
+            if (!primary_parked_)
+              ShowWorkspaceStatus(
+                  L"Close the private window before closing this window.");
+          }
+          break;
+        }
         DismissFind(false);
 #endif
         ContinueWindowClose();
@@ -3071,6 +3191,9 @@ class BrowserShell : public CefClient,
   const aven::SettingsApi* settings_api_;
   const aven::BindWebsiteProfileSettings bind_website_profiles_;
   const aven::ArchiveApi* archive_api_;
+  const aven::PrivateWindowApi* private_window_api_;
+  CefRefPtr<aven::windows::PrivateBrowserWindow> private_window_;
+  bool primary_parked_ = false;
   QuickViewState quick_view_;
   std::optional<QuickViewClick> quick_view_click_;
   std::optional<aven::desktop::RecentTabsSession> recent_tabs_;
@@ -3219,6 +3342,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       GetProcAddress(winui, aven::kGetSettingsApiSymbol));
   const auto get_archive = reinterpret_cast<aven::GetArchiveApi>(
       GetProcAddress(winui, aven::kGetArchiveApiSymbol));
+  const auto get_private_window = reinterpret_cast<aven::GetPrivateWindowApi>(
+      GetProcAddress(winui, aven::kGetPrivateWindowApiSymbol));
   CefRefPtr<BrowserShell> shell = new BrowserShell(
       *get_ui(), std::move(*workspace), profile, profile_row->id,
       reinterpret_cast<aven::SplitCommandPreview>(
@@ -3230,7 +3355,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       get_settings ? get_settings() : nullptr,
       reinterpret_cast<aven::BindWebsiteProfileSettings>(
           GetProcAddress(winui, aven::kBindWebsiteProfileSettingsSymbol)),
-      get_archive ? get_archive() : nullptr);
+      get_archive ? get_archive() : nullptr,
+      get_private_window ? get_private_window() : nullptr);
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif

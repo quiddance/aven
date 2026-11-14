@@ -49,6 +49,7 @@
     <ClInclude Include="CommandScrim.h" />
     <ClInclude Include="PageFindBar.h" />
     <ClInclude Include="QuickView.h" />
+    <ClInclude Include="PrivateWindow.h" />
     <ClInclude Include="RecentTabs.h" />
     <ClInclude Include="SettingsWindow.h" />
     <ClInclude Include="LibraryView.h" />
@@ -61,6 +62,7 @@
     <ClInclude Include="..\..\desktop\prototype\appearance.h" />
     <ClInclude Include="..\..\desktop\prototype\aven_store.h" />
     <ClInclude Include="..\chromium\ui_bridge.h" />
+    <ClInclude Include="..\chromium\private_window_bridge.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

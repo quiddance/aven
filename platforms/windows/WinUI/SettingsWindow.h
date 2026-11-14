@@ -22,6 +22,8 @@ namespace aven::winui {
 
 class SettingsWindow {
  public:
+  bool open() const { return window_ != nullptr; }
+
   void BindWebsiteProfiles(WebsiteProfileSettingsCallbacks callbacks) {
     website_profiles_ = callbacks;
   }
