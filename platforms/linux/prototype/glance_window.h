@@ -62,9 +62,24 @@ class GlanceWindow final : public CefWindowDelegate,
   bool Show() {
     if (!window_)
       return CefWindow::CreateTopLevelWindow(this) != nullptr;
+    const bool minimized = window_->IsMinimized();
+    if (minimized)
+      window_->Restore();
     window_->Show();
     window_->BringToTop();
     window_->Activate();
+    if (minimized) {
+      CefPostTask(TID_UI, base::BindOnce(
+                              [](CefRefPtr<GlanceWindow> self) {
+                                if (self->window_ && !self->terminal_) {
+                                  self->window_->BringToTop();
+                                  self->window_->Activate();
+                                  if (self->editing_ && !self->unload_)
+                                    self->address_->RequestFocus();
+                                }
+                              },
+                              CefRefPtr<GlanceWindow>(this)));
+    }
     return true;
   }
 
@@ -77,6 +92,8 @@ class GlanceWindow final : public CefWindowDelegate,
     kReload,
     kLocation,
     kClose,
+    kMinimize,
+    kMaximize,
     kEscape,
     kStay,
     kLeave,
@@ -85,6 +102,8 @@ class GlanceWindow final : public CefWindowDelegate,
   };
 
   static constexpr int kHeaderHeight = 40;
+  static constexpr int kCaptionButtonWidth = 28;
+  static constexpr int kCaptionWidth = 3 * kCaptionButtonWidth;
 
   cef_runtime_style_t GetWindowRuntimeStyle() override {
     return CEF_RUNTIME_STYLE_ALLOY;
@@ -93,6 +112,8 @@ class GlanceWindow final : public CefWindowDelegate,
   cef_runtime_style_t GetBrowserRuntimeStyle() override {
     return CEF_RUNTIME_STYLE_ALLOY;
   }
+
+  bool IsFrameless(CefRefPtr<CefWindow>) override { return true; }
 
   CefSize GetPreferredSize(CefRefPtr<CefView> view) override {
     if (view->GetID() == kHeaderView)
@@ -126,6 +147,11 @@ class GlanceWindow final : public CefWindowDelegate,
     window_->AddChildView(content_);
     layout->SetFlexForView(content_, 1);
 
+    minimize_ = Button(header_, kMinimize, "−", "Minimize Glance");
+    maximize_ = Button(header_, kMaximize, "□", "Maximize Glance");
+    close_ = Button(header_, kClose, "×", "Close Glance");
+    for (const auto& control : {minimize_, maximize_, close_})
+      control->SetFontList("Sans, 16px");
     profile_ = Label(header_, profile_name_, "Profile: " + profile_name_);
     back_ = Button(header_, kBack, "←", "Back");
     forward_ = Button(header_, kForward, "→", "Forward");
@@ -236,7 +262,8 @@ class GlanceWindow final : public CefWindowDelegate,
     const auto paint = [&](CefRefPtr<CefLabelButton> button, cef_color_t fill) {
       StyleButton(button, fill, background_.foreground, background_.secondary);
     };
-    for (const auto& button : {back_, forward_, reload_})
+    for (const auto& button :
+         {minimize_, maximize_, close_, back_, forward_, reload_})
       paint(button, background_.sidebar);
     for (const auto& button : {profile_, location_})
       paint(button, background_.address);
@@ -264,8 +291,21 @@ class GlanceWindow final : public CefWindowDelegate,
     constexpr int kInset = 8;
     constexpr int kProfileWidth = 84;
     constexpr int kNavigationWidth = 30;
-    profile_->SetBounds({kInset, 5, kProfileWidth, 30});
-    const int nav = kInset + kProfileWidth + 5;
+    int caption_x = kInset;
+    for (const auto& control : {minimize_, maximize_, close_}) {
+      control->SetBounds({caption_x, 5, kCaptionButtonWidth, 30});
+      caption_x += kCaptionButtonWidth;
+    }
+    const bool maximized = window_->IsMaximized();
+    const auto* maximize_label =
+        maximized ? "Restore Glance" : "Maximize Glance";
+    maximize_->SetText(maximized ? "❐" : "□");
+    maximize_->SetAccessibleName(maximize_label);
+    maximize_->SetTooltipText(maximize_label);
+    constexpr int kDragWidth = 24;
+    const int profile_x = kInset + kCaptionWidth + kDragWidth;
+    profile_->SetBounds({profile_x, 5, kProfileWidth, 30});
+    const int nav = profile_x + kProfileWidth + 5;
     back_->SetBounds({nav, 5, kNavigationWidth, 30});
     forward_->SetBounds({nav + kNavigationWidth, 5, kNavigationWidth, 30});
     reload_->SetBounds(
@@ -280,10 +320,20 @@ class GlanceWindow final : public CefWindowDelegate,
     status_overlay_->SetBounds({(width - status_width) / 2,
                                 page_ ? kHeaderHeight + 8 : window.height / 2,
                                 status_width, 38});
-    shade_overlay_->SetBounds({0, 0, window.width, window.height});
+    const auto viewport = content_->GetBounds();
+    shade_overlay_->SetBounds(
+        {0, 0, std::max(window.width, viewport.width),
+         std::max(window.height, viewport.y + viewport.height)});
     prompt_overlay_->SetBounds({(width - prompt_width) / 2,
                                 (window.height - 112) / 2, prompt_width, 112});
     LayoutPrompt(prompt_width);
+    if (unload_ || !close_token_.empty()) {
+      window_->SetDraggableRegions({});
+    } else {
+      window_->SetDraggableRegions(
+          {{CefRect(kInset + kCaptionWidth, 0, kDragWidth, kHeaderHeight),
+            true}});
+    }
   }
 
   void LayoutPrompt(int width) {
@@ -441,6 +491,15 @@ class GlanceWindow final : public CefWindowDelegate,
         break;
       case kClose:
         window_->Close();
+        break;
+      case kMinimize:
+        window_->Minimize();
+        break;
+      case kMaximize:
+        if (window_->IsMaximized())
+          window_->Restore();
+        else
+          window_->Maximize();
         break;
       case kEscape:
         Status({});
@@ -665,6 +724,7 @@ class GlanceWindow final : public CefWindowDelegate,
     close_token_ = session_.RequestClose();
     if (close_token_.empty())
       return false;
+    Layout();
     if (!page_ && !browser_id_) {
       return true;
     }
@@ -683,8 +743,11 @@ class GlanceWindow final : public CefWindowDelegate,
   }
 
   void FinishVeto() {
-    if (!close_token_.empty() && session_.FinishClose(close_token_, false))
+    if (!close_token_.empty() && session_.FinishClose(close_token_, false)) {
       close_token_.clear();
+      if (window_)
+        Layout();
+    }
   }
 
   bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser> browser,
@@ -730,6 +793,7 @@ class GlanceWindow final : public CefWindowDelegate,
     content_->SetEnabled(true);
     prompt_overlay_->SetVisible(false);
     shade_overlay_->SetVisible(false);
+    Layout();
     if (!allowed || close_token_.empty())
       FocusPage();
   }
@@ -793,6 +857,7 @@ class GlanceWindow final : public CefWindowDelegate,
     window_ = nullptr;
     header_ = content_ = shade_ = prompt_ = nullptr;
     profile_ = back_ = forward_ = reload_ = location_ = status_ = nullptr;
+    minimize_ = maximize_ = close_ = nullptr;
     blocker_ = prompt_text_ = stay_ = leave_ = nullptr;
     address_ = nullptr;
     shade_overlay_ = prompt_overlay_ = status_overlay_ = nullptr;
@@ -826,6 +891,7 @@ class GlanceWindow final : public CefWindowDelegate,
   CefRefPtr<CefPanel> header_, content_, shade_, prompt_;
   CefRefPtr<CefLabelButton> profile_, back_, forward_, reload_, location_,
       status_;
+  CefRefPtr<CefLabelButton> minimize_, maximize_, close_;
   CefRefPtr<CefLabelButton> blocker_, prompt_text_, stay_, leave_;
   CefRefPtr<CefTextfield> address_;
   CefRefPtr<CefOverlayController> shade_overlay_, prompt_overlay_,

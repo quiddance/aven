@@ -146,6 +146,7 @@ def deliver(vm, action, value, output, running, guest_pointer, held):
         "website-profile-route-blocked",
         "website-profile-route-allowed",
         "glance-blank",
+        "glance-maximized",
         "glance-live",
         "glance-unload",
     }:

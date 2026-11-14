@@ -2051,6 +2051,22 @@ def exercise_glance(driver):
         or any(node.get_role_name() == "document web" for node in driver.showing_nodes())
     ):
         raise RuntimeError("Opening a blank Glance issued a request or changed the Workspace")
+
+    def glance_size():
+        frame = driver.present(glance, "frame")
+        bounds = frame.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+        return bounds.width, bounds.height
+
+    driver.present("Close Glance", "button")
+    driver.present("Minimize Glance", "button")
+    original_width, original_height = glance_size()
+    driver.click("Maximize Glance", "button")
+    driver.present("Restore Glance", "button")
+    driver.wait(lambda: glance_size()[0] > original_width, "maximized Glance width")
+    driver.capture("glance-maximized")
+    driver.click("Restore Glance", "button")
+    driver.present("Maximize Glance", "button")
+    driver.wait(lambda: glance_size() == (original_width, original_height), "restored Glance dimensions")
     driver.edit("Glance address", driver.origin.replace("127.0.0.1", "localhost") + "/gb")
     driver.key("Return")
     driver.present("This address requires a different profile.")
@@ -2075,8 +2091,12 @@ def exercise_glance(driver):
     driver.wait_for_active_window()
     if driver.text("Glance draft") != "kept in glance" or driver.visited.count(protected) != 1:
         raise RuntimeError("Repeating New Glance replaced or reloaded the existing page")
-    driver.shortcut("w", "ctrl")
+    driver.click("Close Glance", "button")
     driver.present("Stay on Page", "button")
+    for name in ("Minimize Glance", "Maximize Glance", "Close Glance"):
+        control = driver.find(name, "button")
+        if control and control.get_state_set().contains(Atspi.StateType.SENSITIVE):
+            raise RuntimeError(f"{name} remained interactive while the close prompt was open")
     driver.capture("glance-unload")
     driver.click("Stay on Page", "button")
     driver.wait(lambda: not driver.find("Stay on Page", "button"), "Glance close veto")
@@ -2108,11 +2128,24 @@ def exercise_glance(driver):
     if driver.text("Glance parent draft") != "kept in parent" or workspace.read_bytes() != before:
         raise RuntimeError("Reopening and closing blank Glance changed the parent or Workspace")
     driver.close()
+
+    # Exercise the minimize action independently. On Wayland the compositor
+    # owns window selection after minimizing, so this fixture only checks
+    # the transition away from Glance.
+    driver.launch()
+    driver.shortcut("n", "ctrl", "alt")
+    driver.frame_scope = glance
+    driver.wait_for_active_window()
+    driver.click("Minimize Glance", "button")
+    driver.frame_scope = browser
+    driver.wait_for_active_window()
     return [
         "glance-blank-profile-focus-and-no-request",
         "glance-current-profile-cookie-and-mismatch-denial",
         "glance-reuses-window-and-preserves-drafts-through-veto-and-parent-park",
         "glance-blank-native-close-releases-session",
+        "glance-integrated-caption-maximize-restore-and-modal-guard",
+        "glance-integrated-minimize-returns-focus-to-parent",
     ]
 
 
