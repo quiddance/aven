@@ -122,6 +122,7 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_VISIBLE = 1u << 4,
   AVEN_WORKSPACE_RIGHT = 1u << 5,
   AVEN_WORKSPACE_DEFAULT_PROFILE = 1u << 6,
+  AVEN_WORKSPACE_PENDING_WEB_NAVIGATION = 1u << 7,
 };
 
 enum AvenCoreWorkspaceAction {
@@ -454,6 +455,39 @@ int32_t aven_core_regular_window_check_navigation_profile(
     const char* url,
     const char* context_profile_id,
     const char* tab_id);
+
+// Read-only candidate for a blocked HTTP(S) web link. Null window means
+// primary. The source must belong to the supplied Space, active in that
+// window, and match its saved URL and actual regular Chromium profile.
+// Returns the currently assigned target profile UUID on success. The host
+// validates the exact source page/document, safe replay and actual context.
+char* aven_core_workspace_prepare_profile_replacement(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* source_tab_uuid,
+    const char* source_space_uuid,
+    const char* source_profile_uuid,
+    const char* expected_source_url,
+    const char* destination_url,
+    int32_t* status);
+
+// Only after the host has the exact target context and source unload approval.
+// Rechecks current routing and saves once, replacing the tab in place with a
+// fresh UUID. Failure does not authorize retiring the source. The target row
+// keeps pending web intent through ordinary UPDATE_TAB. A dedicated native
+// acknowledgement for a successfully committed new document is still needed.
+// Free returned UUIDs and errors with aven_core_dispose_string.
+char* aven_core_workspace_commit_profile_replacement(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* source_tab_uuid,
+    const char* source_space_uuid,
+    const char* source_profile_uuid,
+    const char* expected_source_url,
+    const char* destination_url,
+    const char* verified_target_profile_uuid,
+    int32_t* status,
+    char** error);
 
 enum AvenCoreLinkPresentationDecision {
   AVEN_LINK_PRESENTATION_NONE = 0,

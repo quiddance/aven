@@ -75,12 +75,18 @@ public final class BrowserSession<PageID: Equatable> {
     }
 
     package func updateWorkspace(
-        _ snapshot: Workspace, in window: UUID, deselectOutside tab: UUID? = nil, persist: (Workspace) throws -> Void
+        _ snapshot: Workspace, in window: UUID, deselectOutside tab: UUID? = nil,
+        replacingOutside replacement: (previous: UUID, next: UUID)? = nil, persist: (Workspace) throws -> Void
     ) throws -> Bool {
         guard selections[window] != nil else { return false }
         var next = selections
         if let tab {
             for id in selections.keys where id != window { next[id]?.replace(tab, with: nil) }
+        }
+        if let replacement {
+            for id in selections.keys where id != window {
+                next[id]?.replace(replacement.previous, with: replacement.next)
+            }
         }
         guard let primary = next[primaryWindowID] else { return false }
         let saved = window == primaryWindowID ? snapshot : primary.applying(to: snapshot)

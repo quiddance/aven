@@ -23,6 +23,7 @@ private enum Flag {
     static let visible: UInt32 = 1 << 4
     static let right: UInt32 = 1 << 5
     static let defaultProfile: UInt32 = 1 << 6
+    static let pendingWebNavigation: UInt32 = 1 << 7
 }
 
 private struct Row {
@@ -343,7 +344,9 @@ final class DesktopWorkspace {
     }
 
     private func mutate<Result>(
-        in window: UUID, deselectOutside tab: UUID? = nil, _ change: (inout Workspace) throws -> Result
+        in window: UUID, deselectOutside tab: UUID? = nil,
+        replacingOutside: ((Result) -> (previous: UUID, next: UUID))? = nil,
+        _ change: (inout Workspace) throws -> Result
     ) throws -> Result {
         guard !visiting, var workspace = session.snapshot(in: window), let primary = snapshot
         else { throw WorkspaceStatus.invalid }
@@ -353,7 +356,9 @@ final class DesktopWorkspace {
             workspace.pruneSavedNavigation()
             let isPrimary = window == session.primaryWindowID
             var affectedChildren = isPrimary ? [UUID: Workspace]() : [window: previous]
-            let updated = try session.updateWorkspace(workspace, in: window, deselectOutside: tab) { canonical in
+            let updated = try session.updateWorkspace(
+                workspace, in: window, deselectOutside: tab, replacingOutside: replacingOutside?(result)
+            ) { canonical in
                 if isPrimary || canonical != primary || tab != nil {
                     for child in childRevisions.keys where child != window {
                         affectedChildren[child] = session.snapshot(in: child)
@@ -537,6 +542,52 @@ final class DesktopWorkspace {
         return navigationProfile(in: workspace, url: url, contextProfile: contextProfile, tab: tab)
     }
 
+    func prepareProfileReplacement(_ request: DesktopProfileReplacement, from child: DesktopRegularWindow?) throws
+        -> UUID
+    {
+        guard !visiting, child == nil || child?.owner === self,
+            let workspace = commandSnapshot(in: child?.id)
+        else { throw WorkspaceStatus.invalid }
+        return try profileReplacementTarget(request, in: workspace)
+    }
+
+    func commitProfileReplacement(
+        _ request: DesktopProfileReplacement, from child: DesktopRegularWindow?, verifiedTarget: UUID
+    ) throws -> UUID {
+        guard child == nil || child?.owner === self else { throw WorkspaceStatus.invalid }
+        return try mutate(
+            in: child?.id ?? session.primaryWindowID, replacingOutside: { (request.tab, $0) }
+        ) { workspace in
+            let target = try profileReplacementTarget(request, in: workspace)
+            guard target == verifiedTarget else { throw WorkspaceStatus.unsupported }
+            guard
+                let replacement = workspace.replaceNavigationTab(
+                    request.tab, url: request.destination, profile: target, webLink: true, visitedAt: Date())
+            else { throw WorkspaceStatus.invalid }
+            workspace.regularWindowStates = workspace.regularWindowStates?.map {
+                $0.replacingSelection(request.tab, with: replacement.id)
+            }
+            return replacement.id
+        }
+    }
+
+    private func profileReplacementTarget(_ request: DesktopProfileReplacement, in workspace: Workspace) throws
+        -> UUID
+    {
+        guard request.space == workspace.selectedSpaceID,
+            let route = closeRoute(for: request.tab, in: workspace), route.space == request.space,
+            route.url.absoluteString == request.sourceAddress, route.profile == request.profile,
+            workspace.profiles.contains(where: { $0.id == request.profile })
+        else { throw WorkspaceStatus.invalid }
+        guard !hasCloseConflict(request.tab, route: route) else { throw WorkspaceStatus.busy }
+        guard
+            case .replace(let target) = workspace.navigationAction(
+                tab: request.tab, to: request.destination, originatingProfile: request.profile, isPrivate: false),
+            workspace.profiles.contains(where: { $0.id == target })
+        else { throw WorkspaceStatus.unsupported }
+        return target
+    }
+
     private func navigationProfile(
         in workspace: Workspace, url: URL, contextProfile: UUID, tab: UUID?
     ) -> NavigationProfileDecision {
@@ -628,6 +679,7 @@ extension Workspace {
         let flags =
             (tab.id == space.selectedTabID ? Flag.selected : 0) | (tab.pinned ? Flag.pinned : 0)
             | (isDesktopPage(tab.url) ? 0 : Flag.unsupportedNavigation)
+            | (tab.pendingWebNavigation == true ? Flag.pendingWebNavigation : 0)
         return Row(
             kind: kind, id: tab.id.uuidString,
             containerID: (kind == .folderTab ? tab.folderID : nil)?.uuidString ?? space.id.uuidString,

@@ -67,6 +67,11 @@ extension Workspace {
     mutating func updateDesktopTab(_ tab: UUID, url: URL?, title: String, isPrivate: Bool) throws {
         guard let position = tabLocation(tab) else { throw WorkspaceStatus.invalid }
         let current = spaces[position.space].tabs[position.tab]
+        if current.pendingWebNavigation == true {
+            guard url == nil || url == current.url else { throw WorkspaceStatus.unsupported }
+            if !title.isEmpty { spaces[position.space].tabs[position.tab].title = title }
+            return
+        }
         if let url, case .replace = navigationAction(tab: tab, to: url, originatingProfile: nil, isPrivate: isPrivate) {
             throw WorkspaceStatus.unsupported
         }

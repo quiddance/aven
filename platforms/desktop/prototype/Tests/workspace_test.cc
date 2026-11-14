@@ -2495,6 +2495,233 @@ void CheckBlankGlance(const std::filesystem::path& root) {
         "The native wrapper cannot access a released Workspace");
 }
 
+void CheckProfileReplacement(const std::filesystem::path& root) {
+  constexpr char kOldURL[] = "https://source.example/old";
+  constexpr char kDestination[] = "https://work.example/destination";
+  const auto path = root / "Profile-Replacement.json";
+  std::string error;
+  auto seed = Workspace::Open(path, error);
+  Check(seed.has_value(), "Profile replacement Workspace should open");
+  const auto home = Find(*seed, WorkspaceRowKind::kSpace).value();
+  const auto work = Change(*seed, WorkspaceAction::kAddProfile, {}, "Work");
+  const auto other = Change(*seed, WorkspaceAction::kAddSpace, work, "Work");
+  Change(*seed, WorkspaceAction::kSelectSpace, home.id);
+  const auto anchor = Change(*seed, WorkspaceAction::kAddTab, {}, kOldURL);
+  const auto second = Change(*seed, WorkspaceAction::kAddTab, {},
+                             "https://source.example/second");
+  Change(*seed, WorkspaceAction::kAddTabToSplit, second, anchor, "stacked");
+  const auto split_id = seed->split_groups().at(0).id;
+  Change(*seed, WorkspaceAction::kSelectTab, anchor);
+  const auto legacy =
+      Change(*seed, WorkspaceAction::kAddTab, {}, "https://old.example/intent");
+  Change(*seed, WorkspaceAction::kSelectTab, anchor);
+  Check(static_cast<bool>(seed->SetWebsiteProfile("work.example", work)),
+        "Cross-profile rule must be saved");
+  seed.reset();
+
+  auto saved = Read(path);
+  const auto legacy_tab = saved.find('"' + legacy + '"');
+  const auto legacy_end = saved.find('}', legacy_tab);
+  const auto end = saved.find_last_of('}');
+  Check(legacy_end != std::string::npos && end != std::string::npos,
+        "The seed contains a legacy tab and Workspace object");
+  saved.insert(
+      end,
+      ",\"regularWindowStates\":[{\"id\":\"FFFFFFFF-FFFF-4FFF-AFFF-"
+      "FFFFFFFFFFFF\","
+      "\"spaceID\":\"" +
+          home.id + "\",\"selections\":[\"" + home.id + "\",\"" + anchor +
+          "\"]}],"
+          "\"tabNavigation\":[\"" +
+          anchor + "\",{\"urls\":[\"https://old-history.example/\",\"" +
+          kOldURL + "\"],\"selectedIndex\":1}]");
+  saved.insert(legacy_end, ",\"pendingWebNavigation\":true");
+  std::ofstream(path) << saved;
+
+  using Owner = std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  const auto open = [](const std::filesystem::path& file) {
+    const auto raw = file.u8string();
+    return Owner(
+        aven_core_workspace_open(reinterpret_cast<const char*>(raw.c_str()),
+                                 nullptr, nullptr),
+        aven_core_workspace_close);
+  };
+  auto owner = open(path);
+  auto foreign = open(root / "Profile-Replacement-Foreign.json");
+  Check(owner && foreign, "Profile replacement seeds should open");
+  Child source(aven_core_regular_window_open(owner.get(), nullptr),
+               aven_core_regular_window_close);
+  Child sibling(aven_core_regular_window_open(owner.get(), nullptr),
+                aven_core_regular_window_close);
+  Child outsider(aven_core_regular_window_open(foreign.get(), nullptr),
+                 aven_core_regular_window_close);
+  const auto select = [](const Child& child, int32_t action,
+                         const std::string& id) {
+    return aven_core_regular_window_select(child.get(), action, id.c_str(),
+                                           nullptr) == AVEN_WORKSPACE_OK;
+  };
+  const auto selected = [](const Child& child) {
+    char* space = nullptr;
+    char* tab = nullptr;
+    const auto status =
+        aven_core_regular_window_selection(child.get(), &space, &tab);
+    const String space_id(space, aven_core_dispose_string);
+    const String tab_id(tab, aven_core_dispose_string);
+    return status == AVEN_WORKSPACE_OK && tab_id ? std::string(tab_id.get())
+                                                 : std::string();
+  };
+  Check(source && sibling && outsider &&
+            select(source, AVEN_WORKSPACE_SELECT_TAB, anchor) &&
+            select(sibling, AVEN_WORKSPACE_SELECT_TAB, anchor),
+        "Both child windows can select the old live identity");
+
+  const auto visit_rows = [&] {
+    std::vector<WorkspaceRow> rows;
+    aven_core_workspace_visit(owner.get(), &rows,
+                              aven::desktop::internal::VisitWorkspaceRow);
+    return rows;
+  };
+  const auto row = [&](std::string_view id) {
+    const auto rows = visit_rows();
+    const auto found =
+        std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
+          return row.id == id && row.kind == WorkspaceRowKind::kTab;
+        });
+    return found == rows.end() ? std::optional<WorkspaceRow>()
+                               : std::optional(*found);
+  };
+  const auto update = [&](const std::string& id, const char* url,
+                          const char* title) {
+    int32_t status = -1;
+    const String ignored(
+        aven_core_workspace_apply(owner.get(), AVEN_WORKSPACE_UPDATE_TAB,
+                                  id.c_str(), url, title, &status, nullptr),
+        aven_core_dispose_string);
+    return status;
+  };
+  const auto legacy_row = row(legacy);
+  Check(legacy_row &&
+            (legacy_row->flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION) &&
+            update(legacy, "https://old.example/intent", "Legacy title") ==
+                AVEN_WORKSPACE_OK &&
+            update(legacy, "https://old.example/different", "Wrong") ==
+                AVEN_WORKSPACE_UNSUPPORTED &&
+            (row(legacy)->flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION) &&
+            row(legacy)->title == "Legacy title",
+        "Legacy pending intent survives same-URL metadata and rejects a "
+        "different URL");
+
+  int32_t status = -1;
+  const auto prepare = [&](AvenCoreRegularWindowHandle window,
+                           const char* profile, const char* expected,
+                           const char* url) {
+    return String(aven_core_workspace_prepare_profile_replacement(
+                      owner.get(), window, anchor.c_str(), home.id.c_str(),
+                      profile, expected, url, &status),
+                  aven_core_dispose_string);
+  };
+  const auto commit = [&](const char* new_profile) {
+    char* message = nullptr;
+    String result(aven_core_workspace_commit_profile_replacement(
+                      owner.get(), source.get(), anchor.c_str(),
+                      home.id.c_str(), home.profile_id.c_str(), kOldURL,
+                      kDestination, new_profile, &status, &message),
+                  aven_core_dispose_string);
+    const String error(message, aven_core_dispose_string);
+    Check((status == AVEN_WORKSPACE_OK) == !error,
+          "Commit returns a typed status and owned error");
+    return result;
+  };
+  saved = Read(path);
+  auto target =
+      prepare(source.get(), home.profile_id.c_str(), kOldURL, kDestination);
+  Check(target && target.get() == work && status == AVEN_WORKSPACE_OK &&
+            Read(path) == saved &&
+            !prepare(outsider.get(), home.profile_id.c_str(), kOldURL,
+                     kDestination) &&
+            status == AVEN_WORKSPACE_INVALID &&
+            !prepare(source.get(), work.c_str(), kOldURL, kDestination) &&
+            status == AVEN_WORKSPACE_INVALID &&
+            !prepare(source.get(), home.profile_id.c_str(),
+                     "https://source.example/stale", kDestination) &&
+            status == AVEN_WORKSPACE_INVALID &&
+            !prepare(source.get(), home.profile_id.c_str(), kOldURL,
+                     "file:///tmp/no") &&
+            !prepare(source.get(), home.profile_id.c_str(), kOldURL,
+                     "https://u:p@work.example/destination") &&
+            !commit(home.profile_id.c_str()) &&
+            status == AVEN_WORKSPACE_UNSUPPORTED && Read(path) == saved,
+        "Preparation is read-only and validates the source and candidate "
+        "context");
+  Check(select(source, AVEN_WORKSPACE_SELECT_SPACE, other) &&
+            !commit(work.c_str()) && status == AVEN_WORKSPACE_INVALID &&
+            select(source, AVEN_WORKSPACE_SELECT_SPACE, home.id),
+        "A replaced source Space cannot commit a prepared decision");
+  Check(aven_core_workspace_set_website_profile(owner.get(), "work.example",
+                                                home.profile_id.c_str(),
+                                                nullptr) == AVEN_WORKSPACE_OK,
+        "The rule may change while native approval is pending");
+  saved = Read(path);
+  Check(!commit(work.c_str()) && status == AVEN_WORKSPACE_UNSUPPORTED &&
+            Read(path) == saved &&
+            aven_core_workspace_set_website_profile(owner.get(), "work.example",
+                                                    work.c_str(), nullptr) ==
+                AVEN_WORKSPACE_OK,
+        "Commit rechecks the latest rule before changing the model");
+
+  const auto backup = root / "Profile-Replacement-Saved.json";
+  saved = Read(path);
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  Check(!commit(work.c_str()) && status != AVEN_WORKSPACE_OK &&
+            row(anchor)->selected() && selected(source) == anchor &&
+            selected(sibling) == anchor && Read(backup) == saved,
+        "Failed save keeps the exact live and saved source identity");
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+
+  auto replaced = commit(work.c_str());
+  Check(replaced && status == AVEN_WORKSPACE_OK && replaced.get() != anchor &&
+            !row(anchor),
+        "Commit replaces the source with a new durable tab identity");
+  const auto replacement = row(replaced.get());
+  const std::string replaced_id = replaced.get();
+  std::vector<aven::desktop::SplitGroup> groups;
+  aven_core_workspace_visit_splits(owner.get(), &groups,
+                                   aven::desktop::internal::VisitSplitPane);
+  const auto after = Read(path);
+  Check(
+      replacement && replacement->selected() &&
+          replacement->profile_id == work && replacement->url == kDestination &&
+          (replacement->flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION) &&
+          selected(source) == replaced_id && selected(sibling) == replaced_id &&
+          groups.size() == 1 && groups[0].id == split_id &&
+          groups[0].anchor_id == replaced_id &&
+          groups[0].layout == aven::desktop::SplitLayout::kStacked &&
+          groups[0].pane_ids == std::vector<std::string>{replaced_id, second} &&
+          after.find(anchor) == std::string::npos &&
+          after.find("old-history.example") == std::string::npos &&
+          after.find("archivedTabs") == std::string::npos &&
+          after.find("FFFFFFFF-FFFF-4FFF-AFFF-FFFFFFFFFFFF") !=
+              std::string::npos,
+      "Replacement updates live and saved selections, split anchor and profile "
+      "atomically");
+
+  owner.reset();
+  owner = open(path);
+  Check(
+      owner && row(replaced_id) &&
+          update(replaced_id, kDestination, "Replacement title") ==
+              AVEN_WORKSPACE_OK &&
+          update(replaced_id, "https://work.example/other", nullptr) ==
+              AVEN_WORKSPACE_UNSUPPORTED &&
+          (row(replaced_id)->flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION),
+      "Replacement intent survives relaunch without synthetic acknowledgement");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2522,6 +2749,7 @@ int main(int argc, char** argv) {
   CheckRegularWindowTabClose(root);
   CheckPrivateWindow(root);
   CheckWebsiteProfileSettings(root);
+  CheckProfileReplacement(root);
   const auto path = root / std::filesystem::path(u8"Workspace caf\u00E9.json");
   std::string error;
   auto workspace = Workspace::Open(path, error);

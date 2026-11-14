@@ -46,15 +46,27 @@ public struct RegularWindowState: Codable, Equatable, Sendable, Identifiable {
     }
 
     package init(id: UUID, placement: WindowPlacement?, workspace: Workspace, keepSelection: Bool = true) {
+        self.init(
+            id: id, placement: placement,
+            selection: RegularWindowSelection(workspace: workspace, keepSelection: keepSelection))
+    }
+
+    private init(id: UUID, placement: WindowPlacement?, selection: RegularWindowSelection) {
         self.id = id
         self.placement = placement
-        let selection = RegularWindowSelection(workspace: workspace, keepSelection: keepSelection)
         spaceID = selection.spaceID
         selections = selection.tabs
     }
 
     package func applying(to workspace: Workspace) -> Workspace {
         RegularWindowSelection(spaceID: spaceID, tabs: selections).applying(to: workspace)
+    }
+
+    package func replacingSelection(_ tab: UUID, with replacement: UUID) -> Self {
+        guard selections.values.contains(tab) else { return self }
+        var selection = RegularWindowSelection(spaceID: spaceID, tabs: selections)
+        selection.replace(tab, with: replacement)
+        return Self(id: id, placement: placement, selection: selection)
     }
 }
 
