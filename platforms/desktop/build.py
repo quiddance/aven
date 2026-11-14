@@ -65,6 +65,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
     shutil.copyfile(DESKTOP / "prototype/appearance.h", overlay / "appearance.h")
     if platform == "linux":
         shutil.copyfile(DESKTOP / "prototype/aven_store.h", overlay / "aven_store.h")
+        shutil.copyfile(DESKTOP / "prototype/aven_menu_mark.h", overlay / "aven_menu_mark.h")
 
     if preserve_gn_args:
         return output

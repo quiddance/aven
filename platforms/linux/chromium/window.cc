@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "aven_desktop/appearance.h"
+#include "aven_desktop/aven_menu_mark.h"
 #include "aven_desktop/aven_store.h"
 #include "aven_desktop/split_frames.h"
 #include "aven_desktop/space_backdrop.h"
@@ -24,6 +25,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/aura/client/capture_client.h"
 #include "ui/aura/scoped_window_event_targeting_blocker.h"
@@ -32,9 +34,12 @@
 #include "ui/aura/window_targeter.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/cursor/cursor.h"
+#include "ui/base/hit_test.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/models/image_model.h"
 #include "ui/base/models/simple_combobox_model.h"
+#include "ui/base/mojom/menu_source_type.mojom-shared.h"
 #include "ui/base/ui_base_types.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
@@ -47,14 +52,18 @@
 #include "ui/gfx/animation/animation.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
+#include "ui/gfx/image/image_skia.h"
+#include "ui/menus/simple_menu_model.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/animation_builder.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
 #include "ui/views/controls/button/md_text_button.h"
+#include "ui/views/controls/button/menu_button.h"
 #include "ui/views/controls/combobox/combobox.h"
 #include "ui/views/controls/label.h"
+#include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/scroll_view.h"
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
@@ -62,15 +71,21 @@
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/view.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/views/widget/widget_observer.h"
+#include "ui/views/window/native_frame_view.h"
 
 namespace aven {
 namespace {
 
 namespace appearance = desktop::appearance;
 constexpr int kMinimumPageWidth = 240;
+constexpr int kTitleHeight = 40;
+constexpr int kTitleButtonWidth = 28;
+constexpr int kTitleLogoWidth = 44;
+constexpr int kTitleResizeInset = 5;
 constexpr int kSidebarRevealEdge = 8;
 constexpr auto kSidebarRevealDelay = base::Milliseconds(100);
 constexpr auto kSidebarHideDelay = base::Milliseconds(220);
@@ -79,6 +94,37 @@ constexpr int kFindHeight = 44;
 constexpr int kFindInset = 12;
 constexpr int kCommandEntranceOffset = -6;
 constexpr int kSplitOutline = 2;
+
+enum AppMenuItem {
+  kMenuNewTab = 1,
+  kMenuCloseWindow,
+  kMenuSpaces,
+  kMenuTabs,
+  kFirstMenuDestination,
+};
+
+ui::ImageModel MenuMark(SkColor color) {
+  constexpr int size = desktop::kAvenMenuMarkSize;
+  constexpr int width = size + 10;
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(width, size);
+  bitmap.eraseColor(SK_ColorTRANSPARENT);
+  const auto paint = [&](int x, int y, SkAlpha alpha) {
+    *bitmap.getAddr32(x, y) = SkPreMultiplyColor(SkColorSetA(color, alpha));
+  };
+  for (int y = 0; y < size; ++y) {
+    for (int x = 0; x < size; ++x)
+      paint(x, y, desktop::kAvenMenuMarkAlpha[y * size + x]);
+  }
+  for (int x = 0; x < 7; ++x) {
+    const int y = size / 2 - 2 + std::min(x, 6 - x);
+    paint(size + 2 + x, y, 224);
+    paint(size + 2 + x, y + 1, 112);
+  }
+  bitmap.setImmutable();
+  return ui::ImageModel::FromImageSkia(
+      gfx::ImageSkia::CreateFrom1xBitmap(bitmap));
+}
 
 bool KeepNativeBackdrop(views::View* view) {
   const auto* widget = view->GetWidget();
@@ -235,7 +281,9 @@ class SidebarDivider final : public views::View {
 BEGIN_METADATA(SidebarDivider)
 END_METADATA
 
-class Surface final : public views::View, public views::TextfieldController {
+class Surface final : public views::View,
+                      public views::TextfieldController,
+                      public ui::SimpleMenuModel::Delegate {
   METADATA_HEADER(Surface, views::View)
 
  public:
@@ -256,8 +304,10 @@ class Surface final : public views::View, public views::TextfieldController {
   void StopSidebarTracking();
   void ResetSidebarReveal();
   bool SidebarOwnsPointer(gfx::Point widget_point) const;
+  int TitleHitTest(const gfx::Point& point) const;
   void Dismiss();
   void Layout(PassKey) override;
+  void OnThemeChanged() override;
   gfx::Size GetMinimumSize() const override {
     return {appearance::kMinimumWindowWidth, appearance::kMinimumWindowHeight};
   }
@@ -281,6 +331,18 @@ class Surface final : public views::View, public views::TextfieldController {
   void ApplySidebarReveal();
   void SetSidebarRevealed(bool revealed);
   void PickSpace(size_t index);
+  void LayoutTitleBar(int width, int left_sidebar_width);
+  void ShowAppMenu(const ui::Event& event);
+  void OnAppMenuClosed();
+  void ExecuteCommand(int command_id, int event_flags) override;
+  bool IsCommandIdChecked(int command_id) const override;
+  bool GetAcceleratorForCommandId(int command_id,
+                                  ui::Accelerator* accelerator) const override;
+
+  struct MenuDestination {
+    bool selected;
+    base::RepeatingClosure action;
+  };
 
   struct TabRow {
     base::WeakPtr<content::WebContents> page;
@@ -298,6 +360,10 @@ class Surface final : public views::View, public views::TextfieldController {
   raw_ptr<views::View> browsing_;
   raw_ptr<views::View> sidebar_;
   raw_ptr<views::View> toolbar_;
+  raw_ptr<views::MenuButton> app_menu_;
+  raw_ptr<views::MdTextButton> minimize_;
+  raw_ptr<views::MdTextButton> maximize_;
+  raw_ptr<views::MdTextButton> close_;
   raw_ptr<views::MdTextButton> toggle_sidebar_;
   raw_ptr<views::MdTextButton> address_;
   raw_ptr<views::MdTextButton> back_;
@@ -346,6 +412,13 @@ class Surface final : public views::View, public views::TextfieldController {
   bool command_open_ = false;
   std::vector<std::unique_ptr<aura::ScopedWindowEventTargetingBlocker>>
       page_event_blockers_;
+  std::vector<MenuDestination> menu_destinations_;
+  ui::SimpleMenuModel menu_spaces_{this};
+  ui::SimpleMenuModel menu_tabs_{this};
+  ui::SimpleMenuModel app_menu_model_{this};
+  std::unique_ptr<views::MenuRunner> app_menu_runner_;
+  views::ViewTracker app_menu_focus_;
+  bool app_menu_dispatched_ = false;
   base::WeakPtrFactory<Surface> weak_factory_{this};
 };
 
@@ -394,6 +467,7 @@ class LinuxWindow final : public Desktop,
     params.bounds = gfx::Rect(100, 100, appearance::kInitialWindowWidth,
                               appearance::kInitialWindowHeight);
     params.delegate = &delegate_;
+    params.remove_standard_frame = true;
     widget_->Init(std::move(params));
     widget_->AddObserver(this);
     auto* native = widget_->GetNativeWindow();
@@ -414,6 +488,30 @@ class LinuxWindow final : public Desktop,
     explicit Delegate(LinuxWindow& window) : window_(window) {}
     bool OnCloseRequested(views::Widget::ClosedReason) override {
       return window_->RequestClose();
+    }
+    std::unique_ptr<views::FrameView> CreateFrameView(
+        views::Widget* widget) override {
+      auto frame = std::make_unique<views::NativeFrameView>(widget);
+      frame->set_non_client_hit_test_callback(base::BindRepeating(
+          [](LinuxWindow* owner, views::NativeFrameView* frame,
+             const gfx::Point& point) -> int {
+            auto* widget = frame->GetWidget();
+            if (!widget->IsMaximized() && !widget->IsFullscreen()) {
+              const int edge = frame->GetHTComponentForFrame(
+                  point, gfx::Insets(kTitleResizeInset), kTitleResizeInset, 12,
+                  owner->delegate_.CanResize());
+              if (edge != HTNOWHERE)
+                return edge;
+            }
+            if (!owner->surface_)
+              return HTNOWHERE;
+            auto surface_point = point;
+            views::View::ConvertPointToTarget(frame, owner->surface_,
+                                              &surface_point);
+            return owner->surface_->TitleHitTest(surface_point);
+          },
+          base::Unretained(&*window_), base::Unretained(frame.get())));
+      return frame;
     }
 
    private:
@@ -491,6 +589,11 @@ class LinuxWindow final : public Desktop,
     }
   }
 
+  void OnWidgetShowStateChanged(views::Widget*) override {
+    if (surface_)
+      surface_->InvalidateLayout();
+  }
+
   void OnMouseEvent(ui::MouseEvent* event) override {
     if (!surface_)
       return;
@@ -540,13 +643,25 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   };
 
   browsing_ = AddChildView(std::make_unique<views::View>());
+  toolbar_ = browsing_->AddChildView(std::make_unique<views::View>());
+  toolbar_->GetViewAccessibility().SetRole(ax::mojom::Role::kToolbar);
+  toolbar_->GetViewAccessibility().SetName(u"Browser Toolbar");
+  app_menu_ = toolbar_->AddChildView(std::make_unique<views::MenuButton>(
+      base::BindRepeating(&Surface::ShowAppMenu, base::Unretained(this))));
+  app_menu_->SetHorizontalAlignment(gfx::ALIGN_CENTER);
+  app_menu_->SetFocusBehavior(FocusBehavior::ALWAYS);
+  app_menu_->GetViewAccessibility().SetName(u"Aven Menu");
+  app_menu_->GetViewAccessibility().SetHasPopup(ax::mojom::HasPopup::kMenu);
+  app_menu_->GetViewAccessibility().SetIsCollapsed();
+  app_menu_->SetTooltipText(u"Aven Menu");
+
   sidebar_ = browsing_->AddChildView(std::make_unique<views::View>());
   sidebar_->SetPaintToLayer();
   sidebar_->SetBackground(views::CreateSolidBackground(ui::kColorSysSurface));
   sidebar_->GetViewAccessibility().SetName(u"Sidebar");
 
   toggle_sidebar_ =
-      button(sidebar_, u"▥",
+      button(toolbar_, u"▥",
              base::BindRepeating(
                  [](Surface* surface) {
                    surface->HandlePlatformShortcut(ui::VKEY_S, false);
@@ -555,9 +670,6 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   toggle_sidebar_->GetViewAccessibility().SetName(u"Show or Hide Sidebar");
   toggle_sidebar_->SetTooltipText(u"Show or Hide Sidebar (Ctrl+S)");
 
-  toolbar_ = sidebar_->AddChildView(std::make_unique<views::View>());
-  toolbar_->SetLayoutManager(std::make_unique<views::BoxLayout>(
-      views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 4));
   back_ = button(toolbar_, u"←", command(Command::kBack));
   back_->GetViewAccessibility().SetName(u"Back");
   back_->SetTooltipText(u"Back");
@@ -565,17 +677,36 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   forward_->GetViewAccessibility().SetName(u"Forward");
   forward_->SetTooltipText(u"Forward");
   reload_ = button(toolbar_, u"↻", command(Command::kReload));
-  for (auto* item : {back_.get(), forward_.get(), reload_.get()}) {
-    item->SetPreferredSize(gfx::Size(appearance::kSidebarHeaderButtonSize,
-                                     appearance::kSidebarHeaderButtonSize));
-  }
   address_ =
-      button(sidebar_, u"Search or Enter URL…", command(Command::kLocation));
+      button(toolbar_, u"Search or Enter URL…", command(Command::kLocation));
   address_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   address_->SetElideBehavior(gfx::ELIDE_MIDDLE);
   address_->SetBackground(views::CreateRoundedRectBackground(
       ui::kColorSysSurfaceVariant, appearance::kAddressCornerRadius));
   address_->SetTooltipText(u"Open Location (Ctrl+L)");
+  minimize_ =
+      button(toolbar_, u"−",
+             base::BindRepeating(
+                 [](Surface* surface) { surface->GetWidget()->Minimize(); },
+                 base::Unretained(this)));
+  minimize_->GetViewAccessibility().SetName(u"Minimize");
+  minimize_->SetTooltipText(u"Minimize");
+  maximize_ = button(toolbar_, u"□",
+                     base::BindRepeating(
+                         [](Surface* surface) {
+                           auto* widget = surface->GetWidget();
+                           if (widget->IsMaximized())
+                             widget->Restore();
+                           else
+                             widget->Maximize();
+                         },
+                         base::Unretained(this)));
+  close_ = button(toolbar_, u"×",
+                  base::BindRepeating(
+                      [](Surface* surface) { surface->GetWidget()->Close(); },
+                      base::Unretained(this)));
+  close_->GetViewAccessibility().SetName(u"Close Window");
+  close_->SetTooltipText(u"Close Window");
 
   scroll_ = sidebar_->AddChildView(std::make_unique<views::ScrollView>());
   scroll_->SetHorizontalScrollBarMode(
@@ -741,6 +872,132 @@ void Surface::UpdateSpacePicker() {
   space_picker_->SetSelectedIndex(selected_space_);
   space_picker_->SetVisible(!spaces_.empty());
   InvalidateLayout();
+}
+
+void Surface::OnThemeChanged() {
+  views::View::OnThemeChanged();
+  if (const auto* colors = GetColorProvider()) {
+    app_menu_->SetImageModel(
+        views::Button::STATE_NORMAL,
+        MenuMark(colors->GetColor(ui::kColorSysOnSurface)));
+  }
+}
+
+void Surface::ShowAppMenu(const ui::Event& event) {
+  if (command_open_ || (app_menu_runner_ && app_menu_runner_->IsRunning()))
+    return;
+
+  app_menu_runner_.reset();
+  app_menu_model_.Clear();
+  menu_spaces_.Clear();
+  menu_tabs_.Clear();
+  menu_destinations_.clear();
+  app_menu_model_.AddItem(kMenuNewTab, u"New Tab");
+  const auto spaces = window_->Spaces();
+  const auto tabs = window_->tabs();
+  const auto add = [&](ui::SimpleMenuModel& menu, std::u16string title,
+                       bool selected, base::RepeatingClosure action) {
+    const int command = kFirstMenuDestination + menu_destinations_.size();
+    menu_destinations_.push_back({selected, std::move(action)});
+    menu.AddCheckItem(command, title);
+  };
+  if (!spaces.empty() || !tabs.empty())
+    app_menu_model_.AddSeparator(ui::NORMAL_SEPARATOR);
+  if (!spaces.empty()) {
+    for (const auto& space : spaces) {
+      add(menu_spaces_, space.title, space.selected,
+          base::BindRepeating(&Desktop::SelectSpace,
+                              base::Unretained(&*window_), space.id, true));
+    }
+    app_menu_model_.AddSubMenu(kMenuSpaces, u"Spaces", &menu_spaces_);
+  }
+  if (!tabs.empty()) {
+    for (const auto& page : tabs) {
+      std::u16string title = page->GetTitle();
+      if (title.empty())
+        title = base::UTF8ToUTF16(page->GetVisibleURL().host());
+      add(menu_tabs_, title.empty() ? u"New Tab" : std::move(title),
+          page == window_->active(),
+          base::BindRepeating(&Desktop::SelectSidebarPage,
+                              base::Unretained(&*window_), page->GetWeakPtr()));
+    }
+    app_menu_model_.AddSubMenu(kMenuTabs, u"Tabs", &menu_tabs_);
+  }
+  app_menu_model_.AddSeparator(ui::NORMAL_SEPARATOR);
+  app_menu_model_.AddItem(kMenuCloseWindow, u"Close Window");
+  app_menu_runner_ = std::make_unique<views::MenuRunner>(
+      &app_menu_model_, views::MenuRunner::HAS_MNEMONICS,
+      base::BindRepeating(&Surface::OnAppMenuClosed,
+                          weak_factory_.GetWeakPtr()));
+  app_menu_focus_.SetView(GetFocusManager()->GetFocusedView());
+  app_menu_dispatched_ = false;
+  app_menu_->GetViewAccessibility().SetIsExpanded();
+  app_menu_runner_->RunMenuAt(
+      GetWidget(), app_menu_->button_controller(),
+      app_menu_->GetBoundsInScreen(), views::MenuAnchorPosition::kTopLeft,
+      event.IsKeyEvent() ? ui::mojom::MenuSourceType::kKeyboard
+                         : ui::mojom::MenuSourceType::kMouse);
+}
+
+void Surface::OnAppMenuClosed() {
+  app_menu_->GetViewAccessibility().SetIsCollapsed();
+  // Chromium reports menu selection after closure on some native paths.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<Surface> surface) {
+                       if (!surface || surface->app_menu_runner_->IsRunning())
+                         return;
+                       auto* previous = surface->app_menu_focus_.view();
+                       surface->app_menu_focus_.SetView(nullptr);
+                       if (!surface->app_menu_dispatched_ && previous &&
+                           surface->GetWidget()->IsActive() &&
+                           previous->IsDrawn() && previous->GetEnabled()) {
+                         previous->RequestFocus();
+                       }
+                     },
+                     weak_factory_.GetWeakPtr()));
+}
+
+void Surface::ExecuteCommand(int command_id, int event_flags) {
+  base::RepeatingClosure action;
+  if (command_id == kMenuNewTab) {
+    action = base::BindRepeating(&Desktop::Run, base::Unretained(&*window_),
+                                 Command::kNewTab);
+  } else if (command_id == kMenuCloseWindow) {
+    action = base::BindRepeating(
+        [](Surface* surface) { surface->GetWidget()->Close(); },
+        base::Unretained(this));
+  } else if (command_id >= kFirstMenuDestination &&
+             static_cast<size_t>(command_id - kFirstMenuDestination) <
+                 menu_destinations_.size()) {
+    action = menu_destinations_[command_id - kFirstMenuDestination].action;
+  }
+  if (action) {
+    app_menu_dispatched_ = true;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<Surface> owner, base::RepeatingClosure action) {
+              if (owner)
+                action.Run();
+            },
+            weak_factory_.GetWeakPtr(), std::move(action)));
+  }
+}
+
+bool Surface::IsCommandIdChecked(int command_id) const {
+  return command_id >= kFirstMenuDestination &&
+         static_cast<size_t>(command_id - kFirstMenuDestination) <
+             menu_destinations_.size() &&
+         menu_destinations_[command_id - kFirstMenuDestination].selected;
+}
+
+bool Surface::GetAcceleratorForCommandId(int command_id,
+                                         ui::Accelerator* accelerator) const {
+  if (command_id != kMenuNewTab)
+    return false;
+  *accelerator = ui::Accelerator(ui::VKEY_T, ui::EF_CONTROL_DOWN);
+  return true;
 }
 
 void Surface::UpdateSpaceBackdrop() {
@@ -1012,6 +1269,65 @@ Surface::SidebarRow Surface::CreateSidebarRow(
   return result;
 }
 
+void Surface::LayoutTitleBar(int width, int left_sidebar_width) {
+  constexpr int inset = 6;
+  constexpr int gap = 8;
+  constexpr int y = (kTitleHeight - kTitleButtonWidth) / 2;
+  const int edge_inset = std::min(inset, width / 2);
+  const int button_width =
+      std::min(kTitleButtonWidth, (width - 2 * edge_inset) / 9);
+  const int logo_width = std::min(kTitleLogoWidth, 2 * button_width);
+  const int navigation_width = 3 * button_width;
+  const int caption = width - navigation_width - edge_inset;
+  const int left_end = edge_inset + logo_width + button_width;
+  const int remaining = std::max(0, caption - left_end - navigation_width);
+  const int gutter = std::min(gap, remaining / 3);
+  const int navigation =
+      std::clamp(left_sidebar_width + edge_inset, left_end + gutter,
+                 std::max(left_end + gutter, caption - navigation_width - 144));
+  const int address_start = navigation + navigation_width + gutter;
+  const int available = std::max(0, caption - gutter - address_start);
+  const int address_width = std::min(available, 440);
+  const int address_x = address_start + (available - address_width) / 2;
+  app_menu_->SetBounds(edge_inset, y, logo_width, kTitleButtonWidth);
+  toggle_sidebar_->SetBounds(edge_inset + logo_width, y, button_width,
+                             kTitleButtonWidth);
+  back_->SetBounds(navigation, y, button_width, kTitleButtonWidth);
+  forward_->SetBounds(navigation + button_width, y, button_width,
+                      kTitleButtonWidth);
+  reload_->SetBounds(navigation + 2 * button_width, y, button_width,
+                     kTitleButtonWidth);
+  address_->SetBounds(address_x,
+                      (kTitleHeight - appearance::kAddressHeight) / 2,
+                      address_width, appearance::kAddressHeight);
+  minimize_->SetBounds(caption, y, button_width, kTitleButtonWidth);
+  maximize_->SetBounds(caption + button_width, y, button_width,
+                       kTitleButtonWidth);
+  close_->SetBounds(caption + 2 * button_width, y, button_width,
+                    kTitleButtonWidth);
+  const bool maximized = GetWidget() && GetWidget()->IsMaximized();
+  const auto* maximize_label = maximized ? u"Restore Window" : u"Maximize";
+  maximize_->SetText(maximized ? u"❐" : u"□");
+  maximize_->GetViewAccessibility().SetName(maximize_label);
+  maximize_->SetTooltipText(maximize_label);
+  toggle_sidebar_->GetViewAccessibility().SetName(
+      store_.sidebar_visible() ? u"Hide Sidebar" : u"Show Sidebar");
+}
+
+int Surface::TitleHitTest(const gfx::Point& point) const {
+  if (command_open_ || (app_menu_runner_ && app_menu_runner_->IsRunning()) ||
+      !toolbar_->bounds().Contains(point)) {
+    return HTNOWHERE;
+  }
+  // Disabled navigation controls still reserve their click targets.
+  for (const auto& control : toolbar_->children()) {
+    if (point.x() >= control->x() && point.x() < control->bounds().right()) {
+      return HTCLIENT;
+    }
+  }
+  return HTCAPTION;
+}
+
 void Surface::Layout(PassKey) {
   const gfx::Rect bounds = GetLocalBounds();
   const bool docked = store_.sidebar_visible();
@@ -1022,37 +1338,27 @@ void Surface::Layout(PassKey) {
       docked ? sidebar_width + appearance::kSidebarDividerWidth : 0;
   const int page_start = left ? dock_width : 0;
   const int page_width = std::max(0, bounds.width() - dock_width);
+  const int body_height = std::max(0, bounds.height() - kTitleHeight);
   browsing_->SetBoundsRect(bounds);
-  sidebar_->SetBounds(left ? 0 : bounds.width() - sidebar_width, 0,
-                      sidebar_width, bounds.height());
+  toolbar_->SetBounds(0, 0, bounds.width(), kTitleHeight);
+  LayoutTitleBar(bounds.width(), page_start);
+  sidebar_->SetBounds(left ? 0 : bounds.width() - sidebar_width, kTitleHeight,
+                      sidebar_width, body_height);
   sidebar_->SetVisible(docked || store_.sidebar_revealed());
   divider_->SetVisible(docked);
-  divider_->SetBounds(left ? sidebar_width : page_width, 0,
-                      appearance::kSidebarDividerWidth, bounds.height());
+  divider_->SetBounds(left ? sidebar_width : page_width, kTitleHeight,
+                      appearance::kSidebarDividerWidth, body_height);
   const int controls = std::max(0, sidebar_width - 12);
-  const int header_y = appearance::kSidebarHeaderTopInset;
-  const int address_y = header_y + appearance::kSidebarHeaderHeight;
-  const int add_y = address_y + appearance::kAddressHeight + 12;
+  constexpr int add_y = 8;
   const int rows_y = add_y + appearance::kTabRowHeight;
-  toggle_sidebar_->SetBounds(6, header_y + 8,
-                             appearance::kSidebarHeaderButtonSize,
-                             appearance::kSidebarHeaderButtonSize);
-  const int nav_width = appearance::kSidebarHeaderButtonSize * 3 + 8;
-  toolbar_->SetBounds(sidebar_width - 6 - nav_width,
-                      header_y + (appearance::kSidebarHeaderHeight -
-                                  appearance::kSidebarHeaderButtonSize) /
-                                     2,
-                      nav_width, appearance::kSidebarHeaderButtonSize);
-  address_->SetBounds(6, address_y, controls, appearance::kAddressHeight);
   add_->SetBounds(6, add_y, controls, appearance::kTabRowHeight);
   const int footer_height =
       space_picker_->GetVisible() ? appearance::kTabRowHeight + 6 : 0;
-  space_picker_->SetBounds(6, bounds.height() - footer_height, controls,
+  space_picker_->SetBounds(6, body_height - footer_height, controls,
                            appearance::kTabRowHeight);
-  scroll_->SetBounds(
-      6, rows_y, controls,
-      std::max(0, bounds.height() - rows_y - 12 - footer_height));
-  const gfx::Rect board(page_start, 0, page_width, bounds.height());
+  scroll_->SetBounds(6, rows_y, controls,
+                     std::max(0, body_height - rows_y - 12 - footer_height));
+  const gfx::Rect board(page_start, kTitleHeight, page_width, body_height);
   const auto frames = split_layout_ ? SplitFrames(board, *split_layout_)
                                     : std::vector<gfx::Rect>{board};
   const float corner =
@@ -1070,7 +1376,7 @@ void Surface::Layout(PassKey) {
   }
   const int empty_width = std::min(270, page_width);
   empty_->SetBounds(page_start + (page_width - empty_width) / 2,
-                    bounds.CenterPoint().y() - 18, empty_width,
+                    board.CenterPoint().y() - 18, empty_width,
                     appearance::kAddressHeight);
   const auto pane_bounds = page_ ? page_->parent()->bounds() : board;
   const int find_width =
@@ -1127,7 +1433,7 @@ void Surface::TrackSidebarPointer(std::optional<gfx::Point> position,
   const bool revealed = store_.sidebar_revealed();
   bool inside = false;
   if ((revealed || real_movement) && position &&
-      GetLocalBounds().Contains(*position)) {
+      position->y() >= kTitleHeight && GetLocalBounds().Contains(*position)) {
     const bool left =
         store_.sidebar_position() == desktop::SidebarPosition::kLeft;
     const int distance = left ? position->x() : width() - 1 - position->x();
