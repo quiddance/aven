@@ -1,0 +1,254 @@
+import AvenCore
+import XCTest
+
+final class MobileArchiveUITests: XCTestCase {
+    private let fixture = "http://127.0.0.1:8769"
+
+    @MainActor
+    func testSearchRestorePlacementAndProfileAfterRelaunch() throws {
+        var workspace = Workspace()
+        let studio = AvenProfile(name: "Studio")
+        let research = AvenProfile(name: "Research")
+        workspace.profiles += [studio, research]
+        var studioSpace = AvenSpace(name: "Studio", profileID: studio.id)
+        let seed = AvenTab(url: try address("/first.html?write"))
+        studioSpace.tabs = [seed]
+        studioSpace.selectedTabID = seed.id
+        workspace.spaces.append(studioSpace)
+        workspace.selectedSpaceID = studioSpace.id
+        let original = try archived("Draft in Studio", path: "/first.html?read", space: studioSpace.id, profile: studio)
+        let compatible = try archived("Other Studio report", path: "/second.html", space: UUID(), profile: studio)
+        let missing = try archived(
+            "Research notes", path: "/first.html?archive-search-key", space: UUID(), profile: research)
+        workspace.archivedTabs = [original, compatible, missing]
+        let app = try launch(workspace)
+
+        let readCookies = app.webViews.links["Read fixture cookies"]
+        XCTAssertTrue(readCookies.waitForExistence(timeout: 40))
+        readCookies.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Regular cookie"].waitForExistence(timeout: 8))
+
+        openArchive(app)
+        let first = row(original, in: app)
+        let second = row(compatible, in: app)
+        let third = row(missing, in: app)
+        XCTAssertTrue(third.waitForExistence(timeout: 8))
+        XCTAssertLessThan(third.frame.midY, second.frame.midY)
+        XCTAssertLessThan(second.frame.midY, first.frame.midY)
+        XCTAssertTrue((first.value as? String)?.contains("127.0.0.1") == true)
+        let search = app.searchFields.firstMatch
+        search.tap()
+        let noMatch = "no-archive-match"
+        search.typeText(noMatch)
+        XCTAssertTrue(app.staticTexts["No Results for “\(noMatch)”"].waitForExistence(timeout: 5))
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: noMatch.count))
+        search.typeText("draft in studio")
+        XCTAssertFalse(second.exists)
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        first.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Regular cookie"].waitForExistence(timeout: 8))
+        assertSpace("Studio", in: app)
+
+        openArchive(app)
+        let addressSearch = app.searchFields.firstMatch
+        addressSearch.tap()
+        addressSearch.typeText("archive-search-key")
+        XCTAssertTrue(third.exists)
+        XCTAssertFalse(first.exists)
+        XCTAssertFalse(second.exists)
+        third.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fresh storage"].waitForExistence(timeout: 8))
+        assertSpace("Restored Tabs", in: app)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Fresh storage"].waitForExistence(timeout: 40))
+        assertSpace("Restored Tabs", in: app)
+        openArchive(app)
+        XCTAssertFalse(third.exists)
+        XCTAssertFalse(first.exists)
+        second.tap()
+        XCTAssertTrue(app.webViews.textFields["Second pane note"].waitForExistence(timeout: 8))
+        assertSpace("Studio", in: app)
+    }
+
+    @MainActor
+    func testCancelAndClearArchiveKeepOpenPageAndPinAcrossRelaunch() throws {
+        var workspace = Workspace()
+        let profile = try XCTUnwrap(workspace.profiles.first)
+        let other = AvenProfile(name: "Other")
+        workspace.profiles.append(other)
+        let tab = AvenTab(url: try address("/second.html"), title: "Live note")
+        let pin = AvenTab(url: try address("/first.html"), title: "Keep this pin", pinned: true)
+        workspace.spaces[0].tabs = [pin, tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        let first = try archived(
+            "Remove archived one", path: "/first.html", space: workspace.selectedSpaceID, profile: profile)
+        let second = try archived("Remove archived two", path: "/first.html", space: UUID(), profile: other)
+        workspace.archivedTabs = [first, second]
+        let app = try launch(workspace)
+        let note = app.webViews.textFields["Second pane note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 40))
+        note.tap()
+        note.typeText("Keep this unsaved note")
+        openArchive(app)
+        let clear = app.buttons["Clear Archive…"]
+        clear.tap()
+        let confirm = app.alerts["Clear Archived Tabs?"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.buttons["Cancel"].tap()
+        XCTAssertTrue(row(first, in: app).isHittable)
+        XCTAssertTrue(row(second, in: app).isHittable)
+        clear.tap()
+        confirm.buttons["Clear Archive"].tap()
+        XCTAssertTrue(app.staticTexts["No Archived Tabs"].waitForExistence(timeout: 5))
+        XCTAssertFalse(clear.isEnabled)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        XCTAssertEqual(note.value as? String, "Keep this unsaved note")
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Keep this pin"].exists)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(note.waitForExistence(timeout: 40))
+        openArchive(app)
+        XCTAssertTrue(app.staticTexts["No Archived Tabs"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testFailedRestoreAndClearKeepArchiveAndOtherTabs() throws {
+        var workspace = Workspace()
+        let personal = try XCTUnwrap(workspace.profiles.first)
+        let orphan = AvenProfile(name: "Orphan")
+        workspace.profiles.append(orphan)
+        let first = try archived("Keep archive", path: "/first.html", space: UUID(), profile: orphan)
+        let second = try archived(
+            "Keep other archive", path: "/second.html", space: workspace.selectedSpaceID, profile: personal)
+        workspace.archivedTabs = [first, second]
+        let app = try launch(workspace, failSave: true)
+        openArchive(app)
+        let row = row(first, in: app)
+        row.tap()
+        let error = app.alerts["Archived Tabs"]
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(error.staticTexts["Aven couldn’t save the restored tab. The archive was kept."].exists)
+        error.buttons["OK"].tap()
+        XCTAssertTrue(row.isHittable)
+        app.buttons["Clear Archive…"].tap()
+        app.alerts["Clear Archived Tabs?"].buttons["Clear Archive"].tap()
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(error.staticTexts["Aven couldn’t clear the archive. The archived tabs were kept."].exists)
+        error.buttons["OK"].tap()
+        XCTAssertTrue(row.isHittable)
+        app.buttons["Done"].tap()
+        showSidebar(app)
+        XCTAssertFalse(app.buttons["Space Restored Tabs"].exists)
+        app.terminate()
+        app.launch()
+        openArchive(app)
+        XCTAssertTrue(row.isHittable)
+    }
+
+    @MainActor
+    func testPrivateArchiveIsSessionLocal() throws {
+        var workspace = Workspace()
+        let profile = try XCTUnwrap(workspace.profiles.first)
+        let regular = try archived(
+            "Regular archive marker", path: "/first.html", space: workspace.selectedSpaceID, profile: profile)
+        workspace.archivedTabs = [regular]
+        let app = try launch(workspace)
+        choose("Private Browsing", in: app)
+        openArchive(app)
+        XCTAssertFalse(row(regular, in: app).exists)
+        XCTAssertTrue(app.staticTexts["No Archived Tabs"].exists)
+        app.buttons["Done"].tap()
+        app.buttons["browser-address"].tap()
+        let input = app.textFields["address-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        input.typeText(fixture + "/second.html")
+        app.buttons["Submit Address"].tap()
+        let note = app.webViews.textFields["Second pane note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 40))
+        choose("Close Tab", in: app)
+        openArchive(app)
+        XCTAssertFalse(row(regular, in: app).exists)
+        let privateRow = app.buttons["Second page"]
+        XCTAssertTrue(privateRow.waitForExistence(timeout: 8))
+        privateRow.tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+
+        choose("Close Tab", in: app)
+        choose("Exit Private Browsing", in: app)
+        openArchive(app)
+        XCTAssertFalse(privateRow.exists)
+        XCTAssertTrue(row(regular, in: app).exists)
+        app.buttons["Done"].tap()
+        choose("Private Browsing", in: app)
+        openArchive(app)
+        XCTAssertTrue(app.staticTexts["No Archived Tabs"].exists)
+        XCTAssertFalse(row(regular, in: app).exists)
+    }
+
+    private func address(_ path: String) throws -> URL { try XCTUnwrap(URL(string: fixture + path)) }
+
+    private func archived(_ title: String, path: String, space: UUID, profile: AvenProfile) throws -> ArchivedTab {
+        struct Record: Encodable {
+            let id = UUID()
+            let tab: AvenTab
+            let spaceID: UUID
+            let profileID: UUID
+            let closedAt = Date()
+        }
+        let record = Record(tab: AvenTab(url: try address(path), title: title), spaceID: space, profileID: profile.id)
+        return try JSONDecoder().decode(ArchivedTab.self, from: JSONEncoder().encode(record))
+    }
+
+    @MainActor private func launch(_ workspace: Workspace, failSave: Bool = false) throws -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
+        if failSave { app.launchEnvironment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] = "1" }
+        app.launch()
+        return app
+    }
+
+    @MainActor private func openArchive(_ app: XCUIApplication) {
+        showSidebar(app)
+        let archive = app.buttons["Archived Tabs"]
+        XCTAssertTrue(archive.waitForExistence(timeout: 8))
+        archive.tap()
+        XCTAssertTrue(app.navigationBars["Archived Tabs"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor private func row(_ record: ArchivedTab, in app: XCUIApplication) -> XCUIElement {
+        app.buttons["archived-tab-\(record.id.uuidString)"]
+    }
+
+    @MainActor private func showSidebar(_ app: XCUIApplication) {
+        if !app.buttons["Archived Tabs"].isHittable {
+            let sidebar = app.buttons["Sidebar"]
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 8))
+            sidebar.tap()
+        }
+    }
+
+    @MainActor private func closeSidebar(_ app: XCUIApplication) {
+        if app.buttons["Close Sidebar"].isHittable { app.buttons["Close Sidebar"].tap() }
+    }
+
+    @MainActor private func assertSpace(_ title: String, in app: XCUIApplication) {
+        showSidebar(app)
+        let space = app.buttons["Space \(title)"]
+        XCTAssertTrue(space.waitForExistence(timeout: 8))
+        XCTAssertTrue(space.isSelected)
+        closeSidebar(app)
+    }
+
+    @MainActor private func choose(_ command: String, in app: XCUIApplication) {
+        app.buttons["Page Actions"].tap()
+        let item = app.buttons[command]
+        XCTAssertTrue(item.waitForExistence(timeout: 8))
+        item.tap()
+    }
+}

@@ -439,7 +439,7 @@
                         case .media:
                             MobileDownloads(
                                 downloads: store.downloads, profiles: store.workspace.profiles, mediaOnly: true)
-                        case .archive: archive
+                        case .archive: MobileArchivedTabs(store: store) { library = nil }
                         case .history: MobileBrowsingHistory(store: store) { library = nil }
                         case .settings, .searchSettings: EmptyView()
                         }
@@ -649,8 +649,8 @@
             } footer: {
                 HStack(spacing: 4) {
                     control("Downloads", "arrow.down.circle") { showLibrary(.downloads) }
+                    control("Archived Tabs", "archivebox") { showLibrary(.archive) }
                     if !store.isPrivate {
-                        control("Archived Tabs", "archivebox") { showLibrary(.archive) }
                         ScrollView(.horizontal) {
                             HStack(spacing: 4) {
                                 ForEach(store.workspace.spaces) { space in
@@ -841,22 +841,6 @@
 
         private func closeWorkspacePanel(_ panel: WorkspacePanel) {
             workspacePanel = panel.returnToManager ? WorkspacePanel(.manager) : nil
-        }
-
-        private var archive: some View {
-            List {
-                ForEach(store.workspace.archiveMatches("")) { record in
-                    Button(record.tab.displayTitle) {
-                        store.restore(record)
-                        library = nil
-                    }
-                }
-            }
-            .overlay {
-                if store.workspace.archivedTabs?.isEmpty != false {
-                    ContentUnavailableView("No Archived Tabs", systemImage: "archivebox")
-                }
-            }
         }
 
         private var content: some View {

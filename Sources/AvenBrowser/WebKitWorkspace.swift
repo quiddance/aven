@@ -441,11 +441,15 @@
             try updateProfilePreferences(profile) { $0.searchProviders = providers }
         }
 
-        func clearArchivedTabs(profile: UUID) throws {
-            guard workspace.profiles.contains(where: { $0.id == profile }) else { throw SettingsError.invalidProfile }
+        func clearArchivedTabs(profile: UUID? = nil) throws {
+            if let profile {
+                guard !isPrivate, workspace.profiles.contains(where: { $0.id == profile }) else {
+                    throw SettingsError.invalidProfile
+                }
+            }
             var updated = workspace
             updated.clearArchivedTabs(profile: profile)
-            try saveSettings(updated)
+            if isPrivate { workspace = updated } else { try saveSettings(updated) }
         }
 
         func openNewDocument() {
@@ -974,11 +978,19 @@
             save()
         }
 
-        func restore(_ archived: ArchivedTab) {
-            guard let target = workspace.restorationSpace(for: archived),
-                let id = workspace.restoreArchivedTab(archived, to: target)
-            else { return }
-            selectTab(id)
+        func restoreArchivedTab(_ archiveID: UUID) throws -> Bool {
+            var updated = workspace
+            guard let archived = updated.archivedTabs?.first(where: { $0.id == archiveID }),
+                WebKitPage.supports(archived.tab.url),
+                let target = updated.restorationSpace(for: archived)
+                    ?? updated.addSpace(name: "Restored Tabs", profileID: archived.profileID, isPrivate: isPrivate),
+                let id = updated.restoreArchivedTab(archived, to: target),
+                updated.selectTab(id, visitedAt: Date())
+            else { return false }
+            if isPrivate { workspace = updated } else { try saveSettings(updated) }
+            dismissDialog()
+            prepareVisiblePages()
+            return true
         }
 
         func canPlace(_ id: UUID, at target: WorkspacePlacement) -> Bool {

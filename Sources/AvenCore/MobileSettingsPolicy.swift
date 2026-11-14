@@ -17,8 +17,8 @@ extension Workspace {
         return true
     }
 
-    package mutating func clearArchivedTabs(profile: UUID) {
-        let retained = (archivedTabs ?? []).filter { $0.profileID != profile }
+    package mutating func clearArchivedTabs(profile: UUID? = nil) {
+        let retained = profile.map { profile in (archivedTabs ?? []).filter { $0.profileID != profile } } ?? []
         archivedTabs = retained.isEmpty ? nil : retained
         pruneSavedNavigation()
     }
