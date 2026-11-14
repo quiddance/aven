@@ -19,16 +19,29 @@ package struct SidebarSpaceButton: View {
             let size: CGFloat = 44
         #endif
         Button(action: select) {
-            SpaceIcon(symbol: space.symbol)
+            Group {
                 #if os(macOS)
-                    .font(.system(size: 13))
+                    SpaceIcon(symbol: space.symbol).font(.system(size: 13))
                 #else
-                    .font(.body)
+                    if #available(iOS 18, *) {
+                        SpaceIcon(symbol: space.symbol)
+                    } else {
+                        Label {
+                            Text("Space \(space.name)")
+                        } icon: {
+                            if UIImage(systemName: space.symbol) != nil {
+                                Image(systemName: space.symbol)
+                            } else {
+                                Text(space.symbol)
+                            }
+                        }.labelStyle(.iconOnly)
+                    }
                 #endif
-                .foregroundStyle(selected ? .primary : .secondary)
-                .frame(width: size, height: size)
-                .background(.primary.opacity(selected ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 7))
-                .contentShape(Rectangle())
+            }
+            .foregroundStyle(selected ? .primary : .secondary)
+            .frame(width: size, height: size)
+            .background(.primary.opacity(selected ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
         }
         #if os(macOS)
             .buttonStyle(AvenButtonStyle(layout: .icon(28)))

@@ -465,6 +465,23 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testSpaceFooterNamesAndSelectsEveryTile() {
+        var workspace = Workspace()
+        let work = AvenSpace(name: "Studio", profileID: workspace.spaces[0].profileID)
+        workspace.spaces.append(work)
+        let app = launch(workspace)
+        showWorkspaceSidebar(app)
+        let personal = app.buttons["Space Personal"]
+        let studio = app.buttons["Space Studio"]
+        XCTAssertTrue(personal.waitForExistence(timeout: 5))
+        XCTAssertTrue(studio.waitForExistence(timeout: 5))
+        XCTAssertTrue(personal.isSelected)
+        studio.tap()
+        XCTAssertTrue(waitUntil { studio.isSelected })
+        XCTAssertFalse(personal.isSelected)
+    }
+
+    @MainActor
     func testSidebarSplitNamesAndSelectionFollowActivePane() throws {
         var seed = Workspace()
         let url = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/second.html"))
@@ -476,7 +493,7 @@ final class WorkspaceParityTests: XCTestCase {
         seed.spaces[0].selectedTabID = left.id
         seed.spaces[0].splits = [AvenSplit(tabIDs: [left.id, right.id], layout: .sideBySide, anchor: left.id)]
         let app = launch(seed)
-        showSidebar(app)
+        showWorkspaceSidebar(app)
         let first = app.buttons["sidebar-split-pane-\(left.id.uuidString)"]
         let second = app.buttons["sidebar-split-pane-\(right.id.uuidString)"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
@@ -485,9 +502,17 @@ final class WorkspaceParityTests: XCTestCase {
         XCTAssertTrue(first.isSelected)
         XCTAssertFalse(second.isSelected)
         second.tap()
-        showSidebar(app)
+        showWorkspaceSidebar(app)
         XCTAssertTrue(second.isSelected)
         XCTAssertFalse(first.isSelected)
+    }
+
+    @MainActor
+    private func showWorkspaceSidebar(_ app: XCUIApplication) {
+        let disclosure = app.buttons["space-pins-disclosure"]
+        if !disclosure.isHittable { tap("Sidebar", in: app) }
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
+        XCTAssertTrue(disclosure.isHittable)
     }
 
     @MainActor

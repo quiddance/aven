@@ -270,18 +270,15 @@
                 HStack(spacing: 4) {
                     ForEach(split.tabIDs, id: \.self) { id in
                         if let tab = tab(id) {
-                            Button {
-                                actions.selectTab(id)
-                            } label: {
-                                tabIcon(tab).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .modifier(SidebarTabSurface(selected: space.selectedTabID == id))
-                            .accessibilityLabel(tab.displayTitle)
-                            .accessibilityIdentifier("sidebar-split-pane-\(id.uuidString)")
-                            .accessibilityAddTraits(space.selectedTabID == id ? .isSelected : [])
-                            .accessibilityActions {
-                                if let anchor = self.tab(split.anchor) { reorderActions(anchor) }
+                            if #available(iOS 18, *) {
+                                splitPane(tab, in: split)
+                            } else {
+                                LegacySplitPaneButton(
+                                    tab: tab, selected: space.selectedTabID == id,
+                                    select: { actions.selectTab(id) },
+                                    moveUp: splitMove(split, by: -1), moveDown: splitMove(split, by: 1)
+                                )
+                                .frame(maxWidth: .infinity, minHeight: 44)
                             }
                         }
                     }
@@ -301,6 +298,29 @@
                 rowHeight[split.anchor] = $0
             }
             .modifier(rowTarget(tab(split.anchor)))
+        }
+
+        private func splitPane(_ tab: AvenTab, in split: AvenSplit) -> some View {
+            Button {
+                actions.selectTab(tab.id)
+            } label: {
+                tabIcon(tab).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .modifier(SidebarTabSurface(selected: space.selectedTabID == tab.id))
+            .accessibilityLabel(tab.displayTitle)
+            .accessibilityIdentifier("sidebar-split-pane-\(tab.id.uuidString)")
+            .accessibilityAddTraits(space.selectedTabID == tab.id ? .isSelected : [])
+            .accessibilityActions {
+                if let anchor = self.tab(split.anchor) { reorderActions(anchor) }
+            }
+        }
+
+        private func splitMove(_ split: AvenSplit, by direction: Int) -> (() -> Void)? {
+            guard let anchor = tab(split.anchor),
+                let target = WorkspacePlacement.reorder(anchor, by: direction, in: space)
+            else { return nil }
+            return { store.placeTab(anchor.id, at: target) }
         }
 
         private func dragGrip(_ id: UUID, title: String, dense: Bool = false) -> some View {
@@ -439,6 +459,56 @@
         }
 
         private func tab(_ id: UUID) -> AvenTab? { space.tabs.first { $0.id == id } }
+    }
+
+    private struct LegacySplitPaneButton: UIViewRepresentable {
+        let tab: AvenTab
+        let selected: Bool
+        let select: () -> Void
+        let moveUp: (() -> Void)?
+        let moveDown: (() -> Void)?
+
+        final class Coordinator {
+            var select: (() -> Void)?
+        }
+
+        func makeCoordinator() -> Coordinator { Coordinator() }
+
+        func makeUIView(context: Context) -> UIButton {
+            let button = UIButton(type: .custom)
+            let coordinator = context.coordinator
+            button.addAction(UIAction { [weak coordinator] _ in coordinator?.select?() }, for: .primaryActionTriggered)
+            button.layer.cornerRadius = 11
+            button.isAccessibilityElement = true
+            return button
+        }
+
+        func updateUIView(_ button: UIButton, context: Context) {
+            context.coordinator.select = select
+            let favicon = tab.faviconData.flatMap { UIImage(data: $0) }?
+                .preparingThumbnail(of: CGSize(width: 24, height: 24))
+            let icon = favicon ?? UIImage(systemName: tab.pinned && !tab.isEssential ? "pin" : "globe")
+            button.tintColor = .secondaryLabel
+            button.setImage(tab.icon == nil ? icon : nil, for: .normal)
+            button.setTitle(tab.icon, for: .normal)
+            button.setTitleColor(.label, for: .normal)
+            button.accessibilityLabel = tab.displayTitle
+            button.accessibilityIdentifier = "sidebar-split-pane-\(tab.id.uuidString)"
+            button.accessibilityTraits = selected ? [.button, .selected] : .button
+            button.backgroundColor = selected ? UIColor.label.withAlphaComponent(0.16) : .clear
+            button.accessibilityCustomActions = [
+                moveUp.map { move in
+                    UIAccessibilityCustomAction(name: "Move Up") { _ in
+                        move(); return true
+                    }
+                },
+                moveDown.map { move in
+                    UIAccessibilityCustomAction(name: "Move Down") { _ in
+                        move(); return true
+                    }
+                },
+            ].compactMap { $0 }
+        }
     }
 
     private struct TouchSelectedTabBounds: ViewModifier {
