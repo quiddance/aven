@@ -2136,6 +2136,194 @@ void CheckPrivateWindow(const std::filesystem::path& root) {
         "unchanged");
 }
 
+void CheckWebsiteProfileSettings(const std::filesystem::path& root) {
+  using Rules = std::vector<std::pair<std::string, std::string>>;
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using Owner = std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  const auto path = root / "website-profile-settings.json";
+  const auto encoded = path.u8string();
+  const auto open = [&] {
+    return Owner(
+        aven_core_workspace_open(reinterpret_cast<const char*>(encoded.c_str()),
+                                 nullptr, nullptr),
+        aven_core_workspace_close);
+  };
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Website Profiles Workspace did not open");
+  const auto home = Find(*workspace, WorkspaceRowKind::kSpace).value();
+  const auto work_profile =
+      Change(*workspace, WorkspaceAction::kAddProfile, {}, "Work");
+  const auto live_id = Change(*workspace, WorkspaceAction::kAddTab, {},
+                              "https://example.com/current", "Current page");
+  const auto closed_id = Change(*workspace, WorkspaceAction::kAddTab, {},
+                                "https://example.com/closed", "Closed page");
+  Change(*workspace, WorkspaceAction::kCloseTab, closed_id);
+  const auto work_space =
+      Change(*workspace, WorkspaceAction::kAddSpace, work_profile, "Work");
+  Change(*workspace, WorkspaceAction::kSelectSpace, home.id);
+  workspace.reset();
+
+  auto seeded = Read(path);
+  const auto final_brace = seeded.find_last_of('}');
+  Check(final_brace != std::string::npos, "Workspace must encode an object");
+  seeded.insert(final_brace,
+                ",\"tabNavigation\":[\"" + live_id +
+                    "\",{\"urls\":[\"https://earlier-live.example/current\","
+                    "\"https://example.com/current\"],\"selectedIndex\":1},\"" +
+                    closed_id +
+                    "\",{\"urls\":[\"https://earlier-closed.example/closed\","
+                    "\"https://example.com/closed\"],\"selectedIndex\":1}]");
+  std::ofstream(path) << seeded;
+
+  auto owner = open();
+  Child child(aven_core_regular_window_open(owner.get(), nullptr),
+              aven_core_regular_window_close);
+  Check(owner && child &&
+            aven_core_regular_window_select(
+                child.get(), AVEN_WORKSPACE_SELECT_SPACE, work_space.c_str(),
+                nullptr) == AVEN_WORKSPACE_OK,
+        "Independent child must select Work without changing primary");
+  const auto set = [&](const char* input, const char* profile) {
+    char* raw_error = nullptr;
+    const auto status = aven_core_workspace_set_website_profile(
+        owner.get(), input, profile, &raw_error);
+    const String error(raw_error, aven_core_dispose_string);
+    Check((status == AVEN_WORKSPACE_OK) == !error,
+          "Website Profiles must return a status with an owned error");
+    return status;
+  };
+  const auto rows = [&] {
+    Rules rules;
+    aven_core_workspace_visit_website_profiles(
+        owner.get(), &rules,
+        [](void* context, const char* host, const char* id) {
+          static_cast<Rules*>(context)->emplace_back(host, id);
+        });
+    return rules;
+  };
+  const auto can_assign = [&](const char* input, const char* profile) {
+    return aven_core_workspace_can_assign_website_profile(owner.get(), input,
+                                                          profile) != 0;
+  };
+  Check(rows().empty(), "No default Website Profiles rules");
+  for (const auto* input : {"", "user@example.com", "file:///tmp/example.com",
+                            "https://user:pass@example.com/",
+                            "chromewebstore.google.com", "\xFF"}) {
+    Check(!can_assign(input, work_profile.c_str()) &&
+              set(input, work_profile.c_str()) == AVEN_WORKSPACE_INVALID,
+          "Invalid and forbidden hosts must be rejected before save");
+  }
+  Check(!can_assign("example.com", "") && !can_assign("example.com", nullptr) &&
+            set("example.com", "") == AVEN_WORKSPACE_INVALID &&
+            set("example.com", "00000000-0000-0000-0000-000000000000") ==
+                AVEN_WORKSPACE_INVALID,
+        "Only null removes and an assignment requires an existing profile");
+  const auto* work = work_profile.c_str();
+  Check(
+      can_assign(" HTTPS://Example.COM.:8443/path ", work) &&
+          can_assign("b\xc3\xbc"
+                     "cher.example",
+                     work) &&
+          can_assign("[::1]", work) &&
+          set(" HTTPS://Example.COM.:8443/path ", work) == AVEN_WORKSPACE_OK &&
+          set("b\xc3\xbc"
+              "cher.example",
+              work) == AVEN_WORKSPACE_OK &&
+          set("[::1]", work) == AVEN_WORKSPACE_OK &&
+          rows() == Rules{{"[::1]", work},
+                          {"example.com", work},
+                          {"xn--bcher-kva.example", work}},
+      "Rules must normalize and list canonically sorted hosts and profile IDs");
+
+  struct Reentry {
+    AvenCoreWorkspaceHandle owner;
+    size_t count = 0;
+  } reentry{owner.get()};
+  aven_core_workspace_visit_website_profiles(
+      owner.get(), &reentry, [](void* context, const char* host, const char*) {
+        auto& state = *static_cast<Reentry*>(context);
+        ++state.count;
+        Check(
+            aven_core_workspace_set_website_profile(
+                state.owner, host, nullptr, nullptr) == AVEN_WORKSPACE_INVALID,
+            "Visitor must reject callback mutation");
+        aven_core_workspace_visit_website_profiles(
+            state.owner, nullptr, [](void*, const char*, const char*) {
+              Check(false, "Nested rule visitor must stay inactive");
+            });
+      });
+  Check(reentry.count == 3 && rows().size() == 3,
+        "Reentrant operations must preserve the visited snapshot");
+  Check(aven_core_workspace_check_navigation_profile(
+            owner.get(), "https://example.com/next", home.profile_id.c_str(),
+            live_id.c_str()) == AVEN_NAVIGATION_PROFILE_MISMATCH &&
+            aven_core_workspace_check_navigation_profile(
+                owner.get(), "https://sub.example.com/next",
+                home.profile_id.c_str(),
+                live_id.c_str()) == AVEN_NAVIGATION_PROFILE_ALLOWED,
+        "Only the exact new host must change later profile decisions");
+  Check(set("example.com", home.profile_id.c_str()) == AVEN_WORKSPACE_OK &&
+            rows()[1].second == home.profile_id,
+        "Settings can reassign a host's rule");
+  const auto unchanged = Read(path);
+  Check(
+      set("EXAMPLE.COM", home.profile_id.c_str()) == AVEN_WORKSPACE_OK &&
+          set("absent.example", nullptr) == AVEN_WORKSPACE_OK &&
+          Read(path) == unchanged,
+      "Idempotent reassignment and absent removal keep saved bytes identical");
+  char* child_space = nullptr;
+  char* child_tab = nullptr;
+  Check(aven_core_regular_window_selection(child.get(), &child_space,
+                                           &child_tab) == AVEN_WORKSPACE_OK,
+        "Child selection must remain valid");
+  const String selected_child(child_space, aven_core_dispose_string);
+  const String selected_tab(child_tab, aven_core_dispose_string);
+  Check(selected_child && selected_child.get() == work_space && !selected_tab,
+        "Rule changes must preserve the child's independent selection");
+
+  const auto before = Read(path);
+  const auto saved = rows();
+  const auto moved = root / "website-profile-settings-backup.json";
+  std::filesystem::rename(path, moved);
+  std::filesystem::create_directory(path);
+  Check(set("example.com", work) != AVEN_WORKSPACE_OK && rows() == saved &&
+            Read(moved) == before,
+        "Failed save must leave the rule projection and saved bytes intact");
+  Check(set(" Example.COM. ", home.profile_id.c_str()) == AVEN_WORKSPACE_OK &&
+            set("absent.example", nullptr) == AVEN_WORKSPACE_OK &&
+            rows() == saved,
+        "Idempotent reassignment and absent removal must avoid a save");
+  std::filesystem::remove(path);
+  std::filesystem::rename(moved, path);
+  Check(set("https://Example.COM.:80/another", nullptr) == AVEN_WORKSPACE_OK &&
+            rows() == Rules{{"[::1]", work}, {"xn--bcher-kva.example", work}},
+        "Alternate spelling removes the canonical rule only");
+  const auto final_rules = rows();
+  child.reset();
+  owner.reset();
+  owner = open();
+  Check(owner && rows() == final_rules, "Rules must survive an actual reopen");
+  owner.reset();
+  workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Saved Workspace did not reopen");
+  const auto tab = Find(*workspace, WorkspaceRowKind::kTab, live_id);
+  const auto primary = Find(*workspace, WorkspaceRowKind::kSpace, home.id);
+  const auto archived = workspace->archive_rows("Closed page");
+  Check(
+      tab && tab->title == "Current page" && tab->selected() &&
+          tab->profile_id == home.profile_id && primary &&
+          primary->selected() && archived.size() == 1 &&
+          archived.front().title == "Closed page",
+      "Settings changes must not migrate tabs, archive, or primary selection");
+  const auto durable = Read(path);
+  Check(durable.find("earlier-live.example") != std::string::npos &&
+            durable.find("earlier-closed.example") != std::string::npos,
+        "Saved history for existing and archived tabs must survive rule edits");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2161,6 +2349,7 @@ int main(int argc, char** argv) {
   CheckRegularWindowNavigation(root);
   CheckRegularWindowTabClose(root);
   CheckPrivateWindow(root);
+  CheckWebsiteProfileSettings(root);
   const auto path = root / std::filesystem::path(u8"Workspace caf\u00E9.json");
   std::string error;
   auto workspace = Workspace::Open(path, error);

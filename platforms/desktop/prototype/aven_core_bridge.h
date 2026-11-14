@@ -157,6 +157,34 @@ AvenCoreWorkspaceHandle aven_core_workspace_open(const char* path,
                                                  char** error);
 void aven_core_workspace_close(AvenCoreWorkspaceHandle workspace);
 
+// Visit regular Workspace rules in ascending canonical-host order. Borrowed
+// strings are valid only in the callback. The callback must not mutate or
+// release the Workspace. Profile UUIDs match the existing profile rows.
+typedef void (*AvenCoreWebsiteProfileVisitor)(void* context,
+                                              const char* canonical_host,
+                                              const char* profile_id);
+void aven_core_workspace_visit_website_profiles(
+    AvenCoreWorkspaceHandle workspace,
+    void* context,
+    AvenCoreWebsiteProfileVisitor visitor);
+
+// The same host and existing-profile validation used for adding a rule.
+int32_t aven_core_workspace_can_assign_website_profile(
+    AvenCoreWorkspaceHandle workspace,
+    const char* input,
+    const char* profile_id);
+
+// Saves an exact-host rule atomically. Null profile_id removes the rule.
+// Empty or malformed profile IDs are invalid. Removing an absent rule
+// succeeds without a write. Existing tabs and Chromium are untouched.
+// Supply valid NUL-terminated UTF-8 strings for the duration of each call.
+// Call on the Workspace's owning UI thread. Dispose any error string.
+int32_t aven_core_workspace_set_website_profile(
+    AvenCoreWorkspaceHandle workspace,
+    const char* input,
+    const char* profile_id,
+    char** error);
+
 typedef struct AvenCoreRegularWindow* AvenCoreRegularWindowHandle;
 
 // Open a regular child using the active Space of source_child, or of the
