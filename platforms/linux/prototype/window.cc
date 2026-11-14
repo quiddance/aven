@@ -357,6 +357,7 @@ enum Action {
   kWindowControls,
   kBrowserToolbar,
   kAppMenu,
+  kReopenLastClosed,
   kCommandPanel,
   kUnloadPanel,
   kUnloadMessage,
@@ -617,9 +618,9 @@ class BrowserProcess final : public CefClient,
   bool OpenChild(AvenWindow& source, const std::string& tab_id = {});
   void OpenGlance(AvenWindow& source);
   bool HasGlance(AvenWindow& source) const;
-  void PrepareGlanceContext(const std::string& id,
-                            GlanceWindow::ReadyContext ready);
-  void CompleteGlanceContext(const std::string& id);
+  void PrepareProfileContext(const std::string& id,
+                             GlanceWindow::ReadyContext ready);
+  void CompleteProfileContextRequests(const std::string& id);
   const char* PrivateBrowsingUnavailableReason(const AvenWindow& source) const;
   void OpenPrivate(AvenWindow& source);
   void WindowCreated(AvenWindow& host);
@@ -642,7 +643,7 @@ class BrowserProcess final : public CefClient,
   CefRefPtr<PrivateBrowserWindow> private_window_;
   std::map<AvenWindow*, CefRefPtr<GlanceWindow>> glances_;
   std::map<std::string, std::vector<GlanceWindow::ReadyContext>>
-      glance_context_requests_;
+      profile_context_requests_;
   AvenWindow* primary_ = nullptr;
   std::vector<AvenWindow*> children_;
   bool primary_hidden_ = false;
@@ -878,6 +879,7 @@ class AvenWindow : public CefWindowDelegate,
       window_->SetAccelerator(kNewPrivateWindow, 'N', true, true, false, true);
     }
     if (workspace_ && !child_) {
+      window_->SetAccelerator(kReopenLastClosed, 'T', true, true, false, true);
       window_->SetAccelerator(kSettings, 188, false, true, false, true);
       window_->SetAccelerator(kRecentForward, 9, false, true, false, true);
       window_->SetAccelerator(kRecentBackward, 9, true, true, false, true);
@@ -981,6 +983,9 @@ class AvenWindow : public CefWindowDelegate,
     preview = nullptr;
     workspace_editor_ = {};
     workspace_status_ = nullptr;
+    restore_status_ = nullptr;
+    restore_status_panel_ = nullptr;
+    restore_status_overlay_ = nullptr;
     workspace_actions_.clear();
     workspace_menu_actions_.clear();
     app_menu_selections_.clear();
@@ -1212,6 +1217,8 @@ class AvenWindow : public CefWindowDelegate,
                           bool*) {
     if (event.type == CEF_KEY_EVENT_RAWKEYDOWN)
       quick_view_click_.reset();
+    if (HandleReopenKey(event))
+      return true;
     constexpr uint32_t kModifiers =
         CEF_EVENTFLAG_CONTROL_DOWN | CEF_EVENTFLAG_SHIFT_DOWN |
         CEF_EVENTFLAG_ALT_DOWN | CEF_EVENTFLAG_COMMAND_DOWN |
@@ -1269,6 +1276,8 @@ class AvenWindow : public CefWindowDelegate,
               CefRefPtr<AvenWindow>(this), generation));
     } else if (!active) {
       quick_view_click_.reset();
+      if (archive_.pending && !archive_.pending->archive_generation)
+        CancelDirectArchiveRestore();
       DismissRecentTabs(false);
     }
   }
@@ -1760,7 +1769,7 @@ class AvenWindow : public CefWindowDelegate,
 #ifdef AVEN_CORE_BRIDGE
   bool OnKeyboardEvent(CefRefPtr<CefWindow>,
                        const CefKeyboardInputEvent& event) override {
-    return HandleRecentKey(event);
+    return HandleReopenKey(event) || HandleRecentKey(event);
   }
 #endif
   bool OnKeyEvent(CefRefPtr<CefWindow>, const CefKeyEvent& event) override {
@@ -1910,11 +1919,16 @@ class AvenWindow : public CefWindowDelegate,
     std::array<CefRefPtr<CefLabelButton>, 3> caption;
     std::vector<std::pair<CefRefPtr<CefLabelButton>, std::string>> buttons;
     struct PendingRestore {
+      uint64_t token = 0;
       std::string id;
       std::string profile;
-      uint64_t generation;
+      std::optional<uint64_t> archive_generation;
+      std::string source_space;
+      std::string source_tab;
+      uint64_t activation_generation;
     };
     std::optional<PendingRestore> pending;
+    uint64_t next_restore_token = 0;
     std::set<int> hidden_accessibility;
     std::string query;
     size_t page = 0;
@@ -2256,6 +2270,22 @@ class AvenWindow : public CefWindowDelegate,
         section->AddCheckItem(id, row.title.empty() ? row.url : row.title);
         section->SetChecked(id, row.selected());
       }
+      if (!child_) {
+        const auto archived = workspace_->archive_rows();
+        if (tabs || !archived.empty()) {
+          if (tabs) {
+            tabs->AddSeparator();
+          } else {
+            if (!spaces)
+              menu->AddSeparator();
+            tabs = menu->AddSubMenu(kAppMenuCommandBase - 2, "Tabs");
+          }
+          const int reopen = kAppMenuCommandBase + kReopenLastClosed;
+          tabs->AddItem(reopen, "Reopen Last Closed Tab");
+          tabs->SetAccelerator(reopen, 'T', true, true, false);
+          tabs->SetEnabled(reopen, !archived.empty() && !archive_.pending);
+        }
+      }
       menu->AddSeparator();
       if (!child_)
         add(kSettings, "Settings…", 188);
@@ -2300,6 +2330,20 @@ class AvenWindow : public CefWindowDelegate,
     location_ = Button(browser_toolbar_, kLocation, kSearchOrEnterURL);
     location_->SetFontList("Sans, 13px");
     location_->SetInsets({0, 10, 0, 10});
+#ifdef AVEN_CORE_BRIDGE
+    if (workspace_ && !child_) {
+      restore_status_panel_ = CefPanel::CreatePanel(nullptr);
+      restore_status_panel_->SetToFillLayout();
+      restore_status_ = Button(restore_status_panel_, kWorkspaceStatus, "");
+      restore_status_->SetFontList("Sans, 12px");
+      restore_status_->SetInsets({0, 10, 0, 10});
+      restore_status_->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
+      restore_status_->SetFocusable(false);
+      restore_status_->SetInkDropEnabled(false);
+      restore_status_overlay_ = window_->AddOverlayView(
+          restore_status_panel_, CEF_DOCKING_MODE_CUSTOM, false);
+    }
+#endif
     BuildWindowControls();
     browser_toolbar_->AddChildView(controls_);
   }
@@ -2866,6 +2910,7 @@ class AvenWindow : public CefWindowDelegate,
         store_.command_bar_presented()) {
       return;
     }
+    CancelDirectArchiveRestore();
     DismissFind(false);
     ++pane_focus_generation_;
     ++archive_.generation;
@@ -2908,59 +2953,143 @@ class AvenWindow : public CefWindowDelegate,
       FocusPage();
   }
 
+  void CancelDirectArchiveRestore() {
+    if (archive_.pending && !archive_.pending->archive_generation)
+      archive_.pending.reset();
+    if (!restore_status_ || restore_status_->GetText().empty())
+      return;
+    restore_status_->SetText("");
+    restore_status_->SetAccessibleName("");
+    restore_status_->SetTooltipText("");
+    restore_status_overlay_->SetVisible(false);
+  }
+
+  bool CanReopenLastClosed() const {
+    return window_ && window_->IsActive() && workspace_ && !child_ &&
+           !closing_ && !unload_callback_ && !app_menu_open_ &&
+           !LibraryOpen() && !recent_tabs_.session && quick_view_.id.empty() &&
+           !workspace_editor_.overlay->IsVisible() && !settings_window_ &&
+           !process_->IsHiddenPrimary(*this);
+  }
+
+  bool HandleReopenKey(const CefKeyboardInputEvent& event) {
+    constexpr uint32_t kModifiers =
+        CEF_EVENTFLAG_CONTROL_DOWN | CEF_EVENTFLAG_SHIFT_DOWN |
+        CEF_EVENTFLAG_ALT_DOWN | CEF_EVENTFLAG_COMMAND_DOWN |
+        CEF_EVENTFLAG_ALTGR_DOWN;
+    if (!workspace_ || child_ || event.type != CEF_KEY_EVENT_RAWKEYDOWN ||
+        event.windows_key_code != 'T' ||
+        (event.modifiers & kModifiers) !=
+            (CEF_EVENTFLAG_CONTROL_DOWN | CEF_EVENTFLAG_SHIFT_DOWN)) {
+      return false;
+    }
+    if (!(event.modifiers & CEF_EVENTFLAG_IS_REPEAT)) {
+      CefPostTask(TID_UI, base::BindOnce(&AvenWindow::ReopenLastClosed,
+                                         CefRefPtr<AvenWindow>(this)));
+    }
+    return true;
+  }
+
+  void ReopenLastClosed() {
+    if (!CanReopenLastClosed() || archive_.pending)
+      return;
+    const auto archived = workspace_->archive_rows();
+    if (archived.empty())
+      return;
+    if (store_.command_bar_presented())
+      Dismiss();
+    const auto* space = workspace_sidebar_.selected_space();
+    const auto* tab = workspace_sidebar_.selected_tab();
+    BeginArchiveRestoreRequest({0,
+                                archived.front().id,
+                                {},
+                                std::nullopt,
+                                space ? space->id : "",
+                                tab ? tab->id : "",
+                                activation_generation_});
+  }
+
   void BeginArchiveRestore(uint64_t generation, const std::string& id) {
-    if (!ArchiveOpen() || archive_.pending || closing_ || unload_callback_ ||
-        generation != archive_.generation) {
-      return;
-    }
-    const auto plan = workspace_->PrepareArchiveRestore(id);
-    if (!plan || aven::ValidateHttpURL(plan.url).empty()) {
-      ShowArchiveStatus("Could not open this archived tab in its profile.");
+    BeginArchiveRestoreRequest({0, id, {}, generation, {}, {}, 0});
+  }
+
+  bool ArchiveRestoreCurrent(const ArchiveView::PendingRestore& request) const {
+    if (!window_ || closing_ || unload_callback_)
+      return false;
+    if (request.archive_generation)
+      return ArchiveOpen() &&
+             *request.archive_generation == archive_.generation;
+    const auto* space = workspace_sidebar_.selected_space();
+    const auto* tab = workspace_sidebar_.selected_tab();
+    return CanReopenLastClosed() && !store_.command_bar_presented() &&
+           request.activation_generation == activation_generation_ &&
+           request.source_space == (space ? space->id : "") &&
+           request.source_tab == (tab ? tab->id : "");
+  }
+
+  void ReportArchiveRestore(const ArchiveView::PendingRestore& request,
+                            const std::string& message) {
+    if (request.archive_generation) {
+      ShowArchiveStatus(message);
       Layout();
-      return;
-    }
-    if (profiles_.Find(plan.profile_id)) {
-      CommitArchiveRestore(id, plan.profile_id);
-      return;
-    }
-    archive_.pending =
-        ArchiveView::PendingRestore{id, plan.profile_id, generation};
-    ShowArchiveStatus("Opening this tab’s profile…");
-    Layout();
-    if (!profiles_.Start(
-            plan.profile_id,
-            base::BindOnce(&AvenWindow::OnProfileInitialized,
-                           CefRefPtr<AvenWindow>(this), plan.profile_id))) {
-      CompleteArchiveProfile(plan.profile_id, false);
+    } else {
+      restore_status_->SetText(message);
+      restore_status_->SetAccessibleName(message);
+      restore_status_->SetTooltipText(message);
+      Layout();
     }
   }
 
-  void CompleteArchiveProfile(const std::string& profile_id, bool ready) {
-    if (!ArchiveOpen() || !archive_.pending ||
-        archive_.pending->profile != profile_id) {
+  void BeginArchiveRestoreRequest(ArchiveView::PendingRestore request) {
+    if (archive_.pending || !ArchiveRestoreCurrent(request))
+      return;
+    const auto plan = workspace_->PrepareArchiveRestore(request.id);
+    if (!plan || aven::ValidateHttpURL(plan.url).empty()) {
+      ReportArchiveRestore(request,
+                           "Could not open this archived tab in its profile.");
+      return;
+    }
+    request.profile = plan.profile_id;
+    if (profiles_.Find(plan.profile_id)) {
+      CommitArchiveRestore(request);
+      return;
+    }
+    ReportArchiveRestore(request, "Opening this tab’s profile…");
+    const auto token = ++archive_.next_restore_token;
+    request.token = token;
+    archive_.pending = std::move(request);
+    process_->PrepareProfileContext(
+        plan.profile_id, base::BindOnce(&AvenWindow::CompleteArchiveProfile,
+                                        CefRefPtr<AvenWindow>(this), token));
+  }
+
+  void CompleteArchiveProfile(uint64_t token,
+                              CefRefPtr<CefRequestContext> context) {
+    if (!archive_.pending || archive_.pending->token != token) {
       return;
     }
     auto request = std::move(*archive_.pending);
     archive_.pending.reset();
-    if (request.generation != archive_.generation || closing_ ||
-        unload_callback_)
+    if (!ArchiveRestoreCurrent(request)) {
+      if (!request.archive_generation)
+        CancelDirectArchiveRestore();
       return;
-    if (ready) {
-      CommitArchiveRestore(request.id, profile_id);
+    }
+    if (context) {
+      CommitArchiveRestore(request);
     } else {
-      ShowArchiveStatus("Could not open this archived tab’s profile storage.");
-      Layout();
+      ReportArchiveRestore(
+          request, "Could not open this archived tab’s profile storage.");
     }
   }
 
-  void CommitArchiveRestore(const std::string& id,
-                            const std::string& profile_id) {
-    const auto plan = workspace_->PrepareArchiveRestore(id);
-    const auto context = profiles_.Find(profile_id);
+  void CommitArchiveRestore(const ArchiveView::PendingRestore& request) {
+    const auto plan = workspace_->PrepareArchiveRestore(request.id);
+    const auto context = profiles_.Find(request.profile);
     const auto url = plan ? aven::ValidateHttpURL(plan.url) : std::string();
-    if (url.empty() || plan.profile_id != profile_id || !context) {
-      ShowArchiveStatus("Could not open this archived tab in its profile.");
-      Layout();
+    if (url.empty() || plan.profile_id != request.profile || !context) {
+      ReportArchiveRestore(request,
+                           "Could not open this archived tab in its profile.");
       return;
     }
     // CEF attaches the browser to its native widget only when added. Prepare
@@ -2968,27 +3097,30 @@ class AvenWindow : public CefWindowDelegate,
     const auto view = CefBrowserView::CreateBrowserView(
         process_, url, {}, nullptr, context, process_);
     if (!view) {
-      ShowArchiveStatus("Could not create a browser for this archived tab.");
-      Layout();
+      ReportArchiveRestore(request,
+                           "Could not create a browser for this archived tab.");
       return;
     }
-    const auto result = workspace_->RestoreArchivedTab(id, profile_id);
+    const auto result =
+        workspace_->RestoreArchivedTab(request.id, request.profile);
     if (!result) {
-      ShowArchiveStatus(result.error.empty() ? "Could not restore this tab."
-                                             : result.error);
-      Layout();
+      ReportArchiveRestore(request, result.error.empty()
+                                        ? "Could not restore this tab."
+                                        : result.error);
       return;
     }
-    RefreshWorkspace();
+    if (!request.archive_generation)
+      ReportArchiveRestore(request, {});
+    process_->PublishWorkspace(*this);
     const auto* restored = workspace_sidebar_.selected_tab();
     if (restored && restored->id == result.id &&
-        restored->profile_id == profile_id) {
+        restored->profile_id == request.profile) {
       Tab tab;
       tab.view = view;
       tab.url = url;
       tab.title = restored->title;
       tab.workspace_id = restored->id;
-      tab.profile_id = profile_id;
+      tab.profile_id = request.profile;
       tabs_.push_back(std::move(tab));
       process_->hosts.ExpectView(view.get(), this);
       page_.Add(view);
@@ -4185,6 +4317,10 @@ class AvenWindow : public CefWindowDelegate,
     workspace_sidebar_.rows = child_ ? child_->rows() : workspace_->rows();
     workspace_sidebar_.splits =
         child_ ? child_->split_groups() : workspace_->split_groups();
+    if (archive_.pending && !archive_.pending->archive_generation &&
+        !ArchiveRestoreCurrent(*archive_.pending)) {
+      CancelDirectArchiveRestore();
+    }
     if (const auto* sidebar =
             workspace_sidebar_.Find(WorkspaceRowKind::kSidebar, "")) {
       if (static_cast<bool>(sidebar->flags & WorkspaceRow::kVisible) !=
@@ -4313,7 +4449,7 @@ class AvenWindow : public CefWindowDelegate,
   void OnProfileInitialized(const std::string& profile_id,
                             CefRefPtr<CefRequestContext> context) {
     const bool usable = profiles_.Finish(profile_id, std::move(context));
-    process_->CompleteGlanceContext(profile_id);
+    process_->CompleteProfileContextRequests(profile_id);
     if (!window_)
       return;
     if (child_ && pending_child_add_ &&
@@ -4324,11 +4460,6 @@ class AvenWindow : public CefWindowDelegate,
         Add(request->url);
       else if (!usable)
         ShowWorkspaceStatus("Could not open this profile’s browser storage.");
-      return;
-    }
-    if (!closing_ && ArchiveOpen() && archive_.pending &&
-        archive_.pending->profile == profile_id) {
-      CompleteArchiveProfile(profile_id, usable);
       return;
     }
     if (closing_)
@@ -5574,6 +5705,13 @@ class AvenWindow : public CefWindowDelegate,
                   background_.secondary);
     StyleButton(location_, background_.address, background_.foreground,
                 background_.secondary);
+#ifdef AVEN_CORE_BRIDGE
+    if (restore_status_) {
+      restore_status_panel_->SetBackgroundColor(background_.command_bar);
+      StyleButton(restore_status_, background_.command_bar,
+                  background_.foreground, background_.secondary);
+    }
+#endif
     for (const auto& button : {empty_title_, empty_})
       StyleButton(button, background_.window, background_.foreground,
                   background_.secondary);
@@ -5743,6 +5881,21 @@ class AvenWindow : public CefWindowDelegate,
     const int width = size.width;
     const int height = size.height;
     const bool archive_open = ArchiveOpen();
+#ifdef AVEN_CORE_BRIDGE
+    if (restore_status_overlay_) {
+      const int status_width = std::min(390, std::max(0, width - 16));
+      restore_status_overlay_->SetBounds({(width - status_width) / 2,
+                                          kBrowserToolbarHeight + 8,
+                                          status_width, 30});
+      restore_status_overlay_->SetVisible(!restore_status_->GetText().empty() &&
+                                          AppMenuAvailable());
+      if (restore_status_overlay_->IsVisible()) {
+        restore_status_panel_->SetBackgroundColor(background_.command_bar);
+        StyleButton(restore_status_, background_.command_bar,
+                    background_.foreground, background_.secondary);
+      }
+    }
+#endif
     const bool sidebar_shown = store_.sidebar_visible() && !archive_open;
     const bool left = store_.sidebar_position() == SidebarPosition::kLeft;
     const int sidebar_width = std::min(static_cast<int>(store_.sidebar_width()),
@@ -6082,6 +6235,11 @@ class AvenWindow : public CefWindowDelegate,
     if (closing_)
       return;
 #ifdef AVEN_CORE_BRIDGE
+    if (action == kReopenLastClosed) {
+      ReopenLastClosed();
+      return;
+    }
+    CancelDirectArchiveRestore();
     if (ArchiveOpen()) {
       if (action == kArchiveBack || action == kDismiss) {
         DismissArchive();
@@ -6425,6 +6583,9 @@ class AvenWindow : public CefWindowDelegate,
   WorkspaceSidebar workspace_sidebar_;
   WorkspaceEditor workspace_editor_;
   CefRefPtr<CefLabelButton> workspace_status_;
+  CefRefPtr<CefLabelButton> restore_status_;
+  CefRefPtr<CefPanel> restore_status_panel_;
+  CefRefPtr<CefOverlayController> restore_status_overlay_;
   std::map<int, WorkspaceButtonAction> workspace_actions_;
   std::map<int, WorkspaceButtonAction> workspace_menu_actions_;
   uint64_t pane_focus_generation_ = 0;
@@ -6669,11 +6830,13 @@ void BrowserProcess::OpenGlance(AvenWindow& source) {
       base::BindRepeating(
           [](CefRefPtr<BrowserProcess> owner, const std::string& id) {
             return owner->profiles.Find(id);
-          }, CefRefPtr<BrowserProcess>(this)),
-      base::BindRepeating(&BrowserProcess::PrepareGlanceContext,
+          },
+          CefRefPtr<BrowserProcess>(this)),
+      base::BindRepeating(&BrowserProcess::PrepareProfileContext,
                           CefRefPtr<BrowserProcess>(this)),
       base::BindOnce(
-          [](CefRefPtr<BrowserProcess> owner, CefRefPtr<AvenWindow> parent, bool focus) {
+          [](CefRefPtr<BrowserProcess> owner, CefRefPtr<AvenWindow> parent,
+             bool focus) {
             owner->glances_.erase(parent.get());
             owner->RestoreParkedPrimary();
             if (focus && parent->window_ && !owner->IsHiddenPrimary(*parent)) {
@@ -6681,7 +6844,8 @@ void BrowserProcess::OpenGlance(AvenWindow& source) {
               parent->window_->Activate();
               parent->FocusPage();
             }
-          }, CefRefPtr<BrowserProcess>(this), CefRefPtr<AvenWindow>(&source)));
+          },
+          CefRefPtr<BrowserProcess>(this), CefRefPtr<AvenWindow>(&source)));
   glances_.emplace(&source, glance);
   if (!glance->Show()) {
     glance->FailedCreation();
@@ -6690,13 +6854,13 @@ void BrowserProcess::OpenGlance(AvenWindow& source) {
   }
 }
 
-void BrowserProcess::PrepareGlanceContext(const std::string& id,
-                                          GlanceWindow::ReadyContext ready) {
+void BrowserProcess::PrepareProfileContext(const std::string& id,
+                                           GlanceWindow::ReadyContext ready) {
   if (auto context = profiles.Find(id)) {
     std::move(ready).Run(std::move(context));
     return;
   }
-  auto& requests = glance_context_requests_[id];
+  auto& requests = profile_context_requests_[id];
   requests.push_back(std::move(ready));
   if (requests.size() != 1)
     return;
@@ -6706,7 +6870,7 @@ void BrowserProcess::PrepareGlanceContext(const std::string& id,
               [](CefRefPtr<BrowserProcess> owner, const std::string& id,
                  CefRefPtr<CefRequestContext> initialized) {
                 owner->profiles.Finish(id, std::move(initialized));
-                owner->CompleteGlanceContext(id);
+                owner->CompleteProfileContextRequests(id);
                 if (owner->primary_ && owner->primary_->window_)
                   owner->primary_->AttachSelectedWorkspaceTab();
                 for (auto* child : owner->children_) {
@@ -6714,12 +6878,12 @@ void BrowserProcess::PrepareGlanceContext(const std::string& id,
                     child->AttachSelectedWorkspaceTab();
                 }
               }, CefRefPtr<BrowserProcess>(this), id))) {
-    CompleteGlanceContext(id);
+    CompleteProfileContextRequests(id);
   }
 }
 
-void BrowserProcess::CompleteGlanceContext(const std::string& id) {
-  auto requests = glance_context_requests_.extract(id);
+void BrowserProcess::CompleteProfileContextRequests(const std::string& id) {
+  auto requests = profile_context_requests_.extract(id);
   if (requests.empty())
     return;
   auto context = profiles.Find(id);
@@ -6978,6 +7142,7 @@ void BrowserProcess::FinishPrimary() {
   auto retiring_tabs = std::exchange(tabs, {});
   retiring_tabs.clear();
 #ifdef AVEN_CORE_BRIDGE
+  profile_context_requests_.clear();
   profiles.Clear();
 #endif
   CefQuitMessageLoop();

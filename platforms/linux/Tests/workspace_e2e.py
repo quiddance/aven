@@ -1699,6 +1699,111 @@ def exercise_archive(driver, server):
     return ["archive-filter-and-source-draft", "archive-profile-policy", "archive-atomic-cross-profile-restore"]
 
 
+def exercise_reopen_closed(driver):
+    source = "Aven Glance Source"
+    draft = "Glance parent draft"
+    kept = "kept in parent"
+    blocked_path = "/must-not-reach"
+    reopened = "Reopen Last Closed Tab Ctrl+Shift+T"
+
+    def archive():
+        return driver.workspace().get("archivedTabs") or []
+
+    def reopen_menu():
+        driver.click("Aven Menu", "button")
+        driver.click("Tabs", "menu item")
+        driver.click(reopened, "menu item")
+
+    driver.launch(driver.origin + "/gs")
+    driver.present(source, "document web")
+    driver.click("Set parent draft", "button")
+    driver.wait(lambda: driver.text(draft) == kept, "original draft")
+    driver.open("/notes", "Aven Notes Fixture")
+    driver.shortcut("w", "ctrl")
+    driver.present(source, "document web")
+    driver.wait(lambda: len(archive()) == 1, "the newly archived tab")
+    first_id = archive()[0]["id"]
+    driver.shortcut("t", "ctrl", "shift")
+    driver.present("Aven Notes Fixture", "document web")
+    if archive() or driver.visited.count("/notes") != 2:
+        raise RuntimeError("The reopen shortcut did not consume exactly one archive entry and reopen its page")
+    driver.shortcut("w", "ctrl")
+    driver.present(source, "document web")
+    driver.wait(lambda: len(archive()) == 1, "the archived tab to be recorded again")
+    if archive()[0]["id"] == first_id:
+        raise RuntimeError("Closing a restored tab reused the old archive entry")
+    reopen_menu()
+    driver.present("Aven Notes Fixture", "document web")
+    if archive() or driver.visited.count("/notes") != 3:
+        raise RuntimeError("The Tabs menu did not restore exactly one archive entry")
+    driver.shortcut("w", "ctrl")
+    driver.present(source, "document web")
+    driver.wait(lambda: len(archive()) == 1, "the older archive entry to seed a mismatch")
+    if driver.text(draft) != kept or driver.visited.count("/gs") != 1:
+        raise RuntimeError("Reopen changed the original live page")
+    driver.close()
+
+    saved = driver.workspace()
+    personal = saved["profiles"][0]["id"]
+    work = str(uuid.uuid4()).upper()
+    saved["profiles"].append({"id": work, "name": "Work"})
+    saved["websiteProfiles"] = {"localhost": work}
+    older = saved["archivedTabs"][0]
+    blocked = json.loads(json.dumps(older))
+    blocked["id"] = str(uuid.uuid4()).upper()
+    blocked["tab"]["id"] = str(uuid.uuid4()).upper()
+    blocked["tab"]["url"] = driver.origin.replace("127.0.0.1", "localhost") + blocked_path
+    blocked["tab"]["title"] = "Wrong Profile Latest"
+    saved["archivedTabs"].append(blocked)
+    path = driver.data / "AvenPrototype" / "Workspace.json"
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    driver.launch()
+    driver.present(source, "document web")
+    driver.click("Set parent draft", "button")
+    driver.wait(lambda: driver.text(draft) == kept, "the reopened source draft")
+    driver.click("Hide Sidebar", "button")
+    driver.present("Show Sidebar", "button")
+    driver.wait(
+        lambda: driver.workspace().get("sidebarVisible") is False,
+        "the hidden sidebar choice to reach the Workspace",
+    )
+    before = driver.workspace()
+    requests = [path for path in driver.visited if path != "/favicon.ico"]
+    driver.shortcut("t", "ctrl", "shift")
+    driver.present("Could not open this archived tab in its profile.")
+    driver.capture("reopen-last-blocked")
+    if driver.workspace() != before:
+        raise RuntimeError("Reopening a blocked latest archive changed the Workspace")
+    if driver.text(draft) != kept:
+        raise RuntimeError("Reopening a blocked latest archive changed the original draft")
+    page_requests = [path for path in driver.visited if path != "/favicon.ico"]
+    if page_requests != requests or blocked_path in page_requests:
+        raise RuntimeError(f"Blocked reopen unexpectedly changed page requests: {page_requests[len(requests) :]!r}")
+    driver.click("Show Sidebar", "button")
+    driver.click("Create New", "button")
+    driver.click("Archived Tabs", "menu item")
+    driver.present("Archived Tabs, selected", "button")
+    older_button = next(
+        item.get_name() for item in driver.showing_nodes() if item.get_name().startswith("Restore Aven Notes Fixture ·")
+    )
+    driver.click(older_button, "button")
+    driver.present("Aven Notes Fixture", "document web")
+    selected = next(space for space in driver.workspace()["spaces"] if space["id"] == saved["selectedSpaceID"])
+    if (
+        [row["id"] for row in archive()] != [blocked["id"]]
+        or selected["profileID"] != personal
+        or blocked_path in driver.visited
+        or driver.visited.count("/notes") != 4
+    ):
+        raise RuntimeError("Explicit archive selection did not restore exactly the allowed older record")
+    driver.close()
+    return [
+        "reopen-last-closed-with-keyboard-and-tabs-menu",
+        "reopen-blocked-latest-retains-archive-and-live-page-with-sidebar-hidden",
+        "reopen-older-only-from-explicit-archive-selection",
+    ]
+
+
 def exercise_website_profiles(driver, *, server=None):
     browser = "Aven"
     settings = "Aven Settings"
@@ -2604,6 +2709,7 @@ def main():
     mode.add_argument("--title-bar", action="store_true")
     mode.add_argument("--glance", action="store_true")
     mode.add_argument("--archive", action="store_true")
+    mode.add_argument("--reopen-closed", action="store_true")
     mode.add_argument("--regular-windows", action="store_true")
     mode.add_argument("--private-window", action="store_true")
     mode.add_argument("--private-unavailable", action="store_true")
@@ -2659,6 +2765,7 @@ def main():
                         (options.glance, exercise_glance),
                         (options.title_bar, exercise_title_bar),
                         (options.archive, lambda driver: exercise_archive(driver, server)),
+                        (options.reopen_closed, exercise_reopen_closed),
                         (options.regular_windows, exercise_regular_windows),
                         (options.private_window, exercise_private_window),
                         (options.private_unavailable, exercise_private_unavailable),

@@ -135,6 +135,7 @@ def deliver(vm, action, value, output, running, guest_pointer, held):
         "regular-window-rehost-diagnostic",
         "archive-list",
         "archive-return",
+        "reopen-last-blocked",
         "private-empty",
         "private-page",
         "private-beforeunload",
