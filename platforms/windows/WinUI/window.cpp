@@ -40,6 +40,7 @@
 #include <winrt/Windows.UI.Xaml.Interop.h>
 
 #include "AvenView.h"
+#include "GlanceWindow.h"
 #include "PrivateWindow.h"
 #include "SettingsWindow.h"
 
@@ -514,6 +515,11 @@ class AvenWindow {
     } catch (const hresult_error&) {
       return false;
     }
+  }
+
+  void BindGlance(void* context, void (*open)(void*)) {
+    if (view_)
+      view_->BindGlance(context, open);
   }
 
   void BindPrivate(void* context, void (*open)(void*)) {
@@ -1211,6 +1217,64 @@ const PrivateWindowApi private_window_api = {
     },
 };
 
+std::shared_ptr<winui::GlanceWindow> glance_window;
+uint64_t glance_generation = 0;
+
+std::shared_ptr<winui::GlanceWindow> FindGlance(GlanceKey key) {
+  if (!glance_window || !key.window || glance_window->key() != key ||
+      GetWindowThreadProcessId(key.window, nullptr) != GetCurrentThreadId())
+    return {};
+  return glance_window;
+}
+
+const GlanceApi glance_api = {
+    [](void* context, void (*open)(void*)) {
+      if (window && launch)
+        window->BindGlance(context, open);
+    },
+    [](HWND owner, const wchar_t* profile, GlanceCallbacks callbacks) {
+      if (!launch || !window || window->hwnd() != owner || glance_window ||
+          !window->CanOpenPrivate() ||
+          GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId())
+        return GlanceKey{};
+      const auto closed = callbacks.closed;
+      // Retire the native reference before allowing the host to create another.
+      auto child = std::make_shared<winui::GlanceWindow>(
+          callbacks, [closed](void* context, GlanceKey key, bool focus) {
+            glance_window.reset();
+            closed(context, key, focus);
+          });
+      try {
+        if (child->Open(owner, ++glance_generation, profile)) {
+          glance_window = child;
+          return child->key();
+        }
+      } catch (const hresult_error&) {
+      }
+      return GlanceKey{};
+    },
+    [](GlanceKey key) {
+      if (auto child = FindGlance(key))
+        child->Activate();
+    },
+    [](GlanceKey key) {
+      if (auto child = FindGlance(key))
+        child->Edit();
+    },
+    [](GlanceKey key) {
+      if (auto child = FindGlance(key))
+        child->Close();
+    },
+    [](GlanceKey key, GlancePage page) {
+      if (auto child = FindGlance(key))
+        child->Update(page);
+    },
+    [](GlanceKey key, uint64_t prompt, bool reload) {
+      if (auto child = FindGlance(key))
+        child->Unload(prompt, reload);
+    },
+};
+
 const ArchiveApi archive_api = {
     [](void* context, ArchiveActionCallback action) {
       if (window)
@@ -1240,6 +1304,10 @@ extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi10() {
 extern "C" __declspec(dllexport) const aven::RegularWindowApi*
 AvenGetRegularWindowApi1() {
   return &aven::regular_window_api;
+}
+
+extern "C" __declspec(dllexport) const aven::GlanceApi* AvenGetGlanceApi1() {
+  return &aven::glance_api;
 }
 
 extern "C" __declspec(dllexport) const aven::QuickViewApi*

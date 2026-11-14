@@ -23,6 +23,8 @@ param(
     [switch]$SettingsOnly,
     [switch]$WebsiteProfileSettingsOnly,
     [switch]$TitleBarOnly,
+    [switch]$GlanceOnly,
+    [switch]$GlanceWorkProfile,
     [switch]$TitleBarCaptionClose,
     [switch]$TitleBarCloseOnly,
     [switch]$SettingsAutomationOnly,
@@ -62,6 +64,8 @@ $report = [ordered]@{
     settings_enabled = $SettingsOnly.IsPresent
     website_profile_settings_enabled = $WebsiteProfileSettingsOnly.IsPresent
     title_bar_enabled = $TitleBarOnly.IsPresent
+    glance_enabled = $GlanceOnly.IsPresent
+    glance_work_profile = $GlanceWorkProfile.IsPresent
     settings_automation_only = $SettingsAutomationOnly.IsPresent
     archive_enabled = $ArchiveOnly.IsPresent
     archive_automation_only = $ArchiveAutomationOnly.IsPresent
@@ -94,6 +98,8 @@ public sealed class AvenTestDesktop : IDisposable {
     [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint first, uint second, bool attach);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int capacity);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, IntPtr value);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumWindow callback, IntPtr value);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
@@ -279,6 +285,21 @@ public sealed class AvenTestDesktop : IDisposable {
         return owner == expectedProcess;
     }
 
+    public static IntPtr OwnedAuxiliaryWindow(IntPtr parent, uint expected, string expectedTitle) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr candidate, IntPtr ignored) {
+            uint owner;
+            if (!IsWindowVisible(candidate) || GetWindow(candidate, 4) != parent ||
+                GetWindowThreadProcessId(candidate, out owner) == 0 || owner != expected) return true;
+            var title = new StringBuilder(128);
+            GetWindowText(candidate, title, title.Capacity);
+            if (title.ToString() != expectedTitle) return true;
+            found = candidate;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
     public static bool ChromiumOwnsPointerTarget(IntPtr parent, int x, int y) {
         var target = WindowFromPoint(new Point { X = x, Y = y });
         if (!IsChild(parent, target)) return false;
@@ -319,6 +340,15 @@ public sealed class AvenTestDesktop : IDisposable {
                 (rect.Right - rect.Left) + "x" + (rect.Bottom - rect.Top) + "]");
         }
         return result.ToArray();
+    }
+
+    public static int[] FocusHandles(IntPtr parent) {
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        uint owner;
+        uint thread = GetWindowThreadProcessId(parent, out owner);
+        return thread != 0 && GetGUIThreadInfo(thread, ref info)
+            ? new[] { (int)info.Active.ToInt64(), (int)info.Focus.ToInt64() }
+            : new int[0];
     }
 
     public static bool ChromiumHasFocus(IntPtr parent) {
@@ -393,6 +423,24 @@ public sealed class AvenTestDesktop : IDisposable {
                             "input{font:inherit;padding:.5rem}.marker{position:fixed;bottom:20px;right:20px;width:36px;height:36px;background:#c62e75}.leading{left:20px;right:auto}</style><h1>" + title + "</h1>" +
                             "<label>Draft <input aria-label=Draft></label><span class=marker aria-hidden=true></span>" +
                             "<p>Juniper</p><p>Juniper</p><p>Juniper</p>";
+                        if (path == "/glance-source") {
+                            html += "<script>localStorage.setItem('glance-marker','same-profile');</script>";
+                        }
+                        if (path == "/glance-redirect") {
+                            byte[] redirect = Encoding.ASCII.GetBytes("HTTP/1.1 302 Found\r\nLocation: http://localhost:" +
+                                Port + "/glance-wrong-profile\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            stream.Write(redirect, 0, redirect.Length);
+                            continue;
+                        }
+                        if (path == "/glance-draft") {
+                            html = html.Replace("First fixture", "Glance fixture")
+                                .Replace("aria-label=Draft", "aria-label='Glance draft'");
+                            html += "<script>const draft = document.querySelector('input');" +
+                                "fetch('/profile-state/glance-context/' + (localStorage.getItem('glance-marker') || 'none'));" +
+                                "draft.addEventListener('input', () => { window.onbeforeunload = draft.value ? (event) => {" +
+                                "event.preventDefault(); event.returnValue = ''; } : null;" +
+                                "fetch('/profile-state/glance-draft/' + encodeURIComponent(draft.value)); });</script>";
+                        }
                         if (path == "/quick-source") {
                             html = html.Replace("aria-label=Draft", "aria-label='Source draft'");
                             html += "<p><a href='/quick-target'>Preview this link</a></p>" +
@@ -925,8 +973,26 @@ public sealed class AvenTestDesktop : IDisposable {
         $report.checks.Add('The same destination opened from the matching Work profile and the Personal page remained in its own context.')
     }
 
-    $initialPath = if ($DownloadsOnly) { '/downloads' } elseif ($QuickViewOnly) { '/quick-source' } elseif ($OverlayMotionOnly -or $SpaceEditorOnly) { '/overlay' } else { '/first' }
-    if ($WebsiteProfileSettingsOnly) {
+    $initialPath = if ($GlanceOnly) { '/glance-source' } elseif ($DownloadsOnly) { '/downloads' } elseif ($QuickViewOnly) { '/quick-source' } elseif ($OverlayMotionOnly -or $SpaceEditorOnly) { '/overlay' } else { '/first' }
+    if ($GlanceOnly -and $GlanceWorkProfile) {
+        $personal = 'C1000000-0000-0000-0000-000000000001'
+        $work = 'C1000000-0000-0000-0000-000000000002'
+        $workSpace = 'C1000000-0000-0000-0000-000000000003'
+        $tab = 'C1000000-0000-0000-0000-000000000004'
+        $seed = @{
+            version = 1
+            profiles = @(@{ id = $personal; name = 'Personal' }, @{ id = $work; name = 'Work' })
+            spaces = @(@{ id = $workSpace; name = 'Work'; symbol = 'briefcase.fill'; profileID = $work
+                          selectedTabID = $tab
+                          tabs = @(@{ id = $tab; url = "$origin/glance-source"; title = 'First fixture'; pinned = $false }) })
+            selectedSpaceID = $workSpace
+            websiteProfiles = @{ localhost = $personal }
+        }
+        New-Item -ItemType Directory -Path $profile | Out-Null
+        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+            [Text.UTF8Encoding]::new($false))
+        $process = Start-WorkspaceBrowser @()
+    } elseif ($WebsiteProfileSettingsOnly) {
         $personal = 'B1000000-0000-0000-0000-000000000001'
         $work = 'B1000000-0000-0000-0000-000000000002'
         $workSpace = 'B1000000-0000-0000-0000-000000000003'
@@ -986,6 +1052,162 @@ public sealed class AvenTestDesktop : IDisposable {
         $handle
     } else { Focus-AvenWindow $window }
     Wait-For 'first selected tab' { Find-Named $window 'First fixture, selected' } | Out-Null
+    if ($GlanceOnly) {
+        $glanceTitle = 'Glance ' + [char]0x2014 + ' Aven'
+        $buttonType = [Windows.Automation.ControlType]::Button
+        $editType = [Windows.Automation.ControlType]::Edit
+        $glanceValuePattern = [Windows.Automation.ValuePattern]::Pattern
+        $original = Wait-For 'live source draft' { Find-PageElement 'Draft' $editType }
+        $original.GetCurrentPattern($glanceValuePattern).SetValue('retained source draft')
+        $workspaceFile = Join-Path $profile 'Workspace.json'
+        $beforeWorkspace = [IO.File]::ReadAllText($workspaceFile)
+        function Glance-Window {
+            $target = [AvenTestDesktop]::OwnedAuxiliaryWindow($hwnd, $process.Id, $glanceTitle)
+            if ($target -ne [IntPtr]::Zero) { return $target }
+        }
+        function Glance-OwnsForeground([IntPtr]$Target) {
+            [AvenTestDesktop]::OwnsExactForeground($Target, $process.Id) -or
+                ([AvenTestDesktop]::OwnsForeground($process.Id) -and
+                 [AvenTestDesktop]::GetWindow([AvenTestDesktop]::GetForegroundWindow(), 4) -eq $Target)
+        }
+        function Glance-Key([IntPtr]$Target, [string]$Keys) {
+            if (!(Glance-OwnsForeground $Target)) { throw 'The exact Glance fixture lost foreground.' }
+            [Windows.Forms.SendKeys]::SendWait($Keys)
+        }
+        Invoke-Button 'Aven Menu'
+        Invoke-MenuItem 'New Glance'
+        $glance = Wait-For 'owned Glance window from Aven Menu' { Glance-Window }
+        $glanceRoot = [Windows.Automation.AutomationElement]::FromHandle($glance)
+        $input = Wait-For 'visible blank Glance address' {
+            Find-Named $glanceRoot 'Glance address' $editType
+        }
+        Wait-For 'Glance initially owns the foreground' { Glance-OwnsForeground $glance } | Out-Null
+        Start-Sleep -Milliseconds 300
+        $focused = [Windows.Automation.AutomationElement]::FocusedElement
+        $report.glance_first_focus = @{
+            hwnd = [AvenTestDesktop]::GetForegroundWindow().ToInt64()
+            expected = $glance.ToInt64()
+            name = if ($focused) { $focused.Current.Name } else { '' }
+            thread_handles = [AvenTestDesktop]::FocusHandles($glance)
+            address_focused = $input.Current.HasKeyboardFocus
+        }
+        # Physical text proves focus independently of accessibility reporting.
+        Glance-Key $glance 'typedfocus'
+        $report.glance_automatic_focus = $false
+        try {
+            Wait-For 'the first typed text arriving in Glance' {
+                $field = Find-Named $glanceRoot 'Glance address' $editType
+                if ($field) {
+                    $typed = $field.GetCurrentPattern($glanceValuePattern).Current.Value
+                    $report.glance_typed_sample = $typed
+                    $typed -ceq 'typedfocus'
+                }
+            } | Out-Null
+            $report.glance_automatic_focus = $true
+        } catch {
+            if (!($input.Current.HasKeyboardFocus)) { Glance-Key $glance '{TAB}' }
+            if (!($input.Current.HasKeyboardFocus)) { Click-Element $input }
+            Wait-For 'Glance address focused after explicit input' {
+                $field = Find-Named $glanceRoot 'Glance address' $editType
+                $field -and $field.Current.HasKeyboardFocus
+            } | Out-Null
+        }
+        if ([AvenTestDesktop]::VisibleChromiumChildren($glance).Count -ne 0 -or
+            $fixture.RequestCount('/glance-draft') -ne 0) { throw 'Blank Glance created a renderer or request.' }
+        Save-Capture 'glance-blank' $glanceRoot
+        if ($GlanceWorkProfile) {
+            if (!(Find-Named $glanceRoot 'Profile: Work')) { throw 'Glance did not show the selected Work profile.' }
+            $input.GetCurrentPattern($glanceValuePattern).SetValue("http://localhost:$($fixture.Port)/glance-wrong-profile")
+            Glance-Key $glance '{ENTER}'
+            Wait-For 'direct wrong-profile refusal' {
+                Find-Named $glanceRoot 'This address cannot open in Glance for this profile.'
+            } | Out-Null
+            if ($fixture.RequestCount('/glance-wrong-profile') -ne 0 -or
+                [AvenTestDesktop]::VisibleChromiumChildren($glance).Count -ne 0) {
+                throw 'A wrong-profile direct address made a request or created a renderer.'
+            }
+            $input.GetCurrentPattern($glanceValuePattern).SetValue("$origin/glance-redirect")
+            Glance-Key $glance '{ENTER}'
+            Wait-For 'wrong-profile redirect refusal' {
+                $fixture.RequestCount('/glance-redirect') -eq 1 -and
+                    (Find-Named $glanceRoot 'This address cannot open in Glance for this profile.')
+            } | Out-Null
+            if ($fixture.RequestCount('/glance-wrong-profile') -ne 0) { throw 'Wrong-profile redirect reached HTTP.' }
+            $report.checks.Add('Glance used the nondefault Work profile and refused direct and redirected Personal destinations before HTTP.')
+            Glance-Key $glance '^l'
+            $input = Wait-For 'Glance address again after redirect refusal' {
+                Find-Named $glanceRoot 'Glance address' $editType
+            }
+        }
+        $input.GetCurrentPattern($glanceValuePattern).SetValue("$origin/glance-draft")
+        Glance-Key $glance '{ENTER}'
+        function Glance-Field {
+            foreach ($child in [AvenTestDesktop]::VisibleChromiumChildren($glance)) {
+                $node = [Windows.Automation.AutomationElement]::FromHandle($child)
+                if ($node) {
+                    $field = Find-Named $node 'Glance draft' $editType
+                    if ($field) { return $field }
+                }
+            }
+        }
+        $draft = Wait-For 'Glance Chromium draft and same-profile site data' {
+            if ($fixture.StorageMarker('glance-context') -eq 'same-profile') { Glance-Field }
+        }
+        $draft.GetCurrentPattern($glanceValuePattern).SetValue('retained Glance draft')
+        Wait-For 'Glance beforeunload activated' {
+            $fixture.StorageMarker('glance-draft') -ceq 'retained Glance draft'
+        } | Out-Null
+        Save-Capture 'glance-page' $glanceRoot
+        $report.checks.Add('The title menu opens focused, blank Glance without a renderer. A submitted address opens a live page sharing the source Space profile.')
+        Glance-Key $glance '^l'
+        Wait-For 'Glance address shows the committed URL' {
+            $field = Find-Named $glanceRoot 'Glance address' $editType
+            $field -and $field.Current.HasKeyboardFocus -and
+                $field.GetCurrentPattern($glanceValuePattern).Current.Value -eq "$origin/glance-draft"
+        } | Out-Null
+        Glance-Key $glance '{ESC}'
+        Glance-Key $glance '^w'
+        $stay = Wait-For 'native Glance Stay on Page button' {
+            Find-Named $glanceRoot 'Stay on Page' $buttonType
+        }
+        Save-Capture 'glance-close-prompt' $glanceRoot
+        if ([AvenTestDesktop]::VisibleChromiumChildren($glance).Count -ne 0) {
+            throw 'Chromium obscures the native Glance prompt.'
+        }
+        $stay.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-For 'original Glance draft after veto' {
+            $field = Glance-Field
+            $field -and $field.GetCurrentPattern($glanceValuePattern).Current.Value -ceq 'retained Glance draft'
+        } | Out-Null
+        if ($fixture.RequestCount('/glance-draft') -ne 1) { throw 'Glance reloaded after veto.' }
+        Glance-Key $glance '^w'
+        $leave = Wait-For 'native Glance Leave Page button' {
+            Find-Named $glanceRoot 'Leave Page' $buttonType
+        }
+        $leave.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-For 'Glance closed and original owner regained foreground' {
+            !(Glance-Window) -and [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)
+        } | Out-Null
+        $report.checks.Add('Ctrl+L and Escape retained the live page. A close veto preserved the draft, followed by approved close and foreground return to the same owner.')
+        Glance-Key $hwnd '^%n'
+        $blank = Wait-For 'fresh blank Glance by the keyboard shortcut' { Glance-Window }
+        if ([AvenTestDesktop]::VisibleChromiumChildren($blank).Count -ne 0) {
+            throw 'The Glance shortcut reused closed browsing content.'
+        }
+        Glance-Key $blank '^w'
+        Wait-For 'fresh Glance closed' { !(Glance-Window) } | Out-Null
+        if ($beforeWorkspace -cne [IO.File]::ReadAllText($workspaceFile) -or
+            $original.GetCurrentPattern($glanceValuePattern).Current.Value -cne 'retained source draft' -or
+            $fixture.RequestCount('/glance-source') -ne 1) {
+            throw 'Glance changed the saved Workspace or source page.'
+        }
+        $report.checks.Add('The shortcut reopened a genuinely blank Glance. Workspace, live source draft, and HTTP request count were unchanged.')
+        Request-WindowClose
+        Wait-ForExit 'the Glance fixture'
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
     function Open-SpaceEditor([string]$Space) {
         Open-TabMenu $Space
         Invoke-MenuItem ('Edit Space' + [char]0x2026)

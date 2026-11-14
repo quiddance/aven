@@ -148,7 +148,7 @@ class BrowserTitleBar {
   }
   void Dismiss() { menu_.Hide(); }
 
-  std::function<void()> new_tab, private_window, settings, close_window;
+  std::function<void()> new_tab, private_window, glance, settings, close_window;
   std::vector<Entry> spaces, tabs;
 
  private:
@@ -175,6 +175,11 @@ class BrowserTitleBar {
     if (private_window) {
       auto item = Item(L"New Private Window", private_window);
       item.KeyboardAcceleratorTextOverride(L"Ctrl+Shift+N");
+      items.Append(item);
+    }
+    if (glance) {
+      auto item = Item(L"New Glance", glance, true);
+      item.KeyboardAcceleratorTextOverride(L"Ctrl+Alt+N");
       items.Append(item);
     }
     if (!spaces.empty() || !tabs.empty())

@@ -37,6 +37,7 @@
 #if defined(AVEN_CORE_BRIDGE)
 #include "download_path.h"
 #include "downloads.h"
+#include "glance_window.h"
 #include "private_window.h"
 #include "profile_contexts.h"
 #include "../../desktop/prototype/split_geometry.h"
@@ -138,7 +139,8 @@ class BrowserShell : public CefClient,
                const aven::SettingsApi* settings_api,
                aven::BindWebsiteProfileSettings bind_website_profiles,
                const aven::ArchiveApi* archive_api,
-               const aven::PrivateWindowApi* private_window_api)
+               const aven::PrivateWindowApi* private_window_api,
+               const aven::GlanceApi* glance_api)
       : ui_(ui),
         workspace_(std::move(workspace)),
         data_root_(std::move(profile_root)),
@@ -152,7 +154,8 @@ class BrowserShell : public CefClient,
         settings_api_(settings_api),
         bind_website_profiles_(bind_website_profiles),
         archive_api_(archive_api),
-        private_window_api_(private_window_api) {}
+        private_window_api_(private_window_api),
+        glance_api_(glance_api) {}
 #else
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
 #endif
@@ -256,6 +259,11 @@ class BrowserShell : public CefClient,
     if (window_ && private_window_api_) {
       private_window_api_->bind(this, [](void* context) {
         static_cast<BrowserShell*>(context)->OpenPrivateWindow();
+      });
+    }
+    if (window_ && glance_api_) {
+      glance_api_->bind(this, [](void* context) {
+        static_cast<BrowserShell*>(context)->OpenGlance();
       });
     }
 #endif
@@ -726,6 +734,10 @@ class BrowserShell : public CefClient,
       return true;
     }
     if (modifiers == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN)) {
+      if (key == 'N' && glance_api_) {
+        OpenGlance();
+        return true;
+      }
       std::optional<SidebarNavigation> shortcut;
       switch (key) {
         case VK_DOWN:
@@ -1663,6 +1675,9 @@ class BrowserShell : public CefClient,
                       std::string_view value = {},
                       std::string_view argument = {}) {
     const auto result = workspace_.Apply(action, id, value, argument);
+    if (result && action == WorkspaceAction::kSelectSpace && pending_glance_ &&
+        pending_glance_->first != id)
+      pending_glance_.reset();
     if (!result) {
       const auto error = CefString(result.error).ToWString();
       ShowWorkspaceStatus(error.c_str());
@@ -1773,6 +1788,9 @@ class BrowserShell : public CefClient,
                             CefRefPtr<CefRequestContext> context) {
     if (!window_)
       return;
+    std::optional<std::pair<std::string, std::string>> ready_glance;
+    if (pending_glance_ && pending_glance_->second == profile_id)
+      ready_glance = std::exchange(pending_glance_, std::nullopt);
     if (!profiles_.Finish(profile_id, std::move(context))) {
       if (pending_recent_selection_ &&
           pending_recent_selection_->profile == profile_id) {
@@ -1786,6 +1804,16 @@ class BrowserShell : public CefClient,
       }
       ShowWorkspaceStatus(L"Could not open this profile's browser storage.");
       return;
+    }
+    if (ready_glance) {
+      const auto rows = workspace_.rows();
+      if (std::ranges::any_of(rows, [&](const auto& row) {
+            return row.kind == WorkspaceRowKind::kSpace && row.selected() &&
+                   row.id == ready_glance->first &&
+                   row.profile_id == profile_id;
+          })) {
+        OpenGlance(/*deferred=*/true);
+      }
     }
     if (pending_archive_ && pending_archive_->profile == profile_id) {
       const auto pending = std::exchange(pending_archive_, std::nullopt);
@@ -1819,6 +1847,74 @@ class BrowserShell : public CefClient,
     workspace_status_ = message;
     if (window_)
       ui_.workspace_status(workspace_status_.c_str());
+  }
+
+  void OpenGlance(bool deferred = false) {
+    if (!glance_api_ || !window_ || !initialized_ || close_pending_ ||
+        window_close_browser_ || pending_unload_browser_ || private_window_ ||
+        !quick_view_.id.empty() || recent_tabs_ || archive_open_ ||
+        store_.command_bar_presented())
+      return;
+    const HWND foreground = GetForegroundWindow();
+    if (foreground != window_ &&
+        (deferred || !foreground ||
+         GetAncestor(foreground, GA_ROOTOWNER) != window_))
+      return;
+    if (glance_) {
+      glance_->Activate();
+      return;
+    }
+    const auto rows = workspace_.rows();
+    const auto space = std::ranges::find_if(rows, [](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSpace && row.selected();
+    });
+    if (space == rows.end())
+      return;
+    const auto profile = std::ranges::find_if(rows, [&](const auto& row) {
+      return row.kind == WorkspaceRowKind::kProfile &&
+             row.id == space->profile_id;
+    });
+    if (profile == rows.end()) {
+      ShowWorkspaceStatus(L"This profile is unavailable.");
+      return;
+    }
+    if (!profiles_.Find(profile->id)) {
+      pending_glance_.emplace(space->id, profile->id);
+      if (!profiles_.Start(
+              profile->id,
+              base::BindOnce(&BrowserShell::OnProfileInitialized,
+                             CefRefPtr<BrowserShell>(this), profile->id))) {
+        pending_glance_.reset();
+        ShowWorkspaceStatus(L"Could not open this profile's browser storage.");
+      }
+      return;
+    }
+    auto session =
+        workspace_.NewGlance(nullptr, profile->id, NewPageInstanceID());
+    if (!session) {
+      ShowWorkspaceStatus(L"Could not start Glance.");
+      return;
+    }
+    auto opening = CefRefPtr<aven::windows::GlanceBrowser>(
+        new aven::windows::GlanceBrowser(
+            *glance_api_, std::move(*session), profiles_,
+            base::BindOnce(&BrowserShell::GlanceClosed,
+                           CefRefPtr<BrowserShell>(this))));
+    glance_ = opening;
+    if (!opening->Open(window_,
+                       CefString(profile->title).ToWString().c_str())) {
+      opening->FailedCreation();
+      glance_ = nullptr;
+      ShowWorkspaceStatus(L"Could not start Glance.");
+      return;
+    }
+    DismissFind(false);
+  }
+
+  void GlanceClosed(bool return_focus) {
+    glance_ = nullptr;
+    if (return_focus && window_ && GetForegroundWindow() == window_)
+      FocusPage();
   }
 
   void OpenPrivateWindow() {
@@ -3138,6 +3234,11 @@ class BrowserShell : public CefClient,
         break;
       case Action::kCloseWindow:
 #if defined(AVEN_CORE_BRIDGE)
+        pending_glance_.reset();
+        if (glance_) {
+          ShowWorkspaceStatus(L"Close Glance before closing this window.");
+          break;
+        }
         if (private_window_) {
           if (!primary_parked_) {
             if (store_.command_bar_presented()) {
@@ -3193,6 +3294,9 @@ class BrowserShell : public CefClient,
   const aven::ArchiveApi* archive_api_;
   const aven::PrivateWindowApi* private_window_api_;
   CefRefPtr<aven::windows::PrivateBrowserWindow> private_window_;
+  const aven::GlanceApi* glance_api_;
+  CefRefPtr<aven::windows::GlanceBrowser> glance_;
+  std::optional<std::pair<std::string, std::string>> pending_glance_;
   bool primary_parked_ = false;
   QuickViewState quick_view_;
   std::optional<QuickViewClick> quick_view_click_;
@@ -3344,6 +3448,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       GetProcAddress(winui, aven::kGetArchiveApiSymbol));
   const auto get_private_window = reinterpret_cast<aven::GetPrivateWindowApi>(
       GetProcAddress(winui, aven::kGetPrivateWindowApiSymbol));
+  const auto get_glance = reinterpret_cast<aven::GetGlanceApi>(
+      GetProcAddress(winui, aven::kGetGlanceApiSymbol));
   CefRefPtr<BrowserShell> shell = new BrowserShell(
       *get_ui(), std::move(*workspace), profile, profile_row->id,
       reinterpret_cast<aven::SplitCommandPreview>(
@@ -3356,7 +3462,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       reinterpret_cast<aven::BindWebsiteProfileSettings>(
           GetProcAddress(winui, aven::kBindWebsiteProfileSettingsSymbol)),
       get_archive ? get_archive() : nullptr,
-      get_private_window ? get_private_window() : nullptr);
+      get_private_window ? get_private_window() : nullptr,
+      get_glance ? get_glance() : nullptr);
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif

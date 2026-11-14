@@ -364,6 +364,20 @@ class AvenView {
     root_.KeyboardAccelerators().Append(shortcut);
   }
 
+  void BindGlance(void* context, void (*open)(void*)) {
+    const auto show = [context, open] { open(context); };
+    title_bar_.glance = show;
+    Input::KeyboardAccelerator shortcut;
+    shortcut.Key(Windows::System::VirtualKey::N);
+    shortcut.Modifiers(Windows::System::VirtualKeyModifiers::Control |
+                       Windows::System::VirtualKeyModifiers::Menu);
+    shortcut.Invoked([show](auto&&, const auto& args) {
+      show();
+      args.Handled(true);
+    });
+    root_.KeyboardAccelerators().Append(shortcut);
+  }
+
   bool CanOpenPrivate() const {
     return CanShowRecentTabs() && !recent_tabs_.open() && !library_.open();
   }

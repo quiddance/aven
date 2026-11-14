@@ -51,6 +51,7 @@
     <ClInclude Include="PageFindBar.h" />
     <ClInclude Include="QuickView.h" />
     <ClInclude Include="PrivateWindow.h" />
+    <ClInclude Include="GlanceWindow.h" />
     <ClInclude Include="RecentTabs.h" />
     <ClInclude Include="SettingsWindow.h" />
     <ClInclude Include="LibraryView.h" />
