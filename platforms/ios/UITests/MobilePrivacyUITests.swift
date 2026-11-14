@@ -186,7 +186,14 @@ final class MobilePrivacyUITests: XCTestCase {
     private func flip(_ toggle: XCUIElement) {
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         let previous = toggle.value as? String
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        let offset: CGFloat
+        if #available(iOS 26, *) {
+            offset = 0.95
+        } else {
+            // The older form exposes the entire row, with the switch inset from its trailing edge.
+            offset = toggle.frame.width > 100 ? 0.88 : 0.5
+        }
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: offset, dy: 0.5)).tap()
         let changed = NSPredicate { _, _ in (toggle.value as? String) != previous }
         expectation(for: changed, evaluatedWith: nil)
         waitForExpectations(timeout: 5)
