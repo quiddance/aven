@@ -76,6 +76,11 @@ struct WorkspaceRow {
   bool selected() const { return flags & kSelected; }
 };
 
+struct WebsiteProfileRule {
+  std::string host;
+  std::string profile_id;
+};
+
 enum class WorkspaceAction {
   kAddSpace = AVEN_WORKSPACE_ADD_SPACE,
   kSelectSpace = AVEN_WORKSPACE_SELECT_SPACE,
@@ -632,6 +637,38 @@ class Workspace {
     char* message = nullptr;
     const auto status = aven_core_workspace_set_browser_preference(
         handle_.get(), static_cast<int32_t>(key), value, &message);
+    return {{}, TakeString(message), static_cast<WorkspaceStatus>(status)};
+  }
+
+  std::vector<WebsiteProfileRule> website_profiles() const {
+    std::vector<WebsiteProfileRule> rules;
+    aven_core_workspace_visit_website_profiles(
+        handle_.get(), &rules,
+        [](void* context, const char* host, const char* profile_id) {
+          static_cast<std::vector<WebsiteProfileRule>*>(context)->push_back(
+              {host, profile_id});
+        });
+    return rules;
+  }
+
+  bool CanAssignWebsiteProfile(std::string_view input,
+                               std::string_view profile_id) const {
+    return !HasEmbeddedNull({input, profile_id}) &&
+           aven_core_workspace_can_assign_website_profile(
+               handle_.get(), std::string(input).c_str(),
+               std::string(profile_id).c_str()) != 0;
+  }
+
+  WorkspaceResult SetWebsiteProfile(
+      std::string_view input,
+      std::optional<std::string_view> profile_id = std::nullopt) {
+    if (HasEmbeddedNull({input, profile_id.value_or("")}))
+      return {{}, "Invalid website profile input.", WorkspaceStatus::kInvalid};
+    const std::string profile(profile_id.value_or(""));
+    char* message = nullptr;
+    const auto status = aven_core_workspace_set_website_profile(
+        handle_.get(), std::string(input).c_str(),
+        profile_id ? profile.c_str() : nullptr, &message);
     return {{}, TakeString(message), static_cast<WorkspaceStatus>(status)};
   }
 

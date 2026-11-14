@@ -336,6 +336,37 @@ struct SettingsApi {
 using GetSettingsApi = const SettingsApi* (*)();
 inline constexpr char kGetSettingsApiSymbol[] = "AvenGetSettingsApi";
 
+struct WebsiteProfileOption {
+  const char* id;
+  const wchar_t* name;
+};
+struct WebsiteProfileRuleDisplay {
+  const wchar_t* host;
+  const char* profile_id;
+};
+using WebsiteProfileSnapshot = void (*)(void* sink,
+                                        const WebsiteProfileOption*,
+                                        size_t,
+                                        const WebsiteProfileRuleDisplay*,
+                                        size_t,
+                                        const char* active_profile);
+struct WebsiteProfileSettingsCallbacks {
+  void* context;
+  // All strings and rows are borrowed for the synchronous callback only.
+  void (*read)(void*, void*, WebsiteProfileSnapshot);
+  bool (*can_assign)(void*, const wchar_t*, const char* profile_id);
+  // A null profile removes the exact host. On failure the sink receives an
+  // optional borrowed message before the call returns.
+  bool (*set)(void*,
+              const wchar_t*,
+              const char* profile_id,
+              void*,
+              void (*error)(void*, const wchar_t*));
+};
+using BindWebsiteProfileSettings = void (*)(WebsiteProfileSettingsCallbacks);
+inline constexpr char kBindWebsiteProfileSettingsSymbol[] =
+    "AvenBindWebsiteProfileSettings1";
+
 enum class ArchiveAction { kOpen, kClose, kSearch, kRestore };
 using ArchiveActionCallback = void (*)(void*, ArchiveAction, const wchar_t*);
 struct ArchiveRowDisplay {

@@ -383,6 +383,10 @@ class AvenWindow {
 
   void UpdateSettings(SettingsValues values) { settings_.Update(values); }
 
+  void BindWebsiteProfiles(WebsiteProfileSettingsCallbacks callbacks) {
+    settings_.BindWebsiteProfiles(callbacks);
+  }
+
   void BindArchive(void* context, ArchiveActionCallback action) {
     if (view_)
       view_->BindArchive(context, action);
@@ -1111,6 +1115,12 @@ AvenGetRecentTabsApi() {
 
 extern "C" __declspec(dllexport) const aven::SettingsApi* AvenGetSettingsApi() {
   return &aven::settings_api;
+}
+
+extern "C" __declspec(dllexport) void AvenBindWebsiteProfileSettings1(
+    aven::WebsiteProfileSettingsCallbacks callbacks) {
+  if (aven::window)
+    aven::window->BindWebsiteProfiles(callbacks);
 }
 
 extern "C" __declspec(dllexport) const aven::ArchiveApi* AvenGetArchiveApi() {

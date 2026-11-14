@@ -3,7 +3,12 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include <microsoft.ui.xaml.window.h>
 #include <winrt/Microsoft.UI.Windowing.h>
@@ -17,6 +22,10 @@ namespace aven::winui {
 
 class SettingsWindow {
  public:
+  void BindWebsiteProfiles(WebsiteProfileSettingsCallbacks callbacks) {
+    website_profiles_ = callbacks;
+  }
+
   bool Open(HWND owner,
             SettingsValues values,
             void* context,
@@ -57,6 +66,7 @@ class SettingsWindow {
             const bool restore_focus =
                 foreground == owner || foreground == handle ||
                 (foreground && GetAncestor(foreground, GA_ROOTOWNER) == owner);
+            CloseWebsiteProfiles();
             closed_token_ = {};
             window_ = nullptr;
             Reset();
@@ -101,6 +111,7 @@ class SettingsWindow {
   void Close() {
     if (!window_)
       return;
+    CloseWebsiteProfiles();
     RevokeClosed();
     const auto window = std::exchange(window_, Window{nullptr});
     window.Close();
@@ -119,6 +130,372 @@ class SettingsWindow {
           label, Automation::Peers::AutomationHeadingLevel::Level2);
     }
     return label;
+  }
+
+  struct ProfileOption {
+    std::string id;
+    hstring name;
+    bool operator==(const ProfileOption&) const = default;
+  };
+
+  struct ProfileSnapshot {
+    std::vector<ProfileOption> profiles;
+    std::vector<std::pair<std::wstring, std::string>> rules;
+    std::string active_profile;
+  };
+
+  struct RuleRow {
+    Grid root;
+    ComboBox profile;
+    Button remove;
+    std::string profile_id;
+  };
+
+  ProfileSnapshot ReadWebsiteProfiles() const {
+    ProfileSnapshot snapshot;
+    website_profiles_.read(
+        website_profiles_.context, &snapshot,
+        [](void* sink, const WebsiteProfileOption* profiles,
+           size_t profile_count, const WebsiteProfileRuleDisplay* rules,
+           size_t rule_count, const char* active) {
+          auto& data = *static_cast<ProfileSnapshot*>(sink);
+          for (size_t index = 0; index < profile_count; ++index)
+            data.profiles.push_back({profiles[index].id, profiles[index].name});
+          for (size_t index = 0; index < rule_count; ++index)
+            data.rules.emplace_back(rules[index].host, rules[index].profile_id);
+          if (active)
+            data.active_profile = active;
+        });
+    return snapshot;
+  }
+
+  const char* SelectedProfile(const ComboBox& picker) const {
+    const int index = picker.SelectedIndex();
+    return index >= 0 && static_cast<size_t>(index) < profiles_.size()
+               ? profiles_[index].id.c_str()
+               : nullptr;
+  }
+
+  int ProfileIndex(std::string_view id) const {
+    const auto found = std::ranges::find(profiles_, id, &ProfileOption::id);
+    return found == profiles_.end()
+               ? -1
+               : static_cast<int>(found - profiles_.begin());
+  }
+
+  void SetProfileOptions(const ComboBox& picker) const {
+    picker.Items().Clear();
+    for (const auto& option : profiles_)
+      picker.Items().Append(box_value(option.name));
+  }
+
+  ComboBox MakeProfilePicker(const hstring& name) const {
+    ComboBox picker;
+    picker.Width(160);
+    Name(picker, name);
+    SetProfileOptions(picker);
+    return picker;
+  }
+
+  void ShowWebsiteProfileError(const hstring& message) {
+    if (!website_error_ || website_error_.Text() == message)
+      return;
+    website_error_.Text(message);
+    website_error_.Visibility(message.empty() ? Visibility::Collapsed
+                                              : Visibility::Visible);
+  }
+
+  void ValidateWebsiteProfile() {
+    if (updating_rules_ || !website_add_)
+      return;
+    const auto host = website_host_.Text();
+    const auto id = SelectedProfile(website_profile_);
+    const bool valid =
+        id && !host.empty() &&
+        std::wstring_view(host).find(L'\0') == std::wstring_view::npos &&
+        website_profiles_.can_assign(website_profiles_.context, host.c_str(),
+                                     id);
+    website_add_.IsEnabled(valid && !composing_host_);
+    ShowWebsiteProfileError(!composing_host_ && !host.empty() && !valid
+                                ? hstring(L"Enter a valid website host.")
+                                : hstring());
+  }
+
+  bool SaveWebsiteProfile(const wchar_t* host, const char* id) {
+    hstring message;
+    const bool saved =
+        website_profiles_.set(website_profiles_.context, host, id, &message,
+                              [](void* sink, const wchar_t* error) {
+                                *static_cast<hstring*>(sink) = error;
+                              });
+    if (!saved && message.empty())
+      message = L"Could not save this website profile.";
+    ShowWebsiteProfileError(message);
+    return saved;
+  }
+
+  void AddWebsiteProfile() {
+    if (!website_dialog_ || composing_host_ || !website_add_ ||
+        !website_add_.IsEnabled())
+      return;
+    const auto host = website_host_.Text();
+    const auto id = SelectedProfile(website_profile_);
+    if (id && SaveWebsiteProfile(host.c_str(), id)) {
+      website_host_.Text(L"");
+      RefreshWebsiteRules(ReadWebsiteProfiles());
+    }
+    website_host_.Focus(FocusState::Programmatic);
+  }
+
+  RuleRow MakeWebsiteRule(const std::wstring& host) {
+    RuleRow row;
+    row.root.Margin({10, 3, 10, 3});
+    row.root.ColumnSpacing(10);
+    row.root.ColumnDefinitions().Append(ColumnDefinition());
+    for (int index = 0; index < 2; ++index) {
+      ColumnDefinition column;
+      column.Width({0, GridUnitType::Auto});
+      row.root.ColumnDefinitions().Append(column);
+    }
+    auto label = Label(host.c_str(), 14, false);
+    label.TextWrapping(TextWrapping::NoWrap);
+    label.TextTrimming(TextTrimming::CharacterEllipsis);
+    label.VerticalAlignment(VerticalAlignment::Center);
+    Name(label, hstring(host));
+    ToolTipService::SetToolTip(label, box_value(hstring(host)));
+    row.root.Children().Append(label);
+    row.profile = MakeProfilePicker(hstring(L"Profile for " + host));
+    Grid::SetColumn(row.profile, 1);
+    row.root.Children().Append(row.profile);
+    row.profile.SelectionChanged([this, host](const auto& sender, auto&&) {
+      if (!website_dialog_ || updating_rules_)
+        return;
+      const auto current = website_rows_.find(host);
+      const auto picker = sender.template as<ComboBox>();
+      if (current == website_rows_.end() || current->second.profile != picker)
+        return;
+      const char* id = SelectedProfile(picker);
+      if (!id || current->second.profile_id == id)
+        return;
+      if (SaveWebsiteProfile(host.c_str(), id)) {
+        RefreshWebsiteRules(ReadWebsiteProfiles());
+      } else {
+        updating_rules_ = true;
+        picker.SelectedIndex(ProfileIndex(current->second.profile_id));
+        updating_rules_ = false;
+      }
+    });
+    const hstring remove_name(L"Remove rule for " + host);
+    Name(row.remove, remove_name);
+    row.remove.Content(Glyph(L"\uE738", 12));
+    ToolTipService::SetToolTip(row.remove, box_value(remove_name));
+    Grid::SetColumn(row.remove, 2);
+    row.root.Children().Append(row.remove);
+    row.remove.Click([this, host](const auto& sender, auto&&) {
+      const auto current = website_rows_.find(host);
+      if (!website_dialog_ || current == website_rows_.end() ||
+          current->second.remove != sender.template as<Button>() ||
+          !SaveWebsiteProfile(host.c_str(), nullptr))
+        return;
+      RefreshWebsiteRules(ReadWebsiteProfiles());
+      const auto next = website_rows_.lower_bound(host);
+      if (next != website_rows_.end()) {
+        next->second.remove.Focus(FocusState::Programmatic);
+      } else if (!website_rows_.empty()) {
+        website_rows_.rbegin()->second.remove.Focus(FocusState::Programmatic);
+      } else {
+        website_host_.Focus(FocusState::Programmatic);
+      }
+    });
+    return row;
+  }
+
+  void RefreshWebsiteRules(const ProfileSnapshot& snapshot) {
+    const auto selection = SelectedProfile(website_profile_);
+    const std::string selected =
+        selection ? selection : snapshot.active_profile;
+    updating_rules_ = true;
+    const bool profiles_changed = profiles_ != snapshot.profiles;
+    if (profiles_changed) {
+      profiles_ = snapshot.profiles;
+      SetProfileOptions(website_profile_);
+    }
+    const auto index_of_selected = ProfileIndex(selected);
+    website_profile_.SelectedIndex(index_of_selected >= 0
+                                       ? index_of_selected
+                                       : ProfileIndex(snapshot.active_profile));
+    auto children = website_rule_list_.Children();
+    std::set<std::wstring_view> present;
+    for (const auto& rule : snapshot.rules)
+      present.insert(rule.first);
+    for (auto it = website_rows_.begin(); it != website_rows_.end();) {
+      if (present.contains(it->first)) {
+        ++it;
+      } else {
+        uint32_t position = 0;
+        if (children.IndexOf(it->second.root, position))
+          children.RemoveAt(position);
+        it = website_rows_.erase(it);
+      }
+    }
+    uint32_t index = 0;
+    for (const auto& [host, profile] : snapshot.rules) {
+      auto found = website_rows_.find(host);
+      if (found == website_rows_.end()) {
+        found = website_rows_.emplace(host, MakeWebsiteRule(host)).first;
+        children.InsertAt(index, found->second.root);
+      } else if (profiles_changed) {
+        SetProfileOptions(found->second.profile);
+      }
+      found->second.profile_id = profile;
+      found->second.profile.SelectedIndex(ProfileIndex(profile));
+      ++index;
+    }
+    website_empty_.Visibility(snapshot.rules.empty() ? Visibility::Visible
+                                                     : Visibility::Collapsed);
+    updating_rules_ = false;
+    ValidateWebsiteProfile();
+  }
+
+  void OpenWebsiteProfiles() {
+    if (!root_ || !root_.XamlRoot() || website_dialog_ ||
+        !website_profiles_.read || !website_profiles_.can_assign ||
+        !website_profiles_.set)
+      return;
+    ContentDialog dialog;
+    dialog.XamlRoot(root_.XamlRoot());
+    dialog.Title(box_value(L"Website Profiles"));
+    dialog.CloseButtonText(L"Done");
+    StackPanel content;
+    content.Spacing(12);
+    content.MaxWidth(520);
+    content.Children().Append(
+        Label(L"Open a website with a specific profile in any Space. Rules "
+              L"match the exact host.",
+              14, false));
+    Grid entry;
+    entry.ColumnSpacing(10);
+    entry.ColumnDefinitions().Append(ColumnDefinition());
+    for (int index = 0; index < 2; ++index) {
+      ColumnDefinition column;
+      column.Width({0, GridUnitType::Auto});
+      entry.ColumnDefinitions().Append(column);
+    }
+    website_host_ = TextBox();
+    website_host_.PlaceholderText(L"example.com");
+    Name(website_host_, L"Website host");
+    website_profile_ = MakeProfilePicker(L"Profile");
+    Grid::SetColumn(website_profile_, 1);
+    website_add_ = Button();
+    website_add_.Content(box_value(L"Add"));
+    Grid::SetColumn(website_add_, 2);
+    entry.Children().Append(website_host_);
+    entry.Children().Append(website_profile_);
+    entry.Children().Append(website_add_);
+    content.Children().Append(entry);
+
+    website_error_ = Label(L"", 13, false);
+    website_error_.Visibility(Visibility::Collapsed);
+    Automation::AutomationProperties::SetLiveSetting(
+        website_error_, Automation::Peers::AutomationLiveSetting::Polite);
+    content.Children().Append(website_error_);
+    website_empty_ = Label(L"No website profiles assigned", 14, false);
+    website_empty_.HorizontalAlignment(HorizontalAlignment::Center);
+    website_empty_.Margin({0, 24, 0, 24});
+    StackPanel list;
+    list.Children().Append(website_empty_);
+    website_rule_list_ = StackPanel();
+    list.Children().Append(website_rule_list_);
+    ScrollViewer scroll;
+    scroll.MaxHeight(240);
+    scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+    scroll.Content(list);
+    content.Children().Append(scroll);
+    dialog.Content(content);
+
+    website_host_.TextChanged([this](const auto& sender, auto&&) {
+      if (website_host_ == sender.template as<TextBox>())
+        ValidateWebsiteProfile();
+    });
+    website_host_.TextCompositionStarted([this](const auto& sender, auto&&) {
+      if (website_host_ != sender.template as<TextBox>())
+        return;
+      composing_host_ = true;
+      ValidateWebsiteProfile();
+    });
+    website_host_.TextCompositionEnded([this](const auto& sender, auto&&) {
+      if (website_host_ != sender.template as<TextBox>())
+        return;
+      composing_host_ = false;
+      ValidateWebsiteProfile();
+    });
+    website_host_.PreviewKeyDown(
+        [this](const auto& sender, const Input::KeyRoutedEventArgs& event) {
+          if (website_host_ == sender.template as<TextBox>() &&
+              event.Key() == Windows::System::VirtualKey::Enter &&
+              !composing_host_) {
+            event.Handled(true);
+            AddWebsiteProfile();
+          }
+        });
+    website_profile_.SelectionChanged([this](const auto& sender, auto&&) {
+      if (website_profile_ == sender.template as<ComboBox>())
+        ValidateWebsiteProfile();
+    });
+    website_add_.Click([this](const auto& sender, auto&&) {
+      if (website_add_ == sender.template as<Button>())
+        AddWebsiteProfile();
+    });
+    dialog.Opened([weak = make_weak(website_host_)](auto&&, auto&&) {
+      if (const auto host = weak.get())
+        host.Focus(FocusState::Programmatic);
+    });
+    RefreshWebsiteRules(ReadWebsiteProfiles());
+    website_closed_ = dialog.Closed([this](const auto& sender, auto&&) {
+      sender.template as<ContentDialog>().Closed(website_closed_);
+      website_dialog_ = nullptr;
+      website_closed_ = {};
+      ResetWebsiteProfiles();
+      if (website_launcher_) {
+        website_launcher_.IsEnabled(true);
+        website_launcher_.Focus(FocusState::Programmatic);
+      }
+    });
+    website_dialog_ = dialog;
+    website_launcher_.IsEnabled(false);
+    try {
+      dialog.ShowAsync();
+    } catch (const hresult_error&) {
+      dialog.Closed(website_closed_);
+      website_dialog_ = nullptr;
+      website_closed_ = {};
+      ResetWebsiteProfiles();
+      website_launcher_.IsEnabled(true);
+      error_.Text(L"Could not open Website Profiles.");
+      error_.Visibility(Visibility::Visible);
+    }
+  }
+
+  void CloseWebsiteProfiles() {
+    if (auto dialog = std::exchange(website_dialog_, ContentDialog{nullptr})) {
+      dialog.Closed(website_closed_);
+      website_closed_ = {};
+      ResetWebsiteProfiles();
+      dialog.Hide();
+    }
+  }
+
+  void ResetWebsiteProfiles() {
+    website_rows_.clear();
+    profiles_.clear();
+    website_host_ = nullptr;
+    website_profile_ = nullptr;
+    website_add_ = nullptr;
+    website_empty_ = nullptr;
+    website_error_ = nullptr;
+    website_rule_list_ = nullptr;
+    composing_host_ = false;
+    updating_rules_ = false;
   }
 
   void Build() {
@@ -194,6 +571,14 @@ class SettingsWindow {
       Apply(Setting::kQuickViewShiftClick, quick_view_.IsOn());
     });
     link_controls.Children().Append(quick_view_);
+    if (website_profiles_.read && website_profiles_.can_assign &&
+        website_profiles_.set) {
+      website_launcher_ = Button();
+      website_launcher_.Content(box_value(L"Website Profiles\u2026"));
+      website_launcher_.Click(
+          [this](auto&&, auto&&) { OpenWebsiteProfiles(); });
+      link_controls.Children().Append(website_launcher_);
+    }
     pane.Children().Append(link_controls);
 
     error_ = Label(L"", 13, false);
@@ -245,11 +630,16 @@ class SettingsWindow {
     Microsoft::UI::Xaml::Input::KeyboardAccelerator shortcut;
     shortcut.Key(key);
     shortcut.Modifiers(modifiers);
-    shortcut.Invoked([weak = make_weak(window_)](auto&&, const auto& args) {
-      args.Handled(true);
-      if (const auto window = weak.get())
-        window.Close();
-    });
+    shortcut.Invoked(
+        [this, weak = make_weak(window_)](auto&&, const auto& args) {
+          args.Handled(true);
+          if (website_dialog_) {
+            website_dialog_.Hide();
+            return;
+          }
+          if (const auto window = weak.get())
+            window.Close();
+        });
     root_.KeyboardAccelerators().Append(shortcut);
   }
 
@@ -267,6 +657,7 @@ class SettingsWindow {
     dock_ = nullptr;
     full_url_ = nullptr;
     quick_view_ = nullptr;
+    website_launcher_ = nullptr;
     error_ = nullptr;
   }
 
@@ -281,6 +672,18 @@ class SettingsWindow {
   void* context_ = nullptr;
   bool (*apply_)(void*, Setting, bool) = nullptr;
   bool updating_ = false;
+  WebsiteProfileSettingsCallbacks website_profiles_{};
+  ContentDialog website_dialog_{nullptr};
+  event_token website_closed_{};
+  Button website_launcher_{nullptr}, website_add_{nullptr};
+  TextBox website_host_{nullptr};
+  ComboBox website_profile_{nullptr};
+  TextBlock website_empty_{nullptr}, website_error_{nullptr};
+  StackPanel website_rule_list_{nullptr};
+  std::vector<ProfileOption> profiles_;
+  std::map<std::wstring, RuleRow> website_rows_;
+  bool composing_host_ = false;
+  bool updating_rules_ = false;
 };
 
 }  // namespace aven::winui

@@ -21,6 +21,7 @@ param(
     [switch]$TestQuickViewRail,
     [switch]$RecentTabsOnly,
     [switch]$SettingsOnly,
+    [switch]$WebsiteProfileSettingsOnly,
     [switch]$SettingsAutomationOnly,
     [switch]$ArchiveOnly,
     [switch]$ArchiveAutomationOnly,
@@ -56,6 +57,7 @@ $report = [ordered]@{
     quick_view_promotion_enabled = $TestQuickViewPromotion.IsPresent
     recent_tabs_enabled = $RecentTabsOnly.IsPresent
     settings_enabled = $SettingsOnly.IsPresent
+    website_profile_settings_enabled = $WebsiteProfileSettingsOnly.IsPresent
     settings_automation_only = $SettingsAutomationOnly.IsPresent
     archive_enabled = $ArchiveOnly.IsPresent
     archive_automation_only = $ArchiveAutomationOnly.IsPresent
@@ -920,7 +922,24 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     $initialPath = if ($DownloadsOnly) { '/downloads' } elseif ($QuickViewOnly) { '/quick-source' } elseif ($OverlayMotionOnly -or $SpaceEditorOnly) { '/overlay' } else { '/first' }
-    if ($ArchiveOnly) {
+    if ($WebsiteProfileSettingsOnly) {
+        $personal = 'B1000000-0000-0000-0000-000000000001'
+        $work = 'B1000000-0000-0000-0000-000000000002'
+        $workSpace = 'B1000000-0000-0000-0000-000000000003'
+        $liveTab = 'B1000000-0000-0000-0000-000000000004'
+        $seed = @{
+            version = 1
+            profiles = @(@{ id = $personal; name = 'Personal' }, @{ id = $work; name = 'Work' })
+            spaces = @(@{ id = $workSpace; name = 'Work'; symbol = 'briefcase.fill'; profileID = $work
+                          selectedTabID = $liveTab
+                          tabs = @(@{ id = $liveTab; url = "$origin/first"; title = 'First fixture'; pinned = $false }) })
+            selectedSpaceID = $workSpace
+        }
+        New-Item -ItemType Directory -Path $profile | Out-Null
+        $path = Join-Path $profile 'Workspace.json'
+        [IO.File]::WriteAllText($path, ($seed | ConvertTo-Json -Depth 16), [Text.UTF8Encoding]::new($false))
+        $process = Start-WorkspaceBrowser @()
+    } elseif ($ArchiveOnly) {
         $personal = 'A1000000-0000-0000-0000-000000000001'
         $work = 'A1000000-0000-0000-0000-000000000002'
         $personalSpace = 'A1000000-0000-0000-0000-000000000003'
@@ -953,7 +972,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $process = Start-WorkspaceBrowser @("$origin$initialPath")
     }
     $window = Wait-BrowserWindow $process 'Aven window'
-    $hwnd = if (($SettingsOnly -and $SettingsAutomationOnly) -or ($ArchiveOnly -and $ArchiveAutomationOnly)) {
+    $hwnd = if ($WebsiteProfileSettingsOnly -or ($SettingsOnly -and $SettingsAutomationOnly) -or ($ArchiveOnly -and $ArchiveAutomationOnly)) {
         [IntPtr]$window.Current.NativeWindowHandle
     } elseif ($QuickViewOnly -and $TestQuickViewRail) {
         $handle = [IntPtr]$window.Current.NativeWindowHandle
@@ -1425,7 +1444,7 @@ public sealed class AvenTestDesktop : IDisposable {
         exit 0
     }
 
-    if ($SettingsOnly) {
+    if ($SettingsOnly -or $WebsiteProfileSettingsOnly) {
         $buttonType = [Windows.Automation.ControlType]::Button
         function Find-SettingsWindow {
             $owner = [Windows.Automation.PropertyCondition]::new(
@@ -1465,6 +1484,189 @@ public sealed class AvenTestDesktop : IDisposable {
         function Open-SettingsMenu {
             Open-FooterMenu
             Invoke-MenuItem 'Settings'
+        }
+        if ($WebsiteProfileSettingsOnly) {
+            $editType = [Windows.Automation.ControlType]::Edit
+            $comboType = [Windows.Automation.ControlType]::ComboBox
+            $valuePattern = [Windows.Automation.ValuePattern]::Pattern
+            $invokePattern = [Windows.Automation.InvokePattern]::Pattern
+            $selectionPattern = [Windows.Automation.SelectionPattern]::Pattern
+            $launchName = 'Website Profiles' + [char]0x2026
+            function Find-WebsiteControl([string]$Label, $Type = $null) {
+                $active = Find-SettingsWindow
+                if (!$active) { return }
+                $found = Find-Named $active $Label $Type
+                if ($found -and !$found.Current.IsOffscreen) { return $found }
+                $handle = [IntPtr]$active.Current.NativeWindowHandle
+                $owner = [Windows.Automation.PropertyCondition]::new(
+                    [Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+                foreach ($candidate in $desktop.FindAll($children, $owner)) {
+                    $aux = [IntPtr]$candidate.Current.NativeWindowHandle
+                    if ($aux -eq $handle -or ($aux -ne [IntPtr]::Zero -and [AvenTestDesktop]::GetWindow($aux, 4) -eq $handle)) {
+                        $found = Find-Named $candidate $Label $Type
+                        if ($found -and !$found.Current.IsOffscreen) { return $found }
+                    }
+                }
+            }
+            function Invoke-Website([string]$Label) {
+                $item = Wait-For $Label {
+                    $candidate = Find-WebsiteControl $Label $buttonType
+                    if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
+                }
+                $item.GetCurrentPattern($invokePattern).Invoke()
+            }
+            function Profile-Name([string]$Label) {
+                $picker = Find-WebsiteControl $Label $comboType
+                if (!$picker) { return }
+                $items = $picker.GetCurrentPattern($selectionPattern).Current.GetSelection()
+                if ($items.Count -eq 1) { $items[0].Current.Name }
+            }
+            function Choose-WebsiteProfile([string]$Picker, [string]$Name) {
+                $combo = Wait-For $Picker { Find-WebsiteControl $Picker $comboType }
+                $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+                $option = Wait-For "$Name profile option" {
+                    $item = Find-Named $combo $Name ([Windows.Automation.ControlType]::ListItem)
+                    if ($item -and !$item.Current.IsOffscreen) { return $item }
+                    Find-WebsiteControl $Name ([Windows.Automation.ControlType]::ListItem)
+                }
+                $option.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            }
+            function Set-WebsiteDraft([string]$Value) {
+                $field = Wait-For 'Website host field' { Find-WebsiteControl 'Website host' $editType }
+                $field.GetCurrentPattern($valuePattern).SetValue($Value)
+                $field
+            }
+            function Open-WebsiteProfiles {
+                Open-SettingsMenu
+                $settings = Wait-For 'owner-bound Website Profiles Settings' { Find-SettingsWindow }
+                Select-Setting $settings 'Links'
+                Invoke-Website $launchName
+                Wait-For 'visible Website Profiles host editor' { Find-WebsiteControl 'Website host' $editType } | Out-Null
+                $settings
+            }
+            $draft = Wait-For 'existing Chromium field' { Find-PageElement 'Draft' $editType }
+            $draft.GetCurrentPattern($valuePattern).SetValue('retained while editing website profiles')
+            $browserBefore = (Read-Workspace).spaces[0].tabs[0].id
+            $websiteSettings = Open-WebsiteProfiles
+            Wait-For 'empty rules and active Work profile' {
+                (Find-WebsiteControl 'No website profiles assigned') -and (Profile-Name 'Profile') -eq 'Work'
+            } | Out-Null
+            $field = Set-WebsiteDraft 'https://me:secret@example.com/'
+            Wait-For 'invalid host and disabled add' {
+                $button = Find-WebsiteControl 'Add' $buttonType
+                $button -and !$button.Current.IsEnabled -and (Find-WebsiteControl 'Enter a valid website host.')
+            } | Out-Null
+            $report.checks.Add('Links opened Website Profiles with empty state, the active Work profile and invalid-draft feedback.')
+
+            $field = Set-WebsiteDraft ' HTTPS://Zulu.Example.:8443/path '
+            $settingsHandle = [IntPtr]$websiteSettings.Current.NativeWindowHandle
+            if (!$SettingsAutomationOnly -and [AvenTestDesktop]::OwnsExactForeground($settingsHandle, $process.Id)) {
+                $field.SetFocus()
+                Wait-For 'Website host keyboard focus' { $field.Current.HasKeyboardFocus } | Out-Null
+                if (![AvenTestDesktop]::OwnsExactForeground($settingsHandle, $process.Id)) { throw 'Settings lost foreground before Return.' }
+                [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+                $report.website_profile_return = 'physical Return'
+            } else {
+                Invoke-Website 'Add'
+                $report.website_profile_return = 'UI Automation Add'
+            }
+            Wait-For 'canonical Zulu rule and cleared input' {
+                (Profile-Name 'Profile for zulu.example') -eq 'Work' -and
+                    [string]::IsNullOrEmpty($field.GetCurrentPattern($valuePattern).Current.Value)
+            } | Out-Null
+            Set-WebsiteDraft 'alpha.example' | Out-Null
+            Invoke-Website 'Add'
+            Wait-For 'canonical alphabetical rule positions' {
+                $a = Find-WebsiteControl 'Profile for alpha.example' $comboType
+                $z = Find-WebsiteControl 'Profile for zulu.example' $comboType
+                $a -and $z -and $a.Current.BoundingRectangle.Top -lt $z.Current.BoundingRectangle.Top
+            } | Out-Null
+            $report.checks.Add('Add normalized the host through Swift, cleared the draft and displayed its rules in canonical order.')
+
+            $workspacePath = Join-Path $profile 'Workspace.json'
+            $backup = Join-Path $profile 'website-profile-fixture-backup.json'
+            $before = [IO.File]::ReadAllText($workspacePath)
+            [IO.File]::Move($workspacePath, $backup)
+            try {
+                [IO.Directory]::CreateDirectory($workspacePath) | Out-Null
+                Choose-WebsiteProfile 'Profile for zulu.example' 'Personal'
+                Wait-For 'failed saved reassignment reverted picker' {
+                    (Profile-Name 'Profile for zulu.example') -eq 'Work' -and
+                        (@('Invalid workspace data or action.', 'Could not read or save the workspace.') |
+                            Where-Object { Find-WebsiteControl $_ })
+                } | Out-Null
+                $field = Set-WebsiteDraft 'retry.example'
+                Invoke-Website 'Add'
+                Wait-For 'failed save kept valid input and previous records' {
+                    $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'retry.example' -and
+                        !(Find-WebsiteControl 'Profile for retry.example' $comboType) -and
+                        (@('Invalid workspace data or action.', 'Could not read or save the workspace.') |
+                            Where-Object { Find-WebsiteControl $_ })
+                } | Out-Null
+                if ([IO.File]::ReadAllText($backup) -cne $before) { throw 'The failed save changed prior bytes.' }
+            } finally {
+                if ([IO.Directory]::Exists($workspacePath)) { [IO.Directory]::Delete($workspacePath) }
+                [IO.File]::Move($backup, $workspacePath)
+            }
+            Invoke-Website 'Add'
+            Wait-For 'retry rule committed' { (Profile-Name 'Profile for retry.example') -eq 'Work' } | Out-Null
+            Choose-WebsiteProfile 'Profile for zulu.example' 'Personal'
+            Wait-For 'existing rule reassigned' { (Profile-Name 'Profile for zulu.example') -eq 'Personal' } | Out-Null
+            Invoke-Website 'Remove rule for alpha.example'
+            Wait-For 'removed exactly one host' {
+                !(Find-WebsiteControl 'Profile for alpha.example' $comboType) -and (Profile-Name 'Profile for retry.example') -eq 'Work'
+            } | Out-Null
+            $saved = Read-Workspace
+            if ($saved.websiteProfiles.'zulu.example' -ne $personal -or $saved.websiteProfiles.'retry.example' -ne $work -or
+                $saved.websiteProfiles.'alpha.example' -or $saved.spaces[0].selectedTabID -ne $browserBefore -or
+                $saved.spaces[0].tabs[0].url -ne "$origin/first") {
+                throw 'Rules or the existing live browser selection persisted incorrectly.'
+            }
+            $report.checks.Add('A failed save preserved the draft and old selection. Retry, reassignment and removal saved exact rules without changing the live tab.')
+
+            Set-WebsiteDraft 'discard-this.example' | Out-Null
+            if (!$SettingsAutomationOnly -and [AvenTestDesktop]::OwnsExactForeground($settingsHandle, $process.Id)) {
+                [Windows.Forms.SendKeys]::SendWait('{ESC}')
+                $report.website_profile_dismissal = 'physical Escape'
+            } else {
+                Invoke-Website 'Done'
+                $report.website_profile_dismissal = 'UI Automation Done'
+            }
+            Wait-For 'dialog-only dismissal returns to Links' {
+                $launcher = Find-WebsiteControl $launchName $buttonType
+                $launcher -and $launcher.Current.IsEnabled -and !(Find-WebsiteControl 'Website host' $editType) -and
+                    (![AvenTestDesktop]::OwnsExactForeground($settingsHandle, $process.Id) -or $launcher.Current.HasKeyboardFocus)
+            } | Out-Null
+            Invoke-Website $launchName
+            Wait-For 'fresh rule input after reopening' {
+                $field = Find-WebsiteControl 'Website host' $editType
+                $field -and [string]::IsNullOrEmpty($field.GetCurrentPattern($valuePattern).Current.Value)
+            } | Out-Null
+            Invoke-Website 'Done'
+            Invoke-Website 'Close Settings'
+            Wait-For 'live Chromium draft after leaving Website Profiles' {
+                $field = Find-PageElement 'Draft' $editType
+                $field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'retained while editing website profiles'
+            } | Out-Null
+            if ($fixture.RequestCount('/first') -ne 1) { throw 'Website Profiles reloaded the live browser.' }
+            $report.checks.Add('Done or Escape discarded only the unsubmitted draft. The page and original form remained live with one request.')
+            Request-WindowClose
+            Wait-ForExit 'the Website Profiles session'
+            $process = Start-WorkspaceBrowser @()
+            $window = Wait-BrowserWindow $process 'Aven after Website Profiles relaunch'
+            $hwnd = [IntPtr]$window.Current.NativeWindowHandle
+            $websiteSettings = Open-WebsiteProfiles
+            Wait-For 'canonical saved rules in a new process' {
+                (Profile-Name 'Profile for zulu.example') -eq 'Personal' -and
+                    (Profile-Name 'Profile for retry.example') -eq 'Work' -and
+                    !(Find-WebsiteControl 'Profile for alpha.example' $comboType)
+            } | Out-Null
+            Request-WindowClose
+            Wait-ForExit 'the relaunched Website Profiles session with the sheet open'
+            $report.checks.Add('Website Profiles restored saved rules from disk, and parent shutdown closed the sheet and Settings cleanly.')
+            $report.status = 'passed'
+            $exitCode = 0
+            exit 0
         }
         $pattern = [Windows.Automation.ValuePattern]::Pattern
         if ($SettingsAutomationOnly) {
@@ -2668,7 +2870,7 @@ public sealed class AvenTestDesktop : IDisposable {
         }
     } catch { $report.accessibility_error = $_.ToString() }
     try {
-        if (!$TestQuickViewRail -and !$SettingsAutomationOnly -and !$ArchiveAutomationOnly -and $process -and [AvenTestDesktop]::OwnsForeground($process.Id)) {
+        if (!$WebsiteProfileSettingsOnly -and !$TestQuickViewRail -and !$SettingsAutomationOnly -and !$ArchiveAutomationOnly -and $process -and [AvenTestDesktop]::OwnsForeground($process.Id)) {
             Save-Capture 'failure'
         } elseif ($process) {
             $report.foreground_process = [AvenTestDesktop]::ForegroundProcess()

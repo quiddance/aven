@@ -135,6 +135,7 @@ class BrowserShell : public CefClient,
                const aven::QuickViewRailApi* quick_view_rail_api,
                const aven::RecentTabsApi* recent_tabs_api,
                const aven::SettingsApi* settings_api,
+               aven::BindWebsiteProfileSettings bind_website_profiles,
                const aven::ArchiveApi* archive_api)
       : ui_(ui),
         workspace_(std::move(workspace)),
@@ -147,6 +148,7 @@ class BrowserShell : public CefClient,
         quick_view_rail_api_(quick_view_rail_api),
         recent_tabs_api_(recent_tabs_api),
         settings_api_(settings_api),
+        bind_website_profiles_(bind_website_profiles),
         archive_api_(archive_api) {}
 #else
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
@@ -221,6 +223,26 @@ class BrowserShell : public CefClient,
       settings_api_->bind(this, [](void* context) {
         static_cast<BrowserShell*>(context)->ShowSettings();
       });
+      if (bind_website_profiles_) {
+        bind_website_profiles_({
+            this,
+            [](void* context, void* sink, aven::WebsiteProfileSnapshot visit) {
+              static_cast<BrowserShell*>(context)->ReadWebsiteProfiles(sink,
+                                                                       visit);
+            },
+            [](void* context, const wchar_t* host, const char* profile) {
+              const auto& shell = *static_cast<BrowserShell*>(context);
+              return shell.CanEditWebsiteProfiles() && host && profile &&
+                     shell.workspace_.CanAssignWebsiteProfile(
+                         CefString(host).ToString(), profile);
+            },
+            [](void* context, const wchar_t* host, const char* profile,
+               void* sink, void (*error)(void*, const wchar_t*)) {
+              return static_cast<BrowserShell*>(context)->SetWebsiteProfile(
+                  host, profile, sink, error);
+            },
+        });
+      }
     }
     if (window_ && archive_api_) {
       archive_api_->bind(this, [](void* context, aven::ArchiveAction action,
@@ -2031,6 +2053,57 @@ class BrowserShell : public CefClient,
     return true;
   }
 
+  bool CanEditWebsiteProfiles() const {
+    return window_ && initialized_ && !window_close_browser_ &&
+           !pending_unload_browser_;
+  }
+
+  void ReadWebsiteProfiles(void* sink, aven::WebsiteProfileSnapshot visit) {
+    if (!CanEditWebsiteProfiles() || !visit)
+      return;
+    const auto rows = workspace_.rows();
+    const auto rules = workspace_.website_profiles();
+    std::vector<std::wstring> names;
+    std::vector<aven::WebsiteProfileOption> profiles;
+    names.reserve(rows.size());
+    profiles.reserve(rows.size());
+    const char* active = nullptr;
+    for (const auto& row : rows) {
+      if (row.kind == WorkspaceRowKind::kProfile) {
+        names.push_back(CefString(row.title).ToWString());
+        profiles.push_back({row.id.c_str(), names.back().c_str()});
+      } else if (row.kind == WorkspaceRowKind::kSpace && row.selected()) {
+        active = row.profile_id.c_str();
+      }
+    }
+    std::vector<std::wstring> hosts;
+    std::vector<aven::WebsiteProfileRuleDisplay> display;
+    hosts.reserve(rules.size());
+    display.reserve(rules.size());
+    for (const auto& rule : rules) {
+      hosts.push_back(CefString(rule.host).ToWString());
+      display.push_back({hosts.back().c_str(), rule.profile_id.c_str()});
+    }
+    visit(sink, profiles.data(), profiles.size(), display.data(),
+          display.size(), active);
+  }
+
+  bool SetWebsiteProfile(const wchar_t* host,
+                         const char* profile,
+                         void* sink,
+                         void (*error)(void*, const wchar_t*)) {
+    if (!CanEditWebsiteProfiles() || !host)
+      return false;
+    const auto result = workspace_.SetWebsiteProfile(
+        CefString(host).ToString(),
+        profile ? std::optional<std::string_view>(profile) : std::nullopt);
+    if (!result && error && !result.error.empty()) {
+      const auto message = CefString(result.error).ToWString();
+      error(sink, message.c_str());
+    }
+    return static_cast<bool>(result);
+  }
+
   void UpdateWorkspace() {
     const auto rows = workspace_.rows();
     const auto groups = workspace_.split_groups();
@@ -2996,6 +3069,7 @@ class BrowserShell : public CefClient,
   const aven::QuickViewRailApi* quick_view_rail_api_;
   const aven::RecentTabsApi* recent_tabs_api_;
   const aven::SettingsApi* settings_api_;
+  const aven::BindWebsiteProfileSettings bind_website_profiles_;
   const aven::ArchiveApi* archive_api_;
   QuickViewState quick_view_;
   std::optional<QuickViewClick> quick_view_click_;
@@ -3154,6 +3228,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       get_quick_view_rail ? get_quick_view_rail() : nullptr,
       get_recent_tabs ? get_recent_tabs() : nullptr,
       get_settings ? get_settings() : nullptr,
+      reinterpret_cast<aven::BindWebsiteProfileSettings>(
+          GetProcAddress(winui, aven::kBindWebsiteProfileSettingsSymbol)),
       get_archive ? get_archive() : nullptr);
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
