@@ -68,6 +68,94 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testNoncurrentSpaceIdentityAndThemeSurviveSaveCancelAndRelaunch() {
+        var seed = fixtureWorkspace(tabCount: 2)
+        let id = seed.spaces[0].profileID
+        seed.spaces[0].selectedTabID = seed.spaces[0].tabs[0].id
+        let secondTab = seed.spaces[0].tabs.removeLast()
+        var studio = AvenSpace(name: "Studio", profileID: id)
+        studio.tabs = [secondTab]
+        studio.selectedTabID = secondTab.id
+        seed.spaces.append(studio)
+
+        let app = launch(seed)
+        showSidebar(app)
+        tap("Spaces", in: app)
+        tap("Manage Spaces", in: app)
+        let manage = app.navigationBars["Manage Spaces"]
+        XCTAssertTrue(manage.waitForExistence(timeout: 5))
+        let columns = app.scrollViews.containing(.other, identifier: "Personal Space").firstMatch
+        XCTAssertTrue(columns.exists)
+        if columns.frame.width < 620 { columns.swipeLeft() }
+        tap("Edit Studio", in: app)
+        let editor = app.navigationBars["Edit Space"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        let emoji = app.textFields["Custom Emoji"]
+        replaceText(emoji, with: "🌿")
+        tap("Theme", in: app)
+        tap("Dark", in: app)
+        tap("Gradient", in: app)
+        tap("Add Color", in: app)
+        XCTAssertFalse(app.buttons["Add Color"].isEnabled)
+        let theme = app.scrollViews.firstMatch
+        let opacity = app.sliders["Opacity"]
+        let grain = app.sliders["Grain"]
+        if !grain.isHittable { theme.swipeUp() }
+        XCTAssertTrue(opacity.isHittable)
+        XCTAssertTrue(grain.isHittable)
+        opacity.adjust(toNormalizedSliderPosition: 0.31)
+        grain.adjust(toNormalizedSliderPosition: 0.63)
+        let savedOpacity = opacity.value as? String
+        let savedGrain = grain.value as? String
+        XCTAssertNotNil(savedOpacity)
+        XCTAssertNotNil(savedGrain)
+        tap("Save", in: app)
+        XCTAssertTrue(manage.waitForExistence(timeout: 5))
+        manage.buttons["Done"].tap()
+
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        XCTAssertTrue(app.buttons["Fixture 1"].isSelected)
+        tap("Space Studio", in: app)
+        XCTAssertTrue(app.buttons["Fixture 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Fixture 2"].isSelected)
+        tap("Space Settings", in: app)
+        tap("Edit Space", in: app)
+        XCTAssertEqual(emoji.value as? String, "🌿")
+        replaceText(app.textFields["space-editor-name"], with: "Temporary name")
+        tap("Star", in: app)
+        tap("Theme", in: app)
+        tap("Light", in: app)
+        tap("Cancel", in: app)
+
+        app.terminate()
+        app.launch()
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Space Studio"].isSelected)
+        XCTAssertTrue(app.buttons["Fixture 2"].isSelected)
+        tap("Space Settings", in: app)
+        tap("Edit Space", in: app)
+        XCTAssertEqual(emoji.value as? String, "🌿")
+        let name = app.textFields["space-editor-name"]
+        XCTAssertEqual(name.value as? String, "Studio")
+        name.tap()
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Studio".count))
+        tap("Theme", in: app)
+        XCTAssertTrue(app.buttons["Dark"].isSelected)
+        XCTAssertTrue(app.buttons["Gradient"].isSelected)
+        XCTAssertFalse(app.buttons["Add Color"].isEnabled)
+        if !grain.isHittable { theme.swipeUp() }
+        XCTAssertEqual(opacity.value as? String, savedOpacity)
+        XCTAssertEqual(grain.value as? String, savedGrain)
+        tap("Save", in: app)
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Space Studio"].isSelected)
+        tap("Space Personal", in: app)
+        XCTAssertTrue(app.buttons["Fixture 1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Fixture 1"].isSelected)
+    }
+
+    @MainActor
     func testTouchDragAndEssentialPlacement() throws {
         let app = launch()
         open("first.html", app: app)

@@ -36,8 +36,8 @@ The narrow iPhone 17 Pro Space Manager test held a drag at the right edge until 
 
 | ID | Next runtime checks |
 | --- | --- |
-| W1 | Propagate distinct selected tabs across Space switches and relaunch. Verify both reorder limits and routing after deleting an assigned Space. |
-| W2–W3 | Edit a noncurrent Space. Verify saved symbols and emoji, blank and cancelled edits, live theme preview and restored appearance, gradients, opacity and grain in each Space. |
+| W1 | Verify both reorder limits and routing after deleting an assigned Space. The iPhone and compact iPad verified distinct selected tabs across Space switches and relaunch. [Space workflow](../platforms/ios/UITests/WorkspaceParityTests.swift) |
+| W2–W3 | Verify live chrome preview, solid and gradient contrasts per Space, native opaque fallback, and Reduce Motion appearance updates. The iPhone and compact iPad verified editing a noncurrent Space, preserving a custom emoji across a cancelled stock-symbol edit, keeping the old name when the field is cleared, and retaining Dark, a three-color gradient, opacity and grain through relaunch. [Space workflow](../platforms/ios/UITests/WorkspaceParityTests.swift) |
 | W4 | Drag a new Essential to a chosen slot and reorder a full grid. Verify selection, exact order after relaunch and the accessibility label for the limit. |
 | W5–W6 | Change a folder icon, extract a folder child, cancel an invalid drop over the page, and verify live Back history and named accessible move actions. The iPhone verified folder search, three native reorder paths, invalid split-to-folder drop, live split form and restart order. [Simulator case](../platforms/ios/UITests/WorkspaceParityTests.swift) |
 | W7 | Verify a removed drop destination or a stale assignment target during confirmation and private action restrictions as applicable. Compact iPhone and regular iPad runs verified same-profile and explicitly bound moves, mixed Space reassignment with cancellation and approval, form and document identity, cookies, Back and Forward, and selection across relaunch. [Simulator cases](../platforms/ios/UITests/WorkspaceParityTests.swift) |
