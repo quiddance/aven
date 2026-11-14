@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 
 namespace {
 
@@ -298,6 +299,66 @@ void CheckFindAction() {
           ResolveFindAction("word", false, true) ==
               AVEN_FIND_SEARCH_NEXT_BACKWARD,
       "Find must preserve whitespace, Unicode, direction, and continuation");
+}
+
+void CheckPageActionPresentation() {
+  const auto verify = [](const char* url, int32_t security, double zoom,
+                         const char* expected, int32_t percent,
+                         int32_t insecure) {
+    int32_t actual_percent = -1;
+    int32_t actual_insecure = -1;
+    char* title = aven_core_page_action_presentation(
+        url, security, zoom, &actual_percent, &actual_insecure);
+    const bool title_matches =
+        expected ? title && std::string_view(title) == expected
+                 : title == nullptr;
+    aven_core_dispose_string(title);
+    Check(
+        title_matches && actual_percent == percent &&
+            actual_insecure == insecure,
+        "Page Actions must project Swift wording and validated output values");
+  };
+  constexpr const char* https = "https://example.org/a%20page";
+  verify("http://example.org/", AVEN_PAGE_SECURITY_UNKNOWN, 1.0,
+         "Connection is not secure", 100, 1);
+  verify(https, AVEN_PAGE_SECURITY_UNKNOWN, 1.125,
+         "Connection information unavailable", 113, 0);
+  verify(https, AVEN_PAGE_SECURITY_WARNING, 0.2, "Connection is not secure", 20,
+         1);
+  verify(https, AVEN_PAGE_SECURITY_SECURE, 6.0, "Connection is secure", 600, 0);
+  verify(https, AVEN_PAGE_SECURITY_DANGEROUS, 1.0, "Connection is dangerous",
+         100, 1);
+  verify("http://example.org/", AVEN_PAGE_SECURITY_SECURE, 1.0, nullptr, 0, 0);
+  for (const char* url :
+       {static_cast<const char*>(nullptr), "", "\xFF", "https:///",
+        "https://example.org/a b", "https://user:secret@example.org/",
+        "file:///etc/hosts"}) {
+    verify(url, AVEN_PAGE_SECURITY_UNKNOWN, 1.0, nullptr, 0, 0);
+  }
+  for (double factor :
+       {-1.0, 0.0, 0.19, 6.01, std::numeric_limits<double>::max(),
+        std::numeric_limits<double>::infinity(),
+        std::numeric_limits<double>::quiet_NaN()}) {
+    verify(https, AVEN_PAGE_SECURITY_UNKNOWN, factor, nullptr, 0, 0);
+  }
+  verify(https, -1, 1.0, nullptr, 0, 0);
+  verify(https, 4, 1.0, nullptr, 0, 0);
+
+  int32_t output = -1;
+  Check(!aven_core_page_action_presentation(https, AVEN_PAGE_SECURITY_UNKNOWN,
+                                            1.0, &output, nullptr) &&
+            output == 0,
+        "Page Actions must clear the zoom output when insecure is absent");
+  output = -1;
+  Check(!aven_core_page_action_presentation(https, AVEN_PAGE_SECURITY_UNKNOWN,
+                                            1.0, nullptr, &output) &&
+            output == 0,
+        "Page Actions must clear the insecure output when zoom is absent");
+  output = -1;
+  Check(!aven_core_page_action_presentation(https, AVEN_PAGE_SECURITY_UNKNOWN,
+                                            1.0, &output, &output) &&
+            output == 0,
+        "Page Actions must reject overlapping output slots");
 }
 
 void CheckDownloads(const std::filesystem::path& root) {
@@ -2817,6 +2878,7 @@ int main(int argc, char** argv) {
   CheckNavigationProfiles(root);
   CheckNavigationShortcuts(root);
   CheckFindAction();
+  CheckPageActionPresentation();
   CheckDownloads(root);
   CheckCommandHistory(root);
   CheckSplitGroups(root);

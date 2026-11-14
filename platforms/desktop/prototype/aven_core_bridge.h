@@ -29,6 +29,27 @@ enum AvenCoreFindAction {
 // Null, invalid UTF-8, and empty queries return STOP.
 int32_t aven_core_find_action(const char* query, int32_t forward, int32_t next);
 
+enum AvenCorePageSecurity {
+  AVEN_PAGE_SECURITY_UNKNOWN = 0,
+  AVEN_PAGE_SECURITY_SECURE = 1,
+  AVEN_PAGE_SECURITY_WARNING = 2,
+  AVEN_PAGE_SECURITY_DANGEROUS = 3,
+};
+
+// Optional stateless export. Supply the browser's serialized committed HTTP(S)
+// URL without credentials and a finite engine zoom factor in [0.2, 6]. SECURE
+// and DANGEROUS require the full Chromium security verdict. SECURE also
+// requires HTTPS. CEF callers supply UNKNOWN or WARNING from available facts.
+// Both int32_t outputs are required and must be distinct. On success they
+// receive 20–600 and 0 or 1. Release the returned UTF-8 title with
+// aven_core_dispose_string. Invalid input returns null and zeros present
+// outputs.
+char* aven_core_page_action_presentation(const char* committed_url,
+                                         int32_t security,
+                                         double zoom_factor,
+                                         int32_t* zoom_percent,
+                                         int32_t* insecure);
+
 typedef void* AvenCoreDownloadsHandle;
 
 enum AvenCoreDownloadState {
