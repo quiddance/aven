@@ -62,6 +62,7 @@
 #include "private_window.h"
 #include "profile_contexts.h"
 #include "settings_window.h"
+#include "space_icon.h"
 #include "split_geometry.h"
 #include "workspace_sidebar.h"
 #endif
@@ -191,6 +192,16 @@ std::string EditorNumber(double value) {
                     std::chars_format::general, 10);
   return result.ec == std::errc{} ? std::string(buffer.data(), result.ptr)
                                   : std::string();
+}
+
+void SetEditorText(CefRefPtr<CefTextfield> field, const std::string& text) {
+  if (!text.empty()) {
+    field->SetText(text);
+  } else if (!field->GetText().empty()) {
+    // The CEF wrapper declines empty SetText arguments.
+    field->SelectAll(false);
+    field->ExecuteCommand(CEF_TFC_DELETE);
+  }
 }
 
 bool ReadEditorNumber(CefRefPtr<CefTextfield> field,
@@ -418,12 +429,14 @@ enum Action {
   kArchiveRow,
   kQuickViewPromote,
   kQuickViewStatus,
+  kSpaceIconPreset,
 #endif
 };
 
 #ifdef AVEN_CORE_BRIDGE
 static_assert(kSpaceTintPreset + kSpaceTints.size() == kSpaceGradientPreset);
 static_assert(kSpaceGradientPreset + kSpaceGradients.size() <= kTab);
+static_assert(kSpaceIconPreset + kSpaceIcons.size() < kAppMenuCommandBase);
 constexpr int kWorkspaceMenuBase = 1;
 constexpr int kNavigationShortcutBase = 300000;
 struct ShortcutBinding {
@@ -1659,6 +1672,12 @@ class AvenWindow : public CefWindowDelegate,
       return;
     }
 #ifdef AVEN_CORE_BRIDGE
+    if (button->GetID() >= kSpaceIconPreset &&
+        button->GetID() <
+            kSpaceIconPreset + static_cast<int>(kSpaceIcons.size())) {
+      Run(button->GetID());
+      return;
+    }
     if (button->GetID() == kQuickViewPromote) {
       Run(kQuickViewPromote);
       return;
@@ -1769,6 +1788,13 @@ class AvenWindow : public CefWindowDelegate,
 #ifdef AVEN_CORE_BRIDGE
   bool OnKeyboardEvent(CefRefPtr<CefWindow>,
                        const CefKeyboardInputEvent& event) override {
+    if (workspace_editor_.overlay && workspace_editor_.overlay->IsVisible() &&
+        event.type == CEF_KEY_EVENT_RAWKEYDOWN &&
+        event.windows_key_code == 27) {
+      if (!unload_callback_ && !closing_)
+        DismissWorkspaceEditor();
+      return true;
+    }
     return HandleReopenKey(event) || HandleRecentKey(event);
   }
 #endif
@@ -1884,9 +1910,12 @@ class AvenWindow : public CefWindowDelegate,
 #ifdef AVEN_CORE_BRIDGE
       if (field->GetID() == kWorkspaceInput)
         workspace_editor_.save->SetEnabled(!field->GetText().empty());
-      if (workspace_editor_.style) {
+      if (workspace_editor_.style && workspace_editor_.overlay->IsVisible() &&
+          !workspace_editor_.setting_fields) {
         workspace_editor_.status->SetVisible(false);
         const int id = field->GetID();
+        if (id == kWorkspaceSymbol)
+          StyleSpaceIdentity();
         if (id == kWorkspaceTint || id == kWorkspaceOpacity ||
             (id >= kSpaceHue && id <= kSpaceSpread)) {
           PreviewEditorTheme();
@@ -2018,6 +2047,10 @@ class AvenWindow : public CefWindowDelegate,
     CefRefPtr<CefTextfield> opacity;
     std::array<CefRefPtr<CefLabelButton>, 7> field_labels;
     CefRefPtr<CefLabelButton> identity_section;
+    CefRefPtr<CefLabelButton> icon_preview;
+    CefRefPtr<CefLabelButton> icons_heading;
+    std::array<CefRefPtr<CefLabelButton>, kSpaceIcons.size()> icons;
+    std::optional<cef_color_t> icon_color;
     CefRefPtr<CefLabelButton> theme_section;
     std::array<CefRefPtr<CefLabelButton>, 3> appearance_buttons;
     CefRefPtr<CefLabelButton> swatch;
@@ -2042,6 +2075,7 @@ class AvenWindow : public CefWindowDelegate,
     SpaceGradientStyle last_gradient = SpaceGradient();
     double inherited_opacity = appearance::kDefaultBackgroundOpacity;
     bool showing_theme = false;
+    bool setting_fields = false;
   };
 #endif
 
@@ -4499,6 +4533,23 @@ class AvenWindow : public CefWindowDelegate,
     return button;
   }
 
+  static void SetSpaceIcon(CefRefPtr<CefLabelButton> button,
+                           std::string_view symbol,
+                           cef_color_t color,
+                           int size) {
+    if (const auto* preset = FindSpaceIcon(symbol)) {
+      button->SetText("");
+      button->SetImage(CEF_BUTTON_STATE_NORMAL,
+                       SpaceIconImage(*preset, color, size));
+    } else {
+      button->SetImage(CEF_BUTTON_STATE_NORMAL, nullptr);
+      button->SetText(!symbol.empty() &&
+                              static_cast<unsigned char>(symbol.front()) >= 0x80
+                          ? std::string(symbol)
+                          : "●");
+    }
+  }
+
   void RenderWorkspace() {
     if (!window_ || !workspace_sidebar_.footer)
       return;
@@ -4536,25 +4587,23 @@ class AvenWindow : public CefWindowDelegate,
     int essential_count = 0;
     for (const auto& row : workspace_sidebar_.rows) {
       if (row.kind == WorkspaceRowKind::kSpace) {
-        const auto glyph = row.icon == "house.fill" ? "⌂"
-                           : row.icon.empty() || static_cast<unsigned char>(
-                                                     row.icon.front()) < 0x7f
-                               ? "●"
-                               : row.icon;
+        const auto name =
+            row.selected() ? row.title + ", current Space" : row.title;
         auto button = WorkspaceButton(
-            workspace_sidebar_.footer_spaces, glyph,
+            workspace_sidebar_.footer_spaces, "",
             {WorkspaceButtonType::kApply,
              WorkspaceAction::kSelectSpace,
              row.id,
              {}},
-            row.selected() ? row.title + ", current Space" : row.title,
-            row.selected() ? background_.selection : background_.sidebar);
+            name, row.selected() ? background_.selection : background_.sidebar);
         button->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
-        if (row.icon == "globe") {
-          button->SetText("");
-          button->SetImage(CEF_BUTTON_STATE_NORMAL,
-                           GlobeIcon(background_.secondary, 14));
-        }
+        SetSpaceIcon(
+            button, row.icon,
+            row.selected() ? background_.foreground : background_.secondary,
+            16);
+        if (const auto* icon = FindSpaceIcon(row.icon))
+          button->SetTooltipText(row.title + " · " + std::string(icon->name));
+        button->SetAccessibleName(name);
         button->SetMinimumSize({28, 28});
         button->SetMaximumSize({28, 28});
         button->SetInsets({});
@@ -4981,11 +5030,6 @@ class AvenWindow : public CefWindowDelegate,
     workspace_editor_.input = CefTextfield::CreateTextfield(this);
     workspace_editor_.input->SetID(kWorkspaceInput);
     workspace_editor_.panel->AddChildView(workspace_editor_.input);
-    workspace_editor_.symbol = CefTextfield::CreateTextfield(this);
-    workspace_editor_.symbol->SetID(kWorkspaceSymbol);
-    workspace_editor_.symbol->SetAccessibleName("Space symbol");
-    workspace_editor_.symbol->SetPlaceholderText("Symbol or emoji");
-    workspace_editor_.panel->AddChildView(workspace_editor_.symbol);
     workspace_editor_.tint = CefTextfield::CreateTextfield(this);
     workspace_editor_.tint->SetID(kWorkspaceTint);
     workspace_editor_.tint->SetAccessibleName("Space tint");
@@ -5003,6 +5047,25 @@ class AvenWindow : public CefWindowDelegate,
       item->SetFontList("Sans, 12px");
       return item;
     };
+    workspace_editor_.icon_preview = label("");
+    workspace_editor_.icon_preview->SetHorizontalAlignment(
+        CEF_HORIZONTAL_ALIGNMENT_CENTER);
+    workspace_editor_.icon_preview->SetFontList("Sans, 23px");
+    workspace_editor_.icons_heading = label("Icon");
+    for (size_t index = 0; index < kSpaceIcons.size(); ++index) {
+      const auto& icon = kSpaceIcons[index];
+      auto button =
+          Button(workspace_editor_.panel, kSpaceIconPreset + index, "");
+      button->SetTooltipText(std::string(icon.name));
+      button->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
+      button->SetInsets({});
+      workspace_editor_.icons[index] = button;
+    }
+    workspace_editor_.symbol = CefTextfield::CreateTextfield(this);
+    workspace_editor_.symbol->SetID(kWorkspaceSymbol);
+    workspace_editor_.symbol->SetAccessibleName("Space symbol");
+    workspace_editor_.symbol->SetPlaceholderText("Symbol or emoji");
+    workspace_editor_.panel->AddChildView(workspace_editor_.symbol);
     workspace_editor_.swatch = label("");
     workspace_editor_.tint_heading = label("Solid Colors");
     workspace_editor_.gradient_heading = label("Gradients");
@@ -5074,21 +5137,25 @@ class AvenWindow : public CefWindowDelegate,
     editor.heading->SetBounds({12, 5, width - (edit_space ? 166 : 24), 30});
     editor.identity_section->SetBounds({width - 149, 5, 68, 30});
     editor.theme_section->SetBounds({width - 81, 5, 68, 30});
-    editor.input->SetBounds({12, edit_space ? 60 : 40, width - 24, 34});
-    editor.symbol->SetBounds({12, 124, width - 24, 34});
-    editor.field_labels[0]->SetBounds({12, 39, width - 24, 20});
-    editor.field_labels[1]->SetBounds({12, 103, width - 24, 20});
+    editor.input->SetBounds(edit_space ? CefRect{76, 62, width - 88, 34}
+                                       : CefRect{12, 40, width - 24, 34});
+    editor.field_labels[0]->SetBounds({76, 41, width - 88, 20});
+    editor.icon_preview->SetBounds({12, 45, 52, 52});
+    editor.icons_heading->SetBounds({12, 108, width - 24, 20});
+    editor.symbol->SetBounds({12, 240, width - 24, 34});
+    editor.field_labels[1]->SetBounds({12, 219, width - 24, 20});
+    const auto place_row = [width](const auto& views, int columns, int y,
+                                   int height, int gap = 4) {
+      const int size = (width - 24 - (columns - 1) * gap) / columns;
+      for (size_t index = 0; index < views.size(); ++index) {
+        const int cell = static_cast<int>(index);
+        views[index]->SetBounds({12 + cell % columns * (size + gap),
+                                 y + cell / columns * (height + gap), size,
+                                 height});
+      }
+    };
+    place_row(editor.icons, 6, 132, 34, 6);
     if (editor.showing_theme) {
-      const auto place_row = [width](const auto& views, int columns, int y,
-                                     int height, int gap = 4) {
-        const int size = (width - 24 - (columns - 1) * gap) / columns;
-        for (size_t index = 0; index < views.size(); ++index) {
-          const int cell = static_cast<int>(index);
-          views[index]->SetBounds({12 + cell % columns * (size + gap),
-                                   y + cell / columns * (height + gap), size,
-                                   height});
-        }
-      };
       place_row(editor.appearance_buttons, 3, 42, 28);
       editor.swatch->SetBounds({12, 76, width - 24, 64});
       editor.remove_color->SetBounds({width - 76, 145, 30, 26});
@@ -5111,10 +5178,43 @@ class AvenWindow : public CefWindowDelegate,
       editor.field_labels[3]->SetBounds({12, 373, width - 148, 32});
       editor.opacity->SetBounds({width - 132, 373, 120, 32});
     }
-    const int bottom = editor.showing_theme ? 442 : edit_space ? 196 : 84;
+    const int bottom = editor.showing_theme ? 442 : edit_space ? 310 : 84;
     editor.status->SetBounds({12, bottom - 32, width - 24, 24});
     editor.cancel->SetBounds({width - 184, bottom, 80, 28});
     editor.save->SetBounds({width - 92, bottom, 80, 28});
+  }
+
+  void StyleSpaceIdentity() {
+    auto& editor = workspace_editor_;
+    const auto symbol = editor.symbol->GetText().ToString();
+    const auto* selected = FindSpaceIcon(symbol);
+    const auto surface = background_.command_bar;
+    const auto foreground = background_.foreground;
+    const std::string preview_name =
+        "Space icon preview, " + std::string(selected         ? selected->name
+                                             : symbol.empty() ? "No icon"
+                                                              : "Custom");
+    SetSpaceIcon(editor.icon_preview, symbol, foreground, 24);
+    editor.icon_preview->SetAccessibleName(preview_name);
+    editor.icon_preview->SetTooltipText(selected ? preview_name : symbol);
+    StyleButton(editor.icon_preview, Blend(surface, foreground, 0.10),
+                foreground, background_.secondary);
+    StyleButton(editor.icons_heading, surface, background_.secondary,
+                background_.secondary);
+    for (size_t index = 0; index < kSpaceIcons.size(); ++index) {
+      const auto& icon = kSpaceIcons[index];
+      const auto& button = editor.icons[index];
+      const bool chosen = selected == &icon;
+      button->SetAccessibleName(std::string(icon.name) +
+                                (chosen ? ", selected" : ""));
+      if (editor.icon_color != foreground) {
+        button->SetImage(CEF_BUTTON_STATE_NORMAL,
+                         SpaceIconImage(icon, foreground, 18));
+      }
+      StyleButton(button, Blend(surface, foreground, chosen ? 0.18 : 0.045),
+                  foreground, background_.secondary);
+    }
+    editor.icon_color = foreground;
   }
 
   void StyleWorkspaceEditor() {
@@ -5156,6 +5256,8 @@ class AvenWindow : public CefWindowDelegate,
     editor.preset_dark = dark;
     choice(editor.identity_section, "Identity", !editor.showing_theme);
     choice(editor.theme_section, "Theme", editor.showing_theme);
+    if (!editor.showing_theme)
+      StyleSpaceIdentity();
     for (size_t index = 0; index < editor.appearance_buttons.size(); ++index) {
       const auto& button = editor.appearance_buttons[index];
       choice(button, button->GetText().ToString(),
@@ -5217,10 +5319,18 @@ class AvenWindow : public CefWindowDelegate,
     editor.showing_theme = edit_space && theme;
     editor.identity_section->SetVisible(edit_space);
     editor.theme_section->SetVisible(edit_space);
+    const bool show_identity = edit_space && !editor.showing_theme;
     SetEditorFieldVisible(editor.input, !editor.showing_theme);
-    SetEditorFieldVisible(editor.symbol, edit_space && !editor.showing_theme);
-    editor.field_labels[0]->SetVisible(edit_space && !editor.showing_theme);
-    editor.field_labels[1]->SetVisible(edit_space && !editor.showing_theme);
+    SetEditorFieldVisible(editor.symbol, show_identity);
+    for (const auto& label : {editor.field_labels[0], editor.field_labels[1],
+                              editor.icon_preview, editor.icons_heading}) {
+      label->SetVisible(show_identity);
+    }
+    for (const auto& button : editor.icons) {
+      button->SetVisible(show_identity);
+      button->SetEnabled(show_identity);
+      button->SetFocusable(show_identity);
+    }
     UpdateThemeEditorControls();
     Layout();
   }
@@ -5346,7 +5456,7 @@ class AvenWindow : public CefWindowDelegate,
       const auto color = SpaceHue(editor.last_gradient.hue,
                                   editor.last_gradient.saturation, 0.98);
       editor.style->tint = SpaceTintHex(color);
-      editor.tint->SetText(editor.style->tint);
+      SetEditorText(editor.tint, editor.style->tint);
     } else {
       auto gradient = draft.gradient.value_or(editor.last_gradient);
       if (!draft.gradient) {
@@ -5371,7 +5481,7 @@ class AvenWindow : public CefWindowDelegate,
       UpdateSpaceGradientHues(gradient);
       editor.style->gradient = editor.last_gradient = gradient;
       editor.style->tint.clear();
-      editor.tint->SetText("");
+      ClearGradientTint();
       WriteEditorGradientFields();
     }
     return true;
@@ -5379,6 +5489,16 @@ class AvenWindow : public CefWindowDelegate,
 
   void RunSpaceEditorAction(int action) {
     auto& editor = workspace_editor_;
+    if (!editor.showing_theme && action >= kSpaceIconPreset &&
+        action < kSpaceIconPreset + static_cast<int>(kSpaceIcons.size())) {
+      const auto& icon = kSpaceIcons[action - kSpaceIconPreset];
+      const std::string symbol(icon.symbol);
+      if (editor.symbol->GetText().ToString() != symbol)
+        editor.symbol->SetText(symbol);
+      editor.status->SetVisible(false);
+      StyleSpaceIdentity();
+      return;
+    }
     if (action == kSpaceIdentity || action == kSpaceTheme) {
       SetWorkspaceEditorSection(action == kSpaceTheme);
       PreviewEditorTheme();
@@ -5392,13 +5512,13 @@ class AvenWindow : public CefWindowDelegate,
     } else if (action >= kSpaceTintPreset && action < kSpaceGradientPreset) {
       editor.style->gradient.reset();
       editor.style->tint = kSpaceTints[action - kSpaceTintPreset].hex;
-      editor.tint->SetText(editor.style->tint);
+      SetEditorText(editor.tint, editor.style->tint);
     } else if (action >= kSpaceGradientPreset && action < kTab) {
       const auto& preset = kSpaceGradients[action - kSpaceGradientPreset];
       editor.style->gradient = editor.last_gradient =
           SpaceGradient(preset.colors, preset.hue);
       editor.style->tint.clear();
-      editor.tint->SetText("");
+      ClearGradientTint();
       WriteEditorGradientFields();
     } else if (action == kSpaceAddColor || action == kSpaceRemoveColor) {
       if (!ChangeEditorColorCount(action == kSpaceAddColor ? 1 : -1))
@@ -5410,6 +5530,13 @@ class AvenWindow : public CefWindowDelegate,
     UpdateThemeEditorControls();
     Layout();
     PreviewEditorTheme();
+  }
+
+  void ClearGradientTint() {
+    auto& editor = workspace_editor_;
+    editor.setting_fields = true;
+    SetEditorText(editor.tint, "");
+    editor.setting_fields = false;
   }
 
   void ShowWorkspaceEditor(const WorkspaceButtonAction& action) {
@@ -5435,12 +5562,12 @@ class AvenWindow : public CefWindowDelegate,
         : action.command == WorkspaceAction::kAddProfile ? "Profile name"
                                                          : "Tab name");
     const auto& style = workspace_editor_.style;
-    workspace_editor_.input->SetText(style ? style->name : action.value);
+    SetEditorText(workspace_editor_.input, style ? style->name : action.value);
     workspace_editor_.status->SetText("");
     workspace_editor_.status->SetVisible(false);
     if (style) {
-      workspace_editor_.symbol->SetText(style->symbol);
-      workspace_editor_.tint->SetText(style->tint);
+      SetEditorText(workspace_editor_.symbol, style->symbol);
+      SetEditorText(workspace_editor_.tint, style->tint);
       workspace_editor_.last_gradient =
           style->gradient.value_or(SpaceGradient());
       workspace_editor_.inherited_opacity = style->effective_opacity;
@@ -5457,8 +5584,8 @@ class AvenWindow : public CefWindowDelegate,
           }
         }
       }
-      workspace_editor_.opacity->SetText(
-          style->opacity ? EditorNumber(*style->opacity * 100) : "");
+      SetEditorText(workspace_editor_.opacity,
+                    style->opacity ? EditorNumber(*style->opacity * 100) : "");
       workspace_editor_.opacity->SetPlaceholderText(
           EditorNumber(workspace_editor_.inherited_opacity * 100) +
           "% default");
@@ -5988,7 +6115,7 @@ class AvenWindow : public CefWindowDelegate,
       const bool edit_space = workspace_editor_.style.has_value();
       const int editor_width = std::min(edit_space ? 354 : 380, width - 24);
       const int editor_height = workspace_editor_.showing_theme ? 482
-                                : edit_space                    ? 238
+                                : edit_space                    ? 352
                                                                 : 122;
       const int inset = std::clamp(sidebar_shown ? sidebar_width + 14 : 12, 12,
                                    std::max(12, width - editor_width - 12));

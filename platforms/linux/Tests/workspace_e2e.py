@@ -1253,6 +1253,159 @@ def exercise_space_theme(driver):
     return ["theme-draft-cancel-and-live-page", "theme-presets-and-validation", "theme-commit-and-relaunch"]
 
 
+def exercise_space_identity(driver):
+    page = "Aven Glance Source"
+    draft = "Glance parent draft"
+    kept = "kept in parent"
+    presets = (
+        "Circle",
+        "Home",
+        "Briefcase",
+        "Terminal",
+        "Globe",
+        "Book",
+        "Heart",
+        "Star",
+        "Leaf",
+        "Palette",
+        "Game Controller",
+        "Coffee",
+    )
+    driver.launch(driver.origin + "/gs")
+    driver.present(page, "document web")
+    driver.close()
+    path = driver.data / "AvenPrototype" / "Workspace.json"
+    seed = driver.workspace()
+    personal = next(space for space in seed["spaces"] if space["id"] == seed["selectedSpaceID"])
+    seed["spaces"].extend(
+        {
+            "id": str(uuid.uuid4()).upper(),
+            "name": name,
+            "symbol": symbol,
+            "profileID": personal["profileID"],
+            "tabs": [],
+            "theme": {"appearance": appearance},
+        }
+        for name, symbol, appearance in (("Emoji", "🧭", "light"), ("Existing", "unknown.saved", "dark"))
+    )
+    path.write_text(json.dumps(seed, ensure_ascii=False), encoding="utf-8")
+    driver.launch()
+    driver.present(page, "document web")
+    driver.click("Set parent draft", "button")
+    driver.wait(lambda: driver.text(draft) == kept, "retained source draft")
+
+    def open_identity(symbol, preview):
+        driver.click("Create New", "button")
+        driver.click("Edit Space", "menu item")
+        field = driver.present("Space name", "entry")
+        driver.wait(lambda: field.get_state_set().contains(Atspi.StateType.FOCUSED), "Space name focus")
+        driver.present(f"Space icon preview, {preview}", "button")
+        if driver.text("Space symbol") != symbol:
+            raise RuntimeError("Identity opened with a different symbol")
+
+    def select(name):
+        driver.focus(name, "button")
+        driver.key("Space")
+        selected = driver.present(f"{name}, selected", "button")
+        if not selected.get_state_set().contains(Atspi.StateType.FOCUSED):
+            raise RuntimeError("Preset selection lost native keyboard focus")
+        driver.present(f"Space icon preview, {name}", "button")
+
+    def confirm_space(name):
+        try:
+            driver.present(f"{name}, current Space", "button")
+        except RuntimeError as error:
+            saved = driver.workspace()
+            raise RuntimeError(
+                f"{error}. Selected Space: {saved.get('selectedSpaceID')}, "
+                f"Spaces: {[(space['id'], space['name']) for space in saved['spaces']]!r}. "
+                f"Showing buttons: {[item.get_name() for item in driver.showing_nodes() if item.get_role_name() == 'button']!r}"
+            ) from error
+
+    initial = driver.workspace()
+    open_identity(personal["symbol"], "Home")
+    for name in presets:
+        driver.present(f"{name}, selected" if name == "Home" else name, "button")
+    for name in ("Save", "Cancel", "Game Controller"):
+        control = driver.present(name, "button").get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+        frame = driver.present("Aven", "frame").get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+        if not (
+            0 <= control.x < control.x + control.width <= frame.width
+            and 0 <= control.y < control.y + control.height <= frame.height
+        ):
+            raise RuntimeError(f"{name} falls outside the window")
+    select("Terminal")
+    driver.key("Tab")
+    driver.present("Terminal, selected", "button")
+    driver.capture("space-identity-left")
+    driver.key("Escape")
+    driver.wait(lambda: not driver.find("Space name", "entry"), "Escape to close Identity")
+    driver.wait(lambda: driver.text(draft) == kept, "the live page draft after escaping Identity")
+    if driver.workspace() != initial:
+        raise RuntimeError("Canceling Identity changed saved data or lost the live page")
+
+    driver.click("Emoji", "button")
+    confirm_space("Emoji")
+    driver.shortcut("s", "ctrl", "shift")
+    open_identity("🧭", "Custom")
+    driver.capture("space-identity-right-custom")
+    driver.edit("Space name", "Nav")
+    driver.key("Return")
+    driver.wait(lambda: not driver.find("Space name", "entry"), "Identity dismissal")
+    driver.click("Existing", "button")
+    confirm_space("Existing")
+    open_identity("unknown.saved", "Custom")
+    driver.click("Theme", "button")
+    driver.present("Dark, selected", "button")
+    if driver.find("Terminal", "button"):
+        raise RuntimeError("The Identity preset was still accessible under Theme")
+    driver.click("Blue", "button")
+    driver.present("Blue, selected", "button")
+    driver.click("Save", "button")
+    driver.wait(lambda: not driver.find("Theme, selected", "button"), "Space editor close")
+    driver.click("Personal", "button")
+    confirm_space("Personal")
+    driver.wait(lambda: driver.text(draft) == kept, "the retained Personal draft after switching Spaces")
+    original_space = next(space for space in driver.workspace()["spaces"] if space["id"] == personal["id"])
+    open_identity(personal["symbol"], "Home")
+    select("Star")
+    driver.focus("Save", "button")
+    driver.key("Space")
+    driver.wait(lambda: not driver.find("Space name", "entry"), "Save to close Identity")
+    driver.wait(lambda: driver.text(draft) == kept, "the live page draft after saving Identity")
+    saved = driver.workspace()
+    symbols = {space["name"]: space["symbol"] for space in saved["spaces"]}
+    saved_personal = next(space for space in saved["spaces"] if space["id"] == personal["id"])
+    if symbols != {"Personal": "star.fill", "Nav": "🧭", "Existing": "unknown.saved"}:
+        raise RuntimeError(f"Unexpected persisted symbols: {symbols!r}")
+    expected = {**original_space, "symbol": "star.fill"}
+    if saved_personal != expected:
+        changes = {
+            key: (expected.get(key), saved_personal.get(key))
+            for key in expected.keys() | saved_personal.keys()
+            if expected.get(key) != saved_personal.get(key)
+        }
+        raise RuntimeError(f"Saving a preset changed unrelated Space data: {changes!r}")
+    if driver.text(draft) != kept:
+        raise RuntimeError("Saving a preset lost the live draft")
+    if driver.visited.count("/gs") != 2:
+        raise RuntimeError("Changing Identity reloaded the mounted page")
+    driver.capture("space-identity-footer")
+    driver.close()
+    driver.launch()
+    driver.present(page, "document web")
+    open_identity("star.fill", "Star")
+    driver.present("Star, selected", "button")
+    driver.key("Escape")
+    driver.wait(lambda: not driver.find("Space name", "entry"), "Escape to close saved Identity")
+    driver.close()
+    return [
+        "space-identity-native-presets-and-cancel",
+        "space-identity-custom-symbols-preserved",
+        "space-identity-preset-persists-with-live-page-and-footer",
+    ]
+
+
 def exercise_recent_tabs(driver, *, physical_outside=False):
     personal = "Aven Draft Fixture"
     work = "Aven Work Fixture"
@@ -2700,6 +2853,7 @@ def main():
     mode.add_argument("--split-command", action="store_true")
     mode.add_argument("--quick-view", action="store_true")
     mode.add_argument("--space-theme", action="store_true")
+    mode.add_argument("--space-identity", action="store_true")
     mode.add_argument("--recent-tabs", action="store_true")
     mode.add_argument("--recent-tabs-pointer", action="store_true")
     mode.add_argument("--recent-tabs-paging", action="store_true")
@@ -2750,6 +2904,7 @@ def main():
                         (options.split_command, exercise_split_command),
                         (options.quick_view, exercise_quick_view),
                         (options.space_theme, exercise_space_theme),
+                        (options.space_identity, exercise_space_identity),
                         (options.recent_tabs, exercise_recent_tabs),
                         (
                             options.recent_tabs_pointer,
