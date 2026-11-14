@@ -65,7 +65,11 @@ class BrowserTitleBar {
     menu_.Placement(
         Controls::Primitives::FlyoutPlacementMode::BottomEdgeAlignedLeft);
     menu_button_.Flyout(menu_);
-    menu_.Opening([this](auto&&, auto&&) { BuildMenu(); });
+    menu_.Opening([this](auto&&, auto&&) {
+      if (menu_opening)
+        menu_opening();
+      BuildMenu();
+    });
     menu_.Closed([this](auto&&, auto&&) {
       auto action = std::move(pending_);
       pending_ = {};
@@ -87,11 +91,24 @@ class BrowserTitleBar {
     left_.Children().Append(controls[0]);
     for (size_t i = 1; i < controls.size(); ++i)
       navigation_.Children().Append(controls[i]);
-    center_.Child(address.Root());
+    address_group_.ColumnDefinitions().Append(ColumnDefinition());
+    ColumnDefinition action;
+    action.Width({1, GridUnitType::Auto});
+    address_group_.ColumnDefinitions().Append(action);
+    address_group_.Children().Append(address.Root());
+    center_.Child(address_group_);
     controls_ = {menu_button_, controls[0], controls[1],
                  controls[2],  controls[3], address.Control()};
     for (int i = 0; i < static_cast<int>(controls_.size()); ++i)
       controls_[i].TabIndex(i);
+  }
+
+  void AttachPageActions(const Button& anchor) {
+    Grid::SetColumn(anchor, 1);
+    anchor.Margin({4, 0, 0, 0});
+    anchor.TabIndex(static_cast<int>(controls_.size()));
+    controls_.push_back(anchor);
+    address_group_.Children().Append(anchor);
   }
 
   void Layout(double width,
@@ -149,7 +166,7 @@ class BrowserTitleBar {
   void Dismiss() { menu_.Hide(); }
 
   std::function<void()> new_tab, private_window, glance, settings, close_window;
-  std::function<void()> new_window, reopen_archive;
+  std::function<void()> new_window, reopen_archive, menu_opening;
   std::function<bool()> archive_available;
   std::vector<Entry> spaces, tabs;
 
@@ -230,6 +247,7 @@ class BrowserTitleBar {
   StackPanel left_;
   StackPanel navigation_;
   Border center_;
+  Grid address_group_;
   Button menu_button_;
   Image mark_;
   MenuFlyout menu_;

@@ -1,6 +1,7 @@
 #include "../chromium/ui_bridge.h"
 #include "../chromium/space_picker_bridge.h"
 #include "../chromium/regular_child_bridge.h"
+#include "../chromium/page_actions_bridge.h"
 
 #include <algorithm>
 #include <atomic>
@@ -548,6 +549,27 @@ class AvenWindow {
   bool CanOpenPrivate() const {
     return native_ && view_ && view_->CanOpenPrivate() && !settings_.open();
   }
+  void BindPageActions(void* context, PageActionCallback action) {
+    if (native_ && view_)
+      view_->BindPageActions(context, action);
+  }
+
+  void UpdatePageActions(const PageActionDisplay* display) {
+    if (view_)
+      view_->UpdatePageActions(display);
+  }
+
+  bool OpenPageActions() {
+    return native_ && view_ && !settings_.open() && view_->OpenPageActions();
+  }
+
+  bool PageActionsOpen() const { return view_ && view_->PageActionsOpen(); }
+
+  void ClosePageActions() {
+    if (view_)
+      view_->ClosePageActions();
+  }
+
   void BindRegularChild(void* context, void (*open)(void*)) {
     if (native_ && view_)
       view_->BindRegularChild(context, open);
@@ -1229,6 +1251,23 @@ const RegularChildApi regular_child_api = {
     },
 };
 
+const PageActionsApi page_actions_api = {
+    [](void* context, PageActionCallback action) {
+      if (window && launch)
+        window->BindPageActions(context, action);
+    },
+    [](const PageActionDisplay* page) {
+      if (window)
+        window->UpdatePageActions(page);
+    },
+    [] { return window && window->OpenPageActions(); },
+    [] { return window && window->PageActionsOpen(); },
+    [] {
+      if (window)
+        window->ClosePageActions();
+    },
+};
+
 const QuickViewApi quick_view_api = {
     [](void* context, void (*close)(void*), const RECT* source) -> HWND {
       return window && source ? window->OpenQuickView(context, close, *source)
@@ -1492,6 +1531,11 @@ AvenGetRegularWindowApi1() {
 extern "C" __declspec(dllexport) const aven::RegularChildApi*
 AvenGetRegularChildApi1() {
   return &aven::regular_child_api;
+}
+
+extern "C" __declspec(dllexport) const aven::PageActionsApi*
+AvenGetPageActionsApi1() {
+  return &aven::page_actions_api;
 }
 
 extern "C" __declspec(dllexport) const aven::GlanceApi* AvenGetGlanceApi1() {

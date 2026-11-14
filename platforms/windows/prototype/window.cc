@@ -35,7 +35,9 @@
 #include "aven_store.h"
 #include "navigation.h"
 #if defined(AVEN_CORE_BRIDGE)
+#include "cef_page_actions.h"
 #include "download_path.h"
+#include "../chromium/page_actions_bridge.h"
 #include "downloads.h"
 #include "glance_window.h"
 #include "private_window.h"
@@ -150,7 +152,8 @@ class BrowserShell : public CefClient,
                const aven::ReopenArchiveApi* reopen_archive_api,
                const aven::PrivateWindowApi* private_window_api,
                const aven::GlanceApi* glance_api,
-               const aven::RegularChildApi* regular_child_api)
+               const aven::RegularChildApi* regular_child_api,
+               const aven::PageActionsApi* page_actions_api)
       : ui_(ui),
         workspace_(std::move(workspace)),
         data_root_(std::move(profile_root)),
@@ -167,7 +170,8 @@ class BrowserShell : public CefClient,
         reopen_archive_api_(reopen_archive_api),
         private_window_api_(private_window_api),
         glance_api_(glance_api),
-        regular_child_api_(regular_child_api) {}
+        regular_child_api_(regular_child_api),
+        page_actions_api_(page_actions_api) {}
 #else
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
 #endif
@@ -293,6 +297,11 @@ class BrowserShell : public CefClient,
     if (window_ && regular_child_api_) {
       regular_child_api_->bind(this, [](void* context) {
         static_cast<BrowserShell*>(context)->OpenRegularChild();
+      });
+    }
+    if (window_ && page_actions_api_) {
+      page_actions_api_->bind(this, [](void* context, aven::PageAction action) {
+        static_cast<BrowserShell*>(context)->RunPageAction(action);
       });
     }
 #endif
@@ -507,6 +516,14 @@ class BrowserShell : public CefClient,
 
   CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
 
+  void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser,
+                                  TerminationStatus,
+                                  int,
+                                  const CefString&) override {
+    if (auto* tab = Find(browser))
+      InvalidatePageActions(*tab);
+  }
+
   bool OnPreMouseEvent(CefRefPtr<CefBrowser> browser,
                        const CefMouseInputEvent& event) override {
     if (recent_tabs_)
@@ -600,16 +617,19 @@ class BrowserShell : public CefClient,
     }
     if (archive_staged_browser_ == browser->GetIdentifier())
       return request->GetURL() != "about:blank";
-    const auto* tab = Find(browser);
+    auto* tab = Find(browser);
     const auto* identity = tab ? &tab->identity : &opening_identity_;
     if (identity->tab.empty())
       return true;
     const auto context = profiles_.Find(identity->profile);
-    return !context ||
-           !context->IsSame(browser->GetHost()->GetRequestContext()) ||
-           !AllowNavigation(request->GetURL().ToString(), identity->profile,
-                            identity->tab,
-                            identity->tab == selected_workspace_tab_);
+    if (!context ||
+        !context->IsSame(browser->GetHost()->GetRequestContext()) ||
+        !AllowNavigation(request->GetURL().ToString(), identity->profile,
+                         identity->tab, identity->tab == selected_workspace_tab_))
+      return true;
+    if (tab)
+      InvalidatePageActions(*tab);
+    return false;
   }
 
   bool OnBeforePopup(CefRefPtr<CefBrowser> browser,
@@ -672,6 +692,10 @@ class BrowserShell : public CefClient,
       if (auto* tab = Find(browser)) {
         tab->url = url;
 #if defined(AVEN_CORE_BRIDGE)
+        if (!tab->document_url.empty() &&
+            tab->document_url != url.ToString()) {
+          InvalidatePageActions(*tab);
+        }
         SavePage(*tab);
 #endif
         Update();
@@ -698,6 +722,17 @@ class BrowserShell : public CefClient,
   }
 
 #if defined(AVEN_CORE_BRIDGE)
+  void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
+                   TransitionType) override {
+    if (frame->IsMain()) {
+      if (auto* tab = Find(browser)) {
+        InvalidatePageActions(*tab);
+        tab->document_frame = frame->GetIdentifier().ToString();
+        tab->document_url = aven::ValidateHttpURL(frame->GetURL().ToString());
+      }
+    }
+  }
+
   void OnLoadEnd(CefRefPtr<CefBrowser> browser,
                  CefRefPtr<CefFrame> frame,
                  int status) override {
@@ -706,6 +741,17 @@ class BrowserShell : public CefClient,
           status > 0 ? aven::ValidateHttpURL(frame->GetURL().ToString())
                      : std::string();
       UpdateQuickViewPromotion();
+      return;
+    }
+    if (frame->IsMain()) {
+      if (auto* tab = Find(browser);
+          tab && status >= 200 && status < 600 &&
+          !tab->document_frame.empty() &&
+          tab->document_frame == frame->GetIdentifier().ToString() &&
+          tab->document_url == frame->GetURL().ToString()) {
+        tab->document_loaded = true;
+      }
+      UpdatePageActions();
     }
   }
 
@@ -717,6 +763,11 @@ class BrowserShell : public CefClient,
     if (IsQuickView(browser) && frame->IsMain()) {
       quick_view_.loaded_url.clear();
       UpdateQuickViewPromotion();
+      return;
+    }
+    if (frame->IsMain()) {
+      if (auto* tab = Find(browser))
+        InvalidatePageActions(*tab);
     }
   }
 #endif
@@ -1103,6 +1154,9 @@ class BrowserShell : public CefClient,
     UINT laid_out_dpi = 0;
 #if defined(AVEN_CORE_BRIDGE)
     bool source_input_suspended = false;
+    uint64_t document_generation = 0;
+    std::string document_frame, document_url;
+    bool document_loaded = false;
     struct Identity {
       std::string tab;
       std::string profile;
@@ -1918,7 +1972,119 @@ class BrowserShell : public CefClient,
       ui_.workspace_status(workspace_status_.c_str());
   }
 
+  std::optional<aven::desktop::CefPageActionFacts> PageFacts(
+      CefRefPtr<CefBrowser> browser, const Tab* tab) {
+    if (!tab || !browser || !tab->visible || !tab->document_loaded ||
+        window_close_browser_ ||
+        pending_unload_browser_ || archive_open_ || private_window_ || glance_ ||
+        recent_tabs_ || find_browser_ || !quick_view_.id.empty() ||
+        store_.command_bar_presented() || tab->document_url.empty()) {
+      return std::nullopt;
+    }
+    const auto frame = browser->GetMainFrame();
+    if (!frame || frame->GetIdentifier().ToString() != tab->document_frame)
+      return std::nullopt;
+    return aven::desktop::ReadCefPageActionFacts(browser, tab->document_url);
+  }
+
+  void InvalidatePageActions(Tab& tab) {
+    ++tab.document_generation;
+    tab.document_frame.clear();
+    tab.document_url.clear();
+    tab.document_loaded = false;
+    if (tab.browser->GetIdentifier() == page_actions_browser_)
+      DismissPageActions(false);
+    UpdatePageActions();
+  }
+
+  void UpdatePageActions() {
+    if (!page_actions_api_ || !window_)
+      return;
+    const auto browser = Current();
+    const auto* tab = browser ? Find(browser) : nullptr;
+    const auto facts = PageFacts(browser, tab);
+    if (page_actions_api_->is_open() &&
+        (!facts || page_actions_browser_ != browser->GetIdentifier() ||
+         page_actions_generation_ != tab->document_generation)) {
+      DismissPageActions(false);
+    }
+    if (!facts) {
+      page_actions_api_->update(nullptr);
+      return;
+    }
+    CefURLParts parts;
+    int32_t percent = 0, insecure = 0;
+    using Text = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+    const Text status(aven_core_page_action_presentation(
+                          tab->document_url.c_str(), facts->security,
+                          facts->zoom_factor, &percent, &insecure),
+                      &aven_core_dispose_string);
+    if (!status || !CefParseURL(tab->document_url, parts)) {
+      page_actions_api_->update(nullptr);
+      return;
+    }
+    auto origin = CefString(&parts.host).ToWString();
+    if (parts.port.length)
+      origin += L":" + CefString(&parts.port).ToWString();
+    const auto security = CefString(status.get()).ToWString();
+    const aven::PageActionDisplay display{
+        origin.c_str(), security.c_str(), percent, insecure != 0,
+        facts->can_zoom_out, facts->can_zoom_in};
+    page_actions_api_->update(&display);
+  }
+
+  void DismissPageActions(bool restore_focus) {
+    if (!page_actions_api_)
+      return;
+    const bool was_open = page_actions_api_->is_open();
+    const auto current = Current();
+    const bool same = current && current->GetIdentifier() == page_actions_browser_;
+    page_actions_browser_ = 0;
+    page_actions_generation_ = 0;
+    if (was_open)
+      page_actions_api_->close();
+    if (was_open && restore_focus && same && GetForegroundWindow() == window_)
+      FocusPage();
+  }
+
+  void RunPageAction(aven::PageAction action) {
+    if (action == aven::PageAction::kDismiss) {
+      DismissPageActions(true);
+      return;
+    }
+    const auto browser = Current();
+    const auto* tab = browser ? Find(browser) : nullptr;
+    const auto facts = PageFacts(browser, tab);
+    const auto foreground = GetForegroundWindow();
+    if (!facts || !foreground || GetAncestor(foreground, GA_ROOTOWNER) != window_) {
+      DismissPageActions(false);
+      return;
+    }
+    if (action == aven::PageAction::kOpen) {
+      UpdatePageActions();
+      page_actions_browser_ = browser->GetIdentifier();
+      page_actions_generation_ = tab->document_generation;
+      if (!page_actions_api_->open() || !page_actions_api_->is_open())
+        DismissPageActions(false);
+      return;
+    }
+    if (!page_actions_api_->is_open() ||
+        page_actions_browser_ != browser->GetIdentifier() ||
+        page_actions_generation_ != tab->document_generation) {
+      DismissPageActions(false);
+      return;
+    }
+    const auto command = action == aven::PageAction::kZoomOut ? CEF_ZOOM_COMMAND_OUT
+                         : action == aven::PageAction::kZoomIn ? CEF_ZOOM_COMMAND_IN
+                                                             : CEF_ZOOM_COMMAND_RESET;
+    const auto host = browser->GetHost();
+    if (host->CanZoom(command))
+      host->Zoom(command);
+    UpdatePageActions();
+  }
+
   void OpenRegularChild() {
+    DismissPageActions(false);
     if (!regular_child_api_ || !window_ || !initialized_ || close_pending_ ||
         window_close_browser_ || pending_unload_browser_ || private_window_ ||
         glance_ || pending_glance_ || pending_archive_ || archive_open_ ||
@@ -1970,6 +2136,7 @@ class BrowserShell : public CefClient,
   }
 
   void OpenGlance(bool deferred = false) {
+    DismissPageActions(false);
     if (!glance_api_ || !window_ || !initialized_ || close_pending_ ||
         window_close_browser_ || pending_unload_browser_ || private_window_ ||
         !quick_view_.id.empty() || recent_tabs_ || archive_open_ ||
@@ -2043,6 +2210,7 @@ class BrowserShell : public CefClient,
   }
 
   void OpenPrivateWindow() {
+    DismissPageActions(false);
     if (!private_window_api_ || !window_ || !initialized_ || close_pending_ ||
         window_close_browser_ || pending_unload_browser_ ||
         !quick_view_.id.empty() || recent_tabs_ || archive_open_ ||
@@ -2413,6 +2581,7 @@ class BrowserShell : public CefClient,
   }
 
   void ShowSettings() {
+    DismissPageActions(false);
     if (!settings_api_ || !window_ || !initialized_ || window_close_browser_ ||
         pending_unload_browser_ || !quick_view_.id.empty() || recent_tabs_ ||
         archive_open_ || store_.command_bar_presented()) {
@@ -2836,6 +3005,7 @@ class BrowserShell : public CefClient,
     if (window_close_browser_ || !quick_view_.id.empty() || recent_tabs_ ||
         archive_open_)
       return;
+    DismissPageActions(false);
     if (regular_child_ && regular_child_->OwnsTab(id)) {
       ShowWorkspaceStatus(L"This tab is open in another window.");
       return;
@@ -3177,6 +3347,7 @@ class BrowserShell : public CefClient,
                current && current->IsLoading(), current != nullptr);
 #if defined(AVEN_CORE_BRIDGE)
     UpdateWorkspace();
+    UpdatePageActions();
 #endif
   }
 
@@ -3350,6 +3521,7 @@ class BrowserShell : public CefClient,
 
   void Run(Action action, size_t index) {
 #if defined(AVEN_CORE_BRIDGE)
+    DismissPageActions(false);
     if (action == Action::kNewTab || action == Action::kLocation)
       CancelDirectArchiveRestore();
 #endif
@@ -3526,6 +3698,9 @@ class BrowserShell : public CefClient,
   const aven::GlanceApi* glance_api_;
   CefRefPtr<aven::windows::GlanceBrowser> glance_;
   const aven::RegularChildApi* regular_child_api_;
+  const aven::PageActionsApi* page_actions_api_;
+  int page_actions_browser_ = 0;
+  uint64_t page_actions_generation_ = 0;
   CefRefPtr<aven::windows::RegularChild> regular_child_;
   std::optional<std::pair<std::string, std::string>> pending_glance_;
   bool primary_parked_ = false;
@@ -3682,6 +3857,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       GetProcAddress(winui, aven::kGetGlanceApiSymbol));
   const auto get_regular_child = reinterpret_cast<aven::GetRegularChildApi>(
       GetProcAddress(winui, aven::kGetRegularChildApiSymbol));
+  const auto get_page_actions = reinterpret_cast<aven::GetPageActionsApi>(
+      GetProcAddress(winui, aven::kGetPageActionsApiSymbol));
   CefRefPtr<BrowserShell> shell = new BrowserShell(
       *get_ui(), std::move(*workspace), profile, profile_row->id,
       reinterpret_cast<aven::SplitCommandPreview>(
@@ -3697,7 +3874,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       get_reopen_archive ? get_reopen_archive() : nullptr,
       get_private_window ? get_private_window() : nullptr,
       get_glance ? get_glance() : nullptr,
-      get_regular_child ? get_regular_child() : nullptr);
+      get_regular_child ? get_regular_child() : nullptr,
+      get_page_actions ? get_page_actions() : nullptr);
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif

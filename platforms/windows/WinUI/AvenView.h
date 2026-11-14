@@ -13,6 +13,7 @@
 #include "CommandBar.h"
 #include "DownloadViews.h"
 #include "LibraryView.h"
+#include "PageActions.h"
 #include "PageFindBar.h"
 #include "QuickView.h"
 #include "RecentTabs.h"
@@ -32,6 +33,7 @@ class AvenView {
         native_(native != nullptr),
         address_(background_.style()),
         title_bar_(background_.style()),
+        page_actions_(background_.style(), native),
         split_board_(background_.style()),
         tabs_(background_.style(),
               [this](Action action, size_t index) { Perform(action, index); }),
@@ -319,6 +321,9 @@ class AvenView {
   void ApplyTheme() {
     background_.Apply(root_, sidebar_, native_);
     title_bar_.ApplyTheme(CaptionForeground());
+    page_actions_.Theme(background_.command_surface(), root_.ActualTheme(),
+                        Windows::UI::ViewManagement::AccessibilitySettings()
+                            .HighContrast());
     command_bar_.ApplyTheme(background_.command_surface());
     find_bar_.ApplyTheme(background_.command_surface());
     downloads_.ApplyTheme(background_.command_surface());
@@ -356,6 +361,27 @@ class AvenView {
     ResetReveal();
     return true;
   }
+
+  void BindPageActions(void* context, PageActionCallback action) {
+    page_actions_.Bind(context, action);
+    title_bar_.AttachPageActions(page_actions_.Anchor());
+    title_bar_.menu_opening = [this] { page_actions_.Close(); };
+  }
+
+  void UpdatePageActions(const PageActionDisplay* display) {
+    page_actions_.Update(display);
+  }
+
+  bool OpenPageActions() {
+    if (!CanShowRecentTabs() || recent_tabs_.open() || library_.open())
+      return false;
+    downloads_.Close();
+    ResetReveal();
+    return page_actions_.Open();
+  }
+
+  bool PageActionsOpen() const { return page_actions_.open(); }
+  void ClosePageActions() { page_actions_.Close(); }
 
   void BindRegularChild(void* context, void (*open)(void*)) {
     const auto show = [this, context, open] {
@@ -515,6 +541,7 @@ class AvenView {
 
   void Deactivate() {
     title_bar_.Dismiss();
+    page_actions_.OnOwnerDeactivated();
     if (recent_tabs_.open() && recent_action_)
       recent_action_(recent_context_, RecentTabsAction::kCancel, "");
     ResetReveal();
@@ -749,6 +776,7 @@ class AvenView {
   }
 
   void OpenCommandBar(bool new_tab, const wchar_t* text) {
+    page_actions_.Close();
     if (quick_view_.open())
       return;
     space_editor_.Close();
@@ -768,6 +796,7 @@ class AvenView {
     split_board_.Preview(x, y, width, height);
   }
   void RepositionCommandScrim() {
+    page_actions_.Reposition();
     command_bar_.RepositionScrim();
     space_editor_.Reposition();
     quick_view_.Reposition();
@@ -775,6 +804,7 @@ class AvenView {
   }
 
   void CloseCommandOverlay() {
+    page_actions_.Close();
     CloseRecentTabs();
     CloseQuickView();
     space_editor_.Close(false);
@@ -805,6 +835,7 @@ class AvenView {
 
   void SetUnloadPromptPresented(bool presented) {
     if (presented) {
+      page_actions_.Close();
       space_editor_.Close();
       downloads_.Close();
     }
@@ -1072,6 +1103,7 @@ class AvenView {
   Border footer_;
   AddressBar address_;
   BrowserTitleBar title_bar_;
+  PageActions page_actions_;
   TextBlock reopen_status_;
   SplitBoard split_board_;
   TabSidebar tabs_;
