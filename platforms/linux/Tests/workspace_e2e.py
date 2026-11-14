@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -85,6 +86,36 @@ state.textContent = 'Work storage: ' + (localStorage.getItem('marker') || 'empty
 <a href='/route'>Follow Profile Link</a>""",
     "/must-not-reach": b"<!doctype html><title>Blocked Request Reached</title>",
     "/allowed-profile": b"<!doctype html><title>Assigned Profile Loaded</title>",
+    "/regular-private-fixture": b"""<!doctype html><title>Aven Regular Private Control</title>
+<h1>Regular test page</h1><label>Regular draft <input></label>
+<script>
+document.cookie = 'aven_regular_private_control=yes; Max-Age=3600; Path=/';
+localStorage.setItem('aven_regular_private_control', 'yes');
+</script>""",
+    "/aven-private-draft-sentinel": b"""<!doctype html><title>Aven Private Draft</title>
+<h1>Private test page</h1><p id=state></p><label>Private draft <input id=draft></label>
+<button onclick="saveMarker()">Set private site data</button>
+<a href="/must-not-reach" target="_blank">Open forbidden private popup</a>
+<a href="mailto:aven-private-fixture@example.invalid">Open external protocol</a>
+<a href="/aven-private-fixture-attachment">Download private fixture</a>
+<script>
+function showMarker() {
+  const cookie = document.cookie.includes('aven_private_cookie_sentinel=present');
+  const storage = localStorage.getItem('aven_private_storage_sentinel') === 'present';
+  const regular = document.cookie.includes('aven_regular_private_control=yes')
+    || localStorage.getItem('aven_regular_private_control') === 'yes';
+  state.textContent = 'Private data: ' + (cookie && storage ? 'present' : 'empty')
+    + ', regular data: ' + (regular ? 'present' : 'empty');
+}
+function saveMarker() {
+  document.cookie = 'aven_private_cookie_sentinel=present; Max-Age=3600; Path=/';
+  localStorage.setItem('aven_private_storage_sentinel', 'present');
+  showMarker();
+}
+showMarker();
+addEventListener('beforeunload', e => { if (draft.value) { e.preventDefault(); e.returnValue = ''; } });
+</script>""",
+    "/aven-private-second-sentinel": b"<!doctype html><title>Aven Private Second</title><h1>Second private page</h1>",
 }
 ATTACHMENT = b"Aven Chromium download fixture\n"
 SLOW_CHUNK = b"A" * 65536
@@ -98,7 +129,7 @@ class Fixture(BaseHTTPRequestHandler):
             contents = json.loads(self.server.archive_workspace.read_text(encoding="utf-8"))
             selected = next((space for space in contents["spaces"] if space["id"] == contents["selectedSpaceID"]), {})
             self.server.archive_requests.append((selected.get("selectedTabID"), len(contents.get("archivedTabs", []))))
-        if self.path == "/attachment":
+        if self.path in {"/attachment", "/aven-private-fixture-attachment"}:
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", 'attachment; filename="aven-fixture.txt"')
@@ -363,8 +394,9 @@ class Driver:
 
         self.wait(acknowledged, f"Parallels input acknowledgment {sequence}", timeout=20)
 
-    def launch(self, url=None):
+    def launch(self, url=None, *, switches=()):
         args = [str(self.executable), "--ozone-platform=wayland", "--force-renderer-accessibility"]
+        args.extend(switches)
         if url:
             args.append(url)
         self.unit = f"aven-workspace-e2e-{uuid.uuid4().hex}"
@@ -1621,6 +1653,179 @@ def exercise_archive(driver, server):
     return ["archive-filter-and-source-draft", "archive-profile-policy", "archive-atomic-cross-profile-restore"]
 
 
+def exercise_private_window(driver):
+    regular = "Aven"
+    private = "Aven — Private Browsing"
+    draft_page = "/aven-private-draft-sentinel"
+    second_page = "/aven-private-second-sentinel"
+    driver.launch(driver.origin + "/regular-private-fixture")
+    driver.frame_scope = regular
+    driver.present("Aven Regular Private Control", "document web")
+    driver.edit("Regular draft", "retained regular draft")
+    driver.shortcut("s", "ctrl", "shift")
+    workspace = driver.data / "AvenPrototype" / "Workspace.json"
+    saved = workspace.read_bytes()
+    driver.shortcut("n", "ctrl", "shift")
+    driver.frame_scope = private
+    driver.wait_for_active_window()
+    driver.present("New Private Tab", "button")
+    driver.present("Private Browsing", "button")
+    driver.capture("private-empty")
+    driver.shortcut("t", "ctrl")
+    driver.edit("Search or Enter URL", driver.origin + draft_page)
+    row = driver.wait(
+        lambda: next(
+            (
+                item
+                for item in driver.showing_nodes()
+                if item.get_role_name() == "button" and (draft_page in item.get_name() or item.get_name() == "Open URL")
+            ),
+            None,
+        ),
+        "ranked private address result",
+    )
+    click = row.get_action_iface()
+    if not click or not click.do_action(0):
+        raise RuntimeError("Could not activate the ranked private address result")
+    driver.present("Aven Private Draft", "document web")
+    driver.present("Private data: empty, regular data: empty")
+    driver.click("Set private site data", "button")
+    driver.present("Private data: present, regular data: empty")
+    driver.shortcut("t", "ctrl")
+    driver.shortcut("n", "ctrl", "shift")
+    driver.wait_for_active_window()
+    if driver.find("Search or Enter URL", "entry") or driver.visited.count(draft_page) != 1:
+        raise RuntimeError("A repeated private-window or New Tab action created or reloaded content")
+    driver.click("Open forbidden private popup", "link")
+    driver.click("Open external protocol", "link")
+    driver.click("Download private fixture", "link")
+    driver.wait(
+        lambda: "/aven-private-fixture-attachment" in driver.visited,
+        "the Chromium attachment response",
+    )
+    if "/must-not-reach" in driver.visited:
+        raise RuntimeError("A private new-window gesture bypassed the one-page boundary")
+    driver.edit("Private draft", "retained private draft")
+    driver.capture("private-page")
+    driver.shortcut("l", "ctrl")
+    driver.edit("Search or Enter URL", driver.origin + second_page)
+    driver.key("Escape")
+    driver.present("Aven Private Draft", "document web")
+    if driver.text("Private draft") != "retained private draft" or second_page in driver.visited:
+        raise RuntimeError("Cancelling the private command replaced the live page")
+    driver.shortcut("l", "ctrl")
+    driver.edit("Search or Enter URL", driver.origin + second_page)
+    driver.submit_address()
+    driver.present("Stay on Page", "button")
+    driver.key("Escape")
+    if driver.text("Private draft") != "retained private draft":
+        raise RuntimeError("Vetoing private navigation lost the draft")
+
+    driver.click("Close Private Window", "button")
+    driver.present("Stay on Page", "button")
+    driver.capture("private-beforeunload")
+    driver.click("Stay on Page", "button")
+    driver.wait(lambda: not driver.find("Stay on Page", "button"), "private close veto")
+    if driver.text("Private draft") != "retained private draft" or driver.visited.count(draft_page) != 1:
+        raise RuntimeError("Vetoing private close lost the draft or reloaded the page")
+
+    # A caption close on the regular host parks it while the private widget is live.
+    driver.frame_scope = regular
+    driver.click("Close window", "button")
+    driver.wait(lambda: not driver.find("Aven Regular Private Control", "document web"), "parked regular host")
+    driver.frame_scope = private
+    driver.click("Close Private Window", "button")
+    driver.present("Leave Page", "button")
+    driver.click("Leave Page", "button")
+    driver.wait(lambda: not driver.find(private, "frame"), "closed private window")
+    driver.frame_scope = regular
+    driver.present("Aven Regular Private Control", "document web")
+    driver.wait_for_active_window()
+    if driver.text("Regular draft") != "retained regular draft":
+        raise RuntimeError("Closing private browsing replaced the parked regular page")
+    if workspace.read_bytes() != saved:
+        raise RuntimeError("Private browsing wrote the regular Workspace")
+
+    driver.click("Create New", "button")
+    driver.click("New Private Window", "menu item")
+    driver.frame_scope = private
+    driver.wait_for_active_window()
+    driver.present("New Private Tab", "button")
+    driver.click("New Private Tab", "button")
+    driver.edit("Search or Enter URL", driver.origin + draft_page)
+    driver.submit_address()
+    driver.present("Aven Private Draft", "document web")
+    driver.present("Private data: empty, regular data: empty")
+    driver.capture("private-reopened")
+    driver.shortcut("l", "ctrl")
+    driver.edit("Search or Enter URL", driver.origin + second_page)
+    driver.submit_address()
+    driver.present("Aven Private Second", "document web")
+    driver.click("Back", "button")
+    driver.present("Aven Private Draft", "document web")
+    driver.present("Private data: empty, regular data: empty")
+    driver.click("Close Private Window", "button")
+    driver.wait(lambda: not driver.find(private, "frame"), "second private close")
+    driver.frame_scope = regular
+    driver.present("Aven Regular Private Control", "document web")
+    driver.close()
+
+    root = workspace.parent
+    checks = (
+        ("Cookies", "select name from cookies where host_key = '127.0.0.1'", "aven_regular_private_control"),
+        (
+            "History",
+            "select url from urls where url like 'http://127.0.0.1:%'",
+            driver.origin + "/regular-private-fixture",
+        ),
+    )
+    for filename, query, expected in checks:
+        database = next(root.rglob(filename))
+        with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
+            values = [row[0] for row in connection.execute(query)]
+        if set(values) != {expected}:
+            raise RuntimeError(f"Unexpected persistent fixture state in {filename}: {values!r}")
+    for directory in root.rglob("Local Storage"):
+        for file in directory.rglob("*"):
+            if file.is_file() and b"aven_private_storage_sentinel" in file.read_bytes():
+                raise RuntimeError("Private local storage reached the regular data directory")
+    if any(root.rglob("aven-fixture.txt")) or (root / "Downloads").exists():
+        raise RuntimeError("Private download produced a durable file")
+    driver.launch()
+    driver.present("Aven Regular Private Control", "document web")
+    if workspace.read_bytes() != saved:
+        raise RuntimeError("Private state changed the regular Workspace after restart")
+    driver.close()
+    return [
+        "private-native-single-window-and-ranked-result",
+        "private-existing-page-command-cancel-and-veto",
+        "private-beforeunload-retains-renderer-and-restores-parked-regular",
+        "private-reopen-empty-and-no-persisted-regular-markers",
+        "private-active-page-navigation-and-chromium-history",
+    ]
+
+
+def exercise_private_unavailable(driver):
+    driver.launch(driver.origin + "/notes", switches=("--remote-debugging-port=invalid",))
+    driver.shortcut("n", "ctrl", "shift")
+    driver.present("Private browsing is unavailable with the current browser flags.")
+    if driver.find("Aven — Private Browsing", "frame"):
+        raise RuntimeError("An unsupported invocation opened private browsing")
+    driver.close()
+    driver.launch()
+    driver.present("Aven Notes Fixture", "document web")
+    driver.create("Profile", "Work")
+    driver.create("Space", "Research", "New Space in Work")
+    driver.present("Research, current Space", "button")
+    saved = driver.workspace()
+    driver.shortcut("n", "ctrl", "shift")
+    driver.present("Private browsing is available from the default profile only.")
+    if driver.find("Aven — Private Browsing", "frame") or driver.workspace() != saved:
+        raise RuntimeError("A nondefault profile opened private browsing or changed its workspace")
+    driver.close()
+    return ["private-incompatible-flags-and-nondefault-profile-denied"]
+
+
 def exercise_regular_windows(driver):
     root = "Aven"
     child = "Aven — New Window"
@@ -1807,6 +2012,8 @@ def main():
     mode.add_argument("--settings", action="store_true")
     mode.add_argument("--archive", action="store_true")
     mode.add_argument("--regular-windows", action="store_true")
+    mode.add_argument("--private-window", action="store_true")
+    mode.add_argument("--private-unavailable", action="store_true")
     mode.add_argument("--show-in-new-window", action="store_true")
     mode.add_argument("--quick-promotion", action="store_true")
     mode.add_argument("--quick-promotion-rollback", action="store_true")
@@ -1852,6 +2059,8 @@ def main():
                         (options.settings, exercise_settings),
                         (options.archive, lambda driver: exercise_archive(driver, server)),
                         (options.regular_windows, exercise_regular_windows),
+                        (options.private_window, exercise_private_window),
+                        (options.private_unavailable, exercise_private_unavailable),
                         (options.show_in_new_window, exercise_show_in_new_window),
                         (options.quick_promotion, exercise_quick_promotion),
                         (

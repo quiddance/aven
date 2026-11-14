@@ -372,6 +372,7 @@ class CommandBarSession {
  private:
   friend class Workspace;
   friend class RegularWindow;
+  friend class PrivateWindow;
 
   explicit CommandBarSession(AvenCoreCommandBarHandle handle)
       : handle_(handle, aven_core_command_close) {}
@@ -547,6 +548,74 @@ class RegularWindow {
       handle_;
 };
 
+class PrivateWindow {
+ public:
+  explicit operator bool() const {
+    return handle_ && !generation_.empty() && !parent_profile_id_.empty();
+  }
+
+  const std::string& parent_profile_id() const { return parent_profile_id_; }
+
+  std::vector<WorkspaceRow> rows() const {
+    std::vector<WorkspaceRow> rows;
+    aven_core_private_window_visit(handle_.get(), &rows,
+                                   internal::VisitWorkspaceRow);
+    return rows;
+  }
+
+  WorkspaceResult Apply(WorkspaceAction action,
+                        const std::string& id,
+                        const std::string& value,
+                        const std::string& title = {}) {
+    if (id.find('\0') != id.npos || value.find('\0') != value.npos ||
+        title.find('\0') != title.npos)
+      return {{}, {}, WorkspaceStatus::kInvalid};
+    char* error = nullptr;
+    int32_t status = AVEN_WORKSPACE_INVALID;
+    char* result = aven_core_private_window_apply(
+        handle_.get(), generation_.c_str(), static_cast<int32_t>(action),
+        id.c_str(), value.c_str(), title.c_str(), &status, &error);
+    return {CommandBarSession::TakeString(result),
+            CommandBarSession::TakeString(error),
+            static_cast<WorkspaceStatus>(status)};
+  }
+
+  NavigationProfileDecision CheckNavigation(const std::string& url,
+                                           const std::string& tab_id) const {
+    if (url.find('\0') != url.npos || tab_id.find('\0') != tab_id.npos)
+      return NavigationProfileDecision::kInvalid;
+    return static_cast<NavigationProfileDecision>(
+        aven_core_private_window_check_navigation(
+            handle_.get(), generation_.c_str(), url.c_str(),
+            tab_id.empty() ? nullptr : tab_id.c_str()));
+  }
+
+  CommandBarSession NewCommandBar(bool edit_current) {
+    return CommandBarSession(
+        aven_core_private_window_command_open(handle_.get(), edit_current));
+  }
+
+ private:
+  friend class Workspace;
+
+  explicit PrivateWindow(AvenCorePrivateWindowHandle handle)
+      : handle_(handle, aven_core_private_window_close) {
+    char* generation = nullptr;
+    char* parent = nullptr;
+    if (aven_core_private_window_identity(handle_.get(), &generation,
+                                         &parent) == AVEN_WORKSPACE_OK) {
+      generation_ = CommandBarSession::TakeString(generation);
+      parent_profile_id_ = CommandBarSession::TakeString(parent);
+    }
+  }
+
+  std::unique_ptr<std::remove_pointer_t<AvenCorePrivateWindowHandle>,
+                  decltype(&aven_core_private_window_close)>
+      handle_;
+  std::string generation_;
+  std::string parent_profile_id_;
+};
+
 class Workspace {
  public:
   std::optional<bool> GetBrowserPreference(BrowserPreference key) const {
@@ -582,6 +651,12 @@ class Workspace {
   RegularWindow NewRegularWindow(const RegularWindow* source = nullptr) {
     return RegularWindow(aven_core_regular_window_open(
         handle_.get(), source ? source->handle_.get() : nullptr));
+  }
+
+  PrivateWindow NewPrivateWindow(const RegularWindow* source = nullptr) {
+    return PrivateWindow(aven_core_private_window_open(
+        handle_.get(), source ? source->handle_.get() : nullptr, nullptr,
+        nullptr));
   }
 
   std::vector<WorkspaceRow> rows() const {

@@ -57,6 +57,7 @@
 #include "navigation.h"
 #ifdef AVEN_CORE_BRIDGE
 #include "downloads.h"
+#include "private_window.h"
 #include "profile_contexts.h"
 #include "settings_window.h"
 #include "split_geometry.h"
@@ -305,6 +306,7 @@ enum Action {
   kDownloadCancel,
   kDevTools,
   kNewWindow,
+  kNewPrivateWindow,
   kDismiss,
   kSubmit,
   kToggleSidebar,
@@ -466,8 +468,10 @@ class BrowserProcess final : public CefClient,
  public:
 #ifdef AVEN_CORE_BRIDGE
   BrowserProcess(Workspace workspace, std::string default_profile)
-      : workspace(std::move(workspace)), profiles(DataRoot()) {
-    profiles.SetDefault(std::move(default_profile));
+      : workspace(std::move(workspace)),
+        profiles(DataRoot()),
+        default_profile_(std::move(default_profile)) {
+    profiles.SetDefault(default_profile_);
   }
 
   std::optional<Workspace> workspace;
@@ -576,9 +580,11 @@ class BrowserProcess final : public CefClient,
 
 #ifdef AVEN_CORE_BRIDGE
   bool OpenChild(AvenWindow& source, const std::string& tab_id = {});
+  void OpenPrivate(AvenWindow& source);
   void WindowCreated(AvenWindow& host);
   void WindowDestroyed(AvenWindow& host);
   bool HasChildren() const;
+  bool HasSiblingWindows() const;
   void DisplaySelected(AvenWindow& host);
   void MovePage(Tab& tab, AvenWindow& target);
   void PublishWorkspace(AvenWindow& source);
@@ -589,6 +595,10 @@ class BrowserProcess final : public CefClient,
 
  private:
 #ifdef AVEN_CORE_BRIDGE
+  void RestoreParkedPrimary();
+  bool VerifyPrivateContext(CefRefPtr<CefRequestContext> context) const;
+  const std::string default_profile_;
+  CefRefPtr<PrivateBrowserWindow> private_window_;
   AvenWindow* primary_ = nullptr;
   std::vector<AvenWindow*> children_;
   bool primary_hidden_ = false;
@@ -817,8 +827,10 @@ class AvenWindow : public CefWindowDelegate,
     window_->SetAccelerator(kDownloads, 'J', true, true, false, true);
 #ifdef AVEN_CORE_BRIDGE
     window_->SetAccelerator(kAddSplit, 187, true, true, false, true);
-    if (workspace_)
+    if (workspace_) {
       window_->SetAccelerator(kNewWindow, 'N', false, true, false, true);
+      window_->SetAccelerator(kNewPrivateWindow, 'N', true, true, false, true);
+    }
     if (workspace_ && !child_) {
       window_->SetAccelerator(kSettings, 188, false, true, false, true);
       window_->SetAccelerator(kRecentForward, 9, false, true, false, true);
@@ -867,7 +879,7 @@ class AvenWindow : public CefWindowDelegate,
 
   bool CanClose(CefRefPtr<CefWindow>) override {
 #ifdef AVEN_CORE_BRIDGE
-    if (child_ || process_->HasChildren()) {
+    if (child_ || process_->HasSiblingWindows()) {
       if (!closing_ && !unload_callback_) {
         CefPostTask(TID_UI, base::BindOnce(&AvenWindow::CloseSiblingWindow,
                                            CefRefPtr<AvenWindow>(this)));
@@ -1916,6 +1928,7 @@ class AvenWindow : public CefWindowDelegate,
     kEdit,
     kEditSpace,
     kCreateMenu,
+    kNewPrivateWindow,
     kSettings,
     kArchive
   };
@@ -3638,7 +3651,7 @@ class AvenWindow : public CefWindowDelegate,
       RequestQuickViewClose();
       return;
     }
-    if (child_ || process_->HasChildren())
+    if (child_ || process_->HasSiblingWindows())
       process_->CloseRegularWindow(*this);
   }
 #endif
@@ -3651,7 +3664,7 @@ class AvenWindow : public CefWindowDelegate,
       RequestQuickViewClose();
       return;
     }
-    if (child_ || process_->HasChildren()) {
+    if (child_ || process_->HasSiblingWindows()) {
       closing_ = false;
       CloseSiblingWindow();
       return;
@@ -4451,6 +4464,8 @@ class AvenWindow : public CefWindowDelegate,
     if (tab_id.empty()) {
       add("New Tab",
           {WorkspaceButtonType::kNewTab, WorkspaceAction::kAddTab, {}, {}});
+      add("New Private Window", {WorkspaceButtonType::kNewPrivateWindow,
+                                 WorkspaceAction::kAddTab, {}, {}});
       add("New Space",
           {WorkspaceButtonType::kEdit, WorkspaceAction::kAddSpace, {}, {}});
       for (const auto& row : workspace_sidebar_.rows) {
@@ -4579,6 +4594,8 @@ class AvenWindow : public CefWindowDelegate,
         recent_tabs_.session ||
         (child_ && action.type != WorkspaceButtonType::kSelectTab &&
          action.type != WorkspaceButtonType::kNewTab &&
+         action.type != WorkspaceButtonType::kNewPrivateWindow &&
+         action.type != WorkspaceButtonType::kCreateMenu &&
          action.type != WorkspaceButtonType::kMenu &&
          action.type != WorkspaceButtonType::kShowTabInWindow &&
          !(action.type == WorkspaceButtonType::kApply &&
@@ -4588,6 +4605,9 @@ class AvenWindow : public CefWindowDelegate,
     switch (action.type) {
       case WorkspaceButtonType::kNewTab:
         Run(kNew);
+        return;
+      case WorkspaceButtonType::kNewPrivateWindow:
+        Run(kNewPrivateWindow);
         return;
       case WorkspaceButtonType::kAddSplit:
         Run(kAddSplit);
@@ -5827,6 +5847,11 @@ class AvenWindow : public CefWindowDelegate,
         ShowWorkspaceStatus("Could not open another window.");
       return;
     }
+    if (action == kNewPrivateWindow) {
+      if (workspace_)
+        process_->OpenPrivate(*this);
+      return;
+    }
     if (child_ && (action == kSettings || action == kAddSplit ||
                    action == kToggleSidebar || action == kSwapSidebarSide)) {
       return;
@@ -6337,6 +6362,72 @@ void BrowserProcess::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
 }
 
 #ifdef AVEN_CORE_BRIDGE
+void BrowserProcess::OpenPrivate(AvenWindow& source) {
+  if (private_window_) {
+    private_window_->Activate();
+    return;
+  }
+  const auto switches = CefCommandLine::GetGlobalCommandLine();
+  if (switches->HasSwitch("single-process") ||
+      switches->HasSwitch("remote-debugging-port") ||
+      switches->HasSwitch("remote-debugging-pipe") ||
+      switches->HasSwitch("auto-open-devtools-for-tabs")) {
+    source.ShowWorkspaceStatus(
+        "Private browsing is unavailable with the current browser flags.");
+    return;
+  }
+  const auto* space = source.workspace_sidebar_.selected_space();
+  if (!space || space->profile_id != default_profile_) {
+    source.ShowWorkspaceStatus(
+        "Private browsing is available from the default profile only.");
+    return;
+  }
+  if (source.closing_ || source.unload_callback_ || !source.quick_view_.id.empty())
+    return;
+  auto session =
+      workspace->NewPrivateWindow(source.child_ ? &*source.child_ : nullptr);
+  if (!session || session.parent_profile_id() != default_profile_) {
+    source.ShowWorkspaceStatus("Could not start a private browsing session.");
+    return;
+  }
+  private_window_ = new PrivateBrowserWindow(
+      std::move(session),
+      base::BindOnce(&BrowserProcess::VerifyPrivateContext,
+                     CefRefPtr<BrowserProcess>(this)),
+      base::BindOnce(
+          [](CefRefPtr<BrowserProcess> process, CefRefPtr<AvenWindow> source,
+             std::string error) {
+            process->private_window_ = nullptr;
+            process->RestoreParkedPrimary();
+            if (!error.empty() && source->window_)
+              source->ShowWorkspaceStatus(error);
+          },
+          CefRefPtr<BrowserProcess>(this), CefRefPtr<AvenWindow>(&source)));
+  const auto starting = private_window_;
+  starting->Start();
+}
+
+bool BrowserProcess::VerifyPrivateContext(
+    CefRefPtr<CefRequestContext> context) const {
+  const auto regular_default = profiles.Find(default_profile_);
+  if (!regular_default)
+    return false;
+  const auto separated = [&](CefRefPtr<CefRequestContext> regular) {
+    return !regular || (!context->IsSame(regular) &&
+                        !context->IsSharingWith(regular) &&
+                        !regular->IsSharingWith(context));
+  };
+  if (!separated(regular_default))
+    return false;
+  for (const auto& row : workspace->rows()) {
+    if (row.kind == WorkspaceRowKind::kProfile &&
+        !separated(profiles.Find(row.id))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool BrowserProcess::OpenChild(AvenWindow& source, const std::string& tab_id) {
   if (children_.size() >= 32 || source.closing_ || source.unload_callback_ ||
       !source.quick_view_.id.empty()) {
@@ -6391,23 +6482,31 @@ void BrowserProcess::WindowDestroyed(AvenWindow& host) {
   }
   if (!primary_hidden_ && children_.empty() && primary_ && primary_->window_)
     primary_->RenderWorkspace();
-  if (primary_hidden_ && children_.empty() && primary_ && primary_->window_) {
-    primary_hidden_ = false;
-    CefPostTask(TID_UI, base::BindOnce(
-                            [](CefRefPtr<AvenWindow> root) {
-                              if (root->window_) {
-                                root->RenderWorkspace();
-                                root->SetPrimaryParked(false);
-                                root->window_->Show();
-                                root->window_->Activate();
-                              }
-                            },
-                            CefRefPtr<AvenWindow>(primary_)));
-  }
+  RestoreParkedPrimary();
+}
+
+void BrowserProcess::RestoreParkedPrimary() {
+  if (!primary_hidden_ || HasSiblingWindows() || !primary_ || !primary_->window_)
+    return;
+  primary_hidden_ = false;
+  CefPostTask(TID_UI, base::BindOnce(
+                          [](CefRefPtr<AvenWindow> root) {
+                            if (root->window_ && !root->process_->primary_hidden_) {
+                              root->RenderWorkspace();
+                              root->SetPrimaryParked(false);
+                              root->window_->Show();
+                              root->window_->Activate();
+                            }
+                          },
+                          CefRefPtr<AvenWindow>(primary_)));
 }
 
 bool BrowserProcess::HasChildren() const {
   return !children_.empty();
+}
+
+bool BrowserProcess::HasSiblingWindows() const {
+  return HasChildren() || private_window_;
 }
 
 void BrowserProcess::MovePage(Tab& tab, AvenWindow& target) {
