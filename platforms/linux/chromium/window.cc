@@ -50,6 +50,7 @@
 #include "ui/events/event_handler.h"
 #include "ui/events/event_target.h"
 #include "ui/gfx/animation/animation.h"
+#include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/image/image_skia.h"
@@ -658,6 +659,7 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   sidebar_ = browsing_->AddChildView(std::make_unique<views::View>());
   sidebar_->SetPaintToLayer();
   sidebar_->SetBackground(views::CreateSolidBackground(ui::kColorSysSurface));
+  sidebar_->GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
   sidebar_->GetViewAccessibility().SetName(u"Sidebar");
 
   toggle_sidebar_ =
@@ -707,10 +709,17 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
                       base::Unretained(this)));
   close_->GetViewAccessibility().SetName(u"Close Window");
   close_->SetTooltipText(u"Close Window");
+  for (auto* icon : {toggle_sidebar_.get(), back_.get(), forward_.get(),
+                     reload_.get(), minimize_.get(), maximize_.get(),
+                     close_.get()}) {
+    icon->SetCustomPadding(gfx::Insets::VH(0, 2));
+  }
 
-  scroll_ = sidebar_->AddChildView(std::make_unique<views::ScrollView>());
+  scroll_ = sidebar_->AddChildView(std::make_unique<views::ScrollView>(
+      views::ScrollView::ScrollWithLayers::kEnabled));
   scroll_->SetHorizontalScrollBarMode(
       views::ScrollView::ScrollBarMode::kDisabled);
+  scroll_->SetUseContentsPreferredSize(true);
   rows_ = scroll_->SetContents(std::make_unique<views::View>());
   rows_->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical, gfx::Insets(), 2));
@@ -758,6 +767,7 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   find_bar_->layer()->SetFillsBoundsOpaquely(false);
   find_bar_->SetBackground(
       views::CreateRoundedRectBackground(ui::kColorBubbleBackground, 12));
+  find_bar_->GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
   find_bar_->GetViewAccessibility().SetName(u"Find in page");
   auto* find_layout =
       find_bar_->SetLayoutManager(std::make_unique<views::BoxLayout>(
@@ -790,6 +800,7 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
     control->GetViewAccessibility().SetName(label);
     control->SetTooltipText(label);
     control->SetPreferredSize(gfx::Size(24, 24));
+    control->SetCustomPadding(gfx::Insets::VH(0, 2));
   }
   find_bar_->SetVisible(false);
   browsing_->ReorderChildView(sidebar_, browsing_->children().size() - 1);
@@ -817,9 +828,11 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   command_provider_->SetEnabledColor(ui::kColorLabelForegroundSecondary);
   command_provider_->SetElideBehavior(gfx::ELIDE_TAIL);
   command_provider_->SetVisible(false);
-  command_scroll_ = panel_->AddChildView(std::make_unique<views::ScrollView>());
+  command_scroll_ = panel_->AddChildView(std::make_unique<views::ScrollView>(
+      views::ScrollView::ScrollWithLayers::kEnabled));
   command_scroll_->SetHorizontalScrollBarMode(
       views::ScrollView::ScrollBarMode::kDisabled);
+  command_scroll_->SetUseContentsPreferredSize(true);
   command_rows_ = command_scroll_->SetContents(std::make_unique<views::View>());
   auto* command_layout =
       command_rows_->SetLayoutManager(std::make_unique<views::BoxLayout>(
@@ -1199,7 +1212,9 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups) {
   for (auto& row : existing) {
     if (row.row) {
       row.row->SetVisible(false);
-      rows_->RemoveChildViewT(row.row.get());
+      // Keep the native row alive until its recorded view pointers are cleared.
+      auto retired = rows_->RemoveChildViewT(row.row.get());
+      row = {};
     }
   }
   if (restore_sidebar_focus && !focus->GetFocusedView()) {
