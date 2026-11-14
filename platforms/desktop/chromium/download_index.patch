@@ -1,0 +1,24 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1682,6 +1682,21 @@
+     deps += [ "//chrome/browser/ui/webui/watermark" ]
+   }
+ 
++  if (is_linux || is_win) {
++    sources += [
++      "//aven_desktop/aven_download_repository_bridge.h",
++      "//aven_desktop/download_index.cc",
++      "//aven_desktop/download_index.h",
++    ]
++    deps += [
++      "//chrome/browser/download",
++      "//components/download/content/public",
++      "//components/download/public/common:public",
++      "//content/public/browser",
++      "//url",
++    ]
++  }
++
+   if (enable_compose) {
+     deps += [ "//chrome/browser/ui/webui/compose" ]
+   }

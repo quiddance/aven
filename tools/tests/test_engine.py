@@ -395,7 +395,13 @@ class UpdateVerificationTests(unittest.TestCase):
     def testSigningCertificateIsPartOfTheVerifiedInputs(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for name in ["Package.swift", "chromium/args.gn", "assets/aven-icon/fold/ivory.icns"]:
+            for name in [
+                "Package.swift",
+                "core/Sources/AvenCore/Workspace.swift",
+                "platforms/macos/Sources/AvenUI/AvenWindow.swift",
+                "platforms/macos/chromium/args.gn",
+                "assets/aven-icon/fold/ivory.icns",
+            ]:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"input")
@@ -419,12 +425,20 @@ class UpdateVerificationTests(unittest.TestCase):
                     self.assertEqual(native, engine.native_inputs(self.lock))
                     (root / "Package.swift").write_bytes(b"UI package change")
                     self.assertEqual(native, engine.native_inputs(self.lock))
+                    for name in (
+                        "core/Sources/AvenCore/Workspace.swift",
+                        "platforms/macos/Sources/AvenUI/AvenWindow.swift",
+                    ):
+                        previous = engine.inputs(self.lock)
+                        (root / name).write_bytes(b"source change")
+                        self.assertNotEqual(previous, engine.inputs(self.lock))
+                        self.assertEqual(native, engine.native_inputs(self.lock))
                     blocker = root / "chromium/adblock/Cargo.lock"
                     blocker.parent.mkdir(parents=True)
                     blocker.write_text("pinned blocker dependencies")
                     self.assertNotEqual(native, engine.native_inputs(self.lock))
                     native = engine.native_inputs(self.lock)
-                    (root / "chromium/args.gn").write_bytes(b"engine change")
+                    (root / "platforms/macos/chromium/args.gn").write_bytes(b"engine change")
                     self.assertNotEqual(native, engine.native_inputs(self.lock))
 
     def testInvalidOrUnpinnedUpstreamIsRejected(self):

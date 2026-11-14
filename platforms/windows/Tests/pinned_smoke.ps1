@@ -1,0 +1,439 @@
+param(
+    [string]$Executable,
+    [string]$Python = 'python.exe',
+    [string]$OutputRoot = (Join-Path $PSScriptRoot '..\..\..\.local\windows-e2e'),
+    [switch]$SelfTest
+)
+
+$ErrorActionPreference = 'Stop'
+$fixtureModule = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\linux\Tests\pinned_smoke.py')).ProviderPath
+if (!$SelfTest) {
+    $run = Join-Path $OutputRoot ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff') + '-pinned')
+    New-Item -ItemType Directory -Path $run | Out-Null
+}
+$temp = Join-Path ([IO.Path]::GetTempPath()) ('aven-pinned-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $temp | Out-Null
+$data = Join-Path $temp 'browser'
+New-Item -ItemType Directory -Path $data | Out-Null
+$workspace = Join-Path $data 'Default\Workspace.json'
+$report = [ordered]@{
+    status = 'unavailable'
+    executable = $Executable
+    os = [Environment]::OSVersion.Version.ToString()
+    checks = [Collections.Generic.List[string]]::new()
+}
+$browser = $fixture = $window = $null
+
+try {
+    if (!$SelfTest) {
+        if (!$Executable) { throw 'Pass the staged pinned chrome.exe with -Executable.' }
+        if (![Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or
+            [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+            throw 'Run from the signed-in Windows desktop using powershell.exe -STA.'
+        }
+        $exe = (Resolve-Path -LiteralPath $Executable).ProviderPath
+        if ($exe.StartsWith('\\') -or (Split-Path $exe -Leaf) -ine 'chrome.exe') {
+            throw 'Use the staged pinned chrome.exe on a local guest drive.'
+        }
+        $stage = Split-Path $exe
+        foreach ($name in @('AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')) {
+            if (!(Test-Path -LiteralPath (Join-Path $stage $name) -PathType Leaf)) { throw "Missing staged $name." }
+        }
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+        try {
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Expected a Windows PE executable.' }
+            $reader.BaseStream.Position = 0x3C
+            $reader.BaseStream.Position = $reader.ReadUInt32()
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xAA64) {
+                throw 'Expected a Windows ARM64 Chromium executable.'
+            }
+        } finally { $reader.Dispose() }
+        $report.executable = $exe
+        $report.executable_sha256 = (Get-FileHash -LiteralPath $exe).Hash
+    }
+    # Import only the platform-neutral loopback and seed functions.
+    $fixtureHost = Join-Path $temp 'fixture.py'
+    @'
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("pinned_fixture", sys.argv[1])
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+
+class ReportingFixture(fixture.Fixture):
+    def do_GET(self):
+        if self.path == "/smoke-results":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({
+                "requests": self.server.requests,
+                "loads": self.server.loads,
+                "events": self.server.events,
+            }).encode())
+        else:
+            super().do_GET()
+
+root = Path(sys.argv[2])
+with fixture.ThreadingHTTPServer(("127.0.0.1", 0), ReportingFixture) as server:
+    server.requests, server.events = [], []
+    server.loads = {key: [] for key in fixture.PAGES}
+    origin = fixture.origin_for(server)
+    spaces = fixture.seed_workspace(root / "browser", origin)
+    ready = root / "ready.tmp"
+    ready.write_text(json.dumps({"origin": origin, "spaces": spaces}), encoding="utf-8")
+    ready.replace(root / "ready.json")
+    server.serve_forever()
+'@ | Set-Content -LiteralPath $fixtureHost -Encoding ASCII
+
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
+    Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class AvenPinnedInput {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr window, EnumWindow callback, IntPtr value);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+    private delegate bool EnumWindow(IntPtr window, IntPtr value);
+    public static int Owner(IntPtr hwnd) {
+        int pid;
+        GetWindowThreadProcessId(hwnd, out pid);
+        return pid;
+    }
+    public static IntPtr[] ChromiumChildren(IntPtr window, int pid) {
+        var children = new List<IntPtr>();
+        EnumChildWindows(window, delegate(IntPtr child, IntPtr value) {
+            var name = new StringBuilder(128);
+            if (Owner(child) == pid && IsWindowVisible(child) &&
+                GetClassName(child, name, name.Capacity) > 0 &&
+                name.ToString().StartsWith("Chrome_", StringComparison.Ordinal)) {
+                children.Add(child);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return children.ToArray();
+    }
+}
+'@
+
+    function Wait-For([string]$Description, [scriptblock]$Check) {
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        do {
+            try { $result = & $Check } catch [Windows.Automation.ElementNotAvailableException] { $result = $null }
+            if ($result) { return $result }
+            Start-Sleep -Milliseconds 120
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw "Timed out waiting for $Description."
+    }
+
+    function Property($ID, $Value) {
+        [Windows.Automation.PropertyCondition]::new($ID, $Value)
+    }
+
+    function Find-Named($Root, [string]$Name, $Type) {
+        $query = [Windows.Automation.AndCondition]::new(
+            (Property ([Windows.Automation.AutomationElement]::NameProperty) $Name),
+            (Property ([Windows.Automation.AutomationElement]::ControlTypeProperty) $Type))
+        $Root.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)
+    }
+
+    function UIA-Item([string]$Name, $Type) {
+        Wait-For $Name {
+            $item = Find-Named $script:window $Name $Type
+            if ($item -and !$item.Current.IsOffscreen) { return $item }
+            $hwnd = [IntPtr]$script:window.Current.NativeWindowHandle
+            foreach ($child in [AvenPinnedInput]::ChromiumChildren($hwnd, $script:browser.Id)) {
+                $root = [Windows.Automation.AutomationElement]::FromHandle($child)
+                $item = Find-Named $root $Name $Type
+                if ($item -and !$item.Current.IsOffscreen) { return $item }
+            }
+        }
+    }
+
+    function Invoke-Item([string]$Name, $Type) {
+        $item = UIA-Item $Name $Type
+        $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+
+    function Press([string]$Keys) {
+        if ($script:browser.HasExited -or
+            [AvenPinnedInput]::Owner([AvenPinnedInput]::GetForegroundWindow()) -ne $script:browser.Id) {
+            throw 'The fixture browser does not own foreground input.'
+        }
+        [Windows.Forms.SendKeys]::SendWait($Keys)
+    }
+
+    function Field-Value($Item) {
+        $Item.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    }
+
+    function Edit([string]$Name, [string]$Value) {
+        $item = UIA-Item $Name ([Windows.Automation.ControlType]::Edit)
+        $item.SetFocus()
+        Wait-For "$Name focus" { $item.Current.HasKeyboardFocus } | Out-Null
+        Press '^a'
+        Press $Value
+        Wait-For "$Name entered text" { (Field-Value $item) -ceq $Value } | Out-Null
+    }
+
+    function Start-Browser {
+        $options = @('--aven-desktop', '--aven-desktop-swift', '--force-renderer-accessibility',
+            '--enable-logging', '--lang=en-US', ('--user-data-dir="' + $data + '"'),
+            ('--log-file="' + (Join-Path $temp 'chrome_debug.log') + '"'))
+        $script:browser = Start-Process -FilePath $exe -ArgumentList $options -WorkingDirectory $stage -PassThru
+        $root = [Windows.Automation.AutomationElement]::RootElement
+        $script:window = Wait-For 'a visible pinned AvenWinUIHost window' {
+            if ($script:browser.HasExited) { throw "Pinned Chromium exited ($($script:browser.ExitCode))." }
+            $matching = $root.FindAll([Windows.Automation.TreeScope]::Children,
+                (Property ([Windows.Automation.AutomationElement]::ProcessIdProperty) $script:browser.Id))
+            foreach ($item in $matching) {
+                $handle = [IntPtr]$item.Current.NativeWindowHandle
+                if ($item.Current.Name -eq 'Aven' -and !$item.Current.IsOffscreen -and
+                    [AvenPinnedInput]::Owner($handle) -eq $script:browser.Id) { return $item }
+            }
+        }
+        $hwnd = [IntPtr]$script:window.Current.NativeWindowHandle
+        [AvenPinnedInput]::SetForegroundWindow($hwnd) | Out-Null
+        Wait-For 'foreground fixture browser' {
+            [AvenPinnedInput]::GetForegroundWindow() -eq $hwnd -and [AvenPinnedInput]::Owner($hwnd) -eq $script:browser.Id
+        } | Out-Null
+    }
+
+    function Request-Close {
+        $hwnd = [IntPtr]$script:window.Current.NativeWindowHandle
+        if ($script:browser.HasExited -or [AvenPinnedInput]::Owner($hwnd) -ne $script:browser.Id -or
+            ![AvenPinnedInput]::PostMessage($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+            throw 'Could not request close for the fixture window.'
+        }
+    }
+
+    function Unload-Prompt([string]$Label) {
+        $names = [Collections.Generic.HashSet[string]]::new()
+        try {
+            $item = Wait-For "active Chromium Leave site? / $Label" {
+                $foreground = [AvenPinnedInput]::GetForegroundWindow()
+                if ([AvenPinnedInput]::Owner($foreground) -ne $script:browser.Id) { return }
+                $dialog = [Windows.Automation.AutomationElement]::FromHandle($foreground)
+                $names.Add($dialog.Current.Name) | Out-Null
+                if ($dialog.Current.Name -eq 'Leave site?') {
+                    Find-Named $dialog $Label ([Windows.Automation.ControlType]::Button)
+                }
+            }
+        } catch { throw "$_. Active fixture window titles: $($names -join ', ')." }
+        $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+
+    function Fixture-State {
+        Invoke-RestMethod -UseBasicParsing -Uri ($script:seed.origin + '/smoke-results') -TimeoutSec 2
+    }
+
+    function Saved-Workspace { Get-Content -LiteralPath $workspace -Raw | ConvertFrom-Json }
+
+    function Show-Space([string]$Key, [int]$Ordinal, [string]$CurrentField) {
+        # The pinned Chromium page handles this shortcut independently of the Island.
+        $page = UIA-Item $CurrentField ([Windows.Automation.ControlType]::Edit)
+        $page.SetFocus()
+        Wait-For "$CurrentField focus" { $page.Current.HasKeyboardFocus } | Out-Null
+        Press "%$Ordinal"
+        Wait-For "$Key committed Space" { (Saved-Workspace).selectedSpaceID -eq $script:seed.spaces.$Key.id } | Out-Null
+        UIA-Item "$($script:seed.spaces.$Key.name) field" ([Windows.Automation.ControlType]::Edit) | Out-Null
+    }
+
+    function Marker([string]$Key, [string]$Value) {
+        Wait-For "$Key cookie and localStorage marker $Value" {
+            $state = Fixture-State
+            $loads = @($state.loads.$Key)
+            $loads.Count -and $state.events -ccontains "/event/storage/$Key/$($loads[-1])/$Value|$Value"
+        } | Out-Null
+    }
+
+    function Process-Roles {
+        $id = $script:browser.Id
+        $native = Get-CimInstance Win32_Process -Filter "ProcessId = $id"
+        $dataFlag = '(?:^|\s)"?--user-data-dir="?' + [regex]::Escape($data) + '"?(?:\s|$)'
+        if (!$native -or $native.ExecutablePath -ine $exe -or
+            $native.CommandLine -notmatch '(?:^|\s)--aven-desktop(?:\s|$)' -or
+            $native.CommandLine -notmatch '(?:^|\s)--aven-desktop-swift(?:\s|$)' -or
+            $native.CommandLine -notmatch $dataFlag -or $native.CommandLine -match '(?:^|\s)--type=') {
+            throw 'The fixture PID is not the expected pinned browser.'
+        }
+        $modules = @($script:browser.Modules | ForEach-Object FileName)
+        if ($modules -inotcontains (Join-Path $stage 'AvenCoreDesktopBridge.dll') -or
+            $modules -inotcontains (Join-Path $stage 'AvenWinUI.dll')) {
+            throw 'Could not verify app-local browser module mappings.'
+        }
+        $all = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'")
+        $owned = [Collections.Generic.HashSet[int]]::new()
+        $owned.Add($id) | Out-Null
+        $roles = @([pscustomobject]@{ pid = $id; role = 'browser'; created = $native.CreationDate })
+        do {
+            $previous = $owned.Count
+            foreach ($proc in $all) {
+                if ($proc.ExecutablePath -ine $exe -or !$owned.Contains([int]$proc.ParentProcessId) -or
+                    $proc.CreationDate -lt $native.CreationDate -or !$owned.Add([int]$proc.ProcessId)) { continue }
+                $role = if ($proc.CommandLine -match '(?:^|\s)--type=([^\s"]+)') { $Matches[1] } else { 'other' }
+                $roles += [pscustomobject]@{ pid = $proc.ProcessId; role = $role; created = $proc.CreationDate }
+            }
+        } while ($owned.Count -ne $previous)
+        if ($roles.role -notcontains 'renderer') { throw 'No fixture-owned renderer process was found.' }
+        $report.browser_modules = @($modules | Where-Object { (Split-Path $_ -Leaf) -in @(
+            'AvenCoreDesktopBridge.dll', 'AvenWinUI.dll') })
+        $roles
+    }
+
+    $pythonPath = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
+    $fixtureArgs = @('"' + $fixtureHost + '"', '"' + $fixtureModule + '"', '"' + $temp + '"')
+    $fixture = Start-Process -FilePath $pythonPath -ArgumentList $fixtureArgs -WorkingDirectory $temp -PassThru
+    $script:seed = Wait-For 'loopback fixture to generate the private Workspace' {
+        if ($fixture.HasExited) { throw "Fixture process exited ($($fixture.ExitCode))." }
+        $ready = Join-Path $temp 'ready.json'
+        if (Test-Path -LiteralPath $ready) { Get-Content -LiteralPath $ready -Raw | ConvertFrom-Json }
+    }
+    if ($SelfTest) {
+        $saved = Saved-Workspace
+        if ($saved.spaces.Count -ne 3 -or $saved.profiles.Count -ne 2 -or
+            $saved.selectedSpaceID -ne $script:seed.spaces.personal.id -or
+            $script:seed.spaces.personal.profileID -eq $script:seed.spaces.work.profileID -or
+            $script:seed.spaces.shared.profileID -ne $script:seed.spaces.work.profileID -or
+            $saved.websiteProfiles.localhost -ne $script:seed.spaces.work.profileID) {
+            throw 'The pinned Windows fixture seed is invalid.'
+        }
+        foreach ($key in @('personal', 'shared', 'work')) {
+            $page = Invoke-WebRequest -UseBasicParsing -Uri ($script:seed.origin + '/' + $key) -TimeoutSec 2
+            if (!$page.Content.Contains($script:seed.spaces.$key.name)) { throw "Missing $key fixture page." }
+        }
+        $state = Fixture-State
+        if (@($state.requests).Count -ne 3 -or @($state.loads.personal).Count -ne 1) {
+            throw 'The live fixture report did not record the three test requests.'
+        }
+        Write-Output 'Windows loopback helper, Workspace seed, and request reporting passed without launching Chromium.'
+        return
+    }
+    Start-Browser
+    $personal = 'Personal Draft field'
+    $work = 'Work Draft field'
+    $shared = 'Shared Work field'
+    $editType = [Windows.Automation.ControlType]::Edit
+    $buttonType = [Windows.Automation.ControlType]::Button
+    Marker personal empty
+    Invoke-Item 'Save Personal marker' $buttonType
+    Marker personal Personal
+    Show-Space work 2 $personal
+    Marker work empty
+    Invoke-Item 'Save Work marker' $buttonType
+    Marker work Work
+    Show-Space shared 3 $work
+    Marker shared Work
+    Show-Space personal 1 $shared
+    Edit $personal 'older draft'
+    Press '^l'
+    $command = UIA-Item 'Search or Enter URL' $editType
+    Wait-For 'command field keyboard focus' { $command.Current.HasKeyboardFocus } | Out-Null
+    Press '{ESC}'
+    Wait-For 'live page focus after Escape' { (UIA-Item $personal $editType).Current.HasKeyboardFocus } | Out-Null
+    Show-Space work 2 $personal
+    Edit $work 'newer draft'
+    $report.processes = @(Process-Roles)
+    $before = [IO.File]::ReadAllText($workspace)
+    $pages = Fixture-State
+    $newer = $pages.loads.work[-1]
+    $older = $pages.loads.personal[-1]
+    $newerCheck = "/event/check/work/$newer/"
+    $olderCheck = "/event/check/personal/$older/"
+
+    Request-Close
+    Wait-For 'the newer page unload check' { (Fixture-State).events -ccontains $newerCheck } | Out-Null
+    if ((Fixture-State).events -ccontains $olderCheck) { throw 'The hidden page checked out of order.' }
+    Unload-Prompt Leave
+    Wait-For 'the older page unload check' { (Fixture-State).events -ccontains $olderCheck } | Out-Null
+    Unload-Prompt Cancel
+    Wait-For 'browser after late veto' {
+        [AvenPinnedInput]::GetForegroundWindow() -eq [IntPtr]$script:window.Current.NativeWindowHandle
+    } | Out-Null
+    $after = Fixture-State
+    if ([IO.File]::ReadAllText($workspace) -cne $before -or
+        $after.events -ccontains "/event/retired/work/$newer/" -or
+        $after.events -ccontains "/event/retired/personal/$older/") {
+        throw 'The late veto altered the Workspace or retired a live page.'
+    }
+    if ((Field-Value (UIA-Item $work $editType)) -cne 'newer draft') { throw 'The newer draft did not survive.' }
+    Show-Space personal 1 $work
+    if ((Field-Value (UIA-Item $personal $editType)) -cne 'older draft') { throw 'The older draft did not survive.' }
+    Show-Space work 2 $personal
+    $loads = (Fixture-State).loads
+    foreach ($key in @('personal', 'shared', 'work')) {
+        if (($loads.$key -join ',') -cne ($pages.loads.$key -join ',')) { throw "$key reloaded during Space navigation." }
+    }
+    $report.checks.Add('Command focus, isolated profiles, same-profile sharing, and both drafts retained after a late veto.')
+
+    Request-Close
+    foreach ($check in @($newerCheck, $olderCheck)) {
+        Wait-For 'the repeated unload check' { @((Fixture-State).events | Where-Object { $_ -ceq $check }).Count -ge 2 } | Out-Null
+        Unload-Prompt Leave
+    }
+    if (!$script:browser.WaitForExit(15000) -or $script:browser.ExitCode -ne 0) { throw 'Pinned browser did not quit cleanly.' }
+    foreach ($proc in $report.processes) {
+        $remaining = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.pid)"
+        if ($remaining -and $remaining.CreationDate -eq $proc.created) { throw "Fixture process $($proc.pid) remained." }
+    }
+    Start-Browser
+    Marker work Work
+    $saved = Saved-Workspace
+    foreach ($key in @('personal', 'shared', 'work')) {
+        $space = @($saved.spaces | Where-Object { $_.id -eq $script:seed.spaces.$key.id })
+        if ($space.Count -ne 1 -or $space[0].selectedTabID -ne $script:seed.spaces.$key.selectedTabID) {
+            throw "$key tab identity was not restored."
+        }
+    }
+    if ($saved.selectedSpaceID -ne $script:seed.spaces.work.id) { throw 'Work selection was not restored.' }
+    Show-Space personal 1 $work
+    Marker personal Personal
+    $local = $script:seed.origin.Replace('127.0.0.1', 'localhost')
+    Press '^t'
+    Edit 'Search or Enter URL' ($local + '/must-not-reach')
+    Press '{ENTER}'
+    UIA-Item 'Search or Enter URL' $editType | Out-Null
+    Press '{ESC}'
+    Show-Space work 2 $personal
+    Press '^t'
+    Edit 'Search or Enter URL' ($local + '/allowed')
+    Press '{ENTER}'
+    Wait-For 'allowed profile fixture request' { (Fixture-State).requests -ccontains '/allowed' } | Out-Null
+    if ((Fixture-State).requests -ccontains '/must-not-reach') {
+        throw 'The wrong-profile command made a request.'
+    }
+    Request-Close
+    if (!$script:browser.WaitForExit(15000) -or $script:browser.ExitCode -ne 0) { throw 'Relaunched browser did not quit cleanly.' }
+    $report.checks.Add('Approved close ended the browser and children. Relaunch restored IDs and markers, and the direct profile gate blocked the wrong request.')
+    $report.status = 'passed'
+} catch {
+    $report.error = $_.Exception.Message
+    throw
+} finally {
+    if ($fixture -and !$fixture.HasExited) {
+        if ($script:seed) {
+            try { $report.fixture = Fixture-State } catch { $report.fixture_error = $_.Exception.Message }
+        }
+        $fixture.Kill()
+    }
+    if ($browser -and !$browser.HasExited) {
+        # The retained Process handle identifies only the browser this run created.
+        $browser.Kill()
+        $browser.WaitForExit(5000) | Out-Null
+    }
+    $log = Join-Path $temp 'chrome_debug.log'
+    if (Test-Path -LiteralPath $log) { Copy-Item -LiteralPath $log -Destination $run }
+    if (!$SelfTest) {
+        $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $run 'result.json') -Encoding UTF8
+    }
+    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}

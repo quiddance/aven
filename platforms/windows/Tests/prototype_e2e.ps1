@@ -1,0 +1,2692 @@
+param(
+    [Parameter(Mandatory)][string]$Executable,
+    [string]$OutputRoot = (Join-Path $PSScriptRoot '..\..\..\.local\windows-e2e'),
+    [switch]$TestHoverClose,
+    [switch]$TestWorkspace,
+    [switch]$TestRankedCommands,
+    [switch]$TestLiveOverlay,
+    [switch]$TestSpaceStyle,
+    [switch]$TestProfiles,
+    [switch]$TestNavigationShortcuts,
+    [switch]$ProfilesOnly,
+    [switch]$FindOnly,
+    [switch]$ShortcutsOnly,
+    [switch]$DownloadsOnly,
+    [switch]$SplitOnly,
+    [switch]$OverlayMotionOnly,
+    [switch]$SplitCommandOnly,
+    [switch]$SpaceEditorOnly,
+    [switch]$QuickViewOnly,
+    [switch]$TestQuickViewPromotion,
+    [switch]$TestQuickViewRail,
+    [switch]$RecentTabsOnly,
+    [switch]$SettingsOnly,
+    [switch]$SettingsAutomationOnly,
+    [switch]$ArchiveOnly,
+    [switch]$ArchiveAutomationOnly,
+    [switch]$UseDefaultRendererAccessibility
+)
+
+$ErrorActionPreference = 'Stop'
+$exe = (Resolve-Path -LiteralPath $Executable).Path
+$run = Join-Path $OutputRoot ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
+New-Item -ItemType Directory -Path $run -Force | Out-Null
+$profile = Join-Path ([IO.Path]::GetTempPath()) ('aven-e2e-' + [Guid]::NewGuid())
+$report = [ordered]@{
+    executable = $exe
+    os = [Environment]::OSVersion.Version.ToString()
+    architecture = $env:PROCESSOR_ARCHITECTURE
+    started_utc = [DateTime]::UtcNow.ToString('o')
+    status = 'failed'
+    checks = [Collections.Generic.List[string]]::new()
+    hover_close_enabled = $TestHoverClose.IsPresent
+    workspace_enabled = $TestWorkspace.IsPresent
+    ranked_commands_enabled = $TestRankedCommands.IsPresent
+    live_overlay_enabled = $TestLiveOverlay.IsPresent
+    space_style_enabled = $TestSpaceStyle.IsPresent -or $SpaceEditorOnly.IsPresent
+    profiles_enabled = $TestProfiles.IsPresent -or $ProfilesOnly.IsPresent
+    navigation_shortcuts_enabled = $TestNavigationShortcuts.IsPresent -or $ShortcutsOnly.IsPresent
+    find_enabled = $FindOnly.IsPresent
+    downloads_enabled = $DownloadsOnly.IsPresent
+    split_enabled = $SplitOnly.IsPresent
+    overlay_motion_diagnostic = $OverlayMotionOnly.IsPresent
+    split_command_enabled = $SplitCommandOnly.IsPresent
+    quick_view_enabled = $QuickViewOnly.IsPresent
+    quick_view_rail_enabled = $TestQuickViewRail.IsPresent
+    quick_view_promotion_enabled = $TestQuickViewPromotion.IsPresent
+    recent_tabs_enabled = $RecentTabsOnly.IsPresent
+    settings_enabled = $SettingsOnly.IsPresent
+    settings_automation_only = $SettingsAutomationOnly.IsPresent
+    archive_enabled = $ArchiveOnly.IsPresent
+    archive_automation_only = $ArchiveAutomationOnly.IsPresent
+    default_renderer_accessibility = $UseDefaultRendererAccessibility.IsPresent
+}
+$process = $null
+$fixture = $null
+$window = $null
+$exitCode = 1
+
+try {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+    Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+public sealed class AvenTestDesktop : IDisposable {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint first, uint second, bool attach);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumWindow callback, IntPtr value);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern bool GetPhysicalCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rectangle rect);
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flag);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Point {
+        public int X;
+        public int Y;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rectangle { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo {
+        public uint Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Rectangle CaretBounds;
+    }
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, ref Point point);
+    [DllImport("user32.dll", SetLastError=true)] private static extern uint SendInput(uint count, NativeInput[] inputs, int size);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    private delegate bool EnumWindow(IntPtr window, IntPtr value);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeInput { public uint Type; public InputData Data; }
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputData {
+        [FieldOffset(0)] public NativeMouseInput Mouse;
+        [FieldOffset(0)] public NativeKeyboardInput Keyboard;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeMouseInput {
+        public int X, Y;
+        public uint Data, Flags, Time;
+        public UIntPtr Extra;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeKeyboardInput {
+        public ushort Key, Scan;
+        public uint Flags, Time;
+        public UIntPtr Extra;
+    }
+    private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+    private readonly ConcurrentDictionary<string, int> requests = new ConcurrentDictionary<string, int>();
+    private readonly ConcurrentDictionary<string, string> markers = new ConcurrentDictionary<string, string>();
+
+    public AvenTestDesktop() {
+        listener.Start();
+        Task.Run((Action)Serve);
+    }
+
+    public int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
+    public int RequestCount(string path) { int count; return requests.TryGetValue(path, out count) ? count : 0; }
+    public void ClearStorageMarkers() { markers.Clear(); }
+    public string StorageMarker(string tag) { string value; return markers.TryGetValue(tag, out value) ? value : null; }
+
+    public static void Click() {
+        PressPointer();
+        ReleasePointer();
+    }
+
+    public static void ShiftClick() {
+        var inputs = new[] {
+            new NativeInput { Type = 1, Data = new InputData { Keyboard = new NativeKeyboardInput { Key = 0xA0 } } },
+            new NativeInput { Data = new InputData { Mouse = new NativeMouseInput { Flags = 2 } } },
+            new NativeInput { Data = new InputData { Mouse = new NativeMouseInput { Flags = 4 } } },
+            new NativeInput { Type = 1, Data = new InputData { Keyboard = new NativeKeyboardInput { Key = 0xA0, Flags = 2 } } },
+        };
+        var size = Marshal.SizeOf(typeof(NativeInput));
+        var sent = SendInput((uint)inputs.Length, inputs, size);
+        if (sent != inputs.Length) {
+            var error = Marshal.GetLastWin32Error();
+            if (sent > 0) SendInput(1, new[] { inputs[3] }, size);
+            throw new InvalidOperationException("Only " + sent + " Shift-click events were sent. Error " + error);
+        }
+    }
+
+    public static bool ShiftDown() { return (GetAsyncKeyState(0x10) & 0x8000) != 0; }
+
+    public static void HoldShift(bool down) {
+        if (SendInput(1, new[] { KeyInput(0xA0, !down) }, Marshal.SizeOf(typeof(NativeInput))) != 1)
+            throw new InvalidOperationException("Could not change Shift key state.");
+    }
+
+    public static void HoldControl(bool down) {
+        var input = new NativeInput { Type = 1, Data = new InputData {
+            Keyboard = new NativeKeyboardInput { Key = 0xA2, Flags = down ? 0u : 2u },
+        } };
+        if (SendInput(1, new[] { input }, Marshal.SizeOf(typeof(NativeInput))) != 1)
+            throw new InvalidOperationException("Could not change Control key state.");
+    }
+
+    public static bool ControlDown() { return (GetAsyncKeyState(0x11) & 0x8000) != 0; }
+
+    public static void RecentKey(ushort key, bool shift) {
+        var input = new List<NativeInput>();
+        if (shift) input.Add(KeyInput(0xA0, false));
+        input.Add(KeyInput(key, false));
+        input.Add(KeyInput(key, true));
+        if (shift) input.Add(KeyInput(0xA0, true));
+        if (SendInput((uint)input.Count, input.ToArray(), Marshal.SizeOf(typeof(NativeInput))) != input.Count)
+            throw new InvalidOperationException("Could not send the switcher input.");
+    }
+
+    private static NativeInput KeyInput(ushort key, bool up) {
+        return new NativeInput { Type = 1, Data = new InputData {
+            Keyboard = new NativeKeyboardInput { Key = key, Flags = up ? 2u : 0u },
+        } };
+    }
+
+    public static void PressPointer() { mouse_event(2, 0, 0, 0, UIntPtr.Zero); }
+    public static void ReleasePointer() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+    public static void RightClick() {
+        mouse_event(8, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(16, 0, 0, 0, UIntPtr.Zero);
+    }
+
+    public static bool FocusWindow(IntPtr window, uint expectedProcess) {
+        uint owner;
+        GetWindowThreadProcessId(window, out owner);
+        if (owner != expectedProcess) return false;
+        uint foregroundOwner;
+        uint active = GetWindowThreadProcessId(GetForegroundWindow(), out foregroundOwner);
+        uint caller = GetCurrentThreadId();
+        bool attached = active != 0 && active != caller && AttachThreadInput(caller, active, true);
+        try { return SetForegroundWindow(window); }
+        finally { if (attached) AttachThreadInput(caller, active, false); }
+    }
+
+    public static bool OwnsForeground(uint expectedProcess) {
+        return ForegroundProcess() == expectedProcess;
+    }
+
+    public static bool OwnsExactForeground(IntPtr window, uint expectedProcess) {
+        uint owner;
+        return GetForegroundWindow() == window &&
+            GetWindowThreadProcessId(window, out owner) != 0 && owner == expectedProcess;
+    }
+
+    public static IntPtr QuickViewRoot(IntPtr main, int x, int y, uint expectedProcess) {
+        var root = GetAncestor(WindowFromPoint(new Point { X = x, Y = y }), 2);
+        uint owner;
+        var name = new StringBuilder(128);
+        return root != IntPtr.Zero && root != main && GetWindow(root, 4) == main &&
+            GetWindowThreadProcessId(root, out owner) != 0 && owner == expectedProcess &&
+            GetClassName(root, name, name.Capacity) != 0 && name.ToString() == "AvenQuickView"
+            ? root : IntPtr.Zero;
+    }
+
+    public static bool QuickViewOwnsControl(IntPtr preview, int x, int y, uint expectedProcess) {
+        var child = WindowFromPoint(new Point { X = x, Y = y });
+        uint owner;
+        while (child != IntPtr.Zero &&
+            GetWindowThreadProcessId(child, out owner) != 0 && owner == expectedProcess) {
+            var parent = GetParent(child);
+            if (parent == preview) {
+                var name = new StringBuilder(128);
+                GetClassName(child, name, name.Capacity);
+                return name.ToString() == "Microsoft.UI.Content.DesktopChildSiteBridge";
+            }
+            child = parent;
+        }
+        return false;
+    }
+
+    public static uint ForegroundProcess() {
+        uint owner;
+        GetWindowThreadProcessId(GetForegroundWindow(), out owner);
+        return owner;
+    }
+
+    public static bool OwnsPointerTarget(int x, int y, uint expectedProcess) {
+        uint owner;
+        GetWindowThreadProcessId(WindowFromPoint(new Point { X = x, Y = y }), out owner);
+        return owner == expectedProcess;
+    }
+
+    public static bool ChromiumOwnsPointerTarget(IntPtr parent, int x, int y) {
+        var target = WindowFromPoint(new Point { X = x, Y = y });
+        if (!IsChild(parent, target)) return false;
+        var name = new StringBuilder(128);
+        for (var child = target; child != IntPtr.Zero && child != parent; child = GetParent(child)) {
+            GetClassName(child, name, name.Capacity);
+            if (name.ToString() == "CefBrowserWindow" ||
+                name.ToString().StartsWith("Chrome_", StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    public static int[] CursorLocation() {
+        Point point;
+        return GetPhysicalCursorPos(out point) ? new[] { point.X, point.Y } : new int[0];
+    }
+
+    public static IntPtr[] VisibleChromiumChildren(IntPtr parent) {
+        var children = new System.Collections.Generic.List<IntPtr>();
+        EnumChildWindows(parent, delegate(IntPtr window, IntPtr value) {
+            if (!IsWindowVisible(window)) return true;
+            var name = new StringBuilder(128);
+            GetClassName(window, name, name.Capacity);
+            if (name.ToString().StartsWith("Chrome_", StringComparison.Ordinal)) children.Add(window);
+            return true;
+        }, IntPtr.Zero);
+        return children.ToArray();
+    }
+
+    public static string[] ChromiumGeometry(IntPtr parent) {
+        var result = new List<string>();
+        foreach (var child in VisibleChromiumChildren(parent)) {
+            Rectangle rect;
+            if (!GetWindowRect(child, out rect)) continue;
+            var name = new StringBuilder(128);
+            GetClassName(child, name, name.Capacity);
+            result.Add(name + " " + child + " [" + rect.Left + "," + rect.Top + " " +
+                (rect.Right - rect.Left) + "x" + (rect.Bottom - rect.Top) + "]");
+        }
+        return result.ToArray();
+    }
+
+    public static bool ChromiumHasFocus(IntPtr parent) {
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        uint owner;
+        uint thread = GetWindowThreadProcessId(parent, out owner);
+        if (thread == 0 || !GetGUIThreadInfo(thread, ref info) || info.Focus == IntPtr.Zero)
+            return false;
+        foreach (var child in VisibleChromiumChildren(parent))
+            if (child == info.Focus || IsChild(child, info.Focus)) return true;
+        return false;
+    }
+
+    private void Serve() {
+        while (true) {
+            TcpClient client;
+            try { client = listener.AcceptTcpClient(); }
+            catch (SocketException) { return; }
+            catch (ObjectDisposedException) { return; }
+            using (client) {
+                client.ReceiveTimeout = 2000;
+                try {
+                    using (var stream = client.GetStream())
+                    using (var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true)) {
+                        string request = reader.ReadLine();
+                        if (String.IsNullOrEmpty(request)) continue;
+                        string[] parts = request.Split(' ');
+                        if (parts.Length < 2) continue;
+                        string path = parts[1];
+                        requests.AddOrUpdate(path, 1, (key, count) => count + 1);
+                        if (path.StartsWith("/profile-state/", StringComparison.Ordinal)) {
+                            string[] values = path.Split('/');
+                            if (values.Length == 4) markers[values[2]] = Uri.UnescapeDataString(values[3]);
+                            byte[] empty = Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                            stream.Write(empty, 0, empty.Length);
+                            continue;
+                        }
+                        if (path == "/profile-redirect") {
+                            byte[] redirect = Encoding.ASCII.GetBytes("HTTP/1.1 302 Found\r\nConnection: close\r\nContent-Length: 0\r\nLocation: http://localhost:" + Port + "/profile-cross\r\n\r\n");
+                            stream.Write(redirect, 0, redirect.Length);
+                            continue;
+                        }
+                        if (path == "/download-finished" || path == "/download-slow") {
+                            bool slow = path == "/download-slow";
+                            byte[] payload = slow ? new byte[32768] : Encoding.UTF8.GetBytes("Aven downloads fixture\n");
+                            int chunks = slow ? 384 : 1;
+                            string name = slow ? "slow-fixture.bin" : "fixture-caf%C3%A9.txt";
+                            byte[] attachment = Encoding.ASCII.GetBytes(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n" +
+                                "Content-Disposition: attachment; filename*=UTF-8''" + name +
+                                "\r\nContent-Length: " + (payload.Length * chunks) + "\r\n\r\n");
+                            stream.Write(attachment, 0, attachment.Length);
+                            for (int i = 0; i < chunks; ++i) {
+                                stream.Write(payload, 0, payload.Length);
+                                if (slow) Thread.Sleep(70);
+                            }
+                            continue;
+                        }
+                        bool second = path == "/second" || path == "/split-second";
+                        bool third = path == "/split-third";
+                        bool fourth = path == "/split-fourth";
+                        bool protectedPage = path == "/protected";
+                        bool storagePage = path.StartsWith("/profile-", StringComparison.Ordinal);
+                        string title = second ? "Second fixture" : "First fixture";
+                        if (third) title = "Third fixture";
+                        if (path == "/archive-seed?archivemark=work") title = "Archived Work fixture";
+                        if (fourth) title = "Fourth fixture";
+                        if (protectedPage) title = "Unsaved fixture";
+                        if (storagePage) title = "Profile fixture";
+                        string html = "<!doctype html><meta charset=utf-8><title>" + title +
+                            "</title><style>body{font:18px system-ui;margin:4rem;background:#f5f2ed;color:#222}" +
+                            "input{font:inherit;padding:.5rem}.marker{position:fixed;bottom:20px;right:20px;width:36px;height:36px;background:#c62e75}.leading{left:20px;right:auto}</style><h1>" + title + "</h1>" +
+                            "<label>Draft <input aria-label=Draft></label><span class=marker aria-hidden=true></span>" +
+                            "<p>Juniper</p><p>Juniper</p><p>Juniper</p>";
+                        if (path == "/quick-source") {
+                            html = html.Replace("aria-label=Draft", "aria-label='Source draft'");
+                            html += "<p><a href='/quick-target'>Preview this link</a></p>" +
+                                "<p><a href='http://localhost:" + Port + "/quick-denied'>Preview assigned link</a></p>" +
+                                "<p><a href='/quick-redirect'>Preview redirect</a></p>" +
+                                "<script>document.addEventListener('pointerdown', (event) => {" +
+                                "fetch('/quick-source-pointer'); if (event.shiftKey) fetch('/quick-source-shift'); });</script>";
+                        }
+                        if (path == "/quick-target") {
+                            html = html.Replace("First fixture", "Quick preview")
+                                .Replace("aria-label=Draft", "aria-label='Preview draft'");
+                            html += "<style>body{background:#e8eff8}.marker{background:#286ba1}</style>" +
+                                "<script>const draft = document.querySelector('input');" +
+                                "draft.oninput = function () { window.onbeforeunload = draft.value ? function (event) {" +
+                                "event.preventDefault(); event.returnValue = ''; } : null; };</script>";
+                        }
+                        if (path == "/quick-redirect") {
+                            byte[] redirect = Encoding.ASCII.GetBytes("HTTP/1.1 302 Found\r\nLocation: http://localhost:" +
+                                Port + "/quick-denied\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            stream.Write(redirect, 0, redirect.Length);
+                            continue;
+                        }
+                        if (path == "/split-second") {
+                            html = html.Replace("aria-label=Draft", "aria-label='Second draft'");
+                            html += "<style>body{background:#e8eff8}.marker{background:#286ba1}</style>";
+                        }
+                        if (third) {
+                            html = html.Replace("aria-label=Draft", "aria-label='Third draft'");
+                            html += "<style>body{background:#e4f2e3}.marker{background:#337830}</style>";
+                        }
+                        if (fourth) {
+                            html = html.Replace("aria-label=Draft", "aria-label='Fourth draft'");
+                            html += "<style>body{background:#f5e8dc}.marker{background:#a8512b}</style>";
+                        }
+                        if (protectedPage) {
+                            html += "<script>document.querySelector('input').oninput = function () {" +
+                                "window.onbeforeunload = function (event) { event.preventDefault();" +
+                                "event.returnValue = ''; }; };</script>";
+                        }
+                        if (storagePage) {
+                            html += "<script>let input = document.querySelector('input');" +
+                                "input.value = (localStorage.getItem('fixture-marker') || '') + '|' + ((document.cookie.match(/(?:^|; )fixture-marker=([^;]+)/)||[])[1] || '');" +
+                                "fetch('/profile-state' + location.pathname + '/' + encodeURIComponent(input.value));" +
+                                "let seed = location.pathname === '/profile-work-seed' ? 'workmarker' : location.pathname === '/profile-personal-seed' ? 'personalmarker' : '';" +
+                                "if (seed) { localStorage.setItem('fixture-marker', seed);" +
+                                "document.cookie = 'fixture-marker=' + seed + '; Max-Age=86400; Path=/'; }</script>";
+                        }
+                        if (path == "/downloads") {
+                            html += "<p><a href='/download-finished'>Download fixture</a></p>" +
+                                "<p><a href='/download-slow'>Download slow fixture</a></p>" +
+                                "<script>const draft = document.querySelector('input');" +
+                                "draft.addEventListener('input', () => fetch('/profile-state/download-draft/' + encodeURIComponent(draft.value)));" +
+                                "document.querySelectorAll('a').forEach(link => link.addEventListener('focus', () => " +
+                                "fetch('/profile-state/download-focus/' + encodeURIComponent(link.getAttribute('href')))));" +
+                                "window.addEventListener('focus', () => { let active = document.activeElement;" +
+                                "if (active.tagName === 'A') fetch('/profile-state/download-focus/' + encodeURIComponent(active.getAttribute('href'))); });" +
+                                "</script>";
+                        }
+                        if (path == "/overlay") {
+                            html += "<script>const draft = document.querySelector('input');" +
+                                "const marker = document.querySelector('.marker').cloneNode(); marker.classList.add('leading'); document.body.append(marker);" +
+                                "draft.addEventListener('input', () => fetch('/profile-state/overlay-draft/' + encodeURIComponent(draft.value)));" +
+                                "document.addEventListener('pointerdown', () => fetch('/overlay-page-pointer'));" +
+                                "</script>";
+                        }
+                        if (path == "/overlay-page-pointer") {
+                            byte[] empty = Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                            stream.Write(empty, 0, empty.Length);
+                            continue;
+                        }
+                        byte[] body = Encoding.UTF8.GetBytes(html);
+                        byte[] header = Encoding.ASCII.GetBytes(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " +
+                            body.Length + "\r\n\r\n");
+                        stream.Write(header, 0, header.Length);
+                        stream.Write(body, 0, body.Length);
+                    }
+                } catch (IOException) {}
+            }
+        }
+    }
+
+    public void Dispose() { listener.Stop(); }
+}
+'@
+
+    [AvenTestDesktop]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
+    $fixture = [AvenTestDesktop]::new()
+    $origin = "http://127.0.0.1:$($fixture.Port)"
+    $desktop = [Windows.Automation.AutomationElement]::RootElement
+    $children = [Windows.Automation.TreeScope]::Children
+    $descendants = [Windows.Automation.TreeScope]::Descendants
+
+    function Wait-For([string]$Description, [scriptblock]$Condition) {
+        $deadline = [DateTime]::UtcNow.AddSeconds(12)
+        do {
+            try {
+                $value = & $Condition
+                if ($value) { return $value }
+            } catch [Windows.Automation.ElementNotAvailableException] {}
+            Start-Sleep -Milliseconds 120
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw "Timed out waiting for $Description."
+    }
+
+    function Find-Named($Parent, [string]$Name, $Type = $null) {
+        $nameCondition = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::NameProperty, $Name)
+        if ($Type) {
+            $typeCondition = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ControlTypeProperty, $Type)
+            $nameCondition = [Windows.Automation.AndCondition]::new($nameCondition, $typeCondition)
+        }
+        $Parent.FindFirst($descendants, $nameCondition)
+    }
+
+    function Find-PageElement([string]$Name, $Type) {
+        $element = Find-Named $window $Name $Type
+        if ($element) { return $element }
+        foreach ($child in [AvenTestDesktop]::VisibleChromiumChildren([IntPtr]$window.Current.NativeWindowHandle)) {
+            try {
+                $root = [Windows.Automation.AutomationElement]::FromHandle($child)
+                if ($root -and $root.Current.Name -eq $Name -and $root.Current.ControlType -eq $Type) {
+                    return $root
+                }
+                if ($root) {
+                    $element = Find-Named $root $Name $Type
+                    if ($element) { return $element }
+                }
+            } catch [Windows.Automation.ElementNotAvailableException] {}
+        }
+    }
+
+    function Find-FocusedPageField([string]$Name) {
+        $field = [Windows.Automation.AutomationElement]::FocusedElement
+        if ($field -and $field.Current.Name -eq $Name -and
+            $field.Current.ControlType -eq [Windows.Automation.ControlType]::Edit -and
+            [AvenTestDesktop]::ChromiumHasFocus([IntPtr]$window.Current.NativeWindowHandle)) {
+            return $field
+        }
+    }
+
+    function Find-AvenElement([string]$Name, $Type = $null) {
+        $result = Find-Named $window $Name $Type
+        if ($result -and !$result.Current.IsOffscreen) { return $result }
+        $owner = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+        foreach ($root in $desktop.FindAll($children, $owner)) {
+            $result = Find-Named $root $Name $Type
+            if ($result -and !$result.Current.IsOffscreen) { return $result }
+        }
+    }
+
+    function Click-Element($Element) {
+        $bounds = $Element.Current.BoundingRectangle
+        if ($bounds.IsEmpty) { throw 'The Aven control has no visible bounds.' }
+        $x = [int]($bounds.X + $bounds.Width / 2)
+        $y = [int]($bounds.Y + $bounds.Height / 2)
+        if (![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
+            Focus-AvenWindow $window | Out-Null
+            if (![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
+                throw 'Another window covers the Aven control.'
+            }
+        }
+        Move-Pointer $x $y
+        [AvenTestDesktop]::Click()
+    }
+
+    function Open-DownloadLink([string]$Name, [string]$Path) {
+        Press '^l'
+        Wait-CommandInput | Out-Null
+        Press '{ESC}'
+        Wait-For 'command closed before Chromium keyboard input' {
+            !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+        } | Out-Null
+        $link = Find-PageElement $Name ([Windows.Automation.ControlType]::Hyperlink)
+        $report["chromium_ax_$($Path.TrimStart('/').Replace('-', '_'))"] = [bool]$link
+        if ($link -and !$link.Current.HasKeyboardFocus) {
+            try { $link.SetFocus() } catch [Windows.Automation.ElementNotAvailableException] {}
+            Start-Sleep -Milliseconds 250
+        }
+        for ($attempt = 0; $attempt -lt 5 -and $fixture.StorageMarker('download-focus') -cne $Path; ++$attempt) {
+            Press '{TAB}'
+            Start-Sleep -Milliseconds 250
+        }
+        Wait-StorageMarker '/download-focus' $Path
+        Press '{ENTER}'
+        Wait-For "loopback attachment request $Path" { $fixture.RequestCount($Path) -gt 0 } | Out-Null
+    }
+
+    function Invoke-DownloadAction([string]$Name) {
+        Wait-For "invoke download action $Name" {
+            $button = Find-AvenElement $Name ([Windows.Automation.ControlType]::Button)
+            if (!$button -or !$button.Current.IsEnabled) { return }
+            $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $true
+        } | Out-Null
+    }
+
+    function Press([string]$Keys) {
+        if ($process -and ![AvenTestDesktop]::OwnsForeground($process.Id)) {
+            if ($QuickViewOnly -and $TestQuickViewRail) { throw 'Aven lost foreground before keyboard input.' }
+            Focus-AvenWindow $window | Out-Null
+        }
+        [Windows.Forms.SendKeys]::SendWait($Keys)
+    }
+
+    function Invoke-Button([string]$Name) {
+        Wait-For "invoke $Name" {
+            $button = Find-Named $window $Name ([Windows.Automation.ControlType]::Button)
+            if (!$button -or !$button.Current.IsEnabled) { return }
+            try {
+                $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                return $true
+            } catch {
+                if ($_.Exception.InnerException -isnot [Windows.Automation.ElementNotAvailableException]) { throw }
+            }
+        } | Out-Null
+    }
+
+    function Move-Pointer([double]$X, [double]$Y) {
+        if (![AvenTestDesktop]::SetCursorPos([int]$X, [int]$Y)) {
+            throw 'Could not move the pointer.'
+        }
+    }
+
+    function Invoke-MenuItem([string]$Name) {
+        $item = Wait-For $Name {
+            $item = Find-Named $window $Name ([Windows.Automation.ControlType]::MenuItem)
+            if ($item) { return $item }
+            $owner = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+            foreach ($topLevel in $desktop.FindAll($children, $owner)) {
+                $item = Find-Named $topLevel $Name ([Windows.Automation.ControlType]::MenuItem)
+                if ($item) { return $item }
+            }
+        }
+        $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+
+    function Open-TabMenu([string]$Title) {
+        $tab = Wait-For $Title { Find-Named $window $Title ([Windows.Automation.ControlType]::Button) }
+        $bounds = $tab.Current.BoundingRectangle
+        $x = [int]($bounds.X + $bounds.Width / 2)
+        $y = [int]($bounds.Y + $bounds.Height / 2)
+        if (![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
+            Focus-AvenWindow $window | Out-Null
+            if (![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
+                throw 'Another window covers the Aven tab.'
+            }
+        }
+        Move-Pointer $x $y
+        Start-Sleep -Milliseconds 150
+        [AvenTestDesktop]::RightClick()
+    }
+
+    function Open-FooterMenu {
+        Invoke-Button 'Create New'
+    }
+
+    function Read-Workspace {
+        Get-Content -LiteralPath (Join-Path $profile 'Workspace.json') -Raw | ConvertFrom-Json
+    }
+
+    function Name-WorkspaceItem([string]$Name) {
+        $input = Wait-For 'name field in the Workspace dialog' {
+            Find-Named $window 'Name' ([Windows.Automation.ControlType]::Edit)
+        }
+        $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Name)
+        Invoke-Button 'Save'
+        Wait-For 'Workspace dialog dismissed' {
+            !(Find-Named $window 'Name' ([Windows.Automation.ControlType]::Edit))
+        } | Out-Null
+    }
+
+    function Wait-CommandInput([string]$Name = 'Search or Enter URL') {
+        Wait-For 'focused command field' {
+            $edit = [Windows.Automation.AutomationElement]::FocusedElement
+            if ($edit -and $edit.Current.ProcessId -eq $process.Id -and
+                $edit.Current.ControlType -eq [Windows.Automation.ControlType]::Edit -and
+                $edit.Current.Name -eq $Name) { $edit }
+        }
+    }
+
+    function Select-ComboItem([string]$Name, [string]$Value) {
+        $combo = Wait-For $Name { Find-Named $window $Name ([Windows.Automation.ControlType]::ComboBox) }
+        $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        $option = Wait-For $Value {
+            Find-Named $window $Value ([Windows.Automation.ControlType]::ListItem)
+        }
+        $option.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
+
+    function Navigate-Fixture([string]$URL, [switch]$NewTab, [switch]$ExpectDenied) {
+        if ($NewTab) { Press '^t' } else { Press '^l' }
+        $field = Wait-CommandInput
+        $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($URL)
+        Wait-For 'full URL and selected direct result' {
+            $field = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+            $direct = Find-Named $window 'Open URL' ([Windows.Automation.ControlType]::Button)
+            $field -and $direct -and $direct.Current.ItemStatus -eq 'Selected' -and
+                $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $URL
+        } | Out-Null
+        Press '{ENTER}'
+        if (!$ExpectDenied) {
+            Wait-For 'command dismissed after submitting the fixture URL' {
+                !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+            } | Out-Null
+        }
+    }
+
+    function Wait-StorageMarker([string]$Path, [string]$Expected) {
+        Wait-For "profile storage marker $Expected from $Path" {
+            $fixture.StorageMarker($Path.TrimStart('/')) -ceq $Expected
+        } | Out-Null
+    }
+
+    function Start-WorkspaceBrowser([string[]]$AdditionalArguments) {
+        $accessibility = if (!$UseDefaultRendererAccessibility) { @('--force-renderer-accessibility') } else { @() }
+        Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -ArgumentList (@(
+            ('--user-data-dir="' + $profile + '"')
+        ) + $accessibility + $AdditionalArguments) -PassThru
+    }
+
+    function Wait-BrowserWindow($Browser, [string]$Description) {
+        Wait-For $Description {
+            if ($Browser.HasExited) { throw "Aven exited during startup with code $($Browser.ExitCode)." }
+            $Browser.Refresh()
+            $handle = $Browser.MainWindowHandle
+            if ($handle -ne [IntPtr]::Zero) {
+                $candidate = [Windows.Automation.AutomationElement]::FromHandle($handle)
+                if ($candidate -and $candidate.Current.Name -eq 'Aven') { return $candidate }
+            }
+            $owner = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ProcessIdProperty, $Browser.Id)
+            $desktop.FindFirst($children, $owner)
+        }
+    }
+
+    function Focus-AvenWindow($Window) {
+        $handle = [IntPtr]$Window.Current.NativeWindowHandle
+        if ($handle -eq [IntPtr]::Zero) { throw 'Aven has no native window handle.' }
+        [AvenTestDesktop]::FocusWindow($handle, $process.Id) | Out-Null
+        if (![AvenTestDesktop]::OwnsForeground($process.Id)) {
+            $bounds = $Window.Current.BoundingRectangle
+            $x = [int]($bounds.X + $bounds.Width * 0.55)
+            $y = [int]($bounds.Y + 12)
+            if ([AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
+                Move-Pointer $x $y
+                [AvenTestDesktop]::Click()
+            }
+        }
+        Wait-For 'foreground Aven process' { [AvenTestDesktop]::OwnsForeground($process.Id) } | Out-Null
+        return $handle
+    }
+
+    function Save-Capture([string]$Name, $Target = $window) {
+        Start-Sleep -Milliseconds 170
+        if ($process -and ![AvenTestDesktop]::OwnsForeground($process.Id)) {
+            throw 'Aven did not own the foreground at capture.'
+        }
+        $bounds = if ($Target) { $Target.Current.BoundingRectangle } else { $null }
+        if (!$bounds -or $bounds.IsEmpty) { return }
+        $desktopBounds = [Windows.Forms.SystemInformation]::VirtualScreen
+        $area = [Drawing.Rectangle]::Intersect($desktopBounds, [Drawing.Rectangle]::new(
+            [int]$bounds.X, [int]$bounds.Y, [int]$bounds.Width, [int]$bounds.Height))
+        if ($area.IsEmpty) { return }
+        $bitmap = [Drawing.Bitmap]::new($area.Width, $area.Height)
+        try {
+            $graphics = [Drawing.Graphics]::FromImage($bitmap)
+            try {
+                $graphics.CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
+                $bitmap.Save((Join-Path $run "$Name.png"), [Drawing.Imaging.ImageFormat]::Png)
+            } finally { $graphics.Dispose() }
+        } finally { $bitmap.Dispose() }
+    }
+
+    function Capture-LiveOverlay([string]$Name, [switch]$Leading) {
+        if (![AvenTestDesktop]::OwnsForeground($process.Id)) {
+            Focus-AvenWindow $window | Out-Null
+        }
+        $bounds = $window.Current.BoundingRectangle
+        $x = if ($Leading) { $bounds.Left + 80 } else { $bounds.Right - 80 }
+        if (![AvenTestDesktop]::OwnsPointerTarget([int]$x,
+                [int]($bounds.Bottom - 80), $process.Id)) {
+            throw "Another window covers the Chromium paint sample in $Name."
+        }
+        Save-Capture $Name
+        $bitmap = [Drawing.Bitmap]::new((Join-Path $run "$Name.png"))
+        try {
+            $sampleX = if ($Leading) { 80 } else { $bitmap.Width - 80 }
+            $sample = $bitmap.GetPixel($sampleX, $bitmap.Height - 80)
+            if ($sample.R -lt 140 -or $sample.R -lt $sample.G * 2.5 -or $sample.B -lt 65) {
+                throw "The live Chromium paint marker is not visible in $Name."
+            }
+        } finally { $bitmap.Dispose() }
+    }
+
+    function Wait-ForExit([string]$Phase) {
+        if (!$process.WaitForExit(12000)) {
+            $process.Refresh()
+            $report.remaining_main_window = $process.MainWindowHandle.ToInt64()
+            $report.remaining_process_id = $process.Id
+            if ($OverlayMotionOnly) {
+                $debugger = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\arm64\cdb.exe'
+                if (Test-Path -LiteralPath $debugger) {
+                    $trace = Join-Path $run 'shutdown-stack.txt'
+                    $arguments = @('-pv', '-p', "$($process.Id)", '-y', ('"' + (Split-Path $exe) + '"'),
+                        '-logo', ('"' + $trace + '"'), '-c', '"k; qd"')
+                    $diagnostic = Start-Process -FilePath $debugger -ArgumentList $arguments -WindowStyle Hidden -PassThru
+                    if (!$diagnostic.WaitForExit(5000)) { $diagnostic.Kill() }
+                }
+            }
+            throw "The browser process stayed alive after $Phase."
+        }
+        if ($process.ExitCode -ne 0) { throw "Aven exited with code $($process.ExitCode) after $Phase." }
+    }
+
+    function Request-WindowClose {
+        if (![AvenTestDesktop]::PostMessage([IntPtr]$window.Current.NativeWindowHandle,
+                0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+            throw 'Could not send the close request to the Aven window.'
+        }
+    }
+
+    function Test-ProfileWorkflow {
+        Open-FooterMenu
+        Invoke-MenuItem ('New Profile' + [char]0x2026)
+        Name-WorkspaceItem 'Work profile'
+        Wait-For 'saved Work profile' {
+            (Read-Workspace).profiles | Where-Object { $_.name -eq 'Work profile' }
+        } | Out-Null
+        Open-FooterMenu
+        Invoke-MenuItem ('New Space' + [char]0x2026)
+        Select-ComboItem 'Profile' 'Work profile'
+        Name-WorkspaceItem 'Isolated Work'
+        Wait-For 'new Space in Work profile' {
+            $space = Find-Named $window 'Space Isolated Work'
+            $space -and $space.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Navigate-Fixture "$origin/profile-work-seed" -NewTab
+        Wait-StorageMarker '/profile-work-seed' '|'
+        Navigate-Fixture "$origin/profile-work"
+        Wait-StorageMarker '/profile-work' 'workmarker|workmarker'
+
+        Invoke-Button 'Space Personal'
+        Navigate-Fixture "$origin/profile-personal-seed" -NewTab
+        Wait-StorageMarker '/profile-personal-seed' '|'
+        Navigate-Fixture "$origin/profile-personal"
+        Wait-StorageMarker '/profile-personal' 'personalmarker|personalmarker'
+        $report.checks.Add('Two Spaces assigned to separate Swift profile IDs loaded empty cookie and localStorage state on the same origin.')
+
+        Request-WindowClose
+        Wait-ForExit 'the first profile quit'
+        $saved = Read-Workspace
+        $workProfile = $saved.profiles | Where-Object { $_.name -eq 'Work profile' }
+        $workSpace = $saved.spaces | Where-Object { $_.name -eq 'Isolated Work' }
+        if (!$workProfile.id -or $workSpace.profileID -ne $workProfile.id) {
+            throw 'Isolated Work was not stored with the selected profile.'
+        }
+        $storage = Join-Path $profile ('Profile ' + $workProfile.id)
+        if (!(Test-Path -LiteralPath (Join-Path $storage 'Local Storage')) -or
+            !(Test-Path -LiteralPath (Join-Path $storage 'Network\Cookies'))) {
+            throw 'Chromium did not create distinct on-disk storage for the Work profile.'
+        }
+        $saved | Add-Member -NotePropertyName websiteProfiles -NotePropertyValue @{ localhost = $workProfile.id } -Force
+        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($saved | ConvertTo-Json -Depth 32), [Text.UTF8Encoding]::new($false))
+
+        $fixture.ClearStorageMarkers()
+        $script:process = Start-WorkspaceBrowser @()
+        $script:window = Wait-BrowserWindow $process 'Aven window after profile relaunch'
+        Focus-AvenWindow $window | Out-Null
+        Wait-StorageMarker '/profile-personal' 'personalmarker|personalmarker'
+        Invoke-Button 'Space Isolated Work'
+        Wait-StorageMarker '/profile-work' 'workmarker|workmarker'
+        Save-Capture 'workspace-isolated-profile'
+        Invoke-Button 'Space Personal'
+        Wait-StorageMarker '/profile-personal' 'personalmarker|personalmarker'
+        $report.checks.Add('Both profile-local persistent cookies and localStorage restored after relaunch without crossing the two Spaces.')
+
+        Open-FooterMenu
+        Invoke-MenuItem ('New Space' + [char]0x2026)
+        Select-ComboItem 'Profile' 'Work profile'
+        Name-WorkspaceItem 'Shared Work'
+        Wait-For 'second Space sharing Work profile' {
+            $space = Find-Named $window 'Space Shared Work'
+            $space -and $space.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Navigate-Fixture "$origin/profile-shared" -NewTab
+        Wait-StorageMarker '/profile-shared' 'workmarker|workmarker'
+        Invoke-Button 'Space Personal'
+        Wait-StorageMarker '/profile-personal' 'personalmarker|personalmarker'
+        $report.checks.Add('Two Spaces assigned to the same profile shared its persistent site state.')
+
+        $blocked = "http://localhost:$($fixture.Port)/profile-cross"
+        Navigate-Fixture $blocked -ExpectDenied
+        Wait-For 'profile mismatch status' { Find-Named $window 'This address requires a different profile.' } | Out-Null
+        if ($fixture.RequestCount('/profile-cross') -ne 0) {
+            throw 'The denied direct destination received an HTTP request.'
+        }
+        Press '{ESC}'
+        Wait-For 'blocked direct command dismissed' {
+            !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+        } | Out-Null
+        Navigate-Fixture "$origin/profile-redirect"
+        Wait-For 'redirect source request' { $fixture.RequestCount('/profile-redirect') -gt 0 } | Out-Null
+        Wait-For 'profile redirect status' { Find-Named $window 'This address requires a different profile.' } | Out-Null
+        if ($fixture.RequestCount('/profile-cross') -ne 0) {
+            throw 'The denied cross-profile endpoint received an HTTP request.'
+        }
+        Save-Capture 'workspace-profile-denied'
+        $report.checks.Add('Direct command and redirect to a different profile were canceled before the target received an HTTP request.')
+
+        Invoke-Button 'Space Isolated Work'
+        Wait-For 'Work Space and its live Chromium page selected' {
+            $space = Find-Named $window 'Space Isolated Work'
+            $page = Find-Named $window 'Profile fixture, selected'
+            $space -and $space.Current.ItemStatus -eq 'Selected' -and $page -and
+                @([AvenTestDesktop]::VisibleChromiumChildren([IntPtr]$window.Current.NativeWindowHandle)).Count -gt 0
+        } | Out-Null
+        Navigate-Fixture $blocked
+        Wait-For 'same destination opens in Work profile' { $fixture.RequestCount('/profile-cross') -gt 0 } | Out-Null
+        Invoke-Button 'Space Personal'
+        Wait-StorageMarker '/profile-personal' 'personalmarker|personalmarker'
+        Press '^w'
+        Wait-For 'first fixture selected after closing Personal storage fixture' {
+            $essential = Find-Named $window 'Essential First fixture'
+            if ($essential) { $essential.Current.ItemStatus -eq 'Selected' } else { Find-Named $window 'First fixture, selected' }
+        } | Out-Null
+        $report.checks.Add('The same destination opened from the matching Work profile and the Personal page remained in its own context.')
+    }
+
+    $initialPath = if ($DownloadsOnly) { '/downloads' } elseif ($QuickViewOnly) { '/quick-source' } elseif ($OverlayMotionOnly -or $SpaceEditorOnly) { '/overlay' } else { '/first' }
+    if ($ArchiveOnly) {
+        $personal = 'A1000000-0000-0000-0000-000000000001'
+        $work = 'A1000000-0000-0000-0000-000000000002'
+        $personalSpace = 'A1000000-0000-0000-0000-000000000003'
+        $original = 'A1000000-0000-0000-0000-000000000004'
+        $recover = 'A1000000-0000-0000-0000-000000000005'
+        $previous = 'A1000000-0000-0000-0000-000000000006'
+        $denied = 'A1000000-0000-0000-0000-000000000007'
+        $entries = @(
+            @{ id = $recover; closedAt = 12; spaceID = $personalSpace; profileID = $work
+               tab = @{ id = $previous; url = "$origin/archive-seed?archivemark=work"; title = 'Archived Work fixture'; pinned = $false } },
+            @{ id = $denied; closedAt = 23; spaceID = $personalSpace; profileID = $personal
+               tab = @{ id = 'A1000000-0000-0000-0000-000000000008'; url = "http://localhost:$($fixture.Port)/archive-denied"; title = 'Unavailable fixture'; pinned = $false } }
+        )
+        $seed = @{
+            version = 1
+            profiles = @(@{ id = $personal; name = 'Personal' }, @{ id = $work; name = 'Work' })
+            spaces = @(@{ id = $personalSpace; name = 'Personal'; symbol = 'house.fill'; profileID = $personal
+                          selectedTabID = $original
+                          tabs = @(@{ id = $original; url = "$origin/first"; title = 'First fixture'; pinned = $false }) })
+            selectedSpaceID = $personalSpace
+            sidebarPosition = 'right'
+            websiteProfiles = @{ localhost = $work }
+            archivedTabs = $entries
+        }
+        New-Item -ItemType Directory -Path $profile | Out-Null
+        $path = Join-Path $profile 'Workspace.json'
+        [IO.File]::WriteAllText($path, ($seed | ConvertTo-Json -Depth 16), [Text.UTF8Encoding]::new($false))
+        $process = Start-WorkspaceBrowser @()
+    } else {
+        $process = Start-WorkspaceBrowser @("$origin$initialPath")
+    }
+    $window = Wait-BrowserWindow $process 'Aven window'
+    $hwnd = if (($SettingsOnly -and $SettingsAutomationOnly) -or ($ArchiveOnly -and $ArchiveAutomationOnly)) {
+        [IntPtr]$window.Current.NativeWindowHandle
+    } elseif ($QuickViewOnly -and $TestQuickViewRail) {
+        $handle = [IntPtr]$window.Current.NativeWindowHandle
+        Wait-For 'natural foreground ownership by the exact disposable Aven window' {
+            [AvenTestDesktop]::OwnsExactForeground($handle, $process.Id)
+        } | Out-Null
+        $handle
+    } else { Focus-AvenWindow $window }
+    Wait-For 'first selected tab' { Find-Named $window 'First fixture, selected' } | Out-Null
+    function Open-SpaceEditor([string]$Space) {
+        Open-TabMenu $Space
+        Invoke-MenuItem ('Edit Space' + [char]0x2026)
+        Wait-For 'focused Space name' {
+            $field = Find-AvenElement 'Name' ([Windows.Automation.ControlType]::Edit)
+            if ($field -and $field.Current.HasKeyboardFocus) { $field }
+        }
+    }
+
+    function Invoke-AvenButton([string]$Name) {
+        $button = Wait-For "Space editor $Name" {
+            Find-AvenElement $Name ([Windows.Automation.ControlType]::Button)
+        }
+        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+
+    if ($ArchiveOnly) {
+        $edit = [Windows.Automation.ControlType]::Edit
+        $button = [Windows.Automation.ControlType]::Button
+        $valuePattern = [Windows.Automation.ValuePattern]::Pattern
+        function Open-Archive {
+            Open-FooterMenu
+            Invoke-MenuItem 'Archived Tabs'
+            Wait-For 'Archived Tabs search field' { Find-AvenElement 'Search Archived Tabs' $edit }
+        }
+        function Read-ArchiveRow([string]$Title) {
+            Find-AvenElement "Restore $Title" $button
+        }
+        $draft = Wait-For 'original live Chromium draft' { Find-PageElement 'Draft' $edit }
+        if ($ArchiveAutomationOnly) {
+            $draft.GetCurrentPattern($valuePattern).SetValue('kept through Library')
+        } else {
+            $draft.SetFocus()
+            Press 'kept through Library'
+        }
+        Wait-For 'original draft text' {
+            $draft.GetCurrentPattern($valuePattern).Current.Value -ceq 'kept through Library'
+        } | Out-Null
+        $sourceRequests = $fixture.RequestCount('/first')
+        if ($sourceRequests -ne 1) { throw 'Expected exactly one original page request.' }
+        $before = [IO.File]::ReadAllText($path)
+        $search = Open-Archive
+        if (!$ArchiveAutomationOnly) {
+            Wait-For 'Archive search takes keyboard focus' {
+                $search.Current.HasKeyboardFocus
+            } | Out-Null
+            Save-Capture 'archive-open'
+        }
+        Wait-For 'library hides native Chromium and removes its accessible document' {
+            @([AvenTestDesktop]::VisibleChromiumChildren($hwnd)).Count -eq 0 -and
+                !(Find-PageElement 'Draft' $edit)
+        } | Out-Null
+        $blocked = Wait-For 'newest unavailable native archive row' { Read-ArchiveRow 'Unavailable fixture' }
+        $row = Wait-For 'older restorable archive row' { Read-ArchiveRow 'Archived Work fixture' }
+        if ($blocked.Current.IsEnabled -or !$row.Current.IsEnabled -or
+            $blocked.Current.BoundingRectangle.Y -ge $row.Current.BoundingRectangle.Y -or
+            $search.Current.BoundingRectangle.X -gt ($window.Current.BoundingRectangle.Left + $window.Current.BoundingRectangle.Width / 2)) {
+            throw 'Archive availability, newest order, or left-docked layout is incorrect.'
+        }
+        $report.checks.Add('Library docked left despite right sidebar, hid the mounted Chromium page and its AX, and showed newest-first enabled and unavailable rows.')
+
+        $query = $search.GetCurrentPattern($valuePattern)
+        $query.SetValue('no archive result')
+        Wait-For 'Archive no-match state' { Find-AvenElement 'No Archived Tabs' } | Out-Null
+        $query.SetValue('ARCHIVEMARK=WORK')
+        Wait-For 'Archive URL search across profiles' {
+            (Read-ArchiveRow 'Archived Work fixture') -and !(Read-ArchiveRow 'Unavailable fixture')
+        } | Out-Null
+        if ($ArchiveAutomationOnly) {
+            Invoke-AvenButton 'Back to Browser'
+        } else {
+            Press '{ESC}'
+        }
+        Wait-For 'returned to original page' {
+            $field = Find-PageElement 'Draft' $edit
+            !(Find-AvenElement 'Search Archived Tabs' $edit) -and $field -and
+                $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'kept through Library'
+        } | Out-Null
+        if (!$ArchiveAutomationOnly) {
+            Wait-For 'original layout, focus and draft restored' {
+                $field = Find-PageElement 'Draft' $edit
+                $field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'kept through Library' -and
+                    [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+            } | Out-Null
+            Save-Capture 'archive-returned-to-browser'
+        }
+        if ([IO.File]::ReadAllText($path) -cne $before -or $fixture.RequestCount('/first') -ne $sourceRequests) {
+            throw 'Search or Back changed Workspace or reloaded the original page.'
+        }
+        $report.checks.Add('Swift filters matched the saved URL and exposed no-results. Returning kept the same live draft and Workspace.')
+
+        $search = Open-Archive
+        Invoke-AvenButton 'Restore Archived Work fixture'
+        Wait-For 'restored Chromium document in Work profile' {
+            $report.archive_restore_requests = $fixture.RequestCount('/archive-seed?archivemark=work')
+            $report.archive_denied_requests = $fixture.RequestCount('/archive-denied')
+            $report.archive_selection_after_restore = (Read-Workspace).selectedSpaceID
+            $report.archive_restore_requests -eq 1 -and
+                (Find-Named $window 'Archived Work fixture, selected') -and !(Find-AvenElement 'Search Archived Tabs' $edit)
+        } | Out-Null
+        $saved = Read-Workspace
+        $selectedSpace = $saved.spaces | Where-Object { $_.id -eq $saved.selectedSpaceID }
+        $restored = $selectedSpace.tabs | Where-Object { $_.id -eq $selectedSpace.selectedTabID }
+        $workStorage = Join-Path $profile ('Profile ' + $work)
+        if ($selectedSpace.profileID -ne $work -or !$restored.id -or $restored.id -eq $previous -or
+            $restored.url -ne "$origin/archive-seed?archivemark=work" -or
+            @($saved.archivedTabs | Where-Object { $_.id -eq $recover }).Count -ne 0 -or
+            @($saved.archivedTabs | Where-Object { $_.id -eq $denied }).Count -ne 1 -or
+            $fixture.RequestCount('/archive-denied') -ne 0 -or !(Test-Path $workStorage)) {
+            throw 'Native archive restoration lost the profile, new identity or archived-row transaction.'
+        }
+        $report.checks.Add('Restoration initialized the original Work context, navigated once, selected a fresh saved tab and removed only the restored archive row.')
+        if (!$ArchiveAutomationOnly) {
+            Save-Capture 'archive-restored-tab'
+        }
+        Request-WindowClose
+        Wait-ForExit 'the Archive session'
+        $report.checks.Add('The browser exited cleanly.')
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    function Shift-ClickPageLink([string]$Title) {
+        $link = Wait-For $Title { Find-PageElement $Title ([Windows.Automation.ControlType]::Hyperlink) }
+        $bounds = $link.Current.BoundingRectangle
+        $x = [int]($bounds.X + $bounds.Width / 2)
+        $y = [int]($bounds.Y + $bounds.Height / 2)
+        if (![AvenTestDesktop]::ChromiumOwnsPointerTarget($hwnd, $x, $y) -or
+            ($TestQuickViewRail -and ![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id))) {
+            throw 'The foreground Aven Chromium child does not own the link point.'
+        }
+        Move-Pointer $x $y
+        if ($TestQuickViewRail -and (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -or
+                ![AvenTestDesktop]::ChromiumOwnsPointerTarget($hwnd, $x, $y))) {
+            throw 'The link target or native foreground changed before Shift-click.'
+        }
+        $report.quick_view_link_pointer = @($x, $y)
+        $report.quick_view_actual_pointer = @([AvenTestDesktop]::CursorLocation())
+        if (!$TestQuickViewRail) {
+            [AvenTestDesktop]::ShiftClick()
+            return
+        }
+        if ([AvenTestDesktop]::ShiftDown()) { throw 'The Shift key was already held before the fixture click.' }
+        [AvenTestDesktop]::HoldShift($true)
+        try {
+            Wait-For 'Shift held by the fixture' { [AvenTestDesktop]::ShiftDown() } | Out-Null
+            if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -or
+                ![AvenTestDesktop]::ChromiumOwnsPointerTarget($hwnd, $x, $y)) {
+                throw 'The verified source Chromium changed before the held-Shift pointer click.'
+            }
+            [AvenTestDesktop]::Click()
+        } finally {
+            [AvenTestDesktop]::HoldShift($false)
+        }
+    }
+
+    if ($QuickViewOnly) {
+        $source = Wait-For 'source draft' { Find-PageElement 'Source draft' ([Windows.Automation.ControlType]::Edit) }
+        $valuePattern = [Windows.Automation.ValuePattern]::Pattern
+        if ($TestQuickViewRail) {
+            $source.GetCurrentPattern($valuePattern).SetValue('keep the source')
+        } else {
+            $source.SetFocus()
+            Press 'keep the source'
+        }
+        Wait-For 'source draft typed' {
+            $source.GetCurrentPattern($valuePattern).Current.Value -ceq 'keep the source'
+        } | Out-Null
+        if (!$TestQuickViewRail) {
+            Click-Element $source
+            Start-Sleep -Milliseconds 250
+            $report.quick_view_ordinary_pointer = $fixture.RequestCount('/quick-source-pointer')
+        }
+        $workspacePath = Join-Path $profile 'Workspace.json'
+        $before = [IO.File]::ReadAllText($workspacePath)
+        Shift-ClickPageLink 'Preview this link'
+        Wait-For 'fixture receives physical Shift-down' { $fixture.RequestCount('/quick-source-shift') -gt 0 } | Out-Null
+        Wait-For 'Quick View request' { $fixture.RequestCount('/quick-target') -eq 1 } | Out-Null
+        $preview = Wait-For 'accessible Quick View draft' {
+            Find-AvenElement 'Preview draft' ([Windows.Automation.ControlType]::Edit)
+        }
+        $close = Wait-For 'Close Quick View' { Find-AvenElement 'Close Quick View' ([Windows.Automation.ControlType]::Button) }
+        Wait-For 'committed Quick View identity' {
+            Find-AvenElement ("Quick View, Not secure, 127.0.0.1:$($fixture.Port)")
+        } | Out-Null
+        Wait-For 'source accessibility suppressed' {
+            !(Find-PageElement 'Source draft' ([Windows.Automation.ControlType]::Edit))
+        } | Out-Null
+        if (!$TestQuickViewRail) { Save-Capture 'quick-view-open' }
+        if ($TestQuickViewRail) {
+            $maximize = Wait-For 'native Maximize Quick View button' {
+                Find-AvenElement 'Maximize Quick View' ([Windows.Automation.ControlType]::Button)
+            }
+            $closeBounds = $close.Current.BoundingRectangle
+            $maximizeBounds = $maximize.Current.BoundingRectangle
+            $fieldBounds = $preview.Current.BoundingRectangle
+            $x = [int]($closeBounds.Left + $closeBounds.Width / 2)
+            $y = [int]($closeBounds.Top + $closeBounds.Height / 2)
+            $previewHwnd = [AvenTestDesktop]::QuickViewRoot($hwnd, $x, $y, $process.Id)
+            if ($previewHwnd -eq [IntPtr]::Zero -or [math]::Abs($closeBounds.Left - $maximizeBounds.Left) -gt 1 -or
+                $closeBounds.Bottom -ge $maximizeBounds.Top -or $closeBounds.Left -lt $fieldBounds.Right) {
+                throw 'Visible Quick View actions did not form a vertical control rail in the owned preview.'
+            }
+            if (![AvenTestDesktop]::ChromiumOwnsPointerTarget($previewHwnd,
+                    [int]($fieldBounds.Left + $fieldBounds.Width / 2), [int]($fieldBounds.Top + $fieldBounds.Height / 2))) {
+                throw 'The live preview field does not own the native Chromium hit target.'
+            }
+            $report.checks.Add('The native vertical Close and Maximize controls sit beside a separately hit-testable Chromium page.')
+            if (!$TestQuickViewPromotion) {
+                $preview.GetCurrentPattern($valuePattern).SetValue('keep the preview')
+                Wait-For 'retained preview draft before closing' {
+                    $preview.GetCurrentPattern($valuePattern).Current.Value -ceq 'keep the preview'
+                } | Out-Null
+                if (![AvenTestDesktop]::OwnsExactForeground($previewHwnd, $process.Id) -or
+                    ![AvenTestDesktop]::QuickViewOwnsControl($previewHwnd, $x, $y, $process.Id)) {
+                    throw 'The owned preview rail lost foreground or its native Close hit target.'
+                }
+                Move-Pointer $x $y
+                if (![AvenTestDesktop]::OwnsExactForeground($previewHwnd, $process.Id) -or
+                    ![AvenTestDesktop]::QuickViewOwnsControl($previewHwnd, $x, $y, $process.Id)) {
+                    throw 'The preview Close hit target changed before click.'
+                }
+                [AvenTestDesktop]::Click()
+                Invoke-AvenButton 'Stay'
+                Wait-For 'same live preview after choosing Stay' {
+                    $field = Find-AvenElement 'Preview draft' ([Windows.Automation.ControlType]::Edit)
+                    $field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'keep the preview' -and
+                        [AvenTestDesktop]::QuickViewRoot($hwnd, $x, $y, $process.Id) -eq $previewHwnd
+                } | Out-Null
+                $report.checks.Add('A pointer click on Close showed the native prompt and Stay retained the same preview and draft.')
+                Invoke-AvenButton 'Close Quick View'
+                Invoke-AvenButton 'Leave'
+                Wait-For 'returned original source draft after preview close' {
+                    $field = Find-PageElement 'Source draft' ([Windows.Automation.ControlType]::Edit)
+                    !(Find-AvenElement 'Close Quick View') -and $field -and
+                        $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'keep the source'
+                } | Out-Null
+                if ($fixture.RequestCount('/quick-target') -ne 1 -or $fixture.RequestCount('/quick-source') -ne 1) {
+                    throw 'Closing Quick View reloaded a live page.'
+                }
+                $report.checks.Add('Leave closed the preview and showed the original draft without either page reloading.')
+                Request-WindowClose
+                Wait-ForExit 'the Quick View native rail close run'
+                $report.checks.Add('The browser quit cleanly after preview dismissal.')
+                $report.status = 'passed'
+                $exitCode = 0
+                exit 0
+            }
+        }
+        if ($TestQuickViewPromotion) {
+            $maximize = Wait-For 'enabled Quick View Maximize' {
+                $control = Find-AvenElement 'Maximize Quick View' ([Windows.Automation.ControlType]::Button)
+                if ($control -and $control.Current.IsEnabled) { $control }
+            }
+            $preview.GetCurrentPattern($valuePattern).SetValue('keep the preview')
+            $maximize.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Wait-For 'promoted same Chromium form in ordinary page' {
+                $field = Find-PageElement 'Preview draft' ([Windows.Automation.ControlType]::Edit)
+                $field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'keep the preview' -and
+                    !(Find-AvenElement 'Close Quick View') -and (Find-Named $window 'Quick preview, selected')
+            } | Out-Null
+            if (!$TestQuickViewRail) { Save-Capture 'quick-view-promoted' }
+            Invoke-Button 'First fixture'
+            Wait-For 'original Chromium draft after promotion' {
+                $field = Find-PageElement 'Source draft' ([Windows.Automation.ControlType]::Edit)
+                $field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'keep the source'
+            } | Out-Null
+            if ($fixture.RequestCount('/quick-target') -ne 1 -or $fixture.RequestCount('/quick-source') -ne 1) {
+                throw 'Maximizing Quick View reloaded a live page.'
+            }
+            $report.checks.Add('Normal Shift-click and native Maximize preserved the independent source and promoted drafts without reloading either page.')
+            Request-WindowClose
+            Wait-ForExit 'the Quick View promotion run'
+            $report.checks.Add('The browser closed both live pages cleanly.')
+            $report.status = 'passed'
+            $exitCode = 0
+            exit 0
+        }
+        Press '{ESC}'
+        Wait-For 'Quick View closed with Escape' { !(Find-AvenElement 'Close Quick View') } | Out-Null
+        Wait-For 'source draft retained after Escape' {
+            $source = Find-PageElement 'Source draft' ([Windows.Automation.ControlType]::Edit)
+            $source -and $source.GetCurrentPattern($valuePattern).Current.Value -ceq 'keep the source'
+        } | Out-Null
+        $report.checks.Add('A physical Shift-click opened a separate Chromium preview and Escape restored the source draft and accessibility.')
+
+        Shift-ClickPageLink 'Preview this link'
+        $preview = Wait-For 'reopened preview draft' {
+            Find-AvenElement 'Preview draft' ([Windows.Automation.ControlType]::Edit)
+        }
+        Click-Element $preview
+        Press 'unsaved preview'
+        Wait-For 'preview draft typed' { $preview.GetCurrentPattern($valuePattern).Current.Value -ceq 'unsaved preview' } | Out-Null
+        Press '{ESC}'
+        Wait-For 'Stay in Quick View' { Find-AvenElement 'Stay' ([Windows.Automation.ControlType]::Button) } | Out-Null
+        Save-Capture 'quick-view-veto'
+        Invoke-AvenButton 'Stay'
+        $preview = Wait-For 'same preview after Stay' {
+            $field = Find-AvenElement 'Preview draft' ([Windows.Automation.ControlType]::Edit)
+            if ($field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'unsaved preview') { $field }
+        }
+        Click-Element $preview
+        Press '^a{BACKSPACE}'
+        Wait-For 'preview draft cleared' { $preview.GetCurrentPattern($valuePattern).Current.Value -ceq '' } | Out-Null
+        $presses = $fixture.RequestCount('/quick-source-pointer')
+        $bounds = $window.Current.BoundingRectangle
+        $x = [int]($bounds.Right - 40)
+        $y = [int]($bounds.Bottom - 80)
+        if (![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
+            throw 'The Quick View outside click target is covered by another window.'
+        }
+        Move-Pointer $x $y
+        [AvenTestDesktop]::Click()
+        Wait-For 'Quick View outside dismissal' { !(Find-AvenElement 'Close Quick View') } | Out-Null
+        if ($fixture.RequestCount('/quick-source-pointer') -ne $presses -or
+            [IO.File]::ReadAllText($workspacePath) -cne $before) {
+            throw 'Quick View sent an outside click to Chromium or changed the durable Workspace.'
+        }
+        $report.checks.Add('Stay retained the live preview draft. The outside click did not reach the underlying renderer or modify Workspace.')
+
+        Press '%{F4}'
+        Wait-ForExit 'the Quick View run'
+        $saved = Read-Workspace
+        $profileId = [Guid]::NewGuid().ToString().ToUpperInvariant()
+        $saved.profiles += [pscustomobject]@{ id = $profileId; name = 'Preview isolated' }
+        $saved | Add-Member -Force NoteProperty websiteProfiles ([pscustomobject]@{ localhost = $profileId })
+        [IO.File]::WriteAllText($workspacePath, ($saved | ConvertTo-Json -Depth 30), [Text.UTF8Encoding]::new($false))
+        $process = Start-WorkspaceBrowser @()
+        $window = Wait-BrowserWindow $process 'relaunched Quick View source'
+        $hwnd = Focus-AvenWindow $window
+        Shift-ClickPageLink 'Preview assigned link'
+        Wait-For 'blocked initial profile' {
+            Find-AvenElement 'This address requires a different profile.'
+        } | Out-Null
+        if ((Find-AvenElement 'Close Quick View') -or $fixture.RequestCount('/quick-denied')) {
+            throw 'The cross-profile preview started a request.'
+        }
+        Shift-ClickPageLink 'Preview redirect'
+        Wait-For 'blocked redirected profile' {
+            (Find-AvenElement 'Close Quick View') -and (Find-AvenElement 'This address requires a different profile.')
+        } | Out-Null
+        if ($fixture.RequestCount('/quick-redirect') -ne 1 -or $fixture.RequestCount('/quick-denied')) {
+            throw 'The cross-profile redirect reached its denied HTTP destination.'
+        }
+        Invoke-AvenButton 'Close Quick View'
+        Wait-For 'blocked preview closed' { !(Find-AvenElement 'Close Quick View') } | Out-Null
+        Press '%{F4}'
+        Wait-ForExit 'the Quick View profile run'
+        $report.checks.Add('The initial cross-profile destination and redirect were blocked before HTTP, and both browser processes quit cleanly.')
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($RecentTabsOnly) {
+        if (!(Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit))) {
+            Press '^l'
+            Wait-CommandInput | Out-Null
+            Press '{ESC}'
+        }
+        $first = Wait-For 'first accessible renderer draft' {
+            Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        }
+        $first.SetFocus()
+        Press 'retained in first'
+        Navigate-Fixture "$origin/protected" -NewTab
+        Wait-For 'protected tab selected' { Find-Named $window 'Unsaved fixture, selected' } | Out-Null
+        $second = Wait-For 'protected renderer field' {
+            Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        }
+        $second.SetFocus()
+        Press 'retained in second'
+        $file = Join-Path $profile 'Workspace.json'
+        $before = [IO.File]::ReadAllText($file)
+        $buttonType = [Windows.Automation.ControlType]::Button
+        $pattern = [Windows.Automation.ValuePattern]::Pattern
+        [AvenTestDesktop]::HoldControl($true)
+        try {
+            Wait-For 'Windows Control remains held' { [AvenTestDesktop]::ControlDown() } | Out-Null
+            [AvenTestDesktop]::RecentKey(9, $false)
+            Wait-For 'Recent Tabs panel' { Find-AvenElement 'Dismiss Recent Tabs' $buttonType } | Out-Null
+            Wait-For 'original first tab highlighted' {
+                $row = Find-AvenElement 'First fixture, Personal' $buttonType
+                $row -and $row.Current.ItemStatus -eq 'Selected'
+            } | Out-Null
+            if ([IO.File]::ReadAllText($file) -cne $before) {
+                throw 'Showing the switcher modified the held Workspace.'
+            }
+            Save-Capture 'recent-tabs-forward'
+            [AvenTestDesktop]::RecentKey(9, $true)
+            Wait-For 'original second tab highlighted in reverse' {
+                $row = Find-AvenElement 'Unsaved fixture, Personal' $buttonType
+                $row -and $row.Current.ItemStatus -eq 'Selected'
+            } | Out-Null
+            [AvenTestDesktop]::RecentKey(0xC0, $false)
+            Wait-For 'backtick reverses to the first tab' {
+                $row = Find-AvenElement 'First fixture, Personal' $buttonType
+                $row -and $row.Current.ItemStatus -eq 'Selected'
+            } | Out-Null
+        } finally { [AvenTestDesktop]::HoldControl($false) }
+        Wait-For 'Control release committed first tab' {
+            (Find-Named $window 'First fixture, selected') -and !(Find-AvenElement 'Dismiss Recent Tabs')
+        } | Out-Null
+        Wait-For 'live first tab draft after switch' {
+            $draft = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+            $draft -and $draft.GetCurrentPattern($pattern).Current.Value -ceq 'retained in first'
+        } | Out-Null
+        $report.checks.Add('The held switcher moved forward and backward without writing Workspace, then Control release selected the live first tab.')
+
+        [AvenTestDesktop]::HoldControl($true)
+        try {
+            [AvenTestDesktop]::RecentKey(9, $false)
+            Wait-For 'highlighted protected tab before close' {
+                $row = Find-AvenElement 'Unsaved fixture, Personal' $buttonType
+                $row -and $row.Current.ItemStatus -eq 'Selected'
+            } | Out-Null
+            [AvenTestDesktop]::RecentKey(0x57, $false)
+            Wait-For 'native beforeunload Stay' { Find-AvenElement 'Stay' $buttonType } | Out-Null
+            Save-Capture 'recent-tabs-veto'
+        } finally { [AvenTestDesktop]::HoldControl($false) }
+        Invoke-AvenButton 'Stay'
+        Wait-For 'switcher restored after veto' { Find-AvenElement 'Dismiss Recent Tabs' $buttonType } | Out-Null
+        Wait-For 'protected row retained after veto' {
+            $row = Find-AvenElement 'Unsaved fixture, Personal' $buttonType
+            $row -and $row.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Invoke-AvenButton 'Dismiss Recent Tabs'
+        Wait-For 'switcher hidden after explicit cancellation' {
+            !(Find-AvenElement 'Dismiss Recent Tabs')
+        } | Out-Null
+        Invoke-Button 'Unsaved fixture'
+        Wait-For 'protected tab selected after veto' {
+            Find-Named $window 'Unsaved fixture, selected'
+        } | Out-Null
+        Wait-For 'protected tab retains original draft' {
+            $draft = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+            $draft -and $draft.GetCurrentPattern($pattern).Current.Value -ceq 'retained in second'
+        } | Out-Null
+        $report.checks.Add('A real Chromium close veto restored the held selection and kept the protected tab draft intact.')
+
+        $beforeCancel = [IO.File]::ReadAllText($file)
+        [AvenTestDesktop]::HoldControl($true)
+        try {
+            [AvenTestDesktop]::RecentKey(9, $false)
+            Wait-For 'switcher before Escape' { Find-AvenElement 'Dismiss Recent Tabs' $buttonType } | Out-Null
+            [AvenTestDesktop]::RecentKey(27, $false)
+            Wait-For 'Escape dismissed while Control held' { !(Find-AvenElement 'Dismiss Recent Tabs') } | Out-Null
+        } finally { [AvenTestDesktop]::HoldControl($false) }
+        if ([IO.File]::ReadAllText($file) -cne $beforeCancel) {
+            throw 'Escape selected a different tab in the saved Workspace.'
+        }
+        $report.checks.Add('Escape left saved selection unchanged.')
+        Request-WindowClose
+        Invoke-AvenButton 'Leave'
+        Wait-ForExit 'the Recent Tabs run'
+        $report.checks.Add('The browser exited cleanly after unload approval.')
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($SettingsOnly) {
+        $buttonType = [Windows.Automation.ControlType]::Button
+        function Find-SettingsWindow {
+            $owner = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+            $candidates = @($desktop.FindAll($children, $owner))
+            $child = Find-Named $window 'Aven Settings' ([Windows.Automation.ControlType]::Window)
+            if ($child) { $candidates += $child }
+            foreach ($candidate in $candidates) {
+                $handle = [IntPtr]$candidate.Current.NativeWindowHandle
+                if ($candidate.Current.Name -eq 'Aven Settings' -and $handle -ne [IntPtr]::Zero -and
+                    [AvenTestDesktop]::GetWindow($handle, 4) -eq [IntPtr]$window.Current.NativeWindowHandle) {
+                    return $candidate
+                }
+            }
+        }
+        function Select-Setting($Settings, [string]$Label) {
+            $choice = Wait-For "Settings selection $Label" {
+                $type = if ($Label -in @('Left', 'Right')) {
+                    [Windows.Automation.ControlType]::RadioButton
+                } else { [Windows.Automation.ControlType]::ListItem }
+                $candidate = Find-Named $Settings $Label $type
+                if ($candidate -and !$candidate.Current.IsOffscreen) { $candidate }
+            }
+            $choice.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        }
+        function Test-Switch($Settings, [string]$Label, [bool]$Enabled, [switch]$Change) {
+            $control = Wait-For "Settings switch $Label" {
+                $candidate = Find-Named $Settings $Label
+                if ($candidate -and !$candidate.Current.IsOffscreen) { $candidate }
+            }
+            $toggle = $control.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+            if ($Change) { $toggle.Toggle() }
+            Wait-For "Settings switch $Label set to $Enabled" {
+                ($toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On) -eq $Enabled
+            } | Out-Null
+        }
+        function Open-SettingsMenu {
+            Open-FooterMenu
+            Invoke-MenuItem 'Settings'
+        }
+        $pattern = [Windows.Automation.ValuePattern]::Pattern
+        if ($SettingsAutomationOnly) {
+            Open-SettingsMenu
+        } else {
+            $draft = Wait-For 'live Chromium draft before Settings' {
+                Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+            }
+            $draft.SetFocus()
+            Press 'retained through Settings'
+            Wait-For 'typed Settings fixture draft' {
+                $draft.GetCurrentPattern($pattern).Current.Value -ceq 'retained through Settings'
+            } | Out-Null
+            Press '^,'
+        }
+        $initialSidebar = Find-Named $window 'Hide Sidebar' ([Windows.Automation.ControlType]::Button)
+        if (!$initialSidebar) { throw 'Could not locate original sidebar.' }
+        $initialSidebarX = $initialSidebar.Current.BoundingRectangle.X
+        if (!(Find-Named $window 'Not secure, 127.0.0.1' $buttonType)) { throw 'Default address does not show the hostname.' }
+        $settings = Wait-For 'owned Settings window' { Find-SettingsWindow }
+        if (!$SettingsAutomationOnly) { Save-Capture 'settings-general' $settings }
+        Test-Switch $settings 'Show full URL in the address bar' $false
+        Test-Switch $settings 'Show full URL in the address bar' $true -Change
+        Select-Setting $settings 'Right'
+        Wait-For 'sidebar docked to the right' {
+            $sidebar = Find-Named $window 'Hide Sidebar' ([Windows.Automation.ControlType]::Button)
+            $sidebar -and $sidebar.Current.BoundingRectangle.X -gt ($initialSidebarX + 100)
+        } | Out-Null
+        Wait-For 'address bar showing complete live URL' {
+            Find-Named $window "Not secure, $origin/first" $buttonType
+        } | Out-Null
+        $entry = if ($SettingsAutomationOnly) { 'Create New' } else { 'Ctrl+comma from Chromium' }
+        $report.checks.Add("$entry opened the owner-bound Settings window. General changed the live sidebar and full address.")
+        Select-Setting $settings 'Links'
+        Test-Switch $settings 'Shift-click opens Quick View' $true
+        Test-Switch $settings 'Shift-click opens Quick View' $false -Change
+        if ($SettingsAutomationOnly) {
+            $close = Find-Named $settings 'Close Settings' $buttonType
+            $close.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        } else {
+            Save-Capture 'settings-links' $settings
+            Press '^w'
+        }
+        Wait-For 'only Settings closed' {
+            !(Find-SettingsWindow) -and !$process.HasExited
+        } | Out-Null
+        if ($fixture.RequestCount('/first') -ne 1) { throw 'Settings reloaded the source page.' }
+        if ($SettingsAutomationOnly) {
+            $report.checks.Add('The native Links switch changed, and closing Settings left the original page mounted.')
+        } else {
+            Wait-For 'Chromium focus and original draft restored' {
+                $field = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+                $field -and $field.GetCurrentPattern($pattern).Current.Value -ceq 'retained through Settings' -and
+                    [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+            } | Out-Null
+            Press '^l'
+            Wait-For 'Ctrl+L retains complete known address' {
+                $input = Find-AvenElement 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+                $input -and $input.GetCurrentPattern($pattern).Current.Value -ceq "$origin/first"
+            } | Out-Null
+            Press '{ESC}'
+            $report.checks.Add('Changing the Links switch and closing Settings preserved Chromium focus and draft, and Ctrl+L retained the complete URL.')
+            Open-SettingsMenu
+            $settings = Wait-For 'owned Settings window from Create New' { Find-SettingsWindow }
+            Press '{ESC}'
+            Wait-For 'Settings dismissed by Escape' { !(Find-SettingsWindow) } | Out-Null
+            $report.checks.Add('The Create New menu opened Settings, and Escape dismissed just Settings.')
+        }
+        Request-WindowClose
+        Wait-ForExit 'the first Settings session'
+        $process = Start-WorkspaceBrowser @()
+        $window = Wait-BrowserWindow $process 'Aven window after Settings relaunch'
+        if (!$SettingsAutomationOnly) { $hwnd = Focus-AvenWindow $window }
+        Wait-For 'full address restored after relaunch' { Find-Named $window "Not secure, $origin/first" $buttonType } | Out-Null
+        if ($SettingsAutomationOnly) { Open-SettingsMenu } else { Press '^,' }
+        $settings = Wait-For 'owned Settings after relaunch' { Find-SettingsWindow }
+        Test-Switch $settings 'Show full URL in the address bar' $true
+        $right = Find-Named $settings 'Right' ([Windows.Automation.ControlType]::RadioButton)
+        if (!$right -or !$right.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+            throw 'Settings did not restore right dock.'
+        }
+        Select-Setting $settings 'Links'
+        Test-Switch $settings 'Shift-click opens Quick View' $false
+        Request-WindowClose
+        Wait-ForExit 'the relaunched Settings session'
+        $report.checks.Add('All three Settings values survived relaunch, and parent shutdown also closed the Settings window.')
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($SpaceEditorOnly) {
+        $draft = Wait-For 'accessible Chromium draft' {
+            Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        }
+        $draft.SetFocus()
+        Press 'draft before switching'
+        Wait-StorageMarker '/overlay-draft' 'draft before switching'
+        $workspacePath = Join-Path $profile 'Workspace.json'
+        $before = [IO.File]::ReadAllText($workspacePath)
+        $field = Open-SpaceEditor 'Personal'
+        $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        if ($value.Current.Value -cne 'Personal') { throw 'The editor did not load the saved name.' }
+        $leftDockPanel = (Find-AvenElement 'Edit Space' ([Windows.Automation.ControlType]::Group)).Current.BoundingRectangle
+        $leftDockHeading = (Find-Named $window 'Personal' ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
+        if ($leftDockPanel.Left -lt $leftDockHeading.Right) {
+            throw 'The editor was not beside the left sidebar.'
+        }
+        Save-Capture 'space-editor-identity'
+        $value.SetValue('Unsaved name')
+        Invoke-AvenButton 'Theme'
+        Invoke-AvenButton 'Light'
+        Invoke-AvenButton 'Blue'
+        Wait-For 'selected Light appearance' {
+            $choice = Find-AvenElement 'Light' ([Windows.Automation.ControlType]::Button)
+            $choice -and $choice.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        if (!@([AvenTestDesktop]::VisibleChromiumChildren($hwnd)).Count) {
+            throw 'The Chromium page was hidden under the editor.'
+        }
+        Capture-LiveOverlay 'space-editor-light-preview'
+        Press '{ESC}'
+        Wait-For 'Space editor dismissed by Escape' { !(Find-AvenElement 'Edit Space') } | Out-Null
+        if ([IO.File]::ReadAllText($workspacePath) -cne $before) {
+            throw 'Escape wrote a draft to the Workspace.'
+        }
+        $report.checks.Add('Identity initially focused the saved name. Theme preview left the live page visible and Escape discarded edits.')
+
+        Open-SpaceEditor 'Personal' | Out-Null
+        Invoke-AvenButton 'Theme'
+        Invoke-AvenButton 'Dark'
+        $presses = $fixture.RequestCount('/overlay-page-pointer')
+        $bounds = $window.Current.BoundingRectangle
+        $x = [int]($bounds.Right - 75)
+        $y = [int]($bounds.Bottom - 85)
+        if (![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
+            throw 'The outside click target is covered by another window.'
+        }
+        Move-Pointer $x $y
+        [AvenTestDesktop]::Click()
+        Wait-For 'Space editor dismissed by outside click' { !(Find-AvenElement 'Edit Space') } | Out-Null
+        if ($fixture.RequestCount('/overlay-page-pointer') -ne $presses -or
+            [IO.File]::ReadAllText($workspacePath) -cne $before) {
+            throw 'The outside click reached the page or saved a draft.'
+        }
+        $report.checks.Add('An outside click canceled the draft without reaching Chromium.')
+
+        $field = Open-SpaceEditor 'Personal'
+        $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Design Space')
+        Invoke-AvenButton 'Star'
+        Invoke-AvenButton 'Theme'
+        Invoke-AvenButton 'Dark'
+        $color = Wait-For 'custom color field' {
+            Find-AvenElement 'Custom Solid Color' ([Windows.Automation.ControlType]::Edit)
+        }
+        Click-Element $color
+        Press '^ainvalid'
+        Wait-For 'invalid tint text entered' {
+            $color.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'invalid'
+        } | Out-Null
+        Wait-For 'native invalid tint message' { Find-AvenElement 'Enter a color in #RRGGBB format.' } | Out-Null
+        Invoke-AvenButton 'Save'
+        Wait-For 'invalid tint keeps the editor open' {
+            Find-AvenElement 'Enter a color in #RRGGBB format.'
+        } | Out-Null
+        if ([IO.File]::ReadAllText($workspacePath) -cne $before) {
+            throw 'An invalid tint modified the saved Workspace.'
+        }
+        Save-Capture 'space-editor-invalid-tint'
+        Invoke-AvenButton 'Aurora'
+        Wait-For 'selected Aurora' {
+            $preset = Find-AvenElement 'Aurora' ([Windows.Automation.ControlType]::Button)
+            $preset -and $preset.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Save-Capture 'space-editor-dark-gradient-preview'
+        Invoke-AvenButton 'Save'
+        Wait-For 'saved Space identity and gradient' {
+            $space = (Read-Workspace).spaces | Where-Object name -eq 'Design Space'
+            $space.symbol -eq 'star.fill' -and $space.theme.appearance -eq 'dark' -and
+                $space.theme.gradient.hasThirdColor -and $space.theme.gradient.hue -eq 0.45
+        } | Out-Null
+        Wait-For 'draft after editor save' {
+            $edit = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+            $edit -and $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'draft before switching'
+        } | Out-Null
+        if ($fixture.RequestCount('/overlay') -ne 1) { throw 'The live page was reloaded during editing.' }
+        Save-Capture 'space-editor-saved-dark'
+        $report.checks.Add('Invalid tint kept the editor open. Save persisted the name, Star icon, Dark appearance, and Aurora gradient in Swift while retaining the original live page.')
+
+        Press '%{F4}'
+        Wait-ForExit 'the Space editor run'
+        $process = Start-WorkspaceBrowser @()
+        $window = Wait-BrowserWindow $process 'relaunched styled Aven window'
+        $hwnd = Focus-AvenWindow $window
+        Wait-For 'restored fixture after relaunch' { $fixture.RequestCount('/overlay') -eq 2 } | Out-Null
+        Open-TabMenu 'Hide Sidebar'
+        Invoke-MenuItem 'Move Sidebar Right'
+        Wait-For 'right dock moved' {
+            $heading = Find-Named $window 'Design Space' ([Windows.Automation.ControlType]::Button)
+            $heading -and $heading.Current.BoundingRectangle.Left -gt ($window.Current.BoundingRectangle.X + $window.Current.BoundingRectangle.Width / 2)
+        } | Out-Null
+        $field = Open-SpaceEditor 'Design Space'
+        $rightDockPanel = (Find-AvenElement 'Edit Space' ([Windows.Automation.ControlType]::Group)).Current.BoundingRectangle
+        $rightDockHeading = (Find-Named $window 'Design Space' ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
+        if ($rightDockPanel.Right -gt $rightDockHeading.Left) {
+            throw 'The editor was not beside the right sidebar.'
+        }
+        if ($field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'Design Space') {
+            throw 'The renamed Space did not restore.'
+        }
+        Invoke-AvenButton 'Theme'
+        Wait-For 'restored Dark and Aurora selections' {
+            $dark = Find-AvenElement 'Dark' ([Windows.Automation.ControlType]::Button)
+            $aurora = Find-AvenElement 'Aurora' ([Windows.Automation.ControlType]::Button)
+            $dark -and $aurora -and $dark.Current.ItemStatus -eq 'Selected' -and $aurora.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Wait-For 'Chromium pixels under the right-dock editor' {
+            try {
+                Capture-LiveOverlay 'space-editor-reopened' -Leading
+                $true
+            } catch {
+                $false
+            }
+        } | Out-Null
+        Invoke-AvenButton 'Cancel'
+        Wait-For 'editor canceled after relaunch' { !(Find-AvenElement 'Edit Space') } | Out-Null
+        Press '%{F4}'
+        Wait-ForExit 'the relaunched Space editor run'
+        $report.checks.Add('The saved identity and theme reopened as selected after a clean process relaunch, with the panel beside the right sidebar.')
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+    if ($DownloadsOnly) {
+        Wait-For 'loopback Downloads fixture' { $fixture.RequestCount('/downloads') -gt 0 } | Out-Null
+        $draft = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        $report.chromium_ax_draft = [bool]$draft
+        if ($draft) {
+            $draft.SetFocus()
+        } else {
+            Press '^l'
+            Wait-CommandInput | Out-Null
+            Press '{ESC}'
+            Wait-For 'command closed before draft input' {
+                !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+            } | Out-Null
+            Press '{TAB}'
+        }
+        Press 'draft before switching'
+        Wait-StorageMarker '/download-draft' 'draft before switching'
+        $report.checks.Add('Launched an isolated profile and verified typed text reached the live Chromium fixture.')
+
+        Open-DownloadLink 'Download fixture' '/download-finished'
+        $name = 'fixture-caf' + [char]0x00e9 + '.txt'
+        $file = Wait-For 'completed Unicode attachment in a unique application directory' {
+            Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Filter $name -File -Recurse -ErrorAction SilentlyContinue
+        }
+        if ([IO.File]::ReadAllText($file.FullName) -cne "Aven downloads fixture`n") {
+            throw 'The downloaded attachment differs from the HTTP payload.'
+        }
+        $report.checks.Add('Chromium saved a Unicode attachment with the exact fixture bytes in its unique app-owned destination.')
+
+        Click-Element (Wait-For 'Downloads footer control' {
+            Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::Button)
+        })
+        Wait-For 'native Downloads panel filename' { Find-AvenElement $name } | Out-Null
+        Wait-For 'completed transfer state' { Find-AvenElement 'Completed' } | Out-Null
+        Save-Capture 'downloads-complete'
+        Press '{ESC}'
+        Wait-For 'Downloads panel closed by Escape' { !(Find-AvenElement $name) } | Out-Null
+        $report.checks.Add('The native footer opened the completed row and Escape closed the panel.')
+
+        Open-DownloadLink 'Download slow fixture' '/download-slow'
+        Click-Element (Wait-For 'active Downloads footer count' {
+            Find-AvenElement 'Downloads, 1 in progress' ([Windows.Automation.ControlType]::Button)
+        })
+        Invoke-DownloadAction 'Pause slow-fixture.bin'
+        Wait-For 'Chromium paused state' { Find-AvenElement 'Paused' } | Out-Null
+        Save-Capture 'downloads-paused'
+        Invoke-DownloadAction 'Resume slow-fixture.bin'
+        Wait-For 'Chromium resumed state' {
+            Find-AvenElement 'Pause slow-fixture.bin' ([Windows.Automation.ControlType]::Button)
+        } | Out-Null
+        Invoke-DownloadAction 'Cancel slow-fixture.bin'
+        Wait-For 'Chromium cancelled state' { Find-AvenElement 'Cancelled' } | Out-Null
+        Wait-For 'Downloads footer progress cleared' {
+            Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::Button)
+        } | Out-Null
+        if (Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Filter 'slow-fixture.bin' -File -Recurse) {
+            throw 'Cancelled transfer was incorrectly committed as a completed file.'
+        }
+        Save-Capture 'downloads-cancelled'
+        $report.checks.Add('The WinUI actions paused, resumed and cancelled a real Chromium transfer, and Chromium never committed the cancelled destination.')
+
+        Press '{ESC}'
+        Request-WindowClose
+        Wait-ForExit 'the Downloads run'
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($OverlayMotionOnly) {
+        $draft = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        $report.chromium_ax_draft = [bool]$draft
+        if ($draft) {
+            $draft.SetFocus()
+        } else {
+            Press '{TAB}'
+        }
+        Press 'draft before switching'
+        Wait-StorageMarker '/overlay-draft' 'draft before switching'
+    } else {
+        $draft = Wait-For 'editable field in the live first page' {
+            Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        }
+        $draft.SetFocus()
+        Press 'draft before switching'
+    }
+    $report.checks.Add('Launched an isolated profile and typed into the live page.')
+
+    if ($SplitCommandOnly) {
+        $splitInput = 'Add a Tab to Split View'
+        $splitMenu = $splitInput + [char]0x2026
+        Navigate-Fixture "$origin/split-second" -NewTab
+        Wait-For 'second fixture selected' { Find-Named $window 'Second fixture, selected' } | Out-Null
+        Invoke-Button 'First fixture'
+        Wait-For 'first fixture selected' { Find-Named $window 'First fixture, selected' } | Out-Null
+        $before = Get-Content -LiteralPath (Join-Path $profile 'Workspace.json') -Raw
+        Wait-For 'browser keyboard focus before the split shortcut' {
+            [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+        } | Out-Null
+        Press '^+='
+        $input = Wait-CommandInput $splitInput
+        $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Second fixture')
+        Wait-For 'ranked existing-tab split action' { Find-AvenElement 'Second fixture, Add to Split' } | Out-Null
+        Save-Capture 'split-command-prospective'
+        Press '{ESC}'
+        Wait-For 'split command dismissed without commit' { !(Find-AvenElement $splitInput) } | Out-Null
+        if ((Get-Content -LiteralPath (Join-Path $profile 'Workspace.json') -Raw) -cne $before) {
+            throw 'Cancelling the split command changed the saved Workspace.'
+        }
+        $report.checks.Add('Ctrl+Shift+Equals from Chromium opened a prospective pane and Escape left the saved Workspace unchanged.')
+
+        Open-FooterMenu
+        Invoke-MenuItem $splitMenu
+        $input = Wait-CommandInput $splitInput
+        $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Second fixture')
+        Wait-For 'selected existing tab result' {
+            $result = Find-AvenElement 'Second fixture, Add to Split'
+            if ($result -and $result.Current.ItemStatus -eq 'Selected') { $result }
+            elseif ($result) { Press '{DOWN}' }
+        } | Out-Null
+        $existingRequests = $fixture.RequestCount('/split-second')
+        Press '{ENTER}'
+        Wait-For 'existing page joined split' {
+            $pane = Find-Named $window 'Split pane Second fixture'
+            $pane -and $pane.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        if ($fixture.RequestCount('/split-second') -ne $existingRequests) {
+            throw 'Joining the existing page initiated another request.'
+        }
+        $report.checks.Add('The native command bar joined the existing live tab through its ranked Swift result.')
+
+        Open-FooterMenu
+        Invoke-MenuItem $splitMenu
+        $input = Wait-CommandInput $splitInput
+        $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue("$origin/split-third")
+        Wait-For 'selected direct split result' {
+            $result = Find-AvenElement 'Open URL'
+            $result -and $result.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Press '{ENTER}'
+        Wait-For 'third live pane loaded' {
+            $pane = Find-Named $window 'Split pane Third fixture'
+            $pane -and $pane.Current.ItemStatus -eq 'Selected' -and $fixture.RequestCount('/split-third') -eq 1
+        } | Out-Null
+        Save-Capture 'split-command-three-panes'
+        $report.checks.Add('A direct URL added a new third pane with exactly one Chromium request.')
+
+        Open-FooterMenu
+        Invoke-MenuItem $splitMenu
+        $input = Wait-CommandInput $splitInput
+        $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue("$origin/split-fourth")
+        Wait-For 'selected direct fourth split result' {
+            $result = Find-AvenElement 'Open URL'
+            $result -and $result.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Press '{ENTER}'
+        Wait-For 'fourth live pane loaded' {
+            $pane = Find-Named $window 'Split pane Fourth fixture'
+            $pane -and $pane.Current.ItemStatus -eq 'Selected' -and $fixture.RequestCount('/split-fourth') -eq 1
+        } | Out-Null
+        $fieldBounds = @{}
+        foreach ($fieldName in @('Draft', 'Second draft', 'Third draft', 'Fourth draft')) {
+            $field = Wait-For "live grid pane $fieldName" {
+                Find-PageElement $fieldName ([Windows.Automation.ControlType]::Edit)
+            }
+            $fieldBounds[$fieldName] = $field.Current.BoundingRectangle
+            if ($fieldName -eq 'Draft' -and
+                $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'draft before switching') {
+                throw 'The original renderer lost its draft during repeated split commands.'
+            }
+        }
+        if ($fieldBounds['Draft'].X -ge $fieldBounds['Second draft'].X -or
+            $fieldBounds['Third draft'].X -ge $fieldBounds['Fourth draft'].X -or
+            $fieldBounds['Draft'].Y -ge $fieldBounds['Third draft'].Y -or
+            $fieldBounds['Second draft'].Y -ge $fieldBounds['Fourth draft'].Y) {
+            throw 'The four Chromium fields are not in the expected two-by-two grid.'
+        }
+        Save-Capture 'split-command-four-panes'
+        $report.checks.Add('Four distinct live Chromium fields occupied the expected grid, preserving the original draft while the fourth URL loaded once.')
+
+        Open-TabMenu 'Split pane Fourth fixture'
+        Invoke-MenuItem 'Unsplit All'
+        Wait-For 'fourth standalone selected' { Find-Named $window 'Fourth fixture, selected' } | Out-Null
+        Invoke-Button 'First fixture'
+        Wait-For 'first standalone selected' { Find-Named $window 'First fixture, selected' } | Out-Null
+        $requests = $fixture.RequestCount('/first')
+        $originalId = ((Read-Workspace).spaces | Where-Object { $_.name -eq 'Personal' }).selectedTabID
+        Open-TabMenu 'First fixture, selected'
+        Invoke-MenuItem 'Open in Split View'
+        Wait-For 'original selected tab duplicated into its own split' {
+            $results = $window.FindAll($descendants, [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::NameProperty, 'Split pane First fixture'))
+            $results.Count -eq 2 -and $results[0].Current.ItemStatus -eq 'Selected' -and
+                $fixture.RequestCount('/first') -eq $requests + 1
+        } | Out-Null
+        Wait-For 'original draft retained after duplication' {
+            $edit = Find-FocusedPageField 'Draft'
+            $edit -and $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'draft before switching'
+        } | Out-Null
+        $saved = (Read-Workspace).spaces | Where-Object { $_.name -eq 'Personal' }
+        $group = $saved.splits | Where-Object { $originalId -in $_.tabIDs }
+        if ($saved.selectedTabID -ne $originalId -or $group.tabIDs[0] -ne $originalId -or
+            $group.tabIDs[1] -eq $originalId) {
+            throw 'The selected tab and its duplicate were saved with the wrong identities.'
+        }
+        Wait-For 'the new right pane is an independent empty page' {
+            $bounds = $window.Current.BoundingRectangle
+            $condition = [Windows.Automation.AndCondition]::new(
+                [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Draft'),
+                [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [Windows.Automation.ControlType]::Edit))
+            foreach ($candidate in $window.FindAll($descendants, $condition)) {
+                if ($candidate.Current.BoundingRectangle.X -gt $bounds.X + $bounds.Width / 2 -and
+                    $candidate.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq '') {
+                    return $true
+                }
+            }
+        } | Out-Null
+        Save-Capture 'split-command-duplicate'
+        $report.checks.Add('Opening the selected tab in Split View retained its focus and draft and loaded one copy.')
+        Request-WindowClose
+        Wait-ForExit 'the Split command run'
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($SplitOnly) {
+        Navigate-Fixture "$origin/split-second" -NewTab
+        Wait-For 'second fixture reached Chromium and its tab selected' {
+            $fixture.RequestCount('/split-second') -gt 0 -and
+                (Find-Named $window 'Second fixture, selected')
+        } | Out-Null
+        Focus-AvenWindow $window | Out-Null
+        $second = Wait-For 'editable field in the second page' {
+            Find-PageElement 'Second draft' ([Windows.Automation.ControlType]::Edit)
+        }
+        $second.SetFocus()
+        Press 'second split draft'
+        Open-TabMenu 'First fixture'
+        Invoke-MenuItem 'Add to Essentials'
+        Wait-For 'first tab placed in Essentials before splitting' {
+            Find-Named $window 'Essential First fixture'
+        } | Out-Null
+        Invoke-Button 'Essential First fixture'
+        Wait-For 'first page selected before creating split' {
+            $essential = Find-Named $window 'Essential First fixture'
+            $essential -and $essential.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Open-TabMenu 'Second fixture'
+        Invoke-MenuItem 'Open in Split View'
+        Wait-For 'selected second pane in the grouped sidebar row' {
+            $pane = Find-Named $window 'Split pane Second fixture'
+            $pane -and $pane.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        if ((Find-Named $window 'First fixture, selected') -or
+            (Find-Named $window 'Second fixture, selected') -or
+            (Find-Named $window 'Essential First fixture')) {
+            throw 'The sidebar shows an independent tab row for a grouped pane.'
+        }
+        $first = Wait-For 'first Chromium renderer remains accessible in split' {
+            Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        }
+        $second = Wait-For 'second Chromium renderer remains accessible in split' {
+            Find-PageElement 'Second draft' ([Windows.Automation.ControlType]::Edit)
+        }
+        if ($first.Current.BoundingRectangle.X -ge $second.Current.BoundingRectangle.X -or
+            $first.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'draft before switching' -or
+            $second.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'second split draft') {
+            throw 'Side-by-side pages have the wrong order or lost their live drafts.'
+        }
+        Save-Capture 'split-side-by-side'
+        $report.checks.Add('A Swift group replaced the two tab rows, and both live Chromium panes retained their pre-split drafts side by side.')
+
+        $firstBounds = $first.Current.BoundingRectangle
+        $secondBounds = $second.Current.BoundingRectangle
+        $first.SetFocus()
+        Wait-For 'native first page focus selects its grouped pane' {
+            $pane = Find-Named $window 'Split pane First fixture'
+            $pane -and $pane.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        $first = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        $second = Find-PageElement 'Second draft' ([Windows.Automation.ControlType]::Edit)
+        if (!$first -or !$second -or $first.Current.BoundingRectangle -ne $firstBounds -or
+            $second.Current.BoundingRectangle -ne $secondBounds) {
+            throw 'Changing pane focus shifted the live renderer bounds.'
+        }
+        Press '{END} active'
+        Wait-For 'keyboard edits only the focused first Chromium pane' {
+            $first = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+            $second = Find-PageElement 'Second draft' ([Windows.Automation.ControlType]::Edit)
+            $first -and $second -and
+                $first.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'draft before switching active' -and
+                $second.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'second split draft'
+        } | Out-Null
+        Open-TabMenu 'Split pane First fixture'
+        Invoke-MenuItem 'Stacked'
+        Wait-For 'same live Chromium panes stacked in stable order' {
+            $first = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+            $second = Find-PageElement 'Second draft' ([Windows.Automation.ControlType]::Edit)
+            $first -and $second -and
+                ($second.Current.BoundingRectangle.Y - $first.Current.BoundingRectangle.Y) -gt 100
+        } | Out-Null
+        Save-Capture 'split-stacked'
+        $report.checks.Add('Chromium focus changed the selected pane without resizing either page, keyboard input went only to that pane, and the native menu switched to stacked.')
+
+        Request-WindowClose
+        Wait-ForExit 'the split Workspace save'
+        $process = Start-WorkspaceBrowser @()
+        $window = Wait-BrowserWindow $process 'restored Split View window'
+        $hwnd = Focus-AvenWindow $window
+        Wait-For 'saved selected pane restored in its grouped sidebar row' {
+            $pane = Find-Named $window 'Split pane First fixture'
+            $pane -and $pane.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Wait-For 'saved stacked layout restored' {
+            $first = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+            $second = Find-PageElement 'Second draft' ([Windows.Automation.ControlType]::Edit)
+            $first -and $second -and
+                ($second.Current.BoundingRectangle.Y - $first.Current.BoundingRectangle.Y) -gt 100
+        } | Out-Null
+        Open-TabMenu 'Split pane Second fixture'
+        Invoke-MenuItem 'Unsplit Tile'
+        Wait-For 'both separate tab rows after detaching without closing' {
+            $essential = Find-Named $window 'Essential First fixture'
+            $essential -and $essential.Current.ItemStatus -eq 'Selected' -and
+                (Find-Named $window 'Second fixture') -and
+                !(Find-Named $window 'Split pane Second fixture')
+        } | Out-Null
+        $report.checks.Add('A clean relaunch restored both panes, stacking and focus. Unsplit preserved both tab identities.')
+        Request-WindowClose
+        Wait-ForExit 'the Split View run'
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($FindOnly) {
+        Press '^f'
+        $find = Wait-For 'focused native Find field' {
+            $input = Find-Named $window 'Find in page' ([Windows.Automation.ControlType]::Edit)
+            if ($input -and $input.Current.HasKeyboardFocus) { $input }
+        }
+        $find.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Juniper')
+        Wait-For 'first of three Chromium matches' { Find-Named $window '1 of 3' } | Out-Null
+        Save-Capture 'find-first-match'
+        Press '{ENTER}'
+        Wait-For 'second Chromium match' { Find-Named $window '2 of 3' } | Out-Null
+        Press '+{ENTER}'
+        Wait-For 'first match after Shift+Enter' { Find-Named $window '1 of 3' } | Out-Null
+        Invoke-Button 'Find Previous'
+        Wait-For 'previous match wraps to the last' { Find-Named $window '3 of 3' } | Out-Null
+        Invoke-Button 'Find Next'
+        Wait-For 'next match wraps to the first' { Find-Named $window '1 of 3' } | Out-Null
+        $report.checks.Add('Find queried the real Chromium page and advanced or wrapped through three matches using keys and buttons.')
+
+        $find = Find-Named $window 'Find in page' ([Windows.Automation.ControlType]::Edit)
+        $find.SetFocus()
+        $find.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('absent zyx')
+        Wait-For 'zero matches for an absent term' { Find-Named $window '0 of 0' } | Out-Null
+        $find.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('')
+        Wait-For 'Find navigation disabled on empty query' {
+            $next = Find-Named $window 'Find Next' ([Windows.Automation.ControlType]::Button)
+            $next -and !$next.Current.IsEnabled
+        } | Out-Null
+        Press '{ESC}'
+        Wait-For 'Find dismissed' {
+            !(Find-Named $window 'Find in page' ([Windows.Automation.ControlType]::Edit))
+        } | Out-Null
+        $draft = Wait-For 'retained draft and restored Chromium page' {
+            Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        }
+        if ($draft.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'draft before switching') {
+            throw 'Find changed the existing live-page form draft.'
+        }
+        $report.checks.Add('No-match and empty states updated Find controls, and Escape restored the live page with its draft.')
+        Press '%{F4}'
+        Wait-ForExit 'the Find run'
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($ProfilesOnly) {
+        Test-ProfileWorkflow
+        Request-WindowClose
+        Wait-ForExit 'the profile isolation run'
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($OverlayMotionOnly) {
+        $original = $window.Current.BoundingRectangle
+        $cases = @(
+            @{ name = 'move-only'; x = $original.X + 40; y = $original.Y + 36; width = $original.Width; height = $original.Height; flags = 21 },
+            @{ name = 'resize-only'; x = $original.X; y = $original.Y; width = $original.Width * 0.9; height = $original.Height * 0.9; flags = 22 },
+            @{ name = 'resize-again'; x = $original.X; y = $original.Y; width = $original.Width * 0.8; height = $original.Height * 0.8; flags = 22; click_to_dismiss = $true },
+            @{ name = 'resize-without-overlay'; x = $original.X; y = $original.Y; width = $original.Width * 0.9; height = $original.Height * 0.9; flags = 22; page_only = $true }
+        )
+        $report.overlay_cases = [ordered]@{}
+        foreach ($case in $cases) {
+            $query = 'keep this command'
+            if (!$case.page_only) {
+                Press '^l'
+                $input = Wait-CommandInput
+                $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($query)
+            }
+            Capture-LiveOverlay "overlay-before-$($case.name)"
+            if (![AvenTestDesktop]::SetWindowPos($hwnd, [IntPtr]::Zero,
+                    [int]$case.x, [int]$case.y, [int]$case.width, [int]$case.height, $case.flags)) {
+                throw "Could not change the Aven window for $($case.name)."
+            }
+            Wait-For "updated window geometry for $($case.name)" {
+                $bounds = $window.Current.BoundingRectangle
+                if ($case.name -eq 'move-only') {
+                    [Math]::Abs($bounds.X - $original.X) -gt 10
+                } else {
+                    $bounds.Width -lt $original.Width - 10
+                }
+            } | Out-Null
+            if (!$case.page_only) {
+                $input = Wait-CommandInput
+                if ($input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $query) {
+                    throw "Moving or resizing changed the current command in $($case.name)."
+                }
+            }
+            $painted = $true
+            try { Capture-LiveOverlay "overlay-$($case.name)" } catch { $painted = $false }
+            if (!$case.page_only) {
+                if ($case.click_to_dismiss) {
+                    $before = $fixture.RequestCount('/overlay-page-pointer')
+                    $bounds = $window.Current.BoundingRectangle
+                    $x = [int]($bounds.Right - 160)
+                    $y = [int]($bounds.Bottom - 160)
+                    if (![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
+                        throw 'The command dimmer is covered by another window.'
+                    }
+                    Move-Pointer $x $y
+                    [AvenTestDesktop]::Click()
+                } else {
+                    Press '{ESC}'
+                }
+                Wait-For 'overlay dismissed after motion' {
+                    $element = [Windows.Automation.AutomationElement]::FocusedElement
+                    (!$element -or $element.Current.ProcessId -ne $process.Id -or
+                        $element.Current.Name -ne 'Search or Enter URL') -and
+                        !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+                } | Out-Null
+                Wait-For 'keyboard focus returned to the live Chromium window' {
+                    [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+                } | Out-Null
+            }
+            Start-Sleep -Milliseconds 1000
+            if ($case.click_to_dismiss -and $fixture.RequestCount('/overlay-page-pointer') -ne $before) {
+                throw 'The outside click reached the underlying Chromium page.'
+            }
+            $restoredPaint = $true
+            try { Capture-LiveOverlay "page-$($case.name)" } catch { $restoredPaint = $false }
+            $edit = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+            if ($edit) {
+                $draftRetained = $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'draft before switching'
+            } else {
+                $fixture.ClearStorageMarkers()
+                Press '{TAB}'
+                Press '{END}x{BACKSPACE}'
+                try {
+                    Wait-StorageMarker '/overlay-draft' 'draft before switching'
+                    $draftRetained = $true
+                } catch { $draftRetained = $false }
+            }
+            $report.overlay_cases[$case.name] = @{
+                overlaid = $painted
+                after_dismissal = $restoredPaint
+                draft_retained = [bool]$draftRetained
+                chromium_children = @([AvenTestDesktop]::ChromiumGeometry($hwnd))
+                chromium_ax_draft = [bool]$edit
+            }
+            if (![AvenTestDesktop]::SetWindowPos($hwnd, [IntPtr]::Zero,
+                    [int]$original.X, [int]$original.Y, [int]$original.Width, [int]$original.Height, 20)) {
+                throw 'Could not restore the disposable Aven window geometry.'
+            }
+        }
+        Request-WindowClose
+        Wait-ForExit 'the overlay motion diagnostic'
+        if ($report.overlay_cases.Values | Where-Object { !$_.overlaid -or !$_.after_dismissal -or !$_.draft_retained }) {
+            throw 'Chromium paint or the live draft was missing in at least one isolated overlay motion case.'
+        }
+        $report.checks.Add('Chromium pixels and the page draft survived separate move and resize operations, and the command retained its text and focus.')
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($TestLiveOverlay) {
+        $draftBounds = $draft.Current.BoundingRectangle
+        Press '^l'
+        Wait-CommandInput | Out-Null
+        if (@([AvenTestDesktop]::VisibleChromiumChildren($hwnd)).Count -eq 0) {
+            throw 'The Chromium child is hidden underneath the command bar.'
+        }
+        Capture-LiveOverlay 'command-over-live-page'
+        Move-Pointer ($draftBounds.X + $draftBounds.Width / 2) ($draftBounds.Y + $draftBounds.Height / 2)
+        [AvenTestDesktop]::Click()
+        Wait-For 'outside-click scrim dismissal' {
+            !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+        } | Out-Null
+        $edit = Wait-For 'draft remains live after overlay' { Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit) }
+        if ($edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'draft before switching') {
+            throw 'The page lost its existing form draft while covered by the command bar.'
+        }
+        $report.checks.Add('The command overlay covered the visible Chromium child and intercepted the outside click without losing its live form draft.')
+
+        Press '^l'
+        $commandBefore = (Wait-CommandInput).Current.BoundingRectangle
+        $windowBefore = $window.Current.BoundingRectangle
+        $newWidth = [int]($windowBefore.Width * 0.9)
+        $newHeight = [int]($windowBefore.Height * 0.9)
+        if (![AvenTestDesktop]::SetWindowPos($hwnd, [IntPtr]::Zero, [int]($windowBefore.X + 40),
+                [int]($windowBefore.Y + 36), $newWidth, $newHeight, 20)) {
+            throw 'Could not move and resize the Aven window under its command overlay.'
+        }
+        Wait-For 'command panel follows the moved and resized window' {
+            $field = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+            if ($field -and $field.Current.HasKeyboardFocus) {
+                $bounds = $field.Current.BoundingRectangle
+                $bounds.Width -lt $commandBefore.Width -and
+                    [Math]::Abs($bounds.X - $commandBefore.X) -gt 10
+            }
+        } | Out-Null
+        Capture-LiveOverlay 'command-overlay-moved'
+        Press '{ESC}'
+        Wait-For 'moved command overlay dismissed by Escape' {
+            !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+        } | Out-Null
+        $report.checks.Add('The WinUI command overlay followed a moved and resized window, kept keyboard focus, and dismissed on Escape.')
+    }
+
+    Press '^t'
+    $command = Wait-For 'focused new-tab command field' {
+        $edit = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+        if ($edit -and $edit.Current.HasKeyboardFocus) { $edit }
+    }
+    Save-Capture 'command'
+    Press "$origin/second"
+    Press '{ENTER}'
+    Wait-For 'second selected tab' { Find-Named $window 'Second fixture, selected' } | Out-Null
+    Save-Capture 'two-tabs'
+    $report.checks.Add('Ctrl+T focused the command bar and Enter opened the second live tab.')
+
+    if ($TestNavigationShortcuts -or $ShortcutsOnly) {
+        Wait-For 'new-tab command overlay dismissed before testing browser shortcuts' {
+            !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+        } | Out-Null
+        Wait-For 'Chromium page field focused before keyboard shortcuts' {
+            $field = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+            if ($field -and !$field.Current.HasKeyboardFocus) { $field.SetFocus() }
+            [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+        } | Out-Null
+        Press '^1'
+        Wait-For 'first sidebar tab selected by Ctrl+1' { Find-Named $window 'First fixture, selected' } | Out-Null
+        Press '^9'
+        Wait-For 'last sidebar tab selected by Ctrl+9' { Find-Named $window 'Second fixture, selected' } | Out-Null
+        Press '^%{UP}'
+        Wait-For 'previous sidebar tab selected' { Find-Named $window 'First fixture, selected' } | Out-Null
+        Press '^%{DOWN}'
+        Wait-For 'next sidebar tab selected' { Find-Named $window 'Second fixture, selected' } | Out-Null
+        $report.checks.Add('WinUI and Chromium routed numbered and relative tab shortcuts through Swift sidebar selection.')
+    }
+
+    if ($ShortcutsOnly) {
+        Open-FooterMenu
+        Invoke-MenuItem ('New Space' + [char]0x2026)
+        Name-WorkspaceItem 'Work'
+        Wait-For 'new selected Work Space' {
+            $space = Find-Named $window 'Space Work'
+            $space -and $space.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Press '%1'
+        Wait-For 'numbered Space shortcut selected Personal' {
+            $space = Find-Named $window 'Space Personal'
+            $space -and $space.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Press '^%{RIGHT}'
+        Wait-For 'next Space selected by shortcut' {
+            $space = Find-Named $window 'Space Work'
+            $space -and $space.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Press '^%{LEFT}'
+        Wait-For 'previous Space selected by shortcut' {
+            $space = Find-Named $window 'Space Personal'
+            $space -and $space.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        $report.checks.Add('Numbered and relative Space shortcuts switched between the two Swift Workspace Spaces.')
+        Request-WindowClose
+        Wait-ForExit 'the sidebar shortcuts run'
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($TestRankedCommands) {
+        Press '^t'
+        $rankedInput = Wait-CommandInput
+        $rankedInput.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('First fixture')
+        $switch = Wait-For 'ranked open tab' {
+            Find-Named $window 'First fixture, Switch to Tab' ([Windows.Automation.ControlType]::Button)
+        }
+        if ($switch.Current.ItemStatus -ne 'Selected') { Press '{DOWN}' }
+        Wait-For 'selected ranked open tab' {
+            $button = Find-Named $window 'First fixture, Switch to Tab' ([Windows.Automation.ControlType]::Button)
+            $button -and $button.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Save-Capture 'ranked-open-tab'
+        Press '{ENTER}'
+        Wait-For 'first page selected by ranked open tab' { Find-Named $window 'First fixture, selected' } | Out-Null
+        Wait-For 'first page draft preserved by ranked tab switch' {
+            $edit = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+            $edit -and $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'draft before switching'
+        } | Out-Null
+        Invoke-Button 'Second fixture'
+        Wait-For 'second page reselected after ranked test' { Find-Named $window 'Second fixture, selected' } | Out-Null
+        $report.checks.Add('The Swift-ranked open-tab row was selectable by keyboard and Enter switched to its live browser.')
+    }
+
+    Invoke-Button 'First fixture'
+    Wait-For 'first tab selected by its sidebar control' { Find-Named $window 'First fixture, selected' } | Out-Null
+    Wait-For 'draft retained on the first page' {
+        $edit = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        $edit -and $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'draft before switching'
+    } | Out-Null
+    $report.checks.Add('Switching through the sidebar preserved the live form draft.')
+
+    $toggle = Wait-For 'sidebar toggle' {
+        Find-Named $window 'Hide Sidebar' ([Windows.Automation.ControlType]::Button)
+    }
+    $toggleBounds = $toggle.Current.BoundingRectangle
+    Move-Pointer ($toggleBounds.X + $toggleBounds.Width / 2) ($toggleBounds.Y + $toggleBounds.Height / 2)
+    [AvenTestDesktop]::Click()
+    Wait-For 'hidden sidebar after clicking the header toggle' {
+        !(Find-Named $window 'Sidebar')
+    } | Out-Null
+    Save-Capture 'sidebar-hidden'
+    $windowBounds = $window.Current.BoundingRectangle
+    $client = [AvenTestDesktop+Point]::new()
+    if (![AvenTestDesktop]::ClientToScreen($hwnd, [ref]$client)) {
+        throw 'Could not locate the Aven client area.'
+    }
+    Move-Pointer ($client.X + $toggleBounds.Width / 8) ($client.Y + $windowBounds.Height / 2)
+    Wait-For 'sidebar revealed on its edge' { Find-Named $window 'Sidebar' } | Out-Null
+    Save-Capture 'sidebar-reveal'
+    Move-Pointer ($windowBounds.X + $windowBounds.Width * 0.7) ($windowBounds.Y + $windowBounds.Height / 2)
+    Wait-For 'sidebar hidden after leaving edge preview' { !(Find-Named $window 'Sidebar') } | Out-Null
+    Press '^s'
+    Wait-For 'sidebar pinned by Ctrl+S' { Find-Named $window 'Sidebar' } | Out-Null
+    Wait-For 'live form draft after sidebar reveal and repin' {
+        $edit = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        $edit -and $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'draft before switching'
+    } | Out-Null
+    $report.checks.Add('Clicking the native header toggle hid the sidebar, edge hover revealed it, and Ctrl+S repinned it without losing the form draft.')
+
+    $sidebar = Wait-For 'sidebar' { Find-Named $window 'Sidebar' }
+    $sidebarBounds = $sidebar.Current.BoundingRectangle
+    $divider = Wait-For 'sidebar resize divider' { Find-Named $window 'Sidebar resize divider' }
+    $dividerBounds = $divider.Current.BoundingRectangle
+    $dividerX = $dividerBounds.X + $dividerBounds.Width / 2
+    $dividerY = $dividerBounds.Y + $dividerBounds.Height / 2
+    Move-Pointer $dividerX $dividerY
+    Start-Sleep -Milliseconds 120
+    [AvenTestDesktop]::PressPointer()
+    try {
+        Start-Sleep -Milliseconds 180
+        for ($offset = 10; $offset -le 80; $offset += 10) {
+            Start-Sleep -Milliseconds 60
+            Move-Pointer ($dividerX + $offset) $dividerY
+        }
+        Wait-For 'wider sidebar after divider drag' {
+            $sidebar.Current.BoundingRectangle.Width -gt ($sidebarBounds.Width + 30)
+        } | Out-Null
+    } finally { [AvenTestDesktop]::ReleasePointer() }
+    $report.checks.Add('Dragging the divider widened the sidebar.')
+
+    Press '^l'
+    Wait-For 'focused location field' {
+        $edit = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+        $edit -and $edit.Current.HasKeyboardFocus -and
+            $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq "$origin/first"
+    } | Out-Null
+    Press '{ESC}'
+    Wait-For 'dismissed command bar' { !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)) } | Out-Null
+    $report.checks.Add('Ctrl+L showed the active URL and Escape dismissed the command bar.')
+
+    Press '^t'
+    Wait-For 'command bar before Ctrl+W' {
+        Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+    } | Out-Null
+    Press '^w'
+    Wait-For 'command bar dismissed before tab close' {
+        !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)) -and
+            (Find-Named $window 'First fixture, selected')
+    } | Out-Null
+    $report.checks.Add('Ctrl+W dismissed the command bar before closing a tab.')
+
+    Invoke-Button 'Second fixture'
+    Wait-For 'second tab selected again' { Find-Named $window 'Second fixture, selected' } | Out-Null
+    Press '^w'
+    Wait-For 'remaining tab selected after close' { Find-Named $window 'First fixture, selected' } | Out-Null
+    $size = $window.Current.BoundingRectangle
+    if (![AvenTestDesktop]::SetWindowPos($hwnd, [IntPtr]::Zero, 0, 0, [int]($size.Width * 0.75), [int]($size.Height * 0.75), 22)) {
+        throw 'Could not resize the Aven window.'
+    }
+    Wait-For 'a smaller window' { $window.Current.BoundingRectangle.Width -lt $size.Width } | Out-Null
+    Wait-For 'live page after resize' { Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit) } | Out-Null
+    Save-Capture 'resized'
+    $report.checks.Add('Ctrl+W selected the remaining tab, and the live page survived resize.')
+
+    if ($TestRankedCommands) {
+        Press '^t'
+        $rankedInput = Wait-CommandInput
+        $rankedInput.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Second fixture')
+        Wait-For 'ranked closed tab' {
+            Find-Named $window 'Second fixture, Closed Tab' ([Windows.Automation.ControlType]::Button)
+        } | Out-Null
+        Save-Capture 'ranked-closed-tab'
+        Invoke-Button 'Second fixture, Closed Tab'
+        Wait-For 'closed-tab command restored the live page' {
+            (Find-Named $window 'Second fixture, selected') -and
+                (Find-PageElement 'Second fixture' ([Windows.Automation.ControlType]::Document)) -and
+                !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+        } | Out-Null
+        Press '^w'
+        Wait-For 'first selected after closing the recovered tab' { Find-Named $window 'First fixture, selected' } | Out-Null
+        $report.checks.Add('Closing an ordinary tab added its Swift-ranked closed-tab result, and selecting that result reopened the page.')
+    }
+
+    Invoke-Button 'New Tab'
+    Wait-For 'new tab command bar' { Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit) } | Out-Null
+    Press "$origin/second"
+    Press '{ENTER}'
+    Wait-For 'second live page before testing pointer close' {
+        Find-PageElement 'Second fixture' ([Windows.Automation.ControlType]::Document)
+    } | Out-Null
+    if ($TestHoverClose) {
+        $close = Wait-For 'second tab close control' {
+            Find-Named $window 'Close Second fixture' ([Windows.Automation.ControlType]::Button)
+        }
+        Move-Pointer ($window.Current.BoundingRectangle.Right - 80) ($window.Current.BoundingRectangle.Bottom - 80)
+        Start-Sleep -Milliseconds 120
+        $target = $close.Current.BoundingRectangle
+        $selected = Find-Named $window 'Second fixture, selected' ([Windows.Automation.ControlType]::Button)
+        $row = $selected.Current.BoundingRectangle
+        Move-Pointer ($row.X + $row.Width / 2) ($row.Y + $row.Height / 2)
+        Start-Sleep -Milliseconds 250
+        Move-Pointer ($target.X + $target.Width / 2) ($target.Y + $target.Height / 2)
+        Start-Sleep -Milliseconds 250
+        Save-Capture 'tab-hover'
+        [AvenTestDesktop]::Click()
+        Wait-For 'first tab selected after pointer close' { Find-Named $window 'First fixture, selected' } | Out-Null
+        $report.checks.Add('The pointer revealed and activated the second tab close button.')
+    } else {
+        Invoke-Button 'Close Second fixture'
+        Wait-For 'first tab selected after invoking the close control' {
+            Find-Named $window 'First fixture, selected'
+        } | Out-Null
+        $report.checks.Add('The accessible close control closed the second tab.')
+    }
+
+    Press '^t'
+    $protectedInput = Wait-For 'command bar before opening unsaved fixture' {
+        $edit = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+        if ($edit -and $edit.Current.HasKeyboardFocus) { $edit }
+    }
+    $protectedInput.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue("$origin/protected")
+    Wait-For 'complete protected fixture URL' {
+        $edit = Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+        $edit -and $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq "$origin/protected"
+    } | Out-Null
+    Invoke-Button 'Open URL'
+    Wait-For 'selected protected tab' { Find-Named $window 'Unsaved fixture, selected' } | Out-Null
+    $unsavedDraft = Wait-For 'editable protected draft' {
+        Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+    }
+    $unsavedDraft.SetFocus()
+    Press 'unsaved work'
+    Press '%{F4}'
+    Wait-For 'before-unload prompt' { Find-Named $window 'Leave this page?' } | Out-Null
+    Save-Capture 'close-veto'
+    Invoke-Button 'Stay'
+    Wait-For 'close prompt dismissed' { !(Find-Named $window 'Leave this page?') } | Out-Null
+    Wait-For 'both tabs and unsaved input after veto' {
+        $edit = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+        (Find-Named $window 'First fixture') -and
+            (Find-Named $window 'Unsaved fixture, selected') -and $edit -and
+            $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'unsaved work'
+    } | Out-Null
+    Press '^l'
+    Wait-For 'normal browsing command after veto' {
+        Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit)
+    } | Out-Null
+    Press '{ESC}'
+    Wait-For 'command bar dismissed before closing again' {
+        !(Find-Named $window 'Search or Enter URL' ([Windows.Automation.ControlType]::Edit))
+    } | Out-Null
+    $report.checks.Add('Vetoing the first unload prompt retained both live tabs and the protected draft, and restored command routing.')
+
+    Press '%{F4}'
+    Wait-For 'before-unload prompt on second close attempt' {
+        Find-Named $window 'Leave this page?'
+    } | Out-Null
+    Invoke-Button 'Leave'
+    Wait-ForExit 'Alt+F4'
+    $report.checks.Add('Approving the second Alt+F4 attempt closed both live tabs and shut down cleanly.')
+
+    if ($TestWorkspace) {
+        $before = Read-Workspace
+        $process = Start-WorkspaceBrowser @()
+        $window = Wait-BrowserWindow $process 'Aven window after relaunch'
+        Focus-AvenWindow $window | Out-Null
+        Wait-For 'restored selected tab and second tab' {
+            (Find-Named $window 'Unsaved fixture, selected') -and
+                (Find-Named $window 'First fixture') -and
+                (Find-Named $window 'Space Personal')
+        } | Out-Null
+        $after = Read-Workspace
+        if ($after.spaces[0].id -ne $before.spaces[0].id -or
+            $after.spaces[0].selectedTabID -ne $before.spaces[0].selectedTabID -or
+            ($after.spaces[0].tabs.id -join ',') -ne ($before.spaces[0].tabs.id -join ',')) {
+            throw 'Space identity, tab identity, or selection changed after relaunch.'
+        }
+        Invoke-Button 'First fixture'
+        Wait-For 'first tab selected after relaunch' { Find-Named $window 'First fixture, selected' } | Out-Null
+        Wait-For 'reopened first live page' {
+            Find-PageElement 'First fixture' ([Windows.Automation.ControlType]::Document)
+        } | Out-Null
+        $report.checks.Add('Relaunch restored the Personal Space UUID and both saved tabs, including selected page and live navigation.')
+
+        Open-TabMenu 'First fixture, selected'
+        Invoke-MenuItem 'Add to Essentials'
+        Open-TabMenu 'Unsaved fixture'
+        Invoke-MenuItem 'Pin Tab'
+        Open-FooterMenu
+        Invoke-MenuItem ('New Folder' + [char]0x2026)
+        Name-WorkspaceItem 'Project pins'
+        Wait-For 'created folder' { Find-Named $window 'Project pins' } | Out-Null
+        Open-TabMenu 'Unsaved fixture'
+        Invoke-MenuItem 'Move to Project pins'
+        Invoke-Button 'Project pins'
+        Wait-For 'closed folder hides its projected tab' { !(Find-Named $window 'Unsaved fixture') } | Out-Null
+        Invoke-Button 'Project pins'
+        Wait-For 'expanded folder restores its projected tab' { Find-Named $window 'Unsaved fixture' } | Out-Null
+        Save-Capture 'workspace-pins'
+        $report.checks.Add('Tab context actions placed the first tab in Essentials and moved the second pinned tab to a collapsible folder.')
+
+        Open-FooterMenu
+        Invoke-MenuItem ('New Space' + [char]0x2026)
+        Name-WorkspaceItem 'Work'
+        Wait-For 'new selected Space and its empty view' {
+            $space = Find-Named $window 'Space Work'
+            $space -and $space.Current.ItemStatus -eq 'Selected' -and
+                (Find-Named $window 'A little room to explore.')
+        } | Out-Null
+        Save-Capture 'workspace-empty-space'
+        if ($TestNavigationShortcuts) {
+            Press '%1'
+        } else {
+            Invoke-Button 'Space Personal'
+        }
+        Wait-For 'Personal Space restored through the footer' {
+            $essential = Find-Named $window 'Essential First fixture'
+            $selected = if ($essential) { $essential.Current.ItemStatus -eq 'Selected' } else {
+                Find-Named $window 'First fixture, selected'
+            }
+            $selected -and (Find-Named $window 'Project pins')
+        } | Out-Null
+        $report.checks.Add('The footer created and selected Work, then returned to the Personal Space and its selected tab.')
+
+        if ($TestNavigationShortcuts) {
+            Press '^%{RIGHT}'
+            Wait-For 'next Space selected by shortcut' {
+                $selected = Find-Named $window 'Space Work'
+                $selected -and $selected.Current.ItemStatus -eq 'Selected'
+            } | Out-Null
+            Press '^%{LEFT}'
+            Wait-For 'previous Space selected by shortcut' {
+                $selected = Find-Named $window 'Space Personal'
+                $selected -and $selected.Current.ItemStatus -eq 'Selected'
+            } | Out-Null
+            $report.checks.Add('Numbered and relative Space shortcuts selected the Swift Workspace Space and kept its current tab.')
+        }
+
+        if ($TestSpaceStyle) {
+            Open-TabMenu 'Personal'
+            Invoke-MenuItem ('Edit Space' + [char]0x2026)
+            Wait-For 'Space editor' { Find-AvenElement 'Edit Space' } | Out-Null
+            if (Find-AvenElement 'Theme' ([Windows.Automation.ControlType]::Button)) {
+                Invoke-AvenButton 'Theme'
+                Invoke-AvenButton 'Dark'
+                Invoke-AvenButton 'Aurora'
+                Save-Capture 'space-style-editor'
+                Invoke-AvenButton 'Save'
+            } else {
+                Select-ComboItem 'Appearance' 'Dark'
+                Select-ComboItem 'Background' 'Aurora'
+                Save-Capture 'space-style-editor'
+                Invoke-Button 'Save'
+            }
+            Wait-For 'saved Dark Aurora style' {
+                $personalStyle = (Read-Workspace).spaces | Where-Object { $_.name -eq 'Personal' }
+                $personalStyle.theme.appearance -eq 'dark' -and $personalStyle.theme.gradient.hasThirdColor
+            } | Out-Null
+            Save-Capture 'space-style-dark-gradient'
+            Invoke-Button 'Space Work'
+            Wait-For 'Work selected with default style' {
+                $selected = Find-Named $window 'Space Work'
+                $selected -and $selected.Current.ItemStatus -eq 'Selected'
+            } | Out-Null
+            Save-Capture 'space-style-default'
+            Invoke-Button 'Space Personal'
+            Wait-For 'Personal restored after changing Spaces' {
+                $selected = Find-Named $window 'Space Personal'
+                $selected -and $selected.Current.ItemStatus -eq 'Selected'
+            } | Out-Null
+            $report.checks.Add('The native Space editor saved Dark and Aurora into Swift Workspace and restored the custom style after switching Spaces.')
+        }
+
+        if ($TestProfiles) { Test-ProfileWorkflow }
+        Press '%{F4}'
+        Wait-ForExit 'the relaunched Workspace quit'
+        $saved = Read-Workspace
+        $personal = $saved.spaces | Where-Object { $_.name -eq 'Personal' }
+        $work = $saved.spaces | Where-Object { $_.name -eq 'Work' }
+        $first = $personal.tabs | Where-Object { $_.title -eq 'First fixture' }
+        $second = $personal.tabs | Where-Object { $_.title -eq 'Unsaved fixture' }
+        $folder = $personal.folders | Where-Object { $_.name -eq 'Project pins' }
+        $archivedOpenTabs = @($saved.archivedTabs | Where-Object { $_.url -in @("$origin/first", "$origin/protected") })
+        if (!$work.id -or !$folder.id -or !$first.essential -or !$second.pinned -or
+            $second.folderID -ne $folder.id -or $archivedOpenTabs.Count -ne 0) {
+            throw 'The saved Workspace lost a Space, folder, or tab placement, or archived an open tab during quit.'
+        }
+        $report.checks.Add('The second quit saved Work, Essentials, and the pinned folder placement without archiving either open tab.')
+    }
+    $report.status = 'passed'
+    $exitCode = 0
+} catch {
+    $report.error = $_.ToString()
+    $report.location = $_.ScriptStackTrace
+    if ($fixture -and $QuickViewOnly) {
+        $report.quick_view_source_pointer = $fixture.RequestCount('/quick-source-pointer')
+        $report.quick_view_source_shift = $fixture.RequestCount('/quick-source-shift')
+        $report.quick_view_target_requests = $fixture.RequestCount('/quick-target')
+    }
+    if ($fixture -and ($TestProfiles -or $ProfilesOnly)) {
+        $report.profile_redirect_source_requests = $fixture.RequestCount('/profile-redirect')
+        $report.profile_cross_target_requests = $fixture.RequestCount('/profile-cross')
+    }
+    if ($fixture -and $DownloadsOnly) {
+        $report.download_finished_requests = $fixture.RequestCount('/download-finished')
+        $report.download_slow_requests = $fixture.RequestCount('/download-slow')
+        $report.download_fixture_last_focus = $fixture.StorageMarker('download-focus')
+        $report.download_files = @(Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Force -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+    }
+    try {
+        if ($window) {
+            $window.FindAll($descendants, [Windows.Automation.Condition]::TrueCondition) |
+                ForEach-Object { '{0} {1} {2}' -f $_.Current.ControlType.ProgrammaticName,
+                    $_.Current.Name, $_.Current.BoundingRectangle } |
+                Set-Content -LiteralPath (Join-Path $run 'accessibility.txt') -Encoding utf8
+        }
+    } catch { $report.accessibility_error = $_.ToString() }
+    try {
+        if (!$TestQuickViewRail -and !$SettingsAutomationOnly -and !$ArchiveAutomationOnly -and $process -and [AvenTestDesktop]::OwnsForeground($process.Id)) {
+            Save-Capture 'failure'
+        } elseif ($process) {
+            $report.foreground_process = [AvenTestDesktop]::ForegroundProcess()
+            $report.expected_foreground_process = $process.Id
+        }
+    } catch { $report.capture_error = $_.ToString() }
+    Write-Host $report.error
+} finally {
+    if ($process -and !$process.HasExited) {
+        & taskkill.exe /pid $process.Id /t /f | Out-Null
+        $process.WaitForExit(3000) | Out-Null
+    }
+    if ($fixture) { $fixture.Dispose() }
+    if (Test-Path -LiteralPath $profile) {
+        Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $report.finished_utc = [DateTime]::UtcNow.ToString('o')
+    $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $run 'result.json') -Encoding utf8
+    Write-Host "$($report.status) $run"
+}
+exit $exitCode

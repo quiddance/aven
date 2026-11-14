@@ -12,11 +12,11 @@ Run 0.1 through 0.4 in order. Each step depends on the previous step's verificat
 
 ### 0.1 · Identify the snapshot and freeze test inputs
 
-1. From the repository root run `git rev-parse --verify HEAD`, `git status --short`, and `git status --short --untracked-files=all -- Package.swift Sources Tests tools chromium updater`. Record the `HEAD` and scoped status if available. When there is no `HEAD`, capture sorted relative paths and SHA-256 per file for the current package manifest, app/bridge sources, tooling and fixtures you will compare against. Leave contributors' existing work in place.
+1. From the repository root run `git rev-parse --verify HEAD`, `git status --short`, and `git status --short --untracked-files=all -- Package.swift core platforms/macos tools chromium updater`. Record the `HEAD` and scoped status if available. When there is no `HEAD`, capture sorted relative paths and SHA-256 per file for the current package manifest, app/bridge sources, tooling and fixtures you will compare against. Leave contributors' existing work in place.
 2. Run the script in [Freeze the existing tests](../verification.md#freeze-the-existing-tests), save individual hashes, and record `shasum -a 256 chromium/adblock/src/lib.rs` for the existing Rust tests. At detailed plan review the script returned 62 files and `cd5e27930fc60ad1205fac98a88b2a506c7ff91ae7ea8ba7b26eeaaa09ecf990`. This differs from the earlier tested fingerprint. Review the pre-migration drift before setting the freeze.
 3. Establish a stable verification window. The engine verifier fingerprints the source, toolchain, signing identity, lock and dependencies. Coordinate with anyone changing those inputs. A subsequent changed source snapshot needs a matching rerun.
 
-**Verify** · The digest is the reviewed one, or all drift predates the migration, is accounted for, and has its own recorded digest. The comparison includes legacy `Tests/AvenKitTests`, `Tests/AvenUITests`, `tools/tests`, `tools/fixtures`, `tools/smoke.py`, `Sources/AvenUI/EngineSmoke.swift`, Go test files and the Rust source. Later portable tests are outside this freeze.
+**Verify** · The digest is the reviewed one, or all drift predates the migration, is accounted for, and has its own recorded digest. The comparison includes legacy `platforms/macos/Tests/AvenKitTests`, `platforms/macos/Tests/AvenUITests`, `tools/tests`, `tools/fixtures`, `tools/smoke.py`, `platforms/macos/Sources/AvenUI/EngineSmoke.swift`, Go test files and the Rust source. Later portable tests are outside this freeze.
 
 ### 0.2 · Prepare and check the macOS runner
 

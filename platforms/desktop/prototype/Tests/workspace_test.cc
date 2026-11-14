@@ -1,0 +1,2333 @@
+#include "../downloads.h"
+#include "../workspace.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+
+namespace {
+
+using aven::desktop::CommandBarRowKind;
+using aven::desktop::CommandBarSubmissionKind;
+using aven::desktop::NavigationProfileDecision;
+using aven::desktop::NavigationShortcut;
+using aven::desktop::NavigationShortcutTarget;
+using aven::desktop::SpaceAppearance;
+using aven::desktop::SpaceGradientStyle;
+using aven::desktop::Workspace;
+using aven::desktop::WorkspaceAction;
+using aven::desktop::WorkspaceRow;
+using aven::desktop::WorkspaceRowKind;
+using aven::desktop::WorkspaceStatus;
+
+void Check(bool condition, const char* message) {
+  if (!condition) {
+    std::cerr << message << '\n';
+    std::abort();
+  }
+}
+
+std::optional<WorkspaceRow> Find(const Workspace& workspace,
+                                 WorkspaceRowKind kind,
+                                 std::string_view id = {}) {
+  const auto rows = workspace.rows();
+  const auto row = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
+    return row.kind == kind && (id.empty() || row.id == id);
+  });
+  return row == rows.end() ? std::nullopt : std::optional<WorkspaceRow>(*row);
+}
+
+std::string Change(Workspace& workspace,
+                   WorkspaceAction action,
+                   std::string_view id = {},
+                   std::string_view value = {},
+                   std::string_view argument = {}) {
+  auto result = workspace.Apply(action, id, value, argument);
+  Check(static_cast<bool>(result), "Workspace action failed");
+  return result.id;
+}
+
+std::string Read(const std::filesystem::path& path) {
+  std::ifstream file(path);
+  return {std::istreambuf_iterator<char>(file),
+          std::istreambuf_iterator<char>()};
+}
+
+void CheckCommandProvider(const std::filesystem::path& root) {
+  const auto path = root / "provider.json";
+  std::ofstream(path) << R"json({
+    "version": 1,
+    "profiles": [{
+      "id": "A0000000-0000-0000-0000-000000000001", "name": "Personal",
+      "preferences": {"searchProviders": [{
+        "id": "A0000000-0000-0000-0000-000000000002", "name": "Aven docs",
+        "queryURL": "https://example.org/docs?q={query}"
+      }]}
+    }],
+    "spaces": [{
+      "id": "A0000000-0000-0000-0000-000000000003", "name": "Personal",
+      "symbol": "house.fill", "profileID": "A0000000-0000-0000-0000-000000000001",
+      "tabs": []
+    }],
+    "selectedSpaceID": "A0000000-0000-0000-0000-000000000003"
+  })json";
+  std::string error;
+  const auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Workspace with provider did not open");
+  auto command = workspace->NewCommandBar(false);
+  command.SetQuery("DOCS");
+  const auto provider_pending = command.BeginHistory();
+  const auto results = command.rows();
+  Check(results.size() == 2 &&
+            results[0].kind == CommandBarRowKind::kProvider &&
+            results[0].selected && results[0].enabled &&
+            results[0].title == "Aven docs" &&
+            results[1].kind == CommandBarRowKind::kNavigation,
+        "Matching provider must precede the ordinary navigation result");
+  command.MoveSelection(1);
+  Check(command.Submit(std::nullopt, true).kind ==
+                CommandBarSubmissionKind::kNone &&
+            command.provider_name().empty(),
+        "Provider-only Tab must skip the ordinary navigation result");
+  command.MoveSelection(-1);
+  const auto activate = command.Submit(std::nullopt, true);
+  Check(activate.kind == CommandBarSubmissionKind::kProvider &&
+            activate.value == "Aven docs" &&
+            command.provider_name() == "Aven docs" && command.rows().empty(),
+        "Provider activation must reset the query and expose the active "
+        "provider");
+  Check(provider_pending && !command.BeginHistory() &&
+            !command.FinishHistory(*provider_pending, std::nullopt),
+        "Provider activation must prevent and invalidate history requests");
+  command.SetQuery("caf\xC3\xA9 & tabs");
+  const auto provider_results = command.rows();
+  const auto navigate = command.Submit();
+  Check(
+      provider_results.size() == 1 &&
+          provider_results[0].kind == CommandBarRowKind::kNavigation &&
+          navigate.kind == CommandBarSubmissionKind::kNavigate &&
+          navigate.value == "https://example.org/docs?q=caf%C3%A9%20%26%20tabs",
+      "Provider navigation must escape the query into its own URL template");
+  command.ClearProvider();
+  Check(command.provider_name().empty() && command.rows().size() == 1 &&
+            command.Submit().value.starts_with("https://duckduckgo.com/"),
+        "Clearing provider must return to the profile default search");
+}
+
+void CheckNavigationProfiles(const std::filesystem::path& root) {
+  constexpr std::string_view personal = "B0000000-0000-0000-0000-000000000001";
+  constexpr std::string_view work = "B0000000-0000-0000-0000-000000000002";
+  constexpr std::string_view personal_space =
+      "B0000000-0000-0000-0000-000000000003";
+  constexpr std::string_view work_tab = "B0000000-0000-0000-0000-000000000004";
+  constexpr std::string_view neutral = "https://example.org/";
+  constexpr std::string_view assigned = "https://work.example.org/";
+  const auto path = root / "profiles.json";
+  std::ofstream(path) << R"json({
+    "version": 1,
+    "profiles": [
+      {"id": "B0000000-0000-0000-0000-000000000001", "name": "Personal"},
+      {"id": "B0000000-0000-0000-0000-000000000002", "name": "Work"}
+    ],
+    "spaces": [{
+      "id": "B0000000-0000-0000-0000-000000000003", "name": "Personal",
+      "symbol": "house.fill", "profileID": "B0000000-0000-0000-0000-000000000001",
+      "tabs": [{
+        "id": "B0000000-0000-0000-0000-000000000004", "url": "https://work.example.org/",
+        "title": "Work", "pinned": false, "profileID": "B0000000-0000-0000-0000-000000000002"
+      }]
+    }],
+    "selectedSpaceID": "B0000000-0000-0000-0000-000000000003",
+    "websiteProfiles": {"work.example.org": "B0000000-0000-0000-0000-000000000002"}
+  })json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Profile Workspace did not open");
+  const auto created =
+      Change(*workspace, WorkspaceAction::kAddProfile, {}, "  Research  ");
+  const auto profile = Find(*workspace, WorkspaceRowKind::kProfile, created);
+  Check(profile && profile->title == "Research" &&
+            Find(*workspace, WorkspaceRowKind::kSpace, personal_space)
+                ->selected(),
+        "Creating a profile must trim its name and keep the current Space");
+  const auto space =
+      Change(*workspace, WorkspaceAction::kAddSpace, created, "Research Space");
+  const auto row = Find(*workspace, WorkspaceRowKind::kSpace, space);
+  Check(row && row->selected() && row->profile_id == created,
+        "New Space must use the selected profile");
+  Change(*workspace, WorkspaceAction::kSelectSpace, personal_space);
+  const auto tab = Change(*workspace, WorkspaceAction::kAddTab, {}, neutral);
+  const auto previous = Read(path);
+  Check(workspace->CheckNavigationProfile(neutral, personal) ==
+                NavigationProfileDecision::kAllowed &&
+            workspace->CheckNavigationProfile(neutral, personal, tab) ==
+                NavigationProfileDecision::kAllowed,
+        "Ordinary navigation must stay in the effective profile");
+  Check(workspace->CheckNavigationProfile(assigned, personal, tab) ==
+                NavigationProfileDecision::kProfileMismatch &&
+            workspace->CheckNavigationProfile(assigned, personal) ==
+                NavigationProfileDecision::kProfileMismatch &&
+            workspace->CheckNavigationProfile(neutral, work, tab) ==
+                NavigationProfileDecision::kProfileMismatch,
+        "Redirects or stale request contexts must never cross profiles");
+  Check(workspace->CheckNavigationProfile(assigned, work, work_tab) ==
+                NavigationProfileDecision::kAllowed &&
+            workspace->CheckNavigationProfile(neutral, work, work_tab) ==
+                NavigationProfileDecision::kAllowed &&
+            workspace->CheckNavigationProfile(neutral, personal, work_tab) ==
+                NavigationProfileDecision::kProfileMismatch,
+        "Explicit tab profile must override its owning Space");
+  Check(workspace->CheckNavigationProfile(neutral, personal, "bad") ==
+                NavigationProfileDecision::kInvalid &&
+            workspace->CheckNavigationProfile("https://user@example.org/",
+                                              personal) ==
+                NavigationProfileDecision::kInvalid,
+        "Invalid tab IDs and credential-bearing navigation must fail closed");
+  Check(
+      workspace->Apply(WorkspaceAction::kAddTab, {}, assigned).status ==
+              WorkspaceStatus::kUnsupported &&
+          workspace->Apply(WorkspaceAction::kUpdateTab, tab, assigned).status ==
+              WorkspaceStatus::kUnsupported &&
+          workspace->Apply(WorkspaceAction::kAddProfile, {}, " ").status ==
+              WorkspaceStatus::kInvalid &&
+          workspace->Apply(WorkspaceAction::kAddSpace, "bad", "Wrong").status ==
+              WorkspaceStatus::kInvalid &&
+          Read(path) == previous &&
+          Find(*workspace, WorkspaceRowKind::kTab, tab)->url == neutral,
+      "Denied navigation and invalid changes must preserve Workspace state");
+  auto split = workspace->NewSplitCommandBar();
+  split.SetQuery(assigned);
+  const auto split_rows = split.rows();
+  Check(!split_rows.empty() && !split_rows[0].enabled &&
+            split.SubmitSplit(0).kind ==
+                aven::desktop::SplitCommandSubmissionKind::kNone &&
+            Read(path) == previous && workspace->split_groups().empty(),
+        "A split URL requiring another profile must fail without appending a "
+        "pane");
+  split.SetQuery("");
+  const auto choices = split.rows();
+  Check(choices.size() == 1 && choices[0].id == work_tab &&
+            choices[0].enabled &&
+            split.SubmitSplit().kind ==
+                aven::desktop::SplitCommandSubmissionKind::kCommitted,
+        "An existing tab may join in its own verified profile");
+  workspace.reset();
+  workspace = Workspace::Open(path, error);
+  Check(workspace && Find(*workspace, WorkspaceRowKind::kProfile, created) &&
+            Find(*workspace, WorkspaceRowKind::kSpace, space)->profile_id ==
+                created &&
+            Find(*workspace, WorkspaceRowKind::kTab, work_tab)->profile_id ==
+                work,
+        "Profiles and effective tab bindings must survive reopen");
+}
+
+void CheckNavigationShortcuts(const std::filesystem::path& root) {
+  using Key = NavigationShortcut;
+  using Target = NavigationShortcutTarget;
+  const auto path = root / "shortcuts.json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Shortcut Workspace did not open");
+  const auto personal = Find(*workspace, WorkspaceRowKind::kSpace)->id;
+  const auto resolves = [&](Key key, Target target, std::string_view id,
+                            bool focus, int32_t ordinal = 0,
+                            bool closing = false) {
+    const auto result =
+        workspace->ResolveNavigationShortcut(key, ordinal, closing);
+    return result.target == target && result.id == id && result.focus == focus;
+  };
+  Check(resolves(Key::kNextTab, Target::kNone, {}, false) &&
+            resolves(Key::kLastTab, Target::kNone, {}, false),
+        "An empty Space must not resolve a tab shortcut");
+  const auto regular = Change(*workspace, WorkspaceAction::kAddTab, {},
+                              "https://example.org/regular");
+  const auto pin = Change(*workspace, WorkspaceAction::kAddTab, {},
+                          "https://example.org/pin");
+  const auto essential = Change(*workspace, WorkspaceAction::kAddTab, {},
+                                "https://example.org/essential");
+  Change(*workspace, WorkspaceAction::kPinTab, pin);
+  Change(*workspace, WorkspaceAction::kMakeEssential, essential);
+  Change(*workspace, WorkspaceAction::kSelectTab, regular);
+  const auto work = Change(*workspace, WorkspaceAction::kAddSpace, {}, "Work");
+  Change(*workspace, WorkspaceAction::kSelectSpace, personal);
+  const auto previous = Read(path);
+  Check(resolves(Key::kNumberedTab, Target::kTab, essential, true, 1) &&
+            resolves(Key::kNumberedTab, Target::kTab, pin, true, 2) &&
+            resolves(Key::kLastTab, Target::kTab, regular, true) &&
+            resolves(Key::kNextTab, Target::kTab, essential, true) &&
+            resolves(Key::kPreviousTab, Target::kTab, pin, true),
+        "Tab shortcuts must follow and wrap the displayed sidebar order");
+  Check(
+      resolves(Key::kNumberedSpace, Target::kSpace, work, false, 2) &&
+          resolves(Key::kNextSpace, Target::kSpace, work, true) &&
+          resolves(Key::kPreviousSpace, Target::kSpace, work, true),
+      "Relative Space shortcuts must wrap and request focus; numbered keep it");
+  Check(resolves(Key::kNumberedTab, Target::kNone, {}, false, 0) &&
+            resolves(Key::kNumberedTab, Target::kNone, {}, false, 9) &&
+            resolves(Key::kNumberedSpace, Target::kNone, {}, false, 10) &&
+            resolves(Key::kNumberedSpace, Target::kNone, {}, false, 3) &&
+            resolves(Key::kNextTab, Target::kNone, {}, false, 1) &&
+            resolves(Key::kNextTab, Target::kNone, {}, false, 0, true) &&
+            resolves(Key::kNextSpace, Target::kNone, {}, false, 0, true),
+        "Invalid ordinals and an in-progress close must be unavailable");
+  Check(Read(path) == previous &&
+            Find(*workspace, WorkspaceRowKind::kTab, regular)->selected() &&
+            Find(*workspace, WorkspaceRowKind::kSpace, personal)->selected(),
+        "Resolving a shortcut must not commit selection or write Workspace");
+  Change(*workspace, WorkspaceAction::kTogglePins);
+  Check(resolves(Key::kNumberedTab, Target::kTab, regular, true, 2),
+        "Shortcut order must skip collapsed pins");
+}
+
+void CheckFindAction() {
+  using aven::desktop::ResolveFindAction;
+  Check(aven_core_find_action("", 1, 1) == AVEN_FIND_STOP &&
+            aven_core_find_action(nullptr, 1, 0) == AVEN_FIND_STOP &&
+            ResolveFindAction("\xFF", false, false) == AVEN_FIND_STOP &&
+            ResolveFindAction(std::string_view("a\0b", 3), true, true) ==
+                AVEN_FIND_STOP,
+        "Empty or invalid find input must stop the search");
+  Check(
+      ResolveFindAction(" ", true, false) == AVEN_FIND_SEARCH_INITIAL_FORWARD &&
+          ResolveFindAction("caf\xC3\xA9", false, false) ==
+              AVEN_FIND_SEARCH_INITIAL_BACKWARD &&
+          ResolveFindAction("word", true, true) ==
+              AVEN_FIND_SEARCH_NEXT_FORWARD &&
+          ResolveFindAction("word", false, true) ==
+              AVEN_FIND_SEARCH_NEXT_BACKWARD,
+      "Find must preserve whitespace, Unicode, direction, and continuation");
+}
+
+void CheckDownloads(const std::filesystem::path& root) {
+  using aven::desktop::Downloads;
+  using aven::desktop::DownloadUpdate;
+  constexpr std::string_view personal = "C0000000-0000-0000-0000-000000000001";
+  constexpr std::string_view work = "C0000000-0000-0000-0000-000000000002";
+  const auto destination =
+      (root / std::filesystem::path(u8"caf\u00E9.txt")).u8string();
+  const auto path = reinterpret_cast<const char*>(destination.c_str());
+  Downloads downloads;
+  Check(downloads.rows().empty() && !downloads.overall_progress(),
+        "A new downloads session must be empty");
+  Check(downloads.Update({.transfer_id = 42,
+                          .profile_id = personal,
+                          .name = "caf\xC3\xA9.txt",
+                          .path = path,
+                          .source = "https://example.org/a",
+                          .mime = "text/plain",
+                          .received = 10,
+                          .total = 20}) &&
+            downloads.Update({.transfer_id = 42,
+                              .profile_id = work,
+                              .name = "Work",
+                              .path = path,
+                              .received = 2,
+                              .total = -1}) &&
+            downloads.Update({.transfer_id = 43,
+                              .profile_id = personal,
+                              .name = "Second",
+                              .path = path,
+                              .received = 20,
+                              .total = 100}),
+        "Concurrent transfer IDs must be scoped to a profile");
+  const auto personal_rows = downloads.rows(personal);
+  const auto work_rows = downloads.rows(work);
+  Check(personal_rows.size() == 2 && personal_rows[0].transfer_id == 43 &&
+            personal_rows[1].name == "caf\xC3\xA9.txt" &&
+            personal_rows[1].progress == 0.5 && work_rows.size() == 1 &&
+            work_rows[0].name == "Work" && !work_rows[0].progress &&
+            downloads.rows().size() == 3 && downloads.rows("invalid").empty(),
+        "Newest first and profile filters must preserve each transfer");
+  Check(downloads.overall_progress(personal) == 0.25 &&
+            !downloads.overall_progress(work) && !downloads.overall_progress(),
+        "Overall progress must be byte weighted and unknown when needed");
+  Check(personal_rows[0].can_pause && personal_rows[0].can_cancel &&
+            !personal_rows[0].can_resume_now &&
+            downloads.Update({.transfer_id = 43,
+                              .profile_id = personal,
+                              .received = 20,
+                              .total = 100,
+                              .paused = true,
+                              .can_resume = true}),
+        "An active transfer must support pause and cancel");
+  const auto paused = downloads.rows(personal)[0];
+  Check(paused.can_resume_now && !paused.can_pause && paused.can_cancel &&
+            paused.status == "Paused",
+        "A paused transfer must expose resume in place of pause");
+  Check(downloads.Update({.transfer_id = 42,
+                          .profile_id = personal,
+                          .state = AVEN_DOWNLOAD_COMPLETE,
+                          .received = 21,
+                          .total = 20,
+                          .speed = 5,
+                          .paused = true}) &&
+            !downloads.Update({.transfer_id = 42,
+                               .profile_id = personal,
+                               .received = 1,
+                               .total = 20}),
+        "Terminal snapshots must not reopen on a stale event");
+  const auto done = downloads.rows(personal)[1];
+  Check(done.progress == 1 && done.speed == 0 && !done.paused &&
+            !done.can_cancel && done.status == "Completed" &&
+            downloads.overall_progress(personal) == 0.2,
+        "Completion must clamp progress and leave the active total");
+  const std::unique_ptr<void, decltype(&aven_core_downloads_close)> raw(
+      aven_core_downloads_open(), aven_core_downloads_close);
+  Check(
+      !downloads.Update(
+          {.transfer_id = 43, .profile_id = personal, .path = "relative"}) &&
+          !downloads.Update({.transfer_id = 44,
+                             .profile_id = personal,
+                             .path = "relative"}) &&
+          !downloads.Update({.transfer_id = 44,
+                             .profile_id = personal,
+                             .path = path,
+                             .source = "https://user@example.org/"}) &&
+          !aven_core_downloads_update(raw.get(), 44, personal.data(), nullptr,
+                                      path, nullptr, nullptr, 100, 0, 0, 0, 0),
+      "Unsafe or altered metadata and invalid states must fail closed");
+  DownloadUpdate failed{.transfer_id = 44,
+                        .profile_id = work,
+                        .state = AVEN_DOWNLOAD_INTERRUPTED,
+                        .blocked = true};
+  Check(downloads.Update(failed) && downloads.rows(work)[0].blocked &&
+            !downloads.rows(work)[0].can_resume_now &&
+            downloads.rows(work)[0].status == "Blocked" &&
+            Downloads().rows().empty(),
+        "A blocked failure can be projected with no path and no persistence");
+}
+
+void CheckCommandHistory(const std::filesystem::path& root) {
+  using aven::desktop::CommandHistoryMatch;
+  std::string error;
+  const auto path = root / "history.json";
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "History Workspace did not open");
+  const auto personal = Find(*workspace, WorkspaceRowKind::kSpace);
+  Check(personal.has_value(), "History Workspace missing Space");
+  const auto other =
+      Change(*workspace, WorkspaceAction::kAddSpace, {}, "Other");
+  Change(*workspace, WorkspaceAction::kSelectSpace, personal->id);
+  const auto archived = Change(*workspace, WorkspaceAction::kAddTab, {},
+                               "https://example.org/closed", "Closed");
+  Change(*workspace, WorkspaceAction::kCloseTab, archived);
+  const auto live = Change(*workspace, WorkspaceAction::kAddTab, {},
+                           "https://example.org/live", "Live");
+  const auto selected = Change(*workspace, WorkspaceAction::kAddTab, {},
+                               "https://example.org/selected", "Selected");
+  auto command = workspace->NewCommandBar(false);
+  const auto blank = command.BeginHistory();
+  Check(blank && blank->query.empty() &&
+            blank->profile_id == personal->profile_id,
+        "Blank command history must be scoped to the active profile");
+  command.SetQuery("  example.org/query  ");
+  const auto previous = command.BeginHistory();
+  command.SetQuery("another query");
+  command.SetQuery("  example.org/query  ");
+  const auto current = command.BeginHistory();
+  Check(previous && current && current->query == "example.org/query" &&
+            previous->token != current->token &&
+            !command.FinishHistory(*blank, std::nullopt) &&
+            !command.FinishHistory(*previous, std::nullopt),
+        "A new request must invalidate stale queries and generations");
+  auto wrong_profile = *current;
+  wrong_profile.profile_id = "D0000000-0000-0000-0000-000000000001";
+  const CommandHistoryMatch rows[] = {
+      {"https://example.org/query?utm_source=skip", "Duplicate of direct", 1},
+      {"https://example.org/ranked?secret=1#fragment", std::string(2200, 'a'),
+       10},
+      {"https://example.org/ranked?secret=1&utm_medium=skip#fragment",
+       "Duplicate", 11},
+      {"https://user@example.org/credential", "Rejected", 20},
+      {"file:///etc/hosts", "Unsupported", 20},
+      {"https://example.org/bad-date", "Rejected", -1},
+      {"https://example.org/another", "Ranked second", 30},
+  };
+  Check(!command.FinishHistory(wrong_profile, rows) &&
+            !command.FinishHistory(*current,
+                                   std::vector<CommandHistoryMatch>(21)) &&
+            command.FinishHistory(*current, rows) &&
+            !command.FinishHistory(*current, std::nullopt),
+        "History may finish once for the matching profile and generation");
+  auto visible = command.rows();
+  Check(visible.size() == 3 &&
+            visible[0].kind == CommandBarRowKind::kNavigation &&
+            visible[1].kind == CommandBarRowKind::kHistory &&
+            visible[1].title.size() == 2048 &&
+            visible[1].detail == "https://example.org/ranked" &&
+            visible[2].title == "Ranked second" &&
+            command.Submit(1).value ==
+                "https://example.org/ranked?secret=1#fragment",
+        "History must preserve engine rank and navigate the original URL");
+
+  command.SetQuery("");
+  const auto mixed = command.BeginHistory();
+  const CommandHistoryMatch duplicates[] = {
+      {"https://example.org/live?utm_source=skip", "Duplicate of live", 10},
+      {"https://example.org/closed?utm_source=skip", "Visited", 11},
+      {"https://example.org/3", "Three", 12},
+      {"https://example.org/4", "Four", 13},
+      {"https://example.org/5", "Five", 14},
+      {"https://example.org/6", "Six", 15},
+      {"https://example.org/7", "Beyond limit", 16},
+  };
+  Check(mixed && command.FinishHistory(*mixed, duplicates),
+        "Blank command history must accept matching engine results");
+  visible = command.rows();
+  Check(visible.size() == 6 && visible[0].kind == CommandBarRowKind::kOpenTab &&
+            visible[0].id == live &&
+            visible[1].kind == CommandBarRowKind::kHistory &&
+            visible[1].title == "Visited" && visible[5].title == "Six",
+        "Open tabs precede history; history deduplicates against closed tabs "
+        "and caps at five");
+  auto pending = command.BeginHistory();
+  Change(*workspace, WorkspaceAction::kSelectSpace, other);
+  Change(*workspace, WorkspaceAction::kSelectSpace, personal->id);
+  Check(pending && !command.FinishHistory(*pending, rows),
+        "Switching Spaces away and back invalidates the pending history "
+        "generation");
+  pending = command.BeginHistory();
+  Change(*workspace, WorkspaceAction::kSelectTab, live);
+  Change(*workspace, WorkspaceAction::kSelectTab, selected);
+  Check(pending && !command.FinishHistory(*pending, rows),
+        "Switching tabs away and back invalidates the pending history "
+        "generation");
+  pending = command.BeginHistory();
+  Check(pending && command.FinishHistory(*pending, std::nullopt) &&
+            command.history_unavailable(),
+        "Engine failure must surface the history unavailable state");
+  command.SetQuery(std::string(2049, 'a'));
+  Check(!command.BeginHistory() && !command.history_unavailable(),
+        "Oversized history queries must not escape the command session");
+}
+
+void CheckSplitGroups(const std::filesystem::path& root) {
+  using aven::desktop::SplitLayout;
+  std::string error;
+  const auto path = root / "splits.json";
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Split Workspace did not open");
+  const auto personal = Find(*workspace, WorkspaceRowKind::kSpace)->id;
+  const auto tab = [&](std::string_view url) {
+    return Change(*workspace, WorkspaceAction::kAddTab, {}, url);
+  };
+  const auto a = tab("https://example.org/anchor");
+  const auto b = tab("https://example.org/second");
+  const auto c = tab("https://example.org/third");
+  const auto d = tab("https://example.org/fourth");
+  const auto e = tab("https://example.org/fifth");
+  const auto f = tab("https://example.org/sixth");
+  Change(*workspace, WorkspaceAction::kMakeEssential, a);
+  Change(*workspace, WorkspaceAction::kAddTabToSplit, b, a, "stacked");
+  auto groups = workspace->split_groups();
+  Check(groups.size() == 1 && groups[0].anchor_id == a &&
+            groups[0].layout == SplitLayout::kStacked &&
+            groups[0].pane_ids == std::vector<std::string>{a, b} &&
+            groups[0].selected_tab_id == b &&
+            Find(*workspace, WorkspaceRowKind::kRegular, a) &&
+            !Find(*workspace, WorkspaceRowKind::kEssential, a),
+        "Split must retain the anchor row and focus the appended pane");
+  const auto group_id = groups[0].id;
+  Change(*workspace, WorkspaceAction::kAddTabToSplit, c, {}, "topRow");
+  workspace.reset();
+  workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Three-pane workspace did not reopen");
+  groups = workspace->split_groups();
+  Check(groups.size() == 1 && groups[0].id == group_id &&
+            groups[0].layout == SplitLayout::kTopRow &&
+            groups[0].pane_ids == std::vector<std::string>{a, b, c} &&
+            groups[0].selected_tab_id == c,
+        "Saved three-pane group must retain its identity, order and focus");
+  Change(*workspace, WorkspaceAction::kSetSplitLayout, group_id,
+         "trailingColumn");
+  groups = workspace->split_groups();
+  Check(groups[0].id == group_id && groups[0].selected_tab_id == c &&
+            groups[0].layout == SplitLayout::kTrailingColumn,
+        "Changing a compatible layout must preserve focus and identity");
+  Change(*workspace, WorkspaceAction::kAddTabToSplit, d, a);
+  Change(*workspace, WorkspaceAction::kAddTabToSplit, f, e);
+  workspace.reset();
+  workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Four-pane workspace did not reopen");
+  groups = workspace->split_groups();
+  const auto group =
+      std::find_if(groups.begin(), groups.end(),
+                   [&](const auto& group) { return group.id == group_id; });
+  Check(groups.size() == 2 && group != groups.end() &&
+            group->layout == SplitLayout::kGrid && group->anchor_id == a &&
+            group->pane_ids == std::vector<std::string>{a, b, c, d} &&
+            group->selected_tab_id.empty(),
+        "Inactive four-pane group must still project in its sidebar");
+  const auto other =
+      Change(*workspace, WorkspaceAction::kAddSpace, {}, "Other");
+  const auto foreign = tab("https://example.org/foreign");
+  Check(workspace->split_groups().empty(), "Only active Space groups project");
+  Change(*workspace, WorkspaceAction::kSelectSpace, personal);
+  const auto before = Read(path);
+  Check(
+      !workspace->Apply(WorkspaceAction::kAddTabToSplit, a, a) &&
+          !workspace->Apply(WorkspaceAction::kAddTabToSplit, foreign, a) &&
+          !workspace->Apply(WorkspaceAction::kDetachSplitPane, foreign) &&
+          !workspace->Apply(WorkspaceAction::kSetSplitLayout, group_id,
+                            "stacked") &&
+          !workspace->Apply(WorkspaceAction::kAddTabToSplit, f, a) &&
+          Read(path) == before,
+      "Duplicate, cross-Space, grouped, or incompatible edits must not write");
+  Change(*workspace, WorkspaceAction::kDissolveSplit,
+         workspace->split_groups()[1].id);
+  Check(Find(*workspace, WorkspaceRowKind::kTab, f)->selected(),
+        "Dissolving a group must keep its selected page");
+  Check(workspace->Apply(WorkspaceAction::kAddTabToSplit, e, a).status ==
+            WorkspaceStatus::kUnsupported,
+        "A group may have at most four panes");
+  Change(*workspace, WorkspaceAction::kSelectTab, d);
+  auto command = workspace->NewCommandBar(false);
+  const auto pending = command.BeginHistory();
+  Change(*workspace, WorkspaceAction::kDetachSplitPane, c);
+  Check(
+      pending && !command.FinishHistory(*pending, std::nullopt) &&
+          Find(*workspace, WorkspaceRowKind::kTab, d)->selected() &&
+          Find(*workspace, WorkspaceRowKind::kRegular, c),
+      "Changing visible members must invalidate history without moving focus");
+  Change(*workspace, WorkspaceAction::kDetachSplitPane, d);
+  groups = workspace->split_groups();
+  Check(
+      groups.size() == 1 && groups[0].id == group_id &&
+          groups[0].pane_ids == std::vector<std::string>{a, b} &&
+          groups[0].selected_tab_id == a &&
+          Find(*workspace, WorkspaceRowKind::kRegular, d),
+      "Detaching the focused pane must retain it and select a remaining pane");
+  Change(*workspace, WorkspaceAction::kDetachSplitPane, b);
+  Check(
+      workspace->split_groups().empty() &&
+          Find(*workspace, WorkspaceRowKind::kEssential, a) &&
+          Find(*workspace, WorkspaceRowKind::kRegular, b) &&
+          Find(*workspace, WorkspaceRowKind::kSpace, other),
+      "Detaching from two panes must restore standalone rows and pin identity");
+
+  const auto legacy_path = root / "legacy-splits.json";
+  std::ofstream(legacy_path) << R"json({
+    "version": 1,
+    "profiles": [{"id":"E0000000-0000-0000-0000-000000000001","name":"Personal"}],
+    "spaces": [{
+      "id":"E0000000-0000-0000-0000-000000000002","name":"Personal","symbol":"house.fill",
+      "profileID":"E0000000-0000-0000-0000-000000000001",
+      "tabs":[
+        {"id":"E0000000-0000-0000-0000-000000000003","url":"https://example.org/one","title":"One","pinned":false},
+        {"id":"E0000000-0000-0000-0000-000000000004","url":"https://example.org/two","title":"Two","pinned":false},
+        {"id":"E0000000-0000-0000-0000-000000000005","url":"https://example.org/three","title":"Three","pinned":false},
+        {"id":"E0000000-0000-0000-0000-000000000006","url":"file:///tmp/example.html","title":"File","pinned":false}
+      ],
+      "selectedTabID":"E0000000-0000-0000-0000-000000000004",
+      "splitTabIDs":["E0000000-0000-0000-0000-000000000003","E0000000-0000-0000-0000-000000000004","E0000000-0000-0000-0000-000000000005"],
+      "splitLayout":"leadingColumn"
+    }],
+    "selectedSpaceID":"E0000000-0000-0000-0000-000000000002"
+  })json";
+  const auto encoded = legacy_path.u8string();
+  const std::unique_ptr<void, decltype(&aven_core_workspace_close)> legacy(
+      aven_core_workspace_open(reinterpret_cast<const char*>(encoded.c_str()),
+                               nullptr, nullptr),
+      aven_core_workspace_close);
+  Check(static_cast<bool>(legacy), "Legacy workspace did not reopen");
+  struct LegacyVisit {
+    AvenCoreWorkspaceHandle handle;
+    int panes = 0;
+  } seen{legacy.get()};
+  aven_core_workspace_visit_splits(
+      legacy.get(), &seen,
+      [](void* context, const char*, const char*, int32_t layout,
+         const char* selected, const char*, int32_t index) {
+        auto& seen = *static_cast<LegacyVisit*>(context);
+        Check(layout == AVEN_SPLIT_LEADING_COLUMN && index == seen.panes++ &&
+                  std::string_view(selected) ==
+                      "E0000000-0000-0000-0000-000000000004",
+              "Legacy three-pane layout must retain order and focus");
+        int32_t status = -1;
+        aven_core_dispose_string(aven_core_workspace_apply(
+            seen.handle, AVEN_WORKSPACE_SET_SIDEBAR_VISIBLE, nullptr, "false",
+            nullptr, &status, nullptr));
+        Check(status == AVEN_WORKSPACE_INVALID,
+              "Split visitors must reject reentrant workspace mutation");
+      });
+  Check(seen.panes == 3, "Legacy split must contain all saved panes");
+  int32_t status = -1;
+  aven_core_dispose_string(
+      aven_core_workspace_apply(legacy.get(), AVEN_WORKSPACE_ADD_TAB_TO_SPLIT,
+                                "E0000000-0000-0000-0000-000000000006", nullptr,
+                                nullptr, &status, nullptr));
+  Check(status == AVEN_WORKSPACE_UNSUPPORTED,
+        "A page unsupported by the host must not join a split");
+}
+
+void CheckSplitCommands(const std::filesystem::path& root) {
+  using aven::desktop::SplitCommandSubmissionKind;
+  const auto path = root / "split-commands.json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value() && !workspace->NewSplitCommandBar(),
+        "A split command requires a selected page");
+  const auto candidate = Change(*workspace, WorkspaceAction::kAddTab, {},
+                                "https://example.org/candidate", "Candidate");
+  const auto original = Change(*workspace, WorkspaceAction::kAddTab, {},
+                               "https://example.org/original", "Original");
+  const auto duplicate =
+      Change(*workspace, WorkspaceAction::kOpenInSplit, original);
+  const auto copied = Find(*workspace, WorkspaceRowKind::kTab, duplicate);
+  auto groups = workspace->split_groups();
+  Check(
+      duplicate != original && copied && copied->title == "Original" &&
+          copied->url == "https://example.org/original" && groups.size() == 1 &&
+          groups[0].pane_ids == std::vector<std::string>{original, duplicate} &&
+          groups[0].selected_tab_id == original,
+      "Open in Split must copy selected page metadata and keep original focus");
+  const auto group = groups[0].id;
+  Change(*workspace, WorkspaceAction::kOpenInSplit, duplicate);
+  Check(workspace->split_groups()[0].selected_tab_id == duplicate &&
+            workspace->split_groups()[0].pane_ids.size() == 2,
+        "Open in Split selects an existing visible pane without duplication");
+  const auto before = Read(path);
+  {
+    auto canceled = workspace->NewSplitCommandBar();
+    canceled.SetQuery("https://example.org/canceled");
+    Check(!canceled.rows().empty(),
+          "A split command must project a direct row");
+  }
+  Check(Read(path) == before,
+        "Closing a split command must leave Workspace untouched");
+  auto stale = workspace->NewSplitCommandBar();
+  const auto old_request = stale.BeginHistory();
+  Check(static_cast<bool>(stale) && stale.rows().size() == 1 &&
+            stale.rows()[0].id == candidate,
+        "Open results must exclude both visible panes");
+  Change(*workspace, WorkspaceAction::kSelectTab, original);
+  Change(*workspace, WorkspaceAction::kSelectTab, duplicate);
+  Check(old_request && !stale.FinishHistory(*old_request, std::nullopt) &&
+            stale.rows().empty() &&
+            stale.SubmitSplit().kind == SplitCommandSubmissionKind::kNone,
+        "A changed split anchor selection must invalidate rows and history "
+        "even after returning");
+  auto split = workspace->NewSplitCommandBar();
+  const auto rows = split.rows();
+  Check(rows.size() == 1 && rows[0].id == candidate &&
+            rows[0].action == "Add to Split" &&
+            split.Submit().kind == CommandBarSubmissionKind::kNone,
+        "Ordinary submit must never mutate a split command session");
+  const auto add = split.SubmitSplit();
+  Check(
+      add.kind == SplitCommandSubmissionKind::kCommitted &&
+          add.value == candidate &&
+          workspace->split_groups()[0].selected_tab_id == candidate,
+      "An open-tab split result must preserve and focus the existing identity");
+  split = workspace->NewSplitCommandBar();
+  split.SetQuery("https://user@example.org/unsafe");
+  Check(split.rows().size() == 1 && !split.rows()[0].enabled &&
+            split.SubmitSplit().kind == SplitCommandSubmissionKind::kNone &&
+            workspace->split_groups()[0].pane_ids.size() == 3,
+        "Invalid addresses must leave the split intact");
+  split.SetQuery("https://example.org/fourth");
+  Check(!split.rows().empty(), "Split destination must project before commit");
+  const auto committed = split.SubmitSplit();
+  Check(committed.kind == SplitCommandSubmissionKind::kCommitted &&
+            !committed.value.empty() && !workspace->NewSplitCommandBar(),
+        "New URL must append and split atomically, respecting the four-pane "
+        "limit");
+  workspace.reset();
+  workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Split command Workspace did not reopen");
+  groups = workspace->split_groups();
+  Check(groups.size() == 1 && groups[0].id == group &&
+            groups[0].pane_ids == std::vector<std::string>{original, duplicate,
+                                                           candidate,
+                                                           committed.value} &&
+            groups[0].selected_tab_id == committed.value &&
+            Find(*workspace, WorkspaceRowKind::kTab, committed.value)->url ==
+                "https://example.org/fourth",
+        "Committed split must retain group and pane identities after reopen");
+}
+
+void CheckLinkPresentation(const std::filesystem::path& root) {
+  using Decision = aven::desktop::LinkPresentationDecision;
+  using Flags = aven::desktop::LinkPresentationFlags;
+  const auto path = root / "link-presentation.json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Link presentation Workspace did not open");
+  const auto personal = Find(*workspace, WorkspaceRowKind::kSpace);
+  Check(personal.has_value(), "Link presentation needs a source Space");
+  const auto first = Change(*workspace, WorkspaceAction::kAddTab, {},
+                            "https://example.org/source");
+  const auto second = Change(*workspace, WorkspaceAction::kAddTab, {},
+                             "https://example.org/second");
+  const auto work =
+      Change(*workspace, WorkspaceAction::kAddProfile, {}, "Work");
+  const auto other =
+      Change(*workspace, WorkspaceAction::kAddSpace, work, "Other");
+  Change(*workspace, WorkspaceAction::kSelectSpace, personal->id);
+  constexpr std::string_view target = "https://example.org/preview";
+  const auto resolve = [&](std::string_view tab, uint32_t flags) {
+    return workspace->ResolveLinkPresentation(target, tab, personal->profile_id,
+                                              flags);
+  };
+  Check(
+      resolve(second, Flags::kShiftOnly) == Decision::kQuickView &&
+          resolve(second, Flags::kGlanceChord) == Decision::kGlance &&
+          resolve(second, Flags::kNoModifiers | Flags::kOpensNewPage) ==
+              Decision::kNone &&
+          resolve(second, Flags::kShiftOnly | Flags::kFromContextMenu) ==
+              Decision::kNone &&
+          resolve(second, Flags::kShiftOnly | Flags::kGlanceChord) ==
+              Decision::kNone &&
+          resolve(second, Flags::kShiftOnly | (1u << 31)) == Decision::kNone &&
+          resolve(first, Flags::kShiftOnly) == Decision::kNone,
+      "Link routing must recognize only eligible gestures from visible pages");
+  Change(*workspace, WorkspaceAction::kPinTab, second);
+  Check(resolve(second, Flags::kNoModifiers) == Decision::kNone &&
+            resolve(second, Flags::kNoModifiers | Flags::kOpensNewPage) ==
+                Decision::kQuickView,
+        "Only an unmodified new-page link from a pinned tab previews");
+  Change(*workspace, WorkspaceAction::kAddTabToSplit, first, second);
+  Check(resolve(second, Flags::kShiftOnly) == Decision::kQuickView,
+        "A visible but unfocused split pane may open Quick View");
+  Change(*workspace, WorkspaceAction::kSelectSpace, other);
+  Check(resolve(second, Flags::kShiftOnly) == Decision::kNone,
+        "A previously visible pinned pane must stop routing after a Space "
+        "switch");
+  Change(*workspace, WorkspaceAction::kSelectSpace, personal->id);
+
+  const auto saved = Read(path);
+  Check(workspace->ResolveLinkPresentation(target, first, work,
+                                           Flags::kShiftOnly) ==
+                Decision::kProfileMismatch &&
+            workspace->ResolveLinkPresentation(
+                "https://user@example.org/", first, personal->profile_id,
+                Flags::kShiftOnly) == Decision::kNone &&
+            workspace->ResolveLinkPresentation(
+                "javascript:alert(1)", first, personal->profile_id,
+                Flags::kShiftOnly) == Decision::kNone &&
+            workspace->ResolveLinkPresentation(
+                std::string_view("https://example.org/\0x", 22), first,
+                personal->profile_id, Flags::kShiftOnly) == Decision::kNone &&
+            resolve("invalid", Flags::kShiftOnly) == Decision::kNone &&
+            Read(path) == saved,
+        "Wrong context and untrusted input must be denied without any write");
+  workspace.reset();
+  Check(!saved.empty() && saved.back() == '}',
+        "Workspace fixture must contain a saved object");
+  const auto website =
+      "\n,\"websiteProfiles\":{\"other.example.org\":\"" + work + "\"}";
+  std::ofstream(path) << saved.substr(0, saved.size() - 1) << website << '}';
+  workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(),
+        "Link presentation profile fixture did not reopen");
+  const auto bound = Read(path);
+  Check(workspace->ResolveLinkPresentation(
+            "https://other.example.org/preview", first, personal->profile_id,
+            Flags::kShiftOnly) == Decision::kProfileMismatch &&
+            Read(path) == bound,
+        "An assigned destination requiring another profile must be denied "
+        "before I/O");
+  workspace.reset();
+  std::ofstream(path)
+      << saved.substr(0, saved.size() - 1)
+      << R"(,"preferences":{"peekShiftClick":false,"peekPinnedLinks":false,"glanceModifierClick":false}})";
+  workspace = Workspace::Open(path, error);
+  Check(workspace.has_value() &&
+            resolve(first, Flags::kShiftOnly) == Decision::kNone &&
+            resolve(second, Flags::kNoModifiers | Flags::kOpensNewPage) ==
+                Decision::kNone &&
+            resolve(first, Flags::kGlanceChord) == Decision::kNone,
+        "Saved link presentation preferences must turn each trigger off");
+}
+
+void CheckQuickViewLifecycle(const std::filesystem::path& root) {
+  using aven::desktop::kShiftOnly;
+  const auto path = root / "quick-view.json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Quick View Workspace did not open");
+  const auto space = Find(*workspace, WorkspaceRowKind::kSpace);
+  const auto source = Change(*workspace, WorkspaceAction::kAddTab, {},
+                             "https://example.org/source");
+  const auto other =
+      Change(*workspace, WorkspaceAction::kAddSpace, {}, "Other");
+  Change(*workspace, WorkspaceAction::kSelectSpace, space->id);
+  const auto saved = Read(path);
+  constexpr std::string_view first_page =
+      "F0000000-0000-0000-0000-000000000001";
+  constexpr std::string_view second_page =
+      "F0000000-0000-0000-0000-000000000002";
+  constexpr std::string_view third_page =
+      "F0000000-0000-0000-0000-000000000003";
+  const auto begin = [&](std::string_view page) {
+    return workspace->BeginQuickView("https://example.org/preview", source,
+                                     space->profile_id, kShiftOnly, page);
+  };
+  const auto preview = begin(first_page);
+  Check(!preview.empty() && begin(second_page).empty() && begin({}).empty(),
+        "A Workspace must reserve at most one preview for a valid page "
+        "generation");
+  const auto token = workspace->RequestQuickViewClose(preview, first_page);
+  Check(
+      !token.empty() &&
+          workspace->RequestQuickViewClose(preview, first_page).empty() &&
+          !workspace->FinishQuickViewClose(preview, second_page, token, true) &&
+          !workspace->DiscardQuickView(preview, first_page),
+      "Pending close must reject duplicates, wrong pages, and discard");
+  Check(
+      workspace->FinishQuickViewClose(preview, first_page, token, false) &&
+          !workspace->FinishQuickViewClose(preview, first_page, token, true) &&
+          begin(second_page).empty(),
+      "A matching veto must preserve the preview and invalidate its token");
+  const auto retry = workspace->RequestQuickViewClose(preview, first_page);
+  Check(
+      !retry.empty() && retry != token &&
+          workspace->FinishQuickViewClose(preview, first_page, retry, true) &&
+          !workspace->FinishQuickViewClose(preview, first_page, retry, true) &&
+          begin(first_page).empty(),
+      "Commit must retire the preview exactly once and reject reused page "
+      "generations");
+  const auto failed_creation = begin(second_page);
+  Check(!failed_creation.empty() &&
+            !workspace->DiscardQuickView(preview, second_page) &&
+            !workspace->DiscardQuickView(failed_creation, first_page) &&
+            workspace->DiscardQuickView(failed_creation, second_page) &&
+            begin(second_page).empty(),
+        "Discard must release only the exact failed native creation");
+  const auto stale = begin(third_page);
+  Check(
+      !stale.empty() && Read(path) == saved &&
+          Find(*workspace, WorkspaceRowKind::kTab, source)->selected(),
+      "Ephemeral previews must leave saved workspace and selection untouched");
+  Change(*workspace, WorkspaceAction::kSelectSpace, other);
+  const auto moved = Read(path);
+  Check(begin("F0000000-0000-0000-0000-000000000004").empty(),
+        "Registration must revalidate source visibility after a Space change");
+  const auto cleanup = workspace->RequestQuickViewClose(stale, third_page);
+  Check(!cleanup.empty() &&
+            workspace->FinishQuickViewClose(stale, third_page, cleanup, true) &&
+            Read(path) == moved,
+        "The exact old preview can be cleaned up after the source becomes "
+        "hidden");
+}
+
+void CheckQuickViewPromotion(const std::filesystem::path& root) {
+  using aven::desktop::kShiftOnly;
+  constexpr char source[] = "C0000000-0000-0000-0000-000000000005";
+  constexpr char personal[] = "C0000000-0000-0000-0000-000000000001";
+  constexpr char work[] = "C0000000-0000-0000-0000-000000000002";
+  constexpr char home_space[] = "C0000000-0000-0000-0000-000000000003";
+  constexpr char work_space[] = "C0000000-0000-0000-0000-000000000004";
+  constexpr char first_page[] = "C0000000-0000-0000-0000-000000000010";
+  constexpr char second_page[] = "C0000000-0000-0000-0000-000000000011";
+  constexpr char link[] = "https://work.example/preview";
+  constexpr char committed[] = "https://neutral.example/after-redirect?a=1";
+  const auto path = root / "quick-view-promotion.json";
+  std::ofstream(path) << R"json({
+    "version": 1,
+    "profiles": [
+      {"id": "C0000000-0000-0000-0000-000000000001", "name": "Personal"},
+      {"id": "C0000000-0000-0000-0000-000000000002", "name": "Work"}
+    ],
+    "spaces": [
+      {"id": "C0000000-0000-0000-0000-000000000003", "name": "Home", "symbol": "house.fill",
+       "profileID": "C0000000-0000-0000-0000-000000000001", "selectedTabID": "C0000000-0000-0000-0000-000000000006",
+       "tabs": [{"id": "C0000000-0000-0000-0000-000000000005", "url": "https://work.example/source",
+                 "title": "Source", "pinned": false, "profileID": "C0000000-0000-0000-0000-000000000002"},
+                {"id": "C0000000-0000-0000-0000-000000000006", "url": "https://other.example/",
+                 "title": "Focused pane", "pinned": false}],
+       "splits": [{"id": "C0000000-0000-0000-0000-000000000007", "layout": "sideBySide",
+                   "tabIDs": ["C0000000-0000-0000-0000-000000000005", "C0000000-0000-0000-0000-000000000006"],
+                   "anchor": "C0000000-0000-0000-0000-000000000005"}]},
+      {"id": "C0000000-0000-0000-0000-000000000004", "name": "Work", "symbol": "briefcase",
+       "profileID": "C0000000-0000-0000-0000-000000000002", "tabs": []}
+    ],
+    "selectedSpaceID": "C0000000-0000-0000-0000-000000000003",
+    "websiteProfiles": {"work.example": "C0000000-0000-0000-0000-000000000002",
+                        "personal.example": "C0000000-0000-0000-0000-000000000001"}
+  })json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Promotion Workspace did not open");
+  const auto preview =
+      workspace->BeginQuickView(link, source, work, kShiftOnly, first_page);
+  Check(!preview.empty() &&
+            !Find(*workspace, WorkspaceRowKind::kTab, source)->selected(),
+        "A visible unfocused split pane must be eligible");
+  const auto saved = Read(path);
+  const auto promote = [&](std::string_view profile, std::string_view url,
+                           std::string_view page = {}) {
+    return workspace->PromoteQuickView(
+        preview, page.empty() ? first_page : page, profile, url, "Caf\xC3\xA9");
+  };
+  Check(
+      promote(work, committed, second_page).status ==
+              WorkspaceStatus::kInvalid &&
+          workspace->PromoteQuickView("stale", first_page, work, committed, {})
+                  .status == WorkspaceStatus::kInvalid &&
+          promote(personal, committed).status ==
+              WorkspaceStatus::kUnsupported &&
+          promote(work, "https://personal.example/").status ==
+              WorkspaceStatus::kUnsupported &&
+          promote(work, "https://user:secret@neutral.example/").status ==
+              WorkspaceStatus::kUnsupported &&
+          promote(work, "about:blank").status ==
+              WorkspaceStatus::kUnsupported &&
+          Read(path) == saved,
+      "Stale, cross-profile, and unsafe promotion must preserve the preview");
+  const auto token = workspace->RequestQuickViewClose(preview, first_page);
+  Check(
+      !token.empty() &&
+          promote(work, committed).status == WorkspaceStatus::kInvalid &&
+          workspace->FinishQuickViewClose(preview, first_page, token, false) &&
+          Read(path) == saved,
+      "A pending unload forbids adoption and a veto preserves the preview");
+  Change(*workspace, WorkspaceAction::kSelectSpace, work_space);
+  const auto changed = Read(path);
+  Check(promote(work, committed).status == WorkspaceStatus::kInvalid &&
+            Read(path) == changed,
+        "Promotion cannot adopt a preview after its source disappears");
+  Change(*workspace, WorkspaceAction::kSelectSpace, home_space);
+
+  const auto before_failure = Read(path);
+  const auto backup = root / "quick-view-before-save.json";
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  const auto failed = promote(work, committed);
+  Check(!failed && !failed.error.empty() && Read(backup) == before_failure &&
+            !Find(*workspace, WorkspaceRowKind::kTab, preview) &&
+            Find(*workspace, WorkspaceRowKind::kSpace, home_space)->selected(),
+        "A rejected save leaves preview, original pane and Space intact");
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+  const auto promoted = promote(work, committed);
+  const auto tab = Find(*workspace, WorkspaceRowKind::kTab, preview);
+  Check(promoted && promoted.id == preview && tab && tab->selected() &&
+            tab->container_id == work_space && tab->profile_id == work &&
+            tab->url == committed && tab->title == "Caf\xC3\xA9" &&
+            workspace->archive_rows().empty() &&
+            workspace->RequestQuickViewClose(preview, first_page).empty() &&
+            !workspace->DiscardQuickView(preview, first_page) &&
+            promote(work, committed).status == WorkspaceStatus::kInvalid,
+        "Successful retry adopts the exact identity into the compatible Space");
+
+  Change(*workspace, WorkspaceAction::kSelectSpace, home_space);
+  const auto fresh =
+      workspace->BeginQuickView(link, source, work, kShiftOnly, second_page);
+  Check(!fresh.empty(), "Adoption must retire the previous auxiliary session");
+  const auto current =
+      workspace->PromoteQuickView(fresh, second_page, work, link, {});
+  const auto current_tab = Find(*workspace, WorkspaceRowKind::kTab, fresh);
+  Check(current && current.id == fresh && current_tab &&
+            current_tab->selected() &&
+            current_tab->container_id == home_space &&
+            current_tab->profile_id == work && current_tab->title.empty() &&
+            workspace->archive_rows().empty(),
+        "Matching Website Profile permits adoption in the active Space with "
+        "empty title");
+  workspace.reset();
+  workspace = Workspace::Open(path, error);
+  Check(workspace &&
+            Find(*workspace, WorkspaceRowKind::kTab, fresh)->selected() &&
+            Find(*workspace, WorkspaceRowKind::kTab, preview)->selected() &&
+            Find(*workspace, WorkspaceRowKind::kTab, source) &&
+            workspace->split_groups().size() == 1 &&
+            workspace->archive_rows().empty(),
+        "Both adoptions and the original split persist across relaunch");
+
+  // The same-profile destination may be absent when the source is explicitly
+  // bound to a profile no Space uses.
+  auto orphan_source = saved;
+  const auto last_profile =
+      orphan_source.rfind(work, orphan_source.find("selectedSpaceID"));
+  Check(last_profile != orphan_source.npos, "Expected a Work Space profile");
+  orphan_source.replace(last_profile, sizeof(work) - 1, personal);
+  const auto orphan_path = root / "quick-view-orphan-profile.json";
+  std::ofstream(orphan_path) << orphan_source;
+  workspace = Workspace::Open(orphan_path, error);
+  Check(workspace.has_value(), "Promotion with no matching Space did not open");
+  const auto orphan =
+      workspace->BeginQuickView(link, source, work, kShiftOnly, first_page);
+  Check(!orphan.empty() &&
+            workspace->PromoteQuickView(orphan, first_page, work, committed, {})
+                    .status == WorkspaceStatus::kUnsupported &&
+            Read(orphan_path) == orphan_source &&
+            workspace->DiscardQuickView(orphan, first_page),
+        "An absent compatible destination keeps the preview registered");
+}
+
+void CheckRecentTabs(const std::filesystem::path& root) {
+  const auto path = root / "recent-tabs.json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value() && !workspace->NewRecentTabs(),
+        "An empty Workspace must not open the recent switcher");
+  const auto personal = Find(*workspace, WorkspaceRowKind::kSpace);
+  const auto old = Change(*workspace, WorkspaceAction::kAddTab, {},
+                          "https://example.org/older", "Older");
+  Change(*workspace, WorkspaceAction::kPinTab, old);
+  const auto profile =
+      Change(*workspace, WorkspaceAction::kAddProfile, {}, "Work");
+  const auto work =
+      Change(*workspace, WorkspaceAction::kAddSpace, profile, "Work");
+  const auto remote =
+      Change(*workspace, WorkspaceAction::kAddTab, {},
+             "https://example.org/remote", "Caf\xC3\xA9 work page");
+  Change(*workspace, WorkspaceAction::kSelectSpace, personal->id);
+  const auto current = Change(*workspace, WorkspaceAction::kAddTab, {},
+                              "https://example.org/current", "Current");
+  const auto saved = Read(path);
+  {
+    auto recent = workspace->NewRecentTabs();
+    const auto rows = recent.rows();
+    Check(recent && rows.size() == 3 && rows[0].tab_id == current &&
+              rows[1].tab_id == remote && rows[1].highlighted &&
+              rows[1].title == "Caf\xC3\xA9 work page" &&
+              rows[1].space_id == work && rows[1].space_title == "Work" &&
+              rows[1].profile_id == profile && recent.Choice() == remote &&
+              recent.Choice(old) == old,
+          "First cycle must preview the next recent tab with its owning Space "
+          "and profile");
+    Check(recent.Advance() && recent.Choice() == old && recent.Advance() &&
+              recent.Choice() == current && recent.Advance(true) &&
+              recent.Choice() == old,
+          "Cycling must wrap in both directions through the held order");
+  }
+  Check(
+      Read(path) == saved &&
+          Find(*workspace, WorkspaceRowKind::kTab, current)->selected(),
+      "Preview, choice, and cancellation must not persist or select anything");
+
+  auto recent = workspace->NewRecentTabs(true);
+  Check(recent.Choice() == old && recent.Choice("bad").empty(),
+        "An initial backward cycle must choose the last recent entry");
+  const auto later = Change(*workspace, WorkspaceAction::kAddTab, {},
+                            "https://example.org/later", "Later");
+  Change(*workspace, WorkspaceAction::kRenameTab, remote, "Updated title");
+  Check(recent.rows().size() == 3 &&
+            recent.rows()[1].title == "Updated title" &&
+            recent.Choice(later).empty(),
+        "Held rows can refresh text while keeping their original membership");
+  const auto before_close = Read(path);
+  Check(
+      recent.Choice() == old && Read(path) == before_close,
+      "Asking which tab to close must leave a vetoed row and Workspace intact");
+  Change(*workspace, WorkspaceAction::kCloseTab, old);
+  Check(recent.RemoveClosedTab(old) && !recent.RemoveClosedTab(old) &&
+            recent.Choice() == remote && recent.Choice(old).empty() &&
+            Find(*workspace, WorkspaceRowKind::kTab, old).has_value(),
+        "An approved pin reset must leave Workspace identity but leave the "
+        "held snapshot");
+  Change(*workspace, WorkspaceAction::kCloseTab, remote);
+  Check(recent.Choice().empty() && recent.Choice(remote).empty(),
+        "A stale highlight must not silently choose a different page");
+  const auto refreshed = recent.rows();
+  Check(refreshed.size() == 1 && refreshed[0].tab_id == current &&
+            refreshed[0].highlighted && recent.Choice() == current,
+        "Refreshing must prune missing tabs and expose the adjusted highlight");
+  Change(*workspace, WorkspaceAction::kCloseTab, current);
+  Check(!recent.Advance() && recent.rows().empty() && recent.Choice().empty(),
+        "An exhausted held snapshot must not resnapshot newly opened tabs");
+  auto orphaned = workspace->NewRecentTabs();
+  Check(static_cast<bool>(orphaned),
+        "A new switcher must include current Workspace tabs");
+  workspace.reset();
+  Check(!orphaned.Advance() && orphaned.rows().empty() &&
+            orphaned.Choice().empty(),
+        "A switcher must become inert when its owning Workspace closes");
+}
+
+void CheckBrowserPreferences(const std::filesystem::path& root) {
+  using Preference = aven::desktop::BrowserPreference;
+  const auto path = root / "browser-preferences.json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(
+      workspace &&
+          workspace->GetBrowserPreference(Preference::kShowFullURL) == false &&
+          workspace->GetBrowserPreference(Preference::kQuickViewShiftClick) ==
+              true,
+      "Absent browser preferences must use Swift defaults");
+  const auto original = Read(path);
+  Check(workspace->SetBrowserPreference(Preference::kShowFullURL, false) &&
+            workspace->SetBrowserPreference(Preference::kQuickViewShiftClick,
+                                            true) &&
+            Read(path) == original &&
+            original.find("\"preferences\"") == std::string::npos,
+        "Writing effective defaults must keep an absent preferences object "
+        "absent");
+  workspace.reset();
+
+  std::ofstream(path)
+      << original.substr(0, original.size() - 1)
+      << R"(,"preferences":{"restoreSession":false,"grain":0.25}})";
+  workspace = Workspace::Open(path, error);
+  Check(
+      workspace &&
+          workspace->GetBrowserPreference(Preference::kShowFullURL) == false &&
+          workspace->GetBrowserPreference(Preference::kQuickViewShiftClick) ==
+              true,
+      "Older preference objects must inherit defaults for absent keys");
+  Check(workspace->SetBrowserPreference(Preference::kShowFullURL, true) &&
+            workspace->GetBrowserPreference(Preference::kQuickViewShiftClick) ==
+                true &&
+            workspace->SetBrowserPreference(Preference::kQuickViewShiftClick,
+                                            false) &&
+            workspace->GetBrowserPreference(Preference::kShowFullURL) == true,
+        "The two preferences must change independently");
+  Change(*workspace, WorkspaceAction::kSetSidebarPosition, {}, "right");
+  const auto saved = Read(path);
+  Check(saved.find("\"restoreSession\":false") != std::string::npos &&
+            saved.find("\"grain\":0.25") != std::string::npos &&
+            saved.find("\"preferences\"") == saved.rfind("\"preferences\""),
+        "Updating browser preferences must preserve other fields and absent "
+        "profile preferences");
+  workspace.reset();
+  workspace = Workspace::Open(path, error);
+  Check(workspace &&
+            workspace->GetBrowserPreference(Preference::kShowFullURL) == true &&
+            workspace->GetBrowserPreference(Preference::kQuickViewShiftClick) ==
+                false &&
+            (Find(*workspace, WorkspaceRowKind::kSidebar)->flags &
+             WorkspaceRow::kRight),
+        "Browser preferences and independent sidebar position must survive "
+        "reopen");
+  const auto moved = root / "old-browser-preferences.json";
+  std::filesystem::rename(path, moved);
+  std::filesystem::create_directory(path);
+  const auto failed =
+      workspace->SetBrowserPreference(Preference::kShowFullURL, false);
+  Check(failed.status == WorkspaceStatus::kInvalid && !failed.error.empty() &&
+            workspace->GetBrowserPreference(Preference::kShowFullURL) == true &&
+            Read(moved) == saved,
+        "A failed preference save must preserve live and previous saved state");
+  workspace.reset();
+
+  const auto encoded = moved.u8string();
+  const std::unique_ptr<void, decltype(&aven_core_workspace_close)> raw(
+      aven_core_workspace_open(reinterpret_cast<const char*>(encoded.c_str()),
+                               nullptr, nullptr),
+      aven_core_workspace_close);
+  Check(static_cast<bool>(raw),
+        "Raw Workspace preference fixture did not open");
+  int32_t value = 7;
+  char* message = nullptr;
+  const auto status = aven_core_workspace_set_browser_preference(
+      raw.get(), AVEN_BROWSER_PREF_SHOW_FULL_URL, 2, &message);
+  Check(status == AVEN_WORKSPACE_INVALID && message &&
+            aven_core_workspace_get_browser_preference(raw.get(), 2, &value) ==
+                AVEN_WORKSPACE_INVALID &&
+            value == 7 &&
+            aven_core_workspace_set_browser_preference(
+                raw.get(), 2, 0, nullptr) == AVEN_WORKSPACE_INVALID &&
+            Read(moved) == saved,
+        "Unknown keys and nonbinary C values must fail without writing");
+  aven_core_dispose_string(message);
+}
+
+void CheckArchive(const std::filesystem::path& root) {
+  constexpr char personal[] = "F0000000-0000-0000-0000-000000000001";
+  constexpr char work[] = "F0000000-0000-0000-0000-000000000002";
+  constexpr char home[] = "F0000000-0000-0000-0000-000000000003";
+  constexpr char ordinary[] = "F0000000-0000-0000-0000-000000000010";
+  constexpr char explicit_binding[] = "F0000000-0000-0000-0000-000000000011";
+  constexpr char fallback[] = "F0000000-0000-0000-0000-000000000012";
+  constexpr char missing_space[] = "F0000000-0000-0000-0000-000000000013";
+  constexpr char wrong_policy[] = "F0000000-0000-0000-0000-000000000014";
+  constexpr char unsupported[] = "F0000000-0000-0000-0000-000000000015";
+  constexpr char unrecognized[] = "F0000000-0000-0000-0000-000000000099";
+  constexpr char original_tab[] = "F0000000-0000-0000-0000-000000000020";
+  const auto path = root / "archive.json";
+  std::ofstream(path) << R"json({
+    "version": 1,
+    "profiles": [
+      {"id": "F0000000-0000-0000-0000-000000000001", "name": "Personal"},
+      {"id": "F0000000-0000-0000-0000-000000000002", "name": "Work"}
+    ],
+    "spaces": [{
+      "id": "F0000000-0000-0000-0000-000000000003", "name": "Home",
+      "symbol": "house.fill", "profileID": "F0000000-0000-0000-0000-000000000001", "tabs": []
+    }],
+    "selectedSpaceID": "F0000000-0000-0000-0000-000000000003",
+    "websiteProfiles": {"restricted.example": "F0000000-0000-0000-0000-000000000002"},
+    "tabNavigation": ["F0000000-0000-0000-0000-000000000020",
+      {"urls": ["https://old.example/", "https://archive.example/path?query=keep"], "selectedIndex": 1}],
+    "archivedTabs": [
+      {"id": "F0000000-0000-0000-0000-000000000010", "closedAt": 1,
+        "spaceID": "F0000000-0000-0000-0000-000000000003", "profileID": "F0000000-0000-0000-0000-000000000001",
+        "tab": {"id": "F0000000-0000-0000-0000-000000000020", "url": "https://archive.example/path?query=keep",
+          "title": "Original Title", "pinned": false}},
+      {"id": "F0000000-0000-0000-0000-000000000011", "closedAt": 2,
+        "spaceID": "F0000000-0000-0000-0000-000000000003", "profileID": "F0000000-0000-0000-0000-000000000002",
+        "tab": {"id": "F0000000-0000-0000-0000-000000000021", "url": "https://user:secret@explicit.example/",
+          "profileID": "F0000000-0000-0000-0000-000000000002", "title": "Explicit", "pinned": false}},
+      {"id": "F0000000-0000-0000-0000-000000000012", "closedAt": 3,
+        "spaceID": "F0000000-0000-0000-0000-000000000003", "profileID": "F0000000-0000-0000-0000-000000000002",
+        "tab": {"id": "F0000000-0000-0000-0000-000000000022", "url": "https://fallback.example/",
+          "title": "Reassigned Space", "pinned": false}},
+      {"id": "F0000000-0000-0000-0000-000000000013", "closedAt": 4,
+        "spaceID": "F0000000-0000-0000-0000-000000000005", "profileID": "F0000000-0000-0000-0000-000000000002",
+        "tab": {"id": "F0000000-0000-0000-0000-000000000023", "url": "https://removed.example/",
+          "title": "Removed Space", "pinned": false}},
+      {"id": "F0000000-0000-0000-0000-000000000014", "closedAt": 5,
+        "spaceID": "F0000000-0000-0000-0000-000000000003", "profileID": "F0000000-0000-0000-0000-000000000001",
+        "tab": {"id": "F0000000-0000-0000-0000-000000000024", "url": "https://restricted.example/",
+          "title": "Changed Website Profile", "pinned": false}},
+      {"id": "F0000000-0000-0000-0000-000000000015", "closedAt": 6,
+        "spaceID": "F0000000-0000-0000-0000-000000000003", "profileID": "F0000000-0000-0000-0000-000000000001",
+        "tab": {"id": "F0000000-0000-0000-0000-000000000025", "url": "about:blank",
+          "title": "Unsupported Page", "pinned": false}}
+    ]
+  })json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Archive Workspace did not open");
+  const auto rows = workspace->archive_rows();
+  const auto matches = workspace->archive_rows("QUERY=KEEP", personal);
+  Check(rows.size() == 6 && rows.front().id == unsupported &&
+            !rows.front().restorable && rows[1].id == wrong_policy &&
+            !rows[1].restorable && rows.back().id == ordinary &&
+            rows.back().title == "Original Title" && rows.back().restorable &&
+            rows.back().closed_at == 978307201.0 && matches.size() == 1 &&
+            matches[0].id == ordinary && matches[0].host == "archive.example" &&
+            matches[0].profile_id == personal &&
+            workspace->archive_rows("original title", work).empty() &&
+            workspace->archive_rows({}, work).size() == 3 &&
+            workspace->archive_rows({}, unrecognized).empty(),
+        "Archive must show stable newest rows, shared query matching and "
+        "profile scope");
+
+  const auto original = Read(path);
+  const auto plan = workspace->PrepareArchiveRestore(ordinary);
+  const auto bound_plan = workspace->PrepareArchiveRestore(explicit_binding);
+  Check(plan && plan.profile_id == personal &&
+            plan.url == "https://archive.example/path?query=keep" &&
+            bound_plan && bound_plan.profile_id == work &&
+            bound_plan.url == "https://explicit.example/" &&
+            original.find("user:secret") == original.npos &&
+            workspace->PrepareArchiveRestore(wrong_policy).status ==
+                WorkspaceStatus::kUnsupported &&
+            workspace->PrepareArchiveRestore(unsupported).status ==
+                WorkspaceStatus::kUnsupported &&
+            workspace->PrepareArchiveRestore(unrecognized).status ==
+                WorkspaceStatus::kInvalid &&
+            workspace->RestoreArchivedTab(ordinary, work).status ==
+                WorkspaceStatus::kUnsupported &&
+            workspace->RestoreArchivedTab(ordinary, unrecognized).status ==
+                WorkspaceStatus::kInvalid &&
+            workspace->RestoreArchivedTab(wrong_policy, work).status ==
+                WorkspaceStatus::kUnsupported &&
+            Read(path) == original,
+        "Preparing or rejecting archive restoration must preserve the file");
+
+  auto command = workspace->NewCommandBar(false);
+  command.SetQuery("Original Title");
+  const auto results = command.rows();
+  const auto closed = std::find_if(
+      results.begin(), results.end(),
+      [](auto& row) { return row.kind == CommandBarRowKind::kClosedTab; });
+  Check(closed != results.end(), "Archived tab missing from command results");
+  const auto command_result = command.Submit(closed - results.begin());
+  Check(
+      command_result.kind == CommandBarSubmissionKind::kNavigate &&
+          command_result.value == plan.url && Read(path) == original,
+      "Command-bar closed result must navigate without consuming the archive");
+
+  const auto previous = root / "archive-before-save.json";
+  std::filesystem::rename(path, previous);
+  std::filesystem::create_directory(path);
+  const auto failure = workspace->RestoreArchivedTab(fallback, work);
+  Check(!failure && !failure.error.empty() && Read(previous) == original &&
+            workspace->archive_rows().size() == rows.size() &&
+            Find(*workspace, WorkspaceRowKind::kSpace)->selected() &&
+            !Find(*workspace, WorkspaceRowKind::kTab),
+        "A rejected save must leave the archive and selection intact");
+  std::filesystem::remove(path);
+  std::filesystem::rename(previous, path);
+
+  const auto restored = workspace->RestoreArchivedTab(ordinary, personal);
+  Check(restored && restored.id != original_tab && restored.id != ordinary,
+        "Restoring the archive must issue a fresh live tab UUID");
+  const auto tab = Find(*workspace, WorkspaceRowKind::kTab, restored.id);
+  const auto saved = Read(path);
+  Check(tab && tab->selected() && tab->container_id == home &&
+            tab->profile_id == personal && tab->url == plan.url &&
+            tab->title == "Original Title" &&
+            saved.find("old.example") != saved.npos &&
+            saved.find(original_tab) == saved.npos &&
+            workspace->RestoreArchivedTab(ordinary, personal).status ==
+                WorkspaceStatus::kInvalid,
+        "Origin selection and saved navigation must transfer once");
+  const auto bound = workspace->RestoreArchivedTab(explicit_binding, work);
+  const auto bound_tab = Find(*workspace, WorkspaceRowKind::kTab, bound.id);
+  Check(bound && bound_tab && bound_tab->container_id == home &&
+            bound_tab->profile_id == work && bound_tab->selected(),
+        "An explicit effective profile can restore in the original Space");
+  const auto moved = workspace->RestoreArchivedTab(fallback, work);
+  const auto moved_tab = Find(*workspace, WorkspaceRowKind::kTab, moved.id);
+  Check(moved && moved_tab && moved_tab->container_id != home,
+        "Restore must create a Space when the origin now has another profile");
+  const auto work_space = moved_tab->container_id;
+  const auto target = Find(*workspace, WorkspaceRowKind::kSpace, work_space);
+  Check(target && target->title == "Restored Tabs" && target->selected() &&
+            target->profile_id == work,
+        "Fallback must select a newly persisted Space under the original "
+        "profile");
+  const auto reused = workspace->RestoreArchivedTab(missing_space, work);
+  const auto reused_tab = Find(*workspace, WorkspaceRowKind::kTab, reused.id);
+  Check(reused && reused_tab && reused_tab->selected() &&
+            reused_tab->container_id == work_space,
+        "A missing origin Space must reuse a matching-profile Space");
+  Change(*workspace, WorkspaceAction::kPinTab, reused.id);
+  Change(*workspace, WorkspaceAction::kCloseTab, reused.id);
+  Check(workspace->archive_rows().size() == 2 &&
+            Find(*workspace, WorkspaceRowKind::kTab, reused.id),
+        "Resetting a pin must leave the Archive untouched");
+  workspace.reset();
+  workspace = Workspace::Open(path, error);
+  Check(workspace && workspace->archive_rows().size() == 2 &&
+            Find(*workspace, WorkspaceRowKind::kTab, restored.id) &&
+            Find(*workspace, WorkspaceRowKind::kSpace, work_space)->selected(),
+        "Restored identities, Space selection and disabled rows must reload");
+}
+
+void CheckRegularWindowSelection(const std::filesystem::path& root) {
+  const auto path = root / "regular-child.json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Regular Workspace did not open");
+  const auto home = Find(*workspace, WorkspaceRowKind::kSpace)->id;
+  const auto home_tab = Change(*workspace, WorkspaceAction::kAddTab, {},
+                               "https://example.org/home", "Home");
+  const auto work = Change(*workspace, WorkspaceAction::kAddSpace, {}, "Work");
+  const auto work_tab = Change(*workspace, WorkspaceAction::kAddTab, {},
+                               "https://example.org/work", "Work");
+  Change(*workspace, WorkspaceAction::kSelectSpace, home);
+  workspace.reset();
+
+  const auto encoded = path.u8string();
+  using WorkspaceHandle =
+      std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  WorkspaceHandle primary(
+      aven_core_workspace_open(reinterpret_cast<const char*>(encoded.c_str()),
+                               nullptr, nullptr),
+      aven_core_workspace_close);
+  Check(primary != nullptr, "Primary C Workspace did not reopen");
+  using ChildHandle =
+      std::unique_ptr<AvenCoreRegularWindow,
+                      decltype(&aven_core_regular_window_close)>;
+  using OwnedString =
+      std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  auto selection = [](AvenCoreRegularWindowHandle child, const char* space_id,
+                      const char* tab_id) {
+    char* space = nullptr;
+    char* tab = nullptr;
+    const auto status = aven_core_regular_window_selection(child, &space, &tab);
+    const OwnedString owned_space(space, aven_core_dispose_string);
+    const OwnedString owned_tab(tab, aven_core_dispose_string);
+    Check(status == (space_id ? AVEN_WORKSPACE_OK : AVEN_WORKSPACE_INVALID) &&
+              (space_id ? space && std::string_view(space) == space_id
+                        : !space) &&
+              (tab_id ? tab && std::string_view(tab) == tab_id : !tab),
+          "Expected the child to expose its own active Space and tab");
+  };
+  const auto initial = Read(path);
+  ChildHandle child(aven_core_regular_window_open(primary.get(), nullptr),
+                    aven_core_regular_window_close);
+  Check(child != nullptr, "Opening a regular child failed");
+  selection(child.get(), home.c_str(), nullptr);
+  Check(Read(path) == initial,
+        "Opening a child must not rewrite the Workspace");
+
+  const auto other_path = (root / "other-owner.json").u8string();
+  const WorkspaceHandle other(
+      aven_core_workspace_open(
+          reinterpret_cast<const char*>(other_path.c_str()), nullptr, nullptr),
+      aven_core_workspace_close);
+  Check(other && !aven_core_regular_window_open(other.get(), child.get()) &&
+            Read(path) == initial,
+        "A child handle cannot source a window in a separate Workspace");
+  Check(aven_core_regular_window_select(
+            child.get(), AVEN_WORKSPACE_SELECT_SPACE, home.c_str(), nullptr) ==
+                AVEN_WORKSPACE_OK &&
+            aven_core_regular_window_select(
+                child.get(), AVEN_WORKSPACE_SELECT_TAB, "bad", nullptr) ==
+                AVEN_WORKSPACE_INVALID &&
+            aven_core_regular_window_select(
+                child.get(), AVEN_WORKSPACE_CLOSE_TAB, home_tab.c_str(),
+                nullptr) == AVEN_WORKSPACE_INVALID &&
+            Read(path) == initial,
+        "No-op, invalid, and unrelated child actions must not write");
+
+  const auto backup = root / "regular-child-before-save.json";
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  Check(aven_core_regular_window_select(
+            child.get(), AVEN_WORKSPACE_SELECT_SPACE, work.c_str(), nullptr) ==
+            AVEN_WORKSPACE_OK,
+        "Child-only Space selection must succeed without disk access");
+  selection(child.get(), work.c_str(), nullptr);
+  char* error_message = nullptr;
+  const auto failed = aven_core_regular_window_select(
+      child.get(), AVEN_WORKSPACE_SELECT_TAB, work_tab.c_str(), &error_message);
+  const OwnedString owned_error(error_message, aven_core_dispose_string);
+  Check(failed != AVEN_WORKSPACE_OK && owned_error && Read(backup) == initial,
+        "Failed recency save must leave the child and prior file intact");
+  selection(child.get(), work.c_str(), nullptr);
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+
+  ChildHandle sibling(aven_core_regular_window_open(primary.get(), child.get()),
+                      aven_core_regular_window_close);
+  Check(sibling != nullptr, "Opening a child from the active child failed");
+  selection(sibling.get(), work.c_str(), nullptr);
+  Check(aven_core_regular_window_select(child.get(), AVEN_WORKSPACE_SELECT_TAB,
+                                        work_tab.c_str(),
+                                        nullptr) == AVEN_WORKSPACE_OK &&
+            Read(path) != initial,
+        "Child tab activation must persist shared recency");
+  selection(child.get(), work.c_str(), work_tab.c_str());
+  selection(sibling.get(), work.c_str(), nullptr);
+  child.reset();
+  selection(sibling.get(), work.c_str(), nullptr);
+
+  const auto saved = Read(path);
+  primary.reset();
+  selection(sibling.get(), nullptr, nullptr);
+  Check(aven_core_regular_window_select(
+            sibling.get(), AVEN_WORKSPACE_SELECT_TAB, home_tab.c_str(),
+            nullptr) == AVEN_WORKSPACE_INVALID &&
+            Read(path) == saved,
+        "A child must become inert after the Workspace owner releases it");
+  workspace = Workspace::Open(path, error);
+  Check(
+      workspace &&
+          Find(*workspace, WorkspaceRowKind::kSpace, home)->selected() &&
+          Find(*workspace, WorkspaceRowKind::kTab, home_tab)->selected() &&
+          Find(*workspace, WorkspaceRowKind::kTab, work_tab)->selected(),
+      "Primary selection and per-Space selections must survive child changes");
+}
+
+void CheckRegularWindowNavigation(const std::filesystem::path& root) {
+  const auto path = root / "regular-navigation.json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Regular navigation Workspace did not open");
+  const auto home = Find(*workspace, WorkspaceRowKind::kSpace);
+  const auto home_tab = Change(*workspace, WorkspaceAction::kAddTab, {},
+                               "https://example.org/home", "Home page");
+  const auto work_profile =
+      Change(*workspace, WorkspaceAction::kAddProfile, {}, "Work");
+  const auto work =
+      Change(*workspace, WorkspaceAction::kAddSpace, work_profile, "Work");
+  const auto first = Change(*workspace, WorkspaceAction::kAddTab, {},
+                            "https://example.org/split-a", "First pane");
+  const auto second = Change(*workspace, WorkspaceAction::kAddTab, {},
+                             "https://example.org/split-b", "Second pane");
+  Change(*workspace, WorkspaceAction::kAddTabToSplit, second, first);
+  const auto other =
+      Change(*workspace, WorkspaceAction::kAddSpace, work_profile, "Research");
+  Change(*workspace, WorkspaceAction::kSelectSpace, home->id);
+  workspace.reset();
+
+  const auto encoded = path.u8string();
+  std::unique_ptr<void, decltype(&aven_core_workspace_close)> primary(
+      aven_core_workspace_open(reinterpret_cast<const char*>(encoded.c_str()),
+                               nullptr, nullptr),
+      aven_core_workspace_close);
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using Command = std::unique_ptr<void, decltype(&aven_core_command_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  Child child(aven_core_regular_window_open(primary.get(), nullptr),
+              aven_core_regular_window_close);
+  const Child sibling(aven_core_regular_window_open(primary.get(), nullptr),
+                      aven_core_regular_window_close);
+  Check(primary && child && sibling, "Three independent sessions must open");
+  const auto select = [](AvenCoreRegularWindowHandle child, int32_t action,
+                         const std::string& id) {
+    return aven_core_regular_window_select(child, action, id.c_str(),
+                                           nullptr) == AVEN_WORKSPACE_OK;
+  };
+  Check(select(child.get(), AVEN_WORKSPACE_SELECT_SPACE, work) &&
+            select(child.get(), AVEN_WORKSPACE_SELECT_TAB, first),
+        "Child must focus a visible split member without selecting it in the "
+        "primary");
+  struct RowProjection {
+    std::string space;
+    std::string selected;
+    std::vector<std::string> split;
+  } child_rows;
+  aven_core_regular_window_visit(
+      child.get(), &child_rows,
+      [](void* context, int32_t kind, const char* id, const char*, const char*,
+         const char*, const char*, const char*, uint32_t flags) {
+        auto& rows = *static_cast<RowProjection*>(context);
+        if (kind == AVEN_WORKSPACE_SPACE && flags & AVEN_WORKSPACE_SELECTED)
+          rows.space = id;
+        if (kind == AVEN_WORKSPACE_TAB && flags & AVEN_WORKSPACE_SELECTED)
+          rows.selected = id;
+      });
+  aven_core_regular_window_visit_splits(
+      child.get(), &child_rows,
+      [](void* context, const char*, const char*, int32_t, const char* selected,
+         const char* pane, int32_t index) {
+        auto& rows = *static_cast<RowProjection*>(context);
+        Check(selected == rows.selected &&
+                  index == static_cast<int32_t>(rows.split.size()),
+              "Split callback must expose child pane focus and order");
+        rows.split.emplace_back(pane);
+      });
+  Check(child_rows.space == work && child_rows.selected == first &&
+            child_rows.split == std::vector<std::string>{first, second},
+        "Child rows and split projection must use the child's selection");
+
+  constexpr char address[] = "https://example.org/new";
+  const auto check = [&](const std::string& profile, const char* tab) {
+    return aven_core_regular_window_check_navigation_profile(
+        child.get(), address, profile.c_str(), tab);
+  };
+  Check(check(work_profile, nullptr) == AVEN_NAVIGATION_PROFILE_ALLOWED &&
+            check(home->profile_id, nullptr) ==
+                AVEN_NAVIGATION_PROFILE_MISMATCH &&
+            check(home->profile_id, home_tab.c_str()) ==
+                AVEN_NAVIGATION_PROFILE_ALLOWED &&
+            check(home->profile_id, first.c_str()) ==
+                AVEN_NAVIGATION_PROFILE_MISMATCH,
+        "New navigation must use the child's Space while callbacks use their "
+        "exact tab profile");
+
+  const Command command(aven_core_regular_window_command_open(child.get(), 0),
+                        aven_core_command_close);
+  const Command edit(aven_core_regular_window_command_open(child.get(), 1),
+                     aven_core_command_close);
+  Check(command && edit, "Child must open both command modes");
+  char* edit_profile = nullptr;
+  char* edit_query = nullptr;
+  const String edit_token(
+      aven_core_command_begin_history(edit.get(), &edit_profile, &edit_query),
+      aven_core_dispose_string);
+  const String owned_edit_profile(edit_profile, aven_core_dispose_string);
+  const String owned_edit_query(edit_query, aven_core_dispose_string);
+  Check(
+      edit_token && owned_edit_profile && owned_edit_query &&
+          edit_profile == work_profile &&
+          std::string_view(edit_query) == "https://example.org/split-a",
+      "Edit command must prefill the child's focused tab and use its profile");
+
+  const auto visit = [](AvenCoreCommandBarHandle bar) {
+    int rows = 0;
+    aven_core_command_visit(
+        bar, &rows,
+        [](void* ctx, int32_t, const char*, const char*, const char*,
+           const char*, int32_t, int32_t) { ++*static_cast<int*>(ctx); });
+    return rows;
+  };
+  const auto submit = [](AvenCoreCommandBarHandle bar, int32_t expected) {
+    int32_t kind = -1;
+    const String submission(aven_core_command_submit(bar, -1, 0, &kind),
+                            aven_core_dispose_string);
+    Check(kind == expected &&
+              static_cast<bool>(submission) == (expected != AVEN_COMMAND_NONE),
+          "Child command result generation is incorrect");
+    return submission ? std::string(submission.get()) : std::string();
+  };
+  const auto saved = Read(path);
+  aven_core_command_set_query(command.get(), address);
+  Check(visit(command.get()) > 0 &&
+            select(sibling.get(), AVEN_WORKSPACE_SELECT_SPACE, other) &&
+            submit(command.get(), AVEN_COMMAND_NAVIGATE) == address &&
+            Read(path) == saved,
+        "A sibling's local Space switch must preserve displayed results "
+        "without writing");
+  Check(
+      select(child.get(), AVEN_WORKSPACE_SELECT_SPACE, other) &&
+          select(child.get(), AVEN_WORKSPACE_SELECT_SPACE, work),
+      "Changing child Space and returning must invalidate its earlier results");
+  submit(command.get(), AVEN_COMMAND_NONE);
+  Check(aven_core_command_finish_history(edit.get(), edit_token.get(),
+                                         edit_profile, nullptr, nullptr,
+                                         nullptr, 0) == 0,
+        "History from an old child context must remain stale after return");
+
+  const auto apply = [&](int32_t action, const std::string& id, const char* url,
+                         const char* title, const std::string& profile,
+                         int32_t expected) {
+    int32_t status = -1;
+    char* error = nullptr;
+    const String value(
+        aven_core_regular_window_apply(child.get(), action, id.c_str(), url,
+                                       title, profile.c_str(), &status, &error),
+        aven_core_dispose_string);
+    const String message(error, aven_core_dispose_string);
+    Check(status == expected &&
+              static_cast<bool>(message) == (expected != AVEN_WORKSPACE_OK),
+          "Child Workspace navigation status is incorrect");
+    return value ? std::string(value.get()) : std::string();
+  };
+  apply(AVEN_WORKSPACE_ADD_TAB, other, address, "Wrong Space", work_profile,
+        AVEN_WORKSPACE_INVALID);
+  apply(AVEN_WORKSPACE_ADD_TAB, work, address, "Wrong profile",
+        home->profile_id, AVEN_WORKSPACE_UNSUPPORTED);
+  apply(AVEN_WORKSPACE_UPDATE_TAB, first, address, "Wrong update",
+        home->profile_id, AVEN_WORKSPACE_UNSUPPORTED);
+  apply(AVEN_WORKSPACE_CLOSE_TAB, first, nullptr, nullptr, work_profile,
+        AVEN_WORKSPACE_INVALID);
+  Check(Read(path) == saved && visit(command.get()) > 0,
+        "Denied navigation must preserve state and saved file");
+  Check(select(sibling.get(), AVEN_WORKSPACE_SELECT_SPACE, work),
+        "Sibling must reopen the same Space to observe shared updates");
+  const Command observing(
+      aven_core_regular_window_command_open(sibling.get(), 0),
+      aven_core_command_close);
+  Check(observing && visit(observing.get()) > 0,
+        "Sibling must build command results before the shared write");
+
+  const auto backup = root / "regular-navigation-before-save.json";
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  apply(AVEN_WORKSPACE_ADD_TAB, work, address, "Failed save", work_profile,
+        AVEN_WORKSPACE_INVALID);
+  Check(Read(backup) == saved &&
+            submit(command.get(), AVEN_COMMAND_NAVIGATE) == address,
+        "Failed child save must preserve file and command generation");
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+  const auto added = apply(AVEN_WORKSPACE_ADD_TAB, work, address, "New page",
+                           work_profile, AVEN_WORKSPACE_OK);
+  Check(!added.empty(),
+        "Child navigation must return the committed new tab ID");
+  submit(command.get(), AVEN_COMMAND_NONE);
+  submit(observing.get(), AVEN_COMMAND_NONE);
+  apply(AVEN_WORKSPACE_UPDATE_TAB, added, "https://example.org/committed",
+        "Committed page", work_profile, AVEN_WORKSPACE_OK);
+  apply(AVEN_WORKSPACE_UPDATE_TAB, added, nullptr, "Updated title",
+        work_profile, AVEN_WORKSPACE_OK);
+  const auto committed_file = Read(path);
+  child.reset();
+  Check(visit(command.get()) == 0 && visit(edit.get()) == 0 &&
+            Read(path) == committed_file,
+        "Retained commands must become inert on child teardown without "
+        "changing the saved file");
+  submit(command.get(), AVEN_COMMAND_NONE);
+  Check(visit(observing.get()) > 0, "The sibling command must remain alive");
+  primary.reset();
+  workspace = Workspace::Open(path, error);
+  Check(workspace &&
+            Find(*workspace, WorkspaceRowKind::kSpace, home->id)->selected() &&
+            Find(*workspace, WorkspaceRowKind::kTab, home_tab)->selected() &&
+            Find(*workspace, WorkspaceRowKind::kTab, second)->selected(),
+        "The persisted primary and its last selection in the child Space must "
+        "survive");
+  const auto restored = Find(*workspace, WorkspaceRowKind::kTab, added);
+  Check(
+      restored && restored->title == "Updated title" &&
+          restored->url == "https://example.org/committed" &&
+          restored->container_id == work &&
+          restored->profile_id == work_profile && !restored->selected(),
+      "A child's shared page and both metadata updates must survive relaunch");
+}
+
+void CheckRegularWindowTabClose(const std::filesystem::path& root) {
+  const auto path = root / "regular-window-close.json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Tab close Workspace did not open");
+  const auto home = Find(*workspace, WorkspaceRowKind::kSpace);
+  constexpr char pinned_url[] = "https://example.org/saved-pin";
+  constexpr char current_url[] = "https://example.org/current-pin";
+  const auto ordinary = Change(*workspace, WorkspaceAction::kAddTab, {},
+                               "https://example.org/ordinary");
+  const auto pane = Change(*workspace, WorkspaceAction::kAddTab, {},
+                           "https://example.org/pane");
+  Change(*workspace, WorkspaceAction::kAddTabToSplit, pane, ordinary);
+  const auto pin =
+      Change(*workspace, WorkspaceAction::kAddTab, {}, pinned_url, "Saved pin");
+  Change(*workspace, WorkspaceAction::kPinTab, pin);
+  Change(*workspace, WorkspaceAction::kUpdateTab, pin, current_url,
+         "Current pin");
+  workspace.reset();
+
+  const auto encoded = path.u8string();
+  std::unique_ptr<void, decltype(&aven_core_workspace_close)> primary(
+      aven_core_workspace_open(reinterpret_cast<const char*>(encoded.c_str()),
+                               nullptr, nullptr),
+      aven_core_workspace_close);
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using Owned = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  Child child(aven_core_regular_window_open(primary.get(), nullptr),
+              aven_core_regular_window_close);
+  const Child sibling(aven_core_regular_window_open(primary.get(), nullptr),
+                      aven_core_regular_window_close);
+  Check(primary && child && sibling,
+        "Expected child and sibling sessions for tab close");
+  for (auto window : {child.get(), sibling.get()})
+    Check(aven_core_regular_window_select(window, AVEN_WORKSPACE_SELECT_TAB,
+                                          pin.c_str(),
+                                          nullptr) == AVEN_WORKSPACE_OK,
+          "Expected the same live tab selected in both children");
+  constexpr char page[] = "A3000000-0000-0000-0000-000000000001";
+  constexpr char replaced_page[] = "A3000000-0000-0000-0000-000000000002";
+  const auto begin = [&](AvenCoreRegularWindowHandle window,
+                         const std::string& tab, int32_t expected) {
+    int32_t status = -1;
+    char* error = nullptr;
+    const Owned token(aven_core_regular_window_begin_tab_close(
+                          window, tab.c_str(), page, &status, &error),
+                      aven_core_dispose_string);
+    const Owned message(error, aven_core_dispose_string);
+    Check(status == expected &&
+              static_cast<bool>(token) == (expected == AVEN_WORKSPACE_OK) &&
+              static_cast<bool>(message) == (expected != AVEN_WORKSPACE_OK),
+          "Unexpected tab close begin status");
+    return token ? std::string(token.get()) : std::string();
+  };
+  const auto finish = [&](AvenCoreRegularWindowHandle window,
+                          const std::string& tab, const std::string& token,
+                          const char* generation, bool allowed) {
+    return aven_core_regular_window_finish_tab_close(
+        window, tab.c_str(), generation, token.c_str(), allowed, nullptr);
+  };
+  const auto selected = [](AvenCoreRegularWindowHandle window) {
+    char* space_id = nullptr;
+    char* tab_id = nullptr;
+    const auto status =
+        aven_core_regular_window_selection(window, &space_id, &tab_id);
+    const Owned space(space_id, aven_core_dispose_string);
+    const Owned tab(tab_id, aven_core_dispose_string);
+    Check(status == AVEN_WORKSPACE_OK && space,
+          "Expected a live child selection");
+    return tab ? std::string(tab.get()) : std::string();
+  };
+
+  const auto initial = Read(path);
+  const Owned preview(
+      aven_core_workspace_begin_quick_view(
+          primary.get(), "https://example.org/preview", pin.c_str(),
+          home->profile_id.c_str(), AVEN_LINK_SHIFT_ONLY, replaced_page),
+      aven_core_dispose_string);
+  Check(preview != nullptr, "Expected primary Quick View on a shared tab");
+  begin(child.get(), pin, AVEN_WORKSPACE_BUSY);
+  Check(aven_core_workspace_discard_quick_view(primary.get(), preview.get(),
+                                               replaced_page) != 0,
+        "Can retry after tearing down the source Quick View");
+  const auto token = begin(child.get(), pin, AVEN_WORKSPACE_OK);
+  begin(sibling.get(), pin, AVEN_WORKSPACE_BUSY);
+  int32_t status = -1;
+  aven_core_dispose_string(aven_core_workspace_apply(
+      primary.get(), AVEN_WORKSPACE_CLOSE_TAB, pin.c_str(), nullptr, nullptr,
+      &status, nullptr));
+  Check(
+      status == AVEN_WORKSPACE_UNSUPPORTED &&
+          aven_core_regular_window_close_unloaded_tab(
+              sibling.get(), pin.c_str(), 1, nullptr) == AVEN_WORKSPACE_BUSY &&
+          finish(sibling.get(), pin, token, page, true) ==
+              AVEN_WORKSPACE_INVALID &&
+          finish(child.get(), pin, token, replaced_page, true) ==
+              AVEN_WORKSPACE_INVALID &&
+          finish(child.get(), pin, token, page, false) == AVEN_WORKSPACE_OK &&
+          Read(path) == initial,
+      "Only the exact owner can resolve the shared lease and veto must never "
+      "write");
+  const auto pending = begin(child.get(), pin, AVEN_WORKSPACE_OK);
+  Check(pending != token && finish(child.get(), pin, token, page, true) ==
+                                AVEN_WORKSPACE_INVALID,
+        "A prior decision cannot fulfill a retried unload");
+  const auto backup = root / "regular-window-close-backup.json";
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  Check(finish(child.get(), pin, pending, page, true) != AVEN_WORKSPACE_OK &&
+            Read(backup) == initial && selected(child.get()) == pin &&
+            selected(sibling.get()) == pin,
+        "Failed save must keep the live pin selected in every window");
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+  const auto retried = begin(child.get(), pin, AVEN_WORKSPACE_OK);
+  Check(finish(child.get(), pin, retried, page, true) == AVEN_WORKSPACE_OK &&
+            selected(child.get()).empty() && selected(sibling.get()).empty() &&
+            Read(path).find("current-pin") == std::string::npos,
+        "An approved save resets and deselects the live pin across windows");
+
+  const auto stale = begin(child.get(), ordinary, AVEN_WORKSPACE_OK);
+  begin(sibling.get(), pane, AVEN_WORKSPACE_BUSY);
+  const auto update = [&](const char* url) {
+    aven_core_dispose_string(aven_core_workspace_apply(
+        primary.get(), AVEN_WORKSPACE_UPDATE_TAB, ordinary.c_str(), url,
+        nullptr, &status, nullptr));
+    Check(status == AVEN_WORKSPACE_OK, "Expected a shared URL update");
+  };
+  update("https://example.org/moved");
+  update("https://example.org/ordinary");
+  const auto changed = Read(path);
+  Check(finish(child.get(), ordinary, stale, page, true) ==
+                AVEN_WORKSPACE_INVALID &&
+            Read(path) == changed,
+        "An unload cannot authorize retirement after a changed and restored "
+        "route");
+  begin(child.get(), ordinary, AVEN_WORKSPACE_OK);
+  child.reset();
+  const auto after_teardown = begin(sibling.get(), ordinary, AVEN_WORKSPACE_OK);
+  Check(finish(sibling.get(), ordinary, after_teardown, page, true) ==
+                AVEN_WORKSPACE_OK &&
+            aven_core_regular_window_close_unloaded_tab(
+                sibling.get(), pin.c_str(), 1, nullptr) == AVEN_WORKSPACE_OK,
+        "Child teardown releases only its token and unloaded pin removal can "
+        "archive");
+
+  primary.reset();
+  workspace = Workspace::Open(path, error);
+  const auto archived_pin = workspace
+                                ? workspace->archive_rows("saved-pin")
+                                : std::vector<aven::desktop::ArchiveRow>{};
+  Check(workspace && Find(*workspace, WorkspaceRowKind::kTab, pane) &&
+            !Find(*workspace, WorkspaceRowKind::kTab, ordinary) &&
+            !Find(*workspace, WorkspaceRowKind::kTab, pin) &&
+            workspace->archive_rows().size() == 2 && archived_pin.size() == 1 &&
+            archived_pin.front().title == "Saved pin",
+        "Only ordinary close and explicit unloaded pin removal archive and "
+        "persist");
+}
+
+void CheckPrivateWindow(const std::filesystem::path& root) {
+  const auto path = root / "private-source.json";
+  constexpr char kPersonal[] = "11000000-0000-0000-0000-000000000001";
+  constexpr char kWork[] = "11000000-0000-0000-0000-000000000002";
+  constexpr char kWorkSpace[] = "11000000-0000-0000-0000-000000000004";
+  constexpr char kOrdinaryTab[] = "11000000-0000-0000-0000-000000000005";
+  std::ofstream(path) << R"json({
+    "version": 1,
+    "profiles": [
+      {"id":"11000000-0000-0000-0000-000000000001","name":"Ordinary Personal"},
+      {"id":"11000000-0000-0000-0000-000000000002","name":"Ordinary Work",
+       "icon":"W","preferences":{"searchEngine":"Brave","suggestions":true,
+         "pinnedExtensionIDs":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+         "searchProviders":[{"id":"11000000-0000-0000-0000-000000000006",
+           "name":"Aven docs","queryURL":"https://example.org/docs?q={query}"}]}}
+    ],
+    "spaces": [
+      {"id":"11000000-0000-0000-0000-000000000003","name":"Personal",
+       "symbol":"house.fill","profileID":"11000000-0000-0000-0000-000000000001",
+       "tabs":[]},
+      {"id":"11000000-0000-0000-0000-000000000004","name":"Work",
+       "symbol":"briefcase.fill","profileID":"11000000-0000-0000-0000-000000000002",
+       "tabs":[{"id":"11000000-0000-0000-0000-000000000005","pinned":false,
+         "url":"https://example.org/regular","title":"Ordinary Work Tab",
+         "profileID":"11000000-0000-0000-0000-000000000001"}]}
+    ],
+    "selectedSpaceID":"11000000-0000-0000-0000-000000000003",
+    "sidebarPosition":"right",
+    "sidebarVisible":false,
+    "websiteProfiles":{"work.invalid":"11000000-0000-0000-0000-000000000001"}
+  })json";
+  using Owner = std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using Private = std::unique_ptr<AvenCorePrivateWindow,
+                                  decltype(&aven_core_private_window_close)>;
+  using Command = std::unique_ptr<void, decltype(&aven_core_command_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  const auto open = [](const std::filesystem::path& file) {
+    const auto raw = file.u8string();
+    return Owner(
+        aven_core_workspace_open(reinterpret_cast<const char*>(raw.c_str()),
+                                 nullptr, nullptr),
+        aven_core_workspace_close);
+  };
+  auto owner = open(path);
+  auto outside = open(root / "private-other-owner.json");
+  Child other(aven_core_regular_window_open(outside.get(), nullptr),
+              aven_core_regular_window_close);
+  Child child(aven_core_regular_window_open(owner.get(), nullptr),
+              aven_core_regular_window_close);
+  Check(owner && outside && other && child, "Regular source must open");
+  Check(aven_core_regular_window_select(child.get(),
+                                        AVEN_WORKSPACE_SELECT_SPACE, kWorkSpace,
+                                        nullptr) == AVEN_WORKSPACE_OK &&
+            aven_core_regular_window_select(
+                child.get(), AVEN_WORKSPACE_SELECT_TAB, kOrdinaryTab,
+                nullptr) == AVEN_WORKSPACE_OK,
+        "Child must select the Work Space and its overridden tab");
+  const auto saved = Read(path);
+  const auto file_count =
+      std::distance(std::filesystem::directory_iterator(root),
+                    std::filesystem::directory_iterator());
+  int32_t status = -1;
+  Check(!aven_core_private_window_open(owner.get(), other.get(), &status,
+                                       nullptr) &&
+            status == AVEN_WORKSPACE_INVALID,
+        "A child from a different regular owner is invalid");
+  Private window(
+      aven_core_private_window_open(owner.get(), child.get(), &status, nullptr),
+      aven_core_private_window_close);
+  Check(window && status == AVEN_WORKSPACE_OK &&
+            !aven_core_private_window_open(owner.get(), nullptr, &status,
+                                           nullptr) &&
+            status == AVEN_WORKSPACE_BUSY,
+        "Only one private session can be open for this owner");
+  char* raw_generation = nullptr;
+  char* raw_parent = nullptr;
+  Check(aven_core_private_window_identity(window.get(), &raw_generation,
+                                          &raw_parent) == AVEN_WORKSPACE_OK,
+        "Private identity is unavailable");
+  const String generation(raw_generation, aven_core_dispose_string);
+  const String parent(raw_parent, aven_core_dispose_string);
+  Check(parent && std::string_view(parent.get()) == kWork && generation,
+        "Native parent derives from the active Space, not the selected tab");
+
+  struct Rows {
+    uint32_t sidebar = 0;
+    std::string space;
+    std::string profile;
+    std::string selected;
+    std::string title;
+    std::string url;
+    size_t tabs = 0;
+  };
+  const auto rows = [](AvenCorePrivateWindowHandle window) {
+    Rows rows;
+    aven_core_private_window_visit(
+        window, &rows,
+        [](void* data, int32_t kind, const char* id, const char*,
+           const char* profile, const char* title, const char* url, const char*,
+           uint32_t flags) {
+          auto& rows = *static_cast<Rows*>(data);
+          if (kind == AVEN_WORKSPACE_SIDEBAR)
+            rows.sidebar = flags;
+          if (kind == AVEN_WORKSPACE_SPACE && flags & AVEN_WORKSPACE_SELECTED) {
+            Check(std::string_view(title) == "Private Browsing",
+                  "Private Space must use its own name");
+            rows.space = id;
+            rows.profile = profile;
+          }
+          if (kind == AVEN_WORKSPACE_TAB) {
+            ++rows.tabs;
+            if (flags & AVEN_WORKSPACE_SELECTED) {
+              rows.selected = id;
+              rows.title = title;
+              rows.url = url;
+            }
+          }
+        });
+    return rows;
+  };
+  const auto initial = rows(window.get());
+  Check(!initial.space.empty() && initial.space != kWorkSpace &&
+            !initial.profile.empty() && initial.profile != kWork &&
+            initial.profile != kPersonal && initial.tabs == 0 &&
+            initial.sidebar == (AVEN_WORKSPACE_VISIBLE | AVEN_WORKSPACE_RIGHT),
+        "Private browser starts empty and inherits only sidebar side");
+  Check(aven_core_private_window_check_navigation(
+            window.get(), generation.get(), "https://work.invalid/secret",
+            nullptr) == AVEN_NAVIGATION_PROFILE_ALLOWED &&
+            aven_core_private_window_check_navigation(
+                window.get(), parent.get(), "https://work.invalid/secret",
+                nullptr) == AVEN_NAVIGATION_PROFILE_INVALID &&
+            aven_core_private_window_check_navigation(
+                window.get(), generation.get(), "https://user@work.invalid/",
+                nullptr) == AVEN_NAVIGATION_PROFILE_INVALID &&
+            aven_core_private_window_check_navigation(
+                window.get(), generation.get(), "https://work.invalid/",
+                kOrdinaryTab) == AVEN_NAVIGATION_PROFILE_INVALID,
+        "Private navigation ignores regular site bindings and validates "
+        "generation and page ownership");
+
+  const auto apply = [&](int32_t action, const char* id, const char* value,
+                         const char* title = nullptr) {
+    return String(
+        aven_core_private_window_apply(window.get(), generation.get(), action,
+                                       id, value, title, &status, nullptr),
+        aven_core_dispose_string);
+  };
+  const auto tab = apply(AVEN_WORKSPACE_ADD_TAB, initial.space.c_str(),
+                         "https://work.invalid/secret");
+  Check(tab && status == AVEN_WORKSPACE_OK, "Private tab failed to open");
+  apply(AVEN_WORKSPACE_UPDATE_TAB, tab.get(), "https://work.invalid/current",
+        "Private tab");
+  Check(status == AVEN_WORKSPACE_OK &&
+            rows(window.get()).url == "https://work.invalid/current" &&
+            rows(window.get()).title == "Private tab" &&
+            rows(window.get()).selected == tab.get(),
+        "Only private tabs receive page updates");
+  apply(AVEN_WORKSPACE_UPDATE_TAB, kOrdinaryTab, nullptr, "Leaked");
+  Check(status == AVEN_WORKSPACE_INVALID, "Regular tab is unavailable");
+  for (const int32_t action : {AVEN_WORKSPACE_ADD_SPACE, AVEN_WORKSPACE_PIN_TAB,
+                               AVEN_WORKSPACE_CLOSE_TAB}) {
+    apply(action, nullptr, nullptr);
+    Check(status == AVEN_WORKSPACE_UNSUPPORTED,
+          "Private action allowlist must reject unsupported operations");
+  }
+  apply(AVEN_WORKSPACE_SET_SIDEBAR_POSITION, nullptr, "left");
+  Check(status == AVEN_WORKSPACE_OK &&
+            rows(window.get()).sidebar == AVEN_WORKSPACE_VISIBLE,
+        "Private sidebar positioning must be local");
+
+  Command command(aven_core_private_window_command_open(window.get(), 0),
+                  aven_core_command_close);
+  char* history_profile = nullptr;
+  char* history_query = nullptr;
+  Check(command &&
+            !aven_core_command_begin_history(command.get(), &history_profile,
+                                             &history_query) &&
+            !history_profile && !history_query,
+        "Private command must not request Chromium history");
+  auto visible = [](AvenCoreCommandBarHandle command) {
+    std::vector<int32_t> results;
+    aven_core_command_visit(
+        command, &results,
+        [](void* context, int32_t kind, const char*, const char*, const char*,
+           const char*, int32_t, int32_t) {
+          static_cast<std::vector<int32_t>*>(context)->push_back(kind);
+        });
+    return results;
+  };
+  const auto submit = [&](int32_t expected) {
+    int32_t kind = -1;
+    String result(aven_core_command_submit(command.get(), 0, 0, &kind),
+                  aven_core_dispose_string);
+    Check(result && kind == expected, "Private command submission unavailable");
+    return std::string(result.get());
+  };
+  aven_core_command_set_query(command.get(), "private query");
+  Check(
+      visible(command.get()) == std::vector<int32_t>{AVEN_COMMAND_NAVIGATION} &&
+          submit(AVEN_COMMAND_NAVIGATE)
+              .starts_with("https://search.brave.com/search?"),
+      "Private search should inherit the active source default");
+  aven_core_command_set_query(command.get(), "DOCS");
+  Check(visible(command.get()).front() == AVEN_COMMAND_PROVIDER &&
+            submit(AVEN_COMMAND_USE_PROVIDER) == "Aven docs",
+        "Private command can use local search provider definitions");
+  aven_core_command_set_query(command.get(), "swift core");
+  visible(command.get());
+  Check(submit(AVEN_COMMAND_NAVIGATE) ==
+            "https://example.org/docs?q=swift%20core",
+        "Only an explicit submission should resolve the provider URL");
+
+  window.reset();
+  Check(visible(command.get()).empty(), "Closed private command must be inert");
+  window.reset(
+      aven_core_private_window_open(owner.get(), nullptr, &status, nullptr));
+  raw_generation = raw_parent = nullptr;
+  Check(window &&
+            aven_core_private_window_identity(window.get(), &raw_generation,
+                                              &raw_parent) == AVEN_WORKSPACE_OK,
+        "Reopen must produce a fresh private session");
+  const String next_generation(raw_generation, aven_core_dispose_string);
+  const String next_parent(raw_parent, aven_core_dispose_string);
+  Check(next_parent && std::string_view(next_parent.get()) == kPersonal &&
+            std::string_view(next_generation.get()) != generation.get() &&
+            rows(window.get()).tabs == 0 &&
+            aven_core_private_window_check_navigation(
+                window.get(), generation.get(), "https://work.invalid/",
+                nullptr) == AVEN_NAVIGATION_PROFILE_INVALID,
+        "Reopen discards old private state and refuses old callbacks");
+  owner.reset();
+  Check(rows(window.get()).space.empty() &&
+            !aven_core_private_window_command_open(window.get(), 0),
+        "Releasing the regular owner must leave the retained private handle "
+        "inert");
+  Check(Read(path) == saved &&
+            std::distance(std::filesystem::directory_iterator(root),
+                          std::filesystem::directory_iterator()) == file_count,
+        "Private interaction must leave regular workspace bytes and files "
+        "unchanged");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  Check(argc == 2, "Provide a new temporary directory for this test");
+  const auto root = std::filesystem::absolute(argv[1]);
+  Check(std::filesystem::is_directory(root) && std::filesystem::is_empty(root),
+        "Use an empty test directory");
+  CheckCommandProvider(root);
+  CheckNavigationProfiles(root);
+  CheckNavigationShortcuts(root);
+  CheckFindAction();
+  CheckDownloads(root);
+  CheckCommandHistory(root);
+  CheckSplitGroups(root);
+  CheckSplitCommands(root);
+  CheckLinkPresentation(root);
+  CheckQuickViewLifecycle(root);
+  CheckQuickViewPromotion(root);
+  CheckRecentTabs(root);
+  CheckBrowserPreferences(root);
+  CheckArchive(root);
+  CheckRegularWindowSelection(root);
+  CheckRegularWindowNavigation(root);
+  CheckRegularWindowTabClose(root);
+  CheckPrivateWindow(root);
+  const auto path = root / std::filesystem::path(u8"Workspace caf\u00E9.json");
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Workspace did not open");
+  Check(std::filesystem::is_regular_file(path),
+        "Initial workspace was not saved");
+  int32_t status = -1;
+  const auto encoded = path.u8string();
+  auto duplicate = aven_core_workspace_open(
+      reinterpret_cast<const char*>(encoded.c_str()), &status, nullptr);
+  Check(!duplicate && status == AVEN_WORKSPACE_BUSY,
+        "Concurrent writer must be rejected");
+
+  const auto personal = Find(*workspace, WorkspaceRowKind::kSpace);
+  const auto profile = Find(*workspace, WorkspaceRowKind::kProfile);
+  Check(personal && personal->selected() && personal->title == "Personal",
+        "Initial Personal Space missing");
+  Check(profile && personal->profile_id == profile->id,
+        "Default effective profile missing");
+
+  const auto a = Change(*workspace, WorkspaceAction::kAddTab, {},
+                        "https://example.org/first", "First");
+  const auto b = Change(*workspace, WorkspaceAction::kAddTab, {},
+                        "https://example.org/second", "Second");
+  Change(*workspace, WorkspaceAction::kMakeEssential, a);
+  const auto folder =
+      Change(*workspace, WorkspaceAction::kAddFolder, {}, "Project pins");
+  Change(*workspace, WorkspaceAction::kMoveTabToFolder, b, folder);
+  Check(Find(*workspace, WorkspaceRowKind::kEssential, a).has_value(),
+        "Essential projection missing");
+  const auto grouped = Find(*workspace, WorkspaceRowKind::kFolderTab, b);
+  Check(grouped && grouped->container_id == folder && grouped->selected(),
+        "Folder tab projection missing");
+  Change(*workspace, WorkspaceAction::kToggleFolder, folder);
+  Check(!Find(*workspace, WorkspaceRowKind::kFolderTab, b) &&
+            Find(*workspace, WorkspaceRowKind::kTab, b).has_value(),
+        "Collapsing a folder must preserve its tab identity");
+  Change(*workspace, WorkspaceAction::kToggleFolder, folder);
+
+  const auto work = Change(*workspace, WorkspaceAction::kAddSpace, {}, "Work");
+  auto style = workspace->GetSpaceStyle(work);
+  Check(style && style->effective_opacity == 0.45 &&
+            style->appearance == SpaceAppearance::kAutomatic,
+        "Missing initial Space style and inherited opacity");
+  style->name = "Project work";
+  style->symbol = "briefcase.fill";
+  style->appearance = SpaceAppearance::kDark;
+  style->opacity = 0.6;
+  style->grain = 0.2;
+  style->gradient = SpaceGradientStyle{3, 0.25, 0.2, 0.8, 0, 0};
+  Check(static_cast<bool>(workspace->EditSpace(work, *style)),
+        "Space identity and theme should save together");
+  style->tint = "#AF906B";
+  Check(!workspace->EditSpace(work, *style),
+        "Conflicting solid color and gradient must be rejected");
+  const auto c = Change(*workspace, WorkspaceAction::kAddTab, {},
+                        "https://example.org/third");
+  Check(!Find(*workspace, WorkspaceRowKind::kEssential, a),
+        "Inactive Spaces must not project sidebar rows");
+  Change(*workspace, WorkspaceAction::kSelectSpace, personal->id);
+  Check(Find(*workspace, WorkspaceRowKind::kTab, b)->selected(),
+        "Per-Space selection must survive a switch");
+  Change(*workspace, WorkspaceAction::kSetSidebarPosition, {}, "right");
+  Change(*workspace, WorkspaceAction::kSetSidebarVisible, {}, "false");
+  workspace.reset();
+  workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Saved Workspace could not reopen");
+  Check(Find(*workspace, WorkspaceRowKind::kSpace, personal->id)->selected(),
+        "Active Space did not persist");
+  Check(Find(*workspace, WorkspaceRowKind::kTab, c)->container_id == work,
+        "Tab moved across Spaces on reopen");
+  style = workspace->GetSpaceStyle(work);
+  Check(
+      style && style->name == "Project work" &&
+          style->symbol == "briefcase.fill" &&
+          style->appearance == SpaceAppearance::kDark &&
+          style->effective_opacity == 0.6 && style->effective_grain == 0.2 &&
+          style->gradient && style->gradient->count == 3 &&
+          style->gradient->second_hue == 0.65 &&
+          style->gradient->third_hue == 0.85,
+      "Space identity, material overrides, and hue projection did not persist");
+  const auto sidebar = Find(*workspace, WorkspaceRowKind::kSidebar);
+  Check(sidebar && (sidebar->flags & WorkspaceRow::kRight) &&
+            !(sidebar->flags & WorkspaceRow::kVisible),
+        "Sidebar preferences did not persist");
+
+  Change(*workspace, WorkspaceAction::kUpdateTab, b,
+         "https://example.org/different", "Changed");
+  Change(*workspace, WorkspaceAction::kCloseTab, b);
+  const auto reset_pin = Find(*workspace, WorkspaceRowKind::kTab, b);
+  Check(reset_pin && reset_pin->url == "https://example.org/second" &&
+            !reset_pin->selected(),
+        "Closing a pin must retain it and reset its destination");
+  Change(*workspace, WorkspaceAction::kCloseTab, c);
+  Check(!Find(*workspace, WorkspaceRowKind::kTab, c),
+        "Ordinary tab must be removed on close");
+  Check(Read(path).find("\"archivedTabs\"") != std::string::npos,
+        "Ordinary tab must be archived in the native Workspace schema");
+
+  Change(*workspace, WorkspaceAction::kSelectTab, a);
+  auto command = workspace->NewCommandBar(false);
+  Check(static_cast<bool>(command), "Command session did not open");
+  auto results = command.rows();
+  Check(results.size() == 2 && results[0].kind == CommandBarRowKind::kOpenTab &&
+            results[0].id == b && results[0].selected &&
+            results[1].kind == CommandBarRowKind::kClosedTab &&
+            results[1].id == c,
+        "Blank command results must exclude selected tab and rank open before "
+        "closed");
+  command.MoveSelection(1);
+  results = command.rows();
+  Check(results[1].selected, "Command selection should move with arrows");
+  auto submission = command.Submit();
+  Check(submission.kind == CommandBarSubmissionKind::kNavigate &&
+            submission.value == "https://example.org/third",
+        "Closed result should navigate to its preserved URL");
+  submission = command.Submit(0);
+  Check(submission.kind == CommandBarSubmissionKind::kSelectTab &&
+            submission.value == b,
+        "Open result should select its stable tab ID");
+  command.SetQuery("example.org/third");
+  results = command.rows();
+  Check(
+      results.size() == 1 && results[0].kind == CommandBarRowKind::kNavigation,
+      "Direct address should suppress duplicate closed destination");
+  command.SetQuery("javascript:alert(1)");
+  results = command.rows();
+  Check(results.size() == 1 && !results[0].enabled &&
+            command.Submit().kind == CommandBarSubmissionKind::kNone,
+        "Invalid address must not submit");
+  command.SetQuery("Second");
+  results = command.rows();
+  Check(results.size() == 2 &&
+            results[0].kind == CommandBarRowKind::kNavigation &&
+            results[1].kind == CommandBarRowKind::kOpenTab,
+        "Direct result should precede matching live tabs");
+  Change(*workspace, WorkspaceAction::kRenameTab, b, "New name");
+  Check(command.Submit(1).kind == CommandBarSubmissionKind::kNone,
+        "A stale result index must not activate a different tab");
+  auto editing = workspace->NewCommandBar(true);
+  results = editing.rows();
+  Check(!results.empty() && results[0].title == "https://example.org/first",
+        "Current-tab command mode must prefill the selected URL");
+  Change(*workspace, WorkspaceAction::kSelectSpace, work);
+  Check(editing.rows().empty() &&
+            editing.Submit().kind == CommandBarSubmissionKind::kNone,
+        "Changing Spaces must invalidate old command context");
+
+  const auto old = Read(path);
+  const auto moved = root / "old-workspace.json";
+  std::filesystem::rename(path, moved);
+  std::filesystem::create_directory(path);
+  const auto failure =
+      workspace->Apply(WorkspaceAction::kAddSpace, {}, "Failed");
+  Check(!failure && !failure.error.empty(),
+        "Write failure must surface an error");
+  const auto rows = workspace->rows();
+  Check(std::none_of(
+            rows.begin(), rows.end(),
+            [](const WorkspaceRow& row) { return row.title == "Failed"; }),
+        "Failed write must not update live Workspace");
+  Check(Read(moved) == old, "Failed write must preserve previous data");
+  workspace.reset();
+
+  const auto corrupt = root / "corrupt.json";
+  std::ofstream(corrupt) << "{bad json";
+  Check(!Workspace::Open(corrupt, error) && !error.empty(),
+        "Corrupt workspace must fail closed");
+  Check(Read(corrupt) == "{bad json", "Corrupt file must remain untouched");
+}

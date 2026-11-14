@@ -1,0 +1,2016 @@
+#include "aven_desktop/desktop.h"
+
+#include "aven_desktop/download_index.h"
+
+#include <algorithm>
+#include <array>
+#include <iterator>
+#include <optional>
+#include <set>
+#include <utility>
+
+#include "aven_desktop/aven_core_bridge.h"
+#include "base/base_paths.h"
+#include "base/check.h"
+#include "base/command_line.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
+#include "base/functional/bind.h"
+#include "base/logging.h"
+#include "base/memory/raw_ref.h"
+#include "base/path_service.h"
+#include "base/scoped_native_library.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/supports_user_data.h"
+#include "base/task/cancelable_task_tracker.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
+#include "base/timer/timer.h"
+#include "base/uuid.h"
+#include "build/build_config.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/chrome_browser_main_extra_parts.h"
+#include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/ui/simple_message_box.h"
+#include "components/history/content/browser/history_context_helper.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_types.h"
+#include "components/input/native_web_keyboard_event.h"
+#include "components/javascript_dialogs/app_modal_dialog_manager.h"
+#include "components/javascript_dialogs/app_modal_dialog_queue.h"
+#include "components/keep_alive_registry/keep_alive_types.h"
+#include "components/keep_alive_registry/scoped_keep_alive.h"
+#include "components/search_engines/template_url_service.h"
+#include "components/url_formatter/url_fixer.h"
+#include "content/public/browser/keyboard_event_processing_result.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/navigation_throttle.h"
+#include "content/public/browser/navigation_throttle_registry.h"
+#include "content/public/browser/page_navigator.h"
+#include "content/public/browser/restore_type.h"
+#include "content/public/browser/site_instance.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/common/referrer.h"
+#include "net/http/http_response_headers.h"
+#include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
+#include "third_party/blink/public/mojom/loader/referrer.mojom.h"
+#include "ui/base/window_open_disposition.h"
+#include "ui/events/keycodes/keyboard_codes.h"
+
+#if BUILDFLAG(IS_WIN)
+#include <windows.h>
+#endif
+
+namespace aven {
+namespace {
+
+bool IsPageURL(const GURL& url) {
+  return url.is_valid() && url.SchemeIsHTTPOrHTTPS() && url.has_host() &&
+         !url.has_username() && !url.has_password();
+}
+
+base::FilePath WorkspaceProfilePath(const base::FilePath& root,
+                                    std::string_view id) {
+  const auto uuid = base::Uuid::ParseCaseInsensitive(id);
+  if (!uuid.is_valid() || base::ToUpperASCII(uuid.AsLowercaseString()) != id)
+    return {};
+  return root.AppendASCII("Profile " + std::string(id));
+}
+
+bool IsWorkspaceProfilePathSafe(const base::FilePath& path) {
+  if (base::IsLink(path))
+    return false;
+  if (!base::PathExists(path))
+    return true;
+  base::FilePath real_root;
+  base::FilePath real_path;
+  if (!base::DirectoryExists(path) ||
+      !base::NormalizeFilePath(path.DirName(), &real_root) ||
+      !base::NormalizeFilePath(path, &real_path)) {
+    return false;
+  }
+  return real_path == real_root.Append(path.BaseName());
+}
+
+constexpr int kNavigationCheckKey = 0;
+constexpr size_t kHistoryLimit = 20;
+constexpr size_t kHistoryURLLimit = 16384;
+constexpr size_t kHistoryTitleLimit = 2048;
+
+struct NavigationCheck : public base::SupportsUserData::Data {
+  explicit NavigationCheck(base::RepeatingCallback<bool(const GURL&)> check)
+      : allowed(std::move(check)) {}
+
+  base::RepeatingCallback<bool(const GURL&)> allowed;
+};
+
+class DesktopNavigationThrottle : public content::NavigationThrottle {
+ public:
+  DesktopNavigationThrottle(content::NavigationThrottleRegistry& registry,
+                            base::RepeatingCallback<bool(const GURL&)> allowed)
+      : NavigationThrottle(registry), allowed_(std::move(allowed)) {}
+
+  ThrottleCheckResult WillStartRequest() override { return Check(); }
+  ThrottleCheckResult WillRedirectRequest() override { return Check(); }
+  const char* GetNameForLogging() override { return "AvenNavigationProfile"; }
+
+ private:
+  ThrottleCheckResult Check() {
+    return allowed_.Run(navigation_handle()->GetURL()) ? PROCEED
+                                                       : BLOCK_REQUEST;
+  }
+
+  base::RepeatingCallback<bool(const GURL&)> allowed_;
+};
+
+class DesktopParts final : public ChromeBrowserMainExtraParts {
+ public:
+  void PostBrowserStart() override {
+    auto* profile = ProfileManager::GetLastUsedProfile();
+    if (!profile || !profile->IsRegularProfile()) {
+      LOG(ERROR) << "Aven requires a regular Chromium profile";
+      return;
+    }
+
+    keep_alive_ = std::make_unique<ScopedKeepAlive>(
+        KeepAliveOrigin::BROWSER, KeepAliveRestartOption::DISABLED);
+    profile_alive_ = std::make_unique<ScopedProfileKeepAlive>(
+        profile, ProfileKeepAliveOrigin::kBrowserWindow);
+    window_ = CreateWindow(profile, base::BindOnce(&DesktopParts::WindowClosed,
+                                                   base::Unretained(this)));
+    const auto& command = *base::CommandLine::ForCurrentProcess();
+    if (command.HasSwitch("aven-desktop-swift")) {
+      window_->OpenSwiftWorkspace(
+          base::BindOnce(&DesktopParts::WorkspaceReady, weak_.GetWeakPtr()));
+      return;
+    }
+    WorkspaceReady({});
+  }
+
+  void PostMainMessageLoopRun() override {
+    weak_.InvalidateWeakPtrs();
+    window_.reset();
+    profile_alive_.reset();
+    keep_alive_.reset();
+  }
+
+ private:
+  void WorkspaceReady(std::string error) {
+    if (!error.empty()) {
+      LOG(ERROR) << error;
+      chrome::ShowWarningMessageBoxAsync(
+          nullptr, u"Aven", base::UTF8ToUTF16(error),
+          base::BindOnce(
+              [](base::WeakPtr<DesktopParts> parts, chrome::MessageBoxResult) {
+                if (parts)
+                  parts->WindowClosed();
+              },
+              weak_.GetWeakPtr()));
+      return;
+    }
+    if (!window_->Show()) {
+      WindowClosed();
+      return;
+    }
+    window_->RestoreTabs();
+    const auto args = base::CommandLine::ForCurrentProcess()->GetArgs();
+    if (!args.empty()) {
+      GURL url(base::FilePath(args.front()).AsUTF8Unsafe());
+      if (IsPageURL(url))
+        window_->Submit(url, true);
+    }
+  }
+
+  void WindowClosed() { keep_alive_.reset(); }
+
+  std::unique_ptr<ScopedKeepAlive> keep_alive_;
+  std::unique_ptr<ScopedProfileKeepAlive> profile_alive_;
+  std::unique_ptr<Desktop> window_;
+  base::WeakPtrFactory<DesktopParts> weak_{this};
+};
+
+}  // namespace
+
+struct Desktop::WorkspaceSpace {
+  struct Tab {
+    std::string id;
+    std::string profile_id;
+    GURL url;
+    std::u16string title;
+    bool selected;
+  };
+  std::string space_id;
+  std::string profile_id;
+  std::vector<Tab> tabs;
+};
+
+class Desktop::SwiftWorkspace {
+ public:
+  struct Split {
+    std::string id;
+    std::string anchor;
+    std::string selected;
+    int32_t layout = AVEN_SPLIT_SIDE_BY_SIDE;
+    std::vector<std::string> panes;
+    bool valid = true;
+  };
+
+  SwiftWorkspace(const base::FilePath& directory,
+                 const base::FilePath& path,
+                 std::string& error) {
+    const std::string name =
+        base::GetNativeLibraryName("AvenCoreDesktopBridge");
+    const base::FilePath library_path = directory.AppendASCII(name);
+#if BUILDFLAG(IS_WIN)
+    base::ScopedNativeLibrary library(::LoadLibraryExW(
+        library_path.value().c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32));
+    if (!library.is_valid())
+      PLOG(ERROR) << name;
+#else
+    base::ScopedNativeLibrary library(library_path);
+    if (!library.is_valid())
+      LOG(ERROR) << name << ": " << library.GetError()->ToString();
+#endif
+    if (!library.is_valid()) {
+      error =
+          "Could not load AvenCore. Check that the Swift library and its "
+          "runtime dependencies are installed.";
+      return;
+    }
+    const auto open =
+        Symbol<&aven_core_workspace_open>(library, "aven_core_workspace_open");
+    close_ = Symbol<&aven_core_workspace_close>(library,
+                                                "aven_core_workspace_close");
+    dispose_ =
+        Symbol<&aven_core_dispose_string>(library, "aven_core_dispose_string");
+    visit_workspace_ = Symbol<&aven_core_workspace_visit>(
+        library, "aven_core_workspace_visit");
+    visit_splits_ = Symbol<&aven_core_workspace_visit_splits>(
+        library, "aven_core_workspace_visit_splits");
+    visit_space_style_ = Symbol<&aven_core_workspace_visit_space_style>(
+        library, "aven_core_workspace_visit_space_style");
+    resolve_shortcut_ =
+        Symbol<&aven_core_workspace_resolve_navigation_shortcut>(
+            library, "aven_core_workspace_resolve_navigation_shortcut");
+    apply_ = Symbol<&aven_core_workspace_apply>(library,
+                                                "aven_core_workspace_apply");
+    check_profile_ = Symbol<&aven_core_workspace_check_navigation_profile>(
+        library, "aven_core_workspace_check_navigation_profile");
+    find_ = Symbol<&aven_core_find_action>(library, "aven_core_find_action");
+    open_command_ =
+        Symbol<&aven_core_command_open>(library, "aven_core_command_open");
+    close_command_ =
+        Symbol<&aven_core_command_close>(library, "aven_core_command_close");
+    set_query_ = Symbol<&aven_core_command_set_query>(
+        library, "aven_core_command_set_query");
+    visit_ =
+        Symbol<&aven_core_command_visit>(library, "aven_core_command_visit");
+    submit_ =
+        Symbol<&aven_core_command_submit>(library, "aven_core_command_submit");
+    begin_history_ = Symbol<&aven_core_command_begin_history>(
+        library, "aven_core_command_begin_history");
+    finish_history_ = Symbol<&aven_core_command_finish_history>(
+        library, "aven_core_command_finish_history");
+    history_unavailable_ = Symbol<&aven_core_command_history_unavailable>(
+        library, "aven_core_command_history_unavailable");
+    move_selection_ = Symbol<&aven_core_command_move_selection>(
+        library, "aven_core_command_move_selection");
+    clear_provider_ = Symbol<&aven_core_command_clear_provider>(
+        library, "aven_core_command_clear_provider");
+    provider_name_ = Symbol<&aven_core_command_provider_name>(
+        library, "aven_core_command_provider_name");
+    if (!open || !close_ || !dispose_ || !visit_workspace_ || !apply_ ||
+        !check_profile_ || !find_ || !open_command_ || !close_command_ ||
+        !set_query_ || !visit_ || !submit_) {
+      error =
+          "The installed AvenCore library does not match this version of "
+          "Aven.";
+      return;
+    }
+
+    // Even a failed Swift workspace open can register process-wide metadata.
+    (void)library.release();
+    int32_t status = AVEN_WORKSPACE_INVALID;
+    char* message = nullptr;
+    workspace_ = open(path.AsUTF8Unsafe().c_str(), &status, &message);
+    const std::unique_ptr<char, decltype(dispose_)> owned(message, dispose_);
+    if (!workspace_ || status != AVEN_WORKSPACE_OK) {
+      error =
+          owned && *owned ? owned.get() : "Could not open the Aven workspace.";
+      return;
+    }
+  }
+
+  ~SwiftWorkspace() {
+    if (workspace_)
+      close_(workspace_);
+  }
+
+  bool SupportsHistory() const {
+    return begin_history_ && finish_history_ && history_unavailable_ &&
+           move_selection_ && clear_provider_ && provider_name_;
+  }
+
+  bool CanNavigate(const GURL& url,
+                   const std::string& profile_id,
+                   const std::string& tab_id = {}) const {
+    return IsPageURL(url) && !profile_id.empty() &&
+           check_profile_(workspace_, url.spec().c_str(), profile_id.c_str(),
+                          tab_id.c_str()) == AVEN_NAVIGATION_PROFILE_ALLOWED;
+  }
+
+  AvenCoreFindAction FindAction(const std::string& text,
+                                bool forward,
+                                bool next) const {
+    return static_cast<AvenCoreFindAction>(find_(text.c_str(), forward, next));
+  }
+
+  std::optional<SpaceBackdropStyle> Backdrop(const std::string& id) const {
+    std::optional<SpaceBackdropStyle> style;
+    if (visit_space_style_ && !id.empty()) {
+      visit_space_style_(
+          workspace_, id.c_str(), &style,
+          [](void* context, const char*, const char*, const char* tint,
+             int32_t appearance, double, double, double opacity, double,
+             int32_t count, double hue, double, double saturation,
+             double second_hue, double third_hue) {
+            auto& projection =
+                *static_cast<std::optional<SpaceBackdropStyle>*>(context);
+            auto& value = projection.emplace();
+            if (appearance == AVEN_SPACE_LIGHT || appearance == AVEN_SPACE_DARK)
+              value.dark = appearance == AVEN_SPACE_DARK;
+            value.tint = tint;
+            value.opacity = opacity;
+            if (count == 2 || count == 3) {
+              value.gradient = SpaceBackdropStyle::Gradient{
+                  {hue, second_hue, third_hue}, saturation, count == 3};
+            }
+          });
+    }
+    return style;
+  }
+
+  WorkspaceSpace Space(std::string_view id = {}) const {
+    struct Request {
+      std::string_view id;
+      WorkspaceSpace result;
+    } request{id, {}};
+    visit_workspace_(
+        workspace_, &request,
+        [](void* context, int32_t kind, const char* id, const char* space_id,
+           const char* profile_id, const char* title, const char* url,
+           const char*, uint32_t flags) {
+          auto& [requested, projection] = *static_cast<Request*>(context);
+          if (kind == AVEN_WORKSPACE_SPACE &&
+              (requested.empty() ? (flags & AVEN_WORKSPACE_SELECTED)
+                                 : requested == id)) {
+            projection.space_id = id;
+            projection.profile_id = profile_id;
+          } else if (kind == AVEN_WORKSPACE_TAB &&
+                     !projection.space_id.empty() &&
+                     projection.space_id == space_id) {
+            projection.tabs.push_back({
+                id,
+                profile_id,
+                GURL(url),
+                base::UTF8ToUTF16(title),
+                !!(flags & AVEN_WORKSPACE_SELECTED),
+            });
+          }
+        });
+    return std::move(request.result);
+  }
+
+  std::vector<SpaceDisplay> Spaces() const {
+    std::vector<SpaceDisplay> spaces;
+    visit_workspace_(
+        workspace_, &spaces,
+        [](void* context, int32_t kind, const char* id, const char*,
+           const char*, const char* title, const char*, const char* symbol,
+           uint32_t flags) {
+          if (kind == AVEN_WORKSPACE_SPACE) {
+            static_cast<std::vector<SpaceDisplay>*>(context)->push_back(
+                {id, base::UTF8ToUTF16(title), base::UTF8ToUTF16(symbol),
+                 !!(flags & AVEN_WORKSPACE_SELECTED)});
+          }
+        });
+    return spaces;
+  }
+
+  std::pair<std::string, bool> ResolveSpaceShortcut(int kind,
+                                                    int ordinal) const {
+    if (!resolve_shortcut_)
+      return {};
+    int32_t target = AVEN_SHORTCUT_TARGET_NONE;
+    int32_t focus = 0;
+    const std::unique_ptr<char, decltype(dispose_)> result(
+        resolve_shortcut_(workspace_, kind, ordinal, false, &target, &focus),
+        dispose_);
+    if (target != AVEN_SHORTCUT_TARGET_SPACE || !result)
+      return {};
+    return {result.get(), !!focus};
+  }
+
+  std::set<std::string> ProfileIDs() const {
+    std::set<std::string> ids;
+    visit_workspace_(
+        workspace_, &ids,
+        [](void* context, int32_t kind, const char* id, const char*,
+           const char*, const char*, const char*, const char*, uint32_t) {
+          if (kind == AVEN_WORKSPACE_PROFILE)
+            static_cast<std::set<std::string>*>(context)->insert(id);
+        });
+    return ids;
+  }
+
+  std::vector<Split> SplitGroups() const {
+    std::vector<Split> splits;
+    if (!visit_splits_)
+      return splits;
+    visit_splits_(
+        workspace_, &splits,
+        [](void* context, const char* id, const char* anchor, int32_t layout,
+           const char* selected, const char* pane, int32_t index) {
+          if (!*id)
+            return;
+          auto& groups = *static_cast<std::vector<Split>*>(context);
+          auto group = std::ranges::find(groups, id, &Split::id);
+          if (group == groups.end()) {
+            groups.push_back({id, anchor, selected, layout, {}});
+            group = std::prev(groups.end());
+          }
+          if (!*pane || group->anchor != anchor ||
+              group->selected != selected || group->layout != layout ||
+              index < 0 || index > 3 ||
+              static_cast<size_t>(index) != group->panes.size() ||
+              std::ranges::find(group->panes, pane) != group->panes.end()) {
+            group->valid = false;
+            return;
+          }
+          group->panes.emplace_back(pane);
+        });
+    std::erase_if(splits, [](const Split& split) {
+      return !split.valid ||
+             std::ranges::find(split.panes, split.anchor) ==
+                 split.panes.end() ||
+             (!split.selected.empty() &&
+              std::ranges::find(split.panes, split.selected) ==
+                  split.panes.end());
+    });
+    return splits;
+  }
+
+  std::optional<std::string> Apply(AvenCoreWorkspaceAction action,
+                                   const std::string& id = {},
+                                   const std::string& value = {},
+                                   const std::string& argument = {}) {
+    if (id.contains('\0') || value.contains('\0') || argument.contains('\0'))
+      return std::nullopt;
+    int32_t status = AVEN_WORKSPACE_INVALID;
+    char* message = nullptr;
+    const std::unique_ptr<char, decltype(dispose_)> result(
+        apply_(workspace_, action, id.c_str(), value.c_str(), argument.c_str(),
+               &status, &message),
+        dispose_);
+    const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
+    if (status == AVEN_WORKSPACE_OK)
+      return result ? result.get() : "";
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](std::u16string message) {
+                         chrome::ShowWarningMessageBoxAsync(nullptr, u"Aven",
+                                                            message);
+                       },
+                       error ? base::UTF8ToUTF16(error.get())
+                             : u"Could not save the workspace."));
+    return std::nullopt;
+  }
+
+  Destination Resolve(const std::string& input, bool new_tab) const {
+    const std::unique_ptr<void, decltype(close_command_)> command(
+        open_command_(workspace_, !new_tab), close_command_);
+    if (!command)
+      return {{}, u"Search is unavailable"};
+    set_query_(command.get(), input.c_str());
+    struct Selection {
+      int64_t next = 0;
+      std::optional<int64_t> index;
+      std::u16string label;
+    } selection;
+    // The source shell currently presents one action. Select it by kind even
+    // when Swift ranks a provider shortcut or a tab match ahead of it.
+    visit_(command.get(), &selection,
+           [](void* context, int32_t kind, const char*, const char*,
+              const char*, const char* action, int32_t, int32_t enabled) {
+             auto& row = *static_cast<Selection*>(context);
+             if (kind == AVEN_COMMAND_NAVIGATION) {
+               row.label = base::UTF8ToUTF16(action);
+               if (enabled)
+                 row.index = row.next;
+             }
+             ++row.next;
+           });
+    if (!selection.index)
+      return {{}, std::move(selection.label)};
+    int32_t kind = AVEN_COMMAND_NONE;
+    const std::unique_ptr<char, decltype(dispose_)> value(
+        submit_(command.get(), *selection.index, false, &kind), dispose_);
+    if (kind != AVEN_COMMAND_NAVIGATE || !value)
+      return {{}, u"Cannot Open Address"};
+    GURL url(value.get());
+    if (!IsPageURL(url))
+      return {{}, u"Cannot Open Address"};
+    return {std::move(url), std::move(selection.label)};
+  }
+
+ private:
+  friend class CommandSession;
+
+  template <auto Function>
+  static decltype(Function) Symbol(const base::ScopedNativeLibrary& library,
+                                   const char* name) {
+    return reinterpret_cast<decltype(Function)>(
+        library.GetFunctionPointer(name));
+  }
+
+  decltype(&aven_core_workspace_close) close_ = nullptr;
+  decltype(&aven_core_dispose_string) dispose_ = nullptr;
+  decltype(&aven_core_workspace_visit) visit_workspace_ = nullptr;
+  decltype(&aven_core_workspace_visit_splits) visit_splits_ = nullptr;
+  decltype(&aven_core_workspace_visit_space_style) visit_space_style_ = nullptr;
+  decltype(&aven_core_workspace_resolve_navigation_shortcut) resolve_shortcut_ =
+      nullptr;
+  decltype(&aven_core_workspace_apply) apply_ = nullptr;
+  decltype(&aven_core_workspace_check_navigation_profile) check_profile_ =
+      nullptr;
+  decltype(&aven_core_find_action) find_ = nullptr;
+  decltype(&aven_core_command_open) open_command_ = nullptr;
+  decltype(&aven_core_command_close) close_command_ = nullptr;
+  decltype(&aven_core_command_set_query) set_query_ = nullptr;
+  decltype(&aven_core_command_visit) visit_ = nullptr;
+  decltype(&aven_core_command_submit) submit_ = nullptr;
+  decltype(&aven_core_command_begin_history) begin_history_ = nullptr;
+  decltype(&aven_core_command_finish_history) finish_history_ = nullptr;
+  decltype(&aven_core_command_history_unavailable) history_unavailable_ =
+      nullptr;
+  decltype(&aven_core_command_move_selection) move_selection_ = nullptr;
+  decltype(&aven_core_command_clear_provider) clear_provider_ = nullptr;
+  decltype(&aven_core_command_provider_name) provider_name_ = nullptr;
+  AvenCoreWorkspaceHandle workspace_ = nullptr;
+};
+
+class Desktop::CommandSession {
+ public:
+  CommandSession(SwiftWorkspace& workspace,
+                 Desktop& desktop,
+                 bool new_tab,
+                 base::RepeatingClosure update)
+      : workspace_(workspace),
+        desktop_(desktop),
+        new_tab_(new_tab),
+        update_(std::move(update)),
+        command_(workspace.open_command_(workspace.workspace_, !new_tab),
+                 workspace.close_command_) {}
+
+  bool valid() const { return !!command_; }
+  bool new_tab() const { return new_tab_; }
+
+  void Edit(std::u16string_view query) {
+    std::string text;
+    if (!base::UTF16ToUTF8(query.data(), query.size(), &text) ||
+        text.contains('\0'))
+      text.clear();
+    workspace_->set_query_(command_.get(), text.c_str());
+    RequestHistory();
+  }
+
+  void Move(int offset) { workspace_->move_selection_(command_.get(), offset); }
+
+  std::u16string Provider() const {
+    const std::unique_ptr<char, decltype(&aven_core_dispose_string)> name(
+        workspace_->provider_name_(command_.get()), workspace_->dispose_);
+    return name ? base::UTF8ToUTF16(name.get()) : std::u16string();
+  }
+
+  void ClearProvider() {
+    workspace_->clear_provider_(command_.get());
+    RequestHistory();
+  }
+
+  bool HistoryUnavailable() const {
+    return workspace_->history_unavailable_(command_.get()) != 0;
+  }
+
+  std::vector<CommandRow> Rows() const {
+    std::vector<CommandRow> rows;
+    workspace_->visit_(
+        command_.get(), &rows,
+        [](void* context, int32_t kind, const char*, const char* title,
+           const char* detail, const char* action, int32_t selected,
+           int32_t enabled) {
+          auto& result = *static_cast<std::vector<CommandRow>*>(context);
+          CommandRowType type = CommandRowType::kNavigation;
+          switch (kind) {
+            case AVEN_COMMAND_PROVIDER:
+              type = CommandRowType::kProvider;
+              break;
+            case AVEN_COMMAND_OPEN_TAB:
+              type = CommandRowType::kOpenTab;
+              break;
+            case AVEN_COMMAND_CLOSED_TAB:
+              type = CommandRowType::kClosedTab;
+              break;
+            case AVEN_COMMAND_HISTORY:
+              type = CommandRowType::kHistory;
+              break;
+            case AVEN_COMMAND_NAVIGATION:
+              break;
+          }
+          result.push_back({base::UTF8ToUTF16(title), base::UTF8ToUTF16(detail),
+                            base::UTF8ToUTF16(action), selected != 0,
+                            enabled != 0, type});
+        });
+    return rows;
+  }
+
+  std::pair<int32_t, std::string> Submit(std::optional<size_t> index,
+                                         bool provider_only) {
+    int32_t kind = AVEN_COMMAND_NONE;
+    const std::unique_ptr<char, decltype(&aven_core_dispose_string)> value(
+        workspace_->submit_(command_.get(),
+                            index ? static_cast<int64_t>(*index) : -1,
+                            provider_only, &kind),
+        workspace_->dispose_);
+    if (kind == AVEN_COMMAND_USE_PROVIDER) {
+      debounce_.Stop();
+      tasks_.TryCancelAll();
+    }
+    return {kind, value ? value.get() : ""};
+  }
+
+ private:
+  void RequestHistory() {
+    tasks_.TryCancelAll();
+    debounce_.Start(FROM_HERE, base::Milliseconds(100), this,
+                    &CommandSession::QueryHistory);
+  }
+
+  void QueryHistory() {
+    using OwnedString =
+        std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+    char* profile_id = nullptr;
+    char* query = nullptr;
+    const OwnedString token(
+        workspace_->begin_history_(command_.get(), &profile_id, &query),
+        workspace_->dispose_);
+    const OwnedString requested_profile(profile_id, workspace_->dispose_);
+    const OwnedString search(query, workspace_->dispose_);
+    if (!token || !requested_profile || !search) {
+      return;
+    }
+    update_.Run();
+    auto* profile = desktop_->LoadedProfile(requested_profile.get());
+    auto* service = profile ? HistoryServiceFactory::GetForProfile(
+                                  profile, ServiceAccessType::EXPLICIT_ACCESS)
+                            : nullptr;
+    if (!service) {
+      if (workspace_->finish_history_(command_.get(), token.get(),
+                                      requested_profile.get(), nullptr, nullptr,
+                                      nullptr, -1)) {
+        update_.Run();
+      }
+      return;
+    }
+    history::QueryOptions options;
+    options.max_count = kHistoryLimit;
+    options.matching_algorithm =
+        query_parser::MatchingAlgorithm::ALWAYS_PREFIX_SEARCH;
+    options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
+    service->QueryHistory(
+        base::UTF8ToUTF16(search.get()), options,
+        base::BindOnce(&CommandSession::OnHistory, weak_.GetWeakPtr(),
+                       std::string(token.get()),
+                       std::string(requested_profile.get())),
+        &tasks_);
+  }
+
+  void OnHistory(const std::string& token,
+                 const std::string& profile_id,
+                 history::QueryResults results) {
+    std::array<const char*, kHistoryLimit> urls;
+    std::array<std::string, kHistoryLimit> labels;
+    std::array<const char*, kHistoryLimit> titles;
+    std::array<double, kHistoryLimit> visited;
+    size_t count = 0;
+    for (const auto& row : results) {
+      if (!IsPageURL(row.url()) || row.url().spec().size() > kHistoryURLLimit)
+        continue;
+      urls[count] = row.url().spec().c_str();
+      labels[count] =
+          base::UTF16ToUTF8(row.title().substr(0, kHistoryTitleLimit));
+      titles[count] =
+          labels[count].contains('\0') ? nullptr : labels[count].c_str();
+      visited[count++] = row.visit_time().InSecondsFSinceUnixEpoch();
+      if (count == kHistoryLimit)
+        break;
+    }
+    if (workspace_->finish_history_(
+            command_.get(), token.c_str(), profile_id.c_str(), urls.data(),
+            titles.data(), visited.data(), static_cast<int32_t>(count))) {
+      update_.Run();
+    }
+  }
+
+  const raw_ref<SwiftWorkspace> workspace_;
+  const raw_ref<Desktop> desktop_;
+  const bool new_tab_;
+  const base::RepeatingClosure update_;
+  const std::unique_ptr<void, decltype(&aven_core_command_close)> command_;
+  base::OneShotTimer debounce_;
+  base::CancelableTaskTracker tasks_;
+  base::WeakPtrFactory<CommandSession> weak_{this};
+};
+
+class Desktop::TabState final : public NavigationCheck,
+                                public content::WebContentsObserver {
+ public:
+  TabState(base::WeakPtr<Desktop> desktop,
+           content::WebContents* contents,
+           bool save_history,
+           std::string id,
+           std::string space_id)
+      : NavigationCheck(base::BindRepeating(
+            [](base::WeakPtr<Desktop> desktop,
+               content::WebContents* page,
+               const GURL& url) {
+              return desktop && desktop->CanNavigate(url, page);
+            },
+            std::move(desktop),
+            base::Unretained(contents))),
+        WebContentsObserver(save_history ? contents : nullptr),
+        id(std::move(id)),
+        space_id(std::move(space_id)) {}
+
+  static TabState* Get(content::WebContents* page) {
+    return static_cast<TabState*>(page->GetUserData(&kNavigationCheckKey));
+  }
+
+  const std::string id;
+  const std::string space_id;
+  GURL saved_url;
+  std::u16string saved_title;
+  bool close_committed = false;
+  bool save_error = false;
+  bool load_saved_url = true;
+
+ private:
+  history::HistoryService* HistoryService() const {
+    auto* profile =
+        Profile::FromBrowserContext(web_contents()->GetBrowserContext());
+    return profile->IsOffTheRecord()
+               ? nullptr
+               : HistoryServiceFactory::GetForProfile(
+                     profile, ServiceAccessType::IMPLICIT_ACCESS);
+  }
+
+  void DidFinishNavigation(content::NavigationHandle* handle) override {
+    if (!handle->IsInPrimaryMainFrame() || !handle->HasCommitted())
+      return;
+    history_url_ = GURL();
+    const auto& url = handle->GetURL();
+    if (handle->IsErrorPage() || !handle->ShouldUpdateHistory() ||
+        !IsPageURL(url))
+      return;
+    auto* service = HistoryService();
+    if (!service)
+      return;
+    const auto* entry = web_contents()->GetController().GetLastCommittedEntry();
+    service->AddPage(
+        url, entry->GetTimestamp(),
+        history::ContextIDForWebContents(web_contents()), entry->GetUniqueID(),
+        handle->GetReferrer().url, handle->GetRedirectChain(),
+        handle->GetPageTransition(), history::SOURCE_BROWSED,
+        handle->GetResponseHeaders() &&
+                handle->GetResponseHeaders()->response_code() == 404
+            ? history::VisitResponseCodeCategory::k404
+            : history::VisitResponseCodeCategory::kNot404,
+        handle->DidReplaceEntry());
+    history_url_ = url;
+    recorded_history_ = true;
+    if (handle->IsSameDocument() ||
+        handle->GetReloadType() != content::ReloadType::NONE)
+      service->SetPageTitle(url, web_contents()->GetTitle());
+  }
+
+  void TitleWasSet(content::NavigationEntry* entry) override {
+    if (entry && history_url_.is_valid() &&
+        history_url_ == entry->GetVirtualURL()) {
+      if (auto* service = HistoryService())
+        service->SetPageTitle(history_url_, entry->GetTitleForDisplay());
+    }
+  }
+
+  void DidStopLoading() override {
+    TitleWasSet(web_contents()->GetController().GetLastCommittedEntry());
+  }
+
+  void WebContentsDestroyed() override {
+    if (recorded_history_) {
+      if (auto* service = HistoryService())
+        service->ClearCachedDataForContextID(
+            history::ContextIDForWebContents(web_contents()));
+    }
+  }
+
+  GURL history_url_;
+  bool recorded_history_ = false;
+};
+
+class Desktop::FindSession final : public content::WebContentsObserver {
+ public:
+  FindSession(Desktop& desktop, content::WebContents* page)
+      : WebContentsObserver(page), desktop_(desktop) {}
+
+  void Search(const std::u16string& text, bool forward, bool next) {
+    if (dismiss_pending_)
+      return;
+    if (next && request_id_ < 0)
+      next = false;
+    if (!next) {
+      total_ = 0;
+      ordinal_ = 0;
+      desktop_->UpdateFindCount(total_, ordinal_, false);
+    }
+    auto options = blink::mojom::FindOptions::New();
+    options->forward = forward;
+    options->new_session = !next;
+    web_contents()->Find(text, std::move(options), false,
+                         [this](int request_id) { request_id_ = request_id; });
+  }
+
+  void Stop() {
+    request_id_ = -1;
+    total_ = 0;
+    ordinal_ = 0;
+    if (web_contents())
+      web_contents()->StopFinding(content::STOP_FIND_ACTION_CLEAR_SELECTION);
+  }
+
+ private:
+  void DidReceiveFindReply(int request_id,
+                           int number_of_matches,
+                           const gfx::Rect&,
+                           int active_match_ordinal,
+                           bool final_update) override {
+    if (request_id != request_id_ || web_contents() != desktop_->active())
+      return;
+    if (number_of_matches >= 0)
+      total_ = number_of_matches;
+    if (active_match_ordinal >= 0)
+      ordinal_ = active_match_ordinal;
+    if (!total_)
+      ordinal_ = 0;
+    desktop_->UpdateFindCount(total_, ordinal_, final_update);
+  }
+
+  void PrimaryPageChanged(content::Page&) override { ScheduleDismiss(); }
+
+  void WebContentsDestroyed() override { ScheduleDismiss(); }
+
+  void ScheduleDismiss() {
+    if (dismiss_pending_)
+      return;
+    dismiss_pending_ = true;
+    request_id_ = -1;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<FindSession> session) {
+                         if (session)
+                           session->desktop_->DismissFind(false);
+                       },
+                       weak_.GetWeakPtr()));
+  }
+
+  const raw_ref<Desktop> desktop_;
+  int request_id_ = -1;
+  int total_ = 0;
+  int ordinal_ = 0;
+  bool dismiss_pending_ = false;
+  base::WeakPtrFactory<FindSession> weak_{this};
+};
+
+Desktop::Desktop(Profile* profile) : profile_(profile) {
+  if (auto* search = TemplateURLServiceFactory::GetForProfile(profile_))
+    search->Load();
+}
+
+Desktop::~Desktop() = default;
+
+bool Desktop::HandlePlatformShortcut(int key, bool shift) {
+  return false;
+}
+
+bool Desktop::CanFocusAfterSpaceSwitch() const {
+  return true;
+}
+
+void Desktop::FocusEmptyPage() {}
+
+void Desktop::SpaceChanged() {}
+
+bool Desktop::SupportsCommandHistory() const {
+  return false;
+}
+
+bool Desktop::SupportsSplitView() const {
+  return false;
+}
+
+bool Desktop::CanRankCommands() const {
+  return SupportsCommandHistory() && swift_workspace_ &&
+         swift_workspace_->SupportsHistory();
+}
+
+bool Desktop::BeginCommandBar(bool new_tab, base::RepeatingClosure update) {
+  EndCommandBar();
+  if (!CanRankCommands())
+    return false;
+  auto session = std::make_unique<CommandSession>(*swift_workspace_, *this,
+                                                  new_tab, std::move(update));
+  if (!session->valid())
+    return false;
+  command_ = std::move(session);
+  return true;
+}
+
+void Desktop::EndCommandBar() {
+  command_.reset();
+}
+
+void Desktop::EditCommandBar(std::u16string_view query) {
+  command_->Edit(query);
+}
+
+void Desktop::MoveCommandSelection(int offset) {
+  command_->Move(offset);
+}
+
+void Desktop::ClearCommandProvider() {
+  command_->ClearProvider();
+}
+
+std::u16string Desktop::CommandProvider() const {
+  return command_->Provider();
+}
+
+bool Desktop::CommandHistoryUnavailable() const {
+  return command_->HistoryUnavailable();
+}
+
+std::vector<CommandRow> Desktop::CommandRows() const {
+  return command_->Rows();
+}
+
+CommandSubmission Desktop::SubmitCommand(std::optional<size_t> row,
+                                         bool provider_only) {
+  if (!command_ || closing_)
+    return CommandSubmission::kNone;
+  auto [kind, value] = command_->Submit(row, provider_only);
+  if (kind == AVEN_COMMAND_USE_PROVIDER)
+    return CommandSubmission::kProvider;
+  if (kind == AVEN_COMMAND_SELECT_TAB) {
+    auto pages = tabs();
+    auto selected = std::ranges::find_if(pages, [&](auto page) {
+      return TabState::Get(page.get())->id == value;
+    });
+    if (selected == pages.end())
+      return CommandSubmission::kNone;
+    auto* page = selected->get();
+    SelectSidebarPage(page->GetWeakPtr());
+    return active_ == page ? CommandSubmission::kDismiss
+                           : CommandSubmission::kNone;
+  }
+  const GURL url(value);
+  const bool new_tab = command_->new_tab();
+  if (kind != AVEN_COMMAND_NAVIGATE ||
+      !CanNavigate(url, new_tab ? nullptr : active_.get()))
+    return CommandSubmission::kNone;
+  return Submit(url, new_tab) ? CommandSubmission::kDismiss
+                              : CommandSubmission::kNone;
+}
+
+void Desktop::FindText(std::u16string_view text, bool forward, bool next) {
+  if (!find_ || !active_ || find_->web_contents() != active_)
+    return;
+  next = next && text == find_query_;
+  std::string utf8;
+  if (!base::UTF16ToUTF8(text.data(), text.size(), &utf8) ||
+      utf8.contains('\0'))
+    utf8.clear();
+  find_query_ = text;
+  if (!swift_workspace_ && !utf8.empty()) {
+    find_->Search(find_query_, forward, next);
+    return;
+  }
+  const auto action = swift_workspace_
+                          ? swift_workspace_->FindAction(utf8, forward, next)
+                          : AVEN_FIND_STOP;
+  switch (action) {
+    case AVEN_FIND_STOP:
+      find_->Stop();
+      UpdateFindCount(0, 0, false);
+      break;
+    case AVEN_FIND_SEARCH_INITIAL_FORWARD:
+      find_->Search(find_query_, true, false);
+      break;
+    case AVEN_FIND_SEARCH_INITIAL_BACKWARD:
+      find_->Search(find_query_, false, false);
+      break;
+    case AVEN_FIND_SEARCH_NEXT_FORWARD:
+      find_->Search(find_query_, true, true);
+      break;
+    case AVEN_FIND_SEARCH_NEXT_BACKWARD:
+      find_->Search(find_query_, false, true);
+      break;
+  }
+}
+
+bool Desktop::DismissFind(bool focus_page) {
+  if (!find_)
+    return false;
+  find_->Stop();
+  find_.reset();
+  HideFind();
+  if (focus_page && active_)
+    active_->Focus();
+  return true;
+}
+
+void Desktop::OpenSwiftWorkspace(base::OnceCallback<void(std::string)> ready) {
+  CHECK(!swift_workspace_);
+  base::FilePath directory;
+  if (!base::PathService::Get(base::DIR_EXE, &directory)) {
+    std::move(ready).Run("Could not locate the Aven installation.");
+    return;
+  }
+  std::string error;
+  auto workspace = std::make_unique<SwiftWorkspace>(
+      directory, profile_->GetPath().AppendASCII("Workspace.json"), error);
+  if (!error.empty()) {
+    std::move(ready).Run(std::move(error));
+    return;
+  }
+  swift_workspace_ = std::move(workspace);
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+          "aven-desktop-durable-downloads")) {
+    download_index_ =
+        std::make_unique<DesktopDownloadIndex>(directory, profile_->GetPath());
+  }
+  const auto space = swift_workspace_->Space();
+  auto pending = PendingProfiles(space);
+  if (!pending) {
+    std::move(ready).Run("The workspace contains an invalid browser profile.");
+    return;
+  }
+  active_space_id_ = space.space_id;
+  space_profile_id_ = space.profile_id;
+  LoadWorkspaceProfiles(std::move(*pending), std::move(ready));
+}
+
+std::optional<std::vector<std::string>> Desktop::PendingProfiles(
+    const WorkspaceSpace& space) const {
+  if (space.space_id.empty())
+    return std::nullopt;
+  const auto profiles = swift_workspace_->ProfileIDs();
+  const auto& root = g_browser_process->profile_manager()->user_data_dir();
+  std::set<std::string> needed{space.profile_id};
+  for (const auto& tab : space.tabs)
+    needed.insert(tab.profile_id);
+  std::vector<std::string> pending;
+  for (const auto& id : needed) {
+    if (!profiles.contains(id) || WorkspaceProfilePath(root, id).empty())
+      return std::nullopt;
+    if (!LoadedProfile(id))
+      pending.push_back(id);
+  }
+  return pending;
+}
+
+void Desktop::LoadWorkspaceProfiles(std::vector<std::string> pending,
+                                    WorkspaceReady ready) {
+  if (pending.empty()) {
+    std::move(ready).Run({});
+    return;
+  }
+  auto id = std::move(pending.back());
+  pending.pop_back();
+  const auto& root = g_browser_process->profile_manager()->user_data_dir();
+  const auto path = WorkspaceProfilePath(root, id);
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+      base::BindOnce(&IsWorkspaceProfilePathSafe, path),
+      base::BindOnce(&Desktop::LoadWorkspaceProfile, weak_.GetWeakPtr(), path,
+                     std::move(id), std::move(pending), std::move(ready)));
+}
+
+void Desktop::LoadWorkspaceProfile(base::FilePath path,
+                                   std::string id,
+                                   std::vector<std::string> remaining,
+                                   WorkspaceReady ready,
+                                   bool safe_path) {
+  if (!safe_path) {
+    std::move(ready).Run("An Aven browser profile path is unavailable.");
+    return;
+  }
+  g_browser_process->profile_manager()->CreateProfileAsync(
+      path,
+      base::BindOnce(&Desktop::WorkspaceProfileLoaded, weak_.GetWeakPtr(), path,
+                     std::move(id), std::move(remaining), std::move(ready)));
+}
+
+void Desktop::WorkspaceProfileLoaded(const base::FilePath& path,
+                                     std::string id,
+                                     std::vector<std::string> remaining,
+                                     WorkspaceReady ready,
+                                     Profile* profile) {
+  if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord() ||
+      profile->GetPath() != path || profile == profile_) {
+    std::move(ready).Run("Could not open an Aven browser profile.");
+    return;
+  }
+  auto keep_alive = ScopedProfileKeepAlive::TryAcquire(
+      profile, ProfileKeepAliveOrigin::kBrowserWindow);
+  if (!keep_alive) {
+    std::move(ready).Run("An Aven browser profile is closing.");
+    return;
+  }
+  workspace_profiles_.emplace(id,
+                              LoadedContext{profile, std::move(keep_alive)});
+  if (download_index_)
+    download_index_->Observe(std::move(id), profile);
+  LoadWorkspaceProfiles(std::move(remaining), std::move(ready));
+}
+
+Profile* Desktop::LoadedProfile(const std::string& id) const {
+  const auto profile = workspace_profiles_.find(id);
+  return profile == workspace_profiles_.end() ? nullptr
+                                              : profile->second.profile;
+}
+
+Profile* Desktop::NewTabProfile() const {
+  return swift_workspace_ ? LoadedProfile(space_profile_id_) : profile_.get();
+}
+
+std::optional<SpaceBackdropStyle> Desktop::GetActiveSpaceBackdrop() const {
+  return swift_workspace_ ? swift_workspace_->Backdrop(active_space_id_)
+                          : std::nullopt;
+}
+
+std::vector<SpaceDisplay> Desktop::Spaces() const {
+  return swift_workspace_ ? swift_workspace_->Spaces()
+                          : std::vector<SpaceDisplay>();
+}
+
+bool Desktop::SupportsSpaceSwitching() const {
+  return swift_workspace_ != nullptr;
+}
+
+bool Desktop::CanSwitchSpace() const {
+  return SupportsSpaceSwitching() && !closing_ && tab_closes_.empty() &&
+         !IsCommandBarOpen() &&
+         !javascript_dialogs::AppModalDialogQueue::GetInstance()
+              ->HasActiveDialog();
+}
+
+void Desktop::SelectSpace(std::string id, bool focus_page) {
+  if (switching_space_ || id.empty() || id == active_space_id_ ||
+      !CanSwitchSpace()) {
+    return;
+  }
+  auto pending = PendingProfiles(swift_workspace_->Space(id));
+  if (!pending) {
+    chrome::ShowWarningMessageBoxAsync(
+        nullptr, u"Aven", u"This Space has an invalid browser profile.");
+    return;
+  }
+  switching_space_ = true;
+  space_switch_canceled_ = false;
+  LoadWorkspaceProfiles(
+      std::move(*pending),
+      base::BindOnce(&Desktop::FinishSpaceSwitch, weak_.GetWeakPtr(),
+                     std::move(id), focus_page));
+}
+
+void Desktop::FinishSpaceSwitch(const std::string& id,
+                                bool focus_page,
+                                std::string error) {
+  switching_space_ = false;
+  if (space_switch_canceled_ || !CanSwitchSpace() ||
+      swift_workspace_->Space().space_id != active_space_id_) {
+    return;
+  }
+  auto space = swift_workspace_->Space(id);
+  const auto pending = PendingProfiles(space);
+  if (error.empty() && (!pending || !pending->empty()))
+    error = "Could not open all browser profiles for this Space.";
+  if (error.empty()) {
+    for (const auto& page : tabs_) {
+      const auto* state = TabState::Get(page.get());
+      if (state->space_id != id)
+        continue;
+      const auto tab =
+          std::ranges::find(space.tabs, state->id, &WorkspaceSpace::Tab::id);
+      if (tab == space.tabs.end() || state->close_committed ||
+          LoadedProfile(tab->profile_id) != page->GetBrowserContext()) {
+        error = "A live tab has a different browser profile for this Space.";
+        break;
+      }
+    }
+  }
+  if (!error.empty()) {
+    chrome::ShowWarningMessageBoxAsync(nullptr, u"Aven",
+                                       base::UTF8ToUTF16(error));
+    return;
+  }
+  if (!swift_workspace_->Apply(AVEN_WORKSPACE_SELECT_SPACE, id))
+    return;
+  DismissFind(false);
+  RestoreSpace(space, focus_page && CanFocusAfterSpaceSwitch());
+}
+
+bool Desktop::HandleSpaceShortcut(int key, bool control, bool alt) {
+  if (!SupportsSpaceSwitching() || !alt)
+    return false;
+  int kind = -1;
+  int ordinal = 0;
+  if (control && key == ui::VKEY_RIGHT) {
+    kind = AVEN_SHORTCUT_NEXT_SPACE;
+  } else if (control && key == ui::VKEY_LEFT) {
+    kind = AVEN_SHORTCUT_PREVIOUS_SPACE;
+  } else if (!control && key >= ui::VKEY_1 && key <= ui::VKEY_9) {
+    kind = AVEN_SHORTCUT_NUMBERED_SPACE;
+    ordinal = key - ui::VKEY_0;
+  }
+  if (kind < 0)
+    return false;
+  auto [id, focus] = swift_workspace_->ResolveSpaceShortcut(kind, ordinal);
+  if (id.empty())
+    return false;
+  SelectSpace(std::move(id), focus);
+  return true;
+}
+
+const std::string* Desktop::ProfileID(content::WebContents* page) const {
+  auto* context = page ? page->GetBrowserContext() : NewTabProfile();
+  const auto profile = std::ranges::find_if(
+      workspace_profiles_,
+      [context](const auto& known) { return known.second.profile == context; });
+  return profile == workspace_profiles_.end() ? nullptr : &profile->first;
+}
+
+void Desktop::RestoreTabs() {
+  if (swift_workspace_)
+    RestoreSpace(swift_workspace_->Space(), true);
+}
+
+void Desktop::RestoreSpace(const WorkspaceSpace& space, bool focus_page) {
+  active_space_id_ = space.space_id;
+  space_profile_id_ = space.profile_id;
+  active_ = nullptr;
+  std::map<std::string_view, content::WebContents*> live;
+  for (const auto& page : tabs_) {
+    const auto* state = TabState::Get(page.get());
+    if (state->space_id == space.space_id)
+      live.emplace(state->id, page.get());
+  }
+  for (const auto& tab : space.tabs) {
+    auto page = live.find(tab.id);
+    if (page == live.end())
+      RestoreTab(tab.id, space.space_id, tab.profile_id, tab.url, tab.title,
+                 tab.selected);
+    else if (tab.selected)
+      active_ = page->second;
+  }
+  SpaceChanged();
+  FocusActive(focus_page);
+}
+
+void Desktop::RestoreTab(const std::string& id,
+                         const std::string& space_id,
+                         const std::string& profile_id,
+                         const GURL& url,
+                         const std::u16string& title,
+                         bool selected) {
+  auto* profile = LoadedProfile(profile_id);
+  CHECK(profile);
+  content::WebContents::CreateParams params(profile);
+  params.initially_hidden = true;
+  auto page = content::WebContents::Create(params);
+  auto* contents = page.get();
+  Add(std::move(page), selected, id, space_id);
+
+  // Preserve the row and its identity even if the saved address is unusable.
+  const bool can_load = CanNavigate(url, contents);
+  const GURL address = can_load ? url : GURL("about:blank");
+  auto entry = content::NavigationEntry::Create();
+  entry->SetURL(address);
+  entry->SetTitle(title);
+  std::vector<std::unique_ptr<content::NavigationEntry>> entries;
+  entries.push_back(std::move(entry));
+  auto* state = TabState::Get(contents);
+  state->saved_url = address;
+  state->saved_title = title;
+  state->load_saved_url = can_load;
+  contents->GetController().Restore(0, content::RestoreType::kRestored,
+                                    &entries);
+}
+
+bool Desktop::CanNavigate(const GURL& url, content::WebContents* page) const {
+  if (!swift_workspace_)
+    return IsPageURL(url);
+  const auto* state = page ? TabState::Get(page) : nullptr;
+  const auto* profile_id = ProfileID(page);
+  return profile_id && (!page || state) &&
+         swift_workspace_->CanNavigate(url, *profile_id,
+                                       state ? state->id : std::string());
+}
+
+Destination Desktop::Resolve(std::u16string_view input, bool new_tab) const {
+  if (swift_workspace_) {
+    std::string text;
+    if (!base::UTF16ToUTF8(input.data(), input.size(), &text) ||
+        text.contains('\0')) {
+      return {{}, u"Cannot Open Address"};
+    }
+    return swift_workspace_->Resolve(text, new_tab);
+  }
+  input = base::TrimWhitespace(input, base::TRIM_ALL);
+  if (input.empty())
+    return {};
+
+  const std::string text = base::UTF16ToUTF8(input);
+  if (text.contains('\0'))
+    return {{}, u"Cannot Open Address"};
+  const GURL parsed(text);
+  const GURL fixed = url_formatter::FixupURL(text);
+  const bool no_space = input.find_first_of(u" \t\r\n") == input.npos;
+  const bool host_like = fixed.host().contains('.') ||
+                         fixed.HostIsIPAddress() || fixed.host() == "localhost";
+  if (no_space &&
+      (parsed.SchemeIsHTTPOrHTTPS() || (!text.contains("://") && host_like))) {
+    if (IsPageURL(fixed))
+      return {fixed, u"Open URL"};
+    return {{}, u"Cannot Open Address"};
+  }
+  if (text.contains("://") || parsed.SchemeIs("javascript") ||
+      parsed.SchemeIs("data") || parsed.SchemeIsFile() ||
+      parsed.SchemeIs("chrome") || parsed.SchemeIs("vbscript") ||
+      parsed.SchemeIs("devtools") || parsed.SchemeIs("about") ||
+      parsed.SchemeIs("view-source") || parsed.SchemeIs("chrome-untrusted")) {
+    return {{}, u"Cannot Open Address"};
+  }
+  if (auto* search = TemplateURLServiceFactory::GetForProfile(profile_)) {
+    GURL url = search->GenerateSearchURLForDefaultSearchProvider(
+        std::u16string(input));
+    if (IsPageURL(url))
+      return {url, u"Search the Web"};
+  }
+  return {{}, u"Search is unavailable"};
+}
+
+content::WebContents* Desktop::active() const {
+  return active_;
+}
+
+bool Desktop::InActiveSpace(content::WebContents* page) const {
+  if (!swift_workspace_)
+    return true;
+  const auto* state = TabState::Get(page);
+  return state && state->space_id == active_space_id_;
+}
+
+std::vector<raw_ptr<content::WebContents>> Desktop::tabs() const {
+  std::vector<raw_ptr<content::WebContents>> pages;
+  for (const auto& page : tabs_) {
+    if (InActiveSpace(page.get()))
+      pages.push_back(page.get());
+  }
+  return pages;
+}
+
+void Desktop::Add(std::unique_ptr<content::WebContents> page,
+                  bool activate,
+                  std::string id,
+                  std::string space_id) {
+  if (swift_workspace_) {
+    CHECK(!id.empty());
+    CHECK(!space_id.empty());
+    page->SetUserData(&kNavigationCheckKey,
+                      std::make_unique<TabState>(
+                          weak_.GetWeakPtr(), page.get(), CanRankCommands(),
+                          std::move(id), std::move(space_id)));
+  }
+  page->SetDelegate(this);
+  if (activate || (!swift_workspace_ && !active_))
+    active_ = page.get();
+  tabs_.push_back(std::move(page));
+}
+
+content::WebContents* Desktop::CreateTab(const GURL& url, bool activate) {
+  auto* profile = NewTabProfile();
+  if (!profile || !CanNavigate(url, nullptr))
+    return nullptr;
+  std::string id;
+  if (swift_workspace_) {
+    auto created =
+        swift_workspace_->Apply(AVEN_WORKSPACE_ADD_TAB, {}, url.spec());
+    if (!created || created->empty())
+      return nullptr;
+    id = std::move(*created);
+  }
+  auto page =
+      content::WebContents::Create(content::WebContents::CreateParams(profile));
+  auto* contents = page.get();
+  Add(std::move(page), activate, std::move(id), active_space_id_);
+  Update();
+  return contents;
+}
+
+bool Desktop::Submit(const GURL& url, bool new_tab) {
+  if (closing_)
+    return false;
+  if (new_tab || !active_) {
+    if (!CreateTab(url, true))
+      return false;
+  } else if (!CanNavigate(url, active_.get())) {
+    return false;
+  }
+  DismissFind(false);
+  active_->GetController().LoadURL(url, content::Referrer(),
+                                   ui::PAGE_TRANSITION_TYPED, {});
+  active_->Focus();
+  return true;
+}
+
+void Desktop::Select(size_t index) {
+  const auto pages = tabs();
+  if (index < pages.size())
+    SelectSidebarPage(pages[index]->GetWeakPtr());
+}
+
+void Desktop::SelectSidebarPage(base::WeakPtr<content::WebContents> page) {
+  if (page && !closing_ && SelectPage(page.get()))
+    FocusActive();
+}
+
+void Desktop::CloseSidebarPage(base::WeakPtr<content::WebContents> page) {
+  if (page)
+    RequestTabClose(page.get());
+}
+
+bool Desktop::SelectPage(content::WebContents* page) {
+  if (!InActiveSpace(page))
+    return false;
+  if (swift_workspace_) {
+    const auto* state = TabState::Get(page);
+    if (tab_closes_.contains(page) || state->close_committed ||
+        (page != active_ &&
+         !swift_workspace_->Apply(AVEN_WORKSPACE_SELECT_TAB, state->id))) {
+      return false;
+    }
+  }
+  if (page != active_)
+    DismissFind(false);
+  active_ = page;
+  return true;
+}
+
+std::optional<SplitGroup> Desktop::GetActiveSplit() const {
+  if (!active_)
+    return std::nullopt;
+  auto groups = GetSplitGroups();
+  const auto group =
+      std::ranges::find(groups, active_.get(), &SplitGroup::selected);
+  return group == groups.end() ? std::nullopt
+                               : std::optional(std::move(*group));
+}
+
+std::vector<SplitGroup> Desktop::GetSplitGroups() const {
+  std::vector<SplitGroup> groups;
+  if (!swift_workspace_ || !SupportsSplitView())
+    return groups;
+  const auto layouts = std::to_array<std::pair<SplitLayout, size_t>>({
+      {SplitLayout::kSideBySide, 2},
+      {SplitLayout::kStacked, 2},
+      {SplitLayout::kColumns, 3},
+      {SplitLayout::kLeadingColumn, 3},
+      {SplitLayout::kTrailingColumn, 3},
+      {SplitLayout::kTopRow, 3},
+      {SplitLayout::kBottomRow, 3},
+      {SplitLayout::kGrid, 4},
+  });
+  std::map<std::string_view, content::WebContents*> by_id;
+  for (auto page : tabs())
+    by_id.emplace(TabState::Get(page.get())->id, page.get());
+  std::set<content::WebContents*> grouped;
+  for (const auto& saved : swift_workspace_->SplitGroups()) {
+    if (saved.layout < 0 || static_cast<size_t>(saved.layout) >= layouts.size())
+      continue;
+    const auto [layout, count] = layouts[saved.layout];
+    if (saved.panes.size() != count)
+      continue;
+    SplitGroup group{layout, nullptr, nullptr, {}};
+    for (const auto& id : saved.panes) {
+      const auto pane = by_id.find(id);
+      if (pane == by_id.end() || grouped.contains(pane->second))
+        break;
+      group.pages.push_back(pane->second);
+      if (id == saved.anchor)
+        group.anchor = pane->second;
+      if (id == saved.selected && pane->second == active_)
+        group.selected = pane->second;
+    }
+    if (!group.anchor || group.pages.size() != count)
+      continue;
+    for (auto page : group.pages)
+      grouped.insert(page.get());
+    groups.push_back(std::move(group));
+  }
+  return groups;
+}
+
+void Desktop::SelectFocusedPane(content::WebContents* page) {
+  if (closing_ || page == active_)
+    return;
+  const auto split = GetActiveSplit();
+  if (!split || std::ranges::find(split->pages, page) == split->pages.end())
+    return;
+  if (SelectPage(page))
+    Update();
+  else if (active_)
+    active_->Focus();
+}
+
+void Desktop::FocusActive(bool focus_page) {
+  Update();
+  if (active_) {
+    const auto* state = TabState::Get(active_);
+    if (state && state->load_saved_url)
+      active_->GetController().LoadIfNecessary();
+    if (const auto split = GetActiveSplit()) {
+      for (auto page : split->pages) {
+        if (page != active_ && TabState::Get(page)->load_saved_url)
+          page->GetController().LoadIfNecessary();
+      }
+    }
+    if (focus_page)
+      active_->Focus();
+  } else if (focus_page) {
+    FocusEmptyPage();
+  }
+}
+
+void Desktop::CloseTab(size_t index) {
+  const auto pages = tabs();
+  if (index < pages.size())
+    RequestTabClose(pages[index].get());
+}
+
+void Desktop::RequestTabClose(content::WebContents* page) {
+  if (closing_ || !InActiveSpace(page) || tab_closes_.contains(page))
+    return;
+  space_switch_canceled_ = true;
+  if (page->NeedToFireBeforeUnloadOrUnloadEvents()) {
+    tab_closes_.emplace(page, TabClosePhase::kChecking);
+    page->DispatchBeforeUnload(false);
+  } else if (!swift_workspace_ || CommitTabClose(page)) {
+    tab_closes_.emplace(page, TabClosePhase::kUnloading);
+    page->ClosePage();
+  }
+}
+
+void Desktop::Run(Command command) {
+  if (closing_)
+    return;
+  if (command == Command::kNewTab || command == Command::kLocation) {
+    space_switch_canceled_ = true;
+    DismissFind(false);
+    OpenCommandBar(command == Command::kNewTab || !active_);
+    return;
+  }
+  if (!active_)
+    return;
+  if (command == Command::kFind || command == Command::kFindNext ||
+      command == Command::kFindPrevious) {
+    if (!active_->IsDocumentOnLoadCompletedInPrimaryMainFrame())
+      return;
+    const bool focus = command == Command::kFind;
+    const bool was_open = !!find_;
+    if (!find_)
+      find_ = std::make_unique<FindSession>(*this, active_);
+    if (!ShowFind(focus)) {
+      DismissFind(false);
+      return;
+    }
+    if (!focus || !was_open)
+      FindText(find_query_, command != Command::kFindPrevious, !focus);
+    return;
+  }
+
+  auto& navigation = active_->GetController();
+  switch (command) {
+    case Command::kCloseTab:
+      RequestTabClose(active_.get());
+      break;
+    case Command::kBack:
+      if (navigation.CanGoBack())
+        navigation.GoBack();
+      break;
+    case Command::kForward:
+      if (navigation.CanGoForward())
+        navigation.GoForward();
+      break;
+    case Command::kReload:
+      if (active_->IsLoading())
+        active_->Stop();
+      else
+        navigation.Reload(content::ReloadType::NORMAL, true);
+      break;
+    case Command::kDevTools:
+      DevToolsWindow::OpenDevToolsWindow(
+          active_, DevToolsOpenedByAction::kMainMenuOrMainShortcut);
+      break;
+    default:
+      break;
+  }
+}
+
+bool Desktop::RequestClose() {
+  if (unloading_ && tabs_.empty())
+    return true;
+  if (closing_ || !tab_closes_.empty())
+    return false;
+  space_switch_canceled_ = true;
+  if (tabs_.empty())
+    return true;
+  closing_ = true;
+  for (const auto& tab : tabs_)
+    close_checks_.push_back(tab.get());
+  CheckWindowClose();
+  return false;
+}
+
+void Desktop::CheckWindowClose() {
+  if (!closing_ || unloading_ || checking_page_)
+    return;
+  while (!close_checks_.empty()) {
+    auto* page = close_checks_.back().get();
+    close_checks_.pop_back();
+    if (page->NeedToFireBeforeUnload() ||
+        DevToolsWindow::NeedsToInterceptBeforeUnload(page)) {
+      checking_page_ = page;
+      if (!DevToolsWindow::InterceptPageBeforeUnload(page))
+        page->DispatchBeforeUnload(false);
+      return;
+    }
+  }
+  DismissFind(false);
+  unloading_ = true;
+  for (const auto& tab : tabs_)
+    tab->ClosePage();
+  if (tabs_.empty())
+    CloseWindow();
+}
+
+void Desktop::BeforeUnloadFired(content::WebContents* page,
+                                bool proceed,
+                                bool* proceed_to_fire_unload) {
+  *proceed_to_fire_unload = false;
+  if (closing_ && !unloading_ && page == checking_page_) {
+    checking_page_ = nullptr;
+    DevToolsWindow::OnPageCloseCanceled(page);
+    if (proceed) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&Desktop::CheckWindowClose, weak_.GetWeakPtr()));
+    } else {
+      closing_ = false;
+      close_checks_.clear();
+    }
+    return;
+  }
+  const auto tab = tab_closes_.find(page);
+  if (tab == tab_closes_.end() || tab->second != TabClosePhase::kChecking)
+    return;
+  if (proceed && (!swift_workspace_ || CommitTabClose(page))) {
+    tab->second = TabClosePhase::kUnloading;
+    *proceed_to_fire_unload = true;
+    return;
+  }
+  DevToolsWindow::OnPageCloseCanceled(page);
+  tab_closes_.erase(tab);
+}
+
+void Desktop::CloseContents(content::WebContents* page) {
+  if (closing_ && !unloading_)
+    return;
+  if (!closing_) {
+    space_switch_canceled_ = true;
+    // Keep a posted renderer close from overlapping a new window preflight.
+    const auto tab =
+        tab_closes_.try_emplace(page, TabClosePhase::kUnloading).first;
+    if (tab->second != TabClosePhase::kUnloading)
+      return;
+  }
+  // WebContents can still be executing its close callback.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&Desktop::Remove, weak_.GetWeakPtr(), page->GetWeakPtr()));
+}
+
+bool Desktop::CommitTabClose(content::WebContents* page) {
+  auto* state = TabState::Get(page);
+  if (!state->close_committed) {
+    const std::string id = state->id;
+    const auto closed = swift_workspace_->Apply(AVEN_WORKSPACE_CLOSE_TAB, id);
+    state->close_committed = closed.has_value();
+  }
+  return state->close_committed;
+}
+
+void Desktop::Remove(base::WeakPtr<content::WebContents> closing) {
+  auto* page = closing.get();
+  if (!page || (closing_ && !unloading_))
+    return;
+  auto found = std::ranges::find(tabs_, page,
+                                 &std::unique_ptr<content::WebContents>::get);
+  if (found == tabs_.end())
+    return;
+  std::string closed_id;
+  std::string closed_space;
+  const bool was_active_space = InActiveSpace(page);
+  const bool was_selected = active_ == page;
+  if (find_ && find_->web_contents() == page)
+    DismissFind(false);
+  if (swift_workspace_ && !closing_) {
+    auto* state = TabState::Get(page);
+    closed_id = state->id;
+    closed_space = state->space_id;
+    CommitTabClose(page);
+  }
+  const size_t index = found - tabs_.begin();
+  auto closing_page = std::move(*found);
+  tab_closes_.erase(page);
+  tabs_.erase(found);
+  if (swift_workspace_ && !closing_) {
+    if (was_active_space)
+      active_ = nullptr;
+    for (const auto& saved : swift_workspace_->Space(closed_space).tabs) {
+      if (saved.id == closed_id) {
+        RestoreTab(saved.id, closed_space, saved.profile_id, saved.url,
+                   saved.title, was_active_space && saved.selected);
+        std::rotate(tabs_.begin() + index, tabs_.end() - 1, tabs_.end());
+      } else if (was_active_space && saved.selected) {
+        const auto selected = std::ranges::find_if(tabs_, [&](const auto& tab) {
+          return TabState::Get(tab.get())->id == saved.id;
+        });
+        if (selected != tabs_.end())
+          active_ = selected->get();
+      }
+    }
+  } else if (active_ == page) {
+    active_ = closing_ || tabs_.empty()
+                  ? nullptr
+                  : tabs_[std::min(index, tabs_.size() - 1)].get();
+  }
+  if (closing_) {
+    Update();
+  } else if (was_active_space) {
+    FocusActive(was_selected);
+  }
+  if (unloading_ && tabs_.empty())
+    CloseWindow();
+}
+
+content::WebContents* Desktop::OpenURLFromTab(
+    content::WebContents* source,
+    const content::OpenURLParams& params,
+    base::OnceCallback<void(content::NavigationHandle&)> callback) {
+  if (closing_ || !IsPageURL(params.url)) {
+    return nullptr;
+  }
+
+  content::WebContents* destination = source ? source : active_.get();
+  if (swift_workspace_) {
+    if (params.is_renderer_initiated && !source)
+      return nullptr;
+    auto* context =
+        params.disposition == WindowOpenDisposition::kCurrentTab
+            ? (destination ? destination->GetBrowserContext() : nullptr)
+            : NewTabProfile();
+    if (!context || (source && source->GetBrowserContext() != context) ||
+        (params.source_site_instance &&
+         params.source_site_instance->GetBrowserContext() != context)) {
+      return nullptr;
+    }
+  }
+  switch (params.disposition) {
+    case WindowOpenDisposition::kCurrentTab:
+      if (!destination || !CanNavigate(params.url, destination))
+        return nullptr;
+      break;
+    case WindowOpenDisposition::kNewForegroundTab:
+    case WindowOpenDisposition::kNewBackgroundTab:
+    case WindowOpenDisposition::kNewWindow:
+    case WindowOpenDisposition::kNewPopup: {
+      // The Swift add operation selects the new tab. Defer background
+      // creation until the shared workspace supports inserting without focus.
+      if (!params.user_gesture ||
+          (swift_workspace_ &&
+           (params.disposition == WindowOpenDisposition::kNewBackgroundTab ||
+            (source && !InActiveSpace(source))))) {
+        return nullptr;
+      }
+      destination =
+          CreateTab(params.url, params.disposition !=
+                                    WindowOpenDisposition::kNewBackgroundTab);
+      if (!destination)
+        return nullptr;
+      break;
+    }
+    default:
+      return nullptr;
+  }
+
+  auto navigation = destination->GetController().LoadURLWithParams(
+      content::NavigationController::LoadURLParams(params));
+  if (callback && navigation)
+    std::move(callback).Run(*navigation);
+  return destination;
+}
+
+void Desktop::NavigationStateChanged(content::WebContents* page,
+                                     content::InvalidateTypes) {
+  SaveTab(page);
+  if (InActiveSpace(page))
+    Update();
+}
+
+void Desktop::LoadingStateChanged(content::WebContents* page, bool) {
+  if (InActiveSpace(page))
+    Update();
+}
+
+void Desktop::ActivateContents(content::WebContents* page) {
+  if (page != active_ &&
+      std::ranges::find(tabs_, page,
+                        &std::unique_ptr<content::WebContents>::get) !=
+          tabs_.end()) {
+    SelectSidebarPage(page->GetWeakPtr());
+  }
+}
+
+void Desktop::SaveTab(content::WebContents* page) {
+  if (!swift_workspace_ || closing_ || page->GetController().NeedsReload())
+    return;
+  auto* state = TabState::Get(page);
+  if (!state || state->close_committed || state->save_error)
+    return;
+  const auto& url = page->GetLastCommittedURL();
+  const auto& title = page->GetTitle();
+  if (!CanNavigate(url, page) ||
+      (url == state->saved_url && title == state->saved_title)) {
+    return;
+  }
+  if (swift_workspace_->Apply(AVEN_WORKSPACE_UPDATE_TAB, state->id, url.spec(),
+                              base::UTF16ToUTF8(title))) {
+    state->saved_url = url;
+    state->saved_title = title;
+    state->load_saved_url = true;
+  } else {
+    state->save_error = true;
+  }
+}
+
+bool Desktop::IsContentsActive(content::WebContents* page) {
+  return active_ == page;
+}
+
+content::JavaScriptDialogManager* Desktop::GetJavaScriptDialogManager(
+    content::WebContents*) {
+  return javascript_dialogs::AppModalDialogManager::GetInstance();
+}
+
+content::WebContents* Desktop::AddNewContents(
+    content::WebContents*,
+    std::unique_ptr<content::WebContents> page,
+    const GURL&,
+    WindowOpenDisposition disposition,
+    const blink::mojom::WindowFeatures&,
+    bool user_gesture,
+    bool* was_blocked) {
+  if (!user_gesture || closing_ || swift_workspace_) {
+    if (was_blocked)
+      *was_blocked = true;
+    return nullptr;
+  }
+  auto* result = page.get();
+  Add(std::move(page), disposition != WindowOpenDisposition::kNewBackgroundTab);
+  Update();
+  return result;
+}
+
+content::KeyboardEventProcessingResult Desktop::PreHandleKeyboardEvent(
+    content::WebContents* page,
+    const input::NativeWebKeyboardEvent& event) {
+  using Result = content::KeyboardEventProcessingResult;
+  if (!InActiveSpace(page) ||
+      event.GetType() != blink::WebInputEvent::Type::kRawKeyDown)
+    return Result::NOT_HANDLED;
+  const int modifiers =
+      event.GetModifiers() &
+      (blink::WebInputEvent::kControlKey | blink::WebInputEvent::kShiftKey |
+       blink::WebInputEvent::kAltKey | blink::WebInputEvent::kMetaKey);
+  if (!(modifiers &
+        (blink::WebInputEvent::kShiftKey | blink::WebInputEvent::kMetaKey)) &&
+      HandleSpaceShortcut(event.windows_key_code,
+                          modifiers & blink::WebInputEvent::kControlKey,
+                          modifiers & blink::WebInputEvent::kAltKey)) {
+    return Result::HANDLED;
+  }
+  if (!closing_ &&
+      (modifiers == blink::WebInputEvent::kControlKey ||
+       modifiers == (blink::WebInputEvent::kControlKey |
+                     blink::WebInputEvent::kShiftKey)) &&
+      HandlePlatformShortcut(event.windows_key_code,
+                             modifiers & blink::WebInputEvent::kShiftKey)) {
+    return Result::HANDLED;
+  }
+  if (modifiers == 0 && event.windows_key_code == ui::VKEY_ESCAPE &&
+      DismissFind(true)) {
+    return Result::HANDLED;
+  }
+  if (event.windows_key_code == ui::VKEY_G &&
+      modifiers == (blink::WebInputEvent::kControlKey |
+                    blink::WebInputEvent::kShiftKey)) {
+    Run(Command::kFindPrevious);
+    return Result::HANDLED;
+  }
+  if (modifiers == blink::WebInputEvent::kControlKey) {
+    switch (event.windows_key_code) {
+      case ui::VKEY_T:
+        Run(Command::kNewTab);
+        return Result::HANDLED;
+      case ui::VKEY_L:
+        Run(Command::kLocation);
+        return Result::HANDLED;
+      case ui::VKEY_W:
+        Run(Command::kCloseTab);
+        return Result::HANDLED;
+      case ui::VKEY_R:
+        Run(Command::kReload);
+        return Result::HANDLED;
+      case ui::VKEY_F:
+        Run(Command::kFind);
+        return Result::HANDLED;
+      case ui::VKEY_G:
+        Run(Command::kFindNext);
+        return Result::HANDLED;
+    }
+  }
+  if (event.windows_key_code == ui::VKEY_F12 && !modifiers) {
+    Run(Command::kDevTools);
+    return Result::HANDLED;
+  }
+  return Result::NOT_HANDLED;
+}
+
+std::unique_ptr<ChromeBrowserMainExtraParts> CreateDesktopParts() {
+  return std::make_unique<DesktopParts>();
+}
+
+void AddDesktopNavigationThrottle(
+    content::NavigationThrottleRegistry& registry) {
+  auto& navigation = registry.GetNavigationHandle();
+  if (!navigation.IsInPrimaryMainFrame())
+    return;
+  const auto* check = static_cast<const NavigationCheck*>(
+      navigation.GetWebContents()->GetUserData(&kNavigationCheckKey));
+  if (check) {
+    registry.AddThrottle(
+        std::make_unique<DesktopNavigationThrottle>(registry, check->allowed));
+  }
+}
+
+}  // namespace aven

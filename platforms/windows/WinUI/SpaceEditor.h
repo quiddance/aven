@@ -1,0 +1,829 @@
+#ifndef AVEN_WINDOWS_WINUI_SPACE_EDITOR_H_
+#define AVEN_WINDOWS_WINUI_SPACE_EDITOR_H_
+
+#include <algorithm>
+#include <array>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Windows.System.h>
+
+#include "BrowserBackground.h"
+#include "CommandScrim.h"
+
+namespace aven::winui {
+
+struct SpaceIconOption {
+  const wchar_t* symbol;
+  const wchar_t* name;
+  const wchar_t* glyph;
+};
+
+inline constexpr std::array kSpaceIcons{
+    SpaceIconOption{L"circle.fill", L"Circle", L"\uE91F"},
+    SpaceIconOption{L"house.fill", L"Home", L"\uE80F"},
+    SpaceIconOption{L"briefcase.fill", L"Briefcase", L"\uE821"},
+    SpaceIconOption{L"terminal", L"Terminal", L"\uE756"},
+    SpaceIconOption{L"globe", L"Globe", L"\uE774"},
+    SpaceIconOption{L"book.closed.fill", L"Book", L"\uE82D"},
+    SpaceIconOption{L"heart.fill", L"Heart", L"\uEB52"},
+    SpaceIconOption{L"star.fill", L"Star", L"\uE735"},
+    SpaceIconOption{L"leaf.fill", L"Leaf", L"\uE8BE"},
+    SpaceIconOption{L"paintpalette.fill", L"Palette", L"\uE790"},
+    SpaceIconOption{L"gamecontroller.fill", L"Game Controller", L"\uE7FC"},
+    SpaceIconOption{L"cup.and.saucer.fill", L"Coffee", L"\uEC32"},
+};
+
+inline FrameworkElement SpaceIcon(std::wstring_view symbol,
+                                  const SolidColorBrush& foreground,
+                                  double size) {
+  const auto option =
+      std::ranges::find(kSpaceIcons, symbol, &SpaceIconOption::symbol);
+  if (option != kSpaceIcons.end() || symbol.empty()) {
+    auto glyph = Glyph(
+        option == kSpaceIcons.end() ? kSpaceIcons[0].glyph : option->glyph,
+        size);
+    glyph.Foreground(foreground);
+    return glyph;
+  }
+  TextBlock custom;
+  custom.Text(hstring(symbol));
+  custom.FontSize(size);
+  custom.Foreground(foreground);
+  custom.TextTrimming(TextTrimming::CharacterEllipsis);
+  return custom;
+}
+
+class SpaceEditor {
+ public:
+  using Popup = Microsoft::UI::Xaml::Controls::Primitives::Popup;
+  using Commit = std::function<bool(const SpaceStyleDisplay&)>;
+  using Preview = std::function<void(const SpaceStyleDisplay&)>;
+  using VisibilityChanged = std::function<void(bool, bool)>;
+
+  SpaceEditor(const SidebarStyle& style,
+              HWND owner,
+              Commit commit,
+              Preview preview,
+              VisibilityChanged visibility_changed)
+      : style_(style),
+        commit_(std::move(commit)),
+        preview_(std::move(preview)),
+        visibility_changed_(std::move(visibility_changed)),
+        scrim_(owner, this, [](void* context) {
+          static_cast<SpaceEditor*>(context)->Close();
+        }) {
+    using namespace Microsoft::UI::Xaml::Input;
+    overlay_.Visibility(Visibility::Collapsed);
+    inline_scrim_.Background(Brush({255, 0, 0, 0}, 0.12));
+    inline_scrim_.PointerPressed(
+        [](auto&&, const PointerRoutedEventArgs& args) { args.Handled(true); });
+    inline_scrim_.PointerReleased(
+        [this](auto&&, const PointerRoutedEventArgs& args) {
+          args.Handled(true);
+          Close();
+        });
+    overlay_.Children().Append(inline_scrim_);
+    overlay_.Children().Append(panel_);
+
+    panel_.VerticalAlignment(VerticalAlignment::Bottom);
+    panel_.Padding({14, 14, 14, 14});
+    panel_.CornerRadius(Radius(16));
+    panel_.BorderBrush(style_.divider());
+    panel_.BorderThickness({1, 1, 1, 1});
+    panel_.TabFocusNavigation(KeyboardNavigationMode::Cycle);
+    panel_.SizeChanged([this](auto&&, auto&&) { Place(); });
+    panel_.KeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
+      if (args.Key() == Windows::System::VirtualKey::Escape) {
+        Close();
+        args.Handled(true);
+      }
+    });
+    Name(panel_, L"Edit Space");
+    if (owner) {
+      try {
+        popup_ = Popup();
+        popup_.ShouldConstrainToRootBounds(false);
+      } catch (const hresult_error&) {
+        popup_ = nullptr;
+      }
+    }
+    Build();
+  }
+
+  ~SpaceEditor() { Close(false); }
+
+  Grid Root() const { return overlay_; }
+  bool presented() const { return open_; }
+
+  void UpdateSaved(const SpaceStyleDisplay& style) {
+    const bool switched = open_ && draft_.id != style.id;
+    saved_ = Draft(style);
+    if (style.opacity < 0)
+      inherited_opacity_ = style.effective_opacity;
+    if (switched)
+      Close();
+  }
+
+  void Layout(double width, double height, double sidebar, bool left) {
+    width_ = width;
+    height_ = height;
+    sidebar_ = sidebar;
+    left_ = left;
+    panel_.Width(std::min(354.0, std::max(0.0, width_ - 24)));
+    scroll_.MaxHeight(std::max(60.0, height_ - 153));
+    Place();
+  }
+
+  void ApplyTheme(Windows::UI::Color surface, ElementTheme requested) {
+    using Windows::UI::ViewManagement::AccessibilitySettings;
+    const bool high_contrast = AccessibilitySettings().HighContrast();
+    panel_.RequestedTheme(high_contrast ? ElementTheme::Default : requested);
+    panel_.Background(Brush(surface));
+    if (high_contrast_ != high_contrast) {
+      high_contrast_ = high_contrast;
+      UpdateSwatches();
+    }
+  }
+
+  void Reposition() { scrim_.Place(); }
+
+  void Open(const Button& anchor) {
+    if (open_ || !saved_ || !anchor.XamlRoot())
+      return;
+    anchor_ = make_weak(anchor);
+    draft_ = *saved_;
+    updating_ = true;
+    name_.Text(draft_.name);
+    symbol_.Text(std::ranges::find(kSpaceIcons, draft_.symbol,
+                                   &SpaceIconOption::symbol) ==
+                         kSpaceIcons.end()
+                     ? hstring(draft_.symbol)
+                     : hstring());
+    SetSection(false);
+    ShowError(L"");
+    Refresh();
+    open_ = true;
+    if (popup_ && scrim_.Open()) {
+      try {
+        if (!popup_.Child()) {
+          overlay_.Children().RemoveAtEnd();
+          popup_.XamlRoot(anchor.XamlRoot());
+          popup_.Child(panel_);
+        }
+        Place();
+        popup_.IsOpen(true);
+        if (popup_.IsConstrainedToRootBounds())
+          UseInline();
+      } catch (const hresult_error&) {
+        UseInline();
+      }
+    }
+    if (!Floating()) {
+      if (popup_ && popup_.Child())
+        UseInline();
+      overlay_.Visibility(Visibility::Visible);
+    }
+    visibility_changed_(true, Floating());
+    using Microsoft::UI::Dispatching::DispatcherQueuePriority;
+    panel_.DispatcherQueue().TryEnqueue(
+        DispatcherQueuePriority::Low, [field = make_weak(name_)] {
+          if (const auto name = field.get();
+              name && name.Focus(FocusState::Programmatic))
+            name.SelectAll();
+        });
+  }
+
+  void Close(bool restore = true) {
+    if (!open_)
+      return;
+    open_ = false;
+    if (popup_ && popup_.IsOpen())
+      popup_.IsOpen(false);
+    scrim_.Close();
+    overlay_.Visibility(Visibility::Collapsed);
+    if (!restore)
+      return;
+    if (saved_)
+      preview_(saved_->Display());
+    visibility_changed_(false, false);
+    if (auto anchor = anchor_.get())
+      anchor.Focus(FocusState::Programmatic);
+  }
+
+ private:
+  struct Draft {
+    Draft() = default;
+    explicit Draft(const SpaceStyleDisplay& style)
+        : values(style),
+          id(style.id),
+          name(style.name),
+          symbol(style.symbol),
+          tint(style.tint) {}
+
+    SpaceStyleDisplay Display() const {
+      auto display = values;
+      display.id = id.c_str();
+      display.name = name.c_str();
+      display.symbol = symbol.c_str();
+      display.tint = tint.c_str();
+      return display;
+    }
+
+    SpaceStyleDisplay values{};
+    std::string id;
+    std::wstring name, symbol, tint;
+  };
+
+  struct Tint {
+    const wchar_t* name;
+    const wchar_t* value;
+  };
+
+  struct Gradient {
+    const wchar_t* name;
+    double hue;
+    int count;
+  };
+
+  static constexpr std::array kTints{
+      Tint{L"Default", L""},           Tint{L"Gray", L"#777777"},
+      Tint{L"Blue", L"#6276B8"},       Tint{L"Lavender", L"#8970AD"},
+      Tint{L"Steel Blue", L"#577C9E"}, Tint{L"Sage", L"#678C78"},
+      Tint{L"Rose", L"#B17388"},       Tint{L"Sand", L"#AF906B"},
+      Tint{L"Clay", L"#A36E58"},       Tint{L"Ruby", L"#B85D64"},
+      Tint{L"Amber", L"#C99151"},      Tint{L"Teal", L"#75A1A0"},
+      Tint{L"Olive", L"#687A54"},
+  };
+
+  static constexpr std::array kGradients{
+      Gradient{L"Dawn", 0.04, 2},    Gradient{L"Coast", 0.54, 2},
+      Gradient{L"Dusk", 0.74, 2},    Gradient{L"Forest", 0.30, 2},
+      Gradient{L"Aurora", 0.45, 3},  Gradient{L"Prism", 0.62, 3},
+      Gradient{L"Orchard", 0.18, 3}, Gradient{L"Ember", 0.98, 3},
+  };
+
+  Button Choice(const wchar_t* name) {
+    auto button = style_.MakeButton(name);
+    button.Height(32);
+    button.MinWidth(0);
+    button.Padding({4, 0, 4, 0});
+    button.HorizontalAlignment(HorizontalAlignment::Stretch);
+    return button;
+  }
+
+  TextBlock Label(const wchar_t* text, double size = 13) const {
+    TextBlock label;
+    label.Text(text);
+    label.FontSize(size);
+    label.Foreground(style_.secondary());
+    return label;
+  }
+
+  static void Tile(const Grid& grid,
+                   const FrameworkElement& control,
+                   size_t index,
+                   int columns) {
+    Grid::SetColumn(control, static_cast<int>(index % columns));
+    Grid::SetRow(control, static_cast<int>(index / columns));
+    grid.Children().Append(control);
+  }
+
+  static Grid Tiles(int count, int columns) {
+    Grid grid;
+    grid.ColumnSpacing(4);
+    grid.RowSpacing(4);
+    for (int column = 0; column < columns; ++column)
+      grid.ColumnDefinitions().Append(ColumnDefinition());
+    for (int row = 0; row * columns < count; ++row)
+      grid.RowDefinitions().Append(RowDefinition());
+    return grid;
+  }
+
+  static void Select(const Button& button,
+                     bool selected,
+                     const SidebarStyle& style) {
+    button.Background(selected ? style.essential_selected() : style.clear());
+    Automation::AutomationProperties::SetItemStatus(
+        button, selected ? L"Selected" : L"");
+  }
+
+  static TextBox Field(const wchar_t* title) {
+    TextBox field;
+    Name(field, title);
+    field.Header(box_value(title));
+    return field;
+  }
+
+  static Slider Range(const wchar_t* title, double min, double max) {
+    Slider range;
+    Name(range, title);
+    range.Header(box_value(title));
+    range.Minimum(min);
+    range.Maximum(max);
+    range.StepFrequency(1);
+    return range;
+  }
+
+  void Build() {
+    Grid layout;
+    layout.RowSpacing(10);
+    RowDefinition header_row;
+    header_row.Height({1, GridUnitType::Auto});
+    layout.RowDefinitions().Append(header_row);
+    layout.RowDefinitions().Append(RowDefinition());
+    RowDefinition footer_row;
+    footer_row.Height({1, GridUnitType::Auto});
+    layout.RowDefinitions().Append(footer_row);
+
+    Grid header;
+    auto title = Label(L"Edit Space", 15);
+    title.Foreground(style_.primary());
+    title.VerticalAlignment(VerticalAlignment::Center);
+    Automation::AutomationProperties::SetHeadingLevel(
+        title, Automation::Peers::AutomationHeadingLevel::Level1);
+    header.Children().Append(title);
+    StackPanel sections;
+    sections.Orientation(Orientation::Horizontal);
+    sections.HorizontalAlignment(HorizontalAlignment::Right);
+    sections.Spacing(4);
+    identity_button_ = Choice(L"Identity");
+    identity_button_.Content(box_value(L"Identity"));
+    identity_button_.Width(64);
+    identity_button_.Click([this](auto&&, auto&&) { SetSection(false); });
+    theme_button_ = Choice(L"Theme");
+    theme_button_.Content(box_value(L"Theme"));
+    theme_button_.Width(64);
+    theme_button_.Click([this](auto&&, auto&&) { SetSection(true); });
+    sections.Children().Append(identity_button_);
+    sections.Children().Append(theme_button_);
+    header.Children().Append(sections);
+    layout.Children().Append(header);
+
+    Grid body;
+    BuildIdentity();
+    BuildTheme();
+    body.Children().Append(identity_);
+    body.Children().Append(theme_);
+    scroll_.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+    scroll_.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+    scroll_.Content(body);
+    Grid::SetRow(scroll_, 1);
+    layout.Children().Append(scroll_);
+
+    StackPanel footer;
+    footer.Spacing(6);
+    message_.TextWrapping(TextWrapping::Wrap);
+    message_.Foreground(style_.primary());
+    message_.Visibility(Visibility::Collapsed);
+    Automation::AutomationProperties::SetLiveSetting(
+        message_, Automation::Peers::AutomationLiveSetting::Polite);
+    footer.Children().Append(message_);
+    StackPanel actions;
+    actions.Orientation(Orientation::Horizontal);
+    actions.HorizontalAlignment(HorizontalAlignment::Right);
+    actions.Spacing(8);
+    Button cancel;
+    cancel.Content(box_value(L"Cancel"));
+    cancel.Click([this](auto&&, auto&&) { Close(); });
+    actions.Children().Append(cancel);
+    Button save;
+    save.Content(box_value(L"Save"));
+    save.Click([this](auto&&, auto&&) { Save(); });
+    actions.Children().Append(save);
+    footer.Children().Append(actions);
+    Grid::SetRow(footer, 2);
+    layout.Children().Append(footer);
+    panel_.Child(layout);
+  }
+
+  void BuildIdentity() {
+    identity_.Spacing(10);
+    Grid title;
+    title.ColumnSpacing(8);
+    ColumnDefinition icon_column;
+    icon_column.Width({52, GridUnitType::Pixel});
+    title.ColumnDefinitions().Append(icon_column);
+    title.ColumnDefinitions().Append(ColumnDefinition());
+    icon_preview_.Height(52);
+    icon_preview_.CornerRadius(Radius(12));
+    icon_preview_.Background(style_.row_hover());
+    icon_preview_.VerticalAlignment(VerticalAlignment::Bottom);
+    title.Children().Append(icon_preview_);
+    name_ = Field(L"Name");
+    Grid::SetColumn(name_, 1);
+    title.Children().Append(name_);
+    identity_.Children().Append(title);
+    auto label = Label(L"Icon");
+    label.Foreground(style_.secondary());
+    identity_.Children().Append(label);
+    auto options = Tiles(static_cast<int>(kSpaceIcons.size()), 6);
+    for (size_t index = 0; index < kSpaceIcons.size(); ++index) {
+      const auto option = kSpaceIcons[index];
+      auto button = Choice(option.name);
+      button.Content(SpaceIcon(option.symbol, style_.primary(), 16));
+      button.Click([this, option](auto&&, auto&&) {
+        updating_ = true;
+        symbol_.Text(L"");
+        updating_ = false;
+        draft_.symbol = option.symbol;
+        RefreshIdentity();
+      });
+      Tile(options, button, index, 6);
+      icon_buttons_[index] = button;
+    }
+    identity_.Children().Append(options);
+    symbol_ = Field(L"Custom symbol");
+    symbol_.PlaceholderText(L"Emoji");
+    symbol_.TextChanged([this](auto&&, auto&&) {
+      if (!updating_) {
+        const auto text = symbol_.Text();
+        draft_.symbol = text.empty() ? L"circle.fill" : std::wstring(text);
+        RefreshIdentity();
+      }
+    });
+    identity_.Children().Append(symbol_);
+  }
+
+  void BuildTheme() {
+    theme_.Spacing(8);
+    auto appearance = Tiles(3, 3);
+    constexpr std::array labels{L"Auto", L"Light", L"Dark"};
+    for (size_t index = 0; index < labels.size(); ++index) {
+      auto button = Choice(labels[index]);
+      button.Content(box_value(labels[index]));
+      button.Click([this, index](auto&&, auto&&) {
+        draft_.values.appearance = static_cast<SpaceAppearance>(index);
+        Refresh();
+        PreviewTheme();
+      });
+      Tile(appearance, button, index, 3);
+      appearance_buttons_[index] = button;
+    }
+    theme_.Children().Append(appearance);
+
+    sample_.Height(58);
+    sample_.CornerRadius(Radius(10));
+    sample_.BorderBrush(style_.divider());
+    sample_.BorderThickness({1, 1, 1, 1});
+    theme_.Children().Append(sample_);
+    theme_.Children().Append(Label(L"Solid Colors"));
+    auto tints = Tiles(static_cast<int>(kTints.size()), 7);
+    for (size_t index = 0; index < kTints.size(); ++index) {
+      auto button = Choice(kTints[index].name);
+      button.Click([this, index](auto&&, auto&&) {
+        draft_.tint = kTints[index].value;
+        draft_.values.gradient_count = 0;
+        Refresh();
+        PreviewTheme();
+      });
+      Tile(tints, button, index, 7);
+      tint_buttons_[index] = button;
+    }
+    theme_.Children().Append(tints);
+    tint_ = Field(L"Custom Solid Color");
+    tint_.PlaceholderText(L"#RRGGBB");
+    tint_.TextChanged([this](auto&&, auto&&) {
+      const auto text = tint_.Text();
+      if (updating_ || text == draft_.tint)
+        return;
+      draft_.tint = text;
+      draft_.values.gradient_count = 0;
+      RefreshSelections();
+      PreviewTheme();
+    });
+    theme_.Children().Append(tint_);
+
+    theme_.Children().Append(Label(L"Gradients"));
+    auto gradients = Tiles(static_cast<int>(kGradients.size()), 8);
+    for (size_t index = 0; index < kGradients.size(); ++index) {
+      const auto preset = kGradients[index];
+      auto button = Choice(preset.name);
+      Automation::AutomationProperties::SetHelpText(
+          button,
+          preset.count == 2 ? L"Two-color gradient" : L"Three-color gradient");
+      button.Click([this, preset](auto&&, auto&&) {
+        SetGradient(preset.hue, 1.0 / 3, 0.70, preset.count);
+        Refresh();
+        PreviewTheme();
+      });
+      Tile(gradients, button, index, 8);
+      gradient_buttons_[index] = button;
+    }
+    theme_.Children().Append(gradients);
+    StackPanel colors;
+    colors.Orientation(Orientation::Horizontal);
+    colors.Spacing(8);
+    remove_color_ = Choice(L"Remove Color");
+    remove_color_.Width(32);
+    remove_color_.Content(box_value(L"−"));
+    remove_color_.Click([this](auto&&, auto&&) { ChangeColorCount(-1); });
+    add_color_ = Choice(L"Add Color");
+    add_color_.Width(32);
+    add_color_.Content(box_value(L"+"));
+    add_color_.Click([this](auto&&, auto&&) { ChangeColorCount(1); });
+    colors.Children().Append(remove_color_);
+    colors.Children().Append(add_color_);
+    theme_.Children().Append(colors);
+    hue_ = Range(L"Hue", 0, 359);
+    spread_ = Range(L"Color spread", 10, 36);
+    saturation_ = Range(L"Saturation", 0, 100);
+    auto change_gradient = [this](auto&&, auto&&) {
+      if (updating_)
+        return;
+      SetGradient(hue_.Value() / 360, spread_.Value() / 100,
+                  saturation_.Value() / 100, draft_.values.gradient_count);
+      RefreshSelections();
+      PreviewTheme();
+    };
+    hue_.ValueChanged(change_gradient);
+    spread_.ValueChanged(change_gradient);
+    saturation_.ValueChanged(change_gradient);
+    theme_.Children().Append(hue_);
+    theme_.Children().Append(spread_);
+    theme_.Children().Append(saturation_);
+    custom_opacity_.Content(box_value(L"Custom opacity"));
+    custom_opacity_.Checked([this](auto&&, auto&&) { ChangeOpacity(); });
+    custom_opacity_.Unchecked([this](auto&&, auto&&) { ChangeOpacity(); });
+    opacity_ = Range(L"Background opacity", 0, 100);
+    opacity_.ValueChanged([this](auto&&, auto&&) { ChangeOpacity(); });
+    theme_.Children().Append(custom_opacity_);
+    theme_.Children().Append(opacity_);
+    UpdateSwatches();
+  }
+
+  void SetSection(bool theme) {
+    identity_.Visibility(theme ? Visibility::Collapsed : Visibility::Visible);
+    theme_.Visibility(theme ? Visibility::Visible : Visibility::Collapsed);
+    Select(identity_button_, !theme, style_);
+    Select(theme_button_, theme, style_);
+    scroll_.ChangeView(nullptr, 0.0, nullptr, true);
+  }
+
+  void RefreshIdentity() {
+    icon_preview_.Child(SpaceIcon(draft_.symbol, style_.primary(), 23));
+    for (size_t index = 0; index < kSpaceIcons.size(); ++index)
+      Select(icon_buttons_[index], draft_.symbol == kSpaceIcons[index].symbol,
+             style_);
+  }
+
+  void RefreshSelections() {
+    for (size_t index = 0; index < appearance_buttons_.size(); ++index) {
+      Select(appearance_buttons_[index],
+             static_cast<size_t>(draft_.values.appearance) == index, style_);
+    }
+    const auto tint = ParseSpaceTint(draft_.tint);
+    for (size_t index = 0; index < kTints.size(); ++index) {
+      const bool selected =
+          draft_.values.gradient_count == 0 &&
+          (index == 0 ? draft_.tint.empty()
+                      : tint && tint == ParseSpaceTint(kTints[index].value));
+      Select(tint_buttons_[index], selected, style_);
+    }
+    for (size_t index = 0; index < kGradients.size(); ++index) {
+      const auto& preset = kGradients[index];
+      Select(gradient_buttons_[index],
+             draft_.values.gradient_count == preset.count &&
+                 draft_.values.hue == preset.hue &&
+                 draft_.values.spread == 1.0 / 3 &&
+                 draft_.values.saturation == 0.70,
+             style_);
+    }
+    if (high_contrast_) {
+      sample_.Background(style_.row_hover());
+    } else if (draft_.values.gradient_count > 1) {
+      sample_.Background(GradientBrush(
+          draft_.values.hue, draft_.values.second_hue, draft_.values.third_hue,
+          draft_.values.saturation, draft_.values.gradient_count));
+    } else {
+      sample_.Background(tint ? Brush(*tint) : style_.row_hover());
+    }
+  }
+
+  void Refresh() {
+    updating_ = true;
+    tint_.Text(draft_.tint);
+    const int count = draft_.values.gradient_count;
+    remove_color_.IsEnabled(count > 1);
+    add_color_.IsEnabled(count < 3);
+    hue_.Visibility(count > 1 ? Visibility::Visible : Visibility::Collapsed);
+    saturation_.Visibility(hue_.Visibility());
+    spread_.Visibility(count == 3 ? Visibility::Visible
+                                  : Visibility::Collapsed);
+    if (count > 1) {
+      hue_.Value(draft_.values.hue * 360);
+      spread_.Value(draft_.values.spread * 100);
+      saturation_.Value(draft_.values.saturation * 100);
+    }
+    custom_opacity_.IsChecked(draft_.values.opacity >= 0);
+    opacity_.Value(draft_.values.effective_opacity * 100);
+    opacity_.IsEnabled(draft_.values.opacity >= 0);
+    updating_ = false;
+    RefreshIdentity();
+    RefreshSelections();
+  }
+
+  static double WrapHue(double hue) { return hue - std::floor(hue); }
+
+  static LinearGradientBrush GradientBrush(double hue,
+                                           double second,
+                                           double third,
+                                           double saturation,
+                                           int count) {
+    LinearGradientBrush brush;
+    brush.StartPoint({0, 0.4f});
+    brush.EndPoint({1, 0.6f});
+    const std::array hues{hue, second, third};
+    for (int index = 0; index < count; ++index) {
+      GradientStop stop;
+      stop.Offset(static_cast<double>(index) / (count - 1));
+      stop.Color(SpaceHue(hues[index], saturation, 0.9));
+      brush.GradientStops().Append(stop);
+    }
+    return brush;
+  }
+
+  void SetGradient(double hue, double spread, double saturation, int count) {
+    draft_.tint.clear();
+    draft_.values.gradient_count = count;
+    draft_.values.hue = hue;
+    draft_.values.spread = spread;
+    draft_.values.saturation = saturation;
+    draft_.values.second_hue =
+        WrapHue(hue + 0.5 - (count == 3 ? spread / 2 : 0));
+    draft_.values.third_hue = count == 3 ? WrapHue(hue + 0.5 + spread / 2) : 0;
+  }
+
+  void ChangeColorCount(int change) {
+    auto& values = draft_.values;
+    if (values.gradient_count == 0) {
+      SetGradient(0.61, 1.0 / 3, 0.70, 2);
+    } else if (values.gradient_count + change == 1) {
+      const auto solid = SpaceHue(values.hue, values.saturation, 0.98);
+      constexpr wchar_t digits[] = L"0123456789ABCDEF";
+      draft_.tint = L"#";
+      for (const auto byte : {solid.R, solid.G, solid.B}) {
+        draft_.tint += digits[byte >> 4];
+        draft_.tint += digits[byte & 0x0f];
+      }
+      values.gradient_count = 0;
+    } else {
+      SetGradient(values.hue, values.spread, values.saturation,
+                  values.gradient_count + change);
+    }
+    Refresh();
+    PreviewTheme();
+  }
+
+  void ChangeOpacity() {
+    if (updating_)
+      return;
+    const auto checked = custom_opacity_.IsChecked();
+    const bool custom = checked && checked.Value();
+    opacity_.IsEnabled(custom);
+    draft_.values.opacity = custom ? opacity_.Value() / 100 : -1;
+    draft_.values.effective_opacity =
+        custom ? draft_.values.opacity : inherited_opacity_;
+    PreviewTheme();
+  }
+
+  void UpdateSwatches() {
+    for (size_t index = 0; index < kTints.size(); ++index) {
+      const auto color = ParseSpaceTint(kTints[index].value);
+      tint_buttons_[index].Content(Swatch(
+          kTints[index].name, color ? Brush(*color) : style_.row_hover()));
+    }
+    for (size_t index = 0; index < kGradients.size(); ++index) {
+      const auto preset = kGradients[index];
+      const double separation = preset.count == 3 ? 1.0 / 6 : 0;
+      gradient_buttons_[index].Content(Swatch(
+          preset.name,
+          GradientBrush(preset.hue, WrapHue(preset.hue + 0.5 - separation),
+                        WrapHue(preset.hue + 0.5 + separation), 0.70,
+                        preset.count)));
+    }
+    RefreshSelections();
+  }
+
+  FrameworkElement Swatch(const wchar_t* name,
+                          const Media::Brush& brush) const {
+    if (high_contrast_) {
+      auto label = Label(name, 9);
+      label.TextTrimming(TextTrimming::CharacterEllipsis);
+      return label;
+    }
+    Border sample;
+    sample.Width(21);
+    sample.Height(18);
+    sample.CornerRadius(Radius(5));
+    sample.BorderThickness({1, 1, 1, 1});
+    sample.BorderBrush(style_.divider());
+    sample.Background(brush);
+    return sample;
+  }
+
+  void ShowError(const wchar_t* text) {
+    message_.Text(text);
+    message_.Visibility(*text ? Visibility::Visible : Visibility::Collapsed);
+  }
+
+  void PreviewTheme() {
+    if (!draft_.tint.empty() && !ParseSpaceTint(draft_.tint)) {
+      ShowError(L"Enter a color in #RRGGBB format.");
+      return;
+    }
+    ShowError(L"");
+    RefreshSelections();
+    preview_(draft_.Display());
+  }
+
+  void Save() {
+    draft_.name = name_.Text();
+    if (draft_.name.find_first_not_of(L" \t\r\n") == std::wstring::npos)
+      draft_.name = saved_->name;
+    const auto entered_tint = tint_.Text();
+    if (entered_tint != draft_.tint) {
+      draft_.tint = entered_tint;
+      draft_.values.gradient_count = 0;
+    }
+    if (!draft_.tint.empty() && !ParseSpaceTint(draft_.tint)) {
+      ShowError(L"Enter a color in #RRGGBB format.");
+      SetSection(true);
+      tint_.Focus(FocusState::Programmatic);
+      return;
+    }
+    if (commit_(draft_.Display()))
+      Close();
+    else
+      ShowError(L"The Space could not be saved.");
+  }
+
+  bool Floating() const { return popup_ && scrim_.visible(); }
+
+  void UseInline() {
+    popup_.IsOpen(false);
+    popup_.Child(nullptr);
+    scrim_.Close();
+    if (overlay_.Children().Size() == 1)
+      overlay_.Children().Append(panel_);
+    Place();
+  }
+
+  void Place() {
+    constexpr double kBottom = 14;
+    const double preferred = sidebar_ > 0 ? sidebar_ + 14 : 12;
+    const double inset =
+        std::min(preferred, std::max(12.0, width_ - panel_.Width() - 12));
+    panel_.HorizontalAlignment(left_ ? HorizontalAlignment::Left
+                                     : HorizontalAlignment::Right);
+    if (Floating()) {
+      panel_.Margin({});
+      popup_.HorizontalOffset(left_ ? inset : width_ - inset - panel_.Width());
+      popup_.VerticalOffset(
+          std::max(0.0, height_ - panel_.ActualHeight() - kBottom));
+      scrim_.Place();
+    } else {
+      panel_.Margin(left_ ? Thickness{inset, 0, 0, kBottom}
+                          : Thickness{0, 0, inset, kBottom});
+    }
+  }
+
+  const SidebarStyle& style_;
+  Commit commit_;
+  Preview preview_;
+  VisibilityChanged visibility_changed_;
+  CommandScrim scrim_;
+  Popup popup_{nullptr};
+  Grid overlay_;
+  Border inline_scrim_, panel_, icon_preview_, sample_;
+  ScrollViewer scroll_;
+  StackPanel identity_, theme_;
+  TextBlock message_;
+  Button identity_button_{nullptr}, theme_button_{nullptr};
+  Button remove_color_{nullptr}, add_color_{nullptr};
+  std::array<Button, kSpaceIcons.size()> icon_buttons_;
+  std::array<Button, kTints.size()> tint_buttons_;
+  std::array<Button, kGradients.size()> gradient_buttons_;
+  std::array<Button, 3> appearance_buttons_;
+  TextBox name_{nullptr}, symbol_{nullptr}, tint_{nullptr};
+  Slider hue_{nullptr}, spread_{nullptr}, saturation_{nullptr},
+      opacity_{nullptr};
+  CheckBox custom_opacity_;
+  weak_ref<Button> anchor_;
+  std::optional<Draft> saved_;
+  Draft draft_;
+  double width_ = 0, height_ = 0, sidebar_ = 0;
+  double inherited_opacity_ = appearance::kDefaultBackgroundOpacity;
+  bool left_ = true;
+  bool open_ = false;
+  bool updating_ = false;
+  bool high_contrast_ = false;
+};
+
+}  // namespace aven::winui
+
+#endif  // AVEN_WINDOWS_WINUI_SPACE_EDITOR_H_

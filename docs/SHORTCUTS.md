@@ -48,4 +48,4 @@ Workspace JSON persists optional `shortcutOverrides`; an absent command inherits
 
 Native Settings uses this customization API, and ⌘, opens Aven Settings. Bindable commands without a default key remain available for assignment. Unsupported browser features have no placeholder bindings. The Settings list supports search by category, action, or binding.
 
-[Command definitions](../Sources/AvenCore/Shortcuts.swift) · [macOS bindings](../Sources/AvenKit/Shortcuts.swift) · [Shortcut tests](../Tests/AvenKitTests/ShortcutTests.swift)
+[Command definitions](../core/Sources/AvenCore/Shortcuts.swift) · [macOS bindings](../platforms/macos/Sources/AvenKit/Shortcuts.swift) · [Shortcut tests](../platforms/macos/Tests/AvenKitTests/ShortcutTests.swift)

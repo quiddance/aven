@@ -1,6 +1,6 @@
 # AvenUI migration inventory
 
-This inventory covers all 66 Swift files under `Sources/AvenUI`, plus the preview entry point. Each row identifies the data or behavior a shared client can consume, and the macOS implementation that keeps rendering and platform behavior intact. File anchors describe the 12 November 2026 working tree. Keep existing `@testable AvenUI` entry points and `EngineSmoke.swift` compatible throughout.
+This inventory covers all 66 Swift files under `platforms/macos/Sources/AvenUI`, plus the preview entry point. Each row identifies the data or behavior a shared client can consume, and the macOS implementation that keeps rendering and platform behavior intact. File anchors describe the 12 November 2026 working tree. Keep existing `@testable AvenUI` entry points and `EngineSmoke.swift` compatible throughout.
 
 ## Window, lifecycle, and routing
 
@@ -102,6 +102,6 @@ This inventory covers all 66 Swift files under `Sources/AvenUI`, plus the previe
 | `AvenPopover.swift:28,125,177,222,260` | Typed action result and dismissal reason where useful. | Native click consumption, placement, window events, focus, AX and animation. Keep `AvenPopoverLayout.frame` behavior for tests. |
 | `AboutWindow.swift` | Pass product/version and other display metadata when already available from a common service. | Native About window, links, license acknowledgement and bundled artwork. |
 | `EngineSmoke.swift` | Existing driver exercises the actual core through compatibility types. | Freeze the entire file. It reads native view trees, drives windows and inputs, compares page identity, and checks current AX/menu and data contracts. |
-| `Sources/AvenPreview/main.swift:1–16` | Same core rules through the existing nil-engine client path. | Keep the native preview launch and isolated preview workspace path. |
+| `platforms/macos/Sources/AvenPreview/main.swift:1–16` | Same core rules through the existing nil-engine client path. | Keep the native preview launch and isolated preview workspace path. |
 
 At the end, search `AvenUI` for writes to `store.workspace`, `store.*Presented`, direct `store.engine` usage and calls on `store.selectedPage`. Every production instance should be a command, a platform adapter, or documented local presentation state. Tests and the smoke driver can retain their existing compatibility access. Do the same sweep for duplication of input validation, private/profile rules, and action-eligibility branches. A projection supplies UI state. The core or trusted engine revalidates on commit.

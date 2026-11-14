@@ -1,0 +1,928 @@
+#ifndef AVEN_WINDOWS_WINUI_AVEN_VIEW_H_
+#define AVEN_WINDOWS_WINUI_AVEN_VIEW_H_
+
+#include <algorithm>
+#include <chrono>
+
+#include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Windows.System.h>
+
+#include "../../desktop/prototype/aven_store.h"
+#include "AddressBar.h"
+#include "BrowserBackground.h"
+#include "CommandBar.h"
+#include "DownloadViews.h"
+#include "LibraryView.h"
+#include "PageFindBar.h"
+#include "QuickView.h"
+#include "RecentTabs.h"
+#include "SidebarSpaces.h"
+#include "SpaceEditor.h"
+#include "SpacePicker.h"
+#include "SplitBoard.h"
+#include "TabSidebar.h"
+
+namespace aven::winui {
+
+class AvenView {
+ public:
+  AvenView(const UiCallbacks& callbacks, HWND native)
+      : callbacks_(callbacks),
+        native_(native != nullptr),
+        address_(background_.style()),
+        split_board_(background_.style()),
+        tabs_(background_.style(),
+              [this](Action action, size_t index) { Perform(action, index); }),
+        downloads_(background_.style(),
+                   [this](DownloadAction action, uint64_t id) {
+                     callbacks_.download_action(callbacks_.context, action, id);
+                   }),
+        spaces_(
+            background_.style(),
+            [this](auto command, auto id, auto value) {
+              if (command == WorkspaceCommand::kSelectSpace)
+                downloads_.Close();
+              if (command == WorkspaceCommand::kAddTabToSplit && !*id &&
+                  (!CanShowRecentTabs() || recent_tabs_.open())) {
+                return;
+              }
+              callbacks_.workspace_action(callbacks_.context, command, id,
+                                          value);
+            },
+            [this] { Perform(Action::kNewTab); },
+            [this] {
+              if (!CanShowRecentTabs() || recent_tabs_.open())
+                return false;
+              command_bar_.FinishClosingForMenu();
+              return true;
+            },
+            [this](bool presented) {
+              if (presented)
+                downloads_.Close();
+              naming_presented_ = presented;
+              LayoutPage();
+            },
+            callbacks.edit_space_style
+                ? SidebarSpaces::OpenSpaceEditor(
+                      [this](const Button& anchor) { OpenSpaceEditor(anchor); })
+                : SidebarSpaces::OpenSpaceEditor(),
+            callbacks.download_action ? downloads_.Control() : nullptr),
+        space_editor_(
+            background_.style(),
+            native,
+            [this](const SpaceStyleDisplay& style) {
+              return callbacks_.edit_space_style(callbacks_.context, style);
+            },
+            [this](const SpaceStyleDisplay& style) {
+              if (background_.SetSpaceStyle(style))
+                ApplyTheme();
+            },
+            [this](bool presented, bool covers_page) {
+              editing_presented_ = presented;
+              editing_covers_page_ = covers_page;
+              SetBrowsingInputBlocked(presented);
+              LayoutPage();
+            }),
+        quick_view_(background_.style(), native),
+        recent_tabs_(background_.style(), native),
+        library_(background_.style()),
+        command_bar_(
+            callbacks_,
+            background_.style(),
+            [this](bool presented, bool restore_focus) {
+              CommandBarVisibilityChanged(presented, restore_focus);
+            },
+            native),
+        find_bar_(
+            background_.style(),
+            [this](const wchar_t* text, bool forward, bool next) {
+              callbacks_.find(callbacks_.context, text, forward, next);
+            },
+            [this] { callbacks_.dismiss_find(callbacks_.context); }) {
+    using namespace Microsoft::UI::Xaml::Input;
+    using Windows::System::VirtualKey;
+    using Windows::System::VirtualKeyModifiers;
+    const auto& style = background_.style();
+
+    title_bar_.Background(style.clear());
+    title_bar_.Height(kCaptionHeight);
+    title_bar_.VerticalAlignment(VerticalAlignment::Top);
+    root_.Children().Append(title_bar_);
+
+    empty_.Spacing(16);
+    empty_.HorizontalAlignment(HorizontalAlignment::Center);
+    empty_.VerticalAlignment(VerticalAlignment::Center);
+    auto globe = Glyph(L"\uE774", 30);
+    globe.Foreground(style.secondary());
+    globe.Opacity(0.65);
+    empty_.Children().Append(globe);
+    TextBlock headline;
+    headline.Text(L"A little room to explore.");
+    headline.FontSize(17);
+    headline.FontWeight(Windows::UI::Text::FontWeight{500});
+    headline.Foreground(style.primary());
+    empty_.Children().Append(headline);
+    empty_search_ = style.MakeButton(L"Search or enter a URL (Ctrl+T)");
+    empty_search_.Content(box_value(L"Search or enter a URL (Ctrl+T)"));
+    empty_search_.Height(36);
+    empty_search_.Foreground(style.secondary());
+    empty_search_.HorizontalAlignment(HorizontalAlignment::Center);
+    empty_search_.Click([this](auto&&, auto&&) { Perform(Action::kNewTab); });
+    empty_.Children().Append(empty_search_);
+    browsing_.Children().Append(split_board_.Root());
+    browsing_.Children().Append(empty_);
+
+    sidebar_.HorizontalAlignment(HorizontalAlignment::Left);
+    Name(sidebar_, L"Sidebar");
+    sidebar_.Padding({0, 0, appearance::kSidebarDividerWidth, 0});
+    for (int index = 0; index < 5; ++index) {
+      RowDefinition row;
+      row.Height(index == 3 ? GridLength{1, GridUnitType::Star}
+                            : GridLength{0, GridUnitType::Auto});
+      sidebar_.RowDefinitions().Append(row);
+    }
+    header_.Height(appearance::kSidebarHeaderHeight);
+    header_.Margin({6, appearance::kSidebarHeaderTopInset, 6, 0});
+    header_.ColumnDefinitions().Append(ColumnDefinition());
+    ColumnDefinition nav_column;
+    nav_column.Width({0, GridUnitType::Auto});
+    header_.ColumnDefinitions().Append(nav_column);
+    sidebar_toggle_ = style.MakeButton(L"Hide Sidebar", true);
+    sidebar_toggle_.HorizontalAlignment(HorizontalAlignment::Left);
+    sidebar_toggle_.VerticalAlignment(VerticalAlignment::Center);
+    sidebar_toggle_.Content(Glyph(L"\uE89F", 15));
+    sidebar_toggle_.Click([this](auto&&, auto&&) { ToggleSidebar(); });
+    MenuFlyout position;
+    auto add_side = [&](const wchar_t* label, desktop::SidebarPosition side) {
+      MenuFlyoutItem item;
+      item.Text(label);
+      item.Click([this, side](auto&&, auto&&) {
+        if (callbacks_.workspace_action) {
+          callbacks_.workspace_action(
+              callbacks_.context, WorkspaceCommand::kSetSidebarPosition, "",
+              side == desktop::SidebarPosition::kLeft ? L"left" : L"right");
+          return;
+        }
+        store_.SetSidebarPosition(side);
+        CancelReveal();
+        Resize(width_, height_, caption_inset_);
+      });
+      position.Items().Append(item);
+    };
+    add_side(L"Move Sidebar Left", desktop::SidebarPosition::kLeft);
+    add_side(L"Move Sidebar Right", desktop::SidebarPosition::kRight);
+    sidebar_toggle_.ContextFlyout(position);
+    header_.Children().Append(sidebar_toggle_);
+    StackPanel navigation;
+    navigation.Orientation(Orientation::Horizontal);
+    navigation.VerticalAlignment(VerticalAlignment::Center);
+    navigation.Spacing(6.5);
+    back_ = NavigationButton(L"Back", L"\uE72B", Action::kBack);
+    forward_ = NavigationButton(L"Forward", L"\uE72A", Action::kForward);
+    reload_ = NavigationButton(L"Reload", L"\uE72C", Action::kReload);
+    navigation.Children().Append(back_);
+    navigation.Children().Append(forward_);
+    navigation.Children().Append(reload_);
+    Grid::SetColumn(navigation, 1);
+    header_.Children().Append(navigation);
+    sidebar_.Children().Append(header_);
+
+    const auto address_root = address_.Root();
+    address_root.Margin({6, 0, 6, 0});
+    address_.Control().Click(
+        [this](auto&&, auto&&) { Perform(Action::kLocation); });
+    Grid::SetRow(address_root, 1);
+    sidebar_.Children().Append(address_root);
+
+    add_ = style.MakeButton(L"New Tab");
+    add_.Height(36);
+    add_.Foreground(style.secondary());
+    add_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    add_.HorizontalContentAlignment(HorizontalAlignment::Left);
+    add_.Margin({8, 8, 8, 3});
+    StackPanel new_label;
+    new_label.Orientation(Orientation::Horizontal);
+    new_label.Spacing(10);
+    new_label.Children().Append(Glyph(L"\uE710", 15));
+    TextBlock new_text;
+    new_text.Text(L"New Tab");
+    new_label.Children().Append(new_text);
+    add_.Content(new_label);
+    add_.Click([this](auto&&, auto&&) { Perform(Action::kNewTab); });
+    Grid::SetRow(add_, 2);
+    sidebar_.Children().Append(add_);
+
+    const auto tab_root = tabs_.Root();
+    tab_root.Margin({8, 0, 8, 0});
+    Grid::SetRow(tab_root, 3);
+    sidebar_.Children().Append(tab_root);
+    const auto workspace_tabs = spaces_.Root();
+    workspace_tabs.Margin({8, 8, 8, 0});
+    Grid::SetRow(workspace_tabs, 3);
+    sidebar_.Children().Append(workspace_tabs);
+
+    footer_.MinHeight(appearance::kSidebarFooterReservedHeight);
+    if (callbacks_.workspace_action) {
+      footer_.Child(spaces_.Footer());
+    } else {
+      footer_.Child(space_picker_.Control());
+    }
+    Grid::SetRow(footer_, 4);
+    sidebar_.Children().Append(footer_);
+    browsing_.Children().Append(sidebar_);
+
+    divider_.Width(appearance::kSidebarDividerWidth);
+    divider_.Background(style.clear());
+    Name(divider_, L"Sidebar resize divider");
+    browsing_.Children().Append(divider_);
+
+    root_.Children().Append(browsing_);
+    root_.Children().Append(library_.Root());
+    root_.Children().Append(command_bar_.Root());
+    root_.Children().Append(space_editor_.Root());
+
+    const auto recent_key = [this](VirtualKey key,
+                                   VirtualKeyModifiers modifiers,
+                                   RecentTabsAction action) {
+      KeyboardAccelerator shortcut;
+      shortcut.Key(key);
+      shortcut.Modifiers(modifiers);
+      shortcut.Invoked(
+          [this, action](auto&&,
+                         const KeyboardAcceleratorInvokedEventArgs& args) {
+            if (recent_action_ && CanShowRecentTabs()) {
+              args.Handled(true);
+              recent_action_(recent_context_, action, "");
+            }
+          });
+      root_.KeyboardAccelerators().Append(shortcut);
+    };
+    const auto ctrl = VirtualKeyModifiers::Control;
+    recent_key(VirtualKey::Tab, ctrl, RecentTabsAction::kForward);
+    recent_key(VirtualKey::Tab, ctrl | VirtualKeyModifiers::Shift,
+               RecentTabsAction::kBackward);
+    recent_key(static_cast<VirtualKey>(VK_OEM_3), ctrl,
+               RecentTabsAction::kBackward);
+
+    Shortcut(VirtualKey::T, VirtualKeyModifiers::Control, Action::kNewTab);
+    Shortcut(VirtualKey::L, VirtualKeyModifiers::Control, Action::kLocation);
+    Shortcut(VirtualKey::W, VirtualKeyModifiers::Control, Action::kClose);
+    Shortcut(VirtualKey::R, VirtualKeyModifiers::Control, Action::kReload);
+    Shortcut(VirtualKey::S, VirtualKeyModifiers::Control,
+             Action::kToggleSidebar);
+    Shortcut(VirtualKey::F12, VirtualKeyModifiers::None, Action::kDevTools);
+    if (callbacks_.find) {
+      Shortcut(VirtualKey::F, VirtualKeyModifiers::Control, Action::kFind);
+      Shortcut(VirtualKey::G, VirtualKeyModifiers::Control, Action::kFind, 1);
+      Shortcut(VirtualKey::G,
+               VirtualKeyModifiers::Control | VirtualKeyModifiers::Shift,
+               Action::kFind, 2);
+    }
+    if (callbacks_.workspace_action) {
+      const auto control = VirtualKeyModifiers::Control;
+      const auto alt = VirtualKeyModifiers::Menu;
+      KeyboardAccelerator split;
+      split.Key(static_cast<VirtualKey>(VK_OEM_PLUS));
+      split.Modifiers(control | VirtualKeyModifiers::Shift);
+      split.Invoked(
+          [this](auto&&, const KeyboardAcceleratorInvokedEventArgs& args) {
+            if (command_bar_.presented() || unload_prompt_presented_ ||
+                naming_presented_ || editing_presented_)
+              return;
+            callbacks_.workspace_action(
+                callbacks_.context, WorkspaceCommand::kAddTabToSplit, "", L"");
+            args.Handled(true);
+          });
+      root_.KeyboardAccelerators().Append(split);
+      const auto navigation = [this](
+                                  VirtualKey key, VirtualKeyModifiers modifiers,
+                                  SidebarNavigation shortcut, int ordinal = 0) {
+        Shortcut(key, modifiers, Action::kNavigateSidebar,
+                 SidebarNavigationArgument(shortcut, ordinal));
+      };
+      navigation(VirtualKey::Down, control | alt, SidebarNavigation::kNextTab);
+      navigation(VirtualKey::Up, control | alt,
+                 SidebarNavigation::kPreviousTab);
+      navigation(VirtualKey::Right, control | alt,
+                 SidebarNavigation::kNextSpace);
+      navigation(VirtualKey::Left, control | alt,
+                 SidebarNavigation::kPreviousSpace);
+      for (int number = 1; number <= 9; ++number) {
+        const auto key = static_cast<VirtualKey>(
+            static_cast<int>(VirtualKey::Number0) + number);
+        navigation(key, control,
+                   number == 9 ? SidebarNavigation::kLastTab
+                               : SidebarNavigation::kNumberedTab,
+                   number == 9 ? 0 : number);
+        navigation(key, alt, SidebarNavigation::kNumberedSpace, number);
+      }
+    }
+    Update(nullptr, 0, L"Search or Enter URL…", false, false, false, false);
+  }
+
+  Grid Root() const { return root_; }
+  Border TitleBar() const { return title_bar_; }
+  Windows::UI::Color CaptionForeground() const {
+    return background_.caption_foreground();
+  }
+
+  void InstallBackdrop(const Window& window) { background_.Install(window); }
+
+  void ApplyTheme() {
+    background_.Apply(root_, sidebar_, native_);
+    command_bar_.ApplyTheme(background_.command_surface());
+    find_bar_.ApplyTheme(background_.command_surface());
+    downloads_.ApplyTheme(background_.command_surface());
+    space_editor_.ApplyTheme(background_.command_surface(),
+                             root_.RequestedTheme());
+    quick_view_.ApplyTheme(background_.command_surface(),
+                           root_.RequestedTheme());
+    recent_tabs_.ApplyTheme(background_.command_surface(),
+                            root_.RequestedTheme());
+  }
+
+  void BindRecentTabs(void* context, RecentTabsActionCallback action) {
+    recent_context_ = context;
+    recent_action_ = action;
+  }
+
+  void BindSettings(void* context, void (*open)(void*)) {
+    auto show = [context, open] { open(context); };
+    spaces_.BindSettings(show);
+    Microsoft::UI::Xaml::Input::KeyboardAccelerator shortcut;
+    shortcut.Key(static_cast<Windows::System::VirtualKey>(VK_OEM_COMMA));
+    shortcut.Modifiers(Windows::System::VirtualKeyModifiers::Control);
+    shortcut.Invoked([show](auto&&, const auto& args) {
+      show();
+      args.Handled(true);
+    });
+    root_.KeyboardAccelerators().Append(shortcut);
+  }
+
+  bool PrepareSettings() {
+    if (!CanShowRecentTabs() || recent_tabs_.open())
+      return false;
+    downloads_.Close();
+    ResetReveal();
+    return true;
+  }
+
+  void BindArchive(void* context, ArchiveActionCallback action) {
+    library_.Bind(context, action);
+    spaces_.BindArchive(
+        [context, action] { action(context, ArchiveAction::kOpen, L""); });
+  }
+
+  bool OpenArchive() {
+    if (!CanShowRecentTabs() || recent_tabs_.open() || library_.open())
+      return false;
+    downloads_.Close();
+    ResetReveal();
+    browsing_.Visibility(Visibility::Collapsed);
+    library_.Open();
+    LayoutPage();
+    return true;
+  }
+
+  void CloseArchive() {
+    if (!library_.open())
+      return;
+    library_.Close();
+    browsing_.Visibility(Visibility::Visible);
+    LayoutPage();
+    FocusEmptyPage();
+  }
+
+  void UpdateArchive(const ArchiveRowDisplay* rows,
+                     size_t count,
+                     const wchar_t* message,
+                     bool restoring) {
+    library_.Update(rows, count, message, restoring);
+  }
+
+  bool HasPage() const { return has_page_; }
+
+  bool OpenRecentTabs() {
+    if (!CanShowRecentTabs() || !recent_action_ ||
+        !recent_tabs_.Open(root_.XamlRoot(), recent_context_, recent_action_))
+      return false;
+    SetBrowsingInputBlocked(true);
+    return true;
+  }
+
+  void UpdateRecentTabs(const RecentTabDisplay* rows, size_t count) {
+    recent_tabs_.Update(std::span(rows, count));
+  }
+
+  void CloseRecentTabs() {
+    if (!recent_tabs_.open())
+      return;
+    recent_tabs_.Close();
+    SetBrowsingInputBlocked(command_bar_.presented() || editing_presented_ ||
+                            quick_view_.open());
+  }
+
+  void Deactivate() {
+    if (recent_tabs_.open() && recent_action_)
+      recent_action_(recent_context_, RecentTabsAction::kCancel, "");
+    ResetReveal();
+  }
+
+  bool QuickViewViewport(HWND window, RECT& viewport) const {
+    return quick_view_.Viewport(window, viewport);
+  }
+
+  HWND OpenQuickView(void* context,
+                     void (*close)(void*),
+                     const RECT& source,
+                     bool external_actions = false) {
+    if (naming_presented_ || editing_presented_ || unload_prompt_presented_ ||
+        command_bar_.presented() || recent_tabs_.open())
+      return nullptr;
+    downloads_.Close();
+    if (const auto window =
+            quick_view_.Open(context, close, source, external_actions)) {
+      SetBrowsingInputBlocked(true);
+      return window;
+    }
+    return nullptr;
+  }
+
+  void PositionQuickView(const RECT& source) { quick_view_.Position(source); }
+  void SetQuickViewOrigin(const wchar_t* origin) {
+    quick_view_.SetOrigin(origin);
+  }
+  void SetQuickViewPrompt(bool presented) {
+    quick_view_.SetPromptPresented(presented);
+  }
+
+  void BindQuickViewPromotion(void* context, void (*promote)(void*)) {
+    quick_view_.BindPromotion(context, promote);
+  }
+
+  void UpdateQuickViewPromotion(bool ready, const wchar_t* error) {
+    quick_view_.UpdatePromotion(ready, error);
+  }
+
+  void CloseQuickView() {
+    if (quick_view_.open()) {
+      quick_view_.Close();
+      SetBrowsingInputBlocked(command_bar_.presented() || editing_presented_);
+    }
+  }
+
+  bool ShowFind(bool focus) {
+    if (quick_view_.open())
+      return false;
+    space_editor_.Close();
+    downloads_.Close();
+    if (command_bar_.presented())
+      command_bar_.Dismiss(false);
+    ResetReveal();
+    return find_bar_.Show(root_.XamlRoot(), focus);
+  }
+
+  void HideFind() { find_bar_.Hide(); }
+  void UpdateFind(int total, int active) {
+    find_bar_.UpdateCount(total, active);
+  }
+
+  void UpdateDownloads(const DownloadDisplay* rows,
+                       size_t count,
+                       size_t active,
+                       double progress) {
+    downloads_.Update(std::span(rows, count), active, progress);
+  }
+
+  void UpdateSplitRing(double x,
+                       double y,
+                       double width,
+                       double height,
+                       bool visible) {
+    split_board_.Update(x, y, width, height, visible);
+  }
+
+  void Update(const TabDisplay* tabs,
+              size_t count,
+              const wchar_t* address,
+              bool back,
+              bool forward,
+              bool loading,
+              bool has_page) {
+    constexpr std::wstring_view kInsecure = L"Not secure  ·  ";
+    std::wstring_view text(address);
+    const bool insecure = text.starts_with(kInsecure);
+    if (insecure)
+      text.remove_prefix(kInsecure.size());
+    address_.Update(hstring(text), insecure);
+    back_.IsEnabled(back);
+    forward_.IsEnabled(forward);
+    reload_.IsEnabled(has_page);
+    const hstring reload_label(loading ? L"Stop Loading" : L"Reload");
+    Name(reload_, reload_label);
+    ToolTipService::SetToolTip(reload_, box_value(reload_label));
+    reload_.Content(Glyph(loading ? L"\uE711" : L"\uE72C"));
+    if (!spaces_.active())
+      tabs_.Update(tabs, count);
+    has_page_ = has_page;
+    LayoutPage();
+  }
+
+  void UpdateWorkspace(const SidebarRowDisplay* rows, size_t count) {
+    if (!callbacks_.workspace_action)
+      return;
+    const std::span<const SidebarRowDisplay> display(rows, count);
+    spaces_.Update(display);
+    const bool active = spaces_.active();
+    add_.Visibility(active ? Visibility::Collapsed : Visibility::Visible);
+    tabs_.Root().Visibility(active ? Visibility::Collapsed
+                                   : Visibility::Visible);
+    bool layout_changed = false;
+    for (const auto& row : display) {
+      if (row.kind != SidebarRowKind::kSidebar)
+        continue;
+      if (store_.sidebar_visible() != row.selected) {
+        store_.ToggleSidebar();
+        layout_changed = true;
+      }
+      const auto side = row.collapsed ? desktop::SidebarPosition::kRight
+                                      : desktop::SidebarPosition::kLeft;
+      if (store_.sidebar_position() != side) {
+        store_.SetSidebarPosition(side);
+        layout_changed = true;
+      }
+      break;
+    }
+    if (layout_changed) {
+      CancelReveal();
+      Resize(width_, height_, caption_inset_);
+    }
+  }
+
+  void UpdateSplitTabs(const TabDisplay* tabs,
+                       size_t count,
+                       const TabSplitDisplay* groups,
+                       size_t group_count,
+                       void* context,
+                       SplitTabAction action) {
+    tabs_.UpdateSplits(tabs, count, groups, group_count, context, action);
+  }
+
+  void UpdateSpacePicker(const SidebarRowDisplay* rows,
+                         size_t count,
+                         void* context,
+                         SelectSpaceFromPicker select) {
+    space_picker_.Update(std::span<const SidebarRowDisplay>(rows, count),
+                         context, select);
+  }
+
+  void FocusEmptyPage() {
+    if (!has_page_)
+      empty_search_.Focus(FocusState::Programmatic);
+  }
+
+  bool UpdateSpaceStyle(const SpaceStyleDisplay& style) {
+    space_editor_.UpdateSaved(style);
+    return space_editor_.presented() ? false : background_.SetSpaceStyle(style);
+  }
+
+  void ShowWorkspaceStatus(const wchar_t* message) {
+    spaces_.ShowStatus(message);
+  }
+
+  void OpenCommandBar(bool new_tab, const wchar_t* text) {
+    if (quick_view_.open())
+      return;
+    space_editor_.Close();
+    downloads_.Close();
+    CancelReveal();
+    store_.ShowCommandBar(!new_tab, has_page_);
+    command_bar_.Open(text);
+  }
+
+  void RefreshCommandResults() { command_bar_.RefreshResults(); }
+  void UpdateSplitCommandPreview(bool adding,
+                                 double x,
+                                 double y,
+                                 double width,
+                                 double height) {
+    command_bar_.SetAddingSplit(adding);
+    split_board_.Preview(x, y, width, height);
+  }
+  void RepositionCommandScrim() {
+    command_bar_.RepositionScrim();
+    space_editor_.Reposition();
+    quick_view_.Reposition();
+    recent_tabs_.Reposition();
+  }
+
+  void CloseCommandOverlay() {
+    CloseRecentTabs();
+    CloseQuickView();
+    space_editor_.Close(false);
+    command_bar_.Close();
+  }
+
+  void ToggleSidebar() {
+    if (library_.open() || command_bar_.presented() || quick_view_.open() ||
+        recent_tabs_.open())
+      return;
+    downloads_.Close();
+    if (callbacks_.workspace_action) {
+      callbacks_.workspace_action(
+          callbacks_.context, WorkspaceCommand::kSetSidebarVisible, "",
+          store_.sidebar_visible() ? L"false" : L"true");
+    } else {
+      store_.ToggleSidebar();
+    }
+    CancelReveal();
+    Resize(width_, height_, caption_inset_);
+    if (has_page_)
+      Perform(Action::kDismiss);
+    else if (store_.sidebar_visible())
+      address_.Control().Focus(FocusState::Programmatic);
+    else
+      empty_search_.Focus(FocusState::Programmatic);
+  }
+
+  void SetUnloadPromptPresented(bool presented) {
+    if (presented) {
+      space_editor_.Close();
+      downloads_.Close();
+    }
+    unload_prompt_presented_ = presented;
+    LayoutPage();
+  }
+
+  void ResetReveal() {
+    CancelReveal();
+    if (store_.sidebar_revealed()) {
+      store_.SetSidebarRevealed(false);
+      Resize(width_, height_, caption_inset_);
+    }
+  }
+
+  // Track the divider and reveal corridor even while Chromium owns mouse input.
+  void TrackSidebarPointer(double x, double y, bool pressed) {
+    const bool began_press = pressed && !pointer_pressed_;
+    pointer_pressed_ = pressed;
+    if (!callbacks_.clip_page || command_bar_.presented() ||
+        unload_prompt_presented_ || naming_presented_ || editing_presented_)
+      return;
+    const double edge = LeftSidebar() ? x : width_ - x;
+    if (store_.sidebar_visible()) {
+      const double outer = SidebarWidth();
+      const bool over_divider =
+          edge >= outer - appearance::kSidebarDividerWidth && edge < outer &&
+          y >= (native_ ? kCaptionHeight : 0) && y < height_;
+      if (over_divider && began_press) {
+        resizing_ = true;
+        resize_origin_ = edge;
+        resize_start_ = store_.sidebar_width();
+      }
+      if (!pressed)
+        resizing_ = false;
+      divider_.Background(over_divider || resizing_
+                              ? background_.style().divider()
+                              : background_.style().clear());
+      if (resizing_) {
+        store_.SetSidebarWidth(resize_start_ + edge - resize_origin_);
+        Resize(width_, height_, caption_inset_);
+      }
+      return;
+    }
+    const double corridor = store_.sidebar_revealed() ? SidebarWidth() : 8;
+    ScheduleReveal(edge >= -24 && edge < corridor && y >= -8 &&
+                   y < height_ + 8);
+    const auto now = std::chrono::steady_clock::now();
+    if (pending_reveal_ != std::chrono::steady_clock::time_point{} &&
+        now >= pending_reveal_) {
+      pending_reveal_ = {};
+      store_.SetSidebarRevealed(pointer_inside_);
+      Resize(width_, height_, caption_inset_);
+    }
+  }
+
+  void Resize(double width, double height, double caption_inset) {
+    width_ = width;
+    height_ = height;
+    caption_inset_ = caption_inset;
+    const bool left = LeftSidebar();
+    const bool shown = store_.sidebar_visible() || store_.sidebar_revealed();
+    const double sidebar_width = SidebarWidth();
+    sidebar_.Width(sidebar_width);
+    sidebar_.Padding(
+        left ? Thickness{0, 0, appearance::kSidebarDividerWidth, 0}
+             : Thickness{appearance::kSidebarDividerWidth, 0, 0, 0});
+    sidebar_.HorizontalAlignment(left ? HorizontalAlignment::Left
+                                      : HorizontalAlignment::Right);
+    sidebar_.Margin({0, !left && native_ ? double(kCaptionHeight) : 0, 0, 0});
+    sidebar_.Visibility(shown ? Visibility::Visible : Visibility::Collapsed);
+    spaces_.SetLeft(left);
+    downloads_.SetLeft(left);
+    if (!shown)
+      downloads_.Close();
+    const auto label =
+        store_.sidebar_visible() ? L"Hide Sidebar" : L"Show Sidebar";
+    Name(sidebar_toggle_, label);
+    ToolTipService::SetToolTip(sidebar_toggle_, box_value(label));
+    divider_.HorizontalAlignment(left ? HorizontalAlignment::Left
+                                      : HorizontalAlignment::Right);
+    const double divider_position =
+        std::max(0.0, sidebar_width - appearance::kSidebarDividerWidth);
+    divider_.Margin(left ? Thickness{divider_position, 0, 0, 0}
+                         : Thickness{0, native_ ? double(kCaptionHeight) : 0,
+                                     divider_position, 0});
+    divider_.Visibility(store_.sidebar_visible() ? Visibility::Visible
+                                                 : Visibility::Collapsed);
+    command_bar_.Resize(width, height);
+    space_editor_.Layout(width, height, shown ? sidebar_width : 0, left);
+    recent_tabs_.Resize(width, height);
+    LayoutPage();
+  }
+
+  std::vector<FrameworkElement> TitleControls() const {
+    return {sidebar_toggle_, back_, forward_, reload_};
+  }
+
+ private:
+  double SidebarWidth() const {
+    return std::min(store_.sidebar_width(), std::max(0.0, width_ - 160.0)) +
+           appearance::kSidebarDividerWidth;
+  }
+
+  bool LeftSidebar() const {
+    return store_.sidebar_position() == desktop::SidebarPosition::kLeft;
+  }
+
+  void Perform(Action action, size_t index = 0) {
+    callbacks_.action(callbacks_.context, action, index);
+  }
+
+  Button NavigationButton(const wchar_t* title,
+                          const wchar_t* icon,
+                          Action action) {
+    auto button = background_.style().MakeButton(title, true);
+    button.Content(Glyph(icon));
+    button.IsEnabledChanged([](const auto& sender, const auto&) {
+      const auto button = sender.template as<Button>();
+      button.Opacity(button.IsEnabled() ? 1 : 0.42);
+    });
+    button.Click([this, action](auto&&, auto&&) { Perform(action); });
+    return button;
+  }
+
+  void OpenSpaceEditor(const Button& anchor) {
+    if (command_bar_.presented() || unload_prompt_presented_ ||
+        naming_presented_ || quick_view_.open() || recent_tabs_.open())
+      return;
+    downloads_.Close();
+    if (callbacks_.dismiss_find)
+      callbacks_.dismiss_find(callbacks_.context);
+    CancelReveal();
+    space_editor_.Open(anchor);
+  }
+
+  bool CanShowRecentTabs() const {
+    return !command_bar_.presented() && !unload_prompt_presented_ &&
+           !naming_presented_ && !editing_presented_ && !quick_view_.open();
+  }
+
+  void SetBrowsingInputBlocked(bool blocked) {
+    browsing_.IsHitTestVisible(!blocked);
+    using Microsoft::UI::Xaml::Input::KeyboardNavigationMode;
+    browsing_.TabFocusNavigation(blocked ? KeyboardNavigationMode::Cycle
+                                         : KeyboardNavigationMode::Local);
+    Automation::AutomationProperties::SetAccessibilityView(
+        browsing_, blocked ? Automation::Peers::AccessibilityView::Raw
+                           : Automation::Peers::AccessibilityView::Content);
+  }
+
+  void CommandBarVisibilityChanged(bool presented, bool restore_focus) {
+    if (!presented)
+      store_.DismissCommandBar();
+    SetBrowsingInputBlocked(presented || editing_presented_);
+    Resize(width_, height_, caption_inset_);
+    if (!presented) {
+      Perform(Action::kDismiss, restore_focus ? 0 : 1);
+      if (restore_focus && !has_page_) {
+        if (store_.sidebar_visible())
+          address_.Control().Focus(FocusState::Programmatic);
+        else
+          empty_search_.Focus(FocusState::Programmatic);
+      }
+    }
+  }
+
+  void LayoutPage() {
+    const bool left = LeftSidebar();
+    const bool pinned = store_.sidebar_visible();
+    const double inset = pinned ? SidebarWidth() : 0;
+    // Windows reserves the caption-button strip above the browser HWND.
+    const double top = native_ ? kCaptionHeight : 0;
+    library_.Layout(width_, top);
+    find_bar_.Layout(left ? inset : 0, left ? width_ : width_ - inset, height_);
+    empty_.Visibility(has_page_ ? Visibility::Collapsed : Visibility::Visible);
+    empty_.Margin(left ? Thickness{inset, top, 0, 0}
+                       : Thickness{0, top, inset, 0});
+    if (!width_ || !height_)
+      return;
+    const double hidden_edge =
+        !pinned && native_ && store_.sidebar_revealed() ? SidebarWidth() : 0;
+    if (callbacks_.clip_page) {
+      callbacks_.clip_page(callbacks_.context, left ? hidden_edge : 0,
+                           left ? 0 : hidden_edge);
+    }
+    callbacks_.layout(
+        callbacks_.context, static_cast<int>(std::round(left ? inset : 0)),
+        static_cast<int>(std::round(top)),
+        static_cast<int>(std::round(std::max(0.0, width_ - inset))),
+        static_cast<int>(std::round(std::max(0.0, height_ - top))),
+        has_page_ && !library_.open() &&
+            (!command_bar_.presented() || command_bar_.covers_page()) &&
+            !unload_prompt_presented_ && !naming_presented_ &&
+            (!editing_presented_ || editing_covers_page_));
+  }
+
+  void ScheduleReveal(bool reveal) {
+    if (pointer_inside_ == reveal)
+      return;
+    pointer_inside_ = reveal;
+    pending_reveal_ = std::chrono::steady_clock::now() +
+                      std::chrono::milliseconds(reveal ? 100 : 220);
+  }
+
+  void CancelReveal() {
+    pointer_inside_ = false;
+    pending_reveal_ = {};
+  }
+
+  void Shortcut(Windows::System::VirtualKey key,
+                Windows::System::VirtualKeyModifiers modifiers,
+                Action action,
+                size_t argument = 0) {
+    using namespace Microsoft::UI::Xaml::Input;
+    KeyboardAccelerator shortcut;
+    shortcut.Key(key);
+    shortcut.Modifiers(modifiers);
+    shortcut.Invoked(
+        [this, action, argument](
+            auto&&, const KeyboardAcceleratorInvokedEventArgs& args) {
+          if (command_bar_.composing() || unload_prompt_presented_ ||
+              naming_presented_ || editing_presented_ || recent_tabs_.open())
+            return;
+          if (command_bar_.presented() && action == Action::kClose)
+            command_bar_.Dismiss();
+          else if (!command_bar_.presented() || action == Action::kNewTab ||
+                   action == Action::kLocation || action == Action::kFind)
+            Perform(action, action == Action::kClose ? tabs_.SelectedIndex()
+                                                     : argument);
+          args.Handled(true);
+        });
+    root_.KeyboardAccelerators().Append(shortcut);
+  }
+
+  const UiCallbacks& callbacks_;
+  bool native_;
+  bool naming_presented_ = false;
+  bool editing_presented_ = false;
+  bool editing_covers_page_ = false;
+  desktop::AvenStore store_;
+  BrowserBackground background_;
+  Grid root_, browsing_, sidebar_, header_;
+  Border title_bar_, divider_;
+  Border footer_;
+  AddressBar address_;
+  SplitBoard split_board_;
+  TabSidebar tabs_;
+  DownloadViews downloads_;
+  SidebarSpaces spaces_;
+  SpaceEditor space_editor_;
+  SpacePicker space_picker_{background_.style()};
+  QuickView quick_view_;
+  RecentTabs recent_tabs_;
+  LibraryView library_;
+  void* recent_context_ = nullptr;
+  RecentTabsActionCallback recent_action_ = nullptr;
+  CommandBar command_bar_;
+  PageFindBar find_bar_;
+  Button sidebar_toggle_{nullptr}, back_{nullptr}, forward_{nullptr},
+      reload_{nullptr};
+  StackPanel empty_;
+  Button empty_search_{nullptr}, add_{nullptr};
+  std::chrono::steady_clock::time_point pending_reveal_{};
+  double width_ = 0;
+  double height_ = 0;
+  double caption_inset_ = 0;
+  double resize_origin_ = 0;
+  double resize_start_ = 0;
+  bool has_page_ = false;
+  bool unload_prompt_presented_ = false;
+  bool resizing_ = false;
+  bool pointer_inside_ = false;
+  bool pointer_pressed_ = false;
+};
+
+}  // namespace aven::winui
+
+#endif

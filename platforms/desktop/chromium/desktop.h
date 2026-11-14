@@ -1,0 +1,263 @@
+#ifndef AVEN_DESKTOP_DESKTOP_H_
+#define AVEN_DESKTOP_DESKTOP_H_
+
+#include <array>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "aven_desktop/split_frames.h"
+#include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "content/public/browser/web_contents_delegate.h"
+#include "url/gurl.h"
+
+class ChromeBrowserMainExtraParts;
+class Profile;
+class ScopedProfileKeepAlive;
+namespace base {
+class FilePath;
+}
+namespace content {
+class NavigationThrottleRegistry;
+}
+
+namespace aven {
+
+class DesktopDownloadIndex;
+
+enum class Command {
+  kNewTab,
+  kLocation,
+  kCloseTab,
+  kBack,
+  kForward,
+  kReload,
+  kDevTools,
+  kFind,
+  kFindNext,
+  kFindPrevious
+};
+
+struct Destination {
+  GURL url;
+  std::u16string label;
+};
+
+enum class CommandRowType {
+  kProvider,
+  kNavigation,
+  kOpenTab,
+  kClosedTab,
+  kHistory
+};
+
+struct CommandRow {
+  std::u16string title;
+  std::u16string detail;
+  std::u16string action;
+  bool selected;
+  bool enabled;
+  CommandRowType type = CommandRowType::kNavigation;
+};
+
+struct SplitGroup {
+  SplitLayout layout;
+  raw_ptr<content::WebContents> anchor;
+  raw_ptr<content::WebContents> selected;
+  std::vector<raw_ptr<content::WebContents>> pages;
+};
+
+enum class CommandSubmission { kNone, kProvider, kDismiss };
+
+struct SpaceDisplay {
+  std::string id;
+  std::u16string title;
+  std::u16string symbol;
+  bool selected;
+};
+
+struct SpaceBackdropStyle {
+  struct Gradient {
+    std::array<double, 3> hues;
+    double saturation;
+    bool third;
+  };
+
+  std::optional<bool> dark;
+  std::string tint;
+  double opacity;
+  std::optional<Gradient> gradient;
+};
+
+class Desktop : public content::WebContentsDelegate {
+ public:
+  explicit Desktop(Profile* profile);
+  ~Desktop() override;
+
+  virtual bool Show() = 0;
+  void OpenSwiftWorkspace(base::OnceCallback<void(std::string)> ready);
+  void RestoreTabs();
+  Destination Resolve(std::u16string_view input, bool new_tab) const;
+  bool CanRankCommands() const;
+  bool BeginCommandBar(bool new_tab, base::RepeatingClosure update);
+  void EndCommandBar();
+  void EditCommandBar(std::u16string_view query);
+  void MoveCommandSelection(int offset);
+  void ClearCommandProvider();
+  std::u16string CommandProvider() const;
+  bool CommandHistoryUnavailable() const;
+  std::vector<CommandRow> CommandRows() const;
+  CommandSubmission SubmitCommand(std::optional<size_t> row,
+                                  bool provider_only);
+  bool Submit(const GURL& url, bool new_tab);
+  void Select(size_t index);
+  void SelectSidebarPage(base::WeakPtr<content::WebContents> page);
+  std::vector<SpaceDisplay> Spaces() const;
+  std::optional<SpaceBackdropStyle> GetActiveSpaceBackdrop() const;
+  void SelectSpace(std::string id, bool focus_page);
+  bool HandleSpaceShortcut(int key, bool control, bool alt);
+  void CloseTab(size_t index);
+  void CloseSidebarPage(base::WeakPtr<content::WebContents> page);
+  void Run(Command command);
+  bool RequestClose();
+  void FindText(std::u16string_view text, bool forward, bool next);
+  bool DismissFind(bool focus_page);
+  std::optional<SplitGroup> GetActiveSplit() const;
+  std::vector<SplitGroup> GetSplitGroups() const;
+  void SelectFocusedPane(content::WebContents* page);
+
+  content::WebContents* active() const;
+  std::vector<raw_ptr<content::WebContents>> tabs() const;
+
+ protected:
+  virtual void Update() = 0;
+  virtual void OpenCommandBar(bool new_tab) = 0;
+  virtual void CloseWindow() = 0;
+  virtual bool HandlePlatformShortcut(int key, bool shift);
+  virtual bool IsCommandBarOpen() const = 0;
+  virtual bool CanFocusAfterSpaceSwitch() const;
+  virtual void FocusEmptyPage();
+  virtual void SpaceChanged();
+  virtual bool ShowFind(bool focus) = 0;
+  virtual void HideFind() = 0;
+  virtual void UpdateFindCount(int total, int ordinal, bool final) = 0;
+  virtual bool SupportsCommandHistory() const;
+  virtual bool SupportsSplitView() const;
+  virtual bool SupportsSpaceSwitching() const;
+
+ private:
+  class TabState;
+  class SwiftWorkspace;
+  class FindSession;
+  class CommandSession;
+  struct WorkspaceSpace;
+  using WorkspaceReady = base::OnceCallback<void(std::string)>;
+
+  std::optional<std::vector<std::string>> PendingProfiles(
+      const WorkspaceSpace& space) const;
+  void LoadWorkspaceProfiles(std::vector<std::string> pending,
+                             WorkspaceReady ready);
+  void LoadWorkspaceProfile(base::FilePath path,
+                            std::string id,
+                            std::vector<std::string> remaining,
+                            WorkspaceReady ready,
+                            bool safe_path);
+  void WorkspaceProfileLoaded(const base::FilePath& path,
+                              std::string id,
+                              std::vector<std::string> remaining,
+                              WorkspaceReady ready,
+                              Profile* profile);
+  bool CanSwitchSpace() const;
+  void FinishSpaceSwitch(const std::string& id,
+                         bool focus_page,
+                         std::string error);
+  void RestoreSpace(const WorkspaceSpace& space, bool focus_page);
+  bool InActiveSpace(content::WebContents* page) const;
+  Profile* LoadedProfile(const std::string& id) const;
+  Profile* NewTabProfile() const;
+  const std::string* ProfileID(content::WebContents* page) const;
+  void Add(std::unique_ptr<content::WebContents> page,
+           bool activate,
+           std::string id = {},
+           std::string space_id = {});
+  content::WebContents* CreateTab(const GURL& url, bool activate);
+  void FocusActive(bool focus_page = true);
+  bool SelectPage(content::WebContents* page);
+  void RequestTabClose(content::WebContents* page);
+  void Remove(base::WeakPtr<content::WebContents> page);
+  void RestoreTab(const std::string& id,
+                  const std::string& space_id,
+                  const std::string& profile_id,
+                  const GURL& url,
+                  const std::u16string& title,
+                  bool selected);
+  bool CanNavigate(const GURL& url, content::WebContents* page) const;
+  bool CommitTabClose(content::WebContents* page);
+  void SaveTab(content::WebContents* page);
+  void CheckWindowClose();
+
+  content::WebContents* OpenURLFromTab(
+      content::WebContents* source,
+      const content::OpenURLParams& params,
+      base::OnceCallback<void(content::NavigationHandle&)> callback) override;
+
+  void NavigationStateChanged(content::WebContents*,
+                              content::InvalidateTypes) override;
+  void LoadingStateChanged(content::WebContents*, bool) override;
+  bool IsContentsActive(content::WebContents*) override;
+  void ActivateContents(content::WebContents* page) override;
+  content::JavaScriptDialogManager* GetJavaScriptDialogManager(
+      content::WebContents*) override;
+  content::WebContents* AddNewContents(content::WebContents*,
+                                       std::unique_ptr<content::WebContents>,
+                                       const GURL&,
+                                       WindowOpenDisposition,
+                                       const blink::mojom::WindowFeatures&,
+                                       bool,
+                                       bool*) override;
+  void CloseContents(content::WebContents*) override;
+  void BeforeUnloadFired(content::WebContents*, bool, bool*) override;
+  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
+      content::WebContents*,
+      const input::NativeWebKeyboardEvent&) override;
+
+  raw_ptr<Profile> profile_;
+  struct LoadedContext {
+    raw_ptr<Profile> profile;
+    std::unique_ptr<ScopedProfileKeepAlive> keep_alive;
+  };
+  std::map<std::string, LoadedContext> workspace_profiles_;
+  std::unique_ptr<DesktopDownloadIndex> download_index_;
+  std::string active_space_id_;
+  std::string space_profile_id_;
+  std::unique_ptr<SwiftWorkspace> swift_workspace_;
+  std::unique_ptr<CommandSession> command_;
+  std::unique_ptr<FindSession> find_;
+  std::u16string find_query_;
+  std::vector<std::unique_ptr<content::WebContents>> tabs_;
+  raw_ptr<content::WebContents> active_ = nullptr;
+  enum class TabClosePhase { kChecking, kUnloading };
+  std::map<content::WebContents*, TabClosePhase> tab_closes_;
+  std::vector<raw_ptr<content::WebContents>> close_checks_;
+  raw_ptr<content::WebContents> checking_page_ = nullptr;
+  bool closing_ = false;
+  bool unloading_ = false;
+  bool switching_space_ = false;
+  bool space_switch_canceled_ = false;
+  base::WeakPtrFactory<Desktop> weak_{this};
+};
+
+std::unique_ptr<Desktop> CreateWindow(Profile* profile,
+                                      base::OnceClosure closed);
+std::unique_ptr<ChromeBrowserMainExtraParts> CreateDesktopParts();
+void AddDesktopNavigationThrottle(
+    content::NavigationThrottleRegistry& registry);
+
+}  // namespace aven
+
+#endif  // AVEN_DESKTOP_DESKTOP_H_

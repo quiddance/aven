@@ -1,0 +1,3194 @@
+#include <windows.h>
+#include <commctrl.h>
+#include <shlobj.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "../chromium/ui_bridge.h"
+#include "include/base/cef_bind.h"
+#include "include/base/cef_callback.h"
+#include "include/cef_app.h"
+#include "include/cef_client.h"
+#include "include/cef_command_line.h"
+#include "include/cef_download_handler.h"
+#include "include/cef_find_handler.h"
+#include "include/cef_focus_handler.h"
+#include "include/cef_input_handler.h"
+#include "include/cef_jsdialog_handler.h"
+#include "include/cef_parser.h"
+#include "include/cef_request_handler.h"
+#include "include/cef_sandbox_win.h"
+#include "include/cef_task.h"
+#include "include/cef_version_info.h"
+#include "include/wrapper/cef_closure_task.h"
+#include "appearance.h"
+#include "aven_store.h"
+#include "navigation.h"
+#if defined(AVEN_CORE_BRIDGE)
+#include "download_path.h"
+#include "downloads.h"
+#include "profile_contexts.h"
+#include "../../desktop/prototype/split_geometry.h"
+#include "workspace.h"
+#endif
+
+namespace {
+
+using aven::Action;
+using RunApplication = int (*)(void (*)(void*), void*);
+#if defined(AVEN_CORE_BRIDGE)
+using aven::desktop::BrowserPreference;
+using aven::desktop::NavigationProfileDecision;
+using aven::desktop::ProfileContexts;
+using aven::desktop::Workspace;
+using aven::desktop::WorkspaceAction;
+using aven::desktop::WorkspaceRow;
+using aven::desktop::WorkspaceRowKind;
+constexpr int kSplitRingDips = 4;
+constexpr int kSplitAccentDips = 2;
+constexpr int kQuickViewHeaderDips = 24;
+
+std::wstring FormatArchiveDate(double seconds) {
+  if (!std::isfinite(seconds) || seconds < -11644473600.0 ||
+      seconds > 253402300799.0) {
+    return {};
+  }
+  constexpr int64_t kEpochDifference = 11644473600LL;
+  const uint64_t ticks =
+      (static_cast<int64_t>(seconds) + kEpochDifference) * 10000000ULL;
+  const FILETIME utc{static_cast<DWORD>(ticks),
+                     static_cast<DWORD>(ticks >> 32)};
+  FILETIME local{};
+  SYSTEMTIME date{};
+  wchar_t text[96];
+  if (!FileTimeToLocalFileTime(&utc, &local) ||
+      !FileTimeToSystemTime(&local, &date) ||
+      !GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &date, nullptr,
+                       text, std::size(text), nullptr)) {
+    return {};
+  }
+  return text;
+}
+
+std::string NewPageInstanceID() {
+  GUID id{};
+  if (FAILED(CoCreateGuid(&id)))
+    return {};
+  wchar_t text[39];
+  if (!StringFromGUID2(id, text, std::size(text)))
+    return {};
+  return CefString(std::wstring(text + 1, 36)).ToString();
+}
+
+#endif
+
+bool RendererAccessibilityForced() {
+  const auto command = CefCommandLine::GetGlobalCommandLine();
+  return !command->HasSwitch("disable-renderer-accessibility") &&
+         command->HasSwitch("force-renderer-accessibility");
+}
+
+class BrowserApartment {
+ public:
+  BrowserApartment()
+      : result_(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)) {}
+  ~BrowserApartment() {
+    if (SUCCEEDED(result_))
+      CoUninitialize();
+  }
+  HRESULT result() const { return result_; }
+
+ private:
+  HRESULT result_;
+};
+
+class BrowserShell : public CefClient,
+                     public CefDisplayHandler,
+                     public CefDownloadHandler,
+                     public CefFindHandler,
+                     public CefFocusHandler,
+                     public CefInputHandler,
+                     public CefJSDialogHandler,
+                     public CefKeyboardHandler,
+                     public CefLifeSpanHandler,
+                     public CefLoadHandler,
+                     public CefRequestHandler {
+ public:
+#if defined(AVEN_CORE_BRIDGE)
+  BrowserShell(const aven::UiApi& ui,
+               Workspace workspace,
+               std::filesystem::path profile_root,
+               std::string default_profile_id,
+               aven::SplitCommandPreview split_command_preview,
+               const aven::QuickViewApi* quick_view_api,
+               const aven::QuickViewPromotionApi* quick_view_promotion_api,
+               const aven::QuickViewRailApi* quick_view_rail_api,
+               const aven::RecentTabsApi* recent_tabs_api,
+               const aven::SettingsApi* settings_api,
+               const aven::ArchiveApi* archive_api)
+      : ui_(ui),
+        workspace_(std::move(workspace)),
+        data_root_(std::move(profile_root)),
+        profiles_(data_root_),
+        default_profile_id_(std::move(default_profile_id)),
+        split_command_preview_(split_command_preview),
+        quick_view_api_(quick_view_api),
+        quick_view_promotion_api_(quick_view_promotion_api),
+        quick_view_rail_api_(quick_view_rail_api),
+        recent_tabs_api_(recent_tabs_api),
+        settings_api_(settings_api),
+        archive_api_(archive_api) {}
+#else
+  explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
+#endif
+
+  bool Open() {
+    window_ = ui_.open({
+        this,
+        [](void* ctx, Action action, size_t index) {
+          static_cast<BrowserShell*>(ctx)->Run(action, index);
+        },
+        [](void* ctx, const wchar_t* text, bool* valid) {
+          return static_cast<BrowserShell*>(ctx)->Resolve(text, valid);
+        },
+        [](void* ctx) { static_cast<BrowserShell*>(ctx)->Submit(); },
+        [](void* ctx, int x, int y, int width, int height, bool show) {
+          auto& self = *static_cast<BrowserShell*>(ctx);
+          self.bounds_ = CefRect(x, y, width, height);
+          self.show_page_ = show;
+          self.Layout();
+        },
+        [](void* ctx) {
+          auto& self = *static_cast<BrowserShell*>(ctx);
+          self.window_ = nullptr;
+          self.StopPump();
+        },
+        [](void* ctx, double leading, double trailing) {
+          auto& self = *static_cast<BrowserShell*>(ctx);
+          self.leading_clip_ = leading;
+          self.trailing_clip_ = trailing;
+        },
+#if defined(AVEN_CORE_BRIDGE)
+        [](void* ctx, aven::WorkspaceCommand action, const char* id,
+           const wchar_t* value) {
+          static_cast<BrowserShell*>(ctx)->RunWorkspace(action, id, value);
+        },
+        [](void* ctx, const wchar_t* text, int move, bool clear_provider,
+           void* sink, aven::CommandResults results) {
+          static_cast<BrowserShell*>(ctx)->CommandResults(
+              text, move, clear_provider, sink, results);
+        },
+        [](void* ctx, size_t index, bool use_index, bool provider_only) {
+          return static_cast<BrowserShell*>(ctx)->SubmitCommand(
+              use_index ? std::optional(index) : std::nullopt, provider_only);
+        },
+        [](void* ctx, const aven::SpaceStyleDisplay& style) {
+          return static_cast<BrowserShell*>(ctx)->EditSpaceStyle(style);
+        },
+        [](void* ctx, const wchar_t* query, bool forward, bool next) {
+          static_cast<BrowserShell*>(ctx)->FindInPage(query, forward, next);
+        },
+        [](void* ctx) { static_cast<BrowserShell*>(ctx)->DismissFind(true); },
+        [](void* ctx, aven::DownloadAction action, uint64_t id) {
+          static_cast<BrowserShell*>(ctx)->RunDownloadAction(action, id);
+        },
+#endif
+    });
+#if defined(AVEN_CORE_BRIDGE)
+    if (window_ && quick_view_api_ && quick_view_promotion_api_) {
+      quick_view_promotion_api_->bind(this, [](void* context) {
+        static_cast<BrowserShell*>(context)->QueueQuickViewPromotion();
+      });
+    }
+    if (window_ && recent_tabs_api_) {
+      recent_tabs_api_->bind(
+          this,
+          [](void* context, aven::RecentTabsAction action, const char* id) {
+            static_cast<BrowserShell*>(context)->RunRecentTabs(action, id);
+          });
+    }
+    if (window_ && settings_api_) {
+      settings_api_->bind(this, [](void* context) {
+        static_cast<BrowserShell*>(context)->ShowSettings();
+      });
+    }
+    if (window_ && archive_api_) {
+      archive_api_->bind(this, [](void* context, aven::ArchiveAction action,
+                                  const wchar_t* value) {
+        static_cast<BrowserShell*>(context)->RunArchive(action, value);
+      });
+    }
+#endif
+    return window_ != nullptr;
+  }
+
+  void StartBrowsing() {
+    initialized_ = true;
+#if defined(AVEN_CORE_BRIDGE)
+    profiles_.SetDefault(default_profile_id_);
+#endif
+    // shortcut: poll the CEF loop for this preview, schedule its wakeups in the
+    // integrated build.
+    active_shell_ = this;
+    timer_ = SetTimer(nullptr, 0, 10, [](HWND, UINT, UINT_PTR, DWORD) {
+      auto* shell = active_shell_;
+      if (!shell || shell->pumping_)
+        return;
+      shell->pumping_ = true;
+      CefDoMessageLoopWork();
+      shell->pumping_ = false;
+#if defined(AVEN_CORE_BRIDGE)
+      shell->ObserveRecentModifiers();
+#endif
+      if (shell->close_pending_)
+        shell->CloseWindow();
+    });
+    std::vector<CefString> arguments;
+    CefCommandLine::GetGlobalCommandLine()->GetArguments(arguments);
+    const auto initial = arguments.empty()
+                             ? std::string{}
+                             : aven::Resolve(arguments.front().ToString()).url;
+    if (!initial.empty())
+      Add(initial);
+#if defined(AVEN_CORE_BRIDGE)
+    else
+      RestoreSelection();
+#endif
+  }
+
+  void StopPump() {
+    if (timer_) {
+      KillTimer(nullptr, timer_);
+      timer_ = 0;
+    }
+    if (active_shell_ == this)
+      active_shell_ = nullptr;
+  }
+
+  void StopBrowsing() {
+    StopPump();
+    if (!initialized_)
+      return;
+    initialized_ = false;
+#if defined(AVEN_CORE_BRIDGE)
+    downloads_.clear();
+    profiles_.Clear();
+    recent_tabs_.reset();
+    if (!quick_view_.id.empty()) {
+      workspace_.DiscardQuickView(quick_view_.id, quick_view_.instance);
+      quick_view_ = {};
+    }
+#endif
+    CefShutdown();
+  }
+
+  CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
+  CefRefPtr<CefJSDialogHandler> GetJSDialogHandler() override { return this; }
+  CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
+  CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
+  CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
+#if defined(AVEN_CORE_BRIDGE)
+  CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return this; }
+  CefRefPtr<CefInputHandler> GetInputHandler() override {
+    return quick_view_api_ || recent_tabs_api_ ? this : nullptr;
+  }
+
+  bool CanDownload(CefRefPtr<CefBrowser> browser,
+                   const CefString& url,
+                   const CefString&) override {
+    if (!window_ || window_close_browser_ || !browser)
+      return false;
+    const auto* tab = Find(browser);
+    const auto profile =
+        profiles_.ProfileFor(browser->GetHost()->GetRequestContext());
+    const auto address = aven::ValidateHttpURL(url.ToString());
+    return tab && profile == tab->identity.profile && !address.empty() &&
+           AllowNavigation(address, *profile, tab->identity.tab, false);
+  }
+
+  bool OnBeforeDownload(
+      CefRefPtr<CefBrowser> browser,
+      CefRefPtr<CefDownloadItem> item,
+      const CefString& suggested_name,
+      CefRefPtr<CefBeforeDownloadCallback> callback) override {
+    if (!item->IsValid() || !CanDownload(browser, item->GetURL(), {}))
+      return true;
+    const auto key = DownloadIdentity(browser, item->GetId());
+    if (!key || downloads_.contains(*key))
+      return true;
+    const auto target =
+        aven::windows::NewDownloadPath(data_root_, suggested_name.ToWString());
+    const auto id = ++next_download_id_;
+    const auto name = target
+                          ? CefString(target->filename().wstring()).ToString()
+                          : "Download could not be saved";
+    const auto path = target ? CefString(target->wstring()).ToString() : "";
+    const auto source = item->GetURL().ToString();
+    const auto mime = item->GetMimeType().ToString();
+    if (!download_records_.Update(
+            {id, key->first, name, path, source, mime,
+             target ? AVEN_DOWNLOAD_RUNNING : AVEN_DOWNLOAD_INTERRUPTED})) {
+      return true;
+    }
+    downloads_.emplace(*key,
+                       NativeDownload{id, browser->GetIdentifier(), nullptr});
+    UpdateDownloads(key->first);
+    if (target)
+      callback->Continue(target->wstring(), false);
+    return true;
+  }
+
+  void OnDownloadUpdated(CefRefPtr<CefBrowser> browser,
+                         CefRefPtr<CefDownloadItem> item,
+                         CefRefPtr<CefDownloadItemCallback> callback) override {
+    if (!window_ || !item->IsValid())
+      return;
+    const auto key = DownloadIdentity(browser, item->GetId());
+    if (!key)
+      return;
+    const auto found = downloads_.find(*key);
+    if (found == downloads_.end())
+      return;
+    auto& transfer = found->second;
+    const auto state = item->IsComplete()      ? AVEN_DOWNLOAD_COMPLETE
+                       : item->IsCanceled()    ? AVEN_DOWNLOAD_CANCELLED
+                       : item->IsInterrupted() ? AVEN_DOWNLOAD_INTERRUPTED
+                                               : AVEN_DOWNLOAD_RUNNING;
+    const auto reason = item->GetInterruptReason();
+    const bool blocked =
+        reason == CEF_DOWNLOAD_INTERRUPT_REASON_FILE_VIRUS_INFECTED ||
+        reason == CEF_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED ||
+        reason == CEF_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED;
+    const bool running = state == AVEN_DOWNLOAD_RUNNING && !blocked;
+    if (download_records_.Update({transfer.id,
+                                  key->first,
+                                  {},
+                                  {},
+                                  {},
+                                  {},
+                                  state,
+                                  item->GetReceivedBytes(),
+                                  item->GetTotalBytes(),
+                                  item->GetCurrentSpeed(),
+                                  item->IsPaused(),
+                                  false,
+                                  blocked})) {
+      transfer.callback = running ? callback : nullptr;
+      transfer.detached = false;
+      UpdateDownloads(key->first);
+    }
+  }
+
+  CefRefPtr<CefFindHandler> GetFindHandler() override { return this; }
+  CefRefPtr<CefFocusHandler> GetFocusHandler() override { return this; }
+
+  bool OnSetFocus(CefRefPtr<CefBrowser> browser, FocusSource source) override {
+    if (recent_tabs_ || archive_open_)
+      return true;
+    if (!quick_view_.id.empty())
+      return !IsQuickView(browser);
+    return source == FOCUS_SOURCE_NAVIGATION &&
+           (!Current() || !browser->IsSame(Current()));
+  }
+
+  void OnGotFocus(CefRefPtr<CefBrowser> browser) override {
+    if (!quick_view_.id.empty() || recent_tabs_ || archive_open_)
+      return;
+    const auto* tab = Find(browser);
+    if (!tab || tab->identity.tab == selected_workspace_tab_ ||
+        !IsActiveSplitPane(tab->identity.tab))
+      return;
+    CefPostTask(TID_UI, base::BindOnce(&BrowserShell::ConfirmPaneFocus,
+                                       CefRefPtr<BrowserShell>(this), browser));
+  }
+
+  void OnFindResult(CefRefPtr<CefBrowser> browser,
+                    int request,
+                    int count,
+                    const CefRect&,
+                    int active,
+                    bool final_update) override {
+    if (!find_browser_ || !browser->IsSame(find_browser_) ||
+        find_query_.empty() || request < find_request_)
+      return;
+    find_request_ = request;
+    if (count >= 0)
+      find_count_ = count;
+    if (active >= 0)
+      find_active_ = active;
+    if (final_update || count >= 0 || active >= 0)
+      ui_.find_result(find_count_, find_active_);
+    if (final_update && find_seek_pending_) {
+      find_seek_pending_ = false;
+      if (find_count_ > 0 && find_active_ == 0)
+        find_browser_->GetHost()->Find(find_query_, find_forward_, false, true);
+    }
+  }
+
+  CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
+
+  bool OnPreMouseEvent(CefRefPtr<CefBrowser> browser,
+                       const CefMouseInputEvent& event) override {
+    if (recent_tabs_)
+      return true;
+    if (!quick_view_.id.empty())
+      return !IsQuickView(browser);
+    if (event.type == CEF_MOUSE_EVENT_MOVE)
+      return false;
+    constexpr uint32_t kModifiers =
+        CEF_EVENTFLAG_SHIFT_DOWN | CEF_EVENTFLAG_CONTROL_DOWN |
+        CEF_EVENTFLAG_ALT_DOWN | CEF_EVENTFLAG_COMMAND_DOWN |
+        CEF_EVENTFLAG_ALTGR_DOWN;
+    const auto current = Current();
+    const auto frame = browser->GetFocusedFrame();
+    if (!current || !browser->IsSame(current) || !frame || !frame->IsMain() ||
+        event.button != CEF_MOUSE_BUTTON_LEFT ||
+        event.pointer_type != CEF_POINTER_TYPE_MOUSE ||
+        (event.modifiers & kModifiers) != CEF_EVENTFLAG_SHIFT_DOWN ||
+        window_close_browser_ || store_.command_bar_presented()) {
+      quick_view_click_.reset();
+      return false;
+    }
+    const auto browser_id = browser->GetIdentifier();
+    const auto frame_id = frame->GetIdentifier().ToString();
+    const auto now = std::chrono::steady_clock::now();
+    if (event.type == CEF_MOUSE_EVENT_DOWN) {
+      quick_view_click_ =
+          QuickViewClick{browser_id, frame_id, now, event.x, event.y};
+    } else if (event.type == CEF_MOUSE_EVENT_UP && quick_view_click_ &&
+               quick_view_click_->browser_id == browser_id &&
+               quick_view_click_->frame_id == frame_id &&
+               std::hypot(event.x - quick_view_click_->x,
+                          event.y - quick_view_click_->y) <= 2.0) {
+      quick_view_click_->at = now;
+      quick_view_click_->released = true;
+    } else {
+      quick_view_click_.reset();
+    }
+    return false;
+  }
+
+  bool OnPreKeyboardEvent(CefRefPtr<CefBrowser> browser,
+                          const CefKeyboardInputEvent& event,
+                          const CefInputEventContext&,
+                          bool*) override {
+    if (event.type != CEF_KEY_EVENT_RAWKEYDOWN)
+      return false;
+    quick_view_click_.reset();
+    if (recent_tabs_api_ && HandleRecentKey(event))
+      return true;
+    if (quick_view_.id.empty())
+      return false;
+    if (!IsQuickView(browser))
+      return true;
+    const auto modifiers =
+        event.modifiers & (CEF_EVENTFLAG_SHIFT_DOWN |
+                           CEF_EVENTFLAG_CONTROL_DOWN | CEF_EVENTFLAG_ALT_DOWN);
+    if (event.windows_key_code == VK_ESCAPE ||
+        (event.windows_key_code == 'W' &&
+         modifiers == CEF_EVENTFLAG_CONTROL_DOWN)) {
+      if (!(event.modifiers & CEF_EVENTFLAG_IS_REPEAT))
+        RequestQuickViewClose();
+      return true;
+    }
+    return false;
+  }
+
+  bool OnOpenURLFromTab(CefRefPtr<CefBrowser> browser,
+                        CefRefPtr<CefFrame> frame,
+                        const CefString& url,
+                        cef_window_open_disposition_t disposition,
+                        bool user_gesture) override {
+    if (IsQuickView(browser))
+      return disposition != CEF_WOD_CURRENT_TAB;
+    return MaybeOpenQuickView(browser, frame, url, disposition, user_gesture);
+  }
+
+  bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser,
+                      CefRefPtr<CefFrame> frame,
+                      CefRefPtr<CefRequest> request,
+                      bool,
+                      bool) override {
+    if (!frame->IsMain())
+      return false;
+    if (IsQuickView(browser)) {
+      if (!AllowQuickViewNavigation(browser, request->GetURL().ToString()))
+        return true;
+      quick_view_.loaded_url.clear();
+      UpdateQuickViewPromotion();
+      return false;
+    }
+    if (archive_staged_browser_ == browser->GetIdentifier())
+      return request->GetURL() != "about:blank";
+    const auto* tab = Find(browser);
+    const auto* identity = tab ? &tab->identity : &opening_identity_;
+    if (identity->tab.empty())
+      return true;
+    const auto context = profiles_.Find(identity->profile);
+    return !context ||
+           !context->IsSame(browser->GetHost()->GetRequestContext()) ||
+           !AllowNavigation(request->GetURL().ToString(), identity->profile,
+                            identity->tab,
+                            identity->tab == selected_workspace_tab_);
+  }
+
+  bool OnBeforePopup(CefRefPtr<CefBrowser> browser,
+                     CefRefPtr<CefFrame> frame,
+                     int,
+                     const CefString& target_url,
+                     const CefString&,
+                     cef_window_open_disposition_t disposition,
+                     bool user_gesture,
+                     const CefPopupFeatures&,
+                     CefWindowInfo&,
+                     CefRefPtr<CefClient>&,
+                     CefBrowserSettings&,
+                     CefRefPtr<CefDictionaryValue>&,
+                     bool*) override {
+    if (IsQuickView(browser) || MaybeOpenQuickView(browser, frame, target_url,
+                                                   disposition, user_gesture)) {
+      return true;
+    }
+    const auto* source = Find(browser);
+    const auto url = aven::ValidateHttpURL(target_url.ToString());
+    if (user_gesture && source &&
+        source->identity.tab == selected_workspace_tab_ && !url.empty() &&
+        !window_close_browser_) {
+      CefPostTask(TID_UI, base::BindOnce(&BrowserShell::OpenPopupTab,
+                                         CefRefPtr<BrowserShell>(this),
+                                         source->identity, url));
+    }
+    return true;
+  }
+#endif
+
+  void OnTitleChange(CefRefPtr<CefBrowser> browser,
+                     const CefString& title) override {
+#if defined(AVEN_CORE_BRIDGE)
+    if (IsQuickView(browser)) {
+      quick_view_.title = title.ToString();
+      return;
+    }
+#endif
+    if (auto* tab = Find(browser)) {
+      tab->title = title.ToWString();
+#if defined(AVEN_CORE_BRIDGE)
+      SavePage(*tab);
+#endif
+      Update();
+    }
+  }
+
+  void OnAddressChange(CefRefPtr<CefBrowser> browser,
+                       CefRefPtr<CefFrame> frame,
+                       const CefString& url) override {
+#if defined(AVEN_CORE_BRIDGE)
+    if (IsQuickView(browser) && frame->IsMain()) {
+      UpdateQuickViewOrigin(url);
+      return;
+    }
+#endif
+    if (frame->IsMain()) {
+      if (auto* tab = Find(browser)) {
+        tab->url = url;
+#if defined(AVEN_CORE_BRIDGE)
+        SavePage(*tab);
+#endif
+        Update();
+      }
+    }
+  }
+
+  void OnLoadingStateChange(CefRefPtr<CefBrowser> browser,
+                            bool loading,
+                            bool,
+                            bool) override {
+#if defined(AVEN_CORE_BRIDGE)
+    if (IsQuickView(browser)) {
+      if (loading)
+        quick_view_.title.clear();
+      UpdateQuickViewPromotion();
+      return;
+    }
+#else
+    static_cast<void>(browser);
+    static_cast<void>(loading);
+#endif
+    Update();
+  }
+
+#if defined(AVEN_CORE_BRIDGE)
+  void OnLoadEnd(CefRefPtr<CefBrowser> browser,
+                 CefRefPtr<CefFrame> frame,
+                 int status) override {
+    if (IsQuickView(browser) && frame->IsMain()) {
+      quick_view_.loaded_url =
+          status > 0 ? aven::ValidateHttpURL(frame->GetURL().ToString())
+                     : std::string();
+      UpdateQuickViewPromotion();
+    }
+  }
+
+  void OnLoadError(CefRefPtr<CefBrowser> browser,
+                   CefRefPtr<CefFrame> frame,
+                   ErrorCode,
+                   const CefString&,
+                   const CefString&) override {
+    if (IsQuickView(browser) && frame->IsMain()) {
+      quick_view_.loaded_url.clear();
+      UpdateQuickViewPromotion();
+    }
+  }
+#endif
+
+  bool OnPreKeyEvent(CefRefPtr<CefBrowser> browser,
+                     const CefKeyEvent& event,
+                     CefEventHandle,
+                     bool*) override {
+    const auto current = Current();
+    if (!current || !browser->IsSame(current) ||
+        event.type != KEYEVENT_RAWKEYDOWN)
+      return false;
+#if defined(AVEN_CORE_BRIDGE)
+    if (event.windows_key_code == VK_ESCAPE && find_browser_) {
+      DismissFind(true);
+      return true;
+    }
+    if (event.windows_key_code == 'G' &&
+        (event.modifiers & EVENTFLAG_CONTROL_DOWN) &&
+        !(event.modifiers & EVENTFLAG_ALT_DOWN)) {
+      Run(Action::kFind, event.modifiers & EVENTFLAG_SHIFT_DOWN ? 2 : 1);
+      return true;
+    }
+#endif
+    if (event.windows_key_code == VK_F12) {
+      Run(Action::kDevTools, store_.selected_tab_index());
+      return true;
+    }
+#if defined(AVEN_CORE_BRIDGE)
+    const auto modifiers =
+        event.modifiers &
+        (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN | EVENTFLAG_SHIFT_DOWN);
+    const int key = event.windows_key_code;
+    using aven::SidebarNavigation;
+    if (key == VK_OEM_COMMA && modifiers == EVENTFLAG_CONTROL_DOWN &&
+        settings_api_) {
+      ShowSettings();
+      return true;
+    }
+    if (key == VK_OEM_PLUS &&
+        modifiers == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN)) {
+      return OpenSplitCommand();
+    }
+    if (modifiers == (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN)) {
+      std::optional<SidebarNavigation> shortcut;
+      switch (key) {
+        case VK_DOWN:
+          shortcut = SidebarNavigation::kNextTab;
+          break;
+        case VK_UP:
+          shortcut = SidebarNavigation::kPreviousTab;
+          break;
+        case VK_RIGHT:
+          shortcut = SidebarNavigation::kNextSpace;
+          break;
+        case VK_LEFT:
+          shortcut = SidebarNavigation::kPreviousSpace;
+          break;
+      }
+      if (shortcut) {
+        Run(Action::kNavigateSidebar,
+            aven::SidebarNavigationArgument(*shortcut));
+        return true;
+      }
+    }
+    if (key >= '1' && key <= '9' &&
+        (modifiers == EVENTFLAG_CONTROL_DOWN ||
+         modifiers == EVENTFLAG_ALT_DOWN)) {
+      const auto shortcut = modifiers == EVENTFLAG_ALT_DOWN
+                                ? SidebarNavigation::kNumberedSpace
+                            : key == '9' ? SidebarNavigation::kLastTab
+                                         : SidebarNavigation::kNumberedTab;
+      Run(Action::kNavigateSidebar,
+          aven::SidebarNavigationArgument(
+              shortcut,
+              shortcut == SidebarNavigation::kLastTab ? 0 : key - '0'));
+      return true;
+    }
+#endif
+    if ((event.modifiers & (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN |
+                            EVENTFLAG_SHIFT_DOWN)) != EVENTFLAG_CONTROL_DOWN)
+      return false;
+    switch (event.windows_key_code) {
+      case 'L':
+        Run(Action::kLocation, store_.selected_tab_index());
+        return true;
+      case 'T':
+        Run(Action::kNewTab, store_.selected_tab_index());
+        return true;
+      case 'W':
+        Run(Action::kClose, store_.selected_tab_index());
+        return true;
+      case 'R':
+        Run(Action::kReload, store_.selected_tab_index());
+        return true;
+#if defined(AVEN_CORE_BRIDGE)
+      case 'F':
+        Run(Action::kFind, 0);
+        return true;
+#endif
+      case 'S':
+        Run(Action::kToggleSidebar, store_.selected_tab_index());
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  bool DoClose(CefRefPtr<CefBrowser> browser) override {
+    if (!Find(browser)
+#if defined(AVEN_CORE_BRIDGE)
+        && !IsQuickView(browser)
+#endif
+    )
+      return false;
+    CefPostTask(TID_UI,
+                base::BindOnce(
+                    [](CefRefPtr<CefBrowser> closing) {
+                      if (closing->IsValid())
+                        DestroyWindow(closing->GetHost()->GetWindowHandle());
+                    },
+                    browser));
+    return true;
+  }
+
+  bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser> browser,
+                            const CefString&,
+                            bool is_reload,
+                            CefRefPtr<CefJSDialogCallback> callback) override {
+    const int browser_id = browser->GetIdentifier();
+#if defined(AVEN_CORE_BRIDGE)
+    if (recent_tabs_ && recent_closing_browser_ == browser_id) {
+      if (pending_unload_browser_) {
+        callback->Continue(false, {});
+        return true;
+      }
+      pending_unload_browser_ = browser_id;
+      recent_tabs_api_->close();
+      auto* request = new UnloadRequest{CefRefPtr<BrowserShell>(this),
+                                        std::move(callback), browser_id};
+      ui_.confirm_unload(is_reload, request, [](void* context, bool approved) {
+        std::unique_ptr<UnloadRequest> request(
+            static_cast<UnloadRequest*>(context));
+        auto& shell = *request->shell;
+        shell.pending_unload_browser_ = 0;
+        if (shell.recent_closing_browser_ != request->browser_id) {
+          request->callback->Continue(false, {});
+          return;
+        }
+        if (!approved) {
+          shell.recent_closing_browser_ = 0;
+          shell.recent_commit_after_close_ = false;
+          shell.recent_restore_release_ =
+              !(GetAsyncKeyState(VK_CONTROL) & 0x8000);
+        }
+        request->callback->Continue(approved, {});
+        if (!approved) {
+          if (shell.recent_tabs_api_->open())
+            shell.ShowRecentTabs();
+          else
+            shell.DismissRecentTabs();
+        }
+      });
+      return true;
+    }
+    if (IsQuickView(browser) && !quick_view_.close_token.empty()) {
+      if (pending_unload_browser_) {
+        callback->Continue(false, {});
+        return true;
+      }
+      pending_unload_browser_ = browser_id;
+      quick_view_api_->prompt(true);
+      auto* request = new UnloadRequest{CefRefPtr<BrowserShell>(this),
+                                        std::move(callback), browser_id};
+      ui_.confirm_unload(is_reload, request, [](void* context, bool approved) {
+        std::unique_ptr<UnloadRequest> request(
+            static_cast<UnloadRequest*>(context));
+        auto& shell = *request->shell;
+        shell.pending_unload_browser_ = 0;
+        auto& view = shell.quick_view_;
+        if (view.browser_id != request->browser_id) {
+          request->callback->Continue(false, {});
+          return;
+        }
+        if (!approved) {
+          shell.workspace_.FinishQuickViewClose(view.id, view.instance,
+                                                view.close_token, false);
+          view.close_token.clear();
+          view.closing_window = false;
+        }
+        request->callback->Continue(approved, {});
+        if (!approved && view.browser) {
+          shell.quick_view_api_->prompt(false);
+          view.browser->GetHost()->SetFocus(true);
+          shell.UpdateQuickViewPromotion();
+        }
+      });
+      return true;
+    }
+#endif
+    if (!Find(browser) || window_close_browser_ != browser_id)
+      return false;
+    if (pending_unload_browser_) {
+      callback->Continue(false, {});
+      return true;
+    }
+    pending_unload_browser_ = browser_id;
+    auto* request = new UnloadRequest{CefRefPtr<BrowserShell>(this),
+                                      std::move(callback), browser_id};
+    ui_.confirm_unload(is_reload, request, [](void* context, bool approved) {
+      std::unique_ptr<UnloadRequest> request(
+          static_cast<UnloadRequest*>(context));
+      auto& shell = *request->shell;
+      shell.pending_unload_browser_ = 0;
+      if (!approved && shell.window_close_browser_ == request->browser_id) {
+        shell.window_close_browser_ = 0;
+        shell.Update();
+      }
+      request->callback->Continue(approved, {});
+      if (!approved) {
+#if defined(AVEN_CORE_BRIDGE)
+        shell.RestoreSelection();
+#else
+        shell.FocusPage();
+#endif
+      }
+    });
+    return true;
+  }
+
+  void OnResetDialogState(CefRefPtr<CefBrowser> browser) override {
+    if (pending_unload_browser_ == browser->GetIdentifier())
+      ui_.cancel_unload();
+  }
+
+  void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+#if defined(AVEN_CORE_BRIDGE)
+    if (archive_staged_browser_ == browser->GetIdentifier()) {
+      archive_staged_browser_ = 0;
+      if (archive_waiting_to_quit_) {
+        CefPostTask(TID_UI, base::BindOnce(&BrowserShell::ContinueWindowClose,
+                                           CefRefPtr<BrowserShell>(this)));
+      }
+      return;
+    }
+    if (IsQuickView(browser)) {
+      const int id = browser->GetIdentifier();
+      const auto instance = quick_view_.instance;
+      CefPostTask(TID_UI,
+                  base::BindOnce(&BrowserShell::FinishQuickViewClose,
+                                 CefRefPtr<BrowserShell>(this), id, instance));
+      return;
+    }
+#endif
+    auto* tab = Find(browser);
+    if (!tab)
+      return;
+#if defined(AVEN_CORE_BRIDGE)
+    if (find_browser_ && browser->IsSame(find_browser_))
+      DismissFind(false);
+    const int closed_browser_id = browser->GetIdentifier();
+    for (auto& entry : downloads_) {
+      auto& transfer = entry.second;
+      if (transfer.browser_id != closed_browser_id)
+        continue;
+      transfer.callback = nullptr;
+      transfer.detached = true;
+    }
+    UpdateDownloads(tab->identity.profile);
+#endif
+    const size_t index = tab - tabs_.data();
+    const bool closing_window =
+        window_close_browser_ == browser->GetIdentifier();
+#if defined(AVEN_CORE_BRIDGE)
+    const bool recent_close =
+        recent_tabs_ && recent_closing_browser_ == browser->GetIdentifier();
+    const auto closed_tab = tab->identity.tab;
+    const bool committed =
+        !closing_window &&
+        ApplyWorkspace(WorkspaceAction::kCloseTab, closed_tab);
+#endif
+    store_.FinishClosingTab(index, tabs_.size());
+    tabs_.erase(tabs_.begin() + index);
+    if (closing_window) {
+      Update();
+      CefPostTask(TID_UI, base::BindOnce(&BrowserShell::ContinueWindowClose,
+                                         CefRefPtr<BrowserShell>(this)));
+      return;
+    }
+#if defined(AVEN_CORE_BRIDGE)
+    if (recent_close && recent_tabs_) {
+      recent_closing_browser_ = 0;
+      const bool commit = std::exchange(recent_commit_after_close_, false) ||
+                          !(GetAsyncKeyState(VK_CONTROL) & 0x8000);
+      if (committed)
+        recent_tabs_->RemoveClosedTab(closed_tab);
+      RestoreSelection(false);
+      if (commit && committed) {
+        FinishRecentTabs();
+      } else if (recent_tabs_api_->open()) {
+        ShowRecentTabs();
+      } else {
+        DismissRecentTabs();
+      }
+      return;
+    }
+    RestoreSelection();
+#else
+    Update();
+    FocusPage();
+#endif
+  }
+
+ private:
+  struct UnloadRequest {
+    CefRefPtr<BrowserShell> shell;
+    CefRefPtr<CefJSDialogCallback> callback;
+    int browser_id;
+  };
+
+#if defined(AVEN_CORE_BRIDGE)
+  struct QuickViewClick {
+    int browser_id;
+    std::string frame_id;
+    std::chrono::steady_clock::time_point at;
+    float x;
+    float y;
+    bool released = false;
+  };
+
+  struct QuickViewState {
+    std::string id;
+    std::string instance;
+    std::string source_tab;
+    std::string profile;
+    std::string close_token;
+    std::string loaded_url;
+    std::string title;
+    CefRefPtr<CefBrowser> browser;
+    HWND window = nullptr;
+    int browser_id = 0;
+    bool opening = false;
+    bool closing_window = false;
+    bool promotion_pending = false;
+  };
+#endif
+
+  struct Tab {
+    CefRefPtr<CefBrowser> browser;
+    CefString url;
+    std::wstring title;
+    bool clipped = false;
+    bool visible = false;
+    CefRect laid_out_bounds;
+    int laid_out_leading = 0;
+    int laid_out_trailing = 0;
+    UINT laid_out_dpi = 0;
+#if defined(AVEN_CORE_BRIDGE)
+    bool source_input_suspended = false;
+    struct Identity {
+      std::string tab;
+      std::string profile;
+    } identity;
+#endif
+  };
+
+  CefRefPtr<CefBrowser> Current() const {
+#if defined(AVEN_CORE_BRIDGE)
+    if (!window_close_browser_) {
+      for (const auto& tab : tabs_) {
+        if (tab.identity.tab == selected_workspace_tab_)
+          return tab.browser;
+      }
+      return nullptr;
+    }
+#endif
+    return tabs_.empty() ? nullptr : tabs_[store_.selected_tab_index()].browser;
+  }
+
+  Tab* Find(CefRefPtr<CefBrowser> browser) {
+    for (auto& tab : tabs_) {
+      if (tab.browser->IsSame(browser))
+        return &tab;
+    }
+    return nullptr;
+  }
+
+#if defined(AVEN_CORE_BRIDGE)
+  bool IsQuickView(CefRefPtr<CefBrowser> browser) const {
+    return browser && !quick_view_.id.empty() &&
+           browser->GetIdentifier() == quick_view_.browser_id;
+  }
+
+  bool AllowQuickViewNavigation(CefRefPtr<CefBrowser> browser,
+                                const std::string& address) {
+    const auto context = profiles_.Find(quick_view_.profile);
+    const auto url = aven::ValidateHttpURL(address);
+    if (!context || !context->IsSame(browser->GetHost()->GetRequestContext()) ||
+        url.empty()) {
+      quick_view_api_->origin(L"Quick View cannot open this address.");
+      return false;
+    }
+    const auto result = workspace_.CheckNavigationProfile(
+        url, quick_view_.profile, quick_view_.source_tab);
+    if (result == NavigationProfileDecision::kAllowed)
+      return true;
+    quick_view_api_->origin(result ==
+                                    NavigationProfileDecision::kProfileMismatch
+                                ? L"This address requires a different profile."
+                                : L"Quick View cannot open this address.");
+    return false;
+  }
+
+  bool MaybeOpenQuickView(CefRefPtr<CefBrowser> browser,
+                          CefRefPtr<CefFrame> frame,
+                          const CefString& address,
+                          cef_window_open_disposition_t disposition,
+                          bool user_gesture) {
+    if (!quick_view_api_ || disposition != CEF_WOD_NEW_WINDOW ||
+        !quick_view_click_)
+      return false;
+    const auto click = std::exchange(quick_view_click_, std::nullopt);
+    if (!browser || !frame || !frame->IsMain() || !user_gesture ||
+        !click->released || click->browser_id != browser->GetIdentifier() ||
+        click->frame_id != frame->GetIdentifier().ToString() ||
+        std::chrono::steady_clock::now() - click->at >
+            std::chrono::milliseconds(250)) {
+      return false;
+    }
+    const auto current = Current();
+    const auto* source = Find(browser);
+    const auto url = aven::ValidateHttpURL(address.ToString());
+    if (!current || !current->IsSame(browser) || !source || url.empty())
+      return false;
+    const auto result = workspace_.ResolveLinkPresentation(
+        url, source->identity.tab, source->identity.profile,
+        aven::desktop::kShiftOnly | aven::desktop::kOpensNewPage);
+    if (result == aven::desktop::LinkPresentationDecision::kProfileMismatch) {
+      ShowWorkspaceStatus(L"This address requires a different profile.");
+      return true;
+    }
+    if (result != aven::desktop::LinkPresentationDecision::kQuickView)
+      return false;
+    CefPostTask(TID_UI, base::BindOnce(&BrowserShell::OpenQuickView,
+                                       CefRefPtr<BrowserShell>(this),
+                                       click->browser_id, url));
+    return true;
+  }
+
+  void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
+    if (quick_view_.opening)
+      quick_view_.browser_id = browser->GetIdentifier();
+    if (archive_preparing_page_)
+      archive_staged_browser_ = browser->GetIdentifier();
+  }
+
+  void OpenQuickView(int source_browser_id, std::string url) {
+    const auto browser = Current();
+    const auto* source = browser ? Find(browser) : nullptr;
+    if (!window_ || !source || source_browser_id != browser->GetIdentifier() ||
+        window_close_browser_ || pending_unload_browser_ ||
+        store_.command_bar_presented() || !quick_view_.id.empty()) {
+      return;
+    }
+    const auto context = profiles_.Find(source->identity.profile);
+    if (!context || !context->IsSame(browser->GetHost()->GetRequestContext()))
+      return;
+    auto instance = NewPageInstanceID();
+    if (instance.empty())
+      return;
+    auto id = workspace_.BeginQuickView(
+        url, source->identity.tab, source->identity.profile,
+        aven::desktop::kShiftOnly | aven::desktop::kOpensNewPage, instance);
+    if (id.empty())
+      return;
+    quick_view_.id = std::move(id);
+    quick_view_.instance = std::move(instance);
+    quick_view_.source_tab = source->identity.tab;
+    quick_view_.profile = source->identity.profile;
+    const auto bounds = QuickViewSourceBounds(*source);
+    DismissFind(false);
+    const auto open = quick_view_rail_api_ ? quick_view_rail_api_->open
+                                           : quick_view_api_->open;
+    quick_view_.window = open(
+        this,
+        [](void* context) {
+          static_cast<BrowserShell*>(context)->RequestQuickViewClose();
+        },
+        &bounds);
+    if (!quick_view_.window) {
+      ClearQuickView();
+      return;
+    }
+    SetSourceInputEnabled(false);
+    CefWindowInfo info;
+    info.SetAsChild(quick_view_.window, QuickViewViewport(quick_view_.window));
+    info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
+    quick_view_.opening = true;
+    quick_view_.browser = CefBrowserHost::CreateBrowserSync(info, this, url, {},
+                                                            nullptr, context);
+    quick_view_.opening = false;
+    if (!quick_view_.browser) {
+      ClearQuickView();
+      return;
+    }
+    quick_view_.browser_id = quick_view_.browser->GetIdentifier();
+    if (RendererAccessibilityForced()) {
+      quick_view_.browser->GetHost()->SetAccessibilityState(STATE_ENABLED);
+    }
+    quick_view_.browser->GetHost()->SetFocus(true);
+    UpdateQuickViewPromotion();
+  }
+
+  RECT QuickViewSourceBounds(const Tab& source) const {
+    const auto& frame = source.laid_out_bounds;
+    return {frame.x, frame.y, frame.x + frame.width, frame.y + frame.height};
+  }
+
+  CefRect QuickViewViewport(HWND window) const {
+    RECT client{};
+    if (quick_view_rail_api_ &&
+        quick_view_rail_api_->viewport(window, &client)) {
+      return CefRect(client.left, client.top, client.right - client.left,
+                     client.bottom - client.top);
+    }
+    GetClientRect(window, &client);
+    const int header =
+        MulDiv(kQuickViewHeaderDips, GetDpiForWindow(window), 96);
+    return CefRect(0, header, client.right,
+                   std::max(0, static_cast<int>(client.bottom) - header));
+  }
+
+  void PositionQuickView() {
+    if (!quick_view_.window || !quick_view_.browser)
+      return;
+    const auto source = std::ranges::find_if(tabs_, [this](const auto& tab) {
+      return tab.identity.tab == quick_view_.source_tab;
+    });
+    if (source == tabs_.end())
+      return;
+    const auto bounds = QuickViewSourceBounds(*source);
+    quick_view_api_->position(&bounds);
+    const auto page = QuickViewViewport(quick_view_.window);
+    const auto child = quick_view_.browser->GetHost()->GetWindowHandle();
+    if (child) {
+      SetWindowPos(child, nullptr, page.x, page.y, page.width, page.height,
+                   SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+  }
+
+  void SetSourceInputEnabled(bool enabled) {
+    const bool accessibility_allowed =
+        !CefCommandLine::GetGlobalCommandLine()->HasSwitch(
+            "disable-renderer-accessibility");
+    for (auto& tab : tabs_) {
+      const auto host = tab.browser->GetHost();
+      const auto child = host->GetWindowHandle();
+      if (!enabled) {
+        if (!child || !IsWindowVisible(child) || !IsWindowEnabled(child))
+          continue;
+        tab.source_input_suspended = true;
+        EnableWindow(child, false);
+        host->SetFocus(false);
+        if (accessibility_allowed)
+          host->SetAccessibilityState(STATE_DISABLED);
+      } else if (std::exchange(tab.source_input_suspended, false) && child) {
+        EnableWindow(child, true);
+        // CEF's default state does not undo the explicit suspension.
+        if (accessibility_allowed)
+          host->SetAccessibilityState(STATE_ENABLED);
+      }
+    }
+  }
+
+  void RequestQuickViewClose() {
+    if (!quick_view_.browser || !quick_view_.close_token.empty() ||
+        pending_unload_browser_ || quick_view_.promotion_pending)
+      return;
+    quick_view_.close_token =
+        workspace_.RequestQuickViewClose(quick_view_.id, quick_view_.instance);
+    if (!quick_view_.close_token.empty()) {
+      UpdateQuickViewPromotion();
+      quick_view_.browser->GetHost()->CloseBrowser(false);
+    }
+  }
+
+  bool CanPromoteQuickView() const {
+    const auto& view = quick_view_;
+    if (!window_ || !view.window || !view.browser || !view.browser->IsValid() ||
+        !IsQuickView(view.browser) || view.loaded_url.empty() ||
+        view.browser->IsLoading() || view.closing_window ||
+        !view.close_token.empty() || pending_unload_browser_ ||
+        window_close_browser_ || view.source_tab != selected_workspace_tab_) {
+      return false;
+    }
+    const auto frame = view.browser->GetMainFrame();
+    return frame &&
+           aven::ValidateHttpURL(frame->GetURL().ToString()) ==
+               view.loaded_url &&
+           profiles_.ProfileFor(view.browser->GetHost()->GetRequestContext()) ==
+               view.profile;
+  }
+
+  void UpdateQuickViewPromotion(const wchar_t* error = L"") {
+    if (quick_view_promotion_api_) {
+      quick_view_promotion_api_->update(
+          CanPromoteQuickView() && !quick_view_.promotion_pending, error);
+    }
+  }
+
+  void QueueQuickViewPromotion() {
+    if (quick_view_.promotion_pending || !CanPromoteQuickView())
+      return;
+    quick_view_.promotion_pending = true;
+    UpdateQuickViewPromotion();
+    if (!CefPostTask(TID_UI,
+                     base::BindOnce(&BrowserShell::PromoteQuickView,
+                                    CefRefPtr<BrowserShell>(this),
+                                    quick_view_.id, quick_view_.instance))) {
+      QuickViewPromotionFailed();
+    }
+  }
+
+  void QuickViewPromotionFailed() {
+    const bool close_window = std::exchange(quick_view_.closing_window, false);
+    quick_view_.promotion_pending = false;
+    UpdateQuickViewPromotion(L"Could not maximize this preview.");
+    if (close_window) {
+      quick_view_.closing_window = true;
+      RequestQuickViewClose();
+    }
+  }
+
+  void PromoteQuickView(const std::string& id, const std::string& instance) {
+    auto& view = quick_view_;
+    if (view.id != id || view.instance != instance || !view.promotion_pending)
+      return;
+    if (!CanPromoteQuickView()) {
+      QuickViewPromotionFailed();
+      return;
+    }
+    const auto browser = view.browser;
+    const auto cef_host = browser->GetHost();
+    const auto child = cef_host->GetWindowHandle();
+    const HWND previous = view.window;
+    const HWND destination = window_;
+    DWORD child_pid = 0, old_pid = 0, destination_pid = 0;
+    const DWORD child_thread = GetWindowThreadProcessId(child, &child_pid);
+    const DWORD old_thread = GetWindowThreadProcessId(previous, &old_pid);
+    const DWORD destination_thread =
+        GetWindowThreadProcessId(destination, &destination_pid);
+    const auto child_dpi = GetWindowDpiAwarenessContext(child);
+    if (child_pid != GetCurrentProcessId() || old_pid != child_pid ||
+        destination_pid != child_pid || child_thread != GetCurrentThreadId() ||
+        old_thread != child_thread || destination_thread != child_thread ||
+        GetParent(child) != previous ||
+        !AreDpiAwarenessContextsEqual(child_dpi,
+                                      GetWindowDpiAwarenessContext(previous)) ||
+        !AreDpiAwarenessContextsEqual(
+            child_dpi, GetWindowDpiAwarenessContext(destination))) {
+      QuickViewPromotionFailed();
+      return;
+    }
+    const bool restore_focus = OwnsRecentForeground();
+    const auto url = view.loaded_url;
+    auto title = CefString(view.title).ToWString();
+    auto attach = [child](HWND from, HWND to) {
+      SetLastError(ERROR_SUCCESS);
+      const HWND old = SetParent(child, to);
+      return (old == from || (!old && GetLastError() == ERROR_SUCCESS)) &&
+             GetParent(child) == to;
+    };
+    ShowWindow(child, SW_HIDE);
+    const bool moved = attach(previous, destination);
+    const auto restore_preview = [&] {
+      if (view.id != id || view.instance != instance || view.browser != browser)
+        return;
+      if (GetParent(child) == destination)
+        attach(destination, previous);
+      if (GetParent(child) == previous) {
+        ShowWindow(child, SW_SHOWNA);
+        if (restore_focus && OwnsRecentForeground())
+          cef_host->SetFocus(true);
+      } else if (GetParent(child) == destination && IsWindow(child)) {
+        // Keep a failed rollback interactive through the normal unload flow.
+        const auto page = QuickViewViewport(previous);
+        POINT origin{page.x, page.y};
+        if (ClientToScreen(previous, &origin) &&
+            ScreenToClient(destination, &origin)) {
+          SetWindowPos(child, HWND_TOP, origin.x, origin.y, page.width,
+                       page.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        view.promotion_pending = false;
+        quick_view_promotion_api_->update(
+            false, L"Could not restore the Quick View window.");
+        if (view.closing_window)
+          RequestQuickViewClose();
+        return;
+      }
+      QuickViewPromotionFailed();
+    };
+    const auto actual = profiles_.ProfileFor(cef_host->GetRequestContext());
+    if (!moved || !actual || !CanPromoteQuickView() || view.id != id ||
+        view.instance != instance || view.browser != browser ||
+        view.window != previous || window_ != destination ||
+        view.loaded_url != url || !IsWindow(child) ||
+        cef_host->GetWindowHandle() != child || !IsWindow(previous) ||
+        !IsWindow(destination) || GetParent(child) != destination) {
+      restore_preview();
+      return;
+    }
+    const auto result =
+        workspace_.PromoteQuickView(id, instance, *actual, url, view.title);
+    if (!result || result.id != id) {
+      restore_preview();
+      return;
+    }
+    tabs_.push_back({browser, url, std::move(title)});
+    tabs_.back().identity = {result.id, *actual};
+    const bool close_window = view.closing_window;
+    view = {};
+    quick_view_api_->close();
+    SetSourceInputEnabled(true);
+    RestoreSelection(false);
+    if (close_window) {
+      ContinueWindowClose();
+      return;
+    }
+    if (restore_focus) {
+      const auto foreground = GetForegroundWindow();
+      if (!foreground || OwnsRecentForeground()) {
+        SetActiveWindow(window_);
+        FocusPage();
+      }
+    }
+  }
+
+  void FinishQuickViewClose(int id, const std::string& instance) {
+    if (quick_view_.browser_id != id || quick_view_.instance != instance)
+      return;
+    if (!quick_view_.close_token.empty()) {
+      workspace_.FinishQuickViewClose(quick_view_.id, quick_view_.instance,
+                                      quick_view_.close_token, true);
+    }
+    const bool close_window = quick_view_.closing_window;
+    ClearQuickView();
+    if (close_window)
+      ContinueWindowClose();
+  }
+
+  void ClearQuickView() {
+    const bool acquired = quick_view_.window != nullptr;
+    if (quick_view_.close_token.empty())
+      workspace_.DiscardQuickView(quick_view_.id, quick_view_.instance);
+    quick_view_ = {};
+    if (!acquired)
+      return;
+    quick_view_api_->close();
+    SetSourceInputEnabled(true);
+    SetActiveWindow(window_);
+    FocusPage();
+  }
+
+  void UpdateQuickViewOrigin(const CefString& url) {
+    CefURLParts parts;
+    if (!CefParseURL(url, parts) || !parts.host.length)
+      return;
+    const auto host = CefString(&parts.host).ToWString();
+    const auto port = CefString(&parts.port).ToWString();
+    const bool insecure = CefString(&parts.scheme).ToString() == "http";
+    const auto origin =
+        std::wstring(insecure ? L"Quick View, Not secure, " : L"Quick View, ") +
+        host + (port.empty() ? L"" : L":" + port);
+    quick_view_api_->origin(origin.c_str());
+  }
+
+  bool HandleRecentKey(const CefKeyboardInputEvent& event) {
+    constexpr uint32_t kChord =
+        CEF_EVENTFLAG_CONTROL_DOWN | CEF_EVENTFLAG_SHIFT_DOWN |
+        CEF_EVENTFLAG_ALT_DOWN | CEF_EVENTFLAG_COMMAND_DOWN |
+        CEF_EVENTFLAG_ALTGR_DOWN;
+    const auto modifiers = event.modifiers & kChord;
+    const int key = event.windows_key_code;
+    const bool reverse =
+        (key == VK_TAB && modifiers == (CEF_EVENTFLAG_CONTROL_DOWN |
+                                        CEF_EVENTFLAG_SHIFT_DOWN)) ||
+        (key == VK_OEM_3 && modifiers == CEF_EVENTFLAG_CONTROL_DOWN);
+    if (reverse || (key == VK_TAB && modifiers == CEF_EVENTFLAG_CONTROL_DOWN)) {
+      if (!CanCycleRecentTabs())
+        return false;
+      CycleRecentTabs(reverse);
+      return true;
+    }
+    if (!recent_tabs_ || pending_unload_browser_)
+      return false;
+    if (key == VK_ESCAPE) {
+      DismissRecentTabs();
+    } else if (key == VK_RETURN && !modifiers) {
+      FinishRecentTabs();
+    } else if (key == 'W' && modifiers == CEF_EVENTFLAG_CONTROL_DOWN) {
+      if (!(event.modifiers & CEF_EVENTFLAG_IS_REPEAT))
+        CloseRecentTab();
+    }
+    return true;
+  }
+
+  bool CanCycleRecentTabs() const {
+    return OwnsRecentForeground() && !window_close_browser_ &&
+           !pending_unload_browser_ && quick_view_.id.empty() &&
+           !archive_open_ && !store_.command_bar_presented() && !find_browser_;
+  }
+
+  bool OwnsRecentForeground() const {
+    const auto foreground = GetForegroundWindow();
+    return window_ && foreground &&
+           (foreground == window_ ||
+            GetAncestor(foreground, GA_ROOTOWNER) == window_);
+  }
+
+  void ObserveRecentModifiers() {
+    if (!recent_tabs_ || pending_unload_browser_)
+      return;
+    if (!OwnsRecentForeground()) {
+      if (!recent_closing_browser_)
+        DismissRecentTabs(false);
+      return;
+    }
+    if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {
+      recent_restore_release_ = false;
+    } else {
+      if (recent_closing_browser_)
+        recent_commit_after_close_ = true;
+      else if (!recent_restore_release_)
+        FinishRecentTabs();
+    }
+  }
+
+  void RunRecentTabs(aven::RecentTabsAction action, const char* id) {
+    using RecentAction = aven::RecentTabsAction;
+    switch (action) {
+      case RecentAction::kForward:
+      case RecentAction::kBackward:
+        if (CanCycleRecentTabs())
+          CycleRecentTabs(action == RecentAction::kBackward);
+        break;
+      case RecentAction::kCancel:
+        if (!recent_closing_browser_ && !pending_unload_browser_)
+          DismissRecentTabs(OwnsRecentForeground());
+        break;
+      case RecentAction::kCommit:
+        FinishRecentTabs();
+        break;
+      case RecentAction::kChoose:
+        FinishRecentTabs(id);
+        break;
+      case RecentAction::kClose:
+        CloseRecentTab();
+        break;
+    }
+  }
+
+  void CycleRecentTabs(bool reverse) {
+    if (recent_closing_browser_)
+      return;
+    if (recent_tabs_) {
+      if (!recent_tabs_->Advance(reverse)) {
+        DismissRecentTabs();
+        return;
+      }
+    } else {
+      auto session = workspace_.NewRecentTabs(reverse);
+      if (!session || !recent_tabs_api_->open())
+        return;
+      recent_tabs_.emplace(std::move(session));
+      recent_restore_release_ = false;
+      SetSourceInputEnabled(false);
+    }
+    ShowRecentTabs();
+  }
+
+  void ShowRecentTabs() {
+    const auto rows = recent_tabs_->rows();
+    if (rows.empty()) {
+      DismissRecentTabs();
+      return;
+    }
+    std::vector<std::pair<std::wstring, std::wstring>> strings;
+    std::vector<aven::RecentTabDisplay> display;
+    strings.reserve(rows.size());
+    display.reserve(rows.size());
+    for (const auto& row : rows) {
+      const auto& label =
+          strings.emplace_back(CefString(row.title).ToWString(),
+                               CefString(row.space_title).ToWString());
+      display.push_back({row.tab_id.c_str(), label.first.c_str(),
+                         label.second.c_str(), row.highlighted});
+    }
+    recent_tabs_api_->update(display.data(), display.size());
+  }
+
+  void DismissRecentTabs(bool focus = true) {
+    if (!recent_tabs_)
+      return;
+    recent_tabs_.reset();
+    recent_restore_release_ = false;
+    recent_commit_after_close_ = false;
+    recent_tabs_api_->close();
+    SetSourceInputEnabled(true);
+    if (focus)
+      FocusPage();
+  }
+
+  void FinishRecentTabs(std::string_view explicit_id = {}) {
+    if (!recent_tabs_ || recent_closing_browser_ || pending_unload_browser_)
+      return;
+    const auto id = recent_tabs_->Choice(explicit_id);
+    DismissRecentTabs(false);
+    SelectRecentTab(id, true);
+  }
+
+  void SelectRecentTab(const std::string& id, bool allow_initialize) {
+    const auto rows = workspace_.rows();
+    const auto row = std::ranges::find_if(rows, [&](const auto& candidate) {
+      return candidate.id == id && candidate.kind == WorkspaceRowKind::kTab;
+    });
+    if (row != rows.end() &&
+        !(row->flags & WorkspaceRow::kUnsupportedNavigation) &&
+        AllowNavigation(row->url, row->profile_id, id, false)) {
+      const auto live_tab = std::ranges::find_if(
+          tabs_, [&](const auto& tab) { return tab.identity.tab == id; });
+      const auto context = profiles_.Find(row->profile_id);
+      if (!context && allow_initialize && live_tab == tabs_.end()) {
+        const auto current_tab = selected_workspace_tab_;
+        pending_recent_selection_ = {id, row->profile_id, current_tab};
+        if (profiles_.Start(row->profile_id,
+                            base::BindOnce(&BrowserShell::OnProfileInitialized,
+                                           CefRefPtr<BrowserShell>(this),
+                                           row->profile_id))) {
+          return;
+        }
+        pending_recent_selection_.reset();
+        ShowWorkspaceStatus(L"Could not open this profile's browser storage.");
+      }
+      if (context &&
+          (live_tab == tabs_.end() ||
+           (live_tab->identity.profile == row->profile_id &&
+            context->IsSame(
+                live_tab->browser->GetHost()->GetRequestContext()))) &&
+          ApplyWorkspace(WorkspaceAction::kSelectTab, id)) {
+        RestoreSelection();
+        return;
+      }
+    }
+    FocusPage();
+  }
+
+  void CloseRecentTab() {
+    if (!recent_tabs_ || recent_closing_browser_ || pending_unload_browser_)
+      return;
+    const auto id = recent_tabs_->Choice();
+    if (id.empty())
+      return;
+    const auto tab = std::ranges::find_if(
+        tabs_, [&](const auto& item) { return item.identity.tab == id; });
+    if (tab != tabs_.end()) {
+      recent_closing_browser_ = tab->browser->GetIdentifier();
+      tab->browser->GetHost()->CloseBrowser(false);
+    } else if (ApplyWorkspace(WorkspaceAction::kCloseTab, id)) {
+      recent_tabs_->RemoveClosedTab(id);
+      RestoreSelection(false);
+      ShowRecentTabs();
+    }
+  }
+#endif
+
+#if defined(AVEN_CORE_BRIDGE)
+  bool ApplyWorkspace(WorkspaceAction action,
+                      std::string_view id = {},
+                      std::string_view value = {},
+                      std::string_view argument = {}) {
+    const auto result = workspace_.Apply(action, id, value, argument);
+    if (!result) {
+      const auto error = CefString(result.error).ToWString();
+      ShowWorkspaceStatus(error.c_str());
+    } else {
+      ShowWorkspaceStatus(L"");
+    }
+    return static_cast<bool>(result);
+  }
+
+  void SavePage(const Tab& tab) {
+    if (window_close_browser_ || tab.identity.tab.empty())
+      return;
+    const auto url = aven::ValidateHttpURL(tab.url.ToString());
+    if (url.empty())
+      return;
+    const auto result =
+        workspace_.Apply(WorkspaceAction::kUpdateTab, tab.identity.tab, url,
+                         CefString(tab.title).ToString());
+    if (!result)
+      ShowWorkspaceStatus(CefString(result.error).ToWString().c_str());
+  }
+
+  bool IsActiveSplitPane(std::string_view id) const {
+    return active_split_ && std::ranges::find(active_split_->pane_ids, id) !=
+                                active_split_->pane_ids.end();
+  }
+
+  void ConfirmPaneFocus(CefRefPtr<CefBrowser> browser) {
+    if (!window_ || window_close_browser_ || !show_page_ ||
+        store_.command_bar_presented() || !quick_view_.id.empty() ||
+        recent_tabs_)
+      return;
+    const auto* tab = Find(browser);
+    if (!tab || tab->identity.tab == selected_workspace_tab_ ||
+        !IsActiveSplitPane(tab->identity.tab))
+      return;
+    const HWND pane = browser->GetHost()->GetWindowHandle();
+    const HWND focus = GetFocus();
+    if (pane && focus && (pane == focus || IsChild(pane, focus)) &&
+        ApplyWorkspace(WorkspaceAction::kSelectTab, tab->identity.tab)) {
+      RestoreSelection(false);
+    }
+  }
+
+  void RestoreSelection(bool focus = true) {
+    const auto rows = workspace_.rows();
+    const auto space = std::ranges::find_if(rows, [](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSpace && row.selected();
+    });
+    selected_workspace_tab_.clear();
+    active_split_.reset();
+    if (space != rows.end()) {
+      const auto selected = std::ranges::find_if(rows, [&](const auto& row) {
+        return row.kind == WorkspaceRowKind::kTab && row.selected() &&
+               row.container_id == space->id;
+      });
+      if (selected != rows.end()) {
+        selected_workspace_tab_ = selected->id;
+        const auto groups = workspace_.split_groups();
+        const auto split = std::ranges::find(
+            groups, selected->id, &aven::desktop::SplitGroup::selected_tab_id);
+        if (split != groups.end())
+          active_split_ = *split;
+        EnsurePage(*selected);
+        if (active_split_) {
+          for (const auto& id : active_split_->pane_ids) {
+            if (id == selected->id)
+              continue;
+            const auto pane = std::ranges::find_if(rows, [&](const auto& row) {
+              return row.kind == WorkspaceRowKind::kTab && row.id == id &&
+                     row.container_id == space->id;
+            });
+            if (pane != rows.end())
+              EnsurePage(*pane);
+          }
+        }
+      }
+    }
+    if (find_browser_ && (!Current() || !find_browser_->IsSame(Current())))
+      DismissFind(false);
+    Update();
+    if (focus)
+      FocusPage();
+  }
+
+  void EnsurePage(const WorkspaceRow& row) {
+    if ((row.flags & WorkspaceRow::kUnsupportedNavigation) ||
+        std::ranges::any_of(
+            tabs_, [&](const auto& tab) { return tab.identity.tab == row.id; }))
+      return;
+    const auto url = aven::ValidateHttpURL(row.url);
+    if (url.empty() || !AllowNavigation(url, row.profile_id, row.id,
+                                        row.id == selected_workspace_tab_))
+      return;
+    auto context = profiles_.Find(row.profile_id);
+    if (context) {
+      LoadPage(url, {row.id, row.profile_id}, std::move(context));
+    } else if (!profiles_.Start(
+                   row.profile_id,
+                   base::BindOnce(&BrowserShell::OnProfileInitialized,
+                                  CefRefPtr<BrowserShell>(this),
+                                  row.profile_id))) {
+      ShowWorkspaceStatus(L"Could not open this profile's browser storage.");
+    }
+  }
+
+  void OnProfileInitialized(const std::string& profile_id,
+                            CefRefPtr<CefRequestContext> context) {
+    if (!window_)
+      return;
+    if (!profiles_.Finish(profile_id, std::move(context))) {
+      if (pending_recent_selection_ &&
+          pending_recent_selection_->profile == profile_id) {
+        pending_recent_selection_.reset();
+        FocusPage();
+      }
+      if (pending_archive_ && pending_archive_->profile == profile_id) {
+        pending_archive_.reset();
+        ShowArchive(L"Could not open this profile's browser storage.");
+        return;
+      }
+      ShowWorkspaceStatus(L"Could not open this profile's browser storage.");
+      return;
+    }
+    if (pending_archive_ && pending_archive_->profile == profile_id) {
+      const auto pending = std::exchange(pending_archive_, std::nullopt);
+      if (archive_open_ && !window_close_browser_ && !pending_unload_browser_ &&
+          pending->source == selected_workspace_tab_) {
+        RestoreArchive(pending->id, profile_id);
+      } else if (archive_open_) {
+        ShowArchive(L"Select the archived tab again.");
+      }
+      return;
+    }
+    if (pending_recent_selection_ &&
+        pending_recent_selection_->profile == profile_id) {
+      const auto selection =
+          std::exchange(pending_recent_selection_, std::nullopt);
+      if (CanCycleRecentTabs() && !recent_tabs_ &&
+          selection->original_tab == selected_workspace_tab_) {
+        SelectRecentTab(selection->tab, false);
+        return;
+      }
+    }
+    if (!window_close_browser_ && !recent_tabs_ && quick_view_.id.empty() &&
+        !archive_open_) {
+      RestoreSelection(!store_.command_bar_presented());
+    }
+  }
+
+  void ShowWorkspaceStatus(const wchar_t* message) {
+    if (workspace_status_ == message)
+      return;
+    workspace_status_ = message;
+    if (window_)
+      ui_.workspace_status(workspace_status_.c_str());
+  }
+
+  void RunArchive(aven::ArchiveAction action, const wchar_t* text) {
+    if (!archive_api_ || !window_ || !initialized_)
+      return;
+    switch (action) {
+      case aven::ArchiveAction::kOpen:
+        if (window_close_browser_ || pending_unload_browser_ || archive_open_ ||
+            !quick_view_.id.empty() || recent_tabs_ ||
+            store_.command_bar_presented()) {
+          return;
+        }
+        pending_recent_selection_.reset();
+        archive_query_.clear();
+        archive_open_ = true;
+        SetSourceInputEnabled(false);
+        if (!archive_api_->open()) {
+          archive_open_ = false;
+          SetSourceInputEnabled(true);
+          return;
+        }
+        DismissFind(false);
+        ShowArchive();
+        break;
+      case aven::ArchiveAction::kClose:
+        if (archive_open_ && !window_close_browser_) {
+          CloseArchive();
+          if (OwnsRecentForeground())
+            FocusPage();
+        }
+        break;
+      case aven::ArchiveAction::kSearch:
+        if (archive_open_) {
+          archive_query_ = CefString(text).ToString();
+          ShowArchive(pending_archive_ ? L"Opening the original profile…"
+                                       : L"");
+        }
+        break;
+      case aven::ArchiveAction::kRestore:
+        if (archive_open_ && !window_close_browser_ &&
+            !pending_unload_browser_ && !pending_archive_ &&
+            !archive_staged_browser_) {
+          RestoreArchive(CefString(text).ToString());
+        }
+        break;
+    }
+  }
+
+  void CloseArchive() {
+    pending_archive_.reset();
+    archive_open_ = false;
+    SetSourceInputEnabled(true);
+    archive_api_->close();
+  }
+
+  void ShowArchive(const wchar_t* message = L"") {
+    if (!archive_open_)
+      return;
+    const auto rows = workspace_.archive_rows(archive_query_);
+    struct Text {
+      std::wstring id, title, origin, date;
+    };
+    std::vector<Text> text;
+    std::vector<aven::ArchiveRowDisplay> display;
+    text.reserve(rows.size());
+    display.reserve(rows.size());
+    for (const auto& row : rows) {
+      const auto& name = text.emplace_back(Text{
+          CefString(row.id).ToWString(), CefString(row.title).ToWString(),
+          CefString(row.host).ToWString(), FormatArchiveDate(row.closed_at)});
+      display.push_back({name.id.c_str(), name.title.c_str(),
+                         name.origin.c_str(), name.date.c_str(),
+                         row.restorable});
+    }
+    archive_api_->update(display.data(), display.size(), message,
+                         pending_archive_.has_value());
+  }
+
+  void RestoreArchive(const std::string& id,
+                      const std::string& expected_profile = {}) {
+    const auto plan = workspace_.PrepareArchiveRestore(id);
+    const auto url = plan ? aven::ValidateHttpURL(plan.url) : std::string();
+    if (!plan || url.empty() ||
+        (!expected_profile.empty() && plan.profile_id != expected_profile)) {
+      ShowArchive(L"This archived tab is unavailable.");
+      return;
+    }
+    const auto context = profiles_.Find(plan.profile_id);
+    if (!context) {
+      pending_archive_ = {id, plan.profile_id, selected_workspace_tab_};
+      ShowArchive(L"Opening the original profile…");
+      if (!profiles_.Start(
+              plan.profile_id,
+              base::BindOnce(&BrowserShell::OnProfileInitialized,
+                             CefRefPtr<BrowserShell>(this), plan.profile_id))) {
+        pending_archive_.reset();
+        ShowArchive(L"Could not open this profile's browser storage.");
+      }
+      return;
+    }
+    CefWindowInfo info;
+    info.SetAsChild(window_, bounds_);
+    info.style &= ~WS_VISIBLE;
+    info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
+    const auto source = selected_workspace_tab_;
+    archive_preparing_page_ = true;
+    auto browser = CefBrowserHost::CreateBrowserSync(info, this, "about:blank",
+                                                     {}, nullptr, context);
+    archive_preparing_page_ = false;
+    const auto frame = browser ? browser->GetMainFrame() : nullptr;
+    const auto actual =
+        browser ? profiles_.ProfileFor(browser->GetHost()->GetRequestContext())
+                : std::nullopt;
+    if (!frame || !actual || *actual != plan.profile_id ||
+        archive_staged_browser_ != browser->GetIdentifier() || !archive_open_ ||
+        pending_unload_browser_ || window_close_browser_ ||
+        archive_waiting_to_quit_ || source != selected_workspace_tab_) {
+      if (browser)
+        browser->GetHost()->CloseBrowser(true);
+      ShowArchive(L"Could not open the archived tab's browser page.");
+      return;
+    }
+    const auto confirmed = workspace_.PrepareArchiveRestore(id);
+    const auto result =
+        confirmed && confirmed.url == plan.url &&
+                confirmed.profile_id == *actual
+            ? workspace_.RestoreArchivedTab(id, *actual)
+            : aven::desktop::WorkspaceResult{
+                  {}, {}, aven::desktop::WorkspaceStatus::kInvalid};
+    if (!result) {
+      browser->GetHost()->CloseBrowser(true);
+      ShowArchive(
+          L"Could not restore the archived tab. It is still in the Archive.");
+      return;
+    }
+    archive_staged_browser_ = 0;
+    if (RendererAccessibilityForced()) {
+      browser->GetHost()->SetAccessibilityState(STATE_ENABLED);
+    }
+    tabs_.push_back({browser, url, {}});
+    tabs_.back().identity = {result.id, *actual};
+    RestoreSelection(false);
+    frame->LoadURL(url);
+    CloseArchive();
+    if (OwnsRecentForeground())
+      FocusPage();
+  }
+
+  bool AllowNavigation(const std::string& url,
+                       const std::string& profile_id,
+                       std::string_view tab_id = {},
+                       bool show_status = true) {
+    switch (workspace_.CheckNavigationProfile(url, profile_id, tab_id)) {
+      case NavigationProfileDecision::kAllowed:
+        if (show_status)
+          ShowWorkspaceStatus(L"");
+        return true;
+      case NavigationProfileDecision::kProfileMismatch:
+        if (show_status)
+          ShowWorkspaceStatus(L"This address requires a different profile.");
+        break;
+      case NavigationProfileDecision::kInvalid:
+        if (show_status)
+          ShowWorkspaceStatus(L"Aven cannot open this address.");
+        break;
+    }
+    return false;
+  }
+
+  bool AddWorkspaceTab(const std::string& url) {
+    const auto rows = workspace_.rows();
+    const auto space = std::ranges::find_if(rows, [](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSpace && row.selected();
+    });
+    return space != rows.end() && AllowNavigation(url, space->profile_id) &&
+           ApplyWorkspace(WorkspaceAction::kAddTab, {}, url);
+  }
+
+  void OpenPopupTab(const Tab::Identity& source, const std::string& url) {
+    if (!window_ || window_close_browser_ ||
+        selected_workspace_tab_ != source.tab)
+      return;
+    const auto rows = workspace_.rows();
+    const auto space = std::ranges::find_if(rows, [](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSpace && row.selected();
+    });
+    if (space != rows.end() && space->profile_id == source.profile)
+      Add(url);
+  }
+
+  aven::SettingsValues ReadSettings() const {
+    const auto rows = workspace_.rows();
+    const auto sidebar = std::ranges::find_if(rows, [](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSidebar;
+    });
+    return {
+        sidebar != rows.end() && (sidebar->flags & WorkspaceRow::kRight),
+        workspace_.GetBrowserPreference(BrowserPreference::kShowFullURL)
+            .value_or(false),
+        workspace_.GetBrowserPreference(BrowserPreference::kQuickViewShiftClick)
+            .value_or(true)};
+  }
+
+  void ShowSettings() {
+    if (!settings_api_ || !window_ || !initialized_ || window_close_browser_ ||
+        pending_unload_browser_ || !quick_view_.id.empty() || recent_tabs_ ||
+        archive_open_ || store_.command_bar_presented()) {
+      return;
+    }
+    if (settings_api_->open(
+            ReadSettings(), this,
+            [](void* context, aven::Setting setting, bool value) {
+              return static_cast<BrowserShell*>(context)->ApplySetting(setting,
+                                                                       value);
+            },
+            [](void* context) {
+              static_cast<BrowserShell*>(context)->FocusPage();
+            })) {
+      DismissFind(false);
+    }
+  }
+
+  bool ApplySetting(aven::Setting setting, bool value) {
+    if (!window_ || window_close_browser_ || pending_unload_browser_)
+      return false;
+    aven::desktop::WorkspaceResult result;
+    switch (setting) {
+      case aven::Setting::kSidebarRight:
+        result = workspace_.Apply(WorkspaceAction::kSetSidebarPosition, {},
+                                  value ? "right" : "left");
+        break;
+      case aven::Setting::kShowFullURL:
+        result = workspace_.SetBrowserPreference(
+            BrowserPreference::kShowFullURL, value);
+        break;
+      case aven::Setting::kQuickViewShiftClick:
+        result = workspace_.SetBrowserPreference(
+            BrowserPreference::kQuickViewShiftClick, value);
+        break;
+    }
+    if (!result)
+      return false;
+    settings_api_->update(ReadSettings());
+    Update();
+    return true;
+  }
+
+  void UpdateWorkspace() {
+    const auto rows = workspace_.rows();
+    const auto groups = workspace_.split_groups();
+    const auto active_group = std::ranges::find_if(
+        groups,
+        [](const auto& group) { return !group.selected_tab_id.empty(); });
+    struct Text {
+      std::wstring title, icon;
+    };
+    std::vector<Text> text;
+    std::vector<aven::SidebarRowDisplay> display;
+    struct PaneRows {
+      std::vector<std::wstring> titles;
+      std::vector<aven::SplitPaneDisplay> rows;
+    };
+    std::vector<PaneRows> split_panes;
+    text.reserve(rows.size());
+    display.reserve(rows.size());
+    split_panes.reserve(groups.size());
+    for (const auto& row : rows) {
+      using aven::SidebarRowKind;
+      SidebarRowKind kind;
+      switch (row.kind) {
+        case WorkspaceRowKind::kSidebar:
+          kind = SidebarRowKind::kSidebar;
+          break;
+        case WorkspaceRowKind::kProfile:
+          kind = SidebarRowKind::kProfile;
+          break;
+        case WorkspaceRowKind::kSpace:
+          kind = SidebarRowKind::kSpace;
+          break;
+        case WorkspaceRowKind::kEssential:
+          kind = SidebarRowKind::kEssential;
+          break;
+        case WorkspaceRowKind::kPin:
+          kind = SidebarRowKind::kPin;
+          break;
+        case WorkspaceRowKind::kFolder:
+          kind = SidebarRowKind::kFolder;
+          break;
+        case WorkspaceRowKind::kFolderTab:
+          kind = SidebarRowKind::kFolderTab;
+          break;
+        case WorkspaceRowKind::kDivider:
+          kind = SidebarRowKind::kDivider;
+          break;
+        case WorkspaceRowKind::kNewTab:
+          kind = SidebarRowKind::kNewTab;
+          break;
+        case WorkspaceRowKind::kRegular:
+          kind = SidebarRowKind::kRegular;
+          break;
+        default:
+          continue;
+      }
+      const auto& converted = text.emplace_back(Text{
+          CefString(row.title).ToWString(), CefString(row.icon).ToWString()});
+      auto& item = display.emplace_back(aven::SidebarRowDisplay{
+          kind, row.id.c_str(), converted.title.c_str(), converted.icon.c_str(),
+          row.selected() || (row.flags & WorkspaceRow::kVisible),
+          !!(row.flags & (WorkspaceRow::kCollapsed | WorkspaceRow::kRight)),
+          !!(row.flags & WorkspaceRow::kPinned), row.profile_id.c_str()});
+      const auto group = std::ranges::find(
+          groups, row.id, &aven::desktop::SplitGroup::anchor_id);
+      if (kind == SidebarRowKind::kRegular && group != groups.end()) {
+        auto& panes = split_panes.emplace_back();
+        panes.titles.reserve(group->pane_ids.size());
+        panes.rows.reserve(group->pane_ids.size());
+        for (const auto& id : group->pane_ids) {
+          const auto tab = std::ranges::find_if(rows, [&](const auto& row) {
+            return row.kind == WorkspaceRowKind::kTab && row.id == id;
+          });
+          if (tab == rows.end())
+            continue;
+          const auto& title =
+              panes.titles.emplace_back(CefString(tab->title).ToWString());
+          panes.rows.push_back(
+              {id.c_str(), title.c_str(), id == group->selected_tab_id});
+        }
+        item.kind = SidebarRowKind::kSplit;
+        item.split_id = group->id.c_str();
+        item.split_panes = panes.rows.data();
+        item.split_pane_count = panes.rows.size();
+      } else if ((kind == SidebarRowKind::kRegular ||
+                  kind == SidebarRowKind::kPin ||
+                  kind == SidebarRowKind::kFolderTab ||
+                  kind == SidebarRowKind::kEssential) &&
+                 !selected_workspace_tab_.empty() &&
+                 (active_group == groups.end() ||
+                  active_group->pane_ids.size() < 4)) {
+        const auto tab = std::ranges::find_if(rows, [&](const auto& candidate) {
+          return candidate.kind == WorkspaceRowKind::kTab &&
+                 candidate.id == row.id;
+        });
+        item.can_add_to_split =
+            tab != rows.end() &&
+            !(tab->flags & WorkspaceRow::kUnsupportedNavigation);
+      }
+    }
+    ui_.workspace(display.data(), display.size());
+    const auto selected = std::ranges::find_if(rows, [](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSpace && row.selected();
+    });
+    const auto profile = selected == rows.end() ? "" : selected->profile_id;
+    if (download_profile_ != profile) {
+      download_profile_ = profile;
+      UpdateDownloads(profile);
+    }
+    if (selected == rows.end())
+      return;
+    const auto style = workspace_.GetSpaceStyle(selected->id);
+    if (!style)
+      return;
+    const auto name = CefString(style->name).ToWString();
+    const auto symbol = CefString(style->symbol).ToWString();
+    const auto tint = CefString(style->tint).ToWString();
+    const auto gradient =
+        style->gradient.value_or(aven::desktop::SpaceGradientStyle{});
+    ui_.space_style(
+        {selected->id.c_str(), name.c_str(), symbol.c_str(), tint.c_str(),
+         static_cast<aven::SpaceAppearance>(style->appearance),
+         style->opacity.value_or(-1), style->effective_opacity, gradient.count,
+         gradient.hue, gradient.spread, gradient.saturation,
+         gradient.second_hue, gradient.third_hue});
+  }
+
+  using DownloadKey = std::pair<std::string, uint32_t>;
+  struct NativeDownload {
+    uint64_t id;
+    int browser_id;
+    CefRefPtr<CefDownloadItemCallback> callback;
+    bool detached = false;
+  };
+
+  std::optional<DownloadKey> DownloadIdentity(CefRefPtr<CefBrowser> browser,
+                                              uint32_t id) const {
+    if (!browser)
+      return std::nullopt;
+    const auto profile =
+        profiles_.ProfileFor(browser->GetHost()->GetRequestContext());
+    return profile ? std::optional(DownloadKey{*profile, id}) : std::nullopt;
+  }
+
+  void UpdateDownloads(const std::string& profile) {
+    if (!window_ || profile != download_profile_)
+      return;
+    if (profile.empty()) {
+      ui_.downloads(nullptr, 0, 0, -1);
+      return;
+    }
+    const auto rows = download_records_.rows(profile);
+    struct Text {
+      std::wstring name, status;
+    };
+    std::vector<Text> text;
+    std::vector<aven::DownloadDisplay> display;
+    text.reserve(rows.size());
+    display.reserve(rows.size());
+    size_t active = 0;
+    bool any_detached = false;
+    for (const auto& row : rows) {
+      const auto* transfer = FindDownload(row.profile_id, row.transfer_id);
+      const bool detached = row.state == AVEN_DOWNLOAD_RUNNING &&
+                            !row.blocked && transfer && transfer->detached;
+      any_detached |= detached;
+      const auto running =
+          row.state == AVEN_DOWNLOAD_RUNNING && !row.blocked && !detached;
+      active += running;
+      const auto& converted = text.emplace_back(
+          Text{CefString(row.name).ToWString(),
+               detached ? L"Status unavailable · source tab closed"
+                        : CefString(row.status).ToWString()});
+      const bool actionable = running && transfer && transfer->callback;
+      display.push_back(
+          {row.transfer_id, converted.name.c_str(), converted.status.c_str(),
+           row.progress.value_or(-1), running, actionable && row.can_pause,
+           actionable && row.can_resume_now, actionable && row.can_cancel});
+    }
+    const double progress =
+        any_detached ? -1
+                     : download_records_.overall_progress(profile).value_or(-1);
+    ui_.downloads(display.data(), display.size(), active, progress);
+  }
+
+  const NativeDownload* FindDownload(const std::string& profile,
+                                     uint64_t id) const {
+    const auto entry = std::ranges::find_if(downloads_, [&](const auto& pair) {
+      return pair.first.first == profile && pair.second.id == id;
+    });
+    return entry == downloads_.end() ? nullptr : &entry->second;
+  }
+
+  void RunDownloadAction(aven::DownloadAction action, uint64_t id) {
+    if (!window_ || window_close_browser_ || download_profile_.empty())
+      return;
+    const auto* transfer = FindDownload(download_profile_, id);
+    if (!transfer || !transfer->callback)
+      return;
+    const auto callback = transfer->callback;
+    const auto rows = download_records_.rows(download_profile_);
+    const auto row =
+        std::ranges::find(rows, id, &aven::desktop::DownloadRow::transfer_id);
+    if (row == rows.end())
+      return;
+    switch (action) {
+      case aven::DownloadAction::kPause:
+        if (row->can_pause)
+          callback->Pause();
+        break;
+      case aven::DownloadAction::kResume:
+        if (row->can_resume_now)
+          callback->Resume();
+        break;
+      case aven::DownloadAction::kCancel:
+        if (row->can_cancel)
+          callback->Cancel();
+        break;
+    }
+  }
+
+  bool EditSpaceStyle(const aven::SpaceStyleDisplay& edited) {
+    if (window_close_browser_)
+      return false;
+    auto style = workspace_.GetSpaceStyle(edited.id);
+    if (!style)
+      return false;
+    style->name = CefString(edited.name).ToString();
+    style->symbol = CefString(edited.symbol).ToString();
+    style->tint = CefString(edited.tint).ToString();
+    style->appearance =
+        static_cast<aven::desktop::SpaceAppearance>(edited.appearance);
+    style->opacity =
+        edited.opacity == -1 ? std::nullopt : std::optional(edited.opacity);
+    if (edited.gradient_count > 1) {
+      style->gradient = aven::desktop::SpaceGradientStyle{
+          edited.gradient_count, edited.hue,        edited.spread,
+          edited.saturation,     edited.second_hue, edited.third_hue};
+    } else {
+      style->gradient.reset();
+    }
+    const auto result = workspace_.EditSpace(edited.id, *style);
+    if (!result) {
+      const auto error = CefString(result.error).ToWString();
+      ShowWorkspaceStatus(error.c_str());
+      return false;
+    }
+    ShowWorkspaceStatus(L"");
+    UpdateWorkspace();
+    return true;
+  }
+
+  void NavigateSidebar(size_t argument) {
+    using aven::desktop::NavigationShortcut;
+    using aven::desktop::NavigationShortcutTarget;
+    if (pending_unload_browser_ || store_.command_bar_presented())
+      return;
+    const auto value = argument >> 4;
+    if (value > static_cast<size_t>(NavigationShortcut::kNumberedSpace))
+      return;
+    const auto shortcut = workspace_.ResolveNavigationShortcut(
+        static_cast<NavigationShortcut>(value),
+        static_cast<int32_t>(argument & 15));
+    if (shortcut.target == NavigationShortcutTarget::kNone)
+      return;
+    const auto action = shortcut.target == NavigationShortcutTarget::kTab
+                            ? WorkspaceAction::kSelectTab
+                            : WorkspaceAction::kSelectSpace;
+    if (ApplyWorkspace(action, shortcut.id))
+      RestoreSelection(shortcut.focus);
+  }
+
+  void FindInPage(const wchar_t* query, bool forward, bool next) {
+    if (!find_browser_ || window_close_browser_)
+      return;
+    const std::wstring next_query(query);
+    const bool changed = find_query_ != next_query || !find_started_;
+    if (changed) {
+      if (find_started_)
+        find_browser_->GetHost()->StopFinding(true);
+      find_count_ = 0;
+      find_active_ = 0;
+      ui_.find_result(0, 0);
+    }
+    find_query_ = next_query;
+    const auto search = aven::desktop::ResolveFindAction(
+        CefString(find_query_).ToString(), forward, next && !changed);
+    if (search == AVEN_FIND_STOP) {
+      if (!changed && find_started_)
+        find_browser_->GetHost()->StopFinding(true);
+      find_started_ = false;
+      find_seek_pending_ = false;
+      return;
+    }
+    const bool forwards = search == AVEN_FIND_SEARCH_INITIAL_FORWARD ||
+                          search == AVEN_FIND_SEARCH_NEXT_FORWARD;
+    const bool again = search == AVEN_FIND_SEARCH_NEXT_FORWARD ||
+                       search == AVEN_FIND_SEARCH_NEXT_BACKWARD;
+    find_started_ = true;
+    find_seek_pending_ = !again;
+    find_forward_ = forwards;
+    find_browser_->GetHost()->Find(find_query_, forwards, false, true);
+  }
+
+  void DismissFind(bool focus) {
+    if (!find_browser_)
+      return;
+    if (find_browser_->IsValid())
+      find_browser_->GetHost()->StopFinding(true);
+    find_browser_ = nullptr;
+    find_started_ = false;
+    find_seek_pending_ = false;
+    find_request_ = -1;
+    find_count_ = find_active_ = 0;
+    ui_.hide_find();
+    if (focus)
+      FocusPage();
+  }
+
+  void RunWorkspace(aven::WorkspaceCommand command,
+                    std::string_view id,
+                    const wchar_t* value) {
+    if (window_close_browser_ || !quick_view_.id.empty() || recent_tabs_ ||
+        archive_open_)
+      return;
+    pending_recent_selection_.reset();
+    using Command = aven::WorkspaceCommand;
+    WorkspaceAction action;
+    switch (command) {
+      case Command::kAddProfile:
+        action = WorkspaceAction::kAddProfile;
+        break;
+      case Command::kCloseTab: {
+        const auto tab = std::ranges::find_if(
+            tabs_, [id](const auto& tab) { return tab.identity.tab == id; });
+        if (tab != tabs_.end()) {
+          tab->browser->GetHost()->CloseBrowser(false);
+          return;
+        }
+        action = WorkspaceAction::kCloseTab;
+        break;
+      }
+      case Command::kAddSpace:
+        action = WorkspaceAction::kAddSpace;
+        break;
+      case Command::kSelectSpace:
+        action = WorkspaceAction::kSelectSpace;
+        break;
+      case Command::kSelectTab:
+        action = WorkspaceAction::kSelectTab;
+        break;
+      case Command::kAddFolder:
+        action = WorkspaceAction::kAddFolder;
+        break;
+      case Command::kToggleFolder:
+        action = WorkspaceAction::kToggleFolder;
+        break;
+      case Command::kTogglePins:
+        action = WorkspaceAction::kTogglePins;
+        break;
+      case Command::kPinTab:
+        action = WorkspaceAction::kPinTab;
+        break;
+      case Command::kUnpinTab:
+        action = WorkspaceAction::kUnpinTab;
+        break;
+      case Command::kMakeEssential:
+        action = WorkspaceAction::kMakeEssential;
+        break;
+      case Command::kMoveTabToFolder:
+        action = WorkspaceAction::kMoveTabToFolder;
+        break;
+      case Command::kRenameTab:
+        action = WorkspaceAction::kRenameTab;
+        break;
+      case Command::kSetSidebarVisible:
+        action = WorkspaceAction::kSetSidebarVisible;
+        break;
+      case Command::kSetSidebarPosition:
+        action = WorkspaceAction::kSetSidebarPosition;
+        break;
+      case Command::kReturnToPinnedURL:
+        action = WorkspaceAction::kReturnToPinnedURL;
+        break;
+      case Command::kAddTabToSplit:
+        if (id.empty()) {
+          const HWND foreground = GetForegroundWindow();
+          if (window_ && foreground &&
+              GetAncestor(foreground, GA_ROOTOWNER) == window_ &&
+              CefString(value).ToString() == selected_workspace_tab_) {
+            OpenSplitCommand();
+          }
+          return;
+        }
+        action = WorkspaceAction::kOpenInSplit;
+        break;
+      case Command::kDetachSplitPane:
+        action = WorkspaceAction::kDetachSplitPane;
+        break;
+      case Command::kSetSplitLayout:
+        action = WorkspaceAction::kSetSplitLayout;
+        break;
+      case Command::kDissolveSplit:
+        action = WorkspaceAction::kDissolveSplit;
+        break;
+    }
+    if (!ApplyWorkspace(action, id, CefString(value).ToString()))
+      return;
+    if (command == Command::kSetSidebarPosition && settings_api_)
+      settings_api_->update(ReadSettings());
+    if (command == Command::kSelectTab || command == Command::kSelectSpace ||
+        command == Command::kCloseTab || command == Command::kAddSpace ||
+        command == Command::kReturnToPinnedURL ||
+        command == Command::kAddTabToSplit ||
+        command == Command::kDetachSplitPane ||
+        command == Command::kSetSplitLayout ||
+        command == Command::kDissolveSplit) {
+      RestoreSelection();
+    } else {
+      UpdateWorkspace();
+    }
+    if (command == Command::kReturnToPinnedURL) {
+      const auto rows = workspace_.rows();
+      const auto tab = std::ranges::find_if(rows, [id](const auto& row) {
+        return row.kind == WorkspaceRowKind::kTab && row.id == id;
+      });
+      if (auto page = Current(); tab != rows.end() && page) {
+        const auto url = aven::ValidateHttpURL(tab->url);
+        if (auto frame = page->GetMainFrame();
+            frame && !url.empty() && frame->GetURL() != url &&
+            AllowNavigation(url, tab->profile_id, tab->id)) {
+          frame->LoadURL(url);
+        }
+      }
+    }
+  }
+
+  void CommandResults(const wchar_t* query,
+                      int move,
+                      bool clear_provider,
+                      void* sink,
+                      aven::CommandResults results) {
+    if (!command_ || !*command_ || window_close_browser_) {
+      results(sink, nullptr, 0, L"");
+      return;
+    }
+    command_->SetQuery(CefString(query).ToString());
+    if (clear_provider)
+      command_->ClearProvider();
+    if (move) {
+      command_->rows();
+      command_->MoveSelection(move);
+    }
+    const auto rows = command_->rows();
+    struct Text {
+      std::wstring title, detail, action;
+    };
+    std::vector<Text> text;
+    std::vector<aven::CommandRowDisplay> display;
+    text.reserve(rows.size());
+    display.reserve(rows.size());
+    for (const auto& row : rows) {
+      const auto& converted = text.emplace_back(Text{
+          CefString(row.title).ToWString(), CefString(row.detail).ToWString(),
+          CefString(row.action).ToWString()});
+      using aven::CommandRowKind;
+      using aven::desktop::CommandBarRowKind;
+      CommandRowKind kind;
+      switch (row.kind) {
+        case CommandBarRowKind::kProvider:
+          kind = CommandRowKind::kProvider;
+          break;
+        case CommandBarRowKind::kNavigation:
+          kind = CommandRowKind::kNavigation;
+          break;
+        case CommandBarRowKind::kHistory:
+          kind = CommandRowKind::kHistory;
+          break;
+        case CommandBarRowKind::kOpenTab:
+          kind = CommandRowKind::kOpenTab;
+          break;
+        case CommandBarRowKind::kClosedTab:
+          kind = CommandRowKind::kClosedTab;
+          break;
+      }
+      display.push_back({kind, converted.title.c_str(),
+                         converted.detail.c_str(), converted.action.c_str(),
+                         row.selected, row.enabled});
+    }
+    const auto provider = CefString(command_->provider_name()).ToWString();
+    results(sink, display.data(), display.size(), provider.c_str());
+  }
+
+  bool OpenSplitCommand() {
+    if (window_close_browser_ || pending_unload_browser_ ||
+        store_.command_bar_presented() || archive_open_)
+      return false;
+    auto split = workspace_.NewSplitCommandBar();
+    if (!split)
+      return false;
+    DismissFind(false);
+    command_ = std::move(split);
+    split_command_ = true;
+    store_.ShowCommandBar(false, Current() != nullptr);
+    Layout();
+    ui_.command_bar(true, L"");
+    return true;
+  }
+
+  aven::CommandResult SubmitCommand(std::optional<size_t> index,
+                                    bool provider_only) {
+    using aven::CommandResult;
+    using aven::desktop::CommandBarSubmissionKind;
+    if (!command_ || !*command_ || window_close_browser_)
+      return CommandResult::kNone;
+    if (split_command_) {
+      using aven::desktop::SplitCommandSubmissionKind;
+      switch (command_->SubmitSplit(index, provider_only).kind) {
+        case SplitCommandSubmissionKind::kProvider:
+          return CommandResult::kProvider;
+        case SplitCommandSubmissionKind::kCommitted:
+          split_command_ = false;
+          RestoreSelection(false);
+          return CommandResult::kDismiss;
+        case SplitCommandSubmissionKind::kNone:
+          return CommandResult::kNone;
+      }
+    }
+    const auto submission = command_->Submit(index, provider_only);
+    switch (submission.kind) {
+      case CommandBarSubmissionKind::kProvider:
+        return CommandResult::kProvider;
+      case CommandBarSubmissionKind::kSelectTab:
+        if (!ApplyWorkspace(WorkspaceAction::kSelectTab, submission.value))
+          return CommandResult::kNone;
+        RestoreSelection(false);
+        return CommandResult::kDismiss;
+      case CommandBarSubmissionKind::kNavigate: {
+        const auto url = aven::ValidateHttpURL(submission.value);
+        if (url.empty())
+          return CommandResult::kNone;
+        const auto page = Current();
+        if (!store_.command_bar_edits_current_tab() || !page) {
+          if (!AddWorkspaceTab(url))
+            return CommandResult::kNone;
+          RestoreSelection(false);
+        } else if (const auto frame = page->GetMainFrame()) {
+          const auto* tab = Find(page);
+          if (!tab ||
+              !AllowNavigation(url, tab->identity.profile, tab->identity.tab))
+            return CommandResult::kNone;
+          frame->LoadURL(url);
+        } else {
+          return CommandResult::kNone;
+        }
+        return CommandResult::kDismiss;
+      }
+      case CommandBarSubmissionKind::kNone:
+        return CommandResult::kNone;
+    }
+    return CommandResult::kNone;
+  }
+#endif
+
+  void Add(const std::string& url) {
+    if (url.empty())
+      return;
+#if defined(AVEN_CORE_BRIDGE)
+    if (AddWorkspaceTab(url))
+      RestoreSelection();
+  }
+
+  void LoadPage(const std::string& url,
+                Tab::Identity identity,
+                CefRefPtr<CefRequestContext> context) {
+#else
+    CefRefPtr<CefRequestContext> context;
+#endif
+    CefWindowInfo info;
+    info.SetAsChild(window_, bounds_);
+    info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
+#if defined(AVEN_CORE_BRIDGE)
+    opening_identity_ = identity;
+#endif
+    auto browser = CefBrowserHost::CreateBrowserSync(
+        info, this, url, {}, nullptr, std::move(context));
+#if defined(AVEN_CORE_BRIDGE)
+    opening_identity_ = {};
+#endif
+    if (!browser)
+      return;
+    if (RendererAccessibilityForced())
+      browser->GetHost()->SetAccessibilityState(STATE_ENABLED);
+    tabs_.push_back({browser, url, {}});
+#if defined(AVEN_CORE_BRIDGE)
+    tabs_.back().identity = std::move(identity);
+#endif
+    store_.SelectTab(tabs_.size() - 1, tabs_.size());
+#if !defined(AVEN_CORE_BRIDGE)
+    Update();
+    FocusPage();
+#endif
+  }
+
+  const wchar_t* Resolve(const wchar_t* text, bool* valid) {
+    destination_ = aven::Resolve(CefString(text).ToString());
+    *valid = !destination_.url.empty();
+    return !*valid               ? L""
+           : destination_.search ? L"Search the web"
+                                 : L"Open URL";
+  }
+
+  void Submit() {
+    if (window_close_browser_ || destination_.url.empty())
+      return;
+    if (!store_.command_bar_edits_current_tab() || !Current())
+      Add(destination_.url);
+    else
+      Current()->GetMainFrame()->LoadURL(destination_.url);
+  }
+
+  void Update() {
+    if (!window_)
+      return;
+    std::vector<aven::TabDisplay> display;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+      display.push_back(
+          {tabs_[i].title.empty() ? L"Loading…" : tabs_[i].title.c_str(),
+           i == store_.selected_tab_index(),
+           static_cast<uintptr_t>(tabs_[i].browser->GetIdentifier())});
+    }
+    const auto current = Current();
+    CefURLParts parts;
+    std::wstring address = L"Search or Enter URL…";
+    const auto* tab = current ? Find(current) : nullptr;
+    if (tab && CefParseURL(tab->url, parts) && parts.host.length) {
+      address = CefString(&parts.host).ToWString();
+#if defined(AVEN_CORE_BRIDGE)
+      if (workspace_.GetBrowserPreference(BrowserPreference::kShowFullURL)
+              .value_or(false)) {
+        const auto safe = aven::ValidateHttpURL(tab->url.ToString());
+        if (!safe.empty())
+          address = CefString(safe).ToWString();
+      }
+#endif
+      if (CefString(&parts.scheme) == "http")
+        address.insert(0, L"Not secure  ·  ");
+    }
+    ui_.update(display.data(), display.size(), address.c_str(),
+               current && current->CanGoBack(),
+               current && current->CanGoForward(),
+               current && current->IsLoading(), current != nullptr);
+#if defined(AVEN_CORE_BRIDGE)
+    UpdateWorkspace();
+#endif
+  }
+
+  void Layout() {
+    if (!window_)
+      return;
+    const UINT dpi = GetDpiForWindow(window_);
+    const int leading = static_cast<int>(std::round(leading_clip_ * dpi / 96));
+    const int trailing =
+        static_cast<int>(std::round(trailing_clip_ * dpi / 96));
+    const auto active = Current();
+    std::vector<CefRect> pane_frames;
+    CefRect ring;
+#if defined(AVEN_CORE_BRIDGE)
+    CefRect preview;
+    if (split_command_ && !bounds_.IsEmpty() && !window_close_browser_) {
+      using aven::desktop::SplitLayout;
+      const auto count = active_split_ ? active_split_->pane_ids.size() : 1;
+      const auto arrangement = count == 1   ? SplitLayout::kSideBySide
+                               : count == 2 ? SplitLayout::kColumns
+                                            : SplitLayout::kGrid;
+      pane_frames = aven::desktop::SplitFrames(
+          bounds_, MulDiv(aven::desktop::kSplitGutterDips, dpi, 96),
+          arrangement);
+      if (pane_frames.size() == count + 1) {
+        preview = pane_frames.back();
+        pane_frames.pop_back();
+      } else {
+        pane_frames.clear();
+      }
+    }
+    if (pane_frames.empty() && active_split_ && !bounds_.IsEmpty() &&
+        !window_close_browser_) {
+      pane_frames = aven::desktop::SplitFrames(
+          bounds_, MulDiv(aven::desktop::kSplitGutterDips, dpi, 96),
+          active_split_->layout);
+      if (pane_frames.size() != active_split_->pane_ids.size())
+        pane_frames.clear();
+    }
+#endif
+    for (auto& tab : tabs_) {
+      HWND child = tab.browser->GetHost()->GetWindowHandle();
+      if (!child)
+        continue;
+      const bool selected = active && tab.browser->IsSame(active);
+      CefRect frame = bounds_;
+      bool mounted = selected;
+#if defined(AVEN_CORE_BRIDGE)
+      if (!pane_frames.empty()) {
+        size_t index = 0;
+        if (active_split_) {
+          const auto& panes = active_split_->pane_ids;
+          const auto pane = std::ranges::find(panes, tab.identity.tab);
+          mounted = pane != panes.end();
+          index = pane - panes.begin();
+        }
+        if (mounted) {
+          frame = pane_frames[index];
+          if (selected && show_page_)
+            ring = frame;
+          const int border = MulDiv(kSplitRingDips + kSplitAccentDips, dpi, 96);
+          frame.Set(frame.x + border, frame.y + border,
+                    std::max(0, frame.width - 2 * border),
+                    std::max(0, frame.height - 2 * border));
+        }
+      }
+#endif
+      if (!mounted) {
+        if (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE)
+          ShowWindow(child, SW_HIDE);
+        tab.visible = false;
+        continue;
+      }
+      const int clipped_left = std::clamp(bounds_.x + leading - frame.x, 0,
+                                          std::max(0, frame.width));
+      const int clipped_right = std::clamp(
+          frame.x + frame.width - bounds_.x - bounds_.width + trailing, 0,
+          std::max(0, frame.width));
+      const bool geometry_changed = tab.laid_out_bounds != frame;
+      const bool clip_changed = geometry_changed || tab.laid_out_dpi != dpi ||
+                                tab.laid_out_leading != clipped_left ||
+                                tab.laid_out_trailing != clipped_right;
+      const bool visible = show_page_ && !frame.IsEmpty();
+      if (geometry_changed || !tab.clipped || visible != tab.visible) {
+        if (visible && geometry_changed)
+          tab.browser->GetHost()->NotifyMoveOrResizeStarted();
+        SetWindowPos(
+            child, HWND_TOP, frame.x, frame.y, frame.width, frame.height,
+            SWP_NOACTIVATE | (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+        tab.visible = visible;
+        if (visible && geometry_changed)
+          RedrawWindow(child, nullptr, nullptr,
+                       RDW_INVALIDATE | RDW_ALLCHILDREN);
+      }
+      if ((clip_changed || !tab.clipped) && !frame.IsEmpty()) {
+        const int diameter =
+            MulDiv(2 * aven::desktop::appearance::kPageCornerRadius, dpi, 96);
+        HRGN clip = CreateRoundRectRgn(0, 0, frame.width + 1, frame.height + 1,
+                                       diameter, diameter);
+        if (clip) {
+          if (clipped_left || clipped_right) {
+            HRGN exposed = CreateRectRgn(
+                clipped_left, 0,
+                std::max(clipped_left, frame.width - clipped_right),
+                frame.height);
+            if (exposed) {
+              CombineRgn(clip, clip, exposed, RGN_AND);
+              DeleteObject(exposed);
+            }
+          }
+          tab.clipped = SetWindowRgn(child, clip, TRUE) != 0;
+          if (!tab.clipped)
+            DeleteObject(clip);
+        }
+      }
+      tab.laid_out_bounds = frame;
+      tab.laid_out_dpi = dpi;
+      tab.laid_out_leading = clipped_left;
+      tab.laid_out_trailing = clipped_right;
+    }
+#if defined(AVEN_CORE_BRIDGE)
+    const double scale = std::max(96u, dpi) / 96.0;
+    ui_.split_ring(ring.x / scale, ring.y / scale, ring.width / scale,
+                   ring.height / scale, !ring.IsEmpty());
+    if (split_command_preview_) {
+      split_command_preview_(split_command_, preview.x / scale,
+                             preview.y / scale, preview.width / scale,
+                             preview.height / scale);
+    }
+    PositionQuickView();
+#endif
+  }
+
+  void FocusPage() {
+#if defined(AVEN_CORE_BRIDGE)
+    if (archive_open_)
+      return;
+#endif
+    if (auto browser = Current())
+      browser->GetHost()->SetFocus(true);
+  }
+
+  void ContinueWindowClose() {
+#if defined(AVEN_CORE_BRIDGE)
+    if (archive_staged_browser_) {
+      archive_waiting_to_quit_ = true;
+      return;
+    }
+    archive_waiting_to_quit_ = false;
+#endif
+    auto next = Current();
+#if defined(AVEN_CORE_BRIDGE)
+    if (!next && !tabs_.empty())
+      next = tabs_.back().browser;
+#endif
+    if (!next) {
+      close_pending_ = true;
+      if (!pumping_)
+        CloseWindow();
+      return;
+    }
+    window_close_browser_ = next->GetIdentifier();
+    next->GetHost()->CloseBrowser(false);
+  }
+
+  void CloseWindow() {
+    close_pending_ = false;
+    StopPump();
+    ui_.close();
+  }
+
+  void Run(Action action, size_t index) {
+    if (window_close_browser_)
+      return;
+#if defined(AVEN_CORE_BRIDGE)
+    if (archive_open_) {
+      if (action != Action::kCloseWindow)
+        return;
+      if (std::exchange(pending_archive_, std::nullopt))
+        ShowArchive();
+    }
+    pending_recent_selection_.reset();
+    if (recent_tabs_) {
+      if (action == Action::kCloseWindow && !recent_closing_browser_) {
+        DismissRecentTabs(false);
+      } else if (action == Action::kClose) {
+        CloseRecentTab();
+        return;
+      } else {
+        return;
+      }
+    }
+    if (!quick_view_.id.empty()) {
+      if (action == Action::kCloseWindow)
+        quick_view_.closing_window = true;
+      if (action == Action::kCloseWindow || action == Action::kClose)
+        RequestQuickViewClose();
+      return;
+    }
+#endif
+    auto browser = Current();
+    switch (action) {
+      case Action::kNewTab:
+      case Action::kLocation:
+#if defined(AVEN_CORE_BRIDGE)
+        split_command_ = false;
+        DismissFind(false);
+#endif
+        store_.ShowCommandBar(action == Action::kLocation, browser != nullptr);
+#if defined(AVEN_CORE_BRIDGE)
+        command_ =
+            workspace_.NewCommandBar(store_.command_bar_edits_current_tab());
+        Layout();
+#endif
+        {
+          const auto frame = store_.command_bar_edits_current_tab()
+                                 ? browser->GetMainFrame()
+                                 : nullptr;
+          const auto address =
+              frame ? aven::ValidateHttpURL(frame->GetURL().ToString())
+                    : std::string{};
+          ui_.command_bar(!store_.command_bar_edits_current_tab(),
+                          CefString(address).ToWString().c_str());
+        }
+        break;
+      case Action::kSelect:
+        if (store_.SelectTab(index, tabs_.size())) {
+          Update();
+          FocusPage();
+        }
+        break;
+      case Action::kClose:
+#if defined(AVEN_CORE_BRIDGE)
+        RunWorkspace(aven::WorkspaceCommand::kCloseTab,
+                     selected_workspace_tab_.c_str(), L"");
+#else
+        if (index < tabs_.size())
+          tabs_[index].browser->GetHost()->CloseBrowser(false);
+#endif
+        break;
+      case Action::kBack:
+        if (browser)
+          browser->GoBack();
+        break;
+      case Action::kForward:
+        if (browser)
+          browser->GoForward();
+        break;
+      case Action::kReload:
+        if (browser && browser->IsLoading())
+          browser->StopLoad();
+        else if (browser)
+          browser->Reload();
+        break;
+      case Action::kDevTools:
+        if (browser)
+          browser->GetHost()->ShowDevTools({}, this, {}, {});
+        break;
+      case Action::kDismiss:
+        store_.DismissCommandBar();
+        if (index == 0)
+          FocusPage();
+        break;
+      case Action::kEndCommandSession:
+#if defined(AVEN_CORE_BRIDGE)
+        command_.reset();
+        split_command_ = false;
+        Layout();
+#endif
+        break;
+      case Action::kToggleSidebar:
+        ui_.toggle_sidebar();
+        break;
+      case Action::kCloseWindow:
+#if defined(AVEN_CORE_BRIDGE)
+        DismissFind(false);
+#endif
+        ContinueWindowClose();
+        break;
+      case Action::kNavigateSidebar:
+#if defined(AVEN_CORE_BRIDGE)
+        NavigateSidebar(index);
+#endif
+        break;
+      case Action::kFind:
+#if defined(AVEN_CORE_BRIDGE)
+        if (browser && ui_.show_find(index == 0)) {
+          find_browser_ = browser;
+          FindInPage(find_query_.c_str(), index != 2, index != 0);
+        }
+#endif
+        break;
+    }
+  }
+
+  const aven::UiApi& ui_;
+#if defined(AVEN_CORE_BRIDGE)
+  Workspace workspace_;
+  std::filesystem::path data_root_;
+  ProfileContexts profiles_;
+  aven::desktop::Downloads download_records_;
+  std::map<DownloadKey, NativeDownload> downloads_;
+  std::string download_profile_;
+  uint64_t next_download_id_ = 0;
+  std::string default_profile_id_;
+  const aven::SplitCommandPreview split_command_preview_;
+  const aven::QuickViewApi* quick_view_api_;
+  const aven::QuickViewPromotionApi* quick_view_promotion_api_;
+  const aven::QuickViewRailApi* quick_view_rail_api_;
+  const aven::RecentTabsApi* recent_tabs_api_;
+  const aven::SettingsApi* settings_api_;
+  const aven::ArchiveApi* archive_api_;
+  QuickViewState quick_view_;
+  std::optional<QuickViewClick> quick_view_click_;
+  std::optional<aven::desktop::RecentTabsSession> recent_tabs_;
+  struct RecentSelection {
+    std::string tab, profile, original_tab;
+  };
+  std::optional<RecentSelection> pending_recent_selection_;
+  struct PendingArchive {
+    std::string id, profile, source;
+  };
+  std::optional<PendingArchive> pending_archive_;
+  std::string archive_query_;
+  bool archive_open_ = false;
+  bool archive_preparing_page_ = false;
+  bool archive_waiting_to_quit_ = false;
+  int archive_staged_browser_ = 0;
+  int recent_closing_browser_ = 0;
+  bool recent_commit_after_close_ = false;
+  bool recent_restore_release_ = false;
+  bool split_command_ = false;
+  std::optional<aven::desktop::CommandBarSession> command_;
+  std::optional<aven::desktop::SplitGroup> active_split_;
+  Tab::Identity opening_identity_;
+  std::wstring workspace_status_;
+  CefRefPtr<CefBrowser> find_browser_;
+  std::wstring find_query_;
+  int find_request_ = -1;
+  int find_count_ = 0;
+  int find_active_ = 0;
+  bool find_started_ = false;
+  bool find_seek_pending_ = false;
+  bool find_forward_ = true;
+  std::string selected_workspace_tab_;
+#endif
+  HWND window_ = nullptr;
+  UINT_PTR timer_ = 0;
+  bool initialized_ = false;
+  bool pumping_ = false;
+  bool close_pending_ = false;
+  static inline BrowserShell* active_shell_ = nullptr;
+  CefRect bounds_;
+  double leading_clip_ = 0;
+  double trailing_clip_ = 0;
+  aven::Destination destination_;
+  std::vector<Tab> tabs_;
+  aven::desktop::AvenStore store_;
+  bool show_page_ = false;
+
+  int window_close_browser_ = 0;
+  int pending_unload_browser_ = 0;
+  IMPLEMENT_REFCOUNTING(BrowserShell);
+};
+
+}  // namespace
+
+CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
+                                    LPWSTR,
+                                    int,
+                                    void* sandbox_info,
+                                    cef_version_info_t*) {
+  CefMainArgs args(instance);
+  if (!sandbox_info)
+    return ERROR_INVALID_PARAMETER;
+  int argc = 0;
+  wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (!argv)
+    return GetLastError();
+  std::filesystem::path profile;
+  constexpr std::wstring_view profile_switch = L"--user-data-dir=";
+  for (int i = 1; i < argc; ++i) {
+    const std::wstring_view arg(argv[i]);
+    if (arg.starts_with(profile_switch))
+      profile = arg.substr(profile_switch.size());
+  }
+  const bool subprocess =
+      std::any_of(argv + 1, argv + argc, [](const wchar_t* arg) {
+        return std::wstring_view(arg).starts_with(L"--type=");
+      });
+  LocalFree(argv);
+  if (subprocess)
+    return CefExecuteProcess(args, nullptr, sandbox_info);
+
+  if (profile.empty()) {
+    PWSTR local_data = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr,
+                                    &local_data)))
+      return ERROR_PATH_NOT_FOUND;
+#if defined(AVEN_CORE_BRIDGE)
+    profile = std::filesystem::path(local_data) / L"AvenWorkspacePrototype";
+#else
+    profile = std::filesystem::path(local_data) / L"AvenPrototype";
+#endif
+    CoTaskMemFree(local_data);
+  } else if (!profile.is_absolute()) {
+    return ERROR_INVALID_PARAMETER;
+  }
+
+  HMODULE winui = LoadLibraryExW(
+      L"AvenWinUI.dll", nullptr,
+      LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!winui)
+    return GetLastError();
+  const auto run = reinterpret_cast<RunApplication>(
+      GetProcAddress(winui, "AvenRunApplication"));
+  const auto get_ui = reinterpret_cast<aven::GetUiApi>(
+      GetProcAddress(winui, aven::kGetUiApiSymbol));
+  if (!run || !get_ui)
+    return ERROR_PROC_NOT_FOUND;
+
+  BrowserApartment apartment;
+  if (FAILED(apartment.result()))
+    return apartment.result();
+
+  CefSettings settings;
+  settings.external_message_pump = true;
+  CefString(&settings.root_cache_path) = profile.wstring();
+#if defined(AVEN_CORE_BRIDGE)
+  CefString(&settings.cache_path) = (profile / L"Chromium").wstring();
+  std::error_code create_error;
+  std::filesystem::create_directories(profile, create_error);
+  std::string workspace_error;
+  auto workspace =
+      Workspace::Open(profile / L"Workspace.json", workspace_error);
+  if (create_error || !workspace) {
+    MessageBoxW(nullptr, CefString(workspace_error).ToWString().c_str(),
+                L"Aven", MB_OK | MB_ICONERROR);
+    return ERROR_INVALID_DATA;
+  }
+  const auto rows = workspace->rows();
+  const auto profile_row = std::ranges::find_if(rows, [](const auto& row) {
+    return row.kind == WorkspaceRowKind::kProfile &&
+           (row.flags & WorkspaceRow::kDefaultProfile);
+  });
+  if (profile_row == rows.end())
+    return ERROR_INVALID_DATA;
+  const auto get_quick_view = reinterpret_cast<aven::GetQuickViewApi>(
+      GetProcAddress(winui, aven::kGetQuickViewApiSymbol));
+  const auto get_quick_view_promotion =
+      reinterpret_cast<aven::GetQuickViewPromotionApi>(
+          GetProcAddress(winui, aven::kGetQuickViewPromotionApiSymbol));
+  const auto get_quick_view_rail = reinterpret_cast<aven::GetQuickViewRailApi>(
+      GetProcAddress(winui, aven::kGetQuickViewRailApiSymbol));
+  const auto get_recent_tabs = reinterpret_cast<aven::GetRecentTabsApi>(
+      GetProcAddress(winui, aven::kGetRecentTabsApiSymbol));
+  const auto get_settings = reinterpret_cast<aven::GetSettingsApi>(
+      GetProcAddress(winui, aven::kGetSettingsApiSymbol));
+  const auto get_archive = reinterpret_cast<aven::GetArchiveApi>(
+      GetProcAddress(winui, aven::kGetArchiveApiSymbol));
+  CefRefPtr<BrowserShell> shell = new BrowserShell(
+      *get_ui(), std::move(*workspace), profile, profile_row->id,
+      reinterpret_cast<aven::SplitCommandPreview>(
+          GetProcAddress(winui, aven::kSplitCommandPreviewSymbol)),
+      get_quick_view ? get_quick_view() : nullptr,
+      get_quick_view_promotion ? get_quick_view_promotion() : nullptr,
+      get_quick_view_rail ? get_quick_view_rail() : nullptr,
+      get_recent_tabs ? get_recent_tabs() : nullptr,
+      get_settings ? get_settings() : nullptr,
+      get_archive ? get_archive() : nullptr);
+#else
+  CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
+#endif
+  struct Startup {
+    BrowserShell* shell;
+    const CefMainArgs& args;
+    const CefSettings& settings;
+    void* sandbox_info;
+    int error = 0;
+  } startup{shell.get(), args, settings, sandbox_info};
+  static Startup* pending = nullptr;
+  pending = &startup;
+  const int result = run(
+      [](void* context) {
+        auto& startup = *static_cast<Startup*>(context);
+        if (!startup.shell->Open()) {
+          startup.error = GetLastError();
+          PostQuitMessage(startup.error);
+          return;
+        }
+        SetTimer(nullptr, 0, 50, [](HWND, UINT, UINT_PTR timer, DWORD) {
+          KillTimer(nullptr, timer);
+          auto& startup = *pending;
+          if (CefInitialize(startup.args, startup.settings, nullptr,
+                            startup.sandbox_info)) {
+            startup.shell->StartBrowsing();
+          } else {
+            startup.error = CefGetExitCode();
+            PostQuitMessage(startup.error);
+          }
+        });
+      },
+      &startup);
+  pending = nullptr;
+  shell->StopBrowsing();
+  return result ? result : startup.error;
+}

@@ -16,10 +16,10 @@ class StyleTests(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
         for name in (
-            "Sources/App.swift",
-            "Sources/Other.swift",
+            "core/Sources/App.swift",
+            "platforms/macos/Sources/Other.swift",
             "tools/task.py",
-            "chromium/bridge/API.h",
+            "platforms/macos/chromium/bridge/API.h",
             ".local/engine/vendor.swift",
             "research/example.py",
             "tools/fixtures/page.html",
@@ -30,13 +30,13 @@ class StyleTests(unittest.TestCase):
 
     def test_discovery_includes_untracked_sources_and_excludes_external_material(self):
         groups = style.collect_files([])
-        self.assertEqual(groups["swift"], ["Sources/App.swift", "Sources/Other.swift"])
+        self.assertEqual(groups["swift"], ["core/Sources/App.swift", "platforms/macos/Sources/Other.swift"])
         self.assertEqual(groups["python"], ["tools/task.py"])
-        self.assertEqual(groups["native"], ["chromium/bridge/API.h"])
+        self.assertEqual(groups["native"], ["platforms/macos/chromium/bridge/API.h"])
 
     def test_explicit_selection_does_not_reach_another_agents_files(self):
-        groups = style.collect_files([str(self.root / "Sources/App.swift")])
-        self.assertEqual(groups["swift"], ["Sources/App.swift"])
+        groups = style.collect_files([str(self.root / "core/Sources/App.swift")])
+        self.assertEqual(groups["swift"], ["core/Sources/App.swift"])
         self.assertFalse(groups["python"])
         with self.assertRaises(ValueError):
             style.collect_files([str(self.root / ".local")])
@@ -44,8 +44,8 @@ class StyleTests(unittest.TestCase):
             style.collect_files([str(self.root / "missing.swift")])
 
     def test_symlink_to_external_source_is_not_formatted(self):
-        (self.root / "Sources/External.swift").symlink_to(self.root / ".local/engine/vendor.swift")
-        self.assertNotIn("Sources/External.swift", style.collect_files([])["swift"])
+        (self.root / "core/Sources/External.swift").symlink_to(self.root / ".local/engine/vendor.swift")
+        self.assertNotIn("core/Sources/External.swift", style.collect_files([])["swift"])
 
     def test_checks_never_request_writes_and_fix_uses_only_safe_ruff_fixes(self):
         groups = style.collect_files([])

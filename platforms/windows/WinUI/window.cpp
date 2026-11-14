@@ -1,0 +1,1191 @@
+#include "../chromium/ui_bridge.h"
+#include "../chromium/space_picker_bridge.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <commctrl.h>
+#include <microsoft.ui.xaml.window.h>
+#undef GetCurrentTime
+#include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
+#include <winrt/Microsoft.UI.Content.h>
+#include <winrt/Microsoft.UI.Dispatching.h>
+#include <winrt/Microsoft.UI.Input.h>
+#include <winrt/Microsoft.UI.Interop.h>
+#include <winrt/Microsoft.UI.Windowing.h>
+#include <winrt/Microsoft.UI.Xaml.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.h>
+#include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Microsoft.UI.Xaml.Hosting.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Markup.h>
+#include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Microsoft.UI.Xaml.XamlTypeInfo.h>
+#include <winrt/Microsoft.Windows.ApplicationModel.Resources.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Graphics.h>
+#include <winrt/Windows.System.h>
+#include <winrt/Windows.UI.h>
+#include <winrt/Windows.UI.ViewManagement.h>
+#include <winrt/Windows.UI.Xaml.Interop.h>
+
+#include "AvenView.h"
+#include "SettingsWindow.h"
+
+namespace aven {
+namespace {
+
+using namespace winrt;
+using namespace Microsoft::UI::Xaml;
+using namespace Microsoft::UI::Xaml::Controls;
+using namespace Microsoft::UI::Xaml::Controls::Primitives;
+using namespace Microsoft::UI::Xaml::Hosting;
+using namespace Microsoft::UI::Xaml::Input;
+using namespace Microsoft::UI::Xaml::Media;
+using Microsoft::UI::Xaml::Automation::AutomationProperties;
+using Windows::System::VirtualKey;
+using Windows::System::VirtualKeyModifiers;
+
+HINSTANCE module;
+using Launch = void (*)(void*);
+Launch launch;
+void* launch_context;
+thread_local bool regular_window_application_active;
+thread_local bool regular_window_application_quitting;
+
+void ReportStartupError(const hresult_error& error) {
+  wchar_t message[1024];
+  swprintf_s(message, L"WinUI startup failed (0x%08X): %s",
+             static_cast<unsigned>(error.code().value),
+             error.message().c_str());
+  OutputDebugStringW(message);
+  MessageBoxW(nullptr, message, L"Aven", MB_OK | MB_ICONERROR);
+}
+
+void ActivateRuntime(HANDLE& activation, ULONG_PTR& cookie) {
+  ACTCTXW context{};
+  context.cbSize = sizeof(context);
+  context.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
+  context.hModule = module;
+  context.lpResourceName = MAKEINTRESOURCEW(2);
+  activation = CreateActCtxW(&context);
+  if (activation == INVALID_HANDLE_VALUE ||
+      !ActivateActCtx(activation, &cookie))
+    throw_last_error();
+}
+
+struct ApplicationHost
+    : ApplicationT<ApplicationHost, Markup::IXamlMetadataProvider> {
+  ApplicationHost() {
+    ResourceManagerRequested([](auto&&,
+                                const ResourceManagerRequestedEventArgs& args) {
+      wchar_t executable[MAX_PATH];
+      const auto length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
+      if (!length)
+        throw_last_error();
+      if (length == MAX_PATH)
+        throw_hresult(HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER));
+      const auto resources = std::filesystem::path(executable).parent_path() /
+                             L"Microsoft.UI.Xaml.Controls.pri";
+      args.CustomResourceManager(
+          Microsoft::Windows::ApplicationModel::Resources::ResourceManager(
+              resources.c_str()));
+    });
+  }
+
+  Markup::IXamlType GetXamlType(
+      const Windows::UI::Xaml::Interop::TypeName& type) {
+    return provider_.GetXamlType(type);
+  }
+
+  Markup::IXamlType GetXamlType(const hstring& name) {
+    return provider_.GetXamlType(name);
+  }
+
+  com_array<Markup::XmlnsDefinition> GetXmlnsDefinitions() {
+    return provider_.GetXmlnsDefinitions();
+  }
+
+  void OnLaunched(const LaunchActivatedEventArgs&) {
+    DispatcherShutdownMode(
+        Microsoft::UI::Xaml::DispatcherShutdownMode::OnExplicitShutdown);
+    UnhandledException([](auto&&, const UnhandledExceptionEventArgs& error) {
+      OutputDebugStringW(error.Message().c_str());
+    });
+    Resources().MergedDictionaries().Append(XamlControlsResources());
+    regular_window_application_active = true;
+    launch(launch_context);
+  }
+
+ private:
+  XamlTypeInfo::XamlControlsXamlMetaDataProvider provider_;
+};
+
+class AvenWindow {
+ public:
+  explicit AvenWindow(UiCallbacks callbacks) : callbacks_(callbacks) {}
+
+  ~AvenWindow() {
+    Close();
+    if (dispatcher_)
+      dispatcher_.ShutdownQueue();
+  }
+
+  HWND Open(std::weak_ptr<AvenWindow> regular_window = {}) {
+    if (launch) {
+      native_ = Microsoft::UI::Xaml::Window();
+      check_hresult(native_.as<::IWindowNative>()->get_WindowHandle(&hwnd_));
+      native_.Title(L"Aven");
+      native_.ExtendsContentIntoTitleBar(true);
+      Build();
+      native_.Content(view_->Root());
+      native_.SetTitleBar(view_->TitleBar());
+      SetWindowSubclass(hwnd_, WindowSubclass, 1,
+                        reinterpret_cast<DWORD_PTR>(this));
+      if (callbacks_.clip_page)
+        sidebar_pointer_timer_ = SetTimer(hwnd_, 1, 25, nullptr);
+      view_->InstallBackdrop(native_);
+      ApplyTheme();
+      if (regular_window.expired()) {
+        native_.SizeChanged([this](auto&&, auto&&) { Resize(); });
+        native_.Activated([this](auto&&, const WindowActivatedEventArgs& args) {
+          if (view_ && args.WindowActivationState() ==
+                           WindowActivationState::Deactivated)
+            view_->Deactivate();
+        });
+        native_.AppWindow().Closing([this](auto&&, const auto& args) {
+          args.Cancel(true);
+          Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread()
+              .TryEnqueue([this] {
+                callbacks_.action(callbacks_.context, Action::kCloseWindow, 0);
+              });
+        });
+        native_.Closed([this](auto&&, auto&&) {
+          hwnd_ = nullptr;
+          callbacks_.closed(callbacks_.context);
+          const auto queue = Microsoft::UI::Dispatching::DispatcherQueue::
+              GetForCurrentThread();
+          if (queue) {
+            queue.EnqueueEventLoopExit();
+          } else {
+            PostQuitMessage(0);
+          }
+        });
+      }
+      const UINT dpi = std::max(96u, GetDpiForWindow(hwnd_));
+      namespace appearance = desktop::appearance;
+      RECT work{};
+      const int width = MulDiv(appearance::kInitialWindowWidth, dpi, 96);
+      const int height = MulDiv(appearance::kInitialWindowHeight, dpi, 96);
+      if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+        const int fitted_width =
+            std::min(width, static_cast<int>(work.right - work.left));
+        const int fitted_height =
+            std::min(height, static_cast<int>(work.bottom - work.top));
+        native_.AppWindow().MoveAndResize(
+            {work.left + (work.right - work.left - fitted_width) / 2,
+             work.top + (work.bottom - work.top - fitted_height) / 2,
+             fitted_width, fitted_height});
+      } else {
+        native_.AppWindow().Resize({width, height});
+      }
+      if (!regular_window.expired())
+        BindRegularClose(std::move(regular_window));
+      native_.Activate();
+      Resize();
+      return hwnd_;
+    }
+    ActivateRuntime(runtime_.activation, runtime_.cookie);
+    init_apartment(apartment_type::single_threaded);
+    runtime_.initialized_apartment = true;
+    using Microsoft::UI::Dispatching::DispatcherQueue;
+    using Microsoft::UI::Dispatching::DispatcherQueueController;
+    if (!DispatcherQueue::GetForCurrentThread())
+      dispatcher_ = DispatcherQueueController::CreateOnCurrentThread();
+
+    WNDCLASSW type{};
+    type.hInstance = module;
+    type.lpfnWndProc = Procedure;
+    type.lpszClassName = L"AvenWinUIHost";
+    type.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    if (!RegisterClassW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+      throw_last_error();
+    hwnd_ = CreateWindowExW(0, type.lpszClassName, L"Aven", WS_OVERLAPPEDWINDOW,
+                            CW_USEDEFAULT, CW_USEDEFAULT, 1120, 740, nullptr,
+                            nullptr, module, this);
+    if (!hwnd_)
+      throw_last_error();
+    ShowWindow(hwnd_, SW_SHOW);
+    island_ = DesktopWindowXamlSource();
+    island_.Initialize(Microsoft::UI::GetWindowIdFromWindow(hwnd_));
+    island_initialized_ = true;
+    site_ = island_.SiteBridge();
+    Build();
+    island_.Content(view_->Root());
+    ApplyTheme();
+    site_.Show();
+    Resize();
+    return hwnd_;
+  }
+
+  void Update(const TabDisplay* tabs,
+              size_t count,
+              const wchar_t* address,
+              bool back,
+              bool forward,
+              bool loading,
+              bool has_page) {
+    view_->Update(tabs, count, address, back, forward, loading, has_page);
+  }
+
+  void OpenCommand(bool new_tab, const wchar_t* text) {
+    view_->OpenCommandBar(new_tab, text);
+  }
+
+  void RefreshCommandResults() {
+    if (view_)
+      view_->RefreshCommandResults();
+  }
+
+  void UpdateSplitCommandPreview(bool adding,
+                                 double x,
+                                 double y,
+                                 double width,
+                                 double height) {
+    if (view_)
+      view_->UpdateSplitCommandPreview(adding, x, y, width, height);
+  }
+
+  void ToggleSidebar() { view_->ToggleSidebar(); }
+
+  void UpdateWorkspace(const SidebarRowDisplay* rows, size_t count) {
+    view_->UpdateWorkspace(rows, count);
+  }
+
+  void UpdateSplitTabs(const TabDisplay* tabs,
+                       size_t count,
+                       const TabSplitDisplay* groups,
+                       size_t group_count,
+                       void* context,
+                       SplitTabAction action) {
+    if (view_)
+      view_->UpdateSplitTabs(tabs, count, groups, group_count, context, action);
+  }
+
+  void UpdateSpacePicker(const SidebarRowDisplay* rows,
+                         size_t count,
+                         void* context,
+                         SelectSpaceFromPicker select) {
+    if (view_ && !callbacks_.workspace_action)
+      view_->UpdateSpacePicker(rows, count, context, select);
+  }
+
+  void FocusEmptyPage() {
+    if (view_ && !callbacks_.workspace_action && hwnd_ &&
+        GetForegroundWindow() == hwnd_) {
+      view_->FocusEmptyPage();
+    }
+  }
+
+  void UpdateSpaceStyle(const SpaceStyleDisplay& style) {
+    if (view_->UpdateSpaceStyle(style))
+      ApplyTheme();
+  }
+
+  bool QuickViewViewport(HWND target, RECT& viewport) const {
+    return view_ && view_->QuickViewViewport(target, viewport);
+  }
+
+  HWND OpenQuickView(void* context,
+                     void (*close)(void*),
+                     const RECT& source,
+                     bool external_actions = false) {
+    return view_
+               ? view_->OpenQuickView(context, close, source, external_actions)
+               : nullptr;
+  }
+
+  void PositionQuickView(const RECT& source) {
+    if (view_)
+      view_->PositionQuickView(source);
+  }
+
+  void SetQuickViewOrigin(const wchar_t* origin) {
+    if (view_)
+      view_->SetQuickViewOrigin(origin);
+  }
+
+  void SetQuickViewPrompt(bool presented) {
+    if (view_)
+      view_->SetQuickViewPrompt(presented);
+  }
+
+  void CloseQuickView() {
+    if (view_)
+      view_->CloseQuickView();
+  }
+
+  void BindQuickViewPromotion(void* context, void (*promote)(void*)) {
+    if (view_)
+      view_->BindQuickViewPromotion(context, promote);
+  }
+
+  void UpdateQuickViewPromotion(bool ready, const wchar_t* error) {
+    if (view_)
+      view_->UpdateQuickViewPromotion(ready, error);
+  }
+
+  void BindRecentTabs(void* context, RecentTabsActionCallback action) {
+    if (view_)
+      view_->BindRecentTabs(context, action);
+  }
+
+  bool OpenRecentTabs() { return view_ && view_->OpenRecentTabs(); }
+
+  void UpdateRecentTabs(const RecentTabDisplay* rows, size_t count) {
+    if (view_)
+      view_->UpdateRecentTabs(rows, count);
+  }
+
+  void CloseRecentTabs() {
+    if (view_)
+      view_->CloseRecentTabs();
+  }
+
+  void BindSettings(void* context, void (*open)(void*)) {
+    if (native_ && view_)
+      view_->BindSettings(context, open);
+  }
+
+  bool OpenSettings(SettingsValues values,
+                    void* context,
+                    bool (*apply)(void*, Setting, bool),
+                    void (*closed)(void*)) {
+    return native_ && hwnd_ && view_ && view_->PrepareSettings() &&
+           settings_.Open(hwnd_, values, context, apply,
+                          [this, context, closed] {
+                            if (view_ && !view_->HasPage())
+                              view_->FocusEmptyPage();
+                            else
+                              closed(context);
+                          });
+  }
+
+  void UpdateSettings(SettingsValues values) { settings_.Update(values); }
+
+  void BindArchive(void* context, ArchiveActionCallback action) {
+    if (view_)
+      view_->BindArchive(context, action);
+  }
+
+  bool OpenArchive() { return view_ && view_->OpenArchive(); }
+
+  void CloseArchive() {
+    if (view_)
+      view_->CloseArchive();
+  }
+
+  void UpdateArchive(const ArchiveRowDisplay* rows,
+                     size_t count,
+                     const wchar_t* message,
+                     bool restoring) {
+    if (view_)
+      view_->UpdateArchive(rows, count, message, restoring);
+  }
+
+  void ShowWorkspaceStatus(const wchar_t* message) {
+    view_->ShowWorkspaceStatus(message);
+  }
+
+  bool ShowFind(bool focus) { return view_->ShowFind(focus); }
+  void HideFind() { view_->HideFind(); }
+  void UpdateFind(int total, int active) { view_->UpdateFind(total, active); }
+  void UpdateDownloads(const DownloadDisplay* rows,
+                       size_t count,
+                       size_t active,
+                       double progress) {
+    view_->UpdateDownloads(rows, count, active, progress);
+  }
+
+  void UpdateSplitRing(double x,
+                       double y,
+                       double width,
+                       double height,
+                       bool visible) {
+    view_->UpdateSplitRing(x, y, width, height, visible);
+  }
+
+  void ConfirmUnload(bool is_reload,
+                     void* context,
+                     void (*resolved)(void*, bool)) {
+    if (!view_ || !view_->Root().XamlRoot() || unload_dialog_) {
+      resolved(context, false);
+      return;
+    }
+    ContentDialog dialog;
+    dialog.XamlRoot(view_->Root().XamlRoot());
+    dialog.Title(
+        box_value(is_reload ? L"Reload this page?" : L"Leave this page?"));
+    dialog.Content(box_value(L"Changes you made may not be saved."));
+    dialog.PrimaryButtonText(is_reload ? L"Reload" : L"Leave");
+    dialog.CloseButtonText(L"Stay");
+    dialog.DefaultButton(ContentDialogButton::Close);
+    unload_dialog_ = dialog;
+    view_->SetUnloadPromptPresented(true);
+    try {
+      auto operation = dialog.ShowAsync();
+      operation.Completed(
+          [this, context, resolved](const auto& completed, const auto status) {
+            const bool approved =
+                status == Windows::Foundation::AsyncStatus::Completed &&
+                completed.GetResults() == ContentDialogResult::Primary;
+            unload_dialog_ = nullptr;
+            if (view_)
+              view_->SetUnloadPromptPresented(false);
+            resolved(context, approved);
+          });
+    } catch (const hresult_error&) {
+      unload_dialog_ = nullptr;
+      view_->SetUnloadPromptPresented(false);
+      resolved(context, false);
+    }
+  }
+
+  void CancelUnload() {
+    if (unload_dialog_)
+      unload_dialog_.Hide();
+  }
+
+  void RequestClose() {
+    if (native_ && hwnd_) {
+      native_.DispatcherQueue().TryEnqueue([this] { Close(); });
+      return;
+    }
+    Close();
+  }
+
+  HWND hwnd() const { return hwnd_; }
+  bool can_retire_regular_window() const { return regular_closed_; }
+  void ArmRegularCallbacks() { regular_callbacks_armed_ = true; }
+
+  bool RequestRegularClose(std::weak_ptr<AvenWindow> owner) {
+    if (!native_ || !hwnd_)
+      return false;
+    if (regular_close_queued_)
+      return true;
+    regular_close_queued_ = native_.DispatcherQueue().TryEnqueue([owner] {
+      if (const auto window = owner.lock(); window && window->hwnd_)
+        window->Close();
+    });
+    return regular_close_queued_;
+  }
+
+  void Close() {
+    settings_.Close();
+    if (sidebar_pointer_timer_ && hwnd_) {
+      KillTimer(hwnd_, sidebar_pointer_timer_);
+      sidebar_pointer_timer_ = 0;
+    }
+    if (view_) {
+      if (unload_dialog_)
+        unload_dialog_.Hide();
+      view_->CloseCommandOverlay();
+      view_->Root().LayoutUpdated(layout_updated_);
+      view_->Root().ActualThemeChanged(theme_changed_);
+      if (native_ && hwnd_)
+        native_.Content(nullptr);
+      else if (island_initialized_)
+        island_.Content(nullptr);
+      view_.reset();
+    }
+    if (native_) {
+      if (hwnd_)
+        native_.Close();
+      return;
+    }
+    if (island_initialized_) {
+      if (site_)
+        site_.Hide();
+      island_.Close();
+      site_ = nullptr;
+      island_initialized_ = false;
+      island_ = nullptr;
+    }
+    if (hwnd_)
+      DestroyWindow(hwnd_);
+  }
+
+ private:
+  void BindRegularClose(std::weak_ptr<AvenWindow> owner) {
+    native_.SizeChanged([owner](auto&&, auto&&) {
+      if (const auto window = owner.lock())
+        window->Resize();
+    });
+    native_.Activated([owner](auto&&, const WindowActivatedEventArgs& args) {
+      if (const auto window = owner.lock();
+          window && window->view_ &&
+          args.WindowActivationState() == WindowActivationState::Deactivated) {
+        window->view_->Deactivate();
+      }
+    });
+    native_.AppWindow().Closing([owner](auto&&, const auto& args) {
+      args.Cancel(true);
+      const auto window = owner.lock();
+      if (!window || !window->regular_callbacks_armed_ ||
+          window->regular_close_queued_ || window->regular_decision_queued_)
+        return;
+      window->regular_decision_queued_ =
+          window->native_.DispatcherQueue().TryEnqueue([owner] {
+            const auto target = owner.lock();
+            if (!target || !target->hwnd_)
+              return;
+            if (!target->regular_close_queued_) {
+              target->callbacks_.action(target->callbacks_.context,
+                                        Action::kCloseWindow, 0);
+            }
+            target->regular_decision_queued_ = false;
+          });
+    });
+    native_.Closed([owner](auto&&, auto&&) {
+      if (const auto window = owner.lock()) {
+        window->hwnd_ = nullptr;
+        if (window->regular_callbacks_armed_)
+          window->callbacks_.closed(window->callbacks_.context);
+        window->regular_closed_ = true;
+      }
+    });
+  }
+
+  // The XAML runtime stays active while the host dispatches window messages.
+  struct RuntimeScope {
+    ~RuntimeScope() {
+      if (initialized_apartment)
+        uninit_apartment();
+      if (cookie)
+        DeactivateActCtx(0, cookie);
+      if (activation != INVALID_HANDLE_VALUE)
+        ReleaseActCtx(activation);
+    }
+    HANDLE activation = INVALID_HANDLE_VALUE;
+    ULONG_PTR cookie = 0;
+    bool initialized_apartment = false;
+  };
+
+  void Build() {
+    const bool native = native_ != nullptr;
+    view_callbacks_ = callbacks_;
+    view_callbacks_.context = this;
+    view_callbacks_.action = [](void* context, Action action, size_t index) {
+      auto& host = *static_cast<AvenWindow*>(context);
+      host.callbacks_.action(host.callbacks_.context, action, index);
+    };
+    view_callbacks_.resolve = [](void* context, const wchar_t* text,
+                                 bool* valid) {
+      auto& host = *static_cast<AvenWindow*>(context);
+      return host.callbacks_.resolve(host.callbacks_.context, text, valid);
+    };
+    view_callbacks_.submit = [](void* context) {
+      auto& host = *static_cast<AvenWindow*>(context);
+      host.callbacks_.submit(host.callbacks_.context);
+    };
+    view_callbacks_.layout = [](void* context, int x, int y, int width,
+                                int height, bool visible) {
+      auto& host = *static_cast<AvenWindow*>(context);
+      if (!host.hwnd_)
+        return;
+      const double scale = host.Scale();
+      const auto pixels = [scale](int value) {
+        return static_cast<int>(std::round(value * scale));
+      };
+      host.callbacks_.layout(host.callbacks_.context, pixels(x), pixels(y),
+                             pixels(width), pixels(height), visible);
+    };
+    if (callbacks_.clip_page) {
+      view_callbacks_.clip_page = [](void* context, double leading,
+                                     double trailing) {
+        auto& host = *static_cast<AvenWindow*>(context);
+        host.callbacks_.clip_page(host.callbacks_.context, leading, trailing);
+      };
+    }
+    if (callbacks_.workspace_action) {
+      view_callbacks_.workspace_action =
+          [](void* context, WorkspaceCommand action, const char* id,
+             const wchar_t* value) {
+            auto& host = *static_cast<AvenWindow*>(context);
+            host.callbacks_.workspace_action(host.callbacks_.context, action,
+                                             id, value);
+          };
+    }
+    if (callbacks_.command_results && callbacks_.command_submit) {
+      view_callbacks_.command_results = [](void* context, const wchar_t* query,
+                                           int move, bool clear_provider,
+                                           void* sink, CommandResults results) {
+        auto& host = *static_cast<AvenWindow*>(context);
+        host.callbacks_.command_results(host.callbacks_.context, query, move,
+                                        clear_provider, sink, results);
+      };
+      view_callbacks_.command_submit = [](void* context, size_t index,
+                                          bool use_index, bool provider_only) {
+        auto& host = *static_cast<AvenWindow*>(context);
+        return host.callbacks_.command_submit(host.callbacks_.context, index,
+                                              use_index, provider_only);
+      };
+    }
+    if (callbacks_.edit_space_style) {
+      view_callbacks_.edit_space_style = [](void* context,
+                                            const SpaceStyleDisplay& style) {
+        auto& host = *static_cast<AvenWindow*>(context);
+        return host.callbacks_.edit_space_style(host.callbacks_.context, style);
+      };
+    }
+    if (callbacks_.find && callbacks_.dismiss_find) {
+      view_callbacks_.find = [](void* context, const wchar_t* query,
+                                bool forward, bool next) {
+        auto& host = *static_cast<AvenWindow*>(context);
+        host.callbacks_.find(host.callbacks_.context, query, forward, next);
+      };
+      view_callbacks_.dismiss_find = [](void* context) {
+        auto& host = *static_cast<AvenWindow*>(context);
+        host.callbacks_.dismiss_find(host.callbacks_.context);
+      };
+    }
+    if (callbacks_.download_action) {
+      view_callbacks_.download_action = [](void* context, DownloadAction action,
+                                           uint64_t id) {
+        auto& host = *static_cast<AvenWindow*>(context);
+        host.callbacks_.download_action(host.callbacks_.context, action, id);
+      };
+    }
+    view_ = std::make_unique<winui::AvenView>(view_callbacks_,
+                                              native ? hwnd_ : nullptr);
+    theme_changed_ = view_->Root().ActualThemeChanged(
+        [this](auto&&, auto&&) { ApplyTheme(); });
+    layout_updated_ = view_->Root().LayoutUpdated(
+        [this](auto&&, auto&&) { UpdateTitleBarRegions(); });
+  }
+
+  void ApplyTheme() {
+    if (!view_)
+      return;
+    view_->ApplyTheme();
+    if (!native_)
+      return;
+    auto title = native_.AppWindow().TitleBar();
+    const auto foreground = view_->CaptionForeground();
+    const auto boxed = [](Windows::UI::Color color) {
+      return box_value(color)
+          .as<Windows::Foundation::IReference<Windows::UI::Color>>();
+    };
+    title.ButtonForegroundColor(boxed(foreground));
+    title.ButtonBackgroundColor(boxed({0, 0, 0, 0}));
+    title.ButtonInactiveBackgroundColor(boxed({0, 0, 0, 0}));
+  }
+
+  double Scale() const { return std::max(96u, GetDpiForWindow(hwnd_)) / 96.0; }
+
+  void Resize() {
+    if (!view_ || !hwnd_)
+      return;
+    RECT rect{};
+    GetClientRect(hwnd_, &rect);
+    if (site_ && rect.right > 0 && rect.bottom > 0) {
+      site_.MoveAndResize({0, 0, rect.right, rect.bottom});
+      site_.MoveInZOrderAtBottom();
+    }
+    const double scale = Scale();
+    const double caption_inset =
+        native_ ? native_.AppWindow().TitleBar().RightInset() / scale : 0;
+    view_->Resize(rect.right / scale, rect.bottom / scale, caption_inset);
+  }
+
+  void UpdateTitleBarRegions() {
+    if (!native_ || !hwnd_ || !view_ || !view_->Root().XamlRoot())
+      return;
+    using namespace Microsoft::UI::Input;
+    std::vector<Windows::Graphics::RectInt32> next;
+    const double scale = Scale();
+    for (const auto& control : view_->TitleControls()) {
+      if (control.Visibility() != Visibility::Visible ||
+          control.ActualWidth() <= 0 || control.ActualHeight() <= 0)
+        continue;
+      const auto bounds =
+          control.TransformToVisual(view_->Root())
+              .TransformBounds({0, 0, static_cast<float>(control.ActualWidth()),
+                                static_cast<float>(control.ActualHeight())});
+      const auto pixels = [scale](double value) {
+        return static_cast<int>(std::round(value * scale));
+      };
+      next.push_back({pixels(bounds.X), pixels(bounds.Y), pixels(bounds.Width),
+                      pixels(bounds.Height)});
+    }
+    if (next == title_regions_)
+      return;
+    title_regions_ = std::move(next);
+    const auto source =
+        InputNonClientPointerSource::GetForWindowId(native_.AppWindow().Id());
+    source.SetRegionRects(NonClientRegionKind::Passthrough, title_regions_);
+  }
+
+  static LRESULT CALLBACK WindowSubclass(HWND hwnd,
+                                         UINT message,
+                                         WPARAM wparam,
+                                         LPARAM lparam,
+                                         UINT_PTR id,
+                                         DWORD_PTR data) {
+    auto* self = reinterpret_cast<AvenWindow*>(data);
+    if (message == WM_TIMER && wparam == self->sidebar_pointer_timer_ &&
+        self->view_ && GetForegroundWindow() == hwnd) {
+      POINT pointer{};
+      if (GetCursorPos(&pointer) && ScreenToClient(hwnd, &pointer)) {
+        const double scale = self->Scale();
+        self->view_->TrackSidebarPointer(
+            pointer.x / scale, pointer.y / scale,
+            (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+      }
+      return 0;
+    }
+    const auto result = DefSubclassProc(hwnd, message, wparam, lparam);
+    switch (message) {
+      case WM_GETMINMAXINFO: {
+        auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
+        const UINT dpi = std::max(96u, GetDpiForWindow(hwnd));
+        limits->ptMinTrackSize.x =
+            MulDiv(desktop::appearance::kMinimumWindowWidth, dpi, 96);
+        limits->ptMinTrackSize.y =
+            MulDiv(desktop::appearance::kMinimumWindowHeight, dpi, 96);
+        break;
+      }
+      case WM_SETTINGCHANGE:
+      case WM_THEMECHANGED:
+        self->ApplyTheme();
+        break;
+      case WM_DPICHANGED:
+        self->Resize();
+        break;
+      case WM_WINDOWPOSCHANGED:
+        if (self->view_)
+          self->view_->RepositionCommandScrim();
+        break;
+      case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, WindowSubclass, id);
+        break;
+    }
+    return result;
+  }
+
+  static LRESULT CALLBACK Procedure(HWND window,
+                                    UINT message,
+                                    WPARAM wparam,
+                                    LPARAM lparam) {
+    if (message == WM_NCCREATE) {
+      auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
+      SetWindowLongPtrW(window, GWLP_USERDATA,
+                        reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    }
+    auto* self =
+        reinterpret_cast<AvenWindow*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (self) {
+      switch (message) {
+        case WM_CLOSE:
+          self->callbacks_.action(self->callbacks_.context,
+                                  Action::kCloseWindow, 0);
+          return 0;
+        case WM_SIZE:
+          self->Resize();
+          break;
+        case WM_GETMINMAXINFO: {
+          auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
+          UINT dpi = std::max(96u, GetDpiForWindow(window));
+          limits->ptMinTrackSize = {MulDiv(480, dpi, 96), MulDiv(360, dpi, 96)};
+          return 0;
+        }
+        case WM_DESTROY:
+          self->hwnd_ = nullptr;
+          self->callbacks_.closed(self->callbacks_.context);
+          break;
+      }
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+  }
+
+  RuntimeScope runtime_;
+  UiCallbacks callbacks_;
+  HWND hwnd_ = nullptr;
+  Microsoft::UI::Xaml::Window native_{nullptr};
+  Microsoft::UI::Content::DesktopChildSiteBridge site_{nullptr};
+  Microsoft::UI::Dispatching::DispatcherQueueController dispatcher_{nullptr};
+  DesktopWindowXamlSource island_{nullptr};
+  UiCallbacks view_callbacks_{};
+  std::unique_ptr<winui::AvenView> view_;
+  winui::SettingsWindow settings_;
+  ContentDialog unload_dialog_{nullptr};
+  std::vector<Windows::Graphics::RectInt32> title_regions_;
+  event_token theme_changed_{}, layout_updated_{};
+  UINT_PTR sidebar_pointer_timer_ = 0;
+  bool island_initialized_ = false;
+  bool regular_close_queued_ = false;
+  bool regular_decision_queued_ = false;
+  bool regular_closed_ = false;
+  bool regular_callbacks_armed_ = false;
+};
+
+std::unique_ptr<AvenWindow> window;
+thread_local std::unordered_map<RegularWindowHandle,
+                                std::shared_ptr<AvenWindow>>
+    regular_windows;
+std::atomic<RegularWindowHandle> next_regular_window{1};
+
+std::shared_ptr<AvenWindow> FindRegularWindow(RegularWindowHandle handle) {
+  if (!regular_window_application_active)
+    return {};
+  const auto found = regular_windows.find(handle);
+  return found == regular_windows.end() ? nullptr : found->second;
+}
+
+const RegularWindowApi regular_window_api = {
+    [](UiCallbacks callbacks) -> RegularWindowHandle {
+      if (!regular_window_application_active ||
+          regular_window_application_quitting || window || !callbacks.action ||
+          !callbacks.resolve || !callbacks.submit || !callbacks.layout ||
+          !callbacks.closed) {
+        return 0;
+      }
+      try {
+        auto instance = std::make_shared<AvenWindow>(callbacks);
+        if (!instance->Open(instance))
+          return 0;
+        const auto handle =
+            next_regular_window.fetch_add(1, std::memory_order_relaxed);
+        if (!regular_windows.emplace(handle, instance).second)
+          return 0;
+        instance->ArmRegularCallbacks();
+        return handle;
+      } catch (const hresult_error& error) {
+        OutputDebugStringW(error.message().c_str());
+        SetLastError(static_cast<DWORD>(error.code().value));
+        return 0;
+      }
+    },
+    [](RegularWindowHandle handle) -> HWND {
+      const auto instance = FindRegularWindow(handle);
+      return instance ? instance->hwnd() : nullptr;
+    },
+    [](RegularWindowHandle handle,
+       const TabDisplay* tabs,
+       size_t count,
+       const wchar_t* address,
+       bool back,
+       bool forward,
+       bool loading,
+       bool has_page) {
+      const auto instance = FindRegularWindow(handle);
+      if (!instance || !instance->hwnd() || !address || (!tabs && count))
+        return false;
+      for (size_t index = 0; index < count; ++index) {
+        if (!tabs[index].title)
+          return false;
+      }
+      instance->Update(tabs, count, address, back, forward, loading, has_page);
+      return true;
+    },
+    [](RegularWindowHandle handle) {
+      const auto instance = FindRegularWindow(handle);
+      return instance && instance->RequestRegularClose(instance);
+    },
+    [](RegularWindowHandle handle) {
+      const auto instance = FindRegularWindow(handle);
+      return instance && instance->can_retire_regular_window() &&
+             regular_windows.erase(handle) == 1;
+    },
+    [] {
+      if (!regular_window_application_active ||
+          regular_window_application_quitting || window ||
+          !regular_windows.empty()) {
+        return false;
+      }
+      const auto queue =
+          Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+      if (!queue)
+        return false;
+      regular_window_application_quitting = true;
+      queue.EnqueueEventLoopExit();
+      return true;
+    },
+};
+
+const UiApi api = {
+    [](UiCallbacks callbacks) -> HWND {
+      if (!regular_windows.empty() || regular_window_application_quitting) {
+        SetLastError(ERROR_BUSY);
+        return nullptr;
+      }
+      try {
+        window = std::make_unique<AvenWindow>(callbacks);
+        return window->Open();
+      } catch (const hresult_error& error) {
+        if (launch)
+          ReportStartupError(error);
+        else
+          OutputDebugStringW(error.message().c_str());
+        window.reset();
+        SetLastError(static_cast<DWORD>(error.code().value));
+        return nullptr;
+      }
+    },
+    [] { window.reset(); },
+    [](const TabDisplay* tabs,
+       size_t count,
+       const wchar_t* address,
+       bool back,
+       bool forward,
+       bool loading,
+       bool has_page) {
+      window->Update(tabs, count, address, back, forward, loading, has_page);
+    },
+    [](bool new_tab, const wchar_t* text) {
+      window->OpenCommand(new_tab, text);
+    },
+    [] { window->RequestClose(); },
+    [] { window->ToggleSidebar(); },
+    [](bool reload, void* context, void (*resolved)(void*, bool)) {
+      window->ConfirmUnload(reload, context, resolved);
+    },
+    [] { window->CancelUnload(); },
+    [](const SidebarRowDisplay* rows, size_t count) {
+      window->UpdateWorkspace(rows, count);
+    },
+    [](const SpaceStyleDisplay& style) { window->UpdateSpaceStyle(style); },
+    [](const wchar_t* message) { window->ShowWorkspaceStatus(message); },
+    [](bool focus) { return window->ShowFind(focus); },
+    [] { window->HideFind(); },
+    [](int total, int active) { window->UpdateFind(total, active); },
+    [](const DownloadDisplay* rows,
+       size_t count,
+       size_t active,
+       double progress) {
+      window->UpdateDownloads(rows, count, active, progress);
+    },
+    [](double x, double y, double width, double height, bool visible) {
+      window->UpdateSplitRing(x, y, width, height, visible);
+    },
+};
+
+const QuickViewApi quick_view_api = {
+    [](void* context, void (*close)(void*), const RECT* source) -> HWND {
+      return window && source ? window->OpenQuickView(context, close, *source)
+                              : nullptr;
+    },
+    [](const RECT* source) {
+      if (window && source)
+        window->PositionQuickView(*source);
+    },
+    [](const wchar_t* origin) {
+      if (window)
+        window->SetQuickViewOrigin(origin);
+    },
+    [](bool presented) {
+      if (window)
+        window->SetQuickViewPrompt(presented);
+    },
+    [] {
+      if (window)
+        window->CloseQuickView();
+    },
+};
+
+const QuickViewRailApi quick_view_rail_api = {
+    [](void* context, void (*close)(void*), const RECT* source) -> HWND {
+      return window && source
+                 ? window->OpenQuickView(context, close, *source, true)
+                 : nullptr;
+    },
+    [](HWND target, RECT* viewport) {
+      return window && viewport && window->QuickViewViewport(target, *viewport);
+    },
+};
+
+const QuickViewPromotionApi quick_view_promotion_api = {
+    [](void* context, void (*promote)(void*)) {
+      if (window)
+        window->BindQuickViewPromotion(context, promote);
+    },
+    [](bool ready, const wchar_t* error) {
+      if (window)
+        window->UpdateQuickViewPromotion(ready, error);
+    },
+};
+
+const RecentTabsApi recent_tabs_api = {
+    [](void* context, RecentTabsActionCallback action) {
+      if (window)
+        window->BindRecentTabs(context, action);
+    },
+    [] { return window && window->OpenRecentTabs(); },
+    [](const RecentTabDisplay* rows, size_t count) {
+      if (window)
+        window->UpdateRecentTabs(rows, count);
+    },
+    [] {
+      if (window)
+        window->CloseRecentTabs();
+    },
+};
+
+const SettingsApi settings_api = {
+    [](void* context, void (*open)(void*)) {
+      if (window)
+        window->BindSettings(context, open);
+    },
+    [](SettingsValues values,
+       void* context,
+       bool (*apply)(void*, Setting, bool),
+       void (*closed)(void*)) {
+      return window && window->OpenSettings(values, context, apply, closed);
+    },
+    [](SettingsValues values) {
+      if (window)
+        window->UpdateSettings(values);
+    },
+};
+
+const ArchiveApi archive_api = {
+    [](void* context, ArchiveActionCallback action) {
+      if (window)
+        window->BindArchive(context, action);
+    },
+    [] { return window && window->OpenArchive(); },
+    [] {
+      if (window)
+        window->CloseArchive();
+    },
+    [](const ArchiveRowDisplay* rows,
+       size_t count,
+       const wchar_t* message,
+       bool restoring) {
+      if (window)
+        window->UpdateArchive(rows, count, message, restoring);
+    },
+};
+
+}  // namespace
+}  // namespace aven
+
+extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi10() {
+  return &aven::api;
+}
+
+extern "C" __declspec(dllexport) const aven::RegularWindowApi*
+AvenGetRegularWindowApi1() {
+  return &aven::regular_window_api;
+}
+
+extern "C" __declspec(dllexport) const aven::QuickViewApi*
+AvenGetQuickViewApi() {
+  return &aven::quick_view_api;
+}
+
+extern "C" __declspec(dllexport) const aven::QuickViewRailApi*
+AvenGetQuickViewRailApi1() {
+  return &aven::quick_view_rail_api;
+}
+
+extern "C" __declspec(dllexport) const aven::QuickViewPromotionApi*
+AvenGetQuickViewPromotionApi() {
+  return &aven::quick_view_promotion_api;
+}
+
+extern "C" __declspec(dllexport) const aven::RecentTabsApi*
+AvenGetRecentTabsApi() {
+  return &aven::recent_tabs_api;
+}
+
+extern "C" __declspec(dllexport) const aven::SettingsApi* AvenGetSettingsApi() {
+  return &aven::settings_api;
+}
+
+extern "C" __declspec(dllexport) const aven::ArchiveApi* AvenGetArchiveApi() {
+  return &aven::archive_api;
+}
+
+extern "C" __declspec(dllexport) void AvenRefreshCommandResults() {
+  if (aven::window)
+    aven::window->RefreshCommandResults();
+}
+
+extern "C" __declspec(dllexport) void AvenUpdateSplitTabs(
+    const aven::TabDisplay* tabs,
+    size_t count,
+    const aven::TabSplitDisplay* groups,
+    size_t group_count,
+    void* context,
+    aven::SplitTabAction action) {
+  if (aven::window)
+    aven::window->UpdateSplitTabs(tabs, count, groups, group_count, context,
+                                  action);
+}
+
+extern "C" __declspec(dllexport) void AvenUpdateSpacePicker(
+    const aven::SidebarRowDisplay* rows,
+    size_t count,
+    void* context,
+    aven::SelectSpaceFromPicker select) {
+  if (aven::window)
+    aven::window->UpdateSpacePicker(rows, count, context, select);
+}
+
+extern "C" __declspec(dllexport) void AvenFocusEmptyPage() {
+  if (aven::window)
+    aven::window->FocusEmptyPage();
+}
+
+extern "C" __declspec(dllexport) void AvenSplitCommandPreview(bool adding,
+                                                              double x,
+                                                              double y,
+                                                              double width,
+                                                              double height) {
+  if (aven::window)
+    aven::window->UpdateSplitCommandPreview(adding, x, y, width, height);
+}
+
+extern "C" __declspec(dllexport) int AvenRunApplication(aven::Launch callback,
+                                                        void* context) {
+  using namespace winrt;
+  bool initialized = false;
+  int result = 0;
+  try {
+    init_apartment(apartment_type::single_threaded);
+    initialized = true;
+    aven::launch = callback;
+    aven::launch_context = context;
+    Microsoft::UI::Xaml::Application::Start(
+        [](const auto&) { make<aven::ApplicationHost>(); });
+    aven::window.reset();
+  } catch (const hresult_error& error) {
+    aven::ReportStartupError(error);
+    result = error.code().value;
+  }
+  aven::regular_window_application_active = false;
+  aven::regular_windows.clear();
+  aven::regular_window_application_quitting = false;
+  aven::launch = nullptr;
+  aven::launch_context = nullptr;
+  if (initialized)
+    uninit_apartment();
+  return result;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
+  if (reason == DLL_PROCESS_ATTACH)
+    aven::module = instance;
+  return TRUE;
+}

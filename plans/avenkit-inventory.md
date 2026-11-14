@@ -1,6 +1,6 @@
 # AvenKit migration inventory
 
-This inventory covers all 25 Swift files in `Sources/AvenKit` and their resources. Line numbers describe the 12 November 2026 working tree. Use the named symbols if code has moved. Move policy to `AvenCore` in the order defined by [the execution plan](001-extract-shared-browser-core.md). Preserve existing macOS entry points and storage formats as each caller is switched over.
+This inventory covers all 25 Swift files in `platforms/macos/Sources/AvenKit` and their resources. Line numbers describe the 12 November 2026 working tree. Use the named symbols if code has moved. Move policy to `AvenCore` in the order defined by [the execution plan](001-extract-shared-browser-core.md). Preserve existing macOS entry points and storage formats as each caller is switched over.
 
 | Source and anchors | Share in the core | Keep at the boundary and preserve |
 |---|---|---|
@@ -51,6 +51,6 @@ This inventory covers all 25 Swift files in `Sources/AvenKit` and their resource
 
 ### Resources and lower layers
 
-- `Sources/AvenKit/Resources/transparency.json`, `cleanup.json`, and `Zen-Internet-LICENSE.txt` stay in their currently staged bundle. Core can accept validated catalog data from the resource loader. The native packaging path is `tools/engine.py:43–51`.
-- `Sources/CSQLite/shim.h` and `module.modulemap` expose the system SQLite dependency. Verify FTS5 and secure import flags in any portable target that uses it. Separate database queries from platform file identity and bookmark operations.
-- `chromium/adblock`, `chromium/embedder`, `chromium/bridge`, `chromium/patches`, and `updater` retain their implementation ownership. Use [the engine contracts](verification.md#engine-and-host-contracts) for the exact behavioral seams to preserve when extracting Swift policy.
+- `platforms/macos/Sources/AvenKit/Resources/transparency.json`, `cleanup.json`, and `Zen-Internet-LICENSE.txt` stay in their currently staged bundle. Core can accept validated catalog data from the resource loader. The native packaging path is `tools/engine.py:43–51`.
+- `platforms/macos/Sources/CSQLite/shim.h` and `module.modulemap` expose the system SQLite dependency. Verify FTS5 and secure import flags in any portable target that uses it. Separate database queries from platform file identity and bookmark operations.
+- `chromium/adblock`, `platforms/macos/chromium/embedder`, `platforms/macos/chromium/bridge`, `platforms/macos/chromium/patches`, and `updater` retain their implementation ownership. Use [the engine contracts](verification.md#engine-and-host-contracts) for the exact behavioral seams to preserve when extracting Swift policy.

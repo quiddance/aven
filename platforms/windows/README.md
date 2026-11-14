@@ -1,0 +1,60 @@
+# Windows client
+
+WinUI 3 owns the window and view tree. [AvenView](WinUI/AvenView.h) composes the [backdrop](WinUI/BrowserBackground.h), [address bar](WinUI/AddressBar.h), [tab sidebar](WinUI/TabSidebar.h), and [command bar](WinUI/CommandBar.h), using the [shared desktop appearance values](../desktop/prototype/appearance.h). Chromium owns the live page host and DevTools. See the [desktop port crosswalk](../../docs/DESKTOP_PORT.md) and [current UI behavior](../../docs/UI_BEHAVIOR.md#arm64-desktop-prototypes).
+
+For a quicker local build using prebuilt Chromium, see the [desktop prototype instructions](../desktop/prototype/README.md).
+
+The prototype's [end-to-end runner](Tests/prototype_e2e.ps1) verifies the native sidebar, tab and window lifecycle in the Windows guest. Add `-TestHoverClose` to exercise pointer-close after a divider resize. That sequence is intermittent and remains a separate diagnostic; the default run checks the accessible close action.
+
+## Build and run
+
+Sync Chromium and depot_tools to the revisions in the [Aven lock](../macos/chromium/lock.json) and run the Chromium dependency hooks in a dedicated checkout. At this revision Chromium requires Visual Studio 2026 C++ build tools, the ARM64 compiler and MFC components for the ARM64 target, and Windows SDK 10.0.28000.2270. The upstream ARM64 host instructions also require the x64 SDK debugger files. Windows 10 1809 x64 is the runtime target to verify. [Chromium build guide](https://chromium.googlesource.com/chromium/src/+/6449d9f9a6a906edff724b7b220199b3fde4615c/docs/windows_build_instructions.md) · [Windows SDK downloads](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/downloads)
+
+From the Aven checkout in a Visual Studio Developer PowerShell, with pinned depot_tools on your path:
+
+```powershell
+$chromium = 'C:\path\to\chromium\src'
+$env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
+python platforms/desktop/build.py $chromium windows
+MSBuild platforms/windows/WinUI/AvenWinUI.vcxproj /restore /p:Configuration=Release /p:Platform=ARM64
+$out = Join-Path $chromium 'out\aven-win-arm64'
+robocopy platforms/windows/WinUI/out/ARM64 $out /E /XD obj /XF *.exp *.lib *.pdb
+& "$out\chrome.exe" --aven-desktop "--user-data-dir=$env:TEMP\Aven-$([guid]::NewGuid())"
+```
+
+Pass `--arch x64` to the Chromium build, use `/p:Platform=x64` for WinUI, and change both output paths to x64 for an x86-64 build. Keep the output directory together, including the app-local Windows App SDK files and resource directories. The WinUI DLL needs to sit next to `chrome.exe`.
+
+For Swift-backed tabs and navigation, build `AvenCoreDesktopBridge` with Swift 6.3 or later for the target architecture. Pass `--swift-bridge C:\path\to\AvenCoreDesktopBridge.dll` to the build command, stage the matching Swift runtime DLLs beside `chrome.exe`, and add `--aven-desktop-swift` beside `--aven-desktop` at launch. The existing `Workspace.json` stays in the startup Chromium profile directory. The active Space and its tabs use the matching `Profile <UUID>` directories for browsing under the Chromium user data directory. With a current WinUI DLL that exports `AvenRefreshCommandResults`, the command bar can also display ranked results from Swift and Chromium's local HistoryService. The same shell build exports `AvenUpdateSpacePicker` and `AvenFocusEmptyPage` for the pinned browser's [Space footer](../../docs/UI_BEHAVIOR.md#first-linux-and-windows-clients).
+
+The WinUI shell can be checked independently of Chromium. Build the library, then compile and run the [shell smoke test](Tests/winui_smoke.cpp) from its output directory using a Developer PowerShell for the same CPU architecture.
+
+```powershell
+$smoke = Resolve-Path platforms/windows/Tests/winui_smoke.cpp
+Push-Location platforms/windows/WinUI/out/ARM64
+cl /nologo /EHsc /std:c++20 $smoke user32.lib /Fe:winui_smoke.exe
+.\winui_smoke.exe
+Pop-Location
+```
+
+### Pinned Chromium smoke
+
+Run the [pinned smoke test](Tests/pinned_smoke.ps1) from the signed-in Windows
+guest after staging the complete ARM64 Chromium runtime and its app-local
+WinUI and Swift libraries. It uses Python 3.11 or later for the loopback
+fixture. The pinned Chromium toolchain's Python works.
+
+```powershell
+$python = 'C:\Users\nick\aven-build\src\third_party\cpython3\host\bin\python3.exe'
+powershell.exe -NoProfile -STA -ExecutionPolicy Unrestricted `
+  -File '\\Mac\AvenSource\platforms\windows\Tests\pinned_smoke.ps1' `
+  -Executable 'C:\path\to\private-stage\chrome.exe' -Python $python `
+  -OutputRoot '\\Mac\AvenTestResults'
+```
+
+The runner creates an isolated `Default/Workspace.json` with three Spaces and
+two profiles. It checks command focus, profile storage, a late Chromium
+beforeunload veto with two retained drafts, and a clean relaunch. It captures
+the owned process roles, browser module paths, fixture requests, and available
+browser log. `-SelfTest -Python $python` checks the seed and loopback reporting
+without starting Chromium. The Windows guest passed the fixture self-test.
+The visible browser checks require the completed pinned executable.

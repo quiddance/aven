@@ -1,0 +1,506 @@
+"""Exercise a pinned Chromium Aven build in the signed-in Ubuntu Wayland session."""
+
+import argparse
+import json
+import os
+import platform
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote
+from urllib.request import urlopen
+
+PAGES = {
+    "personal": ("Personal Draft", "Personal"),
+    "work": ("Work Draft", "Work"),
+    "shared": ("Shared Work", "Work"),
+}
+BLOCKED_PATH = "/must-not-reach"
+
+
+def fixture_id():
+    return str(uuid.uuid4()).upper()
+
+
+def seed_workspace(data, origin):
+    profile_ids = {name: fixture_id() for name in ("Personal", "Work")}
+    spaces = {}
+    for key, (title, profile) in PAGES.items():
+        tab = {"id": fixture_id(), "url": f"{origin}/{key}", "title": title, "pinned": False}
+        spaces[key] = {
+            "id": fixture_id(),
+            "name": title,
+            "symbol": "house.fill" if key == "personal" else "briefcase.fill",
+            "profileID": profile_ids[profile],
+            "tabs": [tab],
+            "selectedTabID": tab["id"],
+        }
+    workspace = {
+        "version": 1,
+        "profiles": [{"id": value, "name": name} for name, value in profile_ids.items()],
+        "spaces": list(spaces.values()),
+        "selectedSpaceID": spaces["personal"]["id"],
+        "websiteProfiles": {"localhost": profile_ids["Work"]},
+    }
+    path = data / "Default" / "Workspace.json"
+    path.parent.mkdir()
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(workspace, stream)
+    return spaces
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.requests.append(self.path)
+        if self.path == "/route":
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{self.server.server_port}{BLOCKED_PATH}")
+            self.end_headers()
+            return
+        key = self.path.removeprefix("/")
+        if key in PAGES:
+            title, marker = PAGES[key]
+            token = uuid.uuid4().hex
+            identity = f"{key}/{token}"
+            self.server.loads[key].append(token)
+            self.respond(f"""<!doctype html><meta charset=utf-8><title>{title}</title>
+<style>body {{ background: #dce8f0; color: #17222b; font: 20px system-ui; padding: 3rem; }}</style>
+<h1>{title}</h1><label>{title} field <input id=draft></label>
+<button id=save>Save {marker} marker</button><a href=/route>Follow profile redirect</a>
+<p>Juniper juniper juniper</p><p id=state></p>
+<script>
+const record = (event, detail = '') => navigator.sendBeacon('/event/' + event + '/{identity}/' + detail);
+function report() {{
+  const values = [localStorage.getItem('smoke-marker') || 'empty',
+    document.cookie.match(/(?:^|; )smoke-marker=([^;]+)/)?.[1] || 'empty'];
+  state.textContent = 'Storage: ' + values.join(', cookie: ');
+  record('storage', values.join('|'));
+}}
+save.onclick = () => {{
+  localStorage.setItem('smoke-marker', '{marker}');
+  document.cookie = 'smoke-marker={marker}; Path=/; Max-Age=3600; SameSite=Lax';
+  report();
+}};
+window.addEventListener('beforeunload', event => {{
+  if (draft.value) {{
+    record('check');
+    event.preventDefault();
+    event.returnValue = '';
+  }}
+}});
+window.addEventListener('pagehide', () => record('retired'));
+report();
+</script>""")
+        elif self.path == "/allowed":
+            self.respond("<!doctype html><title>Allowed Profile Address</title><h1>Allowed</h1>")
+        elif self.path == "/probe":
+            self.respond("<!doctype html><title>Route Probe</title><a href=/route>Follow profile redirect</a>")
+        elif self.path == BLOCKED_PATH:
+            self.respond("<!doctype html><title>Wrong Profile Reached</title>")
+        else:
+            self.send_error(404)
+
+    def respond(self, page):
+        content = page.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def do_POST(self):
+        if not self.path.startswith("/event/"):
+            self.send_error(404)
+            return
+        self.server.events.append(unquote(self.path))
+        self.send_response(204)
+        self.end_headers()
+
+    def log_message(self, *_args):
+        pass
+
+
+def fixture_server():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    server.requests = []
+    server.loads = {key: [] for key in PAGES}
+    server.events = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def origin_for(server):
+    return f"http://127.0.0.1:{server.server_port}"
+
+
+def self_test(output):
+    with tempfile.TemporaryDirectory(prefix="aven-pinned-seed-") as root, fixture_server() as server:
+        try:
+            data = Path(root)
+            origin = origin_for(server)
+            spaces = seed_workspace(data, origin)
+            path = data / "Default" / "Workspace.json"
+            workspace = json.loads(path.read_text(encoding="utf-8"))
+            assert workspace["spaces"] == list(spaces.values())
+            assert workspace["websiteProfiles"]["localhost"] == spaces["work"]["profileID"]
+            assert spaces["work"]["profileID"] == spaces["shared"]["profileID"] != spaces["personal"]["profileID"]
+            for key, space in spaces.items():
+                with urlopen(space["tabs"][0]["url"], timeout=3) as response:
+                    assert PAGES[key][0].encode() in response.read()
+            assert all(len(loads) == 1 for loads in server.loads.values())
+            if output:
+                with output.open("xb") as stream:
+                    stream.write(path.read_bytes())
+        finally:
+            server.shutdown()
+    print("Pinned fixture seed and loopback pages passed; Chromium was not launched.")
+
+
+def check_session(executable):
+    if platform.machine() not in {"aarch64", "arm64"} or os.getuid() == 0:
+        raise RuntimeError("Use the signed-in Ubuntu ARM64 user session.")
+    if executable.name != "chrome" or not os.access(executable, os.X_OK) or not executable.is_file():
+        raise RuntimeError("Pass the staged pinned Chromium chrome executable.")
+    with executable.open("rb") as stream:
+        header = stream.read(20)
+    if len(header) != 20 or header[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", header, 18)[0] != 183:
+        raise RuntimeError("The staged executable is not ARM64 ELF.")
+    if not (executable.parent / "libAvenCoreDesktopBridge.so").is_file():
+        raise RuntimeError("Stage the ARM64 Swift bridge beside chrome.")
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"]).resolve()
+    display = os.environ["WAYLAND_DISPLAY"]
+    if (
+        Path(display).name != display
+        or runtime.stat().st_uid != os.getuid()
+        or os.environ.get("DBUS_SESSION_BUS_ADDRESS") != f"unix:path={runtime}/bus"
+    ):
+        raise RuntimeError("Use the signed-in user's Wayland and D-Bus sockets.")
+    for address in (runtime / display, runtime / "bus"):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(2)
+            client.connect(str(address))
+
+
+def wait_until(predicate, context, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.05)
+    raise RuntimeError(f"Timed out waiting for {context}")
+
+
+def process_start(pid):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return int(fields[19])
+    except FileNotFoundError:
+        return None
+
+
+def browser_driver():
+    from workspace_e2e import Atspi, Driver, nodes
+
+    class PinnedDriver(Driver):
+        def field_focused(self, field):
+            return field.get_state_set().contains(Atspi.StateType.FOCUSED)
+
+        def launch(self, url=None):
+            if url is not None:
+                raise RuntimeError("Pinned smoke launches only the disposable saved fixture.")
+            self.unit = f"aven-pinned-smoke-{uuid.uuid4().hex}"
+            subprocess.run(
+                [
+                    "systemd-run",
+                    "--user",
+                    "--quiet",
+                    f"--unit={self.unit}",
+                    f"--working-directory={self.executable.parent}",
+                    *(
+                        f"--setenv={key}={os.environ[key]}"
+                        for key in (
+                            "XDG_RUNTIME_DIR",
+                            "WAYLAND_DISPLAY",
+                            "DBUS_SESSION_BUS_ADDRESS",
+                            "LD_LIBRARY_PATH",
+                            "CHROME_DEVEL_SANDBOX",
+                        )
+                        if key in os.environ
+                    ),
+                    str(self.executable),
+                    "--aven-desktop",
+                    "--aven-desktop-swift",
+                    "--ozone-platform=wayland",
+                    "--force-renderer-accessibility",
+                    "--enable-logging=stderr",
+                    "--lang=en-US",
+                    f"--user-data-dir={self.data}",
+                ],
+                check=True,
+            )
+            self.pid = int(self.property("MainPID"))
+            if self.pid <= 0:
+                raise RuntimeError("Pinned browser did not start.")
+            self.wait_for_active_window()
+
+        def property(self, name):
+            return subprocess.check_output(
+                ["systemctl", "--user", "show", f"--property={name}", "--value", self.unit], text=True
+            ).strip()
+
+        def is_test_process(self, pid):
+            return pid == self.pid
+
+        def workspace_path(self):
+            return self.data / "Default" / "Workspace.json"
+
+        def request_close(self):
+            self.wait_for_active_window()
+            frame = self.present("Aven", "frame")
+            buttons = [
+                item
+                for item in nodes(frame)
+                if item.get_name() == "Close"
+                and item.get_role_name() in {"push button", "button"}
+                and item.get_state_set().contains(Atspi.StateType.SHOWING)
+            ]
+            action = buttons[0].get_action_iface() if len(buttons) == 1 else None
+            if not action or not action.do_action(0):
+                raise RuntimeError("Could not target the fixture window's native close button.")
+
+        def select_space(self, ordinal, expected):
+            self.shortcut(str(ordinal), "alt")
+            self.wait(
+                lambda: json.loads(self.workspace_path().read_text(encoding="utf-8"))["selectedSpaceID"] == expected,
+                "the selected Space to commit",
+            )
+
+        def prompt(self, label):
+            observed = set()
+
+            def find_button():
+                for dialog in self.showing_nodes():
+                    if dialog.get_role_name() not in {
+                        "dialog",
+                        "alert",
+                        "frame",
+                    } or not dialog.get_state_set().contains(Atspi.StateType.ACTIVE):
+                        continue
+                    observed.add(dialog.get_name())
+                    if dialog.get_name() != "Leave site?":
+                        continue
+                    for item in nodes(dialog):
+                        if (
+                            item.get_name() == label
+                            and item.get_role_name() in {"push button", "button"}
+                            and item.get_state_set().contains(Atspi.StateType.SHOWING)
+                        ):
+                            return item
+                return None
+
+            try:
+                button = self.wait(find_button, f"the active test-process Chromium '{label}' unload action")
+            except RuntimeError as error:
+                raise RuntimeError(f"{error}. Active fixture window titles: {sorted(observed)!r}") from error
+            action = button.get_action_iface()
+            if not action or not action.do_action(0):
+                raise RuntimeError(f"Could not invoke Chromium unload action {label!r}")
+
+        def process_roles(self):
+            unit_cgroup = self.property("ControlGroup")
+            if not unit_cgroup.endswith("/" + self.unit + ".service"):
+                raise RuntimeError("Could not identify the isolated browser cgroup.")
+            cgroup = Path("/sys/fs/cgroup") / unit_cgroup.lstrip("/")
+            processes = {}
+            for value in (cgroup / "cgroup.procs").read_text(encoding="utf-8").split():
+                pid = int(value)
+                started = process_start(pid)
+                if started is None:
+                    continue
+                try:
+                    command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+                except FileNotFoundError:
+                    continue
+                role = next(
+                    (arg.removeprefix(b"--type=").decode("ascii") for arg in command if arg.startswith(b"--type=")),
+                    "browser" if pid == self.pid else "other",
+                )
+                processes[pid] = {"role": role, "start": started}
+            browser = Path(f"/proc/{self.pid}")
+            if (
+                {pid for pid, entry in processes.items() if entry["role"] == "browser"} != {self.pid}
+                or (browser / "exe").resolve() != self.executable
+                or os.fsencode(f"--user-data-dir={self.data}") not in (browser / "cmdline").read_bytes().split(b"\0")
+                or "renderer" not in {entry["role"] for entry in processes.values()}
+                or "libAvenCoreDesktopBridge.so" not in (browser / "maps").read_text(encoding="utf-8")
+            ):
+                raise RuntimeError("Could not verify the pinned browser, Swift module and renderer roles.")
+            return processes
+
+    return Atspi, PinnedDriver
+
+
+def exercise(driver, server, spaces, report):
+    def show(key, ordinal):
+        driver.select_space(ordinal, spaces[key]["id"])
+        driver.present(PAGES[key][0], "document web")
+
+    def event(name, key, detail=""):
+        token = server.loads[key][-1]
+        return f"/event/{name}/{key}/{token}/{detail}"
+
+    def marker(key, value):
+        driver.wait(lambda: event("storage", key, f"{value}|{value}") in server.events, f"{key} storage {value}")
+
+    driver.launch()
+    personal = PAGES["personal"][0]
+    driver.present(personal, "document web")
+    marker("personal", "empty")
+    driver.click("Save Personal marker", "button")
+    marker("personal", "Personal")
+    show("work", 2)
+    marker("work", "empty")
+    driver.click("Save Work marker", "button")
+    marker("work", "Work")
+    show("shared", 3)
+    marker("shared", "Work")
+    show("personal", 1)
+    driver.edit("Personal Draft field", "older draft")
+    driver.shortcut("l", "ctrl")
+    field = driver.present("Search or Enter URL", "entry")
+    driver.wait(lambda: driver.field_focused(field), "command field focus")
+    driver.capture("command")
+    driver.key("Escape")
+    driver.wait(lambda: driver.text("Personal Draft field") == "older draft", "Personal live draft")
+    driver.wait(lambda: driver.field_focused(driver.present("Personal Draft field", "entry")), "live page focus")
+    driver.shortcut("f", "ctrl")
+    driver.edit("Find in page", "juniper")
+    driver.present("1 of 3")
+    driver.capture("find-results")
+    driver.key("Escape")
+    show("work", 2)
+    driver.edit("Work Draft field", "newer draft")
+    before = driver.workspace_path().read_bytes()
+    report["processes"] = driver.process_roles()
+    original_loads = {key: list(values) for key, values in server.loads.items()}
+
+    driver.request_close()
+    driver.wait(lambda: event("check", "work") in server.events, "the newer page's unload check")
+    if event("check", "personal") in server.events:
+        raise RuntimeError("The older page requested approval before the newer page was approved.")
+    driver.capture("unload")
+    driver.prompt("Leave")
+    driver.wait(lambda: event("check", "personal") in server.events, "the older page's unload check")
+    driver.prompt("Cancel")
+    driver.wait_for_active_window()
+    if driver.workspace_path().read_bytes() != before:
+        raise RuntimeError("A late veto changed the saved Workspace.")
+    if any(event("retired", key) in server.events for key in ("work", "personal")):
+        raise RuntimeError("A page retired before all beforeunload checks approved.")
+    driver.wait(lambda: driver.text("Work Draft field") == "newer draft", "retained Work draft")
+    show("personal", 1)
+    driver.wait(lambda: driver.text("Personal Draft field") == "older draft", "retained Personal draft")
+    show("work", 2)
+    if server.loads != original_loads:
+        raise RuntimeError("Space switching or a veto reloaded an existing page.")
+
+    approval_counts = {event("check", key): server.events.count(event("check", key)) for key in ("work", "personal")}
+    driver.request_close()
+    for check, count in approval_counts.items():
+        driver.wait(lambda check=check, count=count: server.events.count(check) > count, f"{check} unload retry")
+        driver.prompt("Leave")
+    wait_until(lambda: driver.unit_state() == "inactive", "the approved browser to exit")
+    for pid, entry in report["processes"].items():
+        if process_start(pid) == entry["start"]:
+            raise RuntimeError(f"Pinned child {pid} remained after approved close.")
+    driver.stop()
+
+    driver.launch()
+    driver.present(PAGES["work"][0], "document web")
+    marker("work", "Work")
+    saved = json.loads(driver.workspace_path().read_text(encoding="utf-8"))
+    if saved["selectedSpaceID"] != spaces["work"]["id"] or any(
+        row["selectedTabID"] != expected["selectedTabID"]
+        for row, expected in zip(saved["spaces"], spaces.values(), strict=True)
+    ):
+        raise RuntimeError("Selected Space or tab identities changed on relaunch.")
+    show("personal", 1)
+    marker("personal", "Personal")
+    local = driver.origin.replace("127.0.0.1", "localhost")
+    driver.click("New Tab", "button")
+    driver.edit("Search or Enter URL", local + BLOCKED_PATH)
+    driver.key("Return")
+    driver.present("Search or Enter URL", "entry")
+    driver.key("Escape")
+    driver.open("/probe", "Route Probe")
+    driver.click("Follow profile redirect", "link")
+    driver.wait(lambda: "/route" in server.requests, "the redirect source request")
+    show("work", 2)
+    driver.open("/allowed", "Allowed Profile Address", local)
+    if BLOCKED_PATH in server.requests or server.requests.count("/allowed") != 1:
+        raise RuntimeError("The wrong-profile destination received a request or the allowed one did not.")
+    driver.capture("profile-storage")
+    driver.request_close()
+    wait_until(lambda: driver.unit_state() == "inactive", "the relaunched browser to exit")
+    return [
+        "space-profile-storage",
+        "command-and-find",
+        "late-veto-retained-two-drafts",
+        "clean-relaunch",
+        "profile-preflight",
+    ]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path, nargs="?")
+    parser.add_argument("output", type=Path, nargs="?")
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--seed-output", type=Path, help="Optional self-test snapshot for the local Swift ABI fixture")
+    options = parser.parse_args()
+    if options.self_test:
+        self_test(options.seed_output)
+        return
+    if not options.executable or not options.output:
+        parser.error("executable and output are required for guest mode")
+    options.output.mkdir(parents=True, exist_ok=True)
+    report = {"status": "unavailable", "executable": str(options.executable)}
+    try:
+        executable = options.executable.resolve(strict=True)
+        check_session(executable)
+        atspi, driver_type = browser_driver()
+        atspi.init()
+        with (
+            tempfile.TemporaryDirectory(prefix="aven-pinned-smoke-") as root,
+            fixture_server() as server,
+            (options.output / "browser.log").open("xb") as log,
+        ):
+            data = Path(root)
+            spaces = seed_workspace(data, origin_for(server))
+            driver = driver_type(executable, data, origin_for(server), log, server.requests)
+            try:
+                report["checks"] = exercise(driver, server, spaces, report)
+            finally:
+                try:
+                    driver.stop()
+                finally:
+                    server.shutdown()
+                    report["requests"] = server.requests
+                    report["events"] = server.events
+        report["status"] = "passed"
+    except Exception as error:
+        report["error"] = str(error)
+        raise
+    finally:
+        (options.output / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

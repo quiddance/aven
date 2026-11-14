@@ -35,7 +35,7 @@ cd aven
 python3 tools/engine.py sync
 ```
 
-The first sync requires at least 100 GiB of free space. It downloads Chromium, its dependencies, and depot_tools at the revisions in [chromium/lock.json](chromium/lock.json). The engine checkout and build outputs live in the ignored `.local/` directory.
+The first sync requires at least 100 GiB of free space. It downloads Chromium, its dependencies, and depot_tools at the revisions in [platforms/macos/chromium/lock.json](platforms/macos/chromium/lock.json). The engine checkout and build outputs live in the ignored `.local/` directory.
 
 ### Run the browser
 
@@ -70,8 +70,9 @@ python3 -m unittest discover -s tools/tests -v
 
 ## Project docs
 
-- [Architecture](docs/ARCHITECTURE.md) covers the native app, Chromium integration, and current development limits.
+- [Architecture and repository layout](docs/ARCHITECTURE.md) cover the shared core, platform clients, and Chromium integration.
 - [Product requirements](REQUIREMENTS.md) and [UI behavior](docs/UI_BEHAVIOR.md) describe how Aven works.
+- [Desktop feature parity](docs/FEATURE_PARITY.md) maps macOS workflows to the Windows and Linux ports.
 - [Site controls](docs/SITE_FEATURES.md) covers content blocking, site styles, permissions, and browser services.
 - [Code style](docs/CODE_STYLE.md) covers formatting and lint checks.
 - [Research policy](AGENTS.md) and [source and release checks](docs/PROVENANCE.md) record the project's sources and provenance.

@@ -17,6 +17,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".local"
+MAC_CHROMIUM = Path("platforms/macos/chromium")
 UPSTREAM = "https://chromium.googlesource.com/chromium/src.git"
 AVEN_VERSION = "1.0.0"
 
@@ -95,17 +96,19 @@ def signing_identity():
 def inputs(lock):
     files = [ROOT / "Package.swift"] + sorted((ROOT / "tools").glob("*.py"))
     for directory in (
-        "Sources",
-        "Tests",
-        "chromium/bridge",
-        "chromium/embedder",
+        "core/Sources",
+        "core/Tests",
+        "platforms/macos/Sources",
+        "platforms/macos/Tests",
+        MAC_CHROMIUM / "bridge",
+        MAC_CHROMIUM / "embedder",
         "chromium/adblock",
-        "chromium/patches",
+        MAC_CHROMIUM / "patches",
         "tools/tests",
         "tools/fixtures",
     ):
         files += sorted(p for p in (ROOT / directory).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
-    files += [ROOT / "chromium/args.gn", ROOT / "assets/aven-icon/fold/ivory.icns"] + sorted(
+    files += [ROOT / MAC_CHROMIUM / "args.gn", ROOT / "assets/aven-icon/fold/ivory.icns"] + sorted(
         (ROOT / "assets/aven-icon/fold").glob("*.png")
     )
     manifest = {str(p.relative_to(ROOT)): digest(p) for p in files}
@@ -121,10 +124,11 @@ def inputs(lock):
 
 
 def native_inputs(lock):
-    files = [ROOT / "chromium/args.gn"]
-    for directory in ("chromium/bridge", "chromium/embedder", "chromium/adblock", "chromium/patches"):
+    files = [ROOT / MAC_CHROMIUM / "args.gn"]
+    for directory in (MAC_CHROMIUM / "bridge", MAC_CHROMIUM / "embedder", "chromium/adblock", MAC_CHROMIUM / "patches"):
         files += sorted(path for path in (ROOT / directory).rglob("*") if path.is_file())
-    manifest = {str(path.relative_to(ROOT)): digest(path) for path in files}
+    # Keep native receipt keys stable when the same Chromium inputs move within the repository.
+    manifest = {str(path.relative_to(ROOT)).removeprefix("platforms/macos/"): digest(path) for path in files}
     manifest.update(
         lock=lock,
         signing_identity=signing_identity(),
@@ -229,15 +233,15 @@ def prepare(lock):
     difference_hash = hashlib.sha256(difference.encode()).hexdigest()
     if difference and (state is None or difference_hash != state["diff"]):
         raise ValueError("Chromium has unrecognized source edits; preserve them before preparing this checkout")
-    patch = (ROOT / "chromium/patches/native-ui.patch").read_bytes()
+    patch = (ROOT / MAC_CHROMIUM / "patches/native-ui.patch").read_bytes()
     saved_patch = work / "applied.patch"
     if state is None or state["patch"] != hashlib.sha256(patch).hexdigest():
         if state:
             run("git", "apply", "--reverse", "--check", saved_patch, cwd=src)
             run("git", "apply", "--reverse", saved_patch, cwd=src)
         try:
-            run("git", "apply", "--check", ROOT / "chromium/patches/native-ui.patch", cwd=src)
-            run("git", "apply", ROOT / "chromium/patches/native-ui.patch", cwd=src)
+            run("git", "apply", "--check", ROOT / MAC_CHROMIUM / "patches/native-ui.patch", cwd=src)
+            run("git", "apply", ROOT / MAC_CHROMIUM / "patches/native-ui.patch", cwd=src)
         except subprocess.CalledProcessError:
             if state:
                 run("git", "apply", saved_patch, cwd=src)
@@ -249,8 +253,8 @@ def prepare(lock):
         if state is None or current != state["overlay"]:
             raise ValueError("Engine overlay has local edits; refusing to replace it")
         shutil.rmtree(overlay)
-    shutil.copytree(ROOT / "chromium/embedder", overlay)
-    shutil.copy2(ROOT / "chromium/bridge/include/AvenBridge.h", overlay / "AvenBridge.h")
+    shutil.copytree(ROOT / MAC_CHROMIUM / "embedder", overlay)
+    shutil.copy2(ROOT / MAC_CHROMIUM / "bridge/include/AvenBridge.h", overlay / "AvenBridge.h")
     shutil.copy2(
         LOCAL / "adblock-target/aarch64-apple-darwin/release/libaven_adblock.dylib", overlay / "libaven_adblock.dylib"
     )
@@ -268,7 +272,7 @@ def prepare(lock):
     out = src / build_dir
     out.mkdir(parents=True, exist_ok=True)
     stage_file(overlay / "libaven_adblock.dylib", out / "libaven_adblock.dylib")
-    (out / "args.gn").write_bytes((ROOT / "chromium/args.gn").read_bytes())
+    (out / "args.gn").write_bytes((ROOT / MAC_CHROMIUM / "args.gn").read_bytes())
     return src, out
 
 
@@ -670,7 +674,7 @@ def accept(lock):
     if accepted.exists():
         atomic_json(LOCAL / "previous-accepted.json", json.loads(accepted.read_text()))
     atomic_json(accepted, receipt)
-    atomic_json(ROOT / "chromium/lock.json", lock)
+    atomic_json(ROOT / MAC_CHROMIUM / "lock.json", lock)
     print("Accepted verified build. Previous checkout and acceptance receipt are retained.")
 
 
@@ -680,7 +684,7 @@ def rollback():
     current = json.loads((LOCAL / "accepted.json").read_text())
     atomic_json(LOCAL / "accepted.json", previous)
     atomic_json(LOCAL / "previous-accepted.json", current)
-    atomic_json(ROOT / "chromium/lock.json", previous["lock"])
+    atomic_json(ROOT / MAC_CHROMIUM / "lock.json", previous["lock"])
 
 
 def candidate(version, destination):
@@ -689,11 +693,11 @@ def candidate(version, destination):
     url = f"https://chromium.googlesource.com/chromium/src/+/refs/tags/{version}?format=JSON"
     with urllib.request.urlopen(url, timeout=60) as response:
         release = json.loads(response.read().decode().removeprefix(")]}'\n"))
-    lock = read_lock(ROOT / "chromium/lock.json")
+    lock = read_lock(ROOT / MAC_CHROMIUM / "lock.json")
     lock.update(version=version, commit=release["commit"])
     if not re.fullmatch(r"[0-9a-f]{40}", lock["commit"]):
         raise ValueError("Upstream did not return a valid commit")
-    if destination.resolve() == (ROOT / "chromium/lock.json").resolve():
+    if destination.resolve() == (ROOT / MAC_CHROMIUM / "lock.json").resolve():
         raise ValueError("Candidates cannot overwrite the accepted lock; use accept after verification")
     atomic_json(destination, lock)
 
@@ -736,13 +740,13 @@ def main():
             fcntl.flock(guard, fcntl.LOCK_UN)
             run("python3", "tools/run.py", receipt["app"])
         elif args.action == "dev":
-            app = develop(read_lock(args.lock or ROOT / "chromium/lock.json"), smoke=args.smoke)
+            app = develop(read_lock(args.lock or ROOT / MAC_CHROMIUM / "lock.json"), smoke=args.smoke)
             if args.run:
                 require_stopped("/Aven[.]app/Contents/MacOS/Aven( |$)", "Quit other Aven instances before dev --run")
                 fcntl.flock(guard, fcntl.LOCK_UN)
                 run("python3", "tools/run.py", app)
         else:
-            lock = read_lock(args.lock or ROOT / "chromium/lock.json")
+            lock = read_lock(args.lock or ROOT / MAC_CHROMIUM / "lock.json")
             {"sync": sync, "build": build, "verify": verify, "accept": accept}[args.action](lock)
 
 

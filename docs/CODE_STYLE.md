@@ -18,14 +18,14 @@ Setup installs SwiftLint, Ruff, and clang-format without upgrading already insta
 | `make lint` | Read-only SwiftLint and Ruff checks |
 | `make format-check` | Read-only Swift, Python, Objective-C/C++, and GN formatting checks |
 | `make check-style` | Both checks; nonzero exit if either fails |
-| `make lint FILES="Sources/AvenKit/Preferences.swift"` | Check only the selected source |
-| `make format FILES="Sources/AvenUI/TabMediaControls.swift"` | Format only the selected source |
+| `make lint FILES="platforms/macos/Sources/AvenKit/Preferences.swift"` | Check only the selected source |
+| `make format FILES="platforms/macos/Sources/AvenUI/TabMediaControls.swift"` | Format only the selected source |
 | `make fix FILES="tools/style.py"` | Ruff safe fixes, formatting, then lint; remaining findings fail |
 | `make test-style` | Test file selection, write guards, and command behavior |
 
 `FILES` accepts files or directories. Quote individual paths containing spaces, or use the runner directly, for example `python3 tools/style.py check "path with spaces/file.swift"`. Direct commands also accept multiple paths. Read-only commands default to all owned sources. Write commands require explicit paths; a future coordinated cleanup can use `python3 tools/style.py format --all` or `python3 tools/style.py fix --all`.
 
-Only `Package.swift`, source under `Sources/`, `Tests/`, `tools/`, `chromium/bridge/`, `chromium/embedder/`, and `chromium/args.gn` are selected. Generated output, engine/dependency checkouts, research, assets, patches, and HTML/media fixtures are outside the automated scope. Unsupported paths fail visibly rather than silently passing. Native semantic checks remain the responsibility of compilation and engine verification; clang-format checks layout only. Fixture behavior remains covered by the existing renderer smoke workflow.
+Style checks cover `Package.swift`, `core/Sources/`, `core/Tests/`, `platforms/macos/Sources/`, `platforms/macos/Tests/`, `tools/`, `platforms/macos/chromium/bridge/`, `platforms/macos/chromium/embedder/`, and `platforms/macos/chromium/args.gn`. Generated output, engine and dependency checkouts, research, assets, patches, and HTML and media fixtures are outside the automated scope. Unsupported paths fail visibly. Compilation and engine verification cover native behavior. The renderer smoke workflow covers fixture behavior.
 
 ## Working alongside other agents
 
