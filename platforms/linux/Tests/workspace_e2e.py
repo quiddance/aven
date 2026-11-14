@@ -99,6 +99,23 @@ addEventListener('beforeunload', e => { if (draft.value) { e.preventDefault(); e
     "/find": b"""<!doctype html><title>Aven Find Fixture</title>
 <label>Draft <input></label><p>nebula cloud</p><p>nebula star</p><p>nebula dust</p>
 <p>telescope</p>""",
+    "/page-actions": b"""<!doctype html><title>Aven Page Actions Fixture</title>
+<label>Page draft <input id=draft></label>
+<button onclick="draft.value='kept through zoom'">Set zoom draft</button>
+<label>Page viewport <input id=viewport readonly></label>
+<label>Outside count <input id=count value=0 readonly></label>
+<div style="position:fixed;left:8px;top:40%;width:150px;height:60px"
+     onclick="count.value=Number(count.value)+1">Outside target</div>
+<a href="/page-actions-slow">Navigate slowly</a>
+<a href="/page-actions-fail">Failed document</a>
+<script>
+const widthField = document.getElementById('viewport');
+function report() {
+  widthField.value = window.innerWidth;
+  fetch('/page-actions-width?' + window.innerWidth);
+}
+addEventListener('resize', report); report();
+</script>""",
     "/storage": b"""<!doctype html><title>Aven Profile Storage</title>
 <button onclick="saveMarker('Personal')">Save Personal marker</button>
 <p id=state></p><script>
@@ -160,6 +177,18 @@ SLOW_CHUNKS = 512
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.visited.append(self.path)
+        if self.path.startswith("/page-actions-width?"):
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path == "/page-actions-slow":
+            self.server.page_actions_release.wait(12)
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path == "/page-actions-fail":
+            self.close_connection = True
+            return
         if self.path.startswith("/wp-route-"):
             self.server.profile_requests.append((self.path, self.headers.get("Cookie", "")))
             if self.path.startswith("/wp-route-attempt?"):
@@ -2252,6 +2281,125 @@ def exercise_website_live_route(
     ]
 
 
+def exercise_page_actions(driver, server, *, physical_outside=False):
+    page = "Aven Page Actions Fixture"
+    path = "/page-actions"
+    origin = driver.origin.removeprefix("http://")
+    draft = "Page draft"
+    kept = "kept through zoom"
+    anchor = "Page Actions"
+    status = "Connection is not secure"
+    server.page_actions_release = threading.Event()
+
+    def enabled(name):
+        return driver.present(name, "button").get_state_set().contains(Atspi.StateType.SENSITIVE)
+
+    def show():
+        driver.wait(lambda: enabled(anchor), "the committed document to allow Page Actions")
+        driver.focus(anchor, "button")
+        driver.key("Space")
+        try:
+            driver.present(origin, "button")
+            driver.present(status, "button")
+        except RuntimeError as error:
+            driver.capture("page-actions-zoom")
+            raise RuntimeError(
+                f"{error}. Showing buttons: "
+                f"{[item.get_name() for item in driver.showing_nodes() if item.get_role_name() == 'button']!r}"
+            ) from error
+        left, center, right = [
+            driver.present(name, "button").get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+            for name in ("Zoom Out", zoom_visible(), "Zoom In")
+        ]
+        if min(left.width, right.width) < 32 or left.x + left.width > center.x or center.x + center.width > right.x:
+            driver.capture("page-actions-zoom")
+            raise RuntimeError(
+                "Page Actions zoom controls do not fit: "
+                f"{[(bounds.x, bounds.y, bounds.width, bounds.height) for bounds in (left, center, right)]!r}"
+            )
+
+    def zoom_focused(name):
+        button = driver.present(name, "button")
+        return button.get_state_set().contains(Atspi.StateType.FOCUSED)
+
+    def zoom_visible():
+        return next(
+            (item.get_name() for item in driver.showing_nodes() if item.get_name().startswith("Reset Zoom, ")), None
+        )
+
+    def viewport():
+        prefix = "/page-actions-width?"
+        width = next((path.removeprefix(prefix) for path in reversed(driver.visited) if path.startswith(prefix)), "")
+        return int(width) if width.isdigit() else None
+
+    driver.launch(driver.origin + path)
+    driver.present(page, "document web")
+    driver.click("Set zoom draft", "button")
+    driver.wait(lambda: driver.text(draft) == kept, "the live zoom draft")
+    original_width = driver.wait(viewport, "the original page viewport")
+    driver.focus(draft, "entry")
+    show()
+    driver.present("Reset Zoom, 100%", "button")
+    driver.wait(lambda: zoom_focused("Zoom In"), "Zoom In to receive native focus")
+    driver.key("Space")
+    driver.wait(lambda: zoom_visible() not in (None, "Reset Zoom, 100%"), "Zoom In to update the Chromium percentage")
+    driver.capture("page-actions-zoom")
+    driver.key("Escape")
+    driver.wait(lambda: not driver.find(status, "button"), "Escape to dismiss Page Actions")
+    driver.wait(lambda: (viewport() or original_width) < original_width, "zoom to reduce the CSS viewport")
+    if driver.text(draft) != kept:
+        raise RuntimeError("Zoom In lost the live draft")
+    show()
+    driver.click(zoom_visible(), "button")
+    driver.present("Reset Zoom, 100%", "button")
+    driver.click("Zoom Out", "button")
+    driver.wait(lambda: zoom_visible() not in (None, "Reset Zoom, 100%"), "Zoom Out to update the Chromium percentage")
+    driver.key("Escape")
+    driver.wait(lambda: (viewport() or original_width) > original_width, "zoom to expand the CSS viewport")
+    show()
+    driver.click(zoom_visible(), "button")
+    driver.present("Reset Zoom, 100%", "button")
+    checks = ["page-actions-committed-origin-and-real-zoom", "page-actions-escape-and-original-live-page"]
+    if physical_outside:
+        driver.capture("page-actions-outside")
+        driver.wait_for_active_window()
+        driver.input("page-actions-exterior", [])
+        driver.wait(lambda: not driver.find(status, "button"), "physical outside dismissal")
+        if driver.text("Outside count") != "0":
+            raise RuntimeError("Dismissal clicked through to the page")
+        driver.wait_for_active_window()
+        driver.input("page-actions-exterior", [])
+        driver.wait(lambda: driver.text("Outside count") == "1", "the same click to reach the uncovered page")
+        checks.append("page-actions-outside-click-does-not-click-through")
+    else:
+        driver.key("Escape")
+    driver.wait(lambda: viewport() == original_width, "reset to restore the CSS viewport")
+    if driver.text(draft) != kept or driver.visited.count(path) != 1:
+        raise RuntimeError("Page zoom replaced or reloaded the live Chromium document")
+
+    driver.click("Navigate slowly", "link")
+    driver.wait(lambda: "/page-actions-slow" in driver.visited, "the pending fixture request")
+    driver.wait(lambda: not enabled(anchor), "Page Actions disabled during navigation")
+    if driver.find(status, "button"):
+        raise RuntimeError("Pending navigation exposed stale connection information")
+    server.page_actions_release.set()
+    driver.present(page, "document web")
+    checks.append("page-actions-disabled-for-pending-navigation")
+    driver.click("Reload", "button")
+    driver.wait(lambda: driver.visited.count(path) == 2, "same-URL reload to reach Chromium")
+    show()
+    driver.key("Escape")
+    driver.wait(lambda: not driver.find(status, "button"), "same-URL replacement to dismiss cleanly")
+    driver.click("Failed document", "link")
+    driver.wait(lambda: "/page-actions-fail" in driver.visited, "the failed navigation attempt")
+    driver.wait(lambda: driver.find("Reload", "button"), "failed navigation to finish")
+    if enabled(anchor) or driver.find(status, "button"):
+        raise RuntimeError("Failed navigation kept stale Page Actions available")
+    checks.append("page-actions-same-url-reload-and-failed-document")
+    driver.close()
+    return checks
+
+
 def exercise_title_bar(driver):
     driver.launch(driver.origin + "/gs")
     driver.present("Aven Glance Source", "document web")
@@ -2861,6 +3009,7 @@ def main():
     mode.add_argument("--website-profiles", action="store_true")
     mode.add_argument("--website-profile-routing", action="store_true")
     mode.add_argument("--title-bar", action="store_true")
+    mode.add_argument("--page-actions", action="store_true")
     mode.add_argument("--glance", action="store_true")
     mode.add_argument("--archive", action="store_true")
     mode.add_argument("--reopen-closed", action="store_true")
@@ -2919,6 +3068,7 @@ def main():
                         ),
                         (options.glance, exercise_glance),
                         (options.title_bar, exercise_title_bar),
+                        (options.page_actions, lambda driver: exercise_page_actions(driver, server)),
                         (options.archive, lambda driver: exercise_archive(driver, server)),
                         (options.reopen_closed, exercise_reopen_closed),
                         (options.regular_windows, exercise_regular_windows),

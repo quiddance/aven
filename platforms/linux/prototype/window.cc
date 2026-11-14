@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <span>
@@ -57,6 +58,7 @@
 #include "download_destination.h"
 #include "navigation.h"
 #ifdef AVEN_CORE_BRIDGE
+#include "cef_page_actions.h"
 #include "downloads.h"
 #include "glance_window.h"
 #include "private_window.h"
@@ -308,6 +310,40 @@ CefRefPtr<CefImage> GlobeIcon(cef_color_t color, int size_dip = 28) {
   return image;
 }
 
+#ifdef AVEN_CORE_BRIDGE
+CefRefPtr<CefImage> PageActionsIcon(cef_color_t color) {
+  constexpr int kSize = 16;
+  auto image = CefImage::CreateImage();
+  for (const int scale : {1, 2}) {
+    const int size = kSize * scale;
+    std::vector<uint8_t> pixels(size * size * 4);
+    for (int y = 0; y < size; ++y) {
+      for (int x = 0; x < size; ++x) {
+        const int row = y / scale;
+        const int column = x / scale;
+        constexpr std::array kThumb = {5, 10, 4};
+        const bool track = row >= 3 && row <= 11 && (row - 3) % 4 == 0 &&
+                           column >= 2 && column <= 13;
+        bool thumb = false;
+        for (size_t line = 0; line < kThumb.size(); ++line) {
+          thumb |= std::abs(row - static_cast<int>(3 + 4 * line)) <= 1 &&
+                   std::abs(column - kThumb[line]) <= 1;
+        }
+        auto* pixel = &pixels[(y * size + x) * 4];
+        pixel[0] = CefColorGetR(color);
+        pixel[1] = CefColorGetG(color);
+        pixel[2] = CefColorGetB(color);
+        pixel[3] = track || thumb ? 255 : 0;
+      }
+    }
+    image->AddBitmap(scale, size, size, CEF_COLOR_TYPE_RGBA_8888,
+                     CEF_ALPHA_TYPE_POSTMULTIPLIED, pixels.data(),
+                     pixels.size());
+  }
+  return image;
+}
+#endif
+
 class FaviconDownload final : public CefDownloadImageCallback {
  public:
   explicit FaviconDownload(
@@ -430,6 +466,12 @@ enum Action {
   kQuickViewPromote,
   kQuickViewStatus,
   kSpaceIconPreset,
+  kPageActions = kSpaceIconPreset + 12,
+  kPageActionsDismiss,
+  kPageActionsPanel,
+  kPageZoomOut,
+  kPageZoomReset,
+  kPageZoomIn,
 #endif
 };
 
@@ -437,6 +479,7 @@ enum Action {
 static_assert(kSpaceTintPreset + kSpaceTints.size() == kSpaceGradientPreset);
 static_assert(kSpaceGradientPreset + kSpaceGradients.size() <= kTab);
 static_assert(kSpaceIconPreset + kSpaceIcons.size() < kAppMenuCommandBase);
+static_assert(kSpaceIconPreset + kSpaceIcons.size() == kPageActions);
 constexpr int kWorkspaceMenuBase = 1;
 constexpr int kNavigationShortcutBase = 300000;
 struct ShortcutBinding {
@@ -494,6 +537,10 @@ struct Tab {
 #ifdef AVEN_CORE_BRIDGE
   std::string workspace_id;
   std::string profile_id;
+  uint64_t document_generation = 0;
+  std::string document_frame;
+  std::string document_url;
+  bool document_loaded = false;
 #endif
 };
 
@@ -582,6 +629,10 @@ class BrowserProcess final : public CefClient,
                       CefRefPtr<CefRequest> request,
                       bool user_gesture,
                       bool is_redirect) override;
+  void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser,
+                                 TerminationStatus status,
+                                 int error_code,
+                                 const CefString& error_string) override;
   bool OnBeforePopup(CefRefPtr<CefBrowser> browser,
                      CefRefPtr<CefFrame> frame,
                      int popup_id,
@@ -844,6 +895,10 @@ class AvenWindow : public CefWindowDelegate,
     BuildEmptyPage();
     BuildDownloads();
     BuildFindBar();
+#ifdef AVEN_CORE_BRIDGE
+    if (workspace_)
+      BuildPageActions();
+#endif
     BuildCommandBar();
 #ifdef AVEN_CORE_BRIDGE
     if (workspace_) {
@@ -940,6 +995,7 @@ class AvenWindow : public CefWindowDelegate,
 
   bool CanClose(CefRefPtr<CefWindow>) override {
 #ifdef AVEN_CORE_BRIDGE
+    DismissPageActions(false);
     if (child_ || process_->HasSiblingWindows()) {
       if (!closing_ && !unload_callback_) {
         CefPostTask(TID_UI, base::BindOnce(&AvenWindow::CloseSiblingWindow,
@@ -983,6 +1039,7 @@ class AvenWindow : public CefWindowDelegate,
     unload_callback_ = nullptr;
 #ifdef AVEN_CORE_BRIDGE
     workspace_sidebar_ = {};
+    page_actions_ = {};
     recent_tabs_ = {};
     archive_ = {};
     if (!quick_view_.id.empty() && quick_view_.close_token.empty()) {
@@ -1275,6 +1332,7 @@ class AvenWindow : public CefWindowDelegate,
 
   void OnWindowActivationChanged(CefRefPtr<CefWindow>, bool active) override {
     const auto generation = ++activation_generation_;
+    UpdatePageActions();
     if (active && workspace_ && command_.overlay && process_->HasChildren()) {
       CefPostTask(
           TID_UI,
@@ -1288,6 +1346,7 @@ class AvenWindow : public CefWindowDelegate,
               },
               CefRefPtr<AvenWindow>(this), generation));
     } else if (!active) {
+      DismissPageActions(false);
       quick_view_click_.reset();
       if (archive_.pending && !archive_.pending->archive_generation)
         CancelDirectArchiveRestore();
@@ -1318,10 +1377,18 @@ class AvenWindow : public CefWindowDelegate,
     if (!tab)
       return true;
     const auto context = profiles_.Find(tab->profile_id);
-    return !context ||
-           !context->IsSame(browser->GetHost()->GetRequestContext()) ||
-           !AllowWorkspaceNavigation(request->GetURL().ToString(),
-                                     tab->profile_id, tab->workspace_id);
+    const bool allowed =
+        context && context->IsSame(browser->GetHost()->GetRequestContext()) &&
+        AllowWorkspaceNavigation(request->GetURL().ToString(), tab->profile_id,
+                                 tab->workspace_id);
+    if (allowed)
+      InvalidatePageActionsDocument(*tab);
+    return !allowed;
+  }
+
+  void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser) {
+    if (auto* tab = Find(browser))
+      InvalidatePageActionsDocument(*tab);
   }
 
   bool OnBeforePopup(CefRefPtr<CefBrowser> browser,
@@ -1361,6 +1428,7 @@ class AvenWindow : public CefWindowDelegate,
       ToggleDownloads();
     DismissFind(false);
 #ifdef AVEN_CORE_BRIDGE
+    DismissPageActions(false);
     DismissArchive(false);
     if (workspace_ && workspace_editor_.overlay->IsVisible())
       DismissWorkspaceEditor();
@@ -1411,6 +1479,12 @@ class AvenWindow : public CefWindowDelegate,
     }
 #endif
     if (auto* tab = Find(browser)) {
+#ifdef AVEN_CORE_BRIDGE
+      if (workspace_ && !tab->document_url.empty() &&
+          tab->document_url != url.ToString()) {
+        InvalidatePageActionsDocument(*tab);
+      }
+#endif
       if (tab->url != url.ToString()) {
         if (browser->GetIdentifier() == find_bar_.browser_id)
           DismissFind(false);
@@ -1475,6 +1549,13 @@ class AvenWindow : public CefWindowDelegate,
       UpdateQuickViewPromotion();
       return;
     }
+    if (workspace_ && frame->IsMain()) {
+      if (auto* tab = Find(browser)) {
+        InvalidatePageActionsDocument(*tab);
+        tab->document_frame = frame->GetIdentifier().ToString();
+        tab->document_url = frame->GetURL().ToString();
+      }
+    }
 #endif
     if (frame->IsMain() && browser->GetIdentifier() == find_bar_.browser_id)
       DismissFind(false);
@@ -1482,7 +1563,7 @@ class AvenWindow : public CefWindowDelegate,
 
   void OnLoadEnd(CefRefPtr<CefBrowser> browser,
                  CefRefPtr<CefFrame> frame,
-                 int) {
+                 int http_status) {
 #ifdef AVEN_CORE_BRIDGE
     if (frame->IsMain() && IsQuickView(browser) && window_) {
       quick_view_.committed_url =
@@ -1495,7 +1576,20 @@ class AvenWindow : public CefWindowDelegate,
         quick_view_.focus_on_load = false;
         FocusPage();
       }
+      return;
     }
+    if (workspace_ && frame->IsMain()) {
+      if (auto* tab = Find(browser);
+          tab && http_status >= 200 && http_status < 600 &&
+          !tab->document_frame.empty() &&
+          tab->document_frame == frame->GetIdentifier().ToString() &&
+          tab->document_url == frame->GetURL().ToString()) {
+        tab->document_loaded = true;
+      }
+      UpdatePageActions();
+    }
+#else
+    (void)http_status;
 #endif
   }
 
@@ -1513,17 +1607,29 @@ class AvenWindow : public CefWindowDelegate,
       quick_view_.origin->SetText("Could not load Quick View");
       quick_view_.origin->SetAccessibleName("Could not load Quick View");
     }
+    if (workspace_ && frame->IsMain()) {
+      if (auto* tab = Find(browser))
+        InvalidatePageActionsDocument(*tab);
+    }
 #endif
   }
 
-  void OnLoadingStateChange(CefRefPtr<CefBrowser> browser, bool, bool, bool) {
+  void OnLoadingStateChange(CefRefPtr<CefBrowser> browser,
+                            bool loading,
+                            bool,
+                            bool) {
 #ifdef AVEN_CORE_BRIDGE
     if (IsQuickView(browser)) {
       UpdateQuickViewPromotion();
       return;
     }
+    if (loading) {
+      if (auto* tab = Find(browser))
+        InvalidatePageActionsDocument(*tab);
+    }
 #else
     (void)browser;
+    (void)loading;
 #endif
     Update();
   }
@@ -1668,10 +1774,17 @@ class AvenWindow : public CefWindowDelegate,
 
   void OnButtonPressed(CefRefPtr<CefButton> button) override {
     if (button->GetID() == kAppMenu) {
+#ifdef AVEN_CORE_BRIDGE
+      DismissPageActions(false);
+#endif
       ShowAppMenu();
       return;
     }
 #ifdef AVEN_CORE_BRIDGE
+    if (button->GetID() >= kPageActions && button->GetID() <= kPageZoomIn) {
+      Run(button->GetID());
+      return;
+    }
     if (button->GetID() >= kSpaceIconPreset &&
         button->GetID() <
             kSpaceIconPreset + static_cast<int>(kSpaceIcons.size())) {
@@ -1788,6 +1901,11 @@ class AvenWindow : public CefWindowDelegate,
 #ifdef AVEN_CORE_BRIDGE
   bool OnKeyboardEvent(CefRefPtr<CefWindow>,
                        const CefKeyboardInputEvent& event) override {
+    if (PageActionsOpen() && event.type == CEF_KEY_EVENT_RAWKEYDOWN &&
+        event.windows_key_code == 27) {
+      DismissPageActions();
+      return true;
+    }
     if (workspace_editor_.overlay && workspace_editor_.overlay->IsVisible() &&
         event.type == CEF_KEY_EVENT_RAWKEYDOWN &&
         event.windows_key_code == 27) {
@@ -1805,6 +1923,11 @@ class AvenWindow : public CefWindowDelegate,
       return true;
     }
 #ifdef AVEN_CORE_BRIDGE
+    if (PageActionsOpen() && event.type == KEYEVENT_RAWKEYDOWN &&
+        event.windows_key_code == 27) {
+      DismissPageActions();
+      return true;
+    }
     if (ArchiveOpen() && event.type == KEYEVENT_RAWKEYDOWN &&
         event.windows_key_code == 27) {
       DismissArchive();
@@ -2166,6 +2289,24 @@ class AvenWindow : public CefWindowDelegate,
     bool forward = true;
   };
 
+#ifdef AVEN_CORE_BRIDGE
+  struct PageActions {
+    CefRefPtr<CefLabelButton> anchor;
+    CefRefPtr<CefPanel> scrim;
+    CefRefPtr<CefPanel> panel;
+    CefRefPtr<CefLabelButton> dismiss;
+    CefRefPtr<CefLabelButton> origin;
+    CefRefPtr<CefLabelButton> security;
+    std::array<CefRefPtr<CefLabelButton>, 3> zoom;
+    CefRefPtr<CefOverlayController> scrim_overlay;
+    CefRefPtr<CefOverlayController> overlay;
+    int browser_id = 0;
+    uint64_t document_generation = 0;
+  };
+  static constexpr std::array kPageZoomCommands = {
+      CEF_ZOOM_COMMAND_OUT, CEF_ZOOM_COMMAND_RESET, CEF_ZOOM_COMMAND_IN};
+#endif
+
   struct DownloadsView {
     struct Row {
       CefRefPtr<CefLabelButton> label;
@@ -2365,6 +2506,16 @@ class AvenWindow : public CefWindowDelegate,
     location_->SetFontList("Sans, 13px");
     location_->SetInsets({0, 10, 0, 10});
 #ifdef AVEN_CORE_BRIDGE
+    if (workspace_) {
+      page_actions_.anchor = Button(browser_toolbar_, kPageActions, "");
+      page_actions_.anchor->SetInsets({});
+      page_actions_.anchor->SetHorizontalAlignment(
+          CEF_HORIZONTAL_ALIGNMENT_CENTER);
+      page_actions_.anchor->SetFontList("Sans, 17px");
+      page_actions_.anchor->SetTooltipText("Page Actions");
+      page_actions_.anchor->SetAccessibleName("Page Actions");
+      page_actions_.anchor->SetEnabled(false);
+    }
     if (workspace_ && !child_) {
       restore_status_panel_ = CefPanel::CreatePanel(nullptr);
       restore_status_panel_->SetToFillLayout();
@@ -3315,6 +3466,228 @@ class AvenWindow : public CefWindowDelegate,
       FocusPage();
   }
 
+#ifdef AVEN_CORE_BRIDGE
+  void BuildPageActions() {
+    auto& actions = page_actions_;
+    actions.scrim = CefPanel::CreatePanel(nullptr);
+    actions.scrim->SetToFillLayout();
+    actions.dismiss = Button(actions.scrim, kPageActionsDismiss, "");
+    actions.dismiss->SetFocusable(false);
+    actions.dismiss->SetInkDropEnabled(false);
+    actions.scrim_overlay =
+        window_->AddOverlayView(actions.scrim, CEF_DOCKING_MODE_CUSTOM, false);
+    actions.panel = CefPanel::CreatePanel(this);
+    actions.panel->SetID(kPageActionsPanel);
+    const auto label = [&](const char* font) {
+      const auto view = Button(actions.panel, kEmptyTitle, "");
+      view->SetFontList(font);
+      view->SetFocusable(false);
+      view->SetInkDropEnabled(false);
+      view->SetMinimumSize({0, 28});
+      return view;
+    };
+    actions.origin = label("Sans, Bold 14px");
+    constexpr std::array kLabels = {"−", "100%", "+"};
+    constexpr std::array kNames = {"Zoom Out", "Reset Zoom", "Zoom In"};
+    for (size_t i = 0; i < actions.zoom.size(); ++i) {
+      auto button = Button(actions.panel, kPageZoomOut + i, kLabels[i]);
+      button->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
+      button->SetMinimumSize({40, 32});
+      button->SetInsets({});
+      button->SetAccessibleName(kNames[i]);
+      actions.zoom[i] = button;
+    }
+    actions.security = label("Sans, 12px");
+    actions.overlay =
+        window_->AddOverlayView(actions.panel, CEF_DOCKING_MODE_CUSTOM, true);
+  }
+
+  bool PageActionsOpen() const {
+    return page_actions_.overlay && page_actions_.overlay->IsVisible();
+  }
+
+  void LayoutPageActions(int width) {
+    constexpr int kSide = 40;
+    constexpr int kGap = 4;
+    constexpr int kPadding = 14;
+    const int body = width - 2 * kPadding;
+    if (body < 2 * (kSide + kGap))
+      return;
+    page_actions_.origin->SetBounds({kPadding, 10, body, 30});
+    page_actions_.security->SetBounds({kPadding, 86, body, 26});
+    page_actions_.zoom[0]->SetBounds({kPadding, 46, kSide, 32});
+    page_actions_.zoom[1]->SetBounds(
+        {kPadding + kSide + kGap, 46, body - 2 * (kSide + kGap), 32});
+    page_actions_.zoom[2]->SetBounds({width - kPadding - kSide, 46, kSide, 32});
+  }
+
+  bool PageActionsAvailable() const {
+    return page_actions_.anchor && window_ && window_->IsActive() &&
+           AppMenuAvailable() && !settings_window_ && !find_bar_.browser_id;
+  }
+
+  std::optional<aven::desktop::CefPageActionFacts> PageActionFacts(
+      CefRefPtr<CefBrowser> browser,
+      const Tab* tab) {
+    if (!browser || !tab || !tab->document_loaded || tab->detaching ||
+        browser->GetIdentifier() != tab->browser_id) {
+      return std::nullopt;
+    }
+    const auto frame = browser->GetMainFrame();
+    if (!frame || frame->GetIdentifier().ToString() != tab->document_frame)
+      return std::nullopt;
+    return aven::desktop::ReadCefPageActionFacts(browser, tab->document_url);
+  }
+
+  void InvalidatePageActionsDocument(Tab& tab) {
+    ++tab.document_generation;
+    tab.document_frame.clear();
+    tab.document_url.clear();
+    tab.document_loaded = false;
+    if (page_actions_.browser_id == tab.browser_id)
+      DismissPageActions(false);
+    UpdatePageActions();
+  }
+
+  void StylePageActions(bool insecure = false) {
+    auto& actions = page_actions_;
+    const auto surface = background_.command_bar;
+    const auto foreground = background_.foreground;
+    const auto secondary = background_.secondary;
+    actions.anchor->SetImage(CEF_BUTTON_STATE_NORMAL,
+                             PageActionsIcon(foreground));
+    actions.anchor->SetImage(CEF_BUTTON_STATE_DISABLED,
+                             PageActionsIcon(secondary));
+    StyleButton(actions.anchor,
+                PageActionsOpen() ? background_.selection : background_.window,
+                foreground, secondary);
+    if (!PageActionsOpen())
+      return;
+    actions.scrim->SetBackgroundColor(0);
+    actions.dismiss->SetBackgroundColor(0);
+    actions.panel->SetBackgroundColor(surface);
+    StyleButton(actions.origin, surface, foreground, secondary);
+    for (const auto& button : actions.zoom)
+      StyleButton(button, Blend(surface, foreground, 0.07), foreground,
+                  secondary);
+    const auto warning = CefColorGetR(surface) < 128
+                             ? CefColorSetARGB(255, 255, 179, 170)
+                             : CefColorSetARGB(255, 137, 36, 27);
+    StyleButton(actions.security, surface, insecure ? warning : secondary,
+                secondary);
+  }
+
+  bool PresentPageActionFacts(const Tab& tab,
+                              const aven::desktop::CefPageActionFacts& facts) {
+    CefURLParts parts;
+    if (!CefParseURL(tab.document_url, parts) || !parts.host.length)
+      return false;
+    int32_t percent = 0;
+    int32_t insecure = 0;
+    using Text = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+    const Text security(aven_core_page_action_presentation(
+                            tab.document_url.c_str(), facts.security,
+                            facts.zoom_factor, &percent, &insecure),
+                        &aven_core_dispose_string);
+    if (!security)
+      return false;
+    auto& actions = page_actions_;
+    std::string origin = CefString(&parts.host).ToString();
+    if (parts.port.length)
+      origin += ":" + CefString(&parts.port).ToString();
+    actions.origin->SetText(origin);
+    actions.origin->SetTooltipText(origin);
+    actions.origin->SetAccessibleName(origin);
+    actions.origin->SetImage(CEF_BUTTON_STATE_NORMAL,
+                             GlobeIcon(background_.secondary, 18));
+    actions.security->SetText(security.get());
+    actions.security->SetAccessibleName(security.get());
+    const auto percentage = std::to_string(percent) + "%";
+    actions.zoom[1]->SetText(percentage);
+    actions.zoom[1]->SetTooltipText("Reset Zoom · " + percentage);
+    actions.zoom[1]->SetAccessibleName("Reset Zoom, " + percentage);
+    const std::array available = {facts.can_zoom_out, facts.can_reset_zoom,
+                                  facts.can_zoom_in};
+    for (size_t i = 0; i < available.size(); ++i)
+      actions.zoom[i]->SetEnabled(available[i]);
+    StylePageActions(insecure != 0);
+    return true;
+  }
+
+  void UpdatePageActions() {
+    if (!page_actions_.anchor || !page_actions_.overlay)
+      return;
+    const auto* tab = CurrentTab();
+    const auto facts =
+        PageActionsAvailable() ? PageActionFacts(Current(), tab) : std::nullopt;
+    page_actions_.anchor->SetEnabled(facts.has_value());
+    if (PageActionsOpen() &&
+        (!facts || page_actions_.browser_id != tab->browser_id ||
+         page_actions_.document_generation != tab->document_generation ||
+         !PresentPageActionFacts(*tab, *facts))) {
+      DismissPageActions(false);
+    }
+  }
+
+  void TogglePageActions() {
+    if (PageActionsOpen()) {
+      DismissPageActions();
+      return;
+    }
+    if (!PageActionsAvailable())
+      return;
+    const auto* tab = CurrentTab();
+    const auto facts = PageActionFacts(Current(), tab);
+    if (!facts)
+      return;
+    page_actions_.browser_id = tab->browser_id;
+    page_actions_.document_generation = tab->document_generation;
+    page_actions_.scrim_overlay->SetVisible(true);
+    page_actions_.overlay->SetVisible(true);
+    if (!PresentPageActionFacts(*tab, *facts)) {
+      DismissPageActions();
+      return;
+    }
+    sidebar_->SetEnabled(false);
+    page_.view()->SetEnabled(false);
+    Layout();
+    page_actions_.zoom[facts->can_zoom_in ? 2 : 0]->RequestFocus();
+  }
+
+  void DismissPageActions(bool focus = true) {
+    if (!PageActionsOpen())
+      return;
+    page_actions_.overlay->SetVisible(false);
+    page_actions_.scrim_overlay->SetVisible(false);
+    page_actions_.browser_id = 0;
+    page_actions_.document_generation = 0;
+    sidebar_->SetEnabled(true);
+    page_.view()->SetEnabled(true);
+    StylePageActions();
+    Layout();
+    if (focus)
+      FocusPage();
+  }
+
+  void ZoomPage(int action) {
+    if (!PageActionsOpen())
+      return;
+    const auto browser = Current();
+    const auto* tab = CurrentTab();
+    if (!PageActionsAvailable() || !PageActionFacts(browser, tab) ||
+        page_actions_.browser_id != tab->browser_id ||
+        page_actions_.document_generation != tab->document_generation) {
+      DismissPageActions();
+      return;
+    }
+    const auto command = kPageZoomCommands[action - kPageZoomOut];
+    const auto host = browser->GetHost();
+    if (host->CanZoom(command))
+      host->Zoom(command);
+    UpdatePageActions();
+  }
+#endif
+
   void BuildCommandBar() {
     command_.scrim = CefPanel::CreatePanel(nullptr);
     command_.scrim->SetToFillLayout();
@@ -3444,6 +3817,7 @@ class AvenWindow : public CefWindowDelegate,
   }
 
   void CycleRecentTabs(bool backward) {
+    DismissPageActions(false);
     auto& recent = recent_tabs_;
     if (recent.closing_browser)
       return;
@@ -3816,6 +4190,7 @@ class AvenWindow : public CefWindowDelegate,
     quick_view_.source = source->workspace_id;
     quick_view_.profile = source->profile_id;
     quick_view_.focus_on_load = true;
+    DismissPageActions(false);
     DismissFind(false);
     quick_view_.origin->SetText("Quick View");
     quick_view_.origin->SetAccessibleName("Quick View");
@@ -4085,6 +4460,8 @@ class AvenWindow : public CefWindowDelegate,
 #ifdef AVEN_CORE_BRIDGE
     if (view->GetID() == kWorkspaceEditor && workspace_editor_.save)
       LayoutWorkspaceEditor(bounds.width);
+    if (view->GetID() == kPageActionsPanel && page_actions_.security)
+      LayoutPageActions(bounds.width);
 #endif
   }
 
@@ -4312,6 +4689,7 @@ class AvenWindow : public CefWindowDelegate,
                                                               binding.ordinal);
     if (result.target == NavigationShortcutTarget::kNone)
       return;
+    DismissPageActions(false);
     const auto action = result.target == NavigationShortcutTarget::kTab
                             ? WorkspaceAction::kSelectTab
                             : WorkspaceAction::kSelectSpace;
@@ -4937,6 +5315,7 @@ class AvenWindow : public CefWindowDelegate,
         workspace_editor_.overlay->IsVisible()) {
       return;
     }
+    DismissPageActions(false);
     if ((process_->HasChildren() &&
          action.type == WorkspaceButtonType::kCloseTab) ||
         recent_tabs_.session ||
@@ -5833,6 +6212,8 @@ class AvenWindow : public CefWindowDelegate,
     StyleButton(location_, background_.address, background_.foreground,
                 background_.secondary);
 #ifdef AVEN_CORE_BRIDGE
+    if (page_actions_.anchor && !PageActionsOpen())
+      StylePageActions();
     if (restore_status_) {
       restore_status_panel_->SetBackgroundColor(background_.command_bar);
       StyleButton(restore_status_, background_.command_bar,
@@ -5971,8 +6352,15 @@ class AvenWindow : public CefWindowDelegate,
         std::max(left_end + kGap, caption_x - kNavigationWidth - 144));
     const int first_address_x = navigation_x + kNavigationWidth + kGap;
     const int available = std::max(0, caption_x - kGap - first_address_x);
-    const int address_width = std::min(available, 440);
-    const int address_x = first_address_x + (available - address_width) / 2;
+    int page_actions_width = 0;
+#ifdef AVEN_CORE_BRIDGE
+    if (page_actions_.anchor)
+      page_actions_width = kButton + 4;
+#endif
+    const int address_width =
+        std::min(std::max(0, available - page_actions_width), 440);
+    const int address_x =
+        first_address_x + (available - address_width - page_actions_width) / 2;
     app_menu_->SetBounds({kInset, 6, kLogoWidth, kButton});
     toggle_sidebar_->SetBounds({kInset + kLogoWidth, 6, kButton, kButton});
     back_->SetBounds({navigation_x, 6, kButton, kButton});
@@ -5981,14 +6369,25 @@ class AvenWindow : public CefWindowDelegate,
     location_->SetBounds({address_x,
                           (kBrowserToolbarHeight - kCenterHeight) / 2,
                           address_width, kCenterHeight});
+#ifdef AVEN_CORE_BRIDGE
+    if (page_actions_.anchor) {
+      page_actions_.anchor->SetBounds(
+          {address_x + address_width + 4, 6, kButton, kButton});
+    }
+#endif
     controls_->SetBounds({caption_x, 6, kWindowControlsWidth, kButton});
     controls_->Layout();
     std::vector<CefDraggableRegion> drag_regions;
-    if (AppMenuAvailable()) {
+    if (AppMenuAvailable()
+#ifdef AVEN_CORE_BRIDGE
+        && !PageActionsOpen()
+#endif
+    ) {
       for (const auto [start, end] :
            {std::pair{left_end, navigation_x},
             std::pair{navigation_x + kNavigationWidth, address_x},
-            std::pair{address_x + address_width, caption_x}}) {
+            std::pair{address_x + address_width + page_actions_width,
+                      caption_x}}) {
         if (end > start)
           drag_regions.push_back(
               {CefRect(start, 0, end - start, kBrowserToolbarHeight), true});
@@ -6073,6 +6472,16 @@ class AvenWindow : public CefWindowDelegate,
 #endif
       LayoutPages();
 #ifdef AVEN_CORE_BRIDGE
+    if (page_actions_.overlay) {
+      const int panel_width = std::min(304, std::max(0, width - 16));
+      const int x = std::clamp(page_actions_.anchor->GetBounds().x +
+                                   kSidebarButtonWidth - panel_width,
+                               8, std::max(8, width - panel_width - 8));
+      page_actions_.scrim_overlay->SetBounds({0, 0, width, height});
+      page_actions_.overlay->SetBounds(
+          {x, kBrowserToolbarHeight + 6, panel_width, 124});
+      LayoutPageActions(panel_width);
+    }
     LayoutQuickView();
     LayoutRecentTabs();
 #endif
@@ -6215,6 +6624,9 @@ class AvenWindow : public CefWindowDelegate,
       return;
 #endif
     const auto browser = Current();
+#ifdef AVEN_CORE_BRIDGE
+    UpdatePageActions();
+#endif
     if (find_bar_.browser_id &&
         (!browser || browser->GetIdentifier() != find_bar_.browser_id)) {
       DismissFind(false);
@@ -6362,6 +6774,20 @@ class AvenWindow : public CefWindowDelegate,
     if (closing_)
       return;
 #ifdef AVEN_CORE_BRIDGE
+    if (action == kPageActions) {
+      TogglePageActions();
+      return;
+    }
+    if (action == kPageActionsDismiss ||
+        (PageActionsOpen() && action == kDismiss)) {
+      DismissPageActions();
+      return;
+    }
+    if (action >= kPageZoomOut && action <= kPageZoomIn) {
+      ZoomPage(action);
+      return;
+    }
+    DismissPageActions(false);
     if (action == kReopenLastClosed) {
       ReopenLastClosed();
       return;
@@ -6628,6 +7054,7 @@ class AvenWindow : public CefWindowDelegate,
 #ifdef AVEN_CORE_BRIDGE
   void SetPrimaryParked(bool parked) {
     if (parked) {
+      DismissPageActions(false);
       DismissRecentTabs(false);
       DismissArchive(false);
       DismissFind(false);
@@ -6667,6 +7094,9 @@ class AvenWindow : public CefWindowDelegate,
   bool app_menu_open_ = false;
   PageHost page_;
   FindBar find_bar_;
+#ifdef AVEN_CORE_BRIDGE
+  PageActions page_actions_;
+#endif
   DownloadsView downloads_view_;
   std::map<DownloadItemKey, NativeDownload> downloads_;
   std::set<uint64_t> detached_downloads_;
@@ -6812,6 +7242,14 @@ bool BrowserProcess::OnBeforeBrowse(CefRefPtr<CefBrowser> browser,
   return host ? host->OnBeforeBrowse(browser, frame, request, user_gesture,
                                      is_redirect)
               : frame && frame->IsMain();
+}
+
+void BrowserProcess::OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser,
+                                               TerminationStatus,
+                                               int,
+                                               const CefString&) {
+  if (const auto host = hosts.ForBrowser(browser))
+    host->OnRenderProcessTerminated(browser);
 }
 
 bool BrowserProcess::OnBeforePopup(CefRefPtr<CefBrowser> browser,

@@ -152,6 +152,8 @@ def deliver(vm, action, value, output, running, guest_pointer, held):
         "title-bar-menu",
         "title-bar-hidden",
         "title-bar-right",
+        "page-actions-zoom",
+        "page-actions-outside",
         "glance-blank",
         "glance-maximized",
         "glance-live",
