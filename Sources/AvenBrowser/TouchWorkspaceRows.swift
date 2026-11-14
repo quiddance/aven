@@ -184,13 +184,14 @@
                 if !store.isPrivate && space.tabs.contains(where: { !$0.pinned }) {
                     Button("Clear", systemImage: "archivebox") { actions.clearTabs(space.id) }
                         .font(.caption).frame(minHeight: 44)
+                        .tint(.primary)
                         .accessibilityLabel("Clear Tabs in \(space.name)")
                 }
             }
         }
 
         private func landingArea(_ title: String, target: WorkspacePlacement, always: Bool = false) -> some View {
-            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(title).font(.caption).foregroundStyle(.primary.opacity(0.72))
                 .opacity(always || drag.cue?.placement == target ? 1 : 0)
                 .frame(maxWidth: .infinity).frame(height: always ? 36 : 22)
                 .background(

@@ -48,10 +48,11 @@ package struct SidebarNewTabLabel: View {
         Label("New Tab", systemImage: "plus")
             #if os(macOS)
                 .font(.system(size: 13))
+                .foregroundStyle(.secondary)
             #else
                 .font(.body)
+                .foregroundStyle(.primary)
             #endif
-            .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             #if os(macOS)

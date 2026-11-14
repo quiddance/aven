@@ -116,10 +116,11 @@ package struct BrowserAddress<Actions: View>: View {
             #endif
             actions
         }
-        .foregroundStyle(.secondary)
         #if os(macOS)
+            .foregroundStyle(.secondary)
             .font(.system(size: 13, weight: .medium)).padding(.trailing, 5)
         #else
+            .foregroundStyle(.primary)
             .font(.subheadline.weight(.medium))
         #endif
         .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))

@@ -18,10 +18,11 @@ package struct EssentialsSurface<Tile: View>: View {
                 Text("Drag tabs here for Essentials")
                     #if os(macOS)
                         .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
                     #else
                         .font(.caption)
+                        .foregroundStyle(.primary.opacity(0.72))
                     #endif
-                    .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity).frame(height: 48)
                     .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
             }

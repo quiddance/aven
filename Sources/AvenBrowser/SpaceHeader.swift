@@ -57,7 +57,11 @@ package struct SpaceHeader: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(AvenButtonStyle(layout: .row))
-        .foregroundStyle(.secondary)
+        #if os(macOS)
+            .foregroundStyle(.secondary)
+        #else
+            .foregroundStyle(.primary)
+        #endif
         .focused($focused)
         .onHover { hovered = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered || focused)
