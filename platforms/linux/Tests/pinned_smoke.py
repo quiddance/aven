@@ -141,6 +141,9 @@ def origin_for(server):
 
 
 def self_test(output):
+    arguments = (b"/tmp/aven/chrome", b"--type=renderer", b"--user-data-dir=/tmp/aven-fixture")
+    assert process_arguments(b"\0".join(arguments) + b"\0") == arguments
+    assert process_arguments(b" ".join(arguments) + b"\0") == arguments
     with tempfile.TemporaryDirectory(prefix="aven-pinned-seed-") as root, fixture_server() as server:
         try:
             data = Path(root)
@@ -205,16 +208,26 @@ def process_start(pid):
         return None
 
 
+def process_arguments(command_line):
+    arguments = tuple(arg for arg in command_line.split(b"\0") if arg)
+    # Chromium rewrites argv as a single space-separated Linux process title.
+    return tuple(arguments[0].split()) if len(arguments) == 1 else arguments
+
+
 def browser_driver():
     from workspace_e2e import Atspi, Driver, nodes
 
     class PinnedDriver(Driver):
+        browser_start = None
+        executable_stat = None
+
         def field_focused(self, field):
             return field.get_state_set().contains(Atspi.StateType.FOCUSED)
 
         def launch(self, url=None):
             if url is not None:
                 raise RuntimeError("Pinned smoke launches only the disposable saved fixture.")
+            self.executable_stat = self.executable.stat()
             self.unit = f"aven-pinned-smoke-{uuid.uuid4().hex}"
             subprocess.run(
                 [
@@ -246,9 +259,16 @@ def browser_driver():
                 check=True,
             )
             self.pid = int(self.property("MainPID"))
-            if self.pid <= 0:
+            self.browser_start = process_start(self.pid) if self.pid > 0 else None
+            if self.browser_start is None:
                 raise RuntimeError("Pinned browser did not start.")
             self.wait_for_active_window()
+
+        def stop(self):
+            pid, started = self.pid, self.browser_start
+            super().stop()
+            if pid and started is not None:
+                wait_until(lambda: process_start(pid) != started, f"owned browser {pid} to exit", timeout=3)
 
         def property(self, name):
             return subprocess.check_output(
@@ -337,7 +357,7 @@ def browser_driver():
                 if started is None:
                     continue
                 try:
-                    command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+                    command = process_arguments(Path(f"/proc/{pid}/cmdline").read_bytes())
                 except FileNotFoundError:
                     continue
                 role = next(
@@ -346,14 +366,27 @@ def browser_driver():
                 )
                 processes[pid] = {"role": role, "start": started}
             browser = Path(f"/proc/{self.pid}")
+            browser_group = (browser / "cgroup").read_text(encoding="utf-8").strip().removeprefix("0::")
+            # GNOME can move the UI process to an application scope after its first window maps.
+            app_group = str(Path(unit_cgroup).with_name(f"app-org.chromium.Chromium-{self.pid}.scope"))
+            browser_arguments = process_arguments((browser / "cmdline").read_bytes())
+            role_is_browser = not any(arg.startswith(b"--type=") for arg in browser_arguments)
+            browser_recorded = self.pid in processes
             if (
-                {pid for pid, entry in processes.items() if entry["role"] == "browser"} != {self.pid}
+                process_start(self.pid) != self.browser_start
+                or not role_is_browser
+                or browser_group not in {unit_cgroup, app_group}
+                or browser_recorded != (browser_group == unit_cgroup)
                 or (browser / "exe").resolve() != self.executable
-                or os.fsencode(f"--user-data-dir={self.data}") not in (browser / "cmdline").read_bytes().split(b"\0")
+                or not os.path.samestat((browser / "exe").stat(), self.executable_stat)
+                or os.fsencode(f"--user-data-dir={self.data}") not in browser_arguments
                 or "renderer" not in {entry["role"] for entry in processes.values()}
                 or "libAvenCoreDesktopBridge.so" not in (browser / "maps").read_text(encoding="utf-8")
             ):
-                raise RuntimeError("Could not verify the pinned browser, Swift module and renderer roles.")
+                raise RuntimeError(
+                    f"Could not verify the owned browser {self.pid} in {browser_group!r}, Swift module and renderer roles."
+                )
+            processes[self.pid] = {"role": "browser", "start": self.browser_start}
             return processes
 
     return Atspi, PinnedDriver
