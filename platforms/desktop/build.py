@@ -19,7 +19,14 @@ def run(*args: str | Path, cwd: Path) -> None:
     subprocess.run(args, cwd=cwd, check=True)
 
 
-def stage(chromium: Path, platform: str, arch: str) -> Path:
+def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = False) -> Path:
+    os_name = "win" if platform == "windows" else platform
+    output = Path("out") / f"aven-{os_name}-{arch}"
+    args_file = chromium / output / "args.gn"
+    if preserve_gn_args and (args_file.is_symlink() or not args_file.is_file()):
+        msg = f"--preserve-gn-args requires an existing regular file at {args_file}"
+        raise ValueError(msg)
+
     lock = json.loads((PLATFORMS / "macos/chromium/lock.json").read_text(encoding="utf-8"))
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=chromium, text=True).strip()
     if head != lock["commit"]:
@@ -59,15 +66,16 @@ def stage(chromium: Path, platform: str, arch: str) -> Path:
     if platform == "linux":
         shutil.copyfile(DESKTOP / "prototype/aven_store.h", overlay / "aven_store.h")
 
-    os_name = "win" if platform == "windows" else platform
-    output = Path("out") / f"aven-{os_name}-{arch}"
+    if preserve_gn_args:
+        return output
+
     args = (client / "args.gn").read_text(encoding="utf-8")
     args, matches = re.subn(r'^target_cpu = "[^"]+"$', f'target_cpu = "{arch}"', args, flags=re.M)
     if matches != 1:
         msg = f"Expected one target_cpu in {client / 'args.gn'}"
         raise ValueError(msg)
-    (chromium / output).mkdir(parents=True, exist_ok=True)
-    (chromium / output / "args.gn").write_text(args, encoding="utf-8")
+    args_file.parent.mkdir(parents=True, exist_ok=True)
+    args_file.write_text(args, encoding="utf-8")
     return output
 
 
@@ -77,14 +85,17 @@ def main() -> None:
     parser.add_argument("platform", choices=("linux", "windows"))
     parser.add_argument("--arch", choices=("arm64", "x64"), default="arm64")
     parser.add_argument("--stage-only", action="store_true")
+    parser.add_argument("--preserve-gn-args", action="store_true", help="Keep the existing args.gn when staging only")
     parser.add_argument("--gn-args", help="Additional GN settings for the local toolchain")
     parser.add_argument("--swift-bridge", type=Path, help="Target-architecture AvenCoreDesktopBridge library")
     args = parser.parse_args()
+    if args.preserve_gn_args and (not args.stage_only or args.gn_args is not None):
+        parser.error("--preserve-gn-args requires --stage-only and cannot be used with --gn-args")
     bridge = args.swift_bridge.resolve() if args.swift_bridge else None
     if bridge and (not bridge.is_file() or bridge.name != SWIFT_BRIDGE_LIBRARIES[args.platform]):
         parser.error(f"Expected an existing {SWIFT_BRIDGE_LIBRARIES[args.platform]} for {args.platform}")
     chromium = args.chromium.resolve()
-    output = stage(chromium, args.platform, args.arch)
+    output = stage(chromium, args.platform, args.arch, preserve_gn_args=args.preserve_gn_args)
     if bridge:
         destination = chromium / output / bridge.name
         if bridge != destination.resolve():

@@ -593,5 +593,109 @@ class UpdateVerificationTests(unittest.TestCase):
                 engine.artifacts(app)
 
 
+class DesktopStagingTests(unittest.TestCase):
+    def test_staging_can_preserve_tuned_gn_args(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            chromium = root / "chromium"
+            chromium.mkdir()
+
+            def git(*arguments):
+                return subprocess.run(["git", *arguments], cwd=chromium, check=True, capture_output=True).stdout
+
+            git("init", "-q")
+            patches = ("desktop.patch", "navigation.patch", "download_index.patch")
+            for name in patches:
+                (chromium / f"{name}.txt").write_bytes(b"original\n")
+            git("add", ".")
+            git(
+                "-c",
+                "user.name=Aven Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "pin",
+                "--no-gpg-sign",
+            )
+
+            script = root / "platforms/desktop/build.py"
+            sources = {
+                "platforms/macos/chromium/lock.json": json.dumps({"commit": git("rev-parse", "HEAD").decode().strip()}),
+                "platforms/linux/args.gn": 'target_cpu = "x64"\n',
+                "platforms/desktop/chromium/desktop.cc": "shared desktop source",
+                "platforms/linux/chromium/window.cc": "Linux window source",
+                "platforms/desktop/prototype/appearance.h": "appearance",
+                "platforms/desktop/prototype/aven_store.h": "Linux store",
+                "platforms/desktop/prototype/aven_core_bridge.h": "core ABI",
+                "core/Sources/AvenDownloadRepositoryABI/aven_download_repository_bridge.h": "canonical Downloads ABI",
+            }
+            for name, content in sources.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            shutil.copyfile(engine.ROOT / "platforms/desktop/build.py", script)
+            for name in patches:
+                tracked = chromium / f"{name}.txt"
+                tracked.write_bytes(b"patched\n")
+                (script.parent / "chromium" / name).write_bytes(git("diff", "--", tracked.name))
+                tracked.write_bytes(b"original\n")
+
+            def stage(*options):
+                return subprocess.run(
+                    [sys.executable, str(script), str(chromium), "linux", *options], capture_output=True, text=True
+                )
+
+            overlay = chromium / "aven_desktop"
+            args = chromium / "out/aven-linux-arm64/args.gn"
+            preserve = "--preserve-gn-args"
+            rejected = [
+                ((preserve,), "requires --stage-only"),
+                (("--stage-only", preserve, "--gn-args="), "cannot be used with --gn-args"),
+                (("--stage-only", preserve), "requires an existing regular file"),
+            ]
+            for options, error in rejected:
+                with self.subTest(options=options):
+                    result = stage(*options)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertFalse(overlay.exists())
+                    self.assertFalse(args.exists())
+                    self.assertEqual(git("status", "--porcelain"), b"")
+
+            initial_args = b'target_cpu = "arm64"\r\n# tuned output\r\n'
+            template_args = b'target_cpu = "arm64"' + engine.os.linesep.encode()
+            args.parent.mkdir(parents=True)
+            if sys.platform == "darwin":
+                external_args = root / "external-args.gn"
+                external_args.write_bytes(initial_args)
+                args.symlink_to(external_args)
+                result = stage("--stage-only", preserve)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires an existing regular file", result.stderr)
+                self.assertEqual(external_args.read_bytes(), initial_args)
+                self.assertFalse(overlay.exists())
+                self.assertEqual(git("status", "--porcelain", "--untracked-files=no"), b"")
+                args.unlink()
+            overlay.mkdir()
+            (overlay / ".aven-platform").write_text("linux\n", encoding="utf-8")
+            (overlay / "window.cc").write_text("previous Linux window source", encoding="utf-8")
+            for options, expected in [((preserve,), initial_args), ((), template_args)]:
+                with self.subTest(options=options):
+                    args.write_bytes(initial_args)
+                    before = args.stat().st_mtime_ns
+                    result = stage("--stage-only", *options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(Path(result.stdout.strip()), args.parent.resolve())
+                    self.assertEqual(args.read_bytes(), expected)
+                    if options:
+                        self.assertEqual(args.stat().st_mtime_ns, before)
+                    for name in patches:
+                        self.assertEqual((chromium / f"{name}.txt").read_bytes(), b"patched\n")
+                    for name, content in sources.items():
+                        if name.endswith((".cc", ".h")):
+                            self.assertEqual((overlay / Path(name).name).read_text(encoding="utf-8"), content)
+
+
 if __name__ == "__main__":
     unittest.main()
