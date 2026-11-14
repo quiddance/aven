@@ -56,16 +56,22 @@
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/browser/navigation_throttle_registry.h"
 #include "content/public/browser/page_navigator.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/common/referrer.h"
 #include "net/http/http_response_headers.h"
+#include "services/network/public/cpp/resource_request_body.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/blink/public/mojom/loader/referrer.mojom.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "url/origin.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
@@ -103,34 +109,34 @@ bool IsWorkspaceProfilePathSafe(const base::FilePath& path) {
 }
 
 constexpr int kNavigationCheckKey = 0;
+constexpr char kProfileReplacementSwitch[] =
+    "aven-desktop-website-profile-replacement";
 constexpr size_t kHistoryLimit = 20;
 constexpr size_t kHistoryURLLimit = 16384;
 constexpr size_t kHistoryTitleLimit = 2048;
 
 struct NavigationCheck : public base::SupportsUserData::Data {
-  explicit NavigationCheck(base::RepeatingCallback<bool(const GURL&)> check)
-      : allowed(std::move(check)) {}
+  using Result = content::NavigationThrottle::ThrottleAction;
+  using Check = base::RepeatingCallback<Result(content::NavigationHandle&)>;
+  explicit NavigationCheck(Check check) : check(std::move(check)) {}
 
-  base::RepeatingCallback<bool(const GURL&)> allowed;
+  Check check;
 };
 
 class DesktopNavigationThrottle : public content::NavigationThrottle {
  public:
   DesktopNavigationThrottle(content::NavigationThrottleRegistry& registry,
-                            base::RepeatingCallback<bool(const GURL&)> allowed)
-      : NavigationThrottle(registry), allowed_(std::move(allowed)) {}
+                            NavigationCheck::Check check)
+      : NavigationThrottle(registry), check_(std::move(check)) {}
 
   ThrottleCheckResult WillStartRequest() override { return Check(); }
   ThrottleCheckResult WillRedirectRequest() override { return Check(); }
   const char* GetNameForLogging() override { return "AvenNavigationProfile"; }
 
  private:
-  ThrottleCheckResult Check() {
-    return allowed_.Run(navigation_handle()->GetURL()) ? PROCEED
-                                                       : BLOCK_REQUEST;
-  }
+  ThrottleCheckResult Check() { return check_.Run(*navigation_handle()); }
 
-  base::RepeatingCallback<bool(const GURL&)> allowed_;
+  NavigationCheck::Check check_;
 };
 
 class DesktopParts final : public ChromeBrowserMainExtraParts {
@@ -208,10 +214,22 @@ struct Desktop::WorkspaceSpace {
     GURL url;
     std::u16string title;
     bool selected;
+    bool pending_web_navigation;
   };
   std::string space_id;
   std::string profile_id;
   std::vector<Tab> tabs;
+};
+
+struct Desktop::ProfileReplacement {
+  base::WeakPtr<content::WebContents> page;
+  content::WeakDocumentPtr document;
+  int64_t navigation;
+  GURL source;
+  GURL destination;
+  std::string source_profile;
+  std::string target_profile;
+  bool waiting_for_unload = false;
 };
 
 class Desktop::SwiftWorkspace {
@@ -267,6 +285,15 @@ class Desktop::SwiftWorkspace {
                                                 "aven_core_workspace_apply");
     check_profile_ = Symbol<&aven_core_workspace_check_navigation_profile>(
         library, "aven_core_workspace_check_navigation_profile");
+    prepare_replacement_ =
+        Symbol<&aven_core_workspace_prepare_profile_replacement>(
+            library, "aven_core_workspace_prepare_profile_replacement");
+    commit_replacement_ =
+        Symbol<&aven_core_workspace_commit_profile_replacement>(
+            library, "aven_core_workspace_commit_profile_replacement");
+    acknowledge_replacement_ =
+        Symbol<&aven_core_workspace_acknowledge_profile_replacement>(
+            library, "aven_core_workspace_acknowledge_profile_replacement");
     find_ = Symbol<&aven_core_find_action>(library, "aven_core_find_action");
     open_command_ =
         Symbol<&aven_core_command_open>(library, "aven_core_command_open");
@@ -330,6 +357,55 @@ class Desktop::SwiftWorkspace {
                           tab_id.c_str()) == AVEN_NAVIGATION_PROFILE_ALLOWED;
   }
 
+  bool SupportsProfileReplacement() const {
+    return prepare_replacement_ && commit_replacement_ &&
+           acknowledge_replacement_;
+  }
+
+  std::string PrepareReplacement(const ProfileReplacement& route,
+                                 const std::string& tab,
+                                 const std::string& space) const {
+    int32_t status = AVEN_WORKSPACE_INVALID;
+    const std::unique_ptr<char, decltype(dispose_)> target(
+        prepare_replacement_(workspace_, nullptr, tab.c_str(), space.c_str(),
+                             route.source_profile.c_str(),
+                             route.source.spec().c_str(),
+                             route.destination.spec().c_str(), &status),
+        dispose_);
+    return status == AVEN_WORKSPACE_OK && target ? target.get() : "";
+  }
+
+  std::string CommitReplacement(const ProfileReplacement& route,
+                                const std::string& tab,
+                                const std::string& space) const {
+    int32_t status = AVEN_WORKSPACE_INVALID;
+    char* message = nullptr;
+    const std::unique_ptr<char, decltype(dispose_)> replacement(
+        commit_replacement_(workspace_, nullptr, tab.c_str(), space.c_str(),
+                            route.source_profile.c_str(),
+                            route.source.spec().c_str(),
+                            route.destination.spec().c_str(),
+                            route.target_profile.c_str(), &status, &message),
+        dispose_);
+    const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
+    return status == AVEN_WORKSPACE_OK && replacement ? replacement.get() : "";
+  }
+
+  bool AcknowledgeReplacement(const std::string& tab,
+                              const std::string& space,
+                              const std::string& profile,
+                              const GURL& pending,
+                              const GURL& committed,
+                              const std::u16string& title) const {
+    char* message = nullptr;
+    const auto status = acknowledge_replacement_(
+        workspace_, nullptr, tab.c_str(), space.c_str(), profile.c_str(),
+        pending.spec().c_str(), committed.spec().c_str(),
+        base::UTF16ToUTF8(title).c_str(), &message);
+    const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
+    return status == AVEN_WORKSPACE_OK;
+  }
+
   AvenCoreFindAction FindAction(const std::string& text,
                                 bool forward,
                                 bool next) const {
@@ -386,6 +462,7 @@ class Desktop::SwiftWorkspace {
                 GURL(url),
                 base::UTF8ToUTF16(title),
                 !!(flags & AVEN_WORKSPACE_SELECTED),
+                !!(flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION),
             });
           }
         });
@@ -554,6 +631,12 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_workspace_apply) apply_ = nullptr;
   decltype(&aven_core_workspace_check_navigation_profile) check_profile_ =
       nullptr;
+  decltype(&aven_core_workspace_prepare_profile_replacement)
+      prepare_replacement_ = nullptr;
+  decltype(&aven_core_workspace_commit_profile_replacement)
+      commit_replacement_ = nullptr;
+  decltype(&aven_core_workspace_acknowledge_profile_replacement)
+      acknowledge_replacement_ = nullptr;
   decltype(&aven_core_find_action) find_ = nullptr;
   decltype(&aven_core_command_open) open_command_ = nullptr;
   decltype(&aven_core_command_close) close_command_ = nullptr;
@@ -753,14 +836,31 @@ class Desktop::TabState final : public NavigationCheck,
       : NavigationCheck(base::BindRepeating(
             [](base::WeakPtr<Desktop> desktop,
                content::WebContents* page,
-               const GURL& url) {
-              return desktop && desktop->CanNavigate(url, page);
+               content::NavigationHandle& navigation) {
+              using Throttle = content::NavigationThrottle;
+              if (!desktop)
+                return Throttle::BLOCK_REQUEST;
+              const auto* state = Get(page);
+              if (page == desktop->retiring_profile_page_.get())
+                return Throttle::CANCEL_AND_IGNORE;
+              if (state->pending_web_navigation &&
+                  state->pending_navigation_id !=
+                      navigation.GetNavigationId()) {
+                return Throttle::CANCEL_AND_IGNORE;
+              }
+              if (desktop->CanNavigate(navigation.GetURL(), page))
+                return Throttle::PROCEED;
+              return desktop->RouteProfileReplacement(navigation)
+                         ? Throttle::CANCEL_AND_IGNORE
+                         : Throttle::BLOCK_REQUEST;
             },
-            std::move(desktop),
+            desktop,
             base::Unretained(contents))),
-        WebContentsObserver(save_history ? contents : nullptr),
+        WebContentsObserver(contents),
         id(std::move(id)),
-        space_id(std::move(space_id)) {}
+        space_id(std::move(space_id)),
+        desktop_(std::move(desktop)),
+        save_history_(save_history) {}
 
   static TabState* Get(content::WebContents* page) {
     return static_cast<TabState*>(page->GetUserData(&kNavigationCheckKey));
@@ -773,6 +873,13 @@ class Desktop::TabState final : public NavigationCheck,
   bool close_committed = false;
   bool save_error = false;
   bool load_saved_url = true;
+  bool pending_web_navigation = false;
+  bool attempted_pending_load = false;
+  std::optional<url::Origin> pending_initiator;
+  content::WeakDocumentPtr committed_profile_document;
+  GURL committed_profile_url;
+  int64_t navigation_id = 0;
+  int64_t pending_navigation_id = 0;
 
  private:
   history::HistoryService* HistoryService() const {
@@ -784,8 +891,24 @@ class Desktop::TabState final : public NavigationCheck,
                      profile, ServiceAccessType::IMPLICIT_ACCESS);
   }
 
+  void DidStartNavigation(content::NavigationHandle* handle) override {
+    if (!handle->IsInPrimaryMainFrame())
+      return;
+    navigation_id = handle->GetNavigationId();
+    if (pending_initiator && !pending_navigation_id &&
+        handle->GetURL() == saved_url &&
+        handle->GetInitiatorOrigin() == pending_initiator) {
+      pending_navigation_id = navigation_id;
+      pending_initiator.reset();
+    }
+  }
+
   void DidFinishNavigation(content::NavigationHandle* handle) override {
     if (!handle->IsInPrimaryMainFrame() || !handle->HasCommitted())
+      return;
+    if (pending_web_navigation && desktop_)
+      desktop_->AcknowledgeProfileReplacement(*handle);
+    if (!save_history_)
       return;
     history_url_ = GURL();
     const auto& url = handle->GetURL();
@@ -835,6 +958,8 @@ class Desktop::TabState final : public NavigationCheck,
 
   GURL history_url_;
   bool recorded_history_ = false;
+  base::WeakPtr<Desktop> desktop_;
+  bool save_history_;
 };
 
 class Desktop::FindSession final : public content::WebContentsObserver {
@@ -1188,7 +1313,7 @@ bool Desktop::SupportsSpaceSwitching() const {
 
 bool Desktop::CanSwitchSpace() const {
   return SupportsSpaceSwitching() && !closing_ && tab_closes_.empty() &&
-         !IsCommandBarOpen() &&
+         !profile_replacement_ && !IsCommandBarOpen() &&
          !javascript_dialogs::AppModalDialogQueue::GetInstance()
               ->HasActiveDialog();
 }
@@ -1298,7 +1423,7 @@ void Desktop::RestoreSpace(const WorkspaceSpace& space, bool focus_page) {
     auto page = live.find(tab.id);
     if (page == live.end())
       RestoreTab(tab.id, space.space_id, tab.profile_id, tab.url, tab.title,
-                 tab.selected);
+                 tab.selected, tab.pending_web_navigation);
     else if (tab.selected)
       active_ = page->second;
   }
@@ -1311,7 +1436,8 @@ void Desktop::RestoreTab(const std::string& id,
                          const std::string& profile_id,
                          const GURL& url,
                          const std::u16string& title,
-                         bool selected) {
+                         bool selected,
+                         bool pending_web_navigation) {
   auto* profile = LoadedProfile(profile_id);
   CHECK(profile);
   content::WebContents::CreateParams params(profile);
@@ -1319,6 +1445,14 @@ void Desktop::RestoreTab(const std::string& id,
   auto page = content::WebContents::Create(params);
   auto* contents = page.get();
   Add(std::move(page), selected, id, space_id);
+
+  auto* state = TabState::Get(contents);
+  if (pending_web_navigation) {
+    state->saved_url = url;
+    state->saved_title = title;
+    state->pending_web_navigation = true;
+    return;
+  }
 
   // Preserve the row and its identity even if the saved address is unusable.
   const bool can_load = CanNavigate(url, contents);
@@ -1328,7 +1462,6 @@ void Desktop::RestoreTab(const std::string& id,
   entry->SetTitle(title);
   std::vector<std::unique_ptr<content::NavigationEntry>> entries;
   entries.push_back(std::move(entry));
-  auto* state = TabState::Get(contents);
   state->saved_url = address;
   state->saved_title = title;
   state->load_saved_url = can_load;
@@ -1344,6 +1477,245 @@ bool Desktop::CanNavigate(const GURL& url, content::WebContents* page) const {
   return profile_id && (!page || state) &&
          swift_workspace_->CanNavigate(url, *profile_id,
                                        state ? state->id : std::string());
+}
+
+bool Desktop::SupportsProfileReplacement() const {
+  return swift_workspace_ && swift_workspace_->SupportsProfileReplacement() &&
+         base::CommandLine::ForCurrentProcess()->HasSwitch(
+             kProfileReplacementSwitch);
+}
+
+bool Desktop::RouteProfileReplacement(content::NavigationHandle& navigation) {
+  auto* page = navigation.GetWebContents();
+  auto* frame = page->GetPrimaryMainFrame();
+  if (!SupportsProfileReplacement() || !IsPageURL(navigation.GetURL()) ||
+      !navigation.IsRendererInitiated() ||
+      !navigation.StartedWithTransientActivation() ||
+      !navigation.WasInitiatedByLinkClick() ||
+      navigation.GetInitiatorFrameToken() != frame->GetFrameToken() ||
+      navigation.GetInitiatorProcessId() != frame->GetProcess()->GetID() ||
+      navigation.WasStartedFromContextMenu() || navigation.IsHistory() ||
+      navigation.GetRequestMethod() != "GET" || navigation.IsPost() ||
+      navigation.GetPostData() ||
+      !ui::PageTransitionCoreTypeIs(navigation.GetPageTransition(),
+                                    ui::PAGE_TRANSITION_LINK) ||
+      (navigation.GetPageTransition() & ui::PAGE_TRANSITION_CLIENT_REDIRECT) ||
+      closing_ || switching_space_ || IsCommandBarOpen() ||
+      !tab_closes_.empty() || !InActiveSpace(page)) {
+    return false;
+  }
+  auto* state = TabState::Get(page);
+  const auto* profile = ProfileID(page);
+  const auto split = page != active_ ? GetActiveSplit() : std::nullopt;
+  if (!profile || !state || state->pending_web_navigation ||
+      state->navigation_id != navigation.GetNavigationId() ||
+      state->saved_url != page->GetLastCommittedURL() ||
+      !IsPageURL(state->saved_url) ||
+      (page != active_ && (!split || std::ranges::find(split->pages, page) ==
+                                         split->pages.end()))) {
+    return false;
+  }
+
+  auto route = std::make_unique<ProfileReplacement>(
+      ProfileReplacement{page->GetWeakPtr(),
+                         frame->GetWeakDocumentPtr(),
+                         navigation.GetNavigationId(),
+                         state->saved_url,
+                         navigation.GetURL(),
+                         *profile,
+                         {}});
+  route->target_profile =
+      swift_workspace_->PrepareReplacement(*route, state->id, state->space_id);
+  if (route->target_profile.empty())
+    return false;
+  if (profile_replacement_ || retiring_profile_page_)
+    return true;
+  const auto& root = g_browser_process->profile_manager()->user_data_dir();
+  if (WorkspaceProfilePath(root, route->target_profile).empty())
+    return true;
+  profile_replacement_ = std::move(route);
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&Desktop::PrepareProfileReplacement, weak_.GetWeakPtr(),
+                     navigation.GetNavigationId(), std::string()));
+  return true;
+}
+
+bool Desktop::RecheckProfileReplacement() const {
+  const auto& route = *profile_replacement_;
+  auto* page = route.page.get();
+  if (!page || closing_ || switching_space_ || IsCommandBarOpen() ||
+      !tab_closes_.empty() || !InActiveSpace(page) ||
+      route.document.AsRenderFrameHostIfValid() !=
+          page->GetPrimaryMainFrame() ||
+      route.source != page->GetLastCommittedURL()) {
+    return false;
+  }
+  const auto* state = TabState::Get(page);
+  const auto* profile = ProfileID(page);
+  const auto split = page != active_ ? GetActiveSplit() : std::nullopt;
+  return state && profile && *profile == route.source_profile &&
+         state->navigation_id == route.navigation &&
+         (!split
+              ? page == active_
+              : std::ranges::find(split->pages, page) != split->pages.end()) &&
+         swift_workspace_->PrepareReplacement(
+             route, state->id, state->space_id) == route.target_profile;
+}
+
+void Desktop::PrepareProfileReplacement(int64_t navigation_id,
+                                        std::string error) {
+  if (!profile_replacement_ ||
+      profile_replacement_->navigation != navigation_id) {
+    return;
+  }
+  if (!error.empty() || !RecheckProfileReplacement()) {
+    profile_replacement_.reset();
+    return;
+  }
+  auto& route = *profile_replacement_;
+  if (!LoadedProfile(route.target_profile)) {
+    LoadWorkspaceProfiles({route.target_profile},
+                          base::BindOnce(&Desktop::PrepareProfileReplacement,
+                                         weak_.GetWeakPtr(), navigation_id));
+    return;
+  }
+  if (javascript_dialogs::AppModalDialogQueue::GetInstance()
+          ->HasActiveDialog()) {
+    profile_replacement_.reset();
+    return;
+  }
+  auto* page = route.page.get();
+  if (page->NeedToFireBeforeUnload() ||
+      DevToolsWindow::NeedsToInterceptBeforeUnload(page)) {
+    route.waiting_for_unload = true;
+    if (!DevToolsWindow::InterceptPageBeforeUnload(page))
+      page->DispatchBeforeUnload(false);
+    return;
+  }
+  FinishProfileReplacement(navigation_id, true);
+}
+
+void Desktop::FinishProfileReplacement(int64_t navigation_id, bool approved) {
+  if (!profile_replacement_ ||
+      profile_replacement_->navigation != navigation_id) {
+    return;
+  }
+  if (!approved || !RecheckProfileReplacement()) {
+    profile_replacement_.reset();
+    return;
+  }
+  const auto route = std::move(profile_replacement_);
+  auto* page = route->page.get();
+  auto* profile = LoadedProfile(route->target_profile);
+  const auto& root = g_browser_process->profile_manager()->user_data_dir();
+  if (!profile ||
+      profile->GetPath() != WorkspaceProfilePath(root, route->target_profile) ||
+      profile == page->GetBrowserContext() || !profile->IsRegularProfile() ||
+      profile->IsOffTheRecord()) {
+    return;
+  }
+  const auto slot = std::ranges::find(
+      tabs_, page, &std::unique_ptr<content::WebContents>::get);
+  if (slot == tabs_.end())
+    return;
+  content::WebContents::CreateParams params(profile);
+  params.initially_hidden = true;
+  auto replacement = content::WebContents::Create(params);
+  auto* replacement_page = replacement.get();
+  if (!replacement_page || replacement_page->GetBrowserContext() != profile)
+    return;
+
+  const auto* old = TabState::Get(page);
+  auto id = swift_workspace_->CommitReplacement(*route, old->id, old->space_id);
+  if (id.empty()) {
+    chrome::ShowWarningMessageBoxAsync(
+        nullptr, u"Aven", u"Could not save the website profile change.");
+    return;
+  }
+  if (find_ && find_->web_contents() == page)
+    DismissFind(false);
+  auto state = std::make_unique<TabState>(weak_.GetWeakPtr(), replacement_page,
+                                          CanRankCommands(), std::move(id),
+                                          old->space_id);
+  state->saved_url = route->destination;
+  state->pending_web_navigation = true;
+  replacement_page->SetUserData(&kNavigationCheckKey, std::move(state));
+  replacement_page->SetDelegate(this);
+  if (active_ == page)
+    active_ = replacement_page;
+  retiring_profile_page_ = std::move(*slot);
+  *slot = std::move(replacement);
+  FocusActive(false);
+  if (active_ == replacement_page && CanFocusAfterSpaceSwitch())
+    replacement_page->Focus();
+  page->ClosePage();
+}
+
+void Desktop::LoadVisiblePage(content::WebContents* page) {
+  auto* state = TabState::Get(page);
+  if (!state)
+    return;
+  if (!state->pending_web_navigation) {
+    if (state->load_saved_url)
+      page->GetController().LoadIfNecessary();
+    return;
+  }
+  if (state->attempted_pending_load || !SupportsProfileReplacement() ||
+      !CanNavigate(state->saved_url, page)) {
+    RetryProfileAcknowledgment(page);
+    return;
+  }
+  state->attempted_pending_load = true;
+  content::NavigationController::LoadURLParams params(state->saved_url);
+  // Transfer only the destination. Use an opaque initiator for web-link
+  // cookie and Fetch Metadata semantics in the new context.
+  state->pending_initiator.emplace();
+  params.initiator_origin = state->pending_initiator;
+  page->GetController().LoadURLWithParams(params);
+}
+
+void Desktop::AcknowledgeProfileReplacement(
+    content::NavigationHandle& navigation) {
+  auto* page = navigation.GetWebContents();
+  auto* state = TabState::Get(page);
+  const auto* profile = ProfileID(page);
+  if (closing_ || !SupportsProfileReplacement() || !profile ||
+      state->pending_navigation_id != navigation.GetNavigationId() ||
+      state->navigation_id != state->pending_navigation_id ||
+      navigation.IsSameDocument() || navigation.IsErrorPage() ||
+      !IsPageURL(navigation.GetURL())) {
+    return;
+  }
+  state->committed_profile_document =
+      page->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+  state->committed_profile_url = navigation.GetURL();
+  RetryProfileAcknowledgment(page);
+}
+
+void Desktop::RetryProfileAcknowledgment(content::WebContents* page) {
+  auto* state = TabState::Get(page);
+  if (!state->pending_web_navigation || closing_ ||
+      !IsPageURL(state->committed_profile_url) ||
+      state->committed_profile_url != page->GetLastCommittedURL() ||
+      state->committed_profile_document.AsRenderFrameHostIfValid() !=
+          page->GetPrimaryMainFrame()) {
+    return;
+  }
+  const auto* profile = ProfileID(page);
+  if (!profile || !SupportsProfileReplacement())
+    return;
+  const auto& title = page->GetTitle();
+  if (swift_workspace_->AcknowledgeReplacement(
+          state->id, state->space_id, *profile, state->saved_url,
+          state->committed_profile_url, title)) {
+    state->pending_web_navigation = false;
+    state->saved_url = std::move(state->committed_profile_url);
+    state->saved_title = title;
+    state->committed_profile_document = {};
+  } else {
+    LOG(ERROR) << "Could not acknowledge a committed Aven profile replacement";
+  }
 }
 
 Destination Desktop::Resolve(std::u16string_view input, bool new_tab) const {
@@ -1453,7 +1825,9 @@ bool Desktop::Submit(const GURL& url, bool new_tab) {
   if (new_tab || !active_) {
     if (!CreateTab(url, true))
       return false;
-  } else if (!CanNavigate(url, active_.get())) {
+  } else if ((swift_workspace_ &&
+              TabState::Get(active_)->pending_web_navigation) ||
+             !CanNavigate(url, active_.get())) {
     return false;
   }
   DismissFind(false);
@@ -1565,13 +1939,11 @@ void Desktop::SelectFocusedPane(content::WebContents* page) {
 void Desktop::FocusActive(bool focus_page) {
   Update();
   if (active_) {
-    const auto* state = TabState::Get(active_);
-    if (state && state->load_saved_url)
-      active_->GetController().LoadIfNecessary();
+    LoadVisiblePage(active_);
     if (const auto split = GetActiveSplit()) {
       for (auto page : split->pages) {
-        if (page != active_ && TabState::Get(page)->load_saved_url)
-          page->GetController().LoadIfNecessary();
+        if (page != active_)
+          LoadVisiblePage(page);
       }
     }
     if (focus_page)
@@ -1588,8 +1960,10 @@ void Desktop::CloseTab(size_t index) {
 }
 
 void Desktop::RequestTabClose(content::WebContents* page) {
-  if (closing_ || !InActiveSpace(page) || tab_closes_.contains(page))
+  if (closing_ || !InActiveSpace(page) || tab_closes_.contains(page) ||
+      profile_replacement_ || page == retiring_profile_page_.get()) {
     return;
+  }
   space_switch_canceled_ = true;
   if (page->NeedToFireBeforeUnloadOrUnloadEvents()) {
     tab_closes_.emplace(page, TabClosePhase::kChecking);
@@ -1659,8 +2033,10 @@ void Desktop::Run(Command command) {
 bool Desktop::RequestClose() {
   if (unloading_ && tabs_.empty())
     return true;
-  if (closing_ || !tab_closes_.empty())
+  if (closing_ || !tab_closes_.empty() || profile_replacement_ ||
+      retiring_profile_page_) {
     return false;
+  }
   space_switch_canceled_ = true;
   if (tabs_.empty())
     return true;
@@ -1697,6 +2073,16 @@ void Desktop::BeforeUnloadFired(content::WebContents* page,
                                 bool proceed,
                                 bool* proceed_to_fire_unload) {
   *proceed_to_fire_unload = false;
+  if (profile_replacement_ && profile_replacement_->waiting_for_unload &&
+      profile_replacement_->page.get() == page) {
+    profile_replacement_->waiting_for_unload = false;
+    DevToolsWindow::OnPageCloseCanceled(page);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&Desktop::FinishProfileReplacement, weak_.GetWeakPtr(),
+                       profile_replacement_->navigation, proceed));
+    return;
+  }
   if (closing_ && !unloading_ && page == checking_page_) {
     checking_page_ = nullptr;
     DevToolsWindow::OnPageCloseCanceled(page);
@@ -1723,6 +2109,22 @@ void Desktop::BeforeUnloadFired(content::WebContents* page,
 }
 
 void Desktop::CloseContents(content::WebContents* page) {
+  if (retiring_profile_page_.get() == page) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<Desktop> desktop,
+               base::WeakPtr<content::WebContents> page) {
+              if (desktop && page &&
+                  desktop->retiring_profile_page_.get() == page.get()) {
+                desktop->retiring_profile_page_.reset();
+              }
+            },
+            weak_.GetWeakPtr(), page->GetWeakPtr()));
+    return;
+  }
+  if (profile_replacement_ && profile_replacement_->page.get() == page)
+    return;
   if (closing_ && !unloading_)
     return;
   if (!closing_) {
@@ -1779,7 +2181,8 @@ void Desktop::Remove(base::WeakPtr<content::WebContents> closing) {
     for (const auto& saved : swift_workspace_->Space(closed_space).tabs) {
       if (saved.id == closed_id) {
         RestoreTab(saved.id, closed_space, saved.profile_id, saved.url,
-                   saved.title, was_active_space && saved.selected);
+                   saved.title, was_active_space && saved.selected,
+                   saved.pending_web_navigation);
         std::rotate(tabs_.begin() + index, tabs_.end() - 1, tabs_.end());
       } else if (was_active_space && saved.selected) {
         const auto selected = std::ranges::find_if(tabs_, [&](const auto& tab) {
@@ -1807,7 +2210,8 @@ content::WebContents* Desktop::OpenURLFromTab(
     content::WebContents* source,
     const content::OpenURLParams& params,
     base::OnceCallback<void(content::NavigationHandle&)> callback) {
-  if (closing_ || !IsPageURL(params.url)) {
+  if (closing_ || (source && source == retiring_profile_page_.get()) ||
+      !IsPageURL(params.url)) {
     return nullptr;
   }
 
@@ -1885,8 +2289,10 @@ void Desktop::SaveTab(content::WebContents* page) {
   if (!swift_workspace_ || closing_ || page->GetController().NeedsReload())
     return;
   auto* state = TabState::Get(page);
-  if (!state || state->close_committed || state->save_error)
+  if (!state || state->close_committed || state->save_error ||
+      state->pending_web_navigation || page == retiring_profile_page_.get()) {
     return;
+  }
   const auto& url = page->GetLastCommittedURL();
   const auto& title = page->GetTitle();
   if (!CanNavigate(url, page) ||
@@ -2009,7 +2415,7 @@ void AddDesktopNavigationThrottle(
       navigation.GetWebContents()->GetUserData(&kNavigationCheckKey));
   if (check) {
     registry.AddThrottle(
-        std::make_unique<DesktopNavigationThrottle>(registry, check->allowed));
+        std::make_unique<DesktopNavigationThrottle>(registry, check->check));
   }
 }
 

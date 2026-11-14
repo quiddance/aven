@@ -1,6 +1,8 @@
 #ifndef AVEN_DESKTOP_DESKTOP_H_
 #define AVEN_DESKTOP_DESKTOP_H_
 
+#include <stdint.h>
+
 #include <array>
 #include <map>
 #include <memory>
@@ -23,8 +25,9 @@ namespace base {
 class FilePath;
 }
 namespace content {
+class NavigationHandle;
 class NavigationThrottleRegistry;
-}
+}  // namespace content
 
 namespace aven {
 
@@ -155,6 +158,7 @@ class Desktop : public content::WebContentsDelegate {
   class SwiftWorkspace;
   class FindSession;
   class CommandSession;
+  struct ProfileReplacement;
   struct WorkspaceSpace;
   using WorkspaceReady = base::OnceCallback<void(std::string)>;
 
@@ -195,8 +199,17 @@ class Desktop : public content::WebContentsDelegate {
                   const std::string& profile_id,
                   const GURL& url,
                   const std::u16string& title,
-                  bool selected);
+                  bool selected,
+                  bool pending_web_navigation);
   bool CanNavigate(const GURL& url, content::WebContents* page) const;
+  bool SupportsProfileReplacement() const;
+  bool RouteProfileReplacement(content::NavigationHandle& navigation);
+  bool RecheckProfileReplacement() const;
+  void PrepareProfileReplacement(int64_t navigation_id, std::string error);
+  void FinishProfileReplacement(int64_t navigation_id, bool approved);
+  void LoadVisiblePage(content::WebContents* page);
+  void AcknowledgeProfileReplacement(content::NavigationHandle& navigation);
+  void RetryProfileAcknowledgment(content::WebContents* page);
   bool CommitTabClose(content::WebContents* page);
   void SaveTab(content::WebContents* page);
   void CheckWindowClose();
@@ -240,6 +253,8 @@ class Desktop : public content::WebContentsDelegate {
   std::unique_ptr<FindSession> find_;
   std::u16string find_query_;
   std::vector<std::unique_ptr<content::WebContents>> tabs_;
+  std::unique_ptr<ProfileReplacement> profile_replacement_;
+  std::unique_ptr<content::WebContents> retiring_profile_page_;
   raw_ptr<content::WebContents> active_ = nullptr;
   enum class TabClosePhase { kChecking, kUnloading };
   std::map<content::WebContents*, TabClosePhase> tab_closes_;
