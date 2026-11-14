@@ -49,6 +49,7 @@ package struct ScrollChromePolicy {
     struct CompactBottomChrome<Controls: View, Shortcuts: View>: View {
         let expanded: Bool
         let host: String?
+        let insecure: Bool
         let expand: () -> Void
         @ViewBuilder let controls: () -> Controls
         @ViewBuilder let shortcuts: () -> Shortcuts
@@ -59,22 +60,28 @@ package struct ScrollChromePolicy {
                     controls()
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity)
+                        .background(.bar)
                 } else if let host {
                     Button(action: expand) {
-                        Text(verbatim: host)
-                            .font(.footnote.weight(.semibold))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 5)
-                            .background(.primary.opacity(0.08), in: Capsule())
-                            .padding(.horizontal, 12)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 5) {
+                            if insecure {
+                                Image(systemName: "lock.open.fill").foregroundStyle(.red).accessibilityHidden(true)
+                            }
+                            Text(verbatim: host).lineLimit(1).truncationMode(.middle)
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 5)
+                        .background(.bar, in: Capsule())
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Show Browser Controls")
                     .accessibilityValue(Text(verbatim: host))
+                    .accessibilityHint(insecure ? "Connection is not secure" : "")
                     .accessibilityIdentifier("collapsed-browser-address")
                     .background {
                         shortcuts()
@@ -84,8 +91,8 @@ package struct ScrollChromePolicy {
                     }
                 }
             }
+            .padding(.horizontal, expanded ? 0 : 12)
             .frame(maxWidth: .infinity)
-            .background(.bar)
         }
     }
 

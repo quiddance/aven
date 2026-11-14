@@ -70,7 +70,7 @@
             return store.space.themeColor
         }
 
-        private var isCompact: Bool { sizeClass == .compact }
+        private var isCompact: Bool { UIDevice.current.userInterfaceIdiom == .phone || sizeClass == .compact }
         private var showDock: Bool { !isCompact && sidebarVisible }
         private var showsPresentation: Bool {
             compactSidebar || command != nil || library != nil || workspacePanel != nil || article != nil
@@ -101,10 +101,13 @@
                             }
                         }
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
+                .safeAreaInset(
+                    edge: .bottom, spacing: isCompact && !bottomChromeExpanded && pageHost != nil ? -16 : 0
+                ) {
                     if isCompact {
                         CompactBottomChrome(
                             expanded: bottomChromeExpanded, host: pageHost,
+                            insecure: store.selectedTab?.url.scheme?.lowercased() == "http",
                             expand: { setBottomChrome(true) }
                         ) {
                             toolbar
