@@ -47,6 +47,9 @@ addEventListener('beforeunload', e => { if (draft.value) { e.preventDefault(); e
 <a href='/quick-target'>Preview settings link</a>
 <a id=assigned href='/must-not-reach'>Preview assigned settings link</a>
 <script>assigned.href = 'http://localhost:' + location.port + '/must-not-reach';</script>""",
+    "/wp": b"""<!doctype html><title>Aven Website Profiles Source</title>
+<h1>Website Profiles fixture</h1><label>Website Profiles draft <input id=draft></label>
+<button onclick="draft.value = 'kept through website profiles'">Set website draft</button>""",
     "/quick-target": b"""<!doctype html><title>Aven Quick Target</title>
 <style>body { background: #f3e9d9; font: 18px sans-serif; }</style>
 <h1>Preview page</h1><label>Preview draft <input id=draft></label>
@@ -1653,6 +1656,209 @@ def exercise_archive(driver, server):
     return ["archive-filter-and-source-draft", "archive-profile-policy", "archive-atomic-cross-profile-restore"]
 
 
+def exercise_website_profiles(driver):
+    browser = "Aven"
+    settings = "Aven Settings"
+    source = "Aven Website Profiles Source"
+    path = "/wp"
+    workspace = driver.data / "AvenPrototype" / "Workspace.json"
+    personal, work = (str(uuid.uuid4()).upper() for _ in range(2))
+
+    def space(title, profile):
+        tab = {
+            "id": str(uuid.uuid4()).upper(),
+            "url": driver.origin + path,
+            "title": source,
+            "pinned": False,
+        }
+        return {
+            "id": str(uuid.uuid4()).upper(),
+            "name": title,
+            "symbol": "circle.fill",
+            "profileID": profile,
+            "tabs": [tab],
+            "selectedTabID": tab["id"],
+            "folders": [],
+            "pinsCollapsed": False,
+            "splits": [],
+        }
+
+    personal_space = space("Personal", personal)
+    work_space = space("Project", work)
+    workspace.parent.mkdir()
+    workspace.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "profiles": [{"id": personal, "name": "Personal"}, {"id": work, "name": "Work"}],
+                "spaces": [personal_space, work_space],
+                "selectedSpaceID": work_space["id"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    driver.launch()
+    driver.present(source, "document web")
+    driver.present("Project, current Space", "button")
+    driver.click("Set website draft", "button")
+    driver.wait(lambda: driver.text("Website Profiles draft") == "kept through website profiles", "live website draft")
+    before = driver.workspace()
+    initial_visits = list(driver.visited)
+
+    def open_pane():
+        driver.frame_scope = browser
+        driver.shortcut(",", "ctrl")
+        driver.frame_scope = settings
+        driver.wait_for_active_window()
+
+        def activate(source, target, role):
+            try:
+                driver.click(source, "button")
+                driver.wait(lambda: driver.find(target, role), target, timeout=3)
+            except RuntimeError:
+                driver.wait_for_active_window()
+                driver.focus(source, "button")
+                driver.key("Space")
+                try:
+                    driver.present(target, role)
+                except RuntimeError as error:
+                    driver.capture("website-profiles-focus")
+                    node_info = [
+                        (node.get_name(), node.get_role_name(), node.get_state_set().contains(Atspi.StateType.FOCUSED))
+                        for node in driver.showing_nodes()
+                    ]
+                    raise RuntimeError(f"{error}. Settings tree: {node_info!r}") from error
+
+        activate("Links", "Links, selected", "button")
+        activate("Website Profiles…", "Website host", "entry")
+        field = driver.present("Website host", "entry")
+        driver.wait(lambda: field.get_state_set().contains(Atspi.StateType.FOCUSED), "Website host focus")
+
+    def choose(control, title):
+        driver.click(control, "button")
+        option = driver.wait(
+            lambda: next(
+                (
+                    node
+                    for node in driver.showing_nodes()
+                    if node.get_name() == title and "menu item" in node.get_role_name()
+                ),
+                None,
+            ),
+            f"native menu option {title}",
+        )
+        action = option.get_action_iface()
+        if not action or not action.do_action(0):
+            raise RuntimeError(f"Could not choose profile {title}")
+
+    def after_settings(title=source):
+        driver.frame_scope = None
+        driver.wait(lambda: not driver.find(settings, "frame"), "the Website Profiles settings window to close")
+        driver.frame_scope = browser
+        driver.present(title, "document web")
+        driver.wait_for_active_window()
+
+    open_pane()
+    driver.present("Website profile: Work", "button")
+    driver.present("No website profiles assigned", "button")
+    if driver.present("Add Website Profile").get_state_set().contains(Atspi.StateType.SENSITIVE):
+        raise RuntimeError("Add enabled without a host")
+    driver.capture("website-profiles-empty")
+    driver.edit("Website host", "not a host")
+    driver.key("Return")
+    driver.present("Enter a valid website host and select a profile.")
+    if driver.text("Website host") != "not a host" or driver.workspace() != before:
+        raise RuntimeError("Invalid host replaced draft or wrote Workspace")
+    driver.edit("Website host", "http://localhost")
+    driver.key("Return")
+    driver.present("Profile for localhost: Work", "button")
+
+    def cleared_host():
+        field = driver.find("Website host", "entry")
+        return field and Atspi.Text.get_character_count(field) == 0
+
+    try:
+        driver.wait(cleared_host, "cleared committed host draft")
+    except RuntimeError as error:
+        driver.capture("website-profiles-rules")
+        raise RuntimeError(f"{error}. Readback: {driver.text('Website host')!r}") from error
+
+    choose("Website profile: Work", "Personal")
+    driver.present("Website profile: Personal", "button")
+    driver.edit("Website host", "example.com")
+    driver.click("Add Website Profile", "button")
+    driver.present("Profile for example.com: Personal", "button")
+    rows = [node.get_name() for node in driver.showing_nodes() if node.get_name().startswith("Profile for ")]
+    if rows != ["Profile for example.com: Personal", "Profile for localhost: Work"]:
+        raise RuntimeError(f"Expected Swift sorted exact hosts, got {rows!r}")
+    choose("Profile for example.com: Personal", "Work")
+    driver.present("Profile for example.com: Work", "button")
+    driver.capture("website-profiles-rules")
+
+    driver.edit("Website host", "x.io")
+    failure_host = driver.text("Website host")
+    if not failure_host or not driver.present("Add Website Profile").get_state_set().contains(
+        Atspi.StateType.SENSITIVE
+    ):
+        raise RuntimeError("The failure fixture did not prepare a valid host draft")
+    saved = workspace.read_bytes()
+    backup = workspace.with_suffix(".fixture-backup")
+    workspace.rename(backup)
+    workspace.mkdir()
+    try:
+        driver.key("Return")
+        driver.present("Invalid workspace data or action.")
+        driver.capture("website-profiles-error")
+        if driver.text("Website host") != failure_host:
+            raise RuntimeError(f"Saving failure changed the draft: {driver.text('Website host')!r}")
+        driver.present("Profile for example.com: Work", "button")
+        if backup.read_bytes() != saved:
+            raise RuntimeError("Saving failure mutated the existing Workspace")
+    finally:
+        workspace.rmdir()
+        backup.rename(workspace)
+
+    driver.click("Remove rule for example.com", "button")
+    driver.wait(lambda: not driver.find("Profile for example.com: Work", "button"), "the removed rule")
+    driver.key("Escape")
+    entry = driver.present("Website Profiles…", "button")
+    driver.wait(lambda: entry.get_state_set().contains(Atspi.StateType.FOCUSED), "return focus in Links")
+    driver.key("Escape")
+    after_settings()
+    after = driver.workspace()
+    differences = {
+        key: [before.get(key), after.get(key)]
+        for key in before.keys() | after.keys()
+        if before.get(key) != after.get(key) and key != "websiteProfiles"
+    }
+    if differences or after.get("websiteProfiles") != {"localhost": work}:
+        raise RuntimeError(f"Unexpected Website Profiles save: {after.get('websiteProfiles')!r}, {differences!r}")
+    if (
+        list(driver.visited) != initial_visits
+        or driver.text("Website Profiles draft") != "kept through website profiles"
+    ):
+        raise RuntimeError("Editing rules changed the browser request stream or renderer draft")
+
+    driver.close()
+    driver.launch()
+    driver.present(source, "document web")
+    open_pane()
+    driver.present("Profile for localhost: Work", "button")
+    if driver.workspace() != after:
+        raise RuntimeError("Exact website assignment did not survive startup with separate profiles")
+    driver.wait(cleared_host, "blank host on reopen")
+    driver.click("Done", "button")
+    driver.click("Close Settings", "button")
+    after_settings()
+    driver.close()
+    return [
+        "website-profiles-active-space-default-validation-and-focus",
+        "website-profiles-add-reassign-remove-and-sorted-rows",
+        "website-profiles-save-failure-retains-draft-and-live-renderer",
+        "website-profiles-exact-rules-relaunch",
+    ]
+
+
 def exercise_private_window(driver):
     regular = "Aven"
     private = "Aven — Private Browsing"
@@ -2010,6 +2216,7 @@ def main():
     mode.add_argument("--recent-tabs-pointer", action="store_true")
     mode.add_argument("--recent-tabs-paging", action="store_true")
     mode.add_argument("--settings", action="store_true")
+    mode.add_argument("--website-profiles", action="store_true")
     mode.add_argument("--archive", action="store_true")
     mode.add_argument("--regular-windows", action="store_true")
     mode.add_argument("--private-window", action="store_true")
@@ -2057,6 +2264,7 @@ def main():
                         ),
                         (options.recent_tabs_paging, exercise_recent_tabs_paging),
                         (options.settings, exercise_settings),
+                        (options.website_profiles, exercise_website_profiles),
                         (options.archive, lambda driver: exercise_archive(driver, server)),
                         (options.regular_windows, exercise_regular_windows),
                         (options.private_window, exercise_private_window),

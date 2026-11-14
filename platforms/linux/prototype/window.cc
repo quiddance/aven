@@ -5230,6 +5230,34 @@ class AvenWindow : public CefWindowDelegate,
     };
   }
 
+  SettingsWindow::WebsiteProfiles ReadWebsiteProfiles() const {
+    SettingsWindow::WebsiteProfiles data;
+    if (const auto* space = workspace_sidebar_.selected_space())
+      data.active_profile = space->profile_id;
+    for (const auto& row : workspace_->rows()) {
+      if (row.kind == WorkspaceRowKind::kProfile)
+        data.profiles.push_back({row.id, row.title});
+    }
+    data.rules = workspace_->website_profiles();
+    return data;
+  }
+
+  bool CanAddWebsiteProfile(const std::string& host,
+                            const std::string& profile) const {
+    return window_ && workspace_ && !closing_ &&
+           workspace_->CanAssignWebsiteProfile(host, profile);
+  }
+
+  aven::desktop::WorkspaceResult ApplyWebsiteProfile(
+      const std::string& host,
+      const std::optional<std::string>& profile) {
+    if (!window_ || !workspace_ || closing_)
+      return {{}, {}, aven::desktop::WorkspaceStatus::kInvalid};
+    return workspace_->SetWebsiteProfile(
+        host, profile ? std::optional<std::string_view>(*profile)
+                      : std::nullopt);
+  }
+
   aven::desktop::WorkspaceResult ApplySettings(SettingsWindow::Change change,
                                                bool value) {
     if (!workspace_ || !window_ || closing_)
@@ -5270,6 +5298,14 @@ class AvenWindow : public CefWindowDelegate,
                                                  base::Unretained(this)),
                              base::BindRepeating(&AvenWindow::ApplySettings,
                                                  base::Unretained(this)),
+                             SettingsWindow::WebsiteActions{
+                                 base::BindRepeating(&AvenWindow::ReadWebsiteProfiles,
+                                                     base::Unretained(this)),
+                                 base::BindRepeating(&AvenWindow::CanAddWebsiteProfile,
+                                                     base::Unretained(this)),
+                                 base::BindRepeating(&AvenWindow::ApplyWebsiteProfile,
+                                                     base::Unretained(this)),
+                             },
                              base::BindOnce(&AvenWindow::OnSettingsClosed,
                                             CefRefPtr<AvenWindow>(this)));
     }

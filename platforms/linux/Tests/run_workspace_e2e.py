@@ -139,6 +139,10 @@ def deliver(vm, action, value, output, running, guest_pointer, held):
         "private-page",
         "private-beforeunload",
         "private-reopened",
+        "website-profiles-empty",
+        "website-profiles-rules",
+        "website-profiles-error",
+        "website-profiles-focus",
     }:
         time.sleep(0.4)
         subprocess.run(["prlctl", "capture", vm, "--file", str(output / f"{value}.png")], check=True)
