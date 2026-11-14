@@ -405,6 +405,32 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testSidebarSplitNamesAndSelectionFollowActivePane() throws {
+        var seed = Workspace()
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/second.html"))
+        var left = AvenTab(url: url, title: "Left pane")
+        var right = AvenTab(url: url, title: "Right pane")
+        left.customTitle = left.title
+        right.customTitle = right.title
+        seed.spaces[0].tabs = [left, right]
+        seed.spaces[0].selectedTabID = left.id
+        seed.spaces[0].splits = [AvenSplit(tabIDs: [left.id, right.id], layout: .sideBySide, anchor: left.id)]
+        let app = launch(seed)
+        showSidebar(app)
+        let first = app.buttons["sidebar-split-pane-\(left.id.uuidString)"]
+        let second = app.buttons["sidebar-split-pane-\(right.id.uuidString)"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.label, "Left pane")
+        XCTAssertEqual(second.label, "Right pane")
+        XCTAssertTrue(first.isSelected)
+        XCTAssertFalse(second.isSelected)
+        second.tap()
+        showSidebar(app)
+        XCTAssertTrue(second.isSelected)
+        XCTAssertFalse(first.isSelected)
+    }
+
+    @MainActor
     func testNativeDragReordersFolderChildrenPinsAndSplitWithoutInvalidDropChangingWorkspace() throws {
         var seed = Workspace()
         let folder = AvenFolder(name: "Research")

@@ -277,6 +277,11 @@
                             .buttonStyle(.plain)
                             .modifier(SidebarTabSurface(selected: space.selectedTabID == id))
                             .accessibilityLabel(tab.displayTitle)
+                            .accessibilityIdentifier("sidebar-split-pane-\(id.uuidString)")
+                            .accessibilityAddTraits(space.selectedTabID == id ? .isSelected : [])
+                            .accessibilityActions {
+                                if let anchor = self.tab(split.anchor) { reorderActions(anchor) }
+                            }
                         }
                     }
                 }
