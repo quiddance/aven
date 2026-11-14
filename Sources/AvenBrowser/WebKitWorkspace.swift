@@ -15,17 +15,30 @@
             let apply: () -> Void
         }
 
+        struct PrivateIncomingLink: Identifiable {
+            let id = UUID()
+            let url: URL
+        }
+
         @Published private(set) var workspace: Workspace
         @Published private(set) var isPrivate = false
         @Published var error: String?
         @Published var dialog: WebKitDialog?
         @Published var pendingWorkspaceChange: WorkspaceConfirmation?
         @Published var workspaceChangeMessage: String?
+        @Published var auxiliary: MobileAuxiliarySession?
+        @Published var auxiliaryPromotion: MobileAuxiliaryPromotion?
+        @Published private(set) var privateIncomingLink: PrivateIncomingLink?
+        let blockingPending = false
+        let blockingFailure: String? = nil
 
         private(set) var driver = WebKitDriver()
         private var regularWorkspace: Workspace?
         private var regularDriver: WebKitDriver?
         private var pages: [UUID: WebKitPage] = [:]
+        private var auxiliaryPages: [UUID: MobileAuxiliarySession] = [:]
+        private var regularAuxiliaryPages: [UUID: MobileAuxiliarySession] = [:]
+        private var auxiliaryOpening: UUID?
         private var regularPages: [UUID: WebKitPage] = [:]
         private var canSave = true
         private let stateURL: URL
@@ -356,6 +369,14 @@
 
         private func saveSettings(_ updated: Workspace) throws {
             guard !isPrivate, canSave else { throw SettingsError.unavailable }
+            #if DEBUG
+                let environment = ProcessInfo.processInfo.environment
+                if environment["AVEN_UI_TEST_WORKSPACE"].flatMap(UUID.init(uuidString:)) != nil,
+                    environment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] == "1"
+                {
+                    throw SettingsError.saveFailed
+                }
+            #endif
             do {
                 try updated.save(to: stateURL, includeSessionHistory: false)
                 workspace = updated
@@ -421,9 +442,306 @@
             if workspace.togglePinnedSection(inSpace: id) { save() }
         }
 
-        func openTab(_ url: URL, beside anchor: UUID? = nil, inheriting profile: UUID? = nil) {
+        func openExternal(_ url: URL) {
+            guard WebsiteProfile.host(of: url) != nil else { return }
+            if isPrivate {
+                if privateIncomingLink == nil { privateIncomingLink = PrivateIncomingLink(url: url) }
+                return
+            }
+            switch workspace.externalDestination(for: url, glanceChord: false) {
+            case .space(let id):
+                dismissAuxiliaryPresentation()
+                openTab(url, inSpace: id)
+            case .glance:
+                openAuxiliary(url, mode: .glance)
+            }
+        }
+
+        func resolvePrivateIncomingLink(_ request: PrivateIncomingLink, open: Bool) {
+            guard isPrivate, privateIncomingLink?.id == request.id else { return }
+            privateIncomingLink = nil
+            guard open else { return }
+            dismissAuxiliaryPresentation()
+            openTab(request.url)
+        }
+
+        func openAuxiliary(
+            _ url: URL? = nil, mode: LinkPresentation, profile: UUID? = nil, source: UUID? = nil,
+            webLink: Bool = false
+        ) {
+            let quick = mode == .quickView
+            let records = workspace.glances ?? []
+            switch workspace.auxiliaryOpen(
+                url, profileID: profile, quickView: quick, isPrivate: isPrivate, onboarding: false,
+                webLink: webLink, existingGlances: records)
+            {
+            case .unavailable:
+                break
+            case .existing(let id):
+                reopenGlance(id)
+            case .create(let record):
+                let owner: UUID?
+                if quick, let active = auxiliary, active.id == source {
+                    owner = active.kind.owner(of: active.id)
+                } else {
+                    owner = source
+                }
+                dismissAuxiliaryPresentation()
+                createAuxiliary(record, kind: quick ? .quickView(source: owner) : .glance(source: source))
+            }
+        }
+
+        var availableGlances: [GlanceRecord] {
+            guard !isPrivate else { return [] }
+            return (workspace.glances ?? []).sorted { $0.updatedAt > $1.updatedAt }
+        }
+
+        func reopenGlance(_ id: UUID) {
+            guard !isPrivate, let record = workspace.glances?.first(where: { $0.id == id }) else { return }
+            if auxiliary?.id == id { return }
+            dismissAuxiliaryPresentation()
+            if let session = auxiliaryPages[id] {
+                touchAuxiliary(session)
+                auxiliary = session
+            } else {
+                createAuxiliary(record, kind: .glance(source: nil))
+            }
+        }
+
+        private func createAuxiliary(_ record: GlanceRecord, kind: AuxiliarySessionKind) {
+            let opening = UUID()
+            auxiliaryOpening = opening
+            createAuxiliary(record, kind: kind, opening: opening)
+        }
+
+        private func createAuxiliary(_ record: GlanceRecord, kind: AuxiliarySessionKind, opening: UUID) {
+            guard auxiliaryOpening == opening else { return }
+            driver.createPage(record.id, profile: record.profileID) { [self] page, failure in
+                guard auxiliaryOpening == opening else { return }
+                auxiliaryOpening = nil
+                guard let page else { error = failure; return }
+                let session = MobileAuxiliarySession(record: record, kind: kind, page: page)
+                auxiliaryPages[session.id] = session
+                auxiliary = session
+                installAuxiliaryPage(session)
+                touchAuxiliary(session)
+                if record.url.absoluteString != "about:blank" { _ = page.load(record.url) }
+            }
+        }
+
+        private func touchAuxiliary(_ session: MobileAuxiliarySession) {
+            session.record.updatedAt = Date()
+            if !session.kind.isQuickView, workspace.saveGlance(session.record) { save() }
+        }
+
+        func archiveInactiveGlances(now: Date = Date()) {
+            guard !isPrivate else { return }
+            let hours = (workspace.preferences ?? BrowserPreferences()).glanceArchiveHours
+            let inactive = availableGlances.filter {
+                $0.id != auxiliary?.id && auxiliaryPages[$0.id] == nil && $0.isInactive(now: now, hours: hours)
+            }
+            for record in inactive { closeAuxiliary(record.id) }
+        }
+
+        func parentGlance(for session: MobileAuxiliarySession) -> MobileAuxiliarySession? {
+            guard session.kind.isQuickView, let source = session.kind.owner(of: session.id),
+                let parent = auxiliaryPages[source], !parent.kind.isQuickView
+            else { return nil }
+            return parent
+        }
+
+        func closePresentedAuxiliary() {
+            let parent = auxiliary.flatMap(parentGlance(for:))
+            dismissAuxiliaryPresentation()
+            auxiliary = parent
+        }
+
+        private func dismissAuxiliaryPresentation() {
+            auxiliaryOpening = nil
+            guard let current = auxiliary else { return }
+            current.page.answerMediaPermission(allowed: false)
+            current.dismissDialog()
+            auxiliary = nil
+            auxiliaryPromotion = nil
+            if current.kind.isQuickView {
+                closeAuxiliary(current.id, archive: false)
+            } else {
+                touchAuxiliary(current)
+            }
+        }
+
+        func closeAuxiliary(_ id: UUID, archive: Bool = true) {
+            if auxiliary?.id == id {
+                auxiliary = nil
+                auxiliaryPromotion = nil
+            }
+            if let session = auxiliaryPages.removeValue(forKey: id) {
+                session.dismissDialog()
+                driver.closePage(id)
+            }
+            if !isPrivate, workspace.removeGlance(id, archive: archive) { save() }
+        }
+
+        private func retireAuxiliaryPages() {
+            auxiliaryOpening = nil
+            if let auxiliary { auxiliary.dismissDialog() }
+            auxiliary = nil
+            auxiliaryPromotion = nil
+            for id in auxiliaryPages.keys { driver.closePage(id) }
+            auxiliaryPages.removeAll()
+        }
+
+        func navigateAuxiliary(_ session: MobileAuxiliarySession, text: String) {
+            guard auxiliary === session,
+                let resolution = NavigationInput.resolve(
+                    text, searchEngine: profilePreferences(session.page.profile).searchEngine,
+                    applicationForURL: { _ in nil })
+            else { session.message = "Enter a web address or search terms."; return }
+            switch resolution {
+            case .page(let url), .search(let url):
+                guard WebKitPage.supports(url) else {
+                    session.message = "This address cannot open in Glance."
+                    return
+                }
+                session.record.pendingWebNavigation = nil
+                _ = session.page.load(url)
+            case .application:
+                session.message = "This address cannot open in Glance."
+            }
+        }
+
+        func promoteAuxiliary(_ session: MobileAuxiliarySession, into destination: UUID) {
+            guard auxiliary === session, let index = workspace.spaceIndex(destination),
+                let url = session.page.pageActionURL
+            else { return }
+            let binding = workspace.websiteProfile(for: url, isPrivate: isPrivate)
+            let profile = binding ?? workspace.spaces[index].profileID
+            guard !isPrivate || profile == session.page.profile else { return }
+            switch AuxiliaryBrowsing.promotion(
+                sourceProfile: session.page.profile, destinationProfile: profile,
+                isQuickView: session.kind.isQuickView, isMaximized: true)
+            {
+            case .reload:
+                auxiliaryPromotion = MobileAuxiliaryPromotion(
+                    session: session.id, name: workspace.spaces[index].name, destination: destination, profile: profile,
+                    url: url, binding: binding, pageActionRevision: session.page.pageActionRevision)
+            case .adopt, .animate:
+                var updated = workspace
+                guard
+                    updated.adoptAuxiliaryTab(
+                        session.id, url: url, title: session.page.view.title ?? session.record.title,
+                        profile: session.page.profile, inSpace: destination, isPrivate: isPrivate, visitedAt: Date())
+                else { return }
+                _ = updated.selectTab(session.id, visitedAt: Date())
+                guard commitAuxiliaryPromotion(updated, keeping: session) else { return }
+                session.dismissDialog()
+                session.page.view.removeFromSuperview()
+                auxiliaryPages.removeValue(forKey: session.id)
+                auxiliary = nil
+                installTabPage(session.page, id: session.id)
+                dismissDialog()
+                prepareVisiblePages()
+            }
+        }
+
+        func confirmAuxiliaryPromotion(_ request: MobileAuxiliaryPromotion) {
+            auxiliaryPromotion = nil
+            guard let session = auxiliary, session.id == request.session,
+                auxiliaryPages[session.id] === session
+            else { return }
+            let binding = workspace.websiteProfile(for: request.url, isPrivate: isPrivate)
+            guard !isPrivate, let index = workspace.spaceIndex(request.destination),
+                session.page.pageActionRevision == request.pageActionRevision,
+                session.page.pageActionURL == request.url, binding == request.binding,
+                (binding ?? workspace.spaces[index].profileID) == request.profile
+            else {
+                session.message = "The page or destination changed. Review it and try opening it again."
+                return
+            }
+            var updated = workspace
+            let id = updated.appendNavigationTab(request.url, profileID: binding, inSpace: index)
+            _ = updated.selectTab(id, visitedAt: Date())
+            _ = updated.removeGlance(session.id, archive: false)
+            guard commitAuxiliaryPromotion(updated, keeping: session) else { return }
+            closeAuxiliary(session.id, archive: false)
+            dismissDialog()
+            prepareVisiblePages()
+        }
+
+        private func commitAuxiliaryPromotion(_ updated: Workspace, keeping session: MobileAuxiliarySession) -> Bool {
+            if isPrivate {
+                workspace = updated
+                return true
+            }
+            do {
+                try saveSettings(updated)
+                return true
+            } catch {
+                session.message = "Aven couldn’t save the destination tab. This page is still open."
+                return false
+            }
+        }
+
+        private func installAuxiliaryPage(_ session: MobileAuxiliarySession) {
+            let page = session.page
+            page.requestedClose = { [weak self, weak session] in
+                guard let self, let session, auxiliaryPages[session.id] === session else { return }
+                closeAuxiliary(session.id)
+            }
+            page.didChange = { [weak self, weak session] in
+                guard let self, let session, auxiliaryPages[session.id] === session else { return }
+                let page = session.page
+                var updated = session.record
+                updated.pageChanged(
+                    url: page.pageActionURL, title: page.failure == nil ? page.view.title ?? "" : "",
+                    committedURL: page.committedURL, loading: page.view.isLoading, failed: page.failure != nil)
+                if updated != session.record {
+                    session.record = updated
+                    touchAuxiliary(session)
+                } else {
+                    session.objectWillChange.send()
+                }
+            }
+            page.route = { [weak self, weak session] url, _ in
+                guard let self, let session else { return false }
+                if regularAuxiliaryPages[session.id] === session {
+                    return regularWorkspace?.redirectProfile(for: url, originatingProfile: session.page.profile, isPrivate: false)
+                        != nil
+                }
+                guard workspace.redirectProfile(for: url, originatingProfile: session.page.profile, isPrivate: isPrivate) != nil
+                else { return false }
+                session.message = "This navigation was stopped because the website belongs to another profile."
+                return true
+            }
+            page.dialog = { [weak self, weak session] request in
+                guard let self, let session, auxiliary === session, session.dialog == nil else {
+                    request.finish(nil)
+                    return
+                }
+                session.dialog = request
+            }
+            page.canPresentMediaPermission = { [weak self, weak session] in
+                self?.auxiliary === session && session != nil
+            }
+            page.linkPreview = { [weak self, weak session] url, mode in
+                guard let self, let session, auxiliary === session else { return }
+                openAuxiliary(url, mode: mode, profile: session.page.profile, source: session.id, webLink: true)
+            }
+            page.allowsGlance = { [weak self] in self?.isPrivate == false }
+            page.openTab = { [weak self, weak session] url in
+                guard let self, let session, auxiliary === session else { return }
+                let profile = session.page.profile
+                dismissAuxiliaryPresentation()
+                openTab(url, inheriting: profile)
+            }
+        }
+
+        func openTab(
+            _ url: URL, beside anchor: UUID? = nil, inheriting profile: UUID? = nil, inSpace target: UUID? = nil
+        ) {
             let binding = workspace.websiteProfile(for: url, isPrivate: isPrivate) ?? profile
-            let id = workspace.appendNavigationTab(url, profileID: binding, inSpace: spaceIndex)
+            let index = target.flatMap(workspace.spaceIndex) ?? spaceIndex
+            let id = workspace.appendNavigationTab(url, profileID: binding, inSpace: index)
             if let anchor, canSplit {
                 let ids = space.visibleTabIDs + [id]
                 _ = workspace.spaces[spaceIndex].applySplit(
@@ -749,6 +1067,8 @@
         }
 
         func togglePrivate() {
+            if isPrivate { retireAuxiliaryPages() } else { dismissAuxiliaryPresentation() }
+            privateIncomingLink = nil
             dismissDialog()
             selectedPage?.answerMediaPermission(allowed: false)
             pendingWorkspaceChange = nil
@@ -761,12 +1081,17 @@
                 regularWorkspace = nil
                 regularDriver = nil
                 regularPages = [:]
+                auxiliaryPages = regularAuxiliaryPages
+                regularAuxiliaryPages = [:]
                 isPrivate = false
+                for session in auxiliaryPages.values { session.page.didChange?() }
             } else {
                 regularWorkspace = workspace
                 regularDriver = driver
                 regularPages = pages
                 pages = [:]
+                regularAuxiliaryPages = auxiliaryPages
+                auxiliaryPages = [:]
                 driver = WebKitDriver(isPrivate: true)
                 var session = Workspace()
                 session.spaces[0].name = "Private Browsing"
@@ -797,64 +1122,81 @@
                 driver.createPage(id, profile: wanted.profile) { [self] page, failure in
                     guard let page else { error = failure; return }
                     workspace.acceptPageBinding(wanted)
-                    pages[id] = page
-                    if !isPrivate {
-                        page.didFinishVisit = { [weak self, weak page] url, title, date in
-                            guard let self, let page, self.acceptsHistory(from: page, tab: id) else { return }
-                            let history = self.history
-                            let profile = page.profile
-                            Task { try? await history.record(url, title: title, profile: profile, visitedAt: date) }
-                        }
-                    }
-                    page.requestedClose = { [weak self, weak page] in
-                        guard let self, let page, pages[id] === page else { return }
-                        close(id)
-                    }
-                    page.didChange = { [weak self, weak page] in
-                        guard let self, let page, pages[id] === page else { return }
-                        objectWillChange.send()
-                        if workspace.updateNavigation(
-                            tab: id, from: page.snapshot(), isPrivate: isPrivate, restoreSession: false)
-                        {
-                            save()
-                        }
-                    }
-                    page.openTab = { [weak self, weak page] url in
-                        guard let self, let page, pages[id] === page, space.visibleTabIDs.contains(id) else { return }
-                        openTab(url, inheriting: page.profile)
-                    }
-                    page.route = { [weak self, weak page] url, canReplay in
-                        guard let self, let page, let target = profileToRoute(url, from: page.profile, tab: id) else {
-                            return false
-                        }
-                        if canReplay, pages[id] === page {
-                            Task { @MainActor in
-                                guard self.pages[id] === page,
-                                    self.profileToRoute(url, from: page.profile, tab: id) == target
-                                else {
-                                    return
-                                }
-                                self.replacePage(id, url: url, profile: target)
-                            }
-                        } else if pages[id] === page {
-                            error = "This navigation was stopped because the website belongs to another profile."
-                        }
-                        return true
-                    }
-                    page.dialog = { [weak self, weak page] request in
-                        guard let self, let page, pages[id] === page, space.selectedTabID == id, dialog == nil else {
-                            request.finish(nil)
-                            return
-                        }
-                        dialog = request
-                    }
-                    page.canPresentMediaPermission = { [weak self, weak page] in
-                        guard let self, let page else { return false }
-                        return selectedPage === page
-                    }
+                    installTabPage(page, id: id)
                     page.load(wanted.tab.url, restoringWorkspace: restoringWorkspace)
                 }
             }
+        }
+
+        private func installTabPage(_ page: WebKitPage, id: UUID) {
+            pages[id] = page
+            if !isPrivate {
+                page.didFinishVisit = { [weak self, weak page] url, title, date in
+                    guard let self, let page, self.acceptsHistory(from: page, tab: id) else { return }
+                    let history = self.history
+                    let profile = page.profile
+                    Task { try? await history.record(url, title: title, profile: profile, visitedAt: date) }
+                }
+            }
+            page.requestedClose = { [weak self, weak page] in
+                guard let self, let page, pages[id] === page else { return }
+                close(id)
+            }
+            page.didChange = { [weak self, weak page] in
+                guard let self, let page, pages[id] === page else { return }
+                objectWillChange.send()
+                if workspace.updateNavigation(
+                    tab: id, from: page.snapshot(), isPrivate: isPrivate, restoreSession: false)
+                {
+                    save()
+                }
+            }
+            page.openTab = { [weak self, weak page] url in
+                guard let self, let page, pages[id] === page, space.visibleTabIDs.contains(id) else { return }
+                openTab(url, inheriting: page.profile)
+            }
+            page.route = { [weak self, weak page] url, canReplay in
+                guard let self, let page, let target = profileToRoute(url, from: page.profile, tab: id) else {
+                    return false
+                }
+                if canReplay, pages[id] === page {
+                    Task { @MainActor in
+                        guard self.pages[id] === page,
+                            self.profileToRoute(url, from: page.profile, tab: id) == target
+                        else {
+                            return
+                        }
+                        self.replacePage(id, url: url, profile: target)
+                    }
+                } else if pages[id] === page {
+                    error = "This navigation was stopped because the website belongs to another profile."
+                }
+                return true
+            }
+            page.dialog = { [weak self, weak page] request in
+                guard let self, let page, pages[id] === page, space.selectedTabID == id, dialog == nil else {
+                    request.finish(nil)
+                    return
+                }
+                dialog = request
+            }
+            page.canPresentMediaPermission = { [weak self, weak page] in
+                guard let self, let page else { return false }
+                return selectedPage === page
+            }
+
+            page.linkPresentation = { [weak self, weak page] url, glance, shift, noModifiers in
+                guard let self, let page, pages[id] === page, space.visibleTabIDs.contains(id) else { return nil }
+                let policy = (isPrivate ? regularWorkspace?.preferences : workspace.preferences) ?? BrowserPreferences()
+                return policy.linkPresentation(
+                    url, openerPinned: tab(id)?.pinned == true, glanceChord: glance && !isPrivate,
+                    shiftOnly: shift, noModifiers: noModifiers, fromContextMenu: false, opensNewPage: noModifiers)
+            }
+            page.linkPreview = { [weak self, weak page] url, mode in
+                guard let self, let page, pages[id] === page, space.visibleTabIDs.contains(id) else { return }
+                openAuxiliary(url, mode: mode, profile: page.profile, source: id, webLink: true)
+            }
+            page.allowsGlance = { [weak self] in self?.isPrivate == false }
         }
 
         private func acceptsHistory(from page: WebKitPage, tab: UUID) -> Bool {
@@ -889,6 +1231,7 @@
             guard !isPrivate else { throw WorkspaceMigrationError.unavailableWorkspace }
             let update = try WorkspaceFileMigration.apply(change, current: workspace, file: stateURL, canSave: canSave)
             if case .restored = update.outcome {
+                retireAuxiliaryPages()
                 for id in Array(pages.keys) { retire(id) }
                 pendingWorkspaceChange = nil
                 canSave = true

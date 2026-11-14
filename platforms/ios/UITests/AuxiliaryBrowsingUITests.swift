@@ -1,0 +1,354 @@
+import AvenCore
+import XCTest
+
+final class AuxiliaryBrowsingUITests: XCTestCase {
+    @MainActor
+    func testQuickViewRetainsTheSourceAndPromotesItsLivePage() throws {
+        let app = launch()
+        open("auxiliary.html", app: app)
+        let source = app.webViews.textFields["Source note"]
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        source.tap()
+        source.typeText("The source remains")
+        app.webViews.links["Preview first page"].press(forDuration: 0.8)
+        tap("Quick View", in: app)
+        let preview = app.navigationBars["Quick View"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.links["Second fixture page"].waitForExistence(timeout: 10))
+        preview.buttons["Close"].tap()
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertEqual(source.value as? String, "The source remains")
+
+        app.webViews.links["Preview first page"].press(forDuration: 0.8)
+        tap("Quick View", in: app)
+        let link = app.webViews.links["Second fixture page"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        link.tap()
+        let note = app.webViews.textFields["Second pane note"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.tap()
+        note.typeText("The preview becomes a tab")
+        tap("Open Quick View in Space", in: app)
+        tap("Open in Personal", in: app)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(note.value as? String, "The preview becomes a tab")
+        tap("Back", in: app)
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testGlanceCanHideReopenAndArchive() throws {
+        var workspace = Workspace()
+        let source = AvenTab(url: try XCTUnwrap(URL(string: "http://127.0.0.1:8769/auxiliary.html")))
+        workspace.spaces[0].tabs = [source]
+        workspace.spaces[0].selectedTabID = source.id
+        let app = try launch(workspace, incoming: "first.html")
+        let link = app.webViews.links["Preview first page"]
+        let glance = app.navigationBars["Glance"]
+        XCTAssertTrue(glance.waitForExistence(timeout: 40))
+        let destination = app.webViews.links["Second fixture page"].firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout: 10))
+        destination.tap()
+        let note = app.webViews.textFields["Second pane note"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.tap()
+        note.typeText("My live Glance")
+        glance.buttons["Done"].tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+
+        tap("Page Actions", in: app)
+        tap("Glances", in: app)
+        XCTAssertTrue(app.navigationBars["Glances"].waitForExistence(timeout: 5))
+        app.buttons.containing(.staticText, identifier: "Second page").firstMatch.tap()
+        XCTAssertTrue(glance.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        XCTAssertEqual(note.value as? String, "My live Glance")
+        tap("Open Glance in Space", in: app)
+        tap("Close and Archive Glance", in: app)
+        XCTAssertTrue(glance.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_INCOMING_URL")
+        app.launch()
+        if !app.buttons["Spaces"].waitForExistence(timeout: 4) { tap("Sidebar", in: app) }
+        tap("Archived Tabs", in: app)
+        XCTAssertTrue(app.navigationBars["Archived Tabs"].waitForExistence(timeout: 5))
+        tap("Second page", in: app)
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        XCTAssertNotEqual(note.value as? String, "My live Glance")
+    }
+
+    @MainActor
+    func testNestedQuickViewsReturnToLiveGlanceUnlessOpeningATab() throws {
+        let app = try launch(Workspace(), incoming: "auxiliary.html")
+        let glance = app.navigationBars["Glance"]
+        let preview = app.navigationBars["Quick View"]
+        let source = app.webViews.textFields["Source note"].firstMatch
+        XCTAssertTrue(glance.waitForExistence(timeout: 40))
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        source.tap()
+        source.typeText("Keep the parent Glance")
+        let firstPage = app.webViews.links["Preview first page"].firstMatch
+        firstPage.press(forDuration: 0.8)
+        tap("Quick View", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        let secondPage = app.webViews.links["Second fixture page"].firstMatch
+        XCTAssertTrue(secondPage.waitForExistence(timeout: 10))
+        secondPage.press(forDuration: 0.8)
+        tap("Quick View", in: app)
+        XCTAssertTrue(app.webViews.textFields["Second pane note"].firstMatch.waitForExistence(timeout: 10))
+        preview.buttons["Close"].tap()
+        XCTAssertTrue(glance.waitForExistence(timeout: 5))
+        XCTAssertEqual(source.value as? String, "Keep the parent Glance")
+
+        firstPage.press(forDuration: 0.8)
+        tap("Quick View", in: app)
+        XCTAssertTrue(secondPage.waitForExistence(timeout: 10))
+        secondPage.press(forDuration: 0.8)
+        tap("Open Link in New Tab", in: app)
+        XCTAssertTrue(app.webViews.textFields["Second pane note"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(preview.exists)
+        XCTAssertFalse(glance.exists)
+        tap("Page Actions", in: app)
+        tap("Glances", in: app)
+        XCTAssertTrue(app.navigationBars["Glances"].waitForExistence(timeout: 5))
+        app.buttons.containing(.staticText, identifier: "Auxiliary links").firstMatch.tap()
+        XCTAssertTrue(glance.waitForExistence(timeout: 5))
+        XCTAssertEqual(source.value as? String, "Keep the parent Glance")
+    }
+
+    @MainActor
+    func testGlancePromotionRequiresNewProfileConsentAndIsolatesCookies() throws {
+        var workspace = Workspace()
+        let profile = AvenProfile(name: "Studio")
+        workspace.profiles.append(profile)
+        workspace.spaces.append(AvenSpace(name: "Studio", profileID: profile.id))
+        workspace.preferences = BrowserPreferences()
+        let app = try launch(workspace, incoming: "first.html?write")
+        XCTAssertTrue(app.navigationBars["Glance"].waitForExistence(timeout: 40))
+        let read = app.webViews.links["Read fixture cookies"]
+        XCTAssertTrue(read.waitForExistence(timeout: 10))
+        read.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Regular cookie"].waitForExistence(timeout: 10))
+        tap("Open Glance in Space", in: app)
+        tap("Studio", in: app)
+        let confirm = app.alerts.firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            confirm.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Unsaved changes")).firstMatch
+                .exists)
+        confirm.buttons["Cancel"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Regular cookie"].exists)
+        tap("Open Glance in Space", in: app)
+        tap("Studio", in: app)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.buttons["Open in Space"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fresh storage"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.webViews.staticTexts["Regular cookie"].exists)
+        XCTAssertFalse(app.navigationBars["Glance"].exists)
+    }
+
+    @MainActor
+    func testFailedPromotionRetainsLiveGlanceAndSavedSource() throws {
+        var workspace = Workspace()
+        let profile = AvenProfile(name: "Studio")
+        workspace.profiles.append(profile)
+        workspace.spaces.append(AvenSpace(name: "Studio", profileID: profile.id))
+        let app = try launch(workspace, incoming: "second.html", failSettingsSave: true)
+        let glance = app.navigationBars["Glance"]
+        XCTAssertTrue(glance.waitForExistence(timeout: 40))
+        let note = app.webViews.textFields["Second pane note"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.tap()
+        note.typeText("Keep this unsaved form")
+        tap("Open Glance in Space", in: app)
+        tap("Studio", in: app)
+        let confirm = app.alerts.firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.buttons["Open in Space"].tap()
+        XCTAssertTrue(app.buttons["Dismiss Message"].waitForExistence(timeout: 5))
+        XCTAssertEqual(note.value as? String, "Keep this unsaved form")
+        tap("Dismiss Message", in: app)
+        tap("Open Glance in Space", in: app)
+        tap("Open in Personal", in: app)
+        XCTAssertTrue(app.buttons["Dismiss Message"].waitForExistence(timeout: 5))
+        XCTAssertEqual(note.value as? String, "Keep this unsaved form")
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_INCOMING_URL")
+        app.launch()
+        tap("Page Actions", in: app)
+        tap("Glances", in: app)
+        XCTAssertTrue(app.navigationBars["Glances"].waitForExistence(timeout: 5))
+        app.buttons.containing(.staticText, identifier: "Second page").firstMatch.tap()
+        XCTAssertTrue(glance.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testPromotionConsentExpiresAfterSameDocumentURLRoundTrip() throws {
+        var workspace = Workspace()
+        let profile = AvenProfile(name: "Studio")
+        workspace.profiles.append(profile)
+        workspace.spaces.append(AvenSpace(name: "Studio", profileID: profile.id))
+        let app = try launch(workspace, incoming: "auxiliary-history.html")
+        let glance = app.navigationBars["Glance"]
+        XCTAssertTrue(glance.waitForExistence(timeout: 40))
+        let schedule = app.webViews.buttons["Schedule same-page navigation"]
+        XCTAssertTrue(schedule.waitForExistence(timeout: 10))
+        schedule.tap()
+        tap("Open Glance in Space", in: app)
+        tap("Studio", in: app)
+        let confirm = app.alerts.firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        let returned = app.webViews.staticTexts["Returned to the original address"]
+        XCTAssertFalse(returned.exists)
+        XCTAssertTrue(returned.waitForExistence(timeout: 20))
+        confirm.buttons["Open in Space"].tap()
+        XCTAssertTrue(app.buttons["Dismiss Message"].waitForExistence(timeout: 5))
+        XCTAssertTrue(glance.exists)
+        XCTAssertTrue(returned.exists)
+    }
+
+    @MainActor
+    func testIncomingLinkKeepsPrivateTabsAndHiddenRegularGlance() throws {
+        let app = try launch(
+            Workspace(), incoming: "second.html", privateIncoming: ["first.html", "first.html"])
+        let glance = app.navigationBars["Glance"]
+        XCTAssertTrue(glance.waitForExistence(timeout: 40))
+        let glanceNote = app.webViews.textFields["Second pane note"].firstMatch
+        XCTAssertTrue(glanceNote.waitForExistence(timeout: 10))
+        glanceNote.tap()
+        glanceNote.typeText("Keep my regular Glance")
+        glance.buttons["Done"].tap()
+
+        tap("Page Actions", in: app)
+        tap("Private Browsing", in: app)
+        open("auxiliary.html", app: app)
+        let privateNote = app.webViews.textFields["Source note"].firstMatch
+        XCTAssertTrue(privateNote.waitForExistence(timeout: 10))
+        privateNote.tap()
+        privateNote.typeText("Keep my private draft")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        let prompt = app.alerts["Open Link in Private Browsing?"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        prompt.buttons["Cancel"].tap()
+        XCTAssertEqual(privateNote.value as? String, "Keep my private draft")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        prompt.buttons["Open in Private Browsing"].tap()
+        XCTAssertTrue(app.webViews.links["Second fixture page"].waitForExistence(timeout: 10))
+        XCTAssertFalse(glance.exists)
+        let privateTab = app.buttons["Auxiliary links"].firstMatch
+        if !privateTab.waitForExistence(timeout: 4) { tap("Sidebar", in: app) }
+        XCTAssertTrue(privateTab.waitForExistence(timeout: 5))
+        privateTab.tap()
+        if app.buttons["Close Sidebar"].isHittable { tap("Close Sidebar", in: app) }
+        XCTAssertTrue(privateNote.waitForExistence(timeout: 5))
+        XCTAssertEqual(privateNote.value as? String, "Keep my private draft")
+
+        tap("Page Actions", in: app)
+        tap("Exit Private Browsing", in: app)
+        XCTAssertFalse(glance.exists)
+        tap("Page Actions", in: app)
+        tap("Glances", in: app)
+        XCTAssertTrue(app.navigationBars["Glances"].waitForExistence(timeout: 5))
+        app.buttons.containing(.staticText, identifier: "Second page").firstMatch.tap()
+        XCTAssertTrue(glance.waitForExistence(timeout: 5))
+        XCTAssertEqual(glanceNote.value as? String, "Keep my regular Glance")
+    }
+
+    @MainActor
+    func testPinnedNewPagePreviewsButExplicitOpenUsesATab() throws {
+        var workspace = Workspace()
+        var pin = AvenTab(
+            url: try XCTUnwrap(URL(string: "http://127.0.0.1:8769/auxiliary.html")),
+            title: "Auxiliary links", pinned: true)
+        pin.pinnedURL = pin.url
+        workspace.spaces[0].tabs = [pin]
+        workspace.spaces[0].selectedTabID = pin.id
+        let app = try launch(workspace)
+        let popup = app.webViews.links["Open first in a new page"]
+        XCTAssertTrue(popup.waitForExistence(timeout: 40))
+        popup.tap()
+        let preview = app.navigationBars["Quick View"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        preview.buttons["Close"].tap()
+        XCTAssertTrue(popup.waitForExistence(timeout: 5))
+        popup.press(forDuration: 0.8)
+        tap("Open Link in New Tab", in: app)
+        XCTAssertTrue(app.webViews.links["Second fixture page"].waitForExistence(timeout: 10))
+        XCTAssertFalse(preview.exists)
+    }
+
+    @MainActor
+    func testSystemDeliveryHandlerRoutesTrafficBeforeGlanceFallback() throws {
+        var workspace = Workspace()
+        let target = AvenSpace(name: "Work", profileID: workspace.spaces[0].profileID)
+        workspace.spaces.append(target)
+        var preferences = BrowserPreferences()
+        preferences.externalLinksInGlance = true
+        preferences.trafficRules = [TrafficRule(pattern: "/second.html", spaceID: target.id)]
+        workspace.preferences = preferences
+
+        let ruled = try launch(workspace, incoming: "second.html")
+        XCTAssertTrue(ruled.webViews.staticTexts["Second page"].waitForExistence(timeout: 40))
+        XCTAssertFalse(ruled.navigationBars["Glance"].exists)
+        if !ruled.buttons["Spaces"].isHittable { tap("Sidebar", in: ruled) }
+        XCTAssertTrue(ruled.buttons["Space Work"].isSelected)
+        ruled.terminate()
+
+        let fallback = try launch(workspace, incoming: "first.html")
+        XCTAssertTrue(fallback.navigationBars["Glance"].waitForExistence(timeout: 40))
+        XCTAssertTrue(fallback.webViews.links["Second fixture page"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    private func launch(
+        _ workspace: Workspace, incoming: String? = nil, failSettingsSave: Bool = false, privateIncoming: [String] = []
+    ) throws -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
+        if let incoming {
+            app.launchEnvironment["AVEN_UI_TEST_INCOMING_URL"] = "http://127.0.0.1:8769/\(incoming)"
+        }
+        if failSettingsSave { app.launchEnvironment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] = "1" }
+        if !privateIncoming.isEmpty {
+            app.launchEnvironment["AVEN_UI_TEST_PRIVATE_INCOMING_URLS"] = privateIncoming.map {
+                "http://127.0.0.1:8769/\($0)"
+            }.joined(separator: "\n")
+        }
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func launch() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func open(_ path: String, app: XCUIApplication) {
+        tap("browser-address", in: app)
+        let input = app.textFields["address-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("http://127.0.0.1:8769/\(path)")
+        tap("Submit Address", in: app)
+    }
+
+    @MainActor
+    private func tap(_ title: String, in app: XCUIApplication) {
+        let button = app.buttons[title].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "Expected \(title)")
+        button.tap()
+    }
+}

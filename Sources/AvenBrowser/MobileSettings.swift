@@ -40,6 +40,8 @@
                 List {
                     NavigationLink(value: SettingsSection.general) { Label("General", systemImage: "gearshape") }
                         .accessibilityIdentifier("settings-general")
+                    NavigationLink(value: SettingsSection.links) { Label("Links", systemImage: "link") }
+                        .accessibilityIdentifier("settings-links")
                     NavigationLink(value: SettingsSection.profiles) {
                         Label("Profiles", systemImage: "person.crop.circle")
                     }
@@ -53,6 +55,8 @@
                     case .general:
                         MobileGeneralSettings(store: store, dockAvailable: dockAvailable)
                             .toolbar { closeButton }
+                    case .links:
+                        MobileLinkSettings(store: store).toolbar { closeButton }
                     case .profiles:
                         MobileProfileSettings(store: store, profileID: profile)
                             .toolbar { closeButton }

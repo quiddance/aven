@@ -17,6 +17,11 @@
         @AccessibilityFocusState private var drawerFocus: DrawerFocus?
         @State private var command: Command?
         @State private var library: Library?
+        @State private var glancesPresented = false
+        #if DEBUG
+            @State private var sentTestIncomingURL = false
+            @State private var sentTestPrivateIncomingLinks = 0
+        #endif
         @State private var migrationPresented = false
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @Environment(\.colorScheme) private var systemScheme
@@ -97,8 +102,12 @@
             compactSidebar || command != nil || library != nil || workspacePanel != nil || article != nil
                 || migrationPresented || store.dialog != nil || store.pendingWorkspaceChange != nil
                 || store.error != nil || connectionDetails || exportingPage
-                || store.selectedPage?.mediaPermission != nil
+                || store.selectedPage?.mediaPermission != nil || store.auxiliary != nil || glancesPresented
         }
+        private var canAskToOpenPrivateLink: Bool {
+            scenePhase == .active && !showsPresentation
+        }
+
         private var pageHost: String? { ScrollChromePolicy.displayHost(for: store.selectedTab?.url) }
         private var pageInsecure: Bool {
             store.selectedPage?.connection.insecure ?? (store.selectedTab?.url.scheme?.lowercased() == "http")
@@ -131,6 +140,22 @@
                         .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel != nil))
                 }
                 .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel == nil))
+                .background {
+                    if canAskToOpenPrivateLink, let request = store.privateIncomingLink {
+                        Color.clear.alert(
+                            "Open Link in Private Browsing?",
+                            isPresented: Binding(
+                                get: { store.privateIncomingLink?.id == request.id },
+                                set: { if !$0 { store.resolvePrivateIncomingLink(request, open: false) } })
+                        ) {
+                            Button("Cancel", role: .cancel) { store.resolvePrivateIncomingLink(request, open: false) }
+                            Button("Open in Private Browsing") { store.resolvePrivateIncomingLink(request, open: true) }
+                        } message: {
+                            let host = request.url.host() ?? "this link"
+                            Text("Open \(host) in a new private tab. Your current tabs will stay open.")
+                        }
+                    }
+                }
                 .alert(
                     "Aven",
                     isPresented: Binding(
@@ -144,7 +169,8 @@
                 }
                 .background {
                     if !compactSidebar, command == nil, library == nil, workspacePanel == nil, article == nil,
-                        !migrationPresented, !connectionDetails, !exportingPage,
+                        !migrationPresented, !connectionDetails, !exportingPage, store.auxiliary == nil,
+                        !glancesPresented,
                         store.error == nil, store.pendingWorkspaceChange == nil, scenePhase == .active
                     {
                         if let page = store.selectedPage, let permission = page.mediaPermission {
@@ -158,8 +184,55 @@
                 }
         }
 
+        private func openIncomingURL(_ url: URL) {
+            guard WebsiteProfile.host(of: url) != nil else { return }
+            if store.isPrivate {
+                store.openExternal(url)
+                return
+            }
+            setCompactSidebar(false)
+            command = nil
+            library = nil
+            workspacePanel = nil
+            glancesPresented = false
+            store.openExternal(url)
+        }
+
+        #if DEBUG
+            private func openTestIncomingURL() {
+                let environment = ProcessInfo.processInfo.environment
+                guard !sentTestIncomingURL,
+                    environment["AVEN_UI_TEST_WORKSPACE"].flatMap(UUID.init(uuidString:)) != nil,
+                    let link = environment["AVEN_UI_TEST_INCOMING_URL"].flatMap(URL.init(string:))
+                else { return }
+                sentTestIncomingURL = true
+                openIncomingURL(link)
+            }
+
+            private func openTestPrivateIncomingURL() {
+                let environment = ProcessInfo.processInfo.environment
+                guard store.isPrivate,
+                    environment["AVEN_UI_TEST_WORKSPACE"].flatMap(UUID.init(uuidString:)) != nil,
+                    let incoming = environment["AVEN_UI_TEST_PRIVATE_INCOMING_URLS"]
+                else { return }
+                let links = incoming.components(separatedBy: "\n").compactMap(URL.init(string:))
+                guard links.indices.contains(sentTestPrivateIncomingLinks) else { return }
+                let link = links[sentTestPrivateIncomingLinks]
+                sentTestPrivateIncomingLinks += 1
+                openIncomingURL(link)
+            }
+        #endif
+
         private var browserSheets: some View {
             browserChrome
+                .onOpenURL(perform: openIncomingURL)
+                #if DEBUG
+                    .task { openTestIncomingURL() }
+                    .onChange(of: scenePhase) { _, phase in
+                        if phase == .active { openTestPrivateIncomingURL() }
+                    }
+                #endif
+                .modifier(AuxiliaryBrowserSheets(store: store, showsGlances: $glancesPresented))
                 .sheet(item: $command) { item in
                     CommandBar(
                         context: .init(
@@ -248,6 +321,11 @@
             .accessibilityHidden(true)
         }
 
+        private func reloadPage() {
+            guard let view = store.selectedPage?.view else { return }
+            if view.isLoading { view.stopLoading() } else if !store.blockingPending { view.reload() }
+        }
+
         private var browserViewport: some View {
             BrowserSurface(sidebarPosition: showDock ? dockPosition : nil, spacing: 6) {
                 TouchSpaceBackdrop(
@@ -271,6 +349,13 @@
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity)
                             .modifier(MobileWindowControlClearance(enabled: isCompact || showDock))
+                            .background { pageHeaderMaterial }
+                    }
+                    if let failure = store.blockingFailure {
+                        Label(failure, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .frame(maxWidth: .infinity)
+                            .padding(6)
                             .background { pageHeaderMaterial }
                     }
                     content
@@ -315,7 +400,10 @@
         private func archiveInactiveTabs() async {
             guard scenePhase == ScenePhase.active else { return }
             while !Task.isCancelled {
-                if !showsPresentation && drag.session == nil { store.archiveInactiveTabs() }
+                if !showsPresentation && drag.session == nil {
+                    store.archiveInactiveTabs()
+                    store.archiveInactiveGlances()
+                }
                 do { try await Task.sleep(for: .seconds(60)) } catch { break }
             }
         }
@@ -359,10 +447,7 @@
                         state: store.pageState, engineHasPage: store.selectedPage != nil,
                         back: { store.selectedPage?.view.goBack() },
                         forward: { store.selectedPage?.view.goForward() },
-                        reload: {
-                            guard let view = store.selectedPage?.view else { return }
-                            if view.isLoading { view.stopLoading() } else { view.reload() }
-                        })
+                        reload: reloadPage)
                     if wrapAddress { Spacer(minLength: 0) } else { address }
                     pageActions
                 }
@@ -409,6 +494,7 @@
                         .keyboardShortcut(",")
                         .accessibilityIdentifier("browser-settings")
                     Button("Search Settings", systemImage: "magnifyingglass") { showLibrary(.searchSettings) }
+                    glanceActions
                     Button("Workspace Data", systemImage: "externaldrive") {
                         afterClosingSidebar { migrationPresented = true }
                     }
@@ -420,6 +506,15 @@
                 Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
             }
             .accessibilityLabel("Page Actions")
+        }
+
+        @ViewBuilder private var glanceActions: some View {
+            Button("New Glance", systemImage: "rectangle.on.rectangle") {
+                afterClosingSidebar { store.openAuxiliary(mode: .glance) }
+            }.keyboardShortcut("n", modifiers: [.command, .option])
+            Button("Glances", systemImage: "rectangle.stack") {
+                afterClosingSidebar { glancesPresented = true }
+            }
         }
 
         @ViewBuilder private func documentActions(_ page: WebKitPage) -> some View {
@@ -479,6 +574,8 @@
             if !store.isPrivate {
                 Button("History") { showLibrary(.history) }.keyboardShortcut("y")
                 Button("Settings") { showLibrary(.settings) }.keyboardShortcut(",")
+                Button("New Glance") { store.openAuxiliary(mode: .glance) }
+                    .keyboardShortcut("n", modifiers: [.command, .option])
             }
             if store.selectedPage != nil {
                 Button("Find in Page", action: findInSelectedPage).keyboardShortcut("f")
@@ -739,7 +836,10 @@
                     isCompact
                     ? SplitLayout.automatic(tileCount: ids.count, viewport: bounds.size) : store.space.splitLayout
                 ZStack(alignment: .topLeading) {
-                    if ids.isEmpty {
+                    if store.blockingPending && store.selectedPage == nil && !ids.isEmpty {
+                        ProgressView("Preparing content blocking…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if ids.isEmpty {
                         BrowserEmptyPage(isPrivate: store.isPrivate) { present(.new) }
                     } else {
                         BrowserPageGrid(order: ids, layout: ids.count > 1 ? layout : nil, bounds: bounds) { id, _ in
@@ -847,7 +947,7 @@
         }
     }
 
-    private struct MobilePageView: UIViewRepresentable {
+    struct MobilePageView: UIViewRepresentable {
         let view: WKWebView
         let hidesAccessibility: Bool
         let chromeVisibility: ((Bool) -> Void)?

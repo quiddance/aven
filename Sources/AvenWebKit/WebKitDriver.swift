@@ -60,6 +60,11 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     package var openTab: ((URL) -> Void)?
     package var route: ((URL, Bool) -> Bool)?
     package var dialog: ((WebKitDialog) -> Void)?
+    #if os(iOS)
+        package var linkPreview: ((URL, LinkPresentation) -> Void)?
+        package var linkPresentation: ((URL, Bool, Bool, Bool) -> LinkPresentation?)?
+        package var allowsGlance: (() -> Bool)?
+    #endif
 
     private let downloads: WebKitDownloads
     private var observations: [NSKeyValueObservation] = []
@@ -179,14 +184,75 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         } else if action.targetFrame == nil {
             decisionHandler(.cancel)
             if action.navigationType == .linkActivated, action.request.httpMethod == "GET" {
+                #if os(iOS)
+                    if let mode = previewMode(for: action, opensNewPage: true) {
+                        linkPreview?(url, mode)
+                        return
+                    }
+                #endif
                 openTab?(url)
             }
-        } else if route?(url, action.request.httpMethod == "GET") == true {
-            decisionHandler(.cancel)
         } else {
-            decisionHandler(action.shouldPerformDownload ? .download : .allow)
+            #if os(iOS)
+                if action.navigationType == .linkActivated, action.request.httpMethod == "GET",
+                    let mode = previewMode(for: action, opensNewPage: false)
+                {
+                    decisionHandler(.cancel)
+                    linkPreview?(url, mode)
+                    return
+                }
+            #endif
+            if route?(url, action.request.httpMethod == "GET") == true {
+                decisionHandler(.cancel)
+            } else {
+                decisionHandler(action.shouldPerformDownload ? .download : .allow)
+            }
         }
     }
+
+    #if os(iOS)
+        private func previewMode(for action: WKNavigationAction, opensNewPage: Bool) -> LinkPresentation? {
+            guard !action.shouldPerformDownload, let url = action.request.url, linkPreview != nil else { return nil }
+            if #available(iOS 18.4, *) {
+                let modifiers = action.modifierFlags.intersection([.alternate, .command, .control, .shift])
+                if modifiers.contains([.alternate, .command]), let mode = linkPresentation?(url, true, false, false) {
+                    return mode
+                }
+                return linkPresentation?(url, false, modifiers == .shift, opensNewPage && modifiers.isEmpty)
+            }
+            return linkPresentation?(url, false, false, opensNewPage)
+        }
+
+        package func webView(
+            _ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+            completionHandler: @escaping (UIContextMenuConfiguration?) -> Void
+        ) {
+            guard let url = elementInfo.linkURL, WebsiteProfile.host(of: url) != nil, linkPreview != nil else {
+                completionHandler(
+                    UIContextMenuConfiguration(identifier: nil, previewProvider: nil, actionProvider: nil))
+                return
+            }
+            let glance = allowsGlance?() == true
+            let revision = documentRevision
+            completionHandler(
+                UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggested in
+                    func action(_ title: String, _ symbol: String, _ mode: LinkPresentation) -> UIAction {
+                        UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
+                            guard let self, documentRevision == revision else { return }
+                            linkPreview?(url, mode)
+                        }
+                    }
+                    var actions = [action("Quick View", "rectangle.inset.filled", .quickView)]
+                    if glance { actions.append(action("Open in Glance", "rectangle.on.rectangle", .glance)) }
+                    let openInTab = UIAction(title: "Open Link in New Tab", image: UIImage(systemName: "plus.square")) {
+                        [weak self] _ in
+                        guard let self, documentRevision == revision else { return }
+                        openTab?(url)
+                    }
+                    return UIMenu(children: suggested + [openInTab] + actions)
+                })
+        }
+    #endif
 
     package func webView(
         _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,

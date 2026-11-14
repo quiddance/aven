@@ -1,0 +1,20 @@
+<!doctype html>
+<title>Auxiliary history</title>
+<meta name="viewport" content="width=device-width">
+<h1>Auxiliary history</h1>
+<button id="change">Schedule same-page navigation</button>
+<p id="status" role="status">Ready</p>
+<script>
+  const original = location.href;
+  const status = document.getElementById('status');
+  document.getElementById('change').addEventListener('click', () => {
+    status.textContent = 'Navigation pending';
+    setTimeout(() => {
+      history.pushState(null, '', '#changed');
+      setTimeout(() => {
+        history.replaceState(null, '', original);
+        status.textContent = 'Returned to the original address';
+      }, 500);
+    }, 7000);
+  });
+</script>
