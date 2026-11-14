@@ -1994,6 +1994,99 @@ def exercise_website_live_route(
     ]
 
 
+def exercise_title_bar(driver):
+    driver.launch(driver.origin + "/gs")
+    driver.present("Aven Glance Source", "document web")
+    driver.click("Set parent draft", "button")
+    draft = "Glance parent draft"
+    kept = "kept in parent"
+    driver.wait(lambda: driver.text(draft) == kept, "the populated browser draft")
+    address = "Not secure, 127.0.0.1"
+    new_tab = "New Tab Ctrl+T"
+    new_window = "New Window Ctrl+N"
+
+    def bounds(name, role="button"):
+        return driver.present(name, role).get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+
+    def menu(label="Hide Sidebar", *, capture=None):
+        controls = [bounds(name) for name in ("Aven Menu", label, "Back", "Forward", "Reload", address, "Close window")]
+        if not all(
+            left.x + left.width <= right.x and left.width > 0
+            for left, right in zip(controls[:-1], controls[1:], strict=True)
+        ):
+            raise RuntimeError("The title-bar controls overlap or do not follow the browsing order")
+        if bounds("Aven Glance Source", "document web").y < controls[0].y + controls[0].height:
+            raise RuntimeError("The live Chromium page overlaps the title bar")
+        driver.wait_for_active_window()
+        driver.click("Aven Menu", "button")
+        if capture:
+            driver.capture(capture)
+        for name in (
+            new_tab,
+            new_window,
+            "New Private Window Ctrl+Shift+N",
+            "New Glance Alt+Ctrl+N",
+            "Spaces",
+            "Tabs",
+            "Settings… Ctrl+Comma",
+            "Close Window",
+        ):
+            driver.present(name, "menu item")
+
+    menu(capture="title-bar-menu")
+
+    def dismiss_menu():
+        # Views puts its popup in an unnamed native menu frame while it owns
+        # keyboard input. Verify the exact test-owned popup before sending keys.
+        driver.present(new_window, "menu item")
+        driver.input("key", "Escape")
+        driver.wait(lambda: not driver.find(new_window, "menu item"), "Escape to dismiss the native menu")
+        driver.wait_for_active_window()
+
+    driver.input("key", "Down")
+    dismiss_menu()
+    driver.wait(lambda: driver.text(draft) == kept, "the retained draft after dismissing the menu")
+    driver.click("Aven Menu", "button")
+    driver.click(new_tab, "menu item")
+    driver.present("Search or Enter URL", "entry")
+    driver.key("Escape")
+    driver.click("Hide Sidebar", "button")
+    menu("Show Sidebar", capture="title-bar-hidden")
+    dismiss_menu()
+    driver.click("Show Sidebar", "button")
+    driver.shortcut("s", "ctrl", "shift")
+    driver.wait(
+        lambda: bounds("Personal, current Space").x > bounds(address).x,
+        "the sidebar to move to the right",
+    )
+    menu()
+    dismiss_menu()
+    driver.capture("title-bar-right")
+    if driver.text(draft) != kept or driver.visited.count("/gs") != 1:
+        raise RuntimeError("Title bar actions lost the live draft or reloaded its page")
+
+    driver.create("Space", "Research")
+    driver.click("Aven Menu", "button")
+    driver.click("Spaces", "menu item")
+    driver.click("Personal", "check menu item")
+    driver.present("Personal, current Space", "button")
+    driver.present("Aven Glance Source", "document web")
+    driver.open("/notes", "Aven Notes Fixture")
+    driver.click("Aven Menu", "button")
+    driver.click("Tabs", "menu item")
+    driver.click("Aven Glance Source", "check menu item")
+    driver.present("Aven Glance Source", "document web")
+    if driver.text(draft) != kept or driver.visited.count("/gs") != 1:
+        raise RuntimeError("Menu selection replaced the original live Chromium page")
+    driver.close()
+    return [
+        "title-bar-layout-and-native-menu",
+        "title-bar-keyboard-dismiss-and-real-new-tab",
+        "title-bar-both-docks-and-hidden-preserve-live-page",
+        "title-bar-space-and-tab-submenus-retain-chromium-page",
+    ]
+
+
 def exercise_glance(driver):
     browser = "Aven"
     glance = "Glance — Aven"
@@ -2508,6 +2601,7 @@ def main():
     mode.add_argument("--settings", action="store_true")
     mode.add_argument("--website-profiles", action="store_true")
     mode.add_argument("--website-profile-routing", action="store_true")
+    mode.add_argument("--title-bar", action="store_true")
     mode.add_argument("--glance", action="store_true")
     mode.add_argument("--archive", action="store_true")
     mode.add_argument("--regular-windows", action="store_true")
@@ -2563,6 +2657,7 @@ def main():
                             lambda driver: exercise_website_profiles(driver, server=server),
                         ),
                         (options.glance, exercise_glance),
+                        (options.title_bar, exercise_title_bar),
                         (options.archive, lambda driver: exercise_archive(driver, server)),
                         (options.regular_windows, exercise_regular_windows),
                         (options.private_window, exercise_private_window),

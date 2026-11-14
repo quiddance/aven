@@ -37,7 +37,7 @@ inline void StyleButton(CefRefPtr<CefLabelButton> button,
 // Chromium page.
 class PageHost {
  public:
-  void Mount(CefRefPtr<CefWindow> window,
+  void Mount(CefRefPtr<CefPanel> container,
              CefRefPtr<CefPanelDelegate> layout_delegate,
              int pages_id) {
     view_ = CefPanel::CreatePanel(nullptr);
@@ -50,7 +50,7 @@ class PageHost {
       edge->SetVisible(false);
       pages_->AddChildView(edge);
     }
-    window->AddChildView(view_);
+    container->AddChildView(view_);
   }
 
   CefRefPtr<CefPanel> view() const { return view_; }

@@ -50,6 +50,7 @@
 #include "include/views/cef_window.h"
 #include "include/views/cef_window_delegate.h"
 #include "include/wrapper/cef_closure_task.h"
+#include "aven_menu_mark.h"
 #include "aven_store.h"
 #include "aven_view.h"
 #include "browser_callback_hosts.h"
@@ -98,6 +99,11 @@ using aven::desktop::WorkspaceRowKind;
 
 constexpr int kWindowControlsWidth = 84;
 constexpr int kSidebarButtonWidth = 28;
+constexpr int kBrowserToolbarHeight = 40;
+constexpr int kAppMenuCommandBase = 500000;
+#ifdef AVEN_CORE_BRIDGE
+constexpr int kAppMenuSelectionBase = 501000;
+#endif
 constexpr int kSidebarInset = 6;
 constexpr int kCloseTabWidth = 24;
 constexpr int kTabRowGap = 2;
@@ -235,6 +241,23 @@ std::string NewPageInstanceID() {
 }
 #endif
 
+CefRefPtr<CefImage> AvenMenuMark(cef_color_t color) {
+  constexpr int size = aven::desktop::kAvenMenuMarkSize;
+  auto image = CefImage::CreateImage();
+  std::array<uint8_t, size * size * 4> pixels{};
+  for (size_t index = 0; index < aven::desktop::kAvenMenuMarkAlpha.size();
+       ++index) {
+    auto* pixel = &pixels[index * 4];
+    pixel[0] = CefColorGetR(color);
+    pixel[1] = CefColorGetG(color);
+    pixel[2] = CefColorGetB(color);
+    pixel[3] = aven::desktop::kAvenMenuMarkAlpha[index];
+  }
+  image->AddBitmap(1.0f, size, size, CEF_COLOR_TYPE_RGBA_8888,
+                   CEF_ALPHA_TYPE_POSTMULTIPLIED, pixels.data(), pixels.size());
+  return image;
+}
+
 CefRefPtr<CefImage> GlobeIcon(cef_color_t color, int size_dip = 28) {
   constexpr double kDrawingSize = 28;
   auto image = CefImage::CreateImage();
@@ -323,7 +346,8 @@ enum Action {
   kEmptyGlobe,
   kSidebarHeader,
   kWindowControls,
-  kAddressGap,
+  kBrowserToolbar,
+  kAppMenu,
   kCommandPanel,
   kUnloadPanel,
   kUnloadMessage,
@@ -587,6 +611,7 @@ class BrowserProcess final : public CefClient,
   void PrepareGlanceContext(const std::string& id,
                             GlanceWindow::ReadyContext ready);
   void CompleteGlanceContext(const std::string& id);
+  const char* PrivateBrowsingUnavailableReason(const AvenWindow& source) const;
   void OpenPrivate(AvenWindow& source);
   void WindowCreated(AvenWindow& host);
   void WindowDestroyed(AvenWindow& host);
@@ -619,12 +644,8 @@ class BrowserProcess final : public CefClient,
 
 class AvenWindow : public CefWindowDelegate,
                    public CefButtonDelegate,
-                   public CefTextfieldDelegate
-#ifdef AVEN_CORE_BRIDGE
-    ,
-                   public CefMenuModelDelegate
-#endif
-{
+                   public CefTextfieldDelegate,
+                   public CefMenuModelDelegate {
  public:
   AvenWindow(std::string first_url, CefRefPtr<BrowserProcess> process)
       : process_(std::move(process)),
@@ -662,12 +683,12 @@ class AvenWindow : public CefWindowDelegate,
                 appearance::kInitialWindowHeight};
       case kSidebarHeader:
         return {1, appearance::kSidebarHeaderHeight};
+      case kBrowserToolbar:
+        return {1, kBrowserToolbarHeight};
       case kSidebarPanel:
         return {sidebar_width_, 1};
       case kWindowControls:
         return {kWindowControlsWidth, appearance::kSidebarHeaderButtonSize};
-      case kAddressGap:
-        return {1, 12};
       case kEmptyControls:
         return {270, 116};
       case kEmptyGlobe:
@@ -787,11 +808,16 @@ class AvenWindow : public CefWindowDelegate,
 #else
     window_->SetTitle("Aven");
 #endif
-    auto window_layout =
-        Box(window_, true, {}, appearance::kSidebarDividerWidth);
+    auto window_layout = Box(window_, false, {}, 0);
+    BuildBrowserToolbar();
+    browser_body_ = CefPanel::CreatePanel(nullptr);
+    window_->AddChildView(browser_body_);
+    window_layout->SetFlexForView(browser_body_, 1);
+    auto body_layout =
+        Box(browser_body_, true, {}, appearance::kSidebarDividerWidth);
     BuildSidebar();
-    page_.Mount(window_, this, kPageLayer);
-    window_layout->SetFlexForView(page_.view(), 1);
+    page_.Mount(browser_body_, this, kPageLayer);
+    body_layout->SetFlexForView(page_.view(), 1);
     BuildEmptyPage();
     BuildDownloads();
     BuildFindBar();
@@ -924,8 +950,10 @@ class AvenWindow : public CefWindowDelegate,
       settings->CloseForParent();
 #endif
     window_ = nullptr;
-    sidebar_ = sidebar_header_ = navigation_ = tab_list_ = nullptr;
-    controls_ = address_gap_ = empty_page_ = empty_controls_ = nullptr;
+    browser_toolbar_ = browser_body_ = sidebar_ = tab_list_ = nullptr;
+    controls_ = empty_page_ = empty_controls_ = nullptr;
+    app_menu_ = nullptr;
+    app_menu_focus_ = nullptr;
     command_ = {};
     unload_prompt_ = {};
     unload_callback_ = nullptr;
@@ -946,6 +974,7 @@ class AvenWindow : public CefWindowDelegate,
     workspace_status_ = nullptr;
     workspace_actions_.clear();
     workspace_menu_actions_.clear();
+    app_menu_selections_.clear();
     command_session_.reset();
     split_placeholder_ = nullptr;
     command_rows_.clear();
@@ -1607,6 +1636,10 @@ class AvenWindow : public CefWindowDelegate,
   }
 
   void OnButtonPressed(CefRefPtr<CefButton> button) override {
+    if (button->GetID() == kAppMenu) {
+      ShowAppMenu();
+      return;
+    }
 #ifdef AVEN_CORE_BRIDGE
     if (button->GetID() == kQuickViewPromote) {
       Run(kQuickViewPromote);
@@ -1989,10 +2022,28 @@ class AvenWindow : public CefWindowDelegate,
   };
 #endif
 
-#ifdef AVEN_CORE_BRIDGE
   void ExecuteCommand(CefRefPtr<CefMenuModel>,
                       int command,
                       cef_event_flags_t) override {
+    if (command >= kAppMenuCommandBase) {
+      app_menu_focus_ = nullptr;
+#ifdef AVEN_CORE_BRIDGE
+      if (command >= kAppMenuSelectionBase) {
+        const auto found = app_menu_selections_.find(command);
+        if (found != app_menu_selections_.end()) {
+          CefPostTask(TID_UI, base::BindOnce(&AvenWindow::RunWorkspaceAction,
+                                             CefRefPtr<AvenWindow>(this),
+                                             found->second, nullptr));
+        }
+        return;
+      }
+#endif
+      const int action = command - kAppMenuCommandBase;
+      CefPostTask(TID_UI, base::BindOnce(&AvenWindow::Run,
+                                         CefRefPtr<AvenWindow>(this), action));
+      return;
+    }
+#ifdef AVEN_CORE_BRIDGE
     const auto found = workspace_menu_actions_.find(command);
     if (found != workspace_menu_actions_.end()) {
       const auto action = found->second;
@@ -2003,8 +2054,32 @@ class AvenWindow : public CefWindowDelegate,
                               },
                               CefRefPtr<AvenWindow>(this), action));
     }
-  }
 #endif
+  }
+
+  void MenuClosed(CefRefPtr<CefMenuModel> menu) override {
+    if (menu->GetIndexOf(kAppMenuCommandBase + kNew) < 0)
+      return;
+    app_menu_open_ = false;
+    auto focus = std::exchange(app_menu_focus_, nullptr);
+    CefPostTask(
+        TID_UI,
+        base::BindOnce(
+            [](CefRefPtr<AvenWindow> owner, CefRefPtr<CefView> previous) {
+              if (!owner->window_)
+                return;
+              owner->Update();
+              if (!owner->AppMenuAvailable() || !owner->window_->IsActive())
+                return;
+              if (previous && previous->IsAttached() && previous->IsDrawn() &&
+                  previous->IsEnabled()) {
+                previous->RequestFocus();
+              } else if (previous) {
+                owner->FocusPage();
+              }
+            },
+            CefRefPtr<AvenWindow>(this), std::move(focus)));
+  }
 
  private:
   struct UnloadPrompt {
@@ -2112,50 +2187,117 @@ class AvenWindow : public CefWindowDelegate,
     return button;
   }
 
-  void BuildSidebar() {
-    sidebar_ = CefPanel::CreatePanel(this);
-    sidebar_->SetID(kSidebarPanel);
-    auto sidebar_layout = Box(
-        sidebar_, false,
-        {appearance::kSidebarHeaderTopInset, kSidebarInset, 12, kSidebarInset},
-        0);
-    sidebar_header_ = CefPanel::CreatePanel(this);
-    sidebar_header_->SetID(kSidebarHeader);
-    auto header_layout =
-        Box(sidebar_header_, true, {}, 6, CEF_AXIS_ALIGNMENT_START,
-            CEF_AXIS_ALIGNMENT_CENTER);
-    BuildWindowControls();
-    sidebar_header_->AddChildView(controls_);
-    toggle_sidebar_ = Button(sidebar_header_, kToggleSidebar, "▥");
-    toggle_sidebar_->SetAccessibleName("Show or Hide Sidebar");
-    toggle_sidebar_->SetTooltipText("Show or Hide Sidebar (Ctrl+S)");
+  bool AppMenuAvailable() const {
+    if (!window_ || closing_ || unload_callback_ || LibraryOpen() ||
+        store_.command_bar_presented() || app_menu_open_)
+      return false;
 #ifdef AVEN_CORE_BRIDGE
-    toggle_sidebar_->SetEnabled(!child_);
+    if (process_->IsHiddenPrimary(*this) ||
+        (workspace_ && (!quick_view_.id.empty() || recent_tabs_.session ||
+                        (workspace_editor_.overlay &&
+                         workspace_editor_.overlay->IsVisible()))))
+      return false;
 #endif
-    navigation_ = CefPanel::CreatePanel(nullptr);
-    Box(navigation_, true, {}, 6, CEF_AXIS_ALIGNMENT_END,
-        CEF_AXIS_ALIGNMENT_CENTER);
-    sidebar_header_->AddChildView(navigation_);
-    header_layout->SetFlexForView(navigation_, 1);
-    sidebar_->AddChildView(sidebar_header_);
-    back_ = Button(navigation_, kBack, "←");
+    return true;
+  }
+
+  void ShowAppMenu() {
+    if (!AppMenuAvailable())
+      return;
+    auto menu = CefMenuModel::CreateMenuModel(this);
+    const auto add = [&](int action, const char* label, int key = 0,
+                         bool shift = false, bool alt = false) {
+      const int id = kAppMenuCommandBase + action;
+      menu->AddItem(id, label);
+      if (key)
+        menu->SetAccelerator(id, key, shift, true, alt);
+    };
+    add(kNew, "New Tab", 'T');
+#ifdef AVEN_CORE_BRIDGE
+    if (workspace_) {
+      add(kNewWindow, "New Window", 'N');
+      if (!process_->PrivateBrowsingUnavailableReason(*this))
+        add(kNewPrivateWindow, "New Private Window", 'N', true);
+      add(kNewGlance, "New Glance", 'N', false, true);
+      app_menu_selections_.clear();
+      CefRefPtr<CefMenuModel> spaces;
+      CefRefPtr<CefMenuModel> tabs;
+      const auto* selected_space = workspace_sidebar_.selected_space();
+      for (const auto& row : workspace_sidebar_.rows) {
+        const bool space = row.kind == WorkspaceRowKind::kSpace;
+        const bool tab = row.kind == WorkspaceRowKind::kTab && selected_space &&
+                         row.container_id == selected_space->id &&
+                         !(row.flags & WorkspaceRow::kUnsupportedNavigation);
+        if (!space && !tab)
+          continue;
+        if (!spaces && !tabs)
+          menu->AddSeparator();
+        auto& section = space ? spaces : tabs;
+        if (!section)
+          section = menu->AddSubMenu(kAppMenuCommandBase - (space ? 1 : 2),
+                                     space ? "Spaces" : "Tabs");
+        const int id = kAppMenuSelectionBase +
+                       static_cast<int>(app_menu_selections_.size());
+        const auto type = space ? WorkspaceButtonType::kApply
+                                : WorkspaceButtonType::kSelectTab;
+        const auto action =
+            space ? WorkspaceAction::kSelectSpace : WorkspaceAction::kSelectTab;
+        app_menu_selections_.emplace(
+            id, WorkspaceButtonAction{type, action, row.id, {}});
+        section->AddCheckItem(id, row.title.empty() ? row.url : row.title);
+        section->SetChecked(id, row.selected());
+      }
+      menu->AddSeparator();
+      if (!child_)
+        add(kSettings, "Settings…", 188);
+    } else {
+      menu->AddSeparator();
+    }
+#else
+    menu->AddSeparator();
+#endif
+    add(kCloseWindow, "Close Window");
+    app_menu_focus_ = window_->GetFocusedView();
+    app_menu_open_ = true;
+    const auto bounds = app_menu_->GetBoundsInScreen();
+    window_->ShowMenu(menu, {bounds.x, bounds.y + bounds.height},
+                      CEF_MENU_ANCHOR_TOPLEFT);
+  }
+
+  void BuildBrowserToolbar() {
+    browser_toolbar_ = CefPanel::CreatePanel(this);
+    browser_toolbar_->SetID(kBrowserToolbar);
+    window_->AddChildView(browser_toolbar_);
+    app_menu_ = Button(browser_toolbar_, kAppMenu, "");
+    app_menu_->SetAccessibleName("Aven Menu");
+    app_menu_->SetTooltipText("Aven Menu");
+    toggle_sidebar_ = Button(browser_toolbar_, kToggleSidebar, "▥");
+    toggle_sidebar_->SetTooltipText("Show or Hide Sidebar (Ctrl+S)");
+    back_ = Button(browser_toolbar_, kBack, "←");
     back_->SetAccessibleName("Back");
     back_->SetTooltipText("Back");
-    forward_ = Button(navigation_, kForward, "→");
+    forward_ = Button(browser_toolbar_, kForward, "→");
     forward_->SetAccessibleName("Forward");
     forward_->SetTooltipText("Forward");
-    reload_ = Button(navigation_, kReload, "↻");
-    for (const auto& button : {back_, forward_, reload_, toggle_sidebar_}) {
+    reload_ = Button(browser_toolbar_, kReload, "↻");
+    for (const auto& button :
+         {app_menu_, toggle_sidebar_, back_, forward_, reload_}) {
+      button->SetInsets({});
       button->SetFontList("Sans, 16px");
       button->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
     }
-
-    location_ = Button(sidebar_, kLocation, kSearchOrEnterURL);
+    location_ = Button(browser_toolbar_, kLocation, kSearchOrEnterURL);
     location_->SetFontList("Sans, 13px");
     location_->SetInsets({0, 10, 0, 10});
-    address_gap_ = CefPanel::CreatePanel(this);
-    address_gap_->SetID(kAddressGap);
-    sidebar_->AddChildView(address_gap_);
+    BuildWindowControls();
+    browser_toolbar_->AddChildView(controls_);
+  }
+
+  void BuildSidebar() {
+    sidebar_ = CefPanel::CreatePanel(this);
+    sidebar_->SetID(kSidebarPanel);
+    auto sidebar_layout =
+        Box(sidebar_, false, {8, kSidebarInset, 12, kSidebarInset}, 0);
 #ifdef AVEN_CORE_BRIDGE
     if (workspace_) {
       workspace_sidebar_.essentials = CefPanel::CreatePanel(nullptr);
@@ -2218,7 +2360,7 @@ class AvenWindow : public CefWindowDelegate,
       downloads_view_.footer->SetInsets({});
     }
 #endif
-    window_->AddChildView(sidebar_);
+    browser_body_->AddChildView(sidebar_);
   }
 
   void BuildWindowControls() {
@@ -2233,6 +2375,7 @@ class AvenWindow : public CefWindowDelegate,
     window_close_->SetAccessibleName("Close window");
     window_close_->SetTooltipText("Close window");
     for (const auto& button : {minimize_, maximize_, window_close_}) {
+      button->SetInsets({});
       button->SetFontList("Sans, 16px");
       button->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
       button->SetMinimumSize(
@@ -2852,10 +2995,8 @@ class AvenWindow : public CefWindowDelegate,
       DismissFind(false);
     }
     downloads_view_.panel->SetVisible(open);
-    for (const auto& control : {location_, add_, toggle_sidebar_}) {
-      if (control)
-        control->SetEnabled(!open);
-    }
+    if (add_)
+      add_->SetEnabled(!open);
     scroll_->SetEnabled(!open);
     downloads_view_.footer->SetEnabled(!open);
 #ifdef AVEN_CORE_BRIDGE
@@ -2879,8 +3020,9 @@ class AvenWindow : public CefWindowDelegate,
     const int right = width - (left ? 0 : reserved_sidebar_width) - kPanelInset;
     const int panel_width =
         std::min(kPanelWidth, width - reserved_sidebar_width - 24);
-    find_bar_.overlay->SetBounds(
-        {right - panel_width, kPanelInset, panel_width, kPanelHeight});
+    find_bar_.overlay->SetBounds({right - panel_width,
+                                  kBrowserToolbarHeight + kPanelInset,
+                                  panel_width, kPanelHeight});
     LayoutFindContents(panel_width);
   }
 
@@ -5404,14 +5546,18 @@ class AvenWindow : public CefWindowDelegate,
                 background_.secondary);
     empty_globe_->SetImage(CEF_BUTTON_STATE_NORMAL,
                            GlobeIcon(background_.secondary));
-    for (const auto& panel : {sidebar_, sidebar_header_, navigation_, controls_,
-                              address_gap_, tab_list_})
+    for (const auto& panel : {sidebar_, tab_list_})
       panel->SetBackgroundColor(background_.sidebar);
+    for (const auto& panel : {browser_toolbar_, browser_body_, controls_})
+      panel->SetBackgroundColor(background_.window);
     scroll_->SetBackgroundColor(background_.sidebar);
-    for (const auto& button : {back_, forward_, reload_, toggle_sidebar_,
-                               minimize_, maximize_, window_close_})
-      StyleButton(button, background_.sidebar, background_.secondary,
-                  Blend(background_.sidebar, background_.foreground, 0.42));
+    for (const auto& button :
+         {app_menu_, back_, forward_, reload_, toggle_sidebar_, minimize_,
+          maximize_, window_close_})
+      StyleButton(button, background_.window, background_.foreground,
+                  Blend(background_.window, background_.foreground, 0.42));
+    app_menu_->SetImage(CEF_BUTTON_STATE_NORMAL,
+                        AvenMenuMark(background_.foreground));
     if (add_)
       StyleButton(add_, background_.sidebar, background_.secondary,
                   background_.secondary);
@@ -5535,6 +5681,46 @@ class AvenWindow : public CefWindowDelegate,
     view->RequestFocus();
   }
 
+  void LayoutBrowserToolbar(int width, int left_sidebar_width) {
+    constexpr int kInset = 6;
+    constexpr int kButton = kSidebarButtonWidth;
+    constexpr int kLogoWidth = 36;
+    constexpr int kGap = 8;
+    constexpr int kNavigationWidth = 3 * kButton;
+    constexpr int kCenterHeight = appearance::kAddressHeight;
+    const int caption_x = width - kWindowControlsWidth - kInset;
+    const int left_end = kInset + kLogoWidth + kButton;
+    const int navigation_x = std::clamp(
+        left_sidebar_width + kInset, left_end + kGap,
+        std::max(left_end + kGap, caption_x - kNavigationWidth - 144));
+    const int first_address_x = navigation_x + kNavigationWidth + kGap;
+    const int available = std::max(0, caption_x - kGap - first_address_x);
+    const int address_width = std::min(available, 440);
+    const int address_x = first_address_x + (available - address_width) / 2;
+    app_menu_->SetBounds({kInset, 6, kLogoWidth, kButton});
+    toggle_sidebar_->SetBounds({kInset + kLogoWidth, 6, kButton, kButton});
+    back_->SetBounds({navigation_x, 6, kButton, kButton});
+    forward_->SetBounds({navigation_x + kButton, 6, kButton, kButton});
+    reload_->SetBounds({navigation_x + 2 * kButton, 6, kButton, kButton});
+    location_->SetBounds({address_x,
+                          (kBrowserToolbarHeight - kCenterHeight) / 2,
+                          address_width, kCenterHeight});
+    controls_->SetBounds({caption_x, 6, kWindowControlsWidth, kButton});
+    controls_->Layout();
+    std::vector<CefDraggableRegion> drag_regions;
+    if (AppMenuAvailable()) {
+      for (const auto [start, end] :
+           {std::pair{left_end, navigation_x},
+            std::pair{navigation_x + kNavigationWidth, address_x},
+            std::pair{address_x + address_width, caption_x}}) {
+        if (end > start)
+          drag_regions.push_back(
+              {CefRect(start, 0, end - start, kBrowserToolbarHeight), true});
+      }
+    }
+    window_->SetDraggableRegions(drag_regions);
+  }
+
   void Layout() {
     if (!window_ || !command_.overlay)
       return;
@@ -5556,15 +5742,39 @@ class AvenWindow : public CefWindowDelegate,
     }
     if (left != sidebar_left_) {
       sidebar_left_ = left;
-      window_->ReorderChildView(sidebar_, left ? 0 : 1);
+      browser_body_->ReorderChildView(sidebar_, left ? 0 : 1);
     }
     sidebar_->SetVisible(sidebar_shown);
+    browser_toolbar_->SetVisible(!archive_open);
+    browser_body_->SetVisible(!archive_open);
+    const bool browser_surface = AppMenuAvailable();
+    const bool caption_enabled = !unload_callback_ && !closing_;
+    app_menu_->SetEnabled(browser_surface || app_menu_open_);
+    location_->SetEnabled(browser_surface);
+    toggle_sidebar_->SetEnabled(browser_surface
+#ifdef AVEN_CORE_BRIDGE
+                                && !child_
+#endif
+    );
+    toggle_sidebar_->SetAccessibleName(sidebar_shown ? "Hide Sidebar"
+                                                     : "Show Sidebar");
+    controls_->SetEnabled(caption_enabled);
 #ifdef AVEN_CORE_BRIDGE
     page_.view()->SetVisible(!archive_open);
     if (archive_open)
       LayoutArchive(width);
 #endif
     window_->Layout();
+    browser_body_->Layout();
+    if (archive_open) {
+      window_->SetDraggableRegions(
+          {{CefRect(96, 4, std::max(0, width - 108), 30), true}});
+    } else {
+      LayoutBrowserToolbar(
+          width, sidebar_shown && left
+                     ? sidebar_width + appearance::kSidebarDividerWidth
+                     : 0);
+    }
 #ifdef AVEN_CORE_BRIDGE
     if (archive_open)
       LayoutArchive(width);
@@ -5585,22 +5795,6 @@ class AvenWindow : public CefWindowDelegate,
                         static_cast<int>(tab_list_->GetChildViewCount()) *
                             (appearance::kTabRowHeight + kTabRowGap)});
     tab_list_->Layout();
-    window_->SetDraggableRegions(
-        sidebar_shown && !store_.command_bar_presented() && !unload_callback_
-            ? std::vector<
-                  CefDraggableRegion>{{CefRect(
-                                           (left ? 0 : width - sidebar_width) +
-                                               kWindowControlsWidth +
-                                               kSidebarButtonWidth + 18,
-                                           4, std::max(0, sidebar_width - 226),
-                                           30),
-                                       true}}
-        : archive_open
-            ? std::vector<CefDraggableRegion>{{CefRect(96, 4,
-                                                       std::max(0, width - 108),
-                                                       30),
-                                               true}}
-            : std::vector<CefDraggableRegion>{});
     const bool maximized = window_->IsMaximized();
     maximize_->SetText(maximized ? "❐" : "□");
     maximize_->SetAccessibleName(maximized ? "Restore window" : "Maximize");
@@ -6148,6 +6342,8 @@ class AvenWindow : public CefWindowDelegate,
     }
     page_.view()->SetVisible(!parked);
     page_.view()->SetEnabled(!parked);
+    browser_toolbar_->SetVisible(!parked);
+    browser_body_->SetVisible(!parked);
     sidebar_->SetEnabled(!parked);
     sidebar_->SetVisible(!parked && store_.sidebar_visible());
     for (const auto& tab : tabs_) {
@@ -6165,12 +6361,14 @@ class AvenWindow : public CefWindowDelegate,
   friend class BrowserProcess;
   const CefRefPtr<BrowserProcess> process_;
   CefRefPtr<CefWindow> window_;
-  CefRefPtr<CefPanel> sidebar_, sidebar_header_, navigation_, controls_,
-      address_gap_, tab_list_, empty_page_, empty_controls_;
+  CefRefPtr<CefPanel> browser_toolbar_, browser_body_, sidebar_, controls_,
+      tab_list_, empty_page_, empty_controls_;
   CefRefPtr<CefScrollView> scroll_;
   CefRefPtr<CefLabelButton> back_, forward_, reload_, location_, add_, empty_,
       empty_title_, empty_globe_, minimize_, maximize_, window_close_,
-      toggle_sidebar_;
+      toggle_sidebar_, app_menu_;
+  CefRefPtr<CefView> app_menu_focus_;
+  bool app_menu_open_ = false;
   PageHost page_;
   FindBar find_bar_;
   DownloadsView downloads_view_;
@@ -6205,6 +6403,7 @@ class AvenWindow : public CefWindowDelegate,
   };
   std::optional<ChildAdd> pending_child_add_;
   std::optional<CommandBarSession> command_session_;
+  std::map<int, WorkspaceButtonAction> app_menu_selections_;
   std::vector<CommandBarRow> command_rows_;
   std::string command_query_;
   bool command_adds_split_ = false;
@@ -6517,24 +6716,30 @@ void BrowserProcess::CompleteGlanceContext(const std::string& id) {
     std::move(ready).Run(context);
 }
 
-void BrowserProcess::OpenPrivate(AvenWindow& source) {
-  if (private_window_) {
-    private_window_->Activate();
-    return;
-  }
+const char* BrowserProcess::PrivateBrowsingUnavailableReason(
+    const AvenWindow& source) const {
+  if (private_window_)
+    return nullptr;
   const auto switches = CefCommandLine::GetGlobalCommandLine();
   if (switches->HasSwitch("single-process") ||
       switches->HasSwitch("remote-debugging-port") ||
       switches->HasSwitch("remote-debugging-pipe") ||
       switches->HasSwitch("auto-open-devtools-for-tabs")) {
-    source.ShowWorkspaceStatus(
-        "Private browsing is unavailable with the current browser flags.");
-    return;
+    return "Private browsing is unavailable with the current browser flags.";
   }
   const auto* space = source.workspace_sidebar_.selected_space();
-  if (!space || space->profile_id != default_profile_) {
-    source.ShowWorkspaceStatus(
-        "Private browsing is available from the default profile only.");
+  if (!space || space->profile_id != default_profile_)
+    return "Private browsing is available from the default profile only.";
+  return nullptr;
+}
+
+void BrowserProcess::OpenPrivate(AvenWindow& source) {
+  if (private_window_) {
+    private_window_->Activate();
+    return;
+  }
+  if (const char* reason = PrivateBrowsingUnavailableReason(source)) {
+    source.ShowWorkspaceStatus(reason);
     return;
   }
   if (source.closing_ || source.unload_callback_ || !source.quick_view_.id.empty())
