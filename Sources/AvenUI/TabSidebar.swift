@@ -1,3 +1,4 @@
+import AvenBrowser
 import AppKit
 import AvenKit
 import SwiftUI
@@ -292,10 +293,8 @@ struct TabList: View {
                         let showsPinPlaceholder = !manager && order.pins == [.pinsEnd]
                         // A lazy height estimate here can shift the scroll anchor of the regular tabs below.
                         let pinHeight = CGFloat(order.pins.count - 1) * order.pitch + (showsPinPlaceholder ? 32 : 0)
-                        LazyVStack(spacing: 3) {
-                            ForEach(order.pins, id: \.self) { item in
-                                pinRow(item, showsPlaceholder: showsPinPlaceholder)
-                            }
+                        BrowserSidebarRows(order.pins) { item in
+                            pinRow(item, showsPlaceholder: showsPinPlaceholder)
                         }
                         .frame(height: pinHeight, alignment: .top)
                         .transformAnchorPreference(key: SidebarRowBounds.self, value: .bounds) { $0[.pins] = $1 }
@@ -321,25 +320,19 @@ struct TabList: View {
                             Button {
                                 store.selectSpace(current.id); open?(); store.showCommandBar()
                             } label: {
-                                Label("New Tab", systemImage: "plus").font(.system(size: 13)).foregroundStyle(
-                                    .secondary
-                                )
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).frame(
-                                    height: 36)
+                                SidebarNewTabLabel()
                             }.buttonStyle(AvenButtonStyle(layout: .row)).help(store.shortcutHelp("New Tab", .newTab))
                                 .modifier(TabRowMotion(item: .newTab))
                             if store.releaseNotesSpaceID == current.id {
                                 WhatsNewSidebarTab(store: store)
                             }
                         }
-                        LazyVStack(spacing: 3) {
-                            ForEach(order.regular, id: \.self) { item in
-                                if case .tab(let id) = item, let tab = current.tabs.first(where: { $0.id == id }) {
-                                    if let split = current.split(containing: id) {
-                                        SplitSidebarRow(split: split, space: current, store: store, open: open)
-                                    } else {
-                                        SidebarTab(tab: tab, space: current, store: store, edit: edit, open: open)
-                                    }
+                        BrowserSidebarRows(order.regular) { item in
+                            if case .tab(let id) = item, let tab = current.tabs.first(where: { $0.id == id }) {
+                                if let split = current.split(containing: id) {
+                                    SplitSidebarRow(split: split, space: current, store: store, open: open)
+                                } else {
+                                    SidebarTab(tab: tab, space: current, store: store, edit: edit, open: open)
                                 }
                             }
                         }
@@ -632,12 +625,13 @@ private struct SidebarTab: View {
             }
         }.environment(\.sidebarHoverEnabled, !selected).frame(height: rowHeight)
             .background { if developer { SidebarDeveloperStripes(radius: detail ? 5 : 11) } }
-            .background(
-                Color.primary.opacity(!detail && selected ? 0.16 : !selected && !away && hovered ? 0.10 : 0),
-                in: RoundedRectangle(cornerRadius: detail ? 5 : 11)
-            )
-            .contentShape(Rectangle()).onHover {
-                hovered = $0; if !$0 { returnHovered = false }
+            .modifier(
+                SidebarTabSurface(
+                    selected: selected, highlighted: !detail && selected,
+                    hovered: !selected && !away && hovered, radius: detail ? 5 : 11))
+            .onHover {
+                hovered = $0
+                if !$0 { returnHovered = false }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
     }

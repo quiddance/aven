@@ -1,6 +1,6 @@
 # Aven architecture
 
-On Apple Silicon macOS 14 or newer, Aven runs a native SwiftUI and AppKit client inside Chromium's browser process. Chromium's renderer, network, GPU, and utility processes remain separate. On iOS and iPadOS 17 or newer, a universal iPhone/iPad application hosts WebKit in SwiftUI. The [UI reference](UI_BEHAVIOR.md) describes the native controls and their behavior.
+On Apple Silicon macOS 14 or newer, Aven runs a native SwiftUI and AppKit client inside Chromium's browser process. Chromium's renderer, network, GPU, and utility processes remain separate. On iOS and iPadOS 17 or newer, a UIKit scene hosts the same SwiftUI browser surface and uses WebKit. The [UI reference](UI_BEHAVIOR.md) describes the native controls and their behavior.
 
 ## Boundaries
 
@@ -8,14 +8,16 @@ On Apple Silicon macOS 14 or newer, Aven runs a native SwiftUI and AppKit client
 |---|---|
 | [AvenCore](../Sources/AvenCore) | Portable workspace models, validation, navigation input, and projections for the sidebar, search results, and split layouts. SwiftPM exposes this target independently of the macOS client. |
 | [AvenKit](../Sources/AvenKit) | macOS live page coordination, browser profiles, import, settings, and downloads. |
-| [AvenMobile](../Sources/AvenMobile) | iPhone and iPad browser scene, workspace coordination, and UIKit integration. |
+| [AvenBrowser](../Sources/AvenBrowser) | Shared browser surface, sidebar, command bar, navigation controls and split placement. Includes UIKit scene and WebKit workspace adapters on iPhone and iPad. |
 | [AvenWebKit](../Sources/AvenWebKit) | WebKit page lifecycle, navigation events, data stores, dialogs, and downloads. |
-| [AvenUI](../Sources/AvenUI) | Native windows, menus, browser views, and the AppKit host for Chromium pages. |
+| [AvenUI](../Sources/AvenUI) | AppKit windows, menus, desktop browser behavior, and the native host for Chromium pages. |
 | [Chromium integration](../chromium/embedder) | Browser startup, profile contexts, WebContents, Chromium-owned services, and the native embedder. |
 
 Chromium starts first and loads `AvenUI.dylib`. The [Objective-C bridge](../chromium/bridge/include/AvenBridge.h) exposes protocols and AppKit types. Chromium's C++ types and ownership stay on the embedder side. Calls share an address space and a main UI thread. AvenKit rejects an incompatible bridge version. The [interface preview](../Sources/AvenPreview) runs without a page engine.
 
-Both hosts use the [AvenCore driver contract](../Sources/AvenCore/BrowserDriver.swift) for page creation and retirement. Each host keeps the native page type and engine-specific capabilities. The mobile build links AvenCore and the WebKit driver without the AppKit or Chromium bridge targets. The macOS startup path supplies the Chromium driver through the existing bridge. Workspace snapshot IO and split geometry are shared.
+Both hosts use the [AvenCore driver contract](../Sources/AvenCore/BrowserDriver.swift) for page creation and retirement. Each host keeps the native page type and engine-specific capabilities. Both link AvenBrowser. The [Mac window](../Sources/AvenUI/AvenView.swift) and the [UIKit scene](../Sources/AvenBrowser/UIKitBrowserScene.swift) supply different native hosts to the [same browser surface](../Sources/AvenBrowser/BrowserSurface.swift). They use the same [address and navigation controls](../Sources/AvenBrowser/BrowserNavigation.swift), [Space transitions](../Sources/AvenBrowser/SidebarSpaces.swift), [split grid](../Sources/AvenBrowser/BrowserPageGrid.swift), and [command bar](../Sources/AvenBrowser/CommandBar.swift). The Mac startup selects Chromium through the existing bridge. The UIKit scene selects the WebKit driver. Both use workspace snapshot IO and AvenCore navigation and selection policy.
+
+`make build` takes a platform destination. Chromium's build still supplies the native Mac executable, framework, helpers, and signing workflow. Xcode supplies the iOS executable and the UIKit scene for iPhone and iPad. Both platform bundles are named Aven and declare the same bundle ID. [Build guide](../README.md#build-from-source)
 
 ## Workspace and profiles
 

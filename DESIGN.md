@@ -4,7 +4,7 @@
 
 Aven gives people a quiet place to browse and a dependable place to organize their work. The page gets the most space. The sidebar keeps the active Space, pins, and open tabs easy to find. The command bar lets someone act quickly without losing their place. The interface should feel composed at rest and precise in motion.
 
-Preserve the meaning of an interaction across platforms. A tab move should have the same destination, confirmation rules, and outcome on macOS, Windows, and Linux. Each platform supplies its own window controls, menus, input conventions, materials, and accessibility integration. The shared browser core owns decisions and durable state. The UI renders them, handles local input, and animates the result.
+Preserve the meaning of an interaction across platforms. A tab move should have the same destination, confirmation rules, and outcome on macOS, iOS, iPadOS, Windows, and Linux. Each platform supplies its own window controls, menus, input conventions, materials, and accessibility integration. The shared browser core owns decisions and durable state. The UI renders them, handles local input, and animates the result.
 
 Read [Current UI behavior](docs/UI_BEHAVIOR.md) for shipped behavior and implementation values. That reference records how the present client works. This document describes the choices to carry forward. Use Aven's own components, artwork, copy, and written requirements when making those choices. Follow the independent implementation and provenance policy in [AGENTS.md](AGENTS.md).
 

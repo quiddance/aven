@@ -1,1 +1,12 @@
-<title>First page</title><a href="/second.html">Second fixture page</a>
+<!doctype html>
+<title>First page</title>
+<meta name="viewport" content="width=device-width">
+<h1>First page</h1>
+<a href="/second.html">Second fixture page</a>
+<p id="engine"></p>
+<p id="storage"></p>
+<script>
+  document.getElementById("engine").textContent = navigator.userAgent.includes("AppleWebKit/") ? "WebKit renderer" : "Unexpected renderer";
+  document.getElementById("storage").textContent = document.cookie.includes("aven_fixture=regular") ? "Regular cookie" : "Fresh storage";
+  if (location.search === "?write") document.cookie = "aven_fixture=regular; Path=/";
+</script>

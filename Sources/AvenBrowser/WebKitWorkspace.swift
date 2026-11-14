@@ -4,7 +4,7 @@
     import SwiftUI
 
     @MainActor
-    final class MobileWorkspace: ObservableObject {
+    final class WebKitWorkspace: ObservableObject {
         @Published private(set) var workspace: Workspace
         @Published private(set) var isPrivate = false
         @Published var error: String?
@@ -76,22 +76,53 @@
             selectSpace(id)
         }
 
-        @discardableResult
-        func submit(_ text: String, newTab: Bool, split: Bool = false) -> Bool {
-            let profileID = selectedPage?.profile ?? space.profileID
-            let engine = workspace.profiles.first(where: { $0.id == profileID })?.preferences?.searchEngine
-            guard
-                let destination = NavigationInput.resolve(
-                    text, searchEngine: engine ?? .duckDuckGo, applicationForURL: { _ in nil })
-            else {
+        var pageState: MenuPageState {
+            var state = MenuPageState()
+            state.exists = selectedPage != nil
+            state.canGoBack = selectedPage?.view.canGoBack == true
+            state.canGoForward = selectedPage?.view.canGoForward == true
+            state.loading = selectedPage?.view.isLoading == true
+            return state
+        }
+
+        func commandProfileID(editingCurrent: Bool) -> UUID {
+            editingCurrent ? selectedPage?.profile ?? space.profileID : space.profileID
+        }
+
+        private func commandPreferences(editingCurrent: Bool) -> ProfilePreferences {
+            let profile = commandProfileID(editingCurrent: editingCurrent)
+            return workspace.profiles.first { $0.id == profile }?.preferences ?? ProfilePreferences()
+        }
+
+        func commandProviders(editingCurrent: Bool) -> [SearchProvider] {
+            commandPreferences(editingCurrent: editingCurrent).searchProviders
+        }
+
+        func resolve(_ text: String, editingCurrent: Bool) -> NavigationInput? {
+            NavigationInput.resolve(
+                text, searchEngine: commandPreferences(editingCurrent: editingCurrent).searchEngine,
+                applicationForURL: { _ in nil })
+        }
+
+        func submit(_ text: String, newTab: Bool, split: Bool) -> Bool {
+            switch resolve(text, editingCurrent: !newTab) {
+            case .page(let url), .search(let url):
+                return submitURL(url, newTab: newTab, split: split)
+            case .application, nil:
                 error = "Enter a valid web address or search."
                 return false
             }
-            let url: URL
-            switch destination {
-            case .page(let address), .search(let address): url = address
-            case .application: return false
-            }
+        }
+
+        func search(_ text: String, provider: SearchProvider?, newTab: Bool, split: Bool) -> Bool {
+            guard
+                let url = provider.map({ $0.url(for: text) })
+                    ?? commandPreferences(editingCurrent: !newTab).searchEngine.url(text)
+            else { return false }
+            return submitURL(url, newTab: newTab, split: split)
+        }
+
+        private func submitURL(_ url: URL, newTab: Bool, split: Bool) -> Bool {
             guard WebKitPage.supports(url) else {
                 error = "This address can’t open in WebKit."
                 return false
@@ -101,7 +132,23 @@
             } else if let id = space.selectedTabID {
                 navigate(id, to: url)
             }
+            error = nil
             return true
+        }
+
+        func addTabToSplit(_ id: UUID) {
+            let members = space.visibleTabIDs
+            guard canSplit, !members.contains(id) else { return }
+            let ids = members + [id]
+            if workspace.spaces[spaceIndex].applySplit(
+                ids, layout: .automatic(tileCount: ids.count), focus: id, beside: nil)
+            {
+                selectTab(id)
+            }
+        }
+
+        func togglePinnedSection(_ id: UUID) {
+            if workspace.togglePinnedSection(inSpace: id) { save() }
         }
 
         func openTab(_ url: URL, beside anchor: UUID? = nil, inheriting profile: UUID? = nil) {

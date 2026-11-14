@@ -9,7 +9,7 @@ var targets: [Target] = [
 
 #if os(macOS)
     products += [
-        .library(name: "AvenMobile", targets: ["AvenMobile"]),
+        .library(name: "AvenBrowser", targets: ["AvenBrowser"]),
         .library(name: "AvenWebKit", targets: ["AvenWebKit"]),
         .library(name: "AvenKit", targets: ["AvenKit"]),
         .library(name: "AvenUI", type: .dynamic, targets: ["AvenUI"]),
@@ -17,12 +17,14 @@ var targets: [Target] = [
     ]
     targets += [
         .target(name: "AvenWebKit", dependencies: ["AvenCore"]),
-        .target(name: "AvenMobile", dependencies: ["AvenCore", "AvenWebKit"]),
+        .target(
+            name: "AvenBrowser",
+            dependencies: ["AvenCore", .target(name: "AvenWebKit", condition: .when(platforms: [.iOS]))]),
         .testTarget(name: "AvenWebKitTests", dependencies: ["AvenWebKit", "AvenCore"]),
         .target(name: "AvenBridge", path: "chromium/bridge", publicHeadersPath: "include"),
         .systemLibrary(name: "CSQLite"),
         .target(name: "AvenKit", dependencies: ["AvenCore", "AvenBridge", "CSQLite"], resources: [.copy("Resources")]),
-        .target(name: "AvenUI", dependencies: ["AvenCore", "AvenKit", "AvenBridge"]),
+        .target(name: "AvenUI", dependencies: ["AvenCore", "AvenKit", "AvenBridge", "AvenBrowser"]),
         .executableTarget(name: "AvenPreview", dependencies: ["AvenUI"]),
         .testTarget(name: "AvenKitTests", dependencies: ["AvenKit"]),
         .testTarget(name: "AvenUITests", dependencies: ["AvenUI"]),

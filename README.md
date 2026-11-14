@@ -4,7 +4,7 @@
 
 <h1 align="center">Aven</h1>
 
-<p align="center">A native Mac browser built around a sidebar.</p>
+<p align="center">A native browser for Mac, iPhone, and iPad, built around a sidebar.</p>
 
 <p align="center">
   <a href="#how-it-works">How it works</a> ·
@@ -21,11 +21,19 @@ Give a project its own Space. Keep the sites you visit every day in Essentials a
 
 Shift-click a link to peek at it in Quick View. Use Split View to keep a map next to your itinerary. Press ⌘T to search the web or jump to an open tab in your current Space. [Quick View](docs/UI_BEHAVIOR.md#quick-view) · [Command bar](docs/UI_BEHAVIOR.md#command-bar)
 
-Aven blocks ads and trackers by default. You can allow either on a site that needs it. [Content blocking settings](docs/SITE_FEATURES.md#content-blocking)
+On Mac, Aven blocks ads and trackers by default. You can allow either on a site that needs it. [Content blocking settings](docs/SITE_FEATURES.md#content-blocking)
 
 ## Build from source
 
-Aven is in development. The current build targets Apple Silicon Macs running macOS 14 or later. You'll need Xcode, Python 3.11 or later, Git, and Rust with Cargo.
+Aven shares its browser interface and core across Apple Silicon Mac (macOS 14+) and iPhone and iPad (iOS and iPadOS 17+). Run the same build command with the destination you want:
+
+| Destination | Command | Build output |
+| --- | --- | --- |
+| Mac with Chromium | `make build PLATFORM=macos` | Signed `.local/verified/…/out/Aven.app` |
+| iPhone and iPad with WebKit | `make build PLATFORM=ios` | Unsigned `.build/apple/Build/Products/Debug-iphoneos/Aven.app` |
+| iPhone and iPad simulators | `make build PLATFORM=ios-simulator` | `.build/apple/Build/Products/Debug-iphonesimulator/Aven.app` |
+
+The bundles share the `dev.aven.browser` identity. Their executables are built for their respective operating systems. Use [Xcode and XcodeGen](platforms/ios/README.md) to run on iPhone and iPad. The Mac build also needs Python 3.11 or later, Git, and Rust with Cargo.
 
 ### Get Chromium after cloning
 

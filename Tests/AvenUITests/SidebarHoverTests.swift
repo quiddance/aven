@@ -1,3 +1,4 @@
+import AvenBrowser
 import AppKit
 import SwiftUI
 import XCTest

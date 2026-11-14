@@ -1,3 +1,4 @@
+import AvenBrowser
 import AppKit
 import AvenKit
 import SwiftUI
@@ -19,19 +20,6 @@ struct SpaceEditRequest: Identifiable {
     let kind: SpaceSheet
     let spaceID: UUID
     var id: String { kind.rawValue + spaceID.uuidString }
-}
-
-struct SpaceIcon: View {
-    let symbol: String
-    var body: some View {
-        Group {
-            if NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil {
-                Image(systemName: symbol)
-            } else {
-                Text(symbol)
-            }
-        }.accessibilityHidden(true)
-    }
 }
 
 struct SpaceActions: View {

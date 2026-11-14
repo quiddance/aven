@@ -1,3 +1,4 @@
+import AvenBrowser
 import Foundation
 import XCTest
 

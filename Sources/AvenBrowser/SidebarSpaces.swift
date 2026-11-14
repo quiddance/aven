@@ -1,13 +1,13 @@
-import AvenKit
+import AvenCore
 import SwiftUI
 
-struct SidebarSpaceSlide {
+package struct SidebarSpaceSlide {
     let id = UUID()
-    let outgoing: AvenSpace
-    let incoming: AvenSpace
+    package let outgoing: AvenSpace
+    package let incoming: AvenSpace
     private let direction: CGFloat
 
-    init?(from source: UUID, to destination: UUID, in spaces: [AvenSpace]) {
+    package init?(from source: UUID, to destination: UUID, in spaces: [AvenSpace]) {
         guard source != destination, let from = spaces.firstIndex(where: { $0.id == source }),
             let to = spaces.firstIndex(where: { $0.id == destination })
         else { return nil }
@@ -16,37 +16,42 @@ struct SidebarSpaceSlide {
         direction = to > from ? 1 : -1
     }
 
-    func incomingOffset(width: CGFloat) -> CGFloat { direction * width }
+    package func incomingOffset(width: CGFloat) -> CGFloat { direction * width }
 }
 
-struct SidebarSpaces<Pane: View>: View {
-    @ObservedObject var store: AvenStore
+package struct SidebarSpaces<Pane: View>: View {
+    private let readWorkspace: () -> Workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var displayed: UUID
     @State private var slide: SidebarSpaceSlide?
     private let pane: (AvenSpace) -> Pane
 
-    init(store: AvenStore, @ViewBuilder pane: @escaping (AvenSpace) -> Pane) {
-        self.store = store
+    package init(workspace: @escaping () -> Workspace, @ViewBuilder pane: @escaping (AvenSpace) -> Pane) {
+        readWorkspace = workspace
         self.pane = pane
-        _displayed = State(initialValue: store.workspace.selectedSpaceID)
+        _displayed = State(initialValue: workspace().selectedSpaceID)
     }
 
-    private var panes: [AvenSpace] {
-        let spaces = store.workspace.spaces
-        guard let slide else { return [spaces.first { $0.id == displayed } ?? store.space] }
+    private func panes(in workspace: Workspace) -> [AvenSpace] {
+        let spaces = workspace.spaces
+        guard let slide else {
+            return (spaces.first { $0.id == displayed } ?? spaces.first { $0.id == workspace.selectedSpaceID })
+                .map { [$0] } ?? []
+        }
         return [slide.outgoing, slide.incoming].map { snapshot in
             spaces.first { $0.id == snapshot.id } ?? snapshot
         }
     }
 
-    var body: some View {
+    package var body: some View {
+        let workspace = readWorkspace()
+        let selection = workspace.selectedSpaceID
         GeometryReader { geometry in
             let width = geometry.size.width
             let entering = slide?.incomingOffset(width: width) ?? 0
             ZStack {
-                ForEach(panes) { space in
-                    let selected = space.id == store.workspace.selectedSpaceID
+                ForEach(panes(in: workspace)) { space in
+                    let selected = space.id == selection
                     let interactive = selected && slide == nil
                     pane(space)
                         .frame(width: width, height: geometry.size.height)
@@ -59,12 +64,13 @@ struct SidebarSpaces<Pane: View>: View {
             }
             .clipped()
         }
-        .onChange(of: store.workspace.selectedSpaceID) { showSelection() }
+        .onChange(of: selection) { showSelection() }
         .onChange(of: reduceMotion) { if reduceMotion { showSelection() } }
     }
 
     private func showSelection() {
-        let selection = store.workspace.selectedSpaceID
+        let workspace = readWorkspace()
+        let selection = workspace.selectedSpaceID
         if reduceMotion {
             slide = nil
             displayed = selection
@@ -72,7 +78,7 @@ struct SidebarSpaces<Pane: View>: View {
         }
         // Finish the current slide, then go straight to the latest selection.
         guard slide == nil, displayed != selection else { return }
-        guard let next = SidebarSpaceSlide(from: displayed, to: selection, in: store.workspace.spaces) else {
+        guard let next = SidebarSpaceSlide(from: displayed, to: selection, in: workspace.spaces) else {
             displayed = selection
             return
         }
@@ -80,7 +86,7 @@ struct SidebarSpaces<Pane: View>: View {
             slide = next
         } completion: {
             guard slide?.id == next.id else { return }
-            displayed = selection
+            displayed = next.incoming.id
             slide = nil
             showSelection()
         }
@@ -92,7 +98,7 @@ private struct SidebarDropEnabled: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    var sidebarDropEnabled: Bool {
+    package var sidebarDropEnabled: Bool {
         get { self[SidebarDropEnabled.self] }
         set { self[SidebarDropEnabled.self] = newValue }
     }

@@ -1,3 +1,4 @@
+import AvenBrowser
 import AvenKit
 import SwiftUI
 

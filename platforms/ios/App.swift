@@ -1,11 +1,11 @@
-import AvenMobile
+import AvenBrowser
 import SwiftUI
 
 @main
 struct AvenApp: App {
     var body: some Scene {
         WindowGroup {
-            MobileBrowser()
+            UIKitBrowserScene()
         }
     }
 }

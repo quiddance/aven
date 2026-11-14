@@ -1,3 +1,4 @@
+import AvenBrowser
 import AppKit
 import AvenKit
 import SwiftUI
@@ -23,26 +24,16 @@ struct SplitBoard: View {
             let adding = store.commandBarAddsSplit
             let order = preview?.ids ?? (adding ? ids + [vacantTile] : ids)
             let planned = preview?.layout ?? (adding ? .automatic(tileCount: order.count) : layout)
-            let frames = planned?.frames(in: bounds) ?? [bounds]
             let paneControlsBottom = layout == nil ? 0 : SplitTileControls.centerInset + SplitTileControls.size.height / 2
             let splitAnimation = reduceMotion ? nil : Animation.easeOut(duration: 0.16)
             ZStack(alignment: .topLeading) {
-                ForEach(order, id: \.self) { id in
-                    if let index = order.firstIndex(of: id) {
-                        let slot = frames[index]
-                        Group {
-                            if id == vacantTile {
-                                placeholder("Add a Tab")
-                            } else if id == drag.tabID && (preview != nil || drag.isSplitSource) {
-                                placeholder(dropTitle(layout: planned, index: index), dropping: true)
-                            } else {
-                                page(id, width: slot.width, readerInset: paneControlsBottom)
-                            }
-                        }
-                        .frame(width: slot.width, height: slot.height)
-                        .position(x: slot.midX, y: slot.midY)
-                        .animation(splitAnimation, value: order)
-                        .animation(splitAnimation, value: planned)
+                BrowserPageGrid(order: order, layout: planned, bounds: bounds, animation: splitAnimation) { id, width in
+                    if id == vacantTile {
+                        placeholder("Add a Tab")
+                    } else if id == drag.tabID && (preview != nil || drag.isSplitSource) {
+                        placeholder(dropTitle(layout: planned, index: order.firstIndex(of: id) ?? 0), dropping: true)
+                    } else {
+                        page(id, width: width, readerInset: paneControlsBottom)
                     }
                 }
                 if let layout {

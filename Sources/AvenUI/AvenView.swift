@@ -1,3 +1,4 @@
+import AvenBrowser
 import AppKit
 import AvenBridge
 import AvenKit
@@ -121,7 +122,7 @@ struct AvenView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { store.commandBarPresented = false }
                     .transition(.opacity)
-                CommandBar(store: store)
+                MacCommandBar(store: store)
                     .transition(.asymmetric(insertion: entrance, removal: .opacity))
             }
         }
@@ -131,49 +132,53 @@ struct AvenView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
+        BrowserSurface(sidebarPosition: panelPinned ? panelPosition : nil) {
             windowBackground
-            HStack(spacing: 0) {
-                if panelPinned && panelPosition == .left { sidebarPanel.transition(sidebarTransition) }
-                libraryContent
-                if panelPinned && panelPosition == .right { sidebarPanel.transition(sidebarTransition) }
-            }
-            .animation(sidebarAnimation, value: panelPinned)
-            .overlay(alignment: sidebarAlignment) {
-                if !store.sidebarVisible && store.librarySection == nil && !store.commandBarPresented {
-                    ZStack(alignment: sidebarAlignment) {
-                        WindowHoverRegion(region: .sidebar(store.sidebarPosition)) {
-                            sidebarHovered = $0
-                            scheduleSidebarReveal()
-                        }
-                        .frame(width: sidebarRevealed ? panelWidth + 6 : 8)
-                        .frame(maxHeight: .infinity)
-                        .transaction { $0.animation = nil }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                        if sidebarRevealed {
-                            sidebarPanel.background(windowBackground)
-                                .shadow(
-                                    color: .black.opacity(0.24), radius: 16, x: store.sidebarPosition == .left ? 6 : -6
-                                )
-                                .transition(sidebarTransition)
+        } sidebar: {
+            sidebarPanel.transition(sidebarTransition)
+        } pages: {
+            libraryContent
+        } columns: { columns in
+            columns
+                .animation(sidebarAnimation, value: panelPinned)
+                .overlay(alignment: sidebarAlignment) {
+                    if !store.sidebarVisible && store.librarySection == nil && !store.commandBarPresented {
+                        ZStack(alignment: sidebarAlignment) {
+                            WindowHoverRegion(region: .sidebar(store.sidebarPosition)) {
+                                sidebarHovered = $0
+                                scheduleSidebarReveal()
+                            }
+                            .frame(width: sidebarRevealed ? panelWidth + 6 : 8)
+                            .frame(maxHeight: .infinity)
+                            .transaction { $0.animation = nil }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                            if sidebarRevealed {
+                                sidebarPanel.background(windowBackground)
+                                    .shadow(
+                                        color: .black.opacity(0.24), radius: 16,
+                                        x: store.sidebarPosition == .left ? 6 : -6
+                                    )
+                                    .transition(sidebarTransition)
+                            }
                         }
                     }
                 }
-            }
-            .animation(sidebarAnimation, value: store.librarySection)
-            .overlay(alignment: .topLeading) {
-                if store.sidebarPosition == .right && store.librarySection == nil {
-                    WindowControlsPanel(
-                        background: windowBackground.overlay(sidebarBackground),
-                        compact: store.developerMode
-                            || (store.space.activeSplit == nil && store.readerArticle?.tabID == store.selectedTab?.id
-                                && store.readerArticle != nil)
-                    )
+                .animation(sidebarAnimation, value: store.librarySection)
+                .overlay(alignment: .topLeading) {
+                    if store.sidebarPosition == .right && store.librarySection == nil {
+                        WindowControlsPanel(
+                            background: windowBackground.overlay(sidebarBackground),
+                            compact: store.developerMode
+                                || (store.space.activeSplit == nil
+                                    && store.readerArticle?.tabID == store.selectedTab?.id
+                                    && store.readerArticle != nil)
+                        )
                         .padding(.trailing, store.sidebarShown || sidebarRevealed ? panelWidth + 6 : 0)
                         .animation(sidebarAnimation, value: store.sidebarShown || sidebarRevealed)
+                    }
                 }
-            }
+        } panels: {
             commandBarOverlay
             if !store.recentTabIDs.isEmpty { RecentTabSwitcher(store: store) }
         }
@@ -474,59 +479,50 @@ struct AvenView: View {
 
     private var sidebar: some View {
         let page = MenuPageState(page: store.selectedPage)
-        return VStack(spacing: 8) {
+        return BrowserSidebar(footerInset: 52) {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     if store.sidebarPosition == .left { Color.clear.frame(width: 71, height: 28) }
                     sidebarToggle
                     Spacer(minLength: 0)
                     HStack(spacing: 6.5) {
-                        icon(
-                            "arrow.left", help: store.shortcutHelp("Back", .back),
-                            disabled: !page.canGoBack, header: true
-                        ) { store.performCommand(.back) }
-                        icon(
-                            "arrow.right", help: store.shortcutHelp("Forward", .forward),
-                            disabled: !page.canGoForward, header: true
-                        ) { store.performCommand(.forward) }
-                        icon(
-                            page.loading ? "xmark" : "arrow.clockwise",
-                            help: store.shortcutHelp(page.loading ? "Stop Loading" : "Reload", page.reloadCommand),
-                            header: true
-                        ) {
-                            store.performCommand(MenuPageState(page: store.selectedPage).reloadCommand)
-                        }
+                        BrowserNavigation(
+                            state: page, help: store.shortcutHelp,
+                            back: { store.performCommand(.back) }, forward: { store.performCommand(.forward) },
+                            reload: { store.performCommand(MenuPageState(page: store.selectedPage).reloadCommand) })
                     }
                 }.frame(height: 44).padding(.top, 4).padding(.horizontal, 6)
 
                 AddressBar(store: store, permissionRequest: permissionRequest).padding(.horizontal, 6)
             }
 
-            SidebarSpaces(store: store, pane: sidebarSpace)
+        } space: {
+            SidebarSpaces(workspace: { store.workspace }, pane: sidebarSpace)
+        } status: {
             if !store.mediaTabs.isEmpty {
                 SidebarMediaControls(store: store).padding(.horizontal, 8)
             }
             if let updates {
                 SidebarUpdateBadge(updates: updates, restart: restartToUpdate).padding(.horizontal, 8)
             }
-        }.padding(.bottom, 52)  // Reserve the footer and its spacing beneath the preview.
-            .overlay(alignment: .bottom) {
-                if downloadPreview {
-                    VStack(spacing: 0) {
-                        RecentDownloads(store: store, downloads: store.downloads)
-                            .onHover {
-                                insideDownloadPreview = $0; hoverDownloads($0)
-                            }
-                        Color.clear.frame(height: 48).allowsHitTesting(false)
-                    }.background(alignment: .bottom) {
-                        LinearGradient(
-                            colors: [.black.opacity(0), .black.opacity(0.88), .black.opacity(0.96)], startPoint: .top,
-                            endPoint: .bottom
-                        ).allowsHitTesting(false)
-                    }.transition(.opacity.combined(with: .offset(y: 10)))
-                }
+        } preview: {
+            if downloadPreview {
+                VStack(spacing: 0) {
+                    RecentDownloads(store: store, downloads: store.downloads)
+                        .onHover {
+                            insideDownloadPreview = $0; hoverDownloads($0)
+                        }
+                    Color.clear.frame(height: 48).allowsHitTesting(false)
+                }.background(alignment: .bottom) {
+                    LinearGradient(
+                        colors: [.black.opacity(0), .black.opacity(0.88), .black.opacity(0.96)], startPoint: .top,
+                        endPoint: .bottom
+                    ).allowsHitTesting(false)
+                }.transition(.opacity.combined(with: .offset(y: 10)))
             }
-            .overlay(alignment: .bottom) { sidebarFooter }
+        } footer: {
+            sidebarFooter
+        }
     }
 
     private func displayedSpace(_ saved: AvenSpace) -> AvenSpace {
@@ -673,24 +669,12 @@ struct AvenView: View {
                     store: store, acceptsDrop: !quickViewPresented && !store.selectingScreenshotRegion,
                     developerCapture: developerCapture)
             } else {
-                VStack(spacing: 16) {
-                    Image(systemName: "globe").font(.system(size: 30, weight: .ultraLight)).foregroundStyle(.tertiary)
-                    if store.engine == nil {
-                        Text("Interface preview").font(.system(size: 16, weight: .medium))
-                        Text("Chromium is not connected in this preview.").font(.system(size: 12)).foregroundStyle(
-                            .secondary)
-                    } else {
-                        Text(store.isPrivate ? "Private Browsing" : "A little room to explore.")
-                            .font(.system(size: 17, weight: .medium))
-                        if store.isPrivate {
-                            Text("Cookies and browsing activity are cleared when this window closes.")
-                                .font(.system(size: 12)).foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center).padding(.horizontal, 12)
-                        }
-                        Button(store.shortcutHelp("Search or enter a URL", .newTab)) { store.showCommandBar() }
-                            .buttonStyle(AvenButtonStyle()).foregroundStyle(.secondary)
-                    }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                BrowserEmptyPage(
+                    isPrivate: store.isPrivate, preview: store.engine == nil,
+                    searchHelp: store.shortcutHelp("Search or enter a URL", .newTab)
+                ) {
+                    store.showCommandBar()
+                }
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -743,15 +727,7 @@ struct AvenView: View {
     private func icon(
         _ name: String, help: String, disabled: Bool = false, header: Bool = false, action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Image(systemName: name).font(.system(size: header ? 16 : 12, weight: .medium))
-        }
-        .buttonStyle(AvenButtonStyle(layout: .icon(28), hoverOpacity: header ? 0.12 : 0.08))
-        .foregroundStyle(.secondary)
-        .opacity(disabled ? 0.42 : 1)
-        .disabled(disabled)
-        .help(help)
-        .accessibilityLabel(help)
+        BrowserIconButton(symbol: name, title: help, isDisabled: disabled, header: header, action: action)
     }
 
     private func begin(_ kind: SpaceSheet, inSpace id: UUID) {
