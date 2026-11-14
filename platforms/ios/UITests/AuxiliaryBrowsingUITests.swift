@@ -16,6 +16,7 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
         XCTAssertTrue(app.webViews.links["Second fixture page"].waitForExistence(timeout: 10))
         preview.buttons["Close"].tap()
+        approveAuxiliaryClose("Close Quick View", in: app)
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         XCTAssertEqual(source.value as? String, "The source remains")
 
@@ -34,6 +35,42 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
         XCTAssertEqual(note.value as? String, "The preview becomes a tab")
         tap("Back", in: app)
         XCTAssertTrue(link.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testLiveQuickViewSwipeAndCancelKeepFormUntilExplicitClose() throws {
+        var workspace = Workspace()
+        var pin = AvenTab(
+            url: try XCTUnwrap(URL(string: "http://127.0.0.1:8769/auxiliary.html")),
+            title: "Auxiliary links", pinned: true)
+        pin.pinnedURL = pin.url
+        workspace.spaces[0].tabs = [pin]
+        workspace.spaces[0].selectedTabID = pin.id
+        let app = try launch(workspace)
+        let popup = app.webViews.links["Open first in a new page"]
+        XCTAssertTrue(popup.waitForExistence(timeout: 40))
+        popup.tap()
+        let preview = app.navigationBars["Quick View"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        let link = app.webViews.links["Second fixture page"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        link.tap()
+        let note = app.webViews.textFields["Second pane note"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.tap()
+        note.typeText("Keep the unsaved preview")
+        preview.swipeDown()
+        XCTAssertTrue(preview.exists)
+        XCTAssertEqual(note.value as? String, "Keep the unsaved preview")
+        preview.buttons["Close"].tap()
+        let warning = app.alerts["Close This Quick View?"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        warning.buttons["Keep Page"].tap()
+        XCTAssertEqual(note.value as? String, "Keep the unsaved preview")
+        preview.buttons["Close"].tap()
+        approveAuxiliaryClose("Close Quick View", in: app)
+        XCTAssertTrue(popup.waitForExistence(timeout: 5))
+        XCTAssertFalse(preview.exists)
     }
 
     @MainActor
@@ -65,6 +102,7 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
         XCTAssertEqual(note.value as? String, "My live Glance")
         tap("Open Glance in Space", in: app)
         tap("Close and Archive Glance", in: app)
+        approveAuxiliaryClose("Archive Glance", in: app)
         XCTAssertTrue(glance.waitForNonExistence(timeout: 5))
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         app.terminate()
@@ -96,8 +134,10 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
         XCTAssertTrue(secondPage.waitForExistence(timeout: 10))
         secondPage.press(forDuration: 0.8)
         tap("Quick View", in: app)
+        approveAuxiliaryClose("Open Next Quick View", in: app)
         XCTAssertTrue(app.webViews.textFields["Second pane note"].firstMatch.waitForExistence(timeout: 10))
         preview.buttons["Close"].tap()
+        approveAuxiliaryClose("Close Quick View", in: app)
         XCTAssertTrue(glance.waitForExistence(timeout: 5))
         XCTAssertEqual(source.value as? String, "Keep the parent Glance")
 
@@ -106,6 +146,7 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
         XCTAssertTrue(secondPage.waitForExistence(timeout: 10))
         secondPage.press(forDuration: 0.8)
         tap("Open Link in New Tab", in: app)
+        approveAuxiliaryClose("Open Link in New Tab", in: app)
         XCTAssertTrue(app.webViews.textFields["Second pane note"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(preview.exists)
         XCTAssertFalse(glance.exists)
@@ -172,6 +213,14 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
         tap("Open Glance in Space", in: app)
         tap("Open in Personal", in: app)
         XCTAssertTrue(app.buttons["Dismiss Message"].waitForExistence(timeout: 5))
+        XCTAssertEqual(note.value as? String, "Keep this unsaved form")
+        tap("Dismiss Message", in: app)
+        tap("Open Glance in Space", in: app)
+        tap("Close and Archive Glance", in: app)
+        approveAuxiliaryClose("Archive Glance", in: app)
+        let failedArchive = app.alerts["Couldn’t Close Page"]
+        XCTAssertTrue(failedArchive.waitForExistence(timeout: 5))
+        failedArchive.buttons["OK"].tap()
         XCTAssertEqual(note.value as? String, "Keep this unsaved form")
 
         app.terminate()
@@ -275,7 +324,9 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
         popup.tap()
         let preview = app.navigationBars["Quick View"]
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.links["Second fixture page"].waitForExistence(timeout: 10))
         preview.buttons["Close"].tap()
+        approveAuxiliaryClose("Close Quick View", in: app)
         XCTAssertTrue(popup.waitForExistence(timeout: 5))
         popup.press(forDuration: 0.8)
         tap("Open Link in New Tab", in: app)
@@ -343,6 +394,13 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
         input.tap()
         input.typeText("http://127.0.0.1:8769/\(path)")
         tap("Submit Address", in: app)
+    }
+
+    @MainActor
+    private func approveAuxiliaryClose(_ action: String, in app: XCUIApplication) {
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons[action].tap()
     }
 
     @MainActor

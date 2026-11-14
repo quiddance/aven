@@ -95,8 +95,9 @@
                     ToolbarItem(placement: .primaryAction) { promotionMenu }
                 }
             }
-            .interactiveDismissDisabled(store.parentGlance(for: session) != nil)
-            .presentationDragIndicator(store.parentGlance(for: session) == nil ? .visible : .hidden)
+            .interactiveDismissDisabled(quickView)
+            .presentationDragIndicator(quickView ? .hidden : .visible)
+            .modifier(AuxiliaryCloseAlert(store: store))
             .onAppear {
                 address = url.map { NavigationInput.withoutCredentials($0).absoluteString } ?? ""
                 editingAddress = !quickView && url == nil && session.record.url.absoluteString == "about:blank"
@@ -202,7 +203,7 @@
                     Button(target.name) { store.promoteAuxiliary(session, into: target.id) }.disabled(!canPromote)
                 }
                 if !quickView {
-                    Button("Close and Archive Glance", systemImage: "archivebox") { store.closeAuxiliary(session.id) }
+                    Button("Close and Archive Glance", systemImage: "archivebox") { store.archiveGlance(session.id) }
                 }
             } label: {
                 Image(systemName: "arrow.up.right.square")
@@ -271,11 +272,11 @@
                     }
                     .swipeActions {
                         Button("Archive", systemImage: "archivebox", role: .destructive) {
-                            store.closeAuxiliary(record.id)
+                            store.archiveGlance(record.id)
                         }
                     }
                     .contextMenu {
-                        Button("Archive Glance", systemImage: "archivebox") { store.closeAuxiliary(record.id) }
+                        Button("Archive Glance", systemImage: "archivebox") { store.archiveGlance(record.id) }
                     }
                 }
                 .overlay {
@@ -285,6 +286,40 @@
                 }
                 .navigationTitle("Glances")
                 .toolbar { Button("Done", action: close) }
+            }
+            .modifier(AuxiliaryCloseAlert(store: store))
+        }
+    }
+
+    private struct AuxiliaryCloseAlert: ViewModifier {
+        @ObservedObject var store: WebKitWorkspace
+
+        func body(content: Content) -> some View {
+            content.background {
+                if let request = store.auxiliaryCloseRequest {
+                    Color.clear.alert(
+                        request.title,
+                        isPresented: Binding(
+                            get: { store.auxiliaryCloseRequest?.id == request.id },
+                            set: { if !$0 { store.resolveAuxiliaryClose(request, close: false) } })
+                    ) {
+                        Button("Keep Page", role: .cancel) { store.resolveAuxiliaryClose(request, close: false) }
+                        Button(request.action, role: .destructive) { store.resolveAuxiliaryClose(request, close: true) }
+                    } message: {
+                        Text("Closing this page may discard unsaved changes.")
+                    }
+                } else if let message = store.auxiliaryCloseFailure {
+                    Color.clear.alert(
+                        "Couldn’t Close Page",
+                        isPresented: Binding(
+                            get: { store.auxiliaryCloseFailure != nil },
+                            set: { if !$0 { store.auxiliaryCloseFailure = nil } })
+                    ) {
+                        Button("OK") { store.auxiliaryCloseFailure = nil }
+                    } message: {
+                        Text(message)
+                    }
+                }
             }
         }
     }

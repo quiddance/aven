@@ -15,6 +15,16 @@
             let apply: () -> Void
         }
 
+        struct AuxiliaryCloseRequest: Identifiable {
+            let id = UUID()
+            let session: UUID
+            let revision: UUID
+            let page: ObjectIdentifier
+            let title: String
+            let action: String
+            let apply: () -> Void
+        }
+
         struct PrivateIncomingLink: Identifiable {
             let id = UUID()
             let url: URL
@@ -28,6 +38,8 @@
         @Published var workspaceChangeMessage: String?
         @Published var auxiliary: MobileAuxiliarySession?
         @Published var auxiliaryPromotion: MobileAuxiliaryPromotion?
+        @Published private(set) var auxiliaryCloseRequest: AuxiliaryCloseRequest?
+        @Published var auxiliaryCloseFailure: String?
         @Published private(set) var privateIncomingLink: PrivateIncomingLink?
         let blockingPending = false
         let blockingFailure: String? = nil
@@ -450,8 +462,10 @@
             }
             switch workspace.externalDestination(for: url, glanceChord: false) {
             case .space(let id):
-                dismissAuxiliaryPresentation()
-                openTab(url, inSpace: id)
+                afterClosingQuickView(action: "Open in Space") { [weak self] in
+                    self?.dismissAuxiliaryPresentation()
+                    self?.openTab(url, inSpace: id)
+                }
             case .glance:
                 openAuxiliary(url, mode: .glance)
             }
@@ -486,8 +500,10 @@
                 } else {
                     owner = source
                 }
-                dismissAuxiliaryPresentation()
-                createAuxiliary(record, kind: quick ? .quickView(source: owner) : .glance(source: source))
+                afterClosingQuickView(action: quick ? "Open Next Quick View" : "Open in Glance") { [weak self] in
+                    self?.dismissAuxiliaryPresentation()
+                    self?.createAuxiliary(record, kind: quick ? .quickView(source: owner) : .glance(source: source))
+                }
             }
         }
 
@@ -497,14 +513,16 @@
         }
 
         func reopenGlance(_ id: UUID) {
-            guard !isPrivate, let record = workspace.glances?.first(where: { $0.id == id }) else { return }
-            if auxiliary?.id == id { return }
-            dismissAuxiliaryPresentation()
-            if let session = auxiliaryPages[id] {
-                touchAuxiliary(session)
-                auxiliary = session
-            } else {
-                createAuxiliary(record, kind: .glance(source: nil))
+            guard !isPrivate, auxiliary?.id != id else { return }
+            afterClosingQuickView(action: "Open Glance") { [weak self] in
+                guard let self, let record = workspace.glances?.first(where: { $0.id == id }) else { return }
+                dismissAuxiliaryPresentation()
+                if let session = auxiliaryPages[id] {
+                    touchAuxiliary(session)
+                    auxiliary = session
+                } else {
+                    createAuxiliary(record, kind: .glance(source: nil))
+                }
             }
         }
 
@@ -552,12 +570,57 @@
 
         func closePresentedAuxiliary() {
             let parent = auxiliary.flatMap(parentGlance(for:))
-            dismissAuxiliaryPresentation()
-            auxiliary = parent
+            afterClosingQuickView(action: "Close Quick View") { [weak self] in
+                self?.dismissAuxiliaryPresentation()
+                self?.auxiliary = parent
+            }
+        }
+
+        func archiveGlance(_ id: UUID) {
+            guard let session = auxiliaryPages[id] else { closeAuxiliary(id); return }
+            afterConfirmingClose(session, action: "Archive Glance") { [weak self] in
+                self?.closeAuxiliary(id)
+            }
+        }
+
+        func needsCloseWarning(_ session: MobileAuxiliarySession) -> Bool {
+            session.page.committedURL.flatMap(WebsiteProfile.host(of:)) != nil
+        }
+
+        private func afterClosingQuickView(action: String, perform: @escaping () -> Void) {
+            guard let session = auxiliary, session.kind.isQuickView else { perform(); return }
+            afterConfirmingClose(session, action: action, perform: perform)
+        }
+
+        private func afterConfirmingClose(
+            _ session: MobileAuxiliarySession, action: String, perform: @escaping () -> Void
+        ) {
+            guard auxiliaryCloseRequest == nil else { return }
+            guard needsCloseWarning(session) else { perform(); return }
+            auxiliaryCloseFailure = nil
+            auxiliaryCloseRequest = AuxiliaryCloseRequest(
+                session: session.id, revision: session.page.pageActionRevision, page: ObjectIdentifier(session.page),
+                title: session.kind.isQuickView ? "Close This Quick View?" : "Archive This Glance?",
+                action: action, apply: perform)
+        }
+
+        func resolveAuxiliaryClose(_ request: AuxiliaryCloseRequest, close: Bool) {
+            guard auxiliaryCloseRequest?.id == request.id else { return }
+            auxiliaryCloseRequest = nil
+            guard close else { return }
+            guard let session = auxiliaryPages[request.session], ObjectIdentifier(session.page) == request.page,
+                session.page.pageActionRevision == request.revision
+            else {
+                auxiliaryCloseFailure = "The page changed. Review it and try again."
+                return
+            }
+            request.apply()
         }
 
         private func dismissAuxiliaryPresentation() {
             auxiliaryOpening = nil
+            auxiliaryCloseRequest = nil
+            auxiliaryCloseFailure = nil
             guard let current = auxiliary else { return }
             current.page.answerMediaPermission(allowed: false)
             current.dismissDialog()
@@ -570,7 +633,18 @@
             }
         }
 
-        func closeAuxiliary(_ id: UUID, archive: Bool = true) {
+        private func closeAuxiliary(_ id: UUID, archive: Bool = true) {
+            if archive, !isPrivate {
+                var updated = workspace
+                if updated.removeGlance(id, archive: true) {
+                    do {
+                        try saveSettings(updated)
+                    } catch {
+                        auxiliaryCloseFailure = "Aven couldn’t save the archive. The Glance is still available."
+                        return
+                    }
+                }
+            }
             if auxiliary?.id == id {
                 auxiliary = nil
                 auxiliaryPromotion = nil
@@ -579,11 +653,12 @@
                 session.dismissDialog()
                 driver.closePage(id)
             }
-            if !isPrivate, workspace.removeGlance(id, archive: archive) { save() }
         }
 
         private func retireAuxiliaryPages() {
             auxiliaryOpening = nil
+            auxiliaryCloseRequest = nil
+            auxiliaryCloseFailure = nil
             if let auxiliary { auxiliary.dismissDialog() }
             auxiliary = nil
             auxiliaryPromotion = nil
@@ -705,10 +780,12 @@
             page.route = { [weak self, weak session] url, _ in
                 guard let self, let session else { return false }
                 if regularAuxiliaryPages[session.id] === session {
-                    return regularWorkspace?.redirectProfile(for: url, originatingProfile: session.page.profile, isPrivate: false)
-                        != nil
+                    return regularWorkspace?.redirectProfile(
+                        for: url, originatingProfile: session.page.profile, isPrivate: false) != nil
                 }
-                guard workspace.redirectProfile(for: url, originatingProfile: session.page.profile, isPrivate: isPrivate) != nil
+                guard
+                    workspace.redirectProfile(for: url, originatingProfile: session.page.profile, isPrivate: isPrivate)
+                        != nil
                 else { return false }
                 session.message = "This navigation was stopped because the website belongs to another profile."
                 return true
@@ -731,8 +808,10 @@
             page.openTab = { [weak self, weak session] url in
                 guard let self, let session, auxiliary === session else { return }
                 let profile = session.page.profile
-                dismissAuxiliaryPresentation()
-                openTab(url, inheriting: profile)
+                afterClosingQuickView(action: "Open Link in New Tab") { [weak self] in
+                    self?.dismissAuxiliaryPresentation()
+                    self?.openTab(url, inheriting: profile)
+                }
             }
         }
 
