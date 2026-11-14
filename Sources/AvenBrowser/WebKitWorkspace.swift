@@ -228,7 +228,7 @@
 
             @MainActor init(_ page: WebKitPage) {
                 self.page = ObjectIdentifier(page)
-                revision = page.documentRevision
+                revision = page.pageActionRevision
             }
         }
 

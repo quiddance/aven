@@ -12,6 +12,7 @@
   <p id="cookies"></p>
   <p id="instance"></p>
   <label id="form">Live note <input type="text"></label>
+  <button id="same-document" hidden>Schedule same-page navigation</button>
 </main>
 <script>
   const params = new URLSearchParams(location.search);
@@ -29,6 +30,21 @@
   params.set("stage", "note");
   next.href = location.pathname + "?" + params;
   if (stage === "write") document.cookie = "aven_live_transfer=original; Path=/";
+  if (stage === "note" && params.has("round-trip")) {
+    const schedule = document.getElementById("same-document");
+    schedule.hidden = false;
+    schedule.addEventListener("click", () => {
+      schedule.disabled = true;
+      const original = location.href;
+      setTimeout(() => {
+        history.pushState(null, "", "#temporary");
+        setTimeout(() => {
+          history.replaceState(null, "", original);
+          document.title = title + " Returned";
+        }, 500);
+      }, 16000);
+    });
+  }
 </script>
 </body>
 </html>

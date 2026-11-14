@@ -345,6 +345,66 @@ final class WorkspaceParityTests: XCTestCase {
         XCTAssertTrue(app.buttons["Forward"].isEnabled)
     }
 
+    @MainActor
+    func testMixedProfileChangeExpiresAfterSameDocumentURLRoundTrip() throws {
+        var seed = Workspace()
+        let original = seed.profiles[0].id
+        let separate = AvenProfile(name: "Destination Container")
+        seed.profiles.append(separate)
+        seed.spaces.append(AvenSpace(name: "Original Space", profileID: original))
+        var inherited = try transferTab("Inherited", stage: "write")
+        inherited.url = try XCTUnwrap(URL(string: inherited.url.absoluteString + "&round-trip=1"))
+        var bound = try transferTab("Bound", stage: "start")
+        bound.profileID = original
+        seed.spaces[0].tabs = [inherited, bound]
+        seed.spaces[0].selectedTabID = inherited.id
+        let app = launch(seed)
+        let inheritedDocument = openLiveNote("Inherited", text: "Keep the unapproved form", in: app)
+        showSidebar(app)
+        tap("Bound Start", in: app)
+        closeDrawer(app)
+        let boundDocument = openLiveNote("Bound", text: "Keep the bound form", in: app)
+        showSidebar(app)
+        tap("Inherited Note", in: app)
+        closeDrawer(app)
+
+        func requestReassignment() -> XCUIElement {
+            showSidebar(app)
+            tap("Space Settings", in: app)
+            tap("Set Profile", in: app)
+            tap(separate.name, in: app)
+            let confirmation = app.alerts["Change Profile for “Personal”?"]
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+            return confirmation
+        }
+
+        let schedule = app.webViews.buttons["Schedule same-page navigation"]
+        XCTAssertTrue(schedule.waitForExistence(timeout: 5))
+        schedule.tap()
+        let confirmation = requestReassignment()
+        let returned = app.buttons["Inherited Note Returned"]
+        XCTAssertFalse(returned.exists)
+        XCTAssertTrue(returned.waitForExistence(timeout: 25))
+        confirmation.buttons["Change Profile"].tap()
+        let expired = app.alerts["Confirmation Expired"]
+        XCTAssertTrue(expired.waitForExistence(timeout: 5))
+        expired.buttons["OK"].tap()
+        closeDrawer(app)
+        verifyLiveNote("Inherited", original: inheritedDocument, text: "Keep the unapproved form", in: app)
+
+        requestReassignment().buttons["Change Profile"].tap()
+        closeDrawer(app)
+        let note = app.webViews.textFields["Live note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        XCTAssertNotEqual(note.value as? String, "Keep the unapproved form")
+        XCTAssertTrue(app.webViews.staticTexts["Fresh profile"].waitForExistence(timeout: 8))
+        XCTAssertNotEqual(livePageMarker(app).label, inheritedDocument)
+        showSidebar(app)
+        tap("Bound Note", in: app)
+        closeDrawer(app)
+        verifyLiveNote("Bound", original: boundDocument, text: "Keep the bound form", in: app)
+    }
+
     private func transferTab(_ role: String, stage: String) throws -> AvenTab {
         let encoded = try XCTUnwrap(role.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
         let url = try XCTUnwrap(
