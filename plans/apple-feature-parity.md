@@ -416,6 +416,18 @@ Three independent reviewers evaluated the committed mobile video Picture in Pict
 
 The final integrated iPad build passed native PiP on the original video, Pause keeping Media open, and refusal when a second player became eligible. Two iPhone cases verified ordinary pause and return and the unavailable state WebKit reported for the same clip. Both mobile builds and all 336 Swift tests passed. The signed Chromium Mac artifact passed 14 focused PiP checks and previously passed all 95. Two newer full replays stopped at split dragging and video fixture startup. Neither isolated selected-tab reveal candidate is part of this score. Physical accessories, VoiceOver, ordinary browser Tab traversal, Find Escape, physical PiP controls, signed system links, real AutoFill and remaining media, extension and developer outcomes keep the gate below the target. [Mobile media cases](../platforms/ios/UITests/MobileMediaUITests.swift) · [Keyboard and workspace acceptance](apple-workspace-acceptance.md)
 
+### Whole-app review of `ab0773f`
+
+The three independent reviewers evaluated the committed selected-tab reveal fix on 15 November 2026. The UI reviewer estimated Magic Keyboard readiness at 8.8/10. The raw scores estimate the reviewed inventory.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Raw /10 | Gated /10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.97 | 1.99 | 1.99 | 1.99 | 9.94 | 9.50 |
+| UI | 3.99 | 1.99 | 1.99 | 1.99 | 9.96 | 9.50 |
+| Verification | 3.99 | 1.99 | 1.99 | 1.97 | 9.94 | 9.50 |
+
+One tap reaches the selected tab below collapsed folders and clears the reveal button while keeping the live form, cookie and Back history. The isolated candidate passed on iOS 17 and docked iPadOS 26.5, including two docked keyboard controls and an iPhone run at the largest Accessibility text size with system Reduce Motion enabled. An older iOS 17 test stopped at its immediate offscreen-row visibility check on both the baseline and the candidate. The combined build passed the touch reveal on both platforms and docked iPad keyboard scrolling. The unsigned device and simulator builds and all 336 Swift tests passed. The simulator binary was installed in place and matched on the configured iPhone 17e and iPad Air 13-inch. Compact iPad reveal, physical input and VoiceOver, ordinary WebKit-to-browser Tab, Find Escape, signed delivery and system permissions, real Password AutoFill, and remaining media, developer and extension workflows keep the gate at 9.50. [Touch reveal case](../platforms/ios/UITests/WorkspaceParityTests.swift) · [Keyboard cases](../platforms/ios/UITests/MobileToolbarKeyboardUITests.swift)
+
 ### WebKit extension capability and Files prototype
 
 On iPadOS 26.5 a public WebKit extension probe injected a script only at the granted HTTP host in the configured regular profile. The same test left the other host, regular profile and private view unchanged. Removing the grant and unloading the extension blocked fresh documents, while a timer already running in its open document continued from 1 to 15. A separate same-document stylesheet probe applied CSS after a grant and removed that style after revocation or unload. Fresh-page stylesheet timing remains unverified.
