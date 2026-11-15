@@ -391,16 +391,17 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
         preferences.trafficRules = [TrafficRule(pattern: "/second.html", spaceID: target.id)]
         workspace.preferences = preferences
 
-        let ruled = try launch(workspace, incoming: "second.html")
-        XCTAssertTrue(ruled.webViews.staticTexts["Second page"].waitForExistence(timeout: 40))
-        XCTAssertFalse(ruled.navigationBars["Glance"].exists)
-        if !ruled.buttons["Spaces"].isHittable { tap("Sidebar", in: ruled) }
-        XCTAssertTrue(ruled.buttons["Space Work"].isSelected)
-        ruled.terminate()
+        let app = try launch(workspace)
+        app.open(try XCTUnwrap(URL(string: "http://127.0.0.1:8769/second.html")))
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 40))
+        XCTAssertFalse(app.navigationBars["Glance"].exists)
+        if !app.buttons["Spaces"].isHittable { tap("Sidebar", in: app) }
+        XCTAssertTrue(app.buttons["Space Work"].isSelected)
+        app.terminate()
 
-        let fallback = try launch(workspace, incoming: "first.html")
-        XCTAssertTrue(fallback.navigationBars["Glance"].waitForExistence(timeout: 40))
-        XCTAssertTrue(fallback.webViews.links["Second fixture page"].waitForExistence(timeout: 10))
+        app.open(try XCTUnwrap(URL(string: "http://127.0.0.1:8769/first.html")))
+        XCTAssertTrue(app.navigationBars["Glance"].waitForExistence(timeout: 40))
+        XCTAssertTrue(app.webViews.links["Second fixture page"].waitForExistence(timeout: 10))
     }
 
     @MainActor

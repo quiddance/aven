@@ -13,6 +13,14 @@ open platforms/ios/Aven.xcodeproj
 
 In Xcode, choose the **Aven** scheme and an iPhone or iPad simulator, then run the app. Install an iOS runtime in Xcode Settings under Components if the simulator list is empty. The deployment target is iOS 17. The generated project and build outputs are local.
 
+## Default browser signing
+
+The mobile app declares HTTP and HTTPS in its bundle metadata. A Release build for the device SDK uses `AvenDefaultBrowser.entitlements`. To sign that build for default-browser eligibility, use a team, signing certificate and provisioning profile for `dev.aven.browser` that Apple has authorized for `com.apple.developer.web-browser`. Set these in Xcode or supply the signing settings for the archive from your release environment. Confirm that the profile and the signed app both contain the entitlement. The repository's unsigned device and simulator builds can use their usual commands. [Apple’s browser requirements](https://developer.apple.com/documentation/xcode/preparing-your-app-to-be-the-default-browser) · [Apple’s managed provisioning guide](https://developer.apple.com/help/account/reference/provisioning-with-managed-capabilities)
+
+With an eligible signed build, the user chooses the default browser in system Settings. Current iOS and iPadOS expose the choice under Apps → Default Apps → Browser App. Confirm registration and opening web links from another app on an eligible device. Simulator URL delivery to Aven exercises its link handler. The iOS and iPadOS default selection is a separate device check. [Apple’s default apps guide](https://support.apple.com/121430)
+
+## Simulator tests
+
 Start the loopback fixture in a separate terminal for navigation, private browsing, split panes, workspace and compact toolbar tests.
 
 ```sh
