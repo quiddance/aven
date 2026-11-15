@@ -1,9 +1,10 @@
 package struct MobileBrowserShortcut: Equatable, Identifiable {
     package let command: BrowserCommand
-    package let binding: ShortcutBinding?
+    package let bindings: [ShortcutBinding]
+    package var binding: ShortcutBinding? { bindings.first }
     package var id: BrowserCommand { command }
 
-    package var keys: String { binding.map(Self.keys) ?? "Disabled" }
+    package var keys: String { bindings.isEmpty ? "Disabled" : bindings.map(Self.keys).joined(separator: " or ") }
 
     package static func keys(for binding: ShortcutBinding) -> String {
         let modifiers = [
@@ -12,7 +13,9 @@ package struct MobileBrowserShortcut: Equatable, Identifiable {
             (ShortcutBinding.shift, "Shift"),
             (ShortcutBinding.command, "Command"),
         ].compactMap { binding.modifiers & $0.0 != 0 ? $0.1 : nil }
-        let punctuation = ["[": "Left Bracket", "]": "Right Bracket", ",": "Comma", ".": "Period"]
+        let punctuation = [
+            "[": "Left Bracket", "]": "Right Bracket", ",": "Comma", ".": "Period", "=": "Equals", "-": "Minus",
+        ]
         return (modifiers + [punctuation[binding.key] ?? binding.key.uppercased()]).joined(separator: " + ")
     }
 
@@ -71,21 +74,29 @@ package struct MobileBrowserShortcut: Equatable, Identifiable {
             (.settings, ",", command),
             (.history, "y", command),
             (.glance, "n", command | option),
+            (.downloads, "j", command | shift),
+            (.zoomIn, "=", command),
+            (.zoomOut, "-", command),
+            (.resetZoom, "0", command),
         ]
         keys += BrowserCommand.numberedTabs.enumerated().map { ($0.element, String($0.offset + 1), command) }
         // Option-number is printable text on hardware keyboards.
         keys += BrowserCommand.numberedSpaces.enumerated().map { ($0.element, String($0.offset + 1), command | option) }
-        return keys.map { Self(command: $0.0, binding: ShortcutBinding($0.1, modifiers: $0.2)) }
+        return keys.map { action, key, flags in
+            let binding = ShortcutBinding(key, modifiers: flags)
+            let bindings = action == .zoomIn ? [binding, ShortcutBinding("+", modifiers: command)] : [binding]
+            return Self(command: action, bindings: bindings)
+        }
     }()
 
     private static let defaultsByCommand = Dictionary(
-        uniqueKeysWithValues: defaults.map { ($0.command, $0.binding.map { [$0] } ?? []) })
+        uniqueKeysWithValues: defaults.map { ($0.command, $0.bindings) })
 
-    private static let fixedBindings = Set(defaults.filter { !canCustomize($0.command) }.compactMap(\.binding))
+    private static let fixedBindings = Set(defaults.filter { !canCustomize($0.command) }.flatMap(\.bindings))
 
     package static func resolve(_ overrides: [String: ShortcutOverride]?) -> [Self] {
         let effective = ShortcutCatalog.resolve(mobileOverrides(overrides), defaults: defaultBindings)
-        return defaults.map { Self(command: $0.command, binding: effective[$0.command]?.first) }
+        return defaults.map { Self(command: $0.command, bindings: effective[$0.command] ?? []) }
     }
 
     package static func updating(

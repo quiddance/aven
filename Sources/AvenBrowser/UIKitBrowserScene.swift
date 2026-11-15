@@ -532,9 +532,9 @@
                         .disabled(page.committedURL == nil || page.view.isLoading)
                     documentActions(page)
                     Menu("Page Zoom", systemImage: "textformat.size") {
-                        Button("Zoom In") { page.view.pageZoom = min(3, page.view.pageZoom + 0.1) }
-                        Button("Zoom Out") { page.view.pageZoom = max(0.5, page.view.pageZoom - 0.1) }
-                        Button("Actual Size") { page.view.pageZoom = 1 }
+                        Button(BrowserCommand.zoomIn.title) { performBrowserCommand(.zoomIn) }
+                        Button(BrowserCommand.zoomOut.title) { performBrowserCommand(.zoomOut) }
+                        Button(BrowserCommand.resetZoom.title) { performBrowserCommand(.resetZoom) }
                     }
                 }
                 if store.canSplit { Button("Add Split", systemImage: "rectangle.split.2x1") { present(.split) } }
@@ -663,7 +663,7 @@
             case .unhandled: break
             }
             return switch command {
-            case .newTab, .openLocation, .sidebar: true
+            case .newTab, .openLocation, .sidebar, .downloads: true
             case .closeTab: store.selectedTab != nil
             case .reopenTab: lastClosedTab != nil
             case .back: store.pageState.canGoBack
@@ -671,6 +671,7 @@
             case .reload: store.pageState.exists && store.allowsNetworkNavigation
             case .stop: store.pageState.exists && store.pageState.loading
             case .find, .findNext, .findPrevious: store.selectedPage?.view.findInteraction != nil
+            case .zoomIn, .zoomOut, .resetZoom: store.selectedPage != nil
             case .settings, .history, .glance: !store.isPrivate
             default: false
             }
@@ -710,6 +711,14 @@
             case .settings: showLibrary(.settings)
             case .history: showLibrary(.history)
             case .glance: store.openAuxiliary(mode: .glance)
+            case .downloads: showLibrary(.downloads)
+            case .zoomIn, .zoomOut, .resetZoom:
+                guard let view = store.selectedPage?.view else { return }
+                switch command {
+                case .zoomIn: view.pageZoom = min(3, view.pageZoom + 0.1)
+                case .zoomOut: view.pageZoom = max(0.5, view.pageZoom - 0.1)
+                default: view.pageZoom = 1
+                }
             default: break
             }
         }
@@ -723,13 +732,15 @@
         }
 
         private var activeBrowserShortcuts: [MobileBrowserShortcut] {
-            store.browserShortcuts.filter { $0.binding != nil && canPerformBrowserCommand($0.command) }
+            store.browserShortcuts.filter { !$0.bindings.isEmpty && canPerformBrowserCommand($0.command) }
         }
 
         private var browserKeyboardActions: some View {
             ForEach(activeBrowserShortcuts) { shortcut in
-                Button(shortcut.command.title) { performBrowserCommand(shortcut.command) }
-                    .keyboardShortcut(shortcut.binding?.keyboardShortcut)
+                ForEach(shortcut.bindings, id: \.self) { binding in
+                    Button(shortcut.command.title) { performBrowserCommand(shortcut.command) }
+                        .keyboardShortcut(binding.keyboardShortcut)
+                }
             }
             .frame(width: 0, height: 0)
             .clipped()

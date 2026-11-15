@@ -28,13 +28,14 @@
             guard commandOwner != nil, browserCommand != nil, window?.isKeyWindow == true else {
                 return super.keyCommands
             }
-            let commands = shortcuts.compactMap { shortcut -> UIKeyCommand? in
-                guard let binding = shortcut.binding else { return nil }
-                let command = UIKeyCommand(
-                    title: shortcut.command.title, action: #selector(performBrowserCommand),
-                    input: binding.key, modifierFlags: UIKeyModifierFlags(rawValue: Int(binding.modifiers)))
-                command.wantsPriorityOverSystemBehavior = true
-                return command
+            let commands = shortcuts.flatMap { shortcut in
+                shortcut.bindings.map { binding in
+                    let command = UIKeyCommand(
+                        title: shortcut.command.title, action: #selector(performBrowserCommand),
+                        input: binding.key, modifierFlags: UIKeyModifierFlags(rawValue: Int(binding.modifiers)))
+                    command.wantsPriorityOverSystemBehavior = true
+                    return command
+                }
             }
             return commands + (super.keyCommands ?? [])
         }
@@ -42,7 +43,7 @@
         @objc private func performBrowserCommand(_ key: UIKeyCommand) {
             guard commandOwner != nil, window?.isKeyWindow == true, let input = key.input else { return }
             let binding = ShortcutBinding(input, modifiers: UInt(key.modifierFlags.rawValue))
-            guard let command = shortcuts.first(where: { $0.binding == binding })?.command else { return }
+            guard let command = shortcuts.first(where: { $0.bindings.contains(binding) })?.command else { return }
             browserCommand?(command)
         }
     }

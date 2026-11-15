@@ -3,6 +3,41 @@ import Foundation
 import XCTest
 
 final class MobileBrowserShortcutTests: XCTestCase {
+    func testDownloadsAndZoomDefaultsKeepOneActionAndAllEffectiveKeys() throws {
+        let command = ShortcutBinding.command
+        let defaults = MobileBrowserShortcut.resolve(nil)
+        XCTAssertEqual(defaults.filter { $0.command == .zoomIn }.count, 1)
+        let zoomIn = try XCTUnwrap(defaults.first { $0.command == .zoomIn })
+        XCTAssertEqual(
+            zoomIn.bindings, [ShortcutBinding("=", modifiers: command), ShortcutBinding("+", modifiers: command)])
+        XCTAssertEqual(zoomIn.keys, "Command + Equals or Shift + Command + Equals")
+        XCTAssertEqual(effective(.zoomOut, nil), ShortcutBinding("-", modifiers: command))
+        XCTAssertEqual(effective(.resetZoom, nil), ShortcutBinding("0", modifiers: command))
+        XCTAssertEqual(effective(.downloads, nil), binding("j", .shiftCommand))
+
+        let replacement = binding("e", .shiftCommand)
+        let changed = try MobileBrowserShortcut.updating(
+            nil, command: .zoomIn, override: ShortcutOverride(binding: replacement))
+        XCTAssertEqual(MobileBrowserShortcut.resolve(changed).first { $0.command == .zoomIn }?.bindings, [replacement])
+        let disabled = try MobileBrowserShortcut.updating(
+            changed, command: .zoomIn, override: ShortcutOverride(binding: nil))
+        XCTAssertEqual(MobileBrowserShortcut.resolve(disabled).first { $0.command == .zoomIn }?.bindings, [])
+        let restored = try MobileBrowserShortcut.updating(disabled, command: .zoomIn, override: nil)
+        XCTAssertEqual(MobileBrowserShortcut.resolve(restored).first { $0.command == .zoomIn }, zoomIn)
+        XCTAssertThrowsError(
+            try MobileBrowserShortcut.updating(
+                nil, command: .newTab, override: ShortcutOverride(binding: zoomIn.bindings[1]))
+        ) {
+            XCTAssertEqual($0 as? ShortcutError, .invalidBinding)
+        }
+        XCTAssertThrowsError(
+            try MobileBrowserShortcut.updating(
+                nil, command: .downloads, override: ShortcutOverride(binding: binding("t", .shiftCommand)))
+        ) {
+            XCTAssertEqual($0 as? ShortcutError, .conflict(.reopenTab))
+        }
+    }
+
     func testSettingsChangesPreserveUnknownMobileEntriesAndRestoreTheMobileDefault() throws {
         let future = ShortcutOverride(binding: binding("b", .optionShiftCommand))
         let retained = ["futureCommand": future]

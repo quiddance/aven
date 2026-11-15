@@ -42,7 +42,7 @@
         var appearsInBrowserMenu: Bool {
             switch command {
             case .newTab, .openLocation, .reopenTab, .back, .forward, .reload, .stop,
-                .find, .sidebar, .history, .glance:
+                .find, .sidebar, .history, .glance, .downloads, .zoomIn, .zoomOut, .resetZoom:
                 true
             default: false
             }
