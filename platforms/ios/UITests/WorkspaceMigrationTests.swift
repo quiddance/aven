@@ -9,7 +9,7 @@ final class WorkspaceMigrationTests: XCTestCase {
 
         openWorkspaceData(app)
         app.buttons["Export Aven Data"].tap()
-        let save = app.buttons["Save"].firstMatch
+        let save = app.buttons.matching(NSPredicate(format: "label IN %@", ["Save", "Move"])).firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 10), "Files export picker did not appear")
         let exportName = "Aven Backup \(UUID().uuidString.prefix(8))"
         let filename = app.textFields.firstMatch
@@ -45,7 +45,8 @@ final class WorkspaceMigrationTests: XCTestCase {
         backup.tap()
         let restore = app.buttons["Restore Workspace"]
         XCTAssertTrue(restore.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["Restore Preview"].exists)
+        let preview = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Restore Preview")).firstMatch
+        XCTAssertTrue(preview.exists)
         app.buttons["Cancel"].tap()
         XCTAssertFalse(restore.exists, "Cancelling should leave the workspace intact")
         app.buttons["Restore Aven Backup"].tap()
@@ -56,7 +57,8 @@ final class WorkspaceMigrationTests: XCTestCase {
         XCTAssertTrue(
             app.staticTexts["Workspace restored. The previous workspace is in Recovery Backups."].waitForExistence(
                 timeout: 5))
-        XCTAssertTrue(app.staticTexts["Recovery Backups"].exists)
+        let recoveries = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Recovery Backups")).firstMatch
+        XCTAssertTrue(recoveries.exists)
         app.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["Search or enter a URL"].waitForExistence(timeout: 5))
         app.terminate()

@@ -32,7 +32,7 @@ final class MobileOnboardingUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Workspace Data"].waitForExistence(timeout: 5))
         let exportName = "Setup Backup \(UUID().uuidString.prefix(8))"
         tap("Export Aven Data", in: app)
-        let save = app.buttons["Save"].firstMatch
+        let save = app.buttons.matching(NSPredicate(format: "label IN %@", ["Save", "Move"])).firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 10))
         let filename = app.textFields.firstMatch
         XCTAssertTrue(filename.waitForExistence(timeout: 5))
@@ -51,7 +51,8 @@ final class MobileOnboardingUITests: XCTestCase {
         }
         XCTAssertTrue(backup.waitForExistence(timeout: 8))
         backup.tap()
-        XCTAssertTrue(app.staticTexts["Restore Preview"].waitForExistence(timeout: 10))
+        let preview = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Restore Preview")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
         tap("Restore Workspace", in: app)
         XCTAssertTrue(
             app.staticTexts["Workspace restored. The previous workspace is in Recovery Backups."].waitForExistence(
