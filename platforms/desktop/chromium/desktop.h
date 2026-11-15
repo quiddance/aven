@@ -129,6 +129,16 @@ struct SpaceBackdropStyle {
   std::optional<Gradient> gradient;
 };
 
+struct SpaceEditorDraft {
+  std::string id;
+  std::u16string name;
+  std::u16string symbol;
+  SpaceBackdropStyle backdrop;
+  std::optional<double> opacity;
+  std::optional<double> grain;
+  double gradient_spread = 1.0 / 3;
+};
+
 class Desktop : public content::WebContentsDelegate {
  public:
   explicit Desktop(Profile* profile);
@@ -154,6 +164,8 @@ class Desktop : public content::WebContentsDelegate {
   void SelectSidebarPage(base::WeakPtr<content::WebContents> page);
   std::vector<SpaceDisplay> Spaces() const;
   std::optional<SpaceBackdropStyle> GetActiveSpaceBackdrop() const;
+  std::optional<SpaceEditorDraft> GetActiveSpaceEdit() const;
+  std::u16string SaveActiveSpaceEdit(const SpaceEditorDraft& draft);
   void SelectSpace(std::string id, bool focus_page);
   bool HandleSpaceShortcut(int key, bool control, bool alt);
   void CloseTab(size_t index);
@@ -182,6 +194,7 @@ class Desktop : public content::WebContentsDelegate {
   virtual bool HandlePlatformShortcut(int key, bool shift);
   virtual bool IsCommandBarOpen() const = 0;
   virtual bool CanFocusAfterSpaceSwitch() const;
+  virtual bool PrepareSpaceSwitch();
   virtual void FocusEmptyPage();
   virtual void SpaceChanged();
   virtual bool ShowFind(bool focus) = 0;

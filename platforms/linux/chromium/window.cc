@@ -14,6 +14,7 @@
 #include "aven_desktop/aven_store.h"
 #include "aven_desktop/split_frames.h"
 #include "aven_desktop/space_backdrop.h"
+#include "aven_desktop/space_editor.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
@@ -83,6 +84,10 @@
 #include "ui/views/window/native_frame_view.h"
 
 namespace aven {
+
+BEGIN_METADATA(SpaceEditor)
+END_METADATA
+
 namespace {
 
 namespace appearance = desktop::appearance;
@@ -105,6 +110,11 @@ constexpr int kFindHeight = 44;
 constexpr int kFindInset = 12;
 constexpr int kCommandEntranceOffset = -6;
 constexpr int kSplitOutline = 2;
+constexpr auto kSpaceEditSaveDelay = base::Milliseconds(160);
+constexpr int kSpaceEditorWidth = 354;
+constexpr int kSpaceEditorInset = 14;
+constexpr int kSpaceEditorMinSideInset = 12;
+constexpr int kEditSpaceButtonWidth = 86;
 
 enum AppMenuItem {
   kMenuNewTab = 1,
@@ -250,13 +260,14 @@ class Scrim final : public views::View {
   METADATA_HEADER(Scrim, views::View)
 
  public:
-  explicit Scrim(base::RepeatingClosure dismiss)
+  explicit Scrim(base::RepeatingClosure dismiss,
+                 double opacity = appearance::kCommandBarScrimOpacity)
       : dismiss_(std::move(dismiss)) {
     SetPaintToLayer();
     layer()->SetFillsBoundsOpaquely(false);
     GetViewAccessibility().SetIsIgnored(true);
-    SetBackground(views::CreateSolidBackground(SkColorSetARGB(
-        std::lround(255 * appearance::kCommandBarScrimOpacity), 0, 0, 0)));
+    SetBackground(views::CreateSolidBackground(
+        SkColorSetARGB(std::lround(255 * opacity), 0, 0, 0)));
   }
 
   bool OnMousePressed(const ui::MouseEvent&) override { return true; }
@@ -365,12 +376,15 @@ class Surface final : public views::View,
 
  public:
   Surface(LinuxWindow& window, Profile* profile);
+  ~Surface() override;
   void Update();
   void UpdateSpacePicker();
   void UpdateSpaceBackdrop();
   void FocusEmptyPage();
   bool IsCommandBarOpen() const { return command_open_; }
   void OpenCommandBar(bool new_tab);
+  bool CloseSpaceEditor(bool restore_focus);
+  void AbandonSpaceEditor(bool restore_focus);
   bool ShowFind(bool focus);
   void HideFind();
   void UpdateFindCount(int total, int ordinal, bool final);
@@ -408,7 +422,13 @@ class Surface final : public views::View,
                        const std::string& folder_id);
   void OnPaneFocused(views::WebView* view);
   void ConfirmPaneFocus(base::WeakPtr<content::WebContents> page);
+  bool HasModalOverlay() const { return command_open_ || space_editor_; }
   void BlockPageEvents();
+  void SetBrowsingModal(bool modal);
+  void RestoreBrowsingFocus();
+  void OpenSpaceEditor();
+  void SpaceEditorChanged();
+  bool SaveSpaceEditor();
   void AnimateCommandBar();
   void HideCommandBarLayers();
   void Find(bool forward, bool next);
@@ -465,6 +485,7 @@ class Surface final : public views::View,
   raw_ptr<views::View> pins_divider_;
   raw_ptr<views::MdTextButton> new_tab_button_;
   raw_ptr<views::Combobox> space_picker_;
+  raw_ptr<views::MdTextButton> edit_space_button_;
   std::vector<SpaceDisplay> spaces_;
   std::optional<size_t> selected_space_;
   struct Pane {
@@ -483,6 +504,11 @@ class Surface final : public views::View,
   raw_ptr<views::MdTextButton> find_previous_;
   raw_ptr<views::MdTextButton> find_next_;
   raw_ptr<Scrim> scrim_;
+  raw_ptr<Scrim> space_editor_scrim_;
+  raw_ptr<SpaceEditor> space_editor_ = nullptr;
+  std::optional<SpaceEditorDraft> space_editor_draft_;
+  base::OneShotTimer space_editor_save_timer_;
+  bool space_editor_dirty_ = false;
   raw_ptr<views::View> panel_;
   raw_ptr<views::Textfield> input_;
   raw_ptr<views::MdTextButton> result_;
@@ -597,7 +623,9 @@ class LinuxWindow final : public Desktop,
    public:
     explicit Delegate(LinuxWindow& window) : window_(window) {}
     bool OnCloseRequested(views::Widget::ClosedReason) override {
-      return window_->RequestClose();
+      return (!window_->surface_ ||
+              window_->surface_->CloseSpaceEditor(false)) &&
+             window_->RequestClose();
     }
     std::unique_ptr<views::FrameView> CreateFrameView(
         views::Widget* widget) override {
@@ -666,6 +694,10 @@ class LinuxWindow final : public Desktop,
     return surface_ && surface_->IsCommandBarOpen();
   }
 
+  bool PrepareSpaceSwitch() override {
+    return !surface_ || surface_->CloseSpaceEditor(true);
+  }
+
   void FocusEmptyPage() override {
     if (surface_)
       surface_->FocusEmptyPage();
@@ -673,6 +705,7 @@ class LinuxWindow final : public Desktop,
 
   void SpaceChanged() override {
     if (surface_) {
+      surface_->AbandonSpaceEditor(false);
       surface_->ResetSidebarReveal();
       surface_->UpdateSpacePicker();
       surface_->UpdateSpaceBackdrop();
@@ -697,6 +730,7 @@ class LinuxWindow final : public Desktop,
 
   void OnWidgetActivationChanged(views::Widget*, bool active) override {
     if (surface_ && !active) {
+      surface_->CloseSpaceEditor(false);
       surface_->CancelSidebarDrag();
       surface_->ResetSidebarReveal();
     }
@@ -876,6 +910,13 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
           surface->PickSpace(*index);
       },
       base::Unretained(this)));
+  edit_space_button_ = button(
+      sidebar_, u"Edit Space",
+      base::BindRepeating(&Surface::OpenSpaceEditor, base::Unretained(this)));
+  ConfigureSidebarButton(edit_space_button_, ui::kColorSysOnSurface);
+  edit_space_button_->SetCustomPadding(gfx::Insets::VH(0, 3));
+  edit_space_button_->SetFocusBehavior(FocusBehavior::ALWAYS);
+  edit_space_button_->SetVisible(false);
   for (auto& pane : panes_) {
     pane.frame = browsing_->AddChildView(std::make_unique<views::View>());
     pane.frame->SetPaintToLayer();
@@ -941,6 +982,12 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   // Keep these layered siblings above browsing_'s embedded Aura WebView.
   scrim_ = AddChildView(std::make_unique<Scrim>(
       base::BindRepeating(&Surface::Dismiss, base::Unretained(this))));
+  space_editor_scrim_ = AddChildView(std::make_unique<Scrim>(
+      base::BindRepeating(
+          [](Surface* surface) { surface->CloseSpaceEditor(true); },
+          base::Unretained(this)),
+      /*opacity=*/0));
+  space_editor_scrim_->SetVisible(false);
   panel_ = AddChildView(std::make_unique<views::View>());
   panel_->SetPaintToLayer();
   panel_->layer()->SetFillsBoundsOpaquely(false);
@@ -996,6 +1043,11 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   }
 }
 
+Surface::~Surface() {
+  if (space_editor_)
+    RemoveChildViewT(space_editor_.ExtractAsDangling());
+}
+
 void Surface::UpdateSpacePicker() {
   auto spaces = window_->Spaces();
   const bool changed = !std::ranges::equal(
@@ -1017,6 +1069,7 @@ void Surface::UpdateSpacePicker() {
   }
   space_picker_->SetSelectedIndex(selected_space_);
   space_picker_->SetVisible(!spaces_.empty());
+  edit_space_button_->SetVisible(window_->GetActiveSpaceEdit().has_value());
   InvalidateLayout();
 }
 
@@ -1031,7 +1084,7 @@ void Surface::OnThemeChanged() {
 }
 
 void Surface::ShowAppMenu(const ui::Event& event) {
-  if (command_open_ || (app_menu_runner_ && app_menu_runner_->IsRunning()))
+  if (HasModalOverlay() || (app_menu_runner_ && app_menu_runner_->IsRunning()))
     return;
 
   app_menu_runner_.reset();
@@ -1148,7 +1201,8 @@ bool Surface::GetAcceleratorForCommandId(int command_id,
 }
 
 void Surface::UpdateSpaceBackdrop() {
-  auto style = window_->GetActiveSpaceBackdrop();
+  auto style = space_editor_draft_ ? space_editor_draft_->backdrop
+                                   : window_->GetActiveSpaceBackdrop();
   sidebar_->layer()->SetFillsBoundsOpaquely(!style);
   if (!style) {
     browsing_->SetBackground(
@@ -1219,12 +1273,12 @@ void Surface::UpdatePanes(const SplitGroup* split) {
       pane.frame->SetBorder(nullptr);
     }
   }
-  if (changed && command_open_)
+  if (changed && HasModalOverlay())
     BlockPageEvents();
 }
 
 void Surface::OnPaneFocused(views::WebView* view) {
-  if (!view->web_contents() || !split_layout_ || command_open_)
+  if (!view->web_contents() || !split_layout_ || HasModalOverlay())
     return;
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
@@ -1234,7 +1288,7 @@ void Surface::OnPaneFocused(views::WebView* view) {
 
 void Surface::ConfirmPaneFocus(base::WeakPtr<content::WebContents> page) {
   auto* widget = GetWidget();
-  if (!page || !split_layout_ || command_open_ || !widget ||
+  if (!page || !split_layout_ || HasModalOverlay() || !widget ||
       !widget->IsActive())
     return;
   auto* focus_manager = widget->GetFocusManager();
@@ -1484,8 +1538,11 @@ void Surface::UpdateSidebarPaint(bool theme_changed) {
   const std::optional<SkColor> selected =
       native_contrast ? std::nullopt : std::optional(selected_fill);
   new_tab_button_->SetBgColorOverrideDeprecated(idle);
-  if (theme_changed)
+  edit_space_button_->SetBgColorOverrideDeprecated(idle);
+  if (theme_changed) {
     SetSidebarForeground(new_tab_button_, ui::kColorSysOnSurface);
+    SetSidebarForeground(edit_space_button_, ui::kColorSysOnSurface);
+  }
   const auto* active = window_->active();
   for (const auto& row : tab_rows_) {
     bool selected_group = false;
@@ -1729,7 +1786,8 @@ void Surface::LayoutTitleBar(int width, int left_sidebar_width) {
 }
 
 int Surface::TitleHitTest(const gfx::Point& point) const {
-  if (command_open_ || (app_menu_runner_ && app_menu_runner_->IsRunning()) ||
+  if (HasModalOverlay() ||
+      (app_menu_runner_ && app_menu_runner_->IsRunning()) ||
       !toolbar_->bounds().Contains(point)) {
     return HTNOWHERE;
   }
@@ -1766,8 +1824,16 @@ void Surface::Layout(PassKey) {
   constexpr int top = 8;
   const int footer_height =
       space_picker_->GetVisible() ? appearance::kTabRowHeight + 6 : 0;
-  space_picker_->SetBounds(6, body_height - footer_height, controls,
+  const int edit_width = edit_space_button_->GetVisible()
+                             ? std::min(controls, kEditSpaceButtonWidth)
+                             : 0;
+  const int picker_width =
+      std::max(0, controls - edit_width - (edit_width ? 4 : 0));
+  space_picker_->SetBounds(6, body_height - footer_height, picker_width,
                            appearance::kTabRowHeight);
+  edit_space_button_->SetBounds(6 + controls - edit_width,
+                                body_height - footer_height, edit_width,
+                                appearance::kTabRowHeight);
   scroll_->SetBounds(6, top, controls,
                      std::max(0, body_height - top - 12 - footer_height));
   const gfx::Rect board(page_start, kTitleHeight, page_width, body_height);
@@ -1797,6 +1863,21 @@ void Surface::Layout(PassKey) {
                        pane_bounds.y() + kFindInset, find_width, kFindHeight);
 
   scrim_->SetBoundsRect(bounds);
+  space_editor_scrim_->SetBoundsRect(bounds);
+  if (space_editor_) {
+    const int width = std::clamp(bounds.width() - 2 * kSpaceEditorMinSideInset,
+                                 0, kSpaceEditorWidth);
+    const int side_inset = std::min(
+        docked ? sidebar_width + kSpaceEditorInset : kSpaceEditorMinSideInset,
+        std::max(kSpaceEditorMinSideInset,
+                 bounds.width() - width - kSpaceEditorMinSideInset));
+    const int height =
+        std::min(space_editor_->GetHeightForWidth(width),
+                 std::max(0, body_height - 2 * kSpaceEditorInset));
+    space_editor_->SetBounds(
+        left ? side_inset : bounds.width() - side_inset - width,
+        bounds.height() - kSpaceEditorInset - height, width, height);
+  }
   const int panel_width =
       std::lround(appearance::CommandBarWidth(bounds.width()));
   const int result_height = std::lround(appearance::CommandBarResultsHeight(
@@ -1840,7 +1921,7 @@ bool Surface::SidebarOwnsPointer(gfx::Point widget_point) const {
 
 void Surface::TrackSidebarPointer(std::optional<gfx::Point> position,
                                   bool real_movement) {
-  if (store_.sidebar_visible() || command_open_ || !GetWidget()->IsActive())
+  if (store_.sidebar_visible() || HasModalOverlay() || !GetWidget()->IsActive())
     return;
   const bool revealed = store_.sidebar_revealed();
   bool inside = false;
@@ -1863,7 +1944,7 @@ void Surface::TrackSidebarPointer(std::optional<gfx::Point> position,
 }
 
 void Surface::ApplySidebarReveal() {
-  if (store_.sidebar_visible() || command_open_ || !GetWidget()->IsActive())
+  if (store_.sidebar_visible() || HasModalOverlay() || !GetWidget()->IsActive())
     return;
   if (!sidebar_hovered_ && space_picker_->IsMenuRunning()) {
     sidebar_hover_timer_.Start(FROM_HERE, kSidebarHideDelay, this,
@@ -1916,6 +1997,8 @@ void Surface::ResizeSidebar(int delta) {
 bool Surface::HandlePlatformShortcut(int key, bool shift) {
   if (key != ui::VKEY_S)
     return false;
+  if (space_editor_)
+    return true;
   CancelSidebarDrag();
   ResetSidebarReveal();
   if (command_open_)
@@ -1938,7 +2021,96 @@ bool Surface::HandlePlatformShortcut(int key, bool shift) {
   return true;
 }
 
+void Surface::OpenSpaceEditor() {
+  if (HasModalOverlay() || !GetWidget()->IsActive())
+    return;
+  auto draft = window_->GetActiveSpaceEdit();
+  if (!draft)
+    return;
+
+  CancelSidebarDrag();
+  ResetSidebarReveal();
+  window_->DismissFind(false);
+  space_editor_draft_ = std::move(draft);
+  space_editor_ = AddChildView(std::make_unique<SpaceEditor>(
+      *space_editor_draft_,
+      base::BindRepeating(&Surface::SpaceEditorChanged, base::Unretained(this)),
+      base::BindRepeating(
+          [](Surface* surface) {
+            // The button initiating this action belongs to the editor.
+            base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE,
+                base::BindOnce(&Surface::AbandonSpaceEditor,
+                               surface->weak_factory_.GetWeakPtr(), true));
+          },
+          base::Unretained(this))));
+  space_editor_->SetPaintToLayer();
+  space_editor_->layer()->SetFillsBoundsOpaquely(false);
+  SetBrowsingModal(true);
+  space_editor_scrim_->SetVisible(true);
+  InvalidateLayout();
+  space_editor_->FocusName();
+}
+
+void Surface::SpaceEditorChanged() {
+  if (!space_editor_)
+    return;
+  space_editor_dirty_ = true;
+  UpdateSpaceBackdrop();
+  space_editor_save_timer_.Start(
+      FROM_HERE, kSpaceEditSaveDelay,
+      base::BindOnce([](Surface* surface) { surface->SaveSpaceEditor(); },
+                     base::Unretained(this)));
+}
+
+bool Surface::SaveSpaceEditor() {
+  if (!space_editor_dirty_)
+    return true;
+  auto error = window_->SaveActiveSpaceEdit(*space_editor_draft_);
+  if (!error.empty()) {
+    space_editor_->SetStatus(u"Could not save Space changes. " + error);
+    return false;
+  }
+  space_editor_dirty_ = false;
+  space_editor_->SetStatus({});
+  UpdateSpacePicker();
+  Update();
+  return true;
+}
+
+bool Surface::CloseSpaceEditor(bool restore_focus) {
+  if (!space_editor_)
+    return true;
+  space_editor_save_timer_.Stop();
+  if (!SaveSpaceEditor())
+    return false;
+  AbandonSpaceEditor(restore_focus);
+  return true;
+}
+
+void Surface::AbandonSpaceEditor(bool restore_focus) {
+  if (!space_editor_)
+    return;
+  space_editor_save_timer_.Stop();
+  space_editor_dirty_ = false;
+  auto* editor = space_editor_.get();
+  space_editor_ = nullptr;
+  if (auto* focus = GetFocusManager();
+      focus && editor->Contains(focus->GetFocusedView())) {
+    focus->ClearFocus();
+  }
+  RemoveChildViewT(editor);
+  space_editor_draft_.reset();
+  space_editor_scrim_->SetVisible(false);
+  SetBrowsingModal(false);
+  UpdateSpaceBackdrop();
+  if (restore_focus)
+    RestoreBrowsingFocus();
+}
+
 void Surface::OpenCommandBar(bool new_tab) {
+  if (space_editor_)
+    return;
   CancelSidebarDrag();
   ResetSidebarReveal();
   if (command_open_ && new_tab_ == new_tab) {
@@ -1960,11 +2132,7 @@ void Surface::OpenCommandBar(bool new_tab) {
                       ? std::u16string()
                       : base::UTF8ToUTF16(page->GetVisibleURL().spec()));
   if (opening) {
-    BlockPageEvents();
-    browsing_->SetEnabled(false);
-    browsing_->SetCanProcessEventsWithinSubtree(false);
-    browsing_->GetViewAccessibility().SetIsLeaf(true);
-    browsing_->GetViewAccessibility().SetIsInvisible(true);
+    SetBrowsingModal(true);
     scrim_->SetCanProcessEventsWithinSubtree(true);
     panel_->GetViewAccessibility().SetIsInvisible(false);
     panel_->GetViewAccessibility().SetIsLeaf(false);
@@ -1989,12 +2157,23 @@ void Surface::Dismiss() {
   panel_->GetViewAccessibility().SetIsInvisible(true);
   // The exit layers remain visible briefly after the dismissal input ends.
   scrim_->SetCanProcessEventsWithinSubtree(false);
-  page_event_blockers_.clear();
-  browsing_->GetViewAccessibility().SetIsInvisible(false);
-  browsing_->GetViewAccessibility().SetIsLeaf(false);
-  browsing_->SetEnabled(true);
-  browsing_->SetCanProcessEventsWithinSubtree(true);
+  SetBrowsingModal(false);
   AnimateCommandBar();
+  RestoreBrowsingFocus();
+}
+
+void Surface::SetBrowsingModal(bool modal) {
+  if (modal)
+    BlockPageEvents();
+  else
+    page_event_blockers_.clear();
+  browsing_->GetViewAccessibility().SetIsInvisible(modal);
+  browsing_->GetViewAccessibility().SetIsLeaf(modal);
+  browsing_->SetEnabled(!modal);
+  browsing_->SetCanProcessEventsWithinSubtree(!modal);
+}
+
+void Surface::RestoreBrowsingFocus() {
   if (page_)
     page_->RequestFocus();
   else if (store_.sidebar_visible())
@@ -2067,6 +2246,8 @@ void Surface::HideCommandBarLayers() {
 }
 
 bool Surface::ShowFind(bool focus) {
+  if (space_editor_)
+    return false;
   if (command_open_)
     Dismiss();
   find_bar_->SetVisible(true);
@@ -2256,6 +2437,17 @@ void Surface::RefreshCommandRows() {
 }
 
 bool Surface::AcceleratorPressed(const ui::Accelerator& accelerator) {
+  if (space_editor_) {
+    if (accelerator.key_code() == ui::VKEY_ESCAPE) {
+      if (space_editor_->IsComposingText())
+        return false;
+      CloseSpaceEditor(true);
+    } else if (accelerator.IsAltDown()) {
+      return window_->HandleSpaceShortcut(accelerator.key_code(),
+                                          accelerator.IsCtrlDown(), true);
+    }
+    return true;
+  }
   if ((command_open_ && input_->IsIMEComposing()) ||
       (find_bar_->GetVisible() && find_input_->IsIMEComposing()))
     return false;

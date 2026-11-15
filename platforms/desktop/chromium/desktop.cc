@@ -281,6 +281,8 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_workspace_visit_splits");
     visit_space_style_ = Symbol<&aven_core_workspace_visit_space_style>(
         library, "aven_core_workspace_visit_space_style");
+    edit_space_ = Symbol<&aven_core_workspace_edit_space>(
+        library, "aven_core_workspace_edit_space");
     resolve_shortcut_ =
         Symbol<&aven_core_workspace_resolve_navigation_shortcut>(
             library, "aven_core_workspace_resolve_navigation_shortcut");
@@ -428,29 +430,73 @@ class Desktop::SwiftWorkspace {
     return static_cast<AvenCoreFindAction>(find_(text.c_str(), forward, next));
   }
 
-  std::optional<SpaceBackdropStyle> Backdrop(const std::string& id) const {
-    std::optional<SpaceBackdropStyle> style;
+  std::optional<SpaceEditorDraft> SpaceStyle(const std::string& id) const {
+    std::optional<SpaceEditorDraft> style;
     if (visit_space_style_ && !id.empty()) {
       visit_space_style_(
           workspace_, id.c_str(), &style,
-          [](void* context, const char*, const char*, const char* tint,
-             int32_t appearance, double, double, double opacity, double,
-             int32_t count, double hue, double, double saturation,
-             double second_hue, double third_hue) {
-            auto& projection =
-                *static_cast<std::optional<SpaceBackdropStyle>*>(context);
-            auto& value = projection.emplace();
+          [](void* context, const char* name, const char* symbol,
+             const char* tint, int32_t appearance, double opacity, double grain,
+             double effective_opacity, double, int32_t count, double hue,
+             double spread, double saturation, double second_hue,
+             double third_hue) {
+            auto& draft = static_cast<std::optional<SpaceEditorDraft>*>(context)
+                              ->emplace();
+            draft.name = base::UTF8ToUTF16(name);
+            draft.symbol = base::UTF8ToUTF16(symbol);
+            if (opacity >= 0)
+              draft.opacity = opacity;
+            if (grain >= 0)
+              draft.grain = grain;
+            auto& value = draft.backdrop;
             if (appearance == AVEN_SPACE_LIGHT || appearance == AVEN_SPACE_DARK)
               value.dark = appearance == AVEN_SPACE_DARK;
             value.tint = tint;
-            value.opacity = opacity;
+            value.opacity = effective_opacity;
             if (count == 2 || count == 3) {
+              draft.gradient_spread = spread;
               value.gradient = SpaceBackdropStyle::Gradient{
                   {hue, second_hue, third_hue}, saturation, count == 3};
             }
           });
     }
+    if (style)
+      style->id = id;
     return style;
+  }
+
+  bool SupportsSpaceEditing() const {
+    return visit_space_style_ && edit_space_;
+  }
+
+  std::u16string EditSpace(const SpaceEditorDraft& draft,
+                           std::u16string_view current_name) const {
+    auto name = base::TrimWhitespace(draft.name, base::TRIM_ALL);
+    if (name.empty())
+      name = current_name;
+    if (name.find(u'\0') != std::u16string_view::npos ||
+        draft.symbol.find(u'\0') != std::u16string::npos ||
+        draft.backdrop.tint.find('\0') != std::string::npos) {
+      return u"Invalid Space details.";
+    }
+    const auto& style = draft.backdrop;
+    const auto& gradient = style.gradient;
+    const int appearance = !style.dark   ? AVEN_SPACE_AUTOMATIC
+                           : *style.dark ? AVEN_SPACE_DARK
+                                         : AVEN_SPACE_LIGHT;
+    char* message = nullptr;
+    const auto status = edit_space_(
+        workspace_, draft.id.c_str(), base::UTF16ToUTF8(name).c_str(),
+        base::UTF16ToUTF8(draft.symbol).c_str(), style.tint.c_str(), appearance,
+        draft.opacity.value_or(-1), draft.grain.value_or(-1),
+        gradient ? (gradient->third ? 3 : 2) : 0,
+        gradient ? gradient->hues[0] : 0, draft.gradient_spread,
+        gradient ? gradient->saturation : 0, &message);
+    const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
+    if (status == AVEN_WORKSPACE_OK)
+      return {};
+    return error ? base::UTF8ToUTF16(error.get())
+                 : u"Could not save Space changes.";
   }
 
   WorkspaceSpace Space(std::string_view id = {}) const {
@@ -710,6 +756,7 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_workspace_visit) visit_workspace_ = nullptr;
   decltype(&aven_core_workspace_visit_splits) visit_splits_ = nullptr;
   decltype(&aven_core_workspace_visit_space_style) visit_space_style_ = nullptr;
+  decltype(&aven_core_workspace_edit_space) edit_space_ = nullptr;
   decltype(&aven_core_workspace_resolve_navigation_shortcut) resolve_shortcut_ =
       nullptr;
   decltype(&aven_core_workspace_apply) apply_ = nullptr;
@@ -1136,6 +1183,10 @@ bool Desktop::CanFocusAfterSpaceSwitch() const {
   return true;
 }
 
+bool Desktop::PrepareSpaceSwitch() {
+  return true;
+}
+
 void Desktop::FocusEmptyPage() {}
 
 void Desktop::SpaceChanged() {}
@@ -1384,8 +1435,32 @@ Profile* Desktop::NewTabProfile() const {
 }
 
 std::optional<SpaceBackdropStyle> Desktop::GetActiveSpaceBackdrop() const {
-  return swift_workspace_ ? swift_workspace_->Backdrop(active_space_id_)
-                          : std::nullopt;
+  auto style = swift_workspace_ ? swift_workspace_->SpaceStyle(active_space_id_)
+                                : std::nullopt;
+  return style ? std::optional(std::move(style->backdrop)) : std::nullopt;
+}
+
+std::optional<SpaceEditorDraft> Desktop::GetActiveSpaceEdit() const {
+  if (!CanSwitchSpace() || switching_space_ || retiring_profile_page_ ||
+      !swift_workspace_->SupportsSpaceEditing() ||
+      swift_workspace_->Space().space_id != active_space_id_) {
+    return std::nullopt;
+  }
+  return swift_workspace_->SpaceStyle(active_space_id_);
+}
+
+std::u16string Desktop::SaveActiveSpaceEdit(const SpaceEditorDraft& draft) {
+  if (!CanSwitchSpace() || switching_space_ || retiring_profile_page_ ||
+      draft.id.empty() || draft.id != active_space_id_ ||
+      !swift_workspace_->SupportsSpaceEditing()) {
+    return u"This Space is unavailable for editing.";
+  }
+  if (swift_workspace_->Space().space_id != draft.id)
+    return u"This Space is unavailable for editing.";
+  const auto current = swift_workspace_->SpaceStyle(draft.id);
+  if (!current)
+    return u"This Space is unavailable for editing.";
+  return swift_workspace_->EditSpace(draft, current->name);
 }
 
 std::vector<SpaceDisplay> Desktop::Spaces() const {
@@ -1406,7 +1481,7 @@ bool Desktop::CanSwitchSpace() const {
 
 void Desktop::SelectSpace(std::string id, bool focus_page) {
   if (switching_space_ || id.empty() || id == active_space_id_ ||
-      !CanSwitchSpace()) {
+      !CanSwitchSpace() || !PrepareSpaceSwitch()) {
     return;
   }
   auto pending = PendingProfiles(swift_workspace_->Space(id));

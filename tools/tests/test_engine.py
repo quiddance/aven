@@ -630,6 +630,8 @@ class DesktopStagingTests(unittest.TestCase):
                 "platforms/linux/args.gn": 'target_cpu = "x64"\n',
                 "platforms/desktop/chromium/desktop.cc": "shared desktop source",
                 "platforms/linux/chromium/window.cc": "Linux window source",
+                "platforms/linux/chromium/space_editor.h": "Linux Space editor",
+                "platforms/linux/space_icon_paths.h": "authored Linux Space icon paths",
                 "platforms/desktop/prototype/appearance.h": "appearance",
                 "platforms/desktop/prototype/aven_store.h": "Linux store",
                 "platforms/desktop/prototype/aven_menu_mark.h": "canonical Aven menu mark",
