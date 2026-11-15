@@ -1176,9 +1176,7 @@ final class EngineSmoke {
         }
         store.toggleSidebar()
         guard await waitFor({ bounds().equalTo(root.bounds) }) else {
-            finish(
-                error:
-                    "Collapsed sidebar did not leave an edge-to-edge page: pageBounds=\(bounds()), expected=\(root.bounds)")
+            finish(error: "Collapsed page did not fill the window: page=\(bounds()), expected=\(root.bounds)")
             return
         }
         let full = root.bounds
