@@ -1036,9 +1036,55 @@ class WindowsWindow final : public Desktop {
   }
 
   void SpaceChanged() override {
-    if (!host_ || !update_space_picker_ || !SupportsSpaceSwitching())
+    if (!host_)
       return;
+    const bool show_picker = update_space_picker_ && SupportsSpaceSwitching();
+    const bool show_style = pinned_api_ && api_->space_style &&
+                            !primary_ready_ && !pinned_close_queued_ &&
+                            !pinned_retire_failed_ && renderer_ &&
+                            !renderer_->IsClosed() && IsPrimaryOwner(host_);
+    if (!show_style && !show_picker)
+      return;
+
     const auto spaces = Spaces();
+    if (show_style) {
+      const auto space =
+          std::ranges::find(spaces, true, &SpaceDisplay::selected);
+      const auto name = space == spaces.end() ? std::wstring()
+                                              : base::UTF16ToWide(space->title);
+      const auto symbol = space == spaces.end()
+                              ? std::wstring()
+                              : base::UTF16ToWide(space->symbol);
+      const auto backdrop = GetActiveSpaceBackdrop();
+      const auto tint =
+          backdrop ? base::UTF8ToWide(backdrop->tint) : std::wstring();
+      SpaceStyleDisplay display{};
+      display.id = space == spaces.end() ? "" : space->id.c_str();
+      display.name = name.c_str();
+      display.symbol = symbol.c_str();
+      display.tint = tint.c_str();
+      display.appearance = SpaceAppearance::kAutomatic;
+      display.opacity = -1;
+      display.effective_opacity = appearance::kDefaultBackgroundOpacity;
+      if (backdrop) {
+        if (backdrop->dark) {
+          display.appearance = *backdrop->dark ? SpaceAppearance::kDark
+                                               : SpaceAppearance::kLight;
+        }
+        display.effective_opacity = backdrop->opacity;
+        if (const auto& gradient = backdrop->gradient) {
+          display.gradient_count = gradient->third ? 3 : 2;
+          display.hue = gradient->hues[0];
+          display.second_hue = gradient->hues[1];
+          display.third_hue = gradient->hues[2];
+          display.saturation = gradient->saturation;
+        }
+      }
+      api_->space_style(display);
+    }
+
+    if (!show_picker)
+      return;
     struct SpaceLabels {
       std::wstring title;
       std::wstring symbol;
