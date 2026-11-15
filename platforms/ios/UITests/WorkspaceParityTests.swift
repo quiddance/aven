@@ -1545,12 +1545,43 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testEmptyEssentialsAcceptsDropNearLowerEdgeAtAccessibilityMedium() throws {
+        try XCTSkipUnless(
+            UIApplication.shared.preferredContentSizeCategory == .accessibilityMedium,
+            "Set the simulator system text size to Accessibility Medium for this check.")
+        var seed = fixtureWorkspace(tabCount: 2)
+        seed.spaces[0].tabs[0].url = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/first.html"))
+        seed.spaces[0].selectedTabID = seed.spaces[0].tabs[0].id
+        let app = launch(seed)
+        showSidebar(app)
+        let hint = app.staticTexts["Drag tabs here for Essentials"]
+        XCTAssertTrue(hint.waitForExistence(timeout: 5))
+        let dropFrame = hint.frame
+        XCTAssertGreaterThanOrEqual(dropFrame.height, 88, "Empty Essentials surface: \(dropFrame)")
+        let grip = app.images["Drag Fixture 2"]
+        XCTAssertTrue(grip.isHittable)
+        grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+            forDuration: 0.8,
+            thenDragTo: hint.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1 - 6 / dropFrame.height)),
+            withVelocity: .slow, thenHoldForDuration: 0.5)
+        let tile = app.buttons["Essential Fixture 2"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        XCTAssertEqual(tile.frame.minY, dropFrame.minY, accuracy: 1)
+        XCTAssertFalse(tile.isSelected)
+        tile.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 12))
+        showSidebar(app)
+        XCTAssertTrue(tile.isSelected)
+    }
+
+    @MainActor
     func testFullEssentialsGridExposesNamedButtonsAndSelection() throws {
         var seed = fixtureWorkspace(tabCount: 12)
         for index in seed.spaces[0].tabs.indices {
             seed.spaces[0].tabs[index].pinned = true
             seed.spaces[0].tabs[index].essential = true
         }
+        seed.spaces[0].tabs[0].icon = "🧩"
         seed.spaces[0].tabs[11].url = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/first.html"))
         seed.spaces[0].selectedTabID = seed.spaces[0].tabs[0].id
         let app = launch(seed)
@@ -1563,11 +1594,31 @@ final class WorkspaceParityTests: XCTestCase {
         XCTAssertTrue(first.isHittable)
         XCTAssertTrue(last.isHittable)
         XCTAssertTrue(first.isSelected)
+        for (tile, title) in [(first, "Fixture 1"), (last, "Fixture 12")] {
+            let grip = app.images["Drag \(title)"]
+            XCTAssertTrue(grip.isHittable)
+            let buttonFrame = tile.frame
+            let gripFrame = grip.frame
+            XCTAssertGreaterThanOrEqual(buttonFrame.width, 44, "Selection: \(buttonFrame)")
+            XCTAssertEqual(buttonFrame.height, 44, accuracy: 0.001, "Selection: \(buttonFrame)")
+            XCTAssertEqual(gripFrame.width, 44, accuracy: 0.001, "Drag: \(gripFrame)")
+            XCTAssertEqual(gripFrame.height, 44, accuracy: 0.001, "Drag: \(gripFrame)")
+            XCTAssertGreaterThanOrEqual(gripFrame.minY, buttonFrame.maxY - 0.001)
+        }
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Essentials with twelve selectable and draggable tabs"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
         last.tap()
         XCTAssertTrue(app.webViews.staticTexts["First page"].waitForExistence(timeout: 12))
         showSidebar(app)
         XCTAssertTrue(last.isSelected)
         XCTAssertFalse(first.isSelected)
+        last.press(forDuration: 0.9)
+        tap("Move Up", in: app)
+        let previous = tiles["Essential Fixture 11"]
+        XCTAssertTrue(waitUntil { last.frame.midX < previous.frame.midX })
+        XCTAssertTrue(last.isSelected)
     }
 
     @MainActor
@@ -1591,15 +1642,63 @@ final class WorkspaceParityTests: XCTestCase {
         let second = app.buttons["Essential Fixture 2"]
         XCTAssertTrue(waitUntil { first.isHittable })
         let grip = app.images["Drag Fixture 1"]
-        let destination = app.buttons["Essential Fixture 6"]
+        let destination = app.buttons["Essential Fixture 10"]
         grip.press(forDuration: 0.8, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.5)
         XCTAssertTrue(waitUntil { first.frame.midY > second.frame.midY })
-        let order = [2, 3, 4, 5, 6, 1, 7, 8, 9, 10, 11, 12]
+        let order = [2, 3, 4, 5, 6, 7, 8, 9, 10, 1, 11, 12]
         assertEssentialOrder(order, app: app)
         app.terminate()
         app.launch()
         showSidebar(app)
         assertEssentialOrder(order, app: app)
+    }
+
+    @MainActor
+    func testFullEssentialsKeepsPinsAndTabsReachableInLandscape() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "This checks the short iPhone drawer.")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        var seed = fixtureWorkspace(tabCount: 15)
+        for index in 0..<12 {
+            seed.spaces[0].tabs[index].pinned = true
+            seed.spaces[0].tabs[index].essential = true
+        }
+        let folder = AvenFolder(name: "Research")
+        seed.spaces[0].folders = [folder]
+        seed.spaces[0].tabs[12].pinned = true
+        seed.spaces[0].tabs[13].pinned = true
+        seed.spaces[0].tabs[13].folderID = folder.id
+        let app = launch(seed)
+        showSidebar(app)
+        let list = app.scrollViews.containing(.button, identifier: "Essential Fixture 1").firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let window = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(window.width, window.height)
+        XCTAssertLessThan(list.frame.height, 280)
+        for name in ["Fixture 13", "Folder Research", "Fixture 14", "Fixture 15"] {
+            let row = app.buttons[name]
+            for _ in 0..<5 where !row.isHittable {
+                list.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.85))
+                    .press(
+                        forDuration: 0.05,
+                        thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.45)),
+                        withVelocity: .slow, thenHoldForDuration: 0.1)
+            }
+            XCTAssertTrue(row.isHittable, "\(name) is reachable by scrolling the drawer")
+        }
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Full Essentials scrolled to pins, folder and regular tabs in the landscape drawer"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        app.buttons["Fixture 15"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 8))
+        showSidebar(app)
+        let reveal = app.buttons["Scroll to Selected Tab"]
+        let selected = app.buttons["Fixture 15"]
+        if !selected.isHittable, reveal.waitForExistence(timeout: 3) { reveal.tap() }
+        XCTAssertTrue(waitUntil { selected.isHittable })
+        XCTAssertTrue(selected.isSelected)
     }
 
     @MainActor

@@ -22,7 +22,7 @@ package struct EssentialsSurface<Tile: View>: View {
                 let position = layout.position(index ?? 0)
                 tile(id)
                     .opacity(index == nil ? 0 : 1)
-                    .frame(width: layout.tileWidth, height: EssentialsLayout.tileHeight)
+                    .frame(width: layout.tileWidth, height: layout.tileHeight)
                     .offset(x: position.x, y: position.y)
             }
         }
@@ -32,19 +32,21 @@ package struct EssentialsSurface<Tile: View>: View {
 }
 
 struct EssentialsEmptyDropHint: View {
+    var minimumHeight: CGFloat = 48
+
     var body: some View {
         Text("Drag tabs here for Essentials")
             #if os(macOS)
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
-                .frame(maxWidth: .infinity).frame(height: 48)
+                .frame(maxWidth: .infinity).frame(height: minimumHeight)
             #else
                 .font(.caption)
                 .foregroundStyle(.primary.opacity(0.72))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .frame(maxWidth: .infinity, minHeight: 48)
+                .frame(maxWidth: .infinity, minHeight: minimumHeight)
             #endif
             .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
     }

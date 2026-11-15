@@ -12,6 +12,9 @@
         @Environment(\.dynamicTypeSize) private var typeSize
         @State private var rowHeight: [UUID: CGFloat] = [:]
 
+        private static let touchTargetSize: CGFloat = 44
+        private static let essentialsTileHeight = touchTargetSize * 2
+
         private var rowMotion: Animation? { reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82) }
         private var essentials: [UUID] { space.standaloneTabs.filter(\.isEssential).map(\.id) }
         private var rows: SidebarRows { SidebarRows(space: space, manager: manager) }
@@ -122,15 +125,15 @@
                 ids.insert(dragged, at: index)
             }
             let visible = ids
-            let height = EssentialsLayout(ids: visible, width: 0).height
+            let height = essentialsLayout(visible, width: 0).height
             let placeholder = target == nil ? nil : dragged
             return Group {
                 if essentials.isEmpty, typeSize.isAccessibilitySize {
                     // Keep the expanded drop target in place while previewing its first tile.
-                    EssentialsEmptyDropHint()
+                    EssentialsEmptyDropHint(minimumHeight: Self.essentialsTileHeight)
                         .opacity(visible.isEmpty ? 1 : 0)
                         .accessibilityHidden(!visible.isEmpty)
-                        .overlay {
+                        .overlay(alignment: .top) {
                             if !visible.isEmpty {
                                 GeometryReader { geometry in
                                     essentialsTiles(visible, width: geometry.size.width, placeholder: placeholder)
@@ -144,7 +147,7 @@
                         essentialsTiles(visible, width: geometry.size.width, placeholder: placeholder)
                             .modifier(
                                 targetModifier { id, point in
-                                    let layout = EssentialsLayout(ids: essentials, width: geometry.size.width)
+                                    let layout = essentialsLayout(essentials, width: geometry.size.width)
                                     guard let next = layout.preview(id, at: point) else { return nil }
                                     return (
                                         .init(space: space.id, placement: .essentials, before: next.next(after: id)),
@@ -160,8 +163,12 @@
             .accessibilityLabel("Essentials")
         }
 
+        private func essentialsLayout(_ ids: [UUID], width: CGFloat) -> EssentialsLayout {
+            EssentialsLayout(ids: ids, width: width, tileHeight: Self.essentialsTileHeight)
+        }
+
         private func essentialsTiles(_ ids: [UUID], width: CGFloat, placeholder: UUID?) -> some View {
-            EssentialsSurface(layout: .init(ids: ids, width: width), realIDs: ids) { id in
+            EssentialsSurface(layout: essentialsLayout(ids, width: width), realIDs: ids) { id in
                 if let tab = store.tab(id) {
                     essentialTile(tab, placeholder: placeholder == id)
                         .modifier(TouchSelectedTabBounds(id: id, target: selected))
@@ -170,11 +177,13 @@
         }
 
         private func essentialTile(_ tab: AvenTab, placeholder: Bool) -> some View {
-            HStack(spacing: 0) {
+            VStack(spacing: 0) {
                 Button {
                     actions.selectTab(tab.id)
                 } label: {
-                    tabIcon(tab).font(.title3).frame(maxWidth: .infinity).frame(height: 52)
+                    tabIcon(tab).font(.title3)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .frame(maxWidth: .infinity).frame(height: Self.touchTargetSize)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -182,7 +191,7 @@
                 .accessibilityAddTraits(space.selectedTabID == tab.id ? .isSelected : [])
                 .contextMenu { tabMenu(tab) }
                 .accessibilityActions { reorderActions(tab) }
-                dragGrip(tab.id, title: tab.displayTitle, dense: true)
+                dragGrip(tab.id, title: tab.displayTitle)
             }
             .modifier(EssentialTileSurface(selected: space.selectedTabID == tab.id, placeholder: placeholder))
         }
@@ -365,14 +374,14 @@
             return { store.placeTab(anchor.id, at: target) }
         }
 
-        private func dragGrip(_ id: UUID, title: String, dense: Bool = false) -> some View {
+        private func dragGrip(_ id: UUID, title: String) -> some View {
             TouchDragGrip(title: "Drag \(title)", item: { drag.start(id) }, tracking: drag.tracking) {
                 if drag.acceptedDropToken == nil, drag.session?.tab == id {
                     drag.session = nil
                     drag.cue = nil
                 }
             }
-            .frame(width: dense ? 28 : 44, height: 44)
+            .frame(width: Self.touchTargetSize, height: Self.touchTargetSize)
         }
 
         private func rowTarget(_ tab: AvenTab?) -> TouchTabTarget {
