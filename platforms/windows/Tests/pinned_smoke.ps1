@@ -118,10 +118,40 @@ public static class AvenPinnedInput {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr window);
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, NativeInput[] inputs, int size);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr window, EnumWindow callback, IntPtr value);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
     private delegate bool EnumWindow(IntPtr window, IntPtr value);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo {
+        public uint Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public int CaretLeft, CaretTop, CaretRight, CaretBottom;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeInput { public uint Type; public InputData Data; }
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputData {
+        [FieldOffset(0)] public MouseInput Mouse;
+        [FieldOffset(0)] public KeyboardInput Keyboard;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput {
+        public int X, Y;
+        public uint Data, Flags, Time;
+        public UIntPtr Extra;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyboardInput {
+        public ushort Key, Scan;
+        public uint Flags, Time;
+        public UIntPtr Extra;
+    }
     public static ushort NativeMachine() {
         ushort processMachine, nativeMachine;
         if (!IsWow64Process2(GetCurrentProcess(), out processMachine, out nativeMachine)) {
@@ -137,6 +167,45 @@ public static class AvenPinnedInput {
     public static string ClassName(IntPtr hwnd) {
         var name = new StringBuilder(128);
         return GetClassName(hwnd, name, name.Capacity) > 0 ? name.ToString() : "";
+    }
+    public static IntPtr FocusedWindow(IntPtr owner) {
+        int pid;
+        uint thread = GetWindowThreadProcessId(owner, out pid);
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        return thread != 0 && GetGUIThreadInfo(thread, ref info) ? info.Focus : IntPtr.Zero;
+    }
+    public static IntPtr DirectChild(IntPtr owner, IntPtr window) {
+        if (!IsChild(owner, window)) return IntPtr.Zero;
+        IntPtr parent = GetParent(window);
+        while (parent != owner && parent != IntPtr.Zero) {
+            window = parent;
+            parent = GetParent(window);
+        }
+        return parent == owner && IsWindowVisible(window) ? window : IntPtr.Zero;
+    }
+    private static NativeInput Key(ushort key, bool up) {
+        return new NativeInput { Type = 1, Data = new InputData {
+            Keyboard = new KeyboardInput { Key = key, Flags = up ? 2u : 0u },
+        } };
+    }
+    public static void PressTab(IntPtr owner, int pid, IntPtr focus, bool reverse) {
+        foreach (int key in new[] { 0x09, 0x10, 0x11, 0x12, 0x5B, 0x5C }) {
+            if ((GetAsyncKeyState(key) & 0x8000) != 0)
+                throw new InvalidOperationException("Tab or a modifier is already held.");
+        }
+        var events = reverse
+            ? new[] { Key(0xA0, false), Key(0x09, false), Key(0x09, true), Key(0xA0, true) }
+            : new[] { Key(0x09, false), Key(0x09, true) };
+        int size = Marshal.SizeOf(typeof(NativeInput));
+        if (GetForegroundWindow() != owner || Owner(owner) != pid || FocusedWindow(owner) != focus)
+            throw new InvalidOperationException("The exact pinned browser lost foreground or focus before Tab input.");
+        uint sent = SendInput((uint)events.Length, events, size);
+        if (sent != events.Length) {
+            int error = Marshal.GetLastWin32Error();
+            if (sent == (reverse ? 2u : 1u)) SendInput(1, new[] { Key(0x09, true) }, size);
+            if (reverse && sent > 0) SendInput(1, new[] { Key(0xA0, true) }, size);
+            throw new InvalidOperationException("Incomplete native Tab input: " + sent + " events, error " + error);
+        }
     }
     public static IntPtr[] ChromiumChildren(IntPtr window, int pid) {
         var children = new List<IntPtr>();
@@ -227,6 +296,128 @@ public static class AvenPinnedInput {
 
     function Field-Value($Item) {
         $Item.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    }
+
+    function Read-TabFocus([IntPtr]$Owner) {
+        $browserPid = $script:browser.Id
+        if ($script:browser.HasExited -or [AvenPinnedInput]::GetForegroundWindow() -ne $Owner -or
+            [AvenPinnedInput]::Owner($Owner) -ne $browserPid) {
+            throw 'The exact pinned browser lost foreground during Tab traversal.'
+        }
+        $native = [AvenPinnedInput]::FocusedWindow($Owner)
+        $child = [AvenPinnedInput]::DirectChild($Owner, $native)
+        if ($child -eq [IntPtr]::Zero -or [AvenPinnedInput]::Owner($child) -ne $browserPid -or
+            [AvenPinnedInput]::Owner($native) -ne $browserPid) { return }
+        $focused = [Windows.Automation.AutomationElement]::FocusedElement
+        if (!$focused) { return }
+        $control = $focused.Current
+        if (!$control.HasKeyboardFocus -or $control.IsOffscreen -or
+            [AvenPinnedInput]::FocusedWindow($Owner) -ne $native) { return }
+        $runtimeId = $focused.GetRuntimeId() -join ','
+        if (!$runtimeId) { return }
+        $nativeClass = [AvenPinnedInput]::ClassName($native)
+        $childClass = [AvenPinnedInput]::ClassName($child)
+        if ($childClass -ceq 'Microsoft.UI.Content.DesktopChildSiteBridge' -and
+            $nativeClass -ceq 'InputSiteWindowClass' -and $control.ProcessId -eq $browserPid) {
+            $surface = 'chrome'
+        } elseif ($childClass.StartsWith('Chrome_', [StringComparison]::Ordinal)) {
+            $surface = 'page'
+        } else { return }
+
+        [pscustomobject]@{
+            surface = $surface
+            name = $control.Name
+            control_type = $control.ControlType.ProgrammaticName
+            runtime_id = $runtimeId
+            uia_pid = $control.ProcessId
+            owner_pid = $browserPid
+            owner_hwnd = $Owner.ToInt64()
+            native_child_hwnd = $child.ToInt64()
+            native_child_class = $childClass
+            focus_hwnd = $native.ToInt64()
+            focus_class = $nativeClass
+        }
+    }
+
+    function Advance-TabFocus([IntPtr]$Owner, [bool]$Reverse, $From) {
+        $key = if ($Reverse) { 'Shift+Tab' } else { 'Tab' }
+        [AvenPinnedInput]::PressTab($Owner, $script:browser.Id, [IntPtr]$From.focus_hwnd, $Reverse)
+        $next = Wait-For "$key to move focus from $($From.name)" {
+            $observed = Read-TabFocus $Owner
+            if ($observed -and ($observed.runtime_id -cne $From.runtime_id -or
+                    $observed.native_child_hwnd -ne $From.native_child_hwnd)) { $observed }
+        }
+        $report.tab_traversal.steps.Add([ordered]@{ key = $key; focus = $next })
+        $next
+    }
+
+    function Verify-TabTraversal($FirstField) {
+        $owner = [IntPtr]$script:window.Current.NativeWindowHandle
+        $targets = @($FirstField,
+            (UIA-Item 'Save Personal marker' ([Windows.Automation.ControlType]::Button)),
+            (UIA-Item 'Follow profile redirect' ([Windows.Automation.ControlType]::Hyperlink)))
+        $targetIds = @($targets | ForEach-Object { $_.GetRuntimeId() -join ',' })
+        $before = Fixture-State
+        $documents = @($before.loads.personal)
+        if ($documents.Count -ne 1) { throw 'Tab traversal requires one original Personal document.' }
+        $report.tab_traversal = [ordered]@{
+            document = $documents[0]
+            draft_before = (Field-Value $FirstField)
+            requests_before = @($before.requests)
+            steps = [Collections.Generic.List[object]]::new()
+        }
+        $focus = Wait-For 'the exact Personal DOM field after Escape' {
+            $observed = Read-TabFocus $owner
+            if ($observed -and $observed.surface -ceq 'page' -and $observed.runtime_id -ceq $targetIds[0]) {
+                $observed
+            }
+        }
+        $viewport = $focus.native_child_hwnd
+        $report.tab_traversal.steps.Add([ordered]@{ key = 'initial'; focus = $focus })
+        for ($index = 1; $index -lt $targets.Count; $index++) {
+            $focus = Advance-TabFocus $owner $false $focus
+            if ($focus.surface -cne 'page' -or $focus.native_child_hwnd -ne $viewport -or
+                $focus.runtime_id -cne $targetIds[$index]) {
+                throw "Tab skipped the expected Personal DOM control '$($targets[$index].Current.Name)'."
+            }
+        }
+
+        $focus = Advance-TabFocus $owner $false $focus
+        if ($focus.surface -cne 'chrome') { throw 'Tab from the last DOM control missed native WinUI chrome.' }
+        $island = $focus.native_child_hwnd
+        $chromeStops = [Collections.Generic.List[string]]::new()
+        do {
+            if ($focus.native_child_hwnd -ne $island -or $chromeStops.Contains($focus.runtime_id) -or
+                $chromeStops.Count -ge 24) { throw 'Forward native chrome traversal did not reach the page.' }
+            $chromeStops.Add($focus.runtime_id)
+            $focus = Advance-TabFocus $owner $false $focus
+        } while ($focus.surface -ceq 'chrome')
+        if ($focus.native_child_hwnd -ne $viewport -or $focus.runtime_id -cne $targetIds[0]) {
+            throw 'Tab from WinUI did not return to the first DOM field in the original viewport.'
+        }
+
+        for ($index = $chromeStops.Count - 1; $index -ge 0; $index--) {
+            $focus = Advance-TabFocus $owner $true $focus
+            if ($focus.surface -cne 'chrome' -or $focus.native_child_hwnd -ne $island -or
+                $focus.runtime_id -cne $chromeStops[$index]) {
+                throw 'Shift+Tab did not retrace the witnessed native WinUI focus order.'
+            }
+        }
+        $focus = Advance-TabFocus $owner $true $focus
+        if ($focus.surface -cne 'page' -or $focus.native_child_hwnd -ne $viewport -or
+            $focus.runtime_id -cne $targetIds[-1]) {
+            throw 'Shift+Tab from WinUI did not return to the last DOM control in the original viewport.'
+        }
+        $after = Fixture-State
+        $report.tab_traversal.documents_after = @($after.loads.personal)
+        $report.tab_traversal.draft_after = Field-Value $FirstField
+        $report.tab_traversal.requests_after = @($after.requests)
+        if ($report.tab_traversal.draft_after -cne $report.tab_traversal.draft_before -or
+            ($after.loads.personal -join ',') -cne $documents[0] -or
+            ($after.requests -join "`n") -cne ($before.requests -join "`n") -or
+            $after.events -ccontains "/event/retired/personal/$($documents[0])/") {
+            throw 'Tab traversal changed the original Personal draft, document, or fixture requests.'
+        }
     }
 
     function Edit([string]$Name, [string]$Value) {
@@ -432,6 +623,8 @@ public static class AvenPinnedInput {
         throw 'The Command Bar changed or reloaded the original Personal draft.'
     }
     $report.checks.Add('Ctrl+L focused the pinned WinUI Command Bar, typed text reached it, and Escape returned to the same live draft.')
+    Verify-TabTraversal $returned
+    $report.checks.Add('Native Tab traversed the live DOM and WinUI in both directions, preserving the original draft and requests.')
 
     Marker personal empty
     Invoke-Item 'Save Personal marker' $buttonType
