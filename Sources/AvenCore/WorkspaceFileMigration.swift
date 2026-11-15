@@ -46,7 +46,12 @@ package enum WorkspaceFileMigration {
                 restored.onboardingPending = true
                 restored.onboardingIntroSeen = current.onboardingIntroSeen
             }
-            let data = try WorkspaceSnapshot.encode(restored, includeSessionHistory: false)
+            if canSave {
+                restored.mobileExtensionInstallations = current.mobileExtensionInstallations?
+                    .filter { restoredProfiles.contains($0.profile) }
+            }
+            let data = try WorkspaceSnapshot.encode(
+                restored, includeSessionHistory: false, includeMobileExtensions: true)
             let recovery = try makeRecovery(current, file: file, canSave: canSave)
             try data.write(to: file, options: .atomic)
             return (restored, .restored(recovery: recovery))
@@ -57,7 +62,8 @@ package enum WorkspaceFileMigration {
             var updated = current
             let summary = bookmarks.addPins(to: &updated.spaces[destination])
             if summary.pins > 0 {
-                try updated.save(to: file, includeSessionHistory: false, includeWebKitHistory: true)
+                try updated.save(
+                    to: file, includeSessionHistory: false, includeWebKitHistory: true, includeMobileExtensions: true)
             }
             return (updated, .bookmarks(summary))
         }
@@ -86,10 +92,11 @@ package enum WorkspaceFileMigration {
         }
         let date = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         let recovery = recoveryDirectory(for: file).appendingPathComponent("Aven Workspace \(date) \(UUID()).json")
+        try files.createDirectory(at: recovery.deletingLastPathComponent(), withIntermediateDirectories: true)
         if canSave {
-            try current.save(to: recovery, includeSessionHistory: false)
+            let data = try WorkspaceSnapshot.encode(current, includeSessionHistory: false)
+            try data.write(to: recovery, options: .atomic)
         } else {
-            try files.createDirectory(at: recovery.deletingLastPathComponent(), withIntermediateDirectories: true)
             try files.copyItem(at: file, to: recovery)
         }
         return recovery

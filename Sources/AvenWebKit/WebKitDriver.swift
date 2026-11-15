@@ -27,7 +27,13 @@ package final class WebKitDriver: BrowserDriver {
     private var contentRules: [WKContentRuleList] = []
     private var allowsNetworkNavigation = true
 
-    package init(isPrivate: Bool = false) {
+    private let websiteStyles: ((UUID, URL) -> [String])?
+
+    package init(
+        isPrivate: Bool = false,
+        websiteStyles: ((UUID, URL) -> [String])? = nil
+    ) {
+        self.websiteStyles = websiteStyles
         privateStore = isPrivate ? .nonPersistent() : nil
         downloads = WebKitDownloads(isPrivate: isPrivate)
     }
@@ -51,9 +57,16 @@ package final class WebKitDriver: BrowserDriver {
             configuration.allowsInlineMediaPlayback = true
         #endif
         let page = WebKitPage(configuration: configuration, profile: profile, downloads: downloads)
+        if privateStore == nil, let websiteStyles {
+            page.websiteStyles = WebKitWebsiteStyles { websiteStyles(profile, $0) }
+        }
         page.allowsNetworkNavigation = allowsNetworkNavigation
         pages[id] = page
         completion(page, nil)
+    }
+
+    package func refreshWebsiteStyles(in profile: UUID) {
+        for page in pages.values where page.profile == profile { page.refreshWebsiteStyles() }
     }
 
     package func applyContentRules(_ rules: [WKContentRuleList]) {
@@ -161,6 +174,12 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     package var requestedClose: (() -> Void)?
     package var didChange: (() -> Void)?
     package var didFinishVisit: ((URL, String, Date) -> Void)?
+    fileprivate var websiteStyles: WebKitWebsiteStyles?
+
+    fileprivate func refreshWebsiteStyles() {
+        guard let url = committedURL else { return }
+        websiteStyles?.publish(for: url, in: view)
+    }
     package var openTab: ((URL) -> Void)?
     package var route: ((URL, RoutedNavigation) -> Bool)?
     package var dialog: ((WebKitDialog) -> Void)?
@@ -649,11 +668,13 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         committedDocumentRevision = documentRevision
         committedURL = webView.url
         requestedURL = committedURL
+        refreshWebsiteStyles()
         didChange?()
     }
 
     package func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if navigation === currentNavigation {
+            refreshWebsiteStyles()
             finishHistoryItem()
             if let load = savedHistoryLoad {
                 finishHistoryLoad(load.acceptedResponse && committedURL == load.address && view.url == load.address)

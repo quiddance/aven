@@ -208,6 +208,7 @@ public struct Workspace: Codable, Equatable, Sendable {
     public var glances: [GlanceRecord]?
     package var tabNavigation: [UUID: TabNavigation]?
     package var webKitNavigation: [UUID: WebKitNavigationTrail]?
+    package var mobileExtensionInstallations: [MobileExtensionInstallation]?
     public var regularWindowStates: [RegularWindowState]?
     public var primaryWindowPlacement: WindowPlacement?
     public var primaryWindowHidden: Bool?
@@ -223,7 +224,7 @@ public struct Workspace: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, profiles, spaces, selectedSpaceID, archivedTabs, sidebarPosition, sidebarVisible
         case shortcutOverrides, mobileShortcutOverrides, backgroundOpacity, preferences, glances
-        case onboardingPending, onboardingIntroSeen, tabNavigation, webKitNavigation
+        case onboardingPending, onboardingIntroSeen, tabNavigation, webKitNavigation, mobileExtensionInstallations
         case regularWindowStates, primaryWindowPlacement = "primaryWindowFrame", primaryWindowHidden, websiteProfiles
     }
 
@@ -243,6 +244,13 @@ public struct Workspace: Codable, Equatable, Sendable {
         let profileIDs = Set(profiles.map(\.id))
         websiteProfiles = (try? values.decode([String: UUID].self, forKey: .websiteProfiles))?.filter {
             WebsiteProfile.host(from: $0.key) == $0.key && profileIDs.contains($0.value)
+        }
+        mobileExtensionInstallations =
+            (try? values.decode(
+                [MobileExtensionInstallation].self, forKey: .mobileExtensionInstallations))?
+            .filter { profileIDs.contains($0.profile) }
+        if let installations = mobileExtensionInstallations, Set(installations.map(\.id)).count != installations.count {
+            mobileExtensionInstallations = nil
         }
         onboardingPending = try? values.decode(Bool.self, forKey: .onboardingPending)
         onboardingIntroSeen = try? values.decode(Bool.self, forKey: .onboardingIntroSeen)

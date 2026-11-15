@@ -9,7 +9,8 @@ package enum WorkspaceSnapshot {
     }
 
     package static func encode(
-        _ workspace: Workspace, includeSessionHistory: Bool, includeWebKitHistory: Bool = false
+        _ workspace: Workspace, includeSessionHistory: Bool, includeWebKitHistory: Bool = false,
+        includeMobileExtensions: Bool = false
     ) throws -> Data {
         var snapshot = workspace
         snapshot.removeURLCredentials()
@@ -21,6 +22,7 @@ package enum WorkspaceSnapshot {
             snapshot.primaryWindowHidden = nil
         }
         if includeWebKitHistory { snapshot.pruneWebKitTrails() } else { snapshot.webKitNavigation = nil }
+        if !includeMobileExtensions { snapshot.mobileExtensionInstallations = nil }
         return try JSONEncoder().encode(snapshot)
     }
 }
@@ -43,6 +45,7 @@ package enum WorkspaceRestorePolicy {
         restored.preferences?.automaticSiteStyleUpdates = false
         restored.tabNavigation = nil
         restored.webKitNavigation = nil
+        restored.mobileExtensionInstallations = nil
         restored.onboardingPending = nil
         restored.onboardingIntroSeen = nil
         for index in restored.spaces.indices {
@@ -85,16 +88,18 @@ extension Workspace {
         let (workspace, changed) = try WorkspaceSnapshot.decode(Data(contentsOf: url))
         // Keep the sanitized workspace usable if the original file cannot be rewritten.
         if changed && migrateURLCredentials {
-            try? workspace.save(to: url, includeWebKitHistory: true)
+            try? workspace.save(to: url, includeWebKitHistory: true, includeMobileExtensions: true)
         }
         return workspace
     }
 
     public func save(
-        to url: URL, includeSessionHistory: Bool = true, includeWebKitHistory: Bool = false
+        to url: URL, includeSessionHistory: Bool = true, includeWebKitHistory: Bool = false,
+        includeMobileExtensions: Bool = false
     ) throws {
         let data = try WorkspaceSnapshot.encode(
-            self, includeSessionHistory: includeSessionHistory, includeWebKitHistory: includeWebKitHistory)
+            self, includeSessionHistory: includeSessionHistory, includeWebKitHistory: includeWebKitHistory,
+            includeMobileExtensions: includeMobileExtensions)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
     }

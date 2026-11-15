@@ -57,6 +57,19 @@ aven_data="$(xcrun simctl get_app_container "$device" dev.aven.browser data)" &&
 python3 platforms/ios/UITests/Fixtures/history/prepare.py "$aven_data/Documents/Aven History Import Fixtures"
 ```
 
+For `MobileExtensionUITests`, run the authored loopback page in another terminal, then place the fixture folders in the installed app’s Files-visible Documents directory before testing. This suite requires iOS or iPadOS 18.4 or later.
+
+```sh
+python3 -m http.server 8791 --bind 127.0.0.1 --directory platforms/ios/UITests/Fixtures
+```
+
+```sh
+aven_data="$(xcrun simctl get_app_container "$device" dev.aven.browser data)" &&
+mkdir -p "$aven_data/Documents" &&
+cp -R platforms/ios/UITests/Fixtures/extensions/. "$aven_data/Documents/" &&
+python3 platforms/ios/UITests/Fixtures/prepare-website-styles.py "$aven_data/Documents"
+```
+
 For `MobileCookieImportUITests`, put its synthetic documents in the installed app’s Files-visible directory. Run the separate loopback fixture in another terminal before starting the tests.
 
 ```sh

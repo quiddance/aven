@@ -51,6 +51,15 @@
                         Label("Privacy", systemImage: "hand.raised")
                     }
                     .accessibilityIdentifier("settings-privacy")
+                    if #available(iOS 18.4, *), let manager = store.extensions {
+                        NavigationLink {
+                            MobileExtensionSettings(manager: manager, store: store, close: close)
+                                .toolbar { closeButton }
+                        } label: {
+                            Label("Website Styles", systemImage: "puzzlepiece.extension")
+                        }
+                        .accessibilityIdentifier("settings-extensions")
+                    }
                     NavigationLink(value: SettingsSection.shortcuts) {
                         Label("Keyboard Shortcuts", systemImage: "keyboard")
                     }

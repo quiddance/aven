@@ -55,6 +55,8 @@ extension Workspace {
     package mutating func removeProfile(_ id: UUID, isImporting: Bool) -> Bool {
         guard canRemoveProfile(id, isImporting: isImporting) else { return false }
         profiles.removeAll { $0.id == id }
+        mobileExtensionInstallations?.removeAll { $0.profile == id }
+        if mobileExtensionInstallations?.isEmpty == true { mobileExtensionInstallations = nil }
         websiteProfiles = websiteProfiles?.filter { $0.value != id }
         if websiteProfiles?.isEmpty == true { websiteProfiles = nil }
         return true

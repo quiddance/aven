@@ -113,6 +113,11 @@
 
         private weak var inspectedPage: WebKitPage?
         private(set) var driver = WebKitDriver()
+        private var extensionOwner: AnyObject?
+        private var restoreExtensionsTask: Task<Void, Never>?
+
+        @available(iOS 18.4, *)
+        var extensions: MobileExtensions? { extensionOwner as? MobileExtensions }
         let primaryWindowID = UUID()
         private var primarySelection: RegularWindowSelection
         private var primaryWindowRegistered = true
@@ -201,6 +206,21 @@
                 startupError: error != nil, smoke: bypassOnboarding) == .onboarding
             {
                 presentOnboarding()
+            }
+            if #available(iOS 18.4, *), canSave {
+                let owner = MobileExtensions(
+                    directory: stateURL.deletingLastPathComponent().appendingPathComponent("Extensions"),
+                    refreshStyles: { [weak self] profile in self?.driver.refreshWebsiteStyles(in: profile) }
+                ) { [weak self] entries in
+                    guard let self else { throw SettingsError.unavailable }
+                    var updated = workspace
+                    updated.mobileExtensionInstallations = entries.isEmpty ? nil : entries
+                    try saveSettings(updated)
+                }
+                extensionOwner = owner
+                driver = WebKitDriver { profile, url in owner.styles(for: url, in: profile) }
+                let registrations = initial.mobileExtensionInstallations ?? []
+                restoreExtensionsTask = Task { await owner.restore(registrations) }
             }
             refreshBlocking(restoringWorkspace: true)
             if canSave, let pending = try? pendingCookieProfileMarkers(), !pending.isEmpty {
@@ -1047,7 +1067,9 @@
                         : "Couldn’t update content blocking. Page navigation is paused. Open pages can still make "
                             + "requests under the previous filters."
                 }
+                await self?.restoreExtensionsTask?.value
                 guard let self, !Task.isCancelled else { return }
+                restoreExtensionsTask = nil
                 blockingPending = false
                 guard allowsNetworkNavigation else { return }
                 driver.setAllowsNetworkNavigation(true)
@@ -1096,6 +1118,7 @@
                 throw SettingsError.profileInUse
             }
             try saveSettings(updated)
+            if #available(iOS 18.4, *) { extensions?.discardProfiles([id]) }
         }
 
         func saveSearchProvider(_ id: UUID?, name: String, address: String, profile: UUID) throws {
@@ -1177,7 +1200,9 @@
                 }
             #endif
             do {
-                try updated.save(to: stateURL, includeSessionHistory: false, includeWebKitHistory: true)
+                try updated.save(
+                    to: stateURL, includeSessionHistory: false, includeWebKitHistory: true,
+                    includeMobileExtensions: true)
             } catch {
                 throw SettingsError.saveFailed
             }
@@ -2627,14 +2652,24 @@
                     RegularWindowSelection(workspace: update.workspace, keepSelection: false)
                 }
             }
+            let previousProfiles = Set(workspace.profiles.map(\.id))
             workspace = update.workspace
-            if case .restored = update.outcome { refreshBlocking(restoringWorkspace: true) }
+            if case .restored = update.outcome {
+                if #available(iOS 18.4, *) {
+                    extensions?.discardProfiles(previousProfiles.subtracting(workspace.profiles.map(\.id)))
+                }
+                refreshBlocking(restoringWorkspace: true)
+            }
             return update.outcome
         }
 
         private func save() {
             guard !isPrivate, canSave else { return }
-            do { try workspace.save(to: stateURL, includeSessionHistory: false, includeWebKitHistory: true) } catch {
+            do {
+                try workspace.save(
+                    to: stateURL, includeSessionHistory: false, includeWebKitHistory: true,
+                    includeMobileExtensions: true)
+            } catch {
                 self.error = "Could not save the workspace. \(error.localizedDescription)"
             }
         }
