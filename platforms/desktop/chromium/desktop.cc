@@ -153,7 +153,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
     profile_alive_ = std::make_unique<ScopedProfileKeepAlive>(
         profile, ProfileKeepAliveOrigin::kBrowserWindow);
     window_ = CreateWindow(profile, base::BindOnce(&DesktopParts::WindowClosed,
-                                                   base::Unretained(this)));
+                                                   weak_.GetWeakPtr()));
     const auto& command = *base::CommandLine::ForCurrentProcess();
     if (command.HasSwitch("aven-desktop-swift")) {
       window_->OpenSwiftWorkspace(

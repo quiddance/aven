@@ -23,6 +23,7 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -479,6 +480,20 @@ class LinuxWindow final : public Desktop,
     }
     surface_->UpdateSpaceBackdrop();
     widget_->Show();
+    SetChromeBeforeUnloadParentResolver(base::BindRepeating(
+        [](base::WeakPtr<LinuxWindow> owner,
+           content::WebContents* page) -> aura::Window* {
+          if (!owner || !page || page->GetDelegate() != owner.get() ||
+              !owner->IsPendingWindowCloseCheck(page) || !owner->surface_ ||
+              owner->widget_->IsClosed() || !owner->widget_->IsVisible()) {
+            return nullptr;
+          }
+          auto* native = owner->widget_->GetNativeWindow();
+          return native && native->GetRootWindow() && native->IsVisible()
+                     ? native
+                     : nullptr;
+        },
+        weak_factory_.GetWeakPtr()));
     Update();
     return true;
   }
@@ -579,8 +594,11 @@ class LinuxWindow final : public Desktop,
     widget->RemoveObserver(this);
     EndCommandBar();
     surface_ = nullptr;
-    if (closed_)
-      std::move(closed_).Run();
+    if (closed_) {
+      // Releasing the last browser keepalive can synchronously close widgets.
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, std::move(closed_));
+    }
   }
 
   void OnWidgetActivationChanged(views::Widget*, bool active) override {
@@ -627,6 +645,7 @@ class LinuxWindow final : public Desktop,
   std::unique_ptr<views::Widget> widget_;
   raw_ptr<Surface> surface_ = nullptr;
   std::unique_ptr<aura::ScopedWindowTargeter> sidebar_targeter_;
+  base::WeakPtrFactory<LinuxWindow> weak_factory_{this};
 };
 
 Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {

@@ -55,8 +55,11 @@ report includes the browser/renderer process evidence and request log. A
 scoped timeout or unavailable accessibility target exits unsuccessfully.
 `python3 platforms/linux/Tests/pinned_smoke.py --self-test` checks the seed
 and loopback fixture without launching Chromium. The fixture was validated
-against the pinned ARM64 loader and Swift 6.4.2. Native runtime verification
-awaits the completed browser.
+against pinned Chromium 158.0.8127.18 on Ubuntu 26.04 ARM64 Wayland and Swift
+6.4.2. The 15 November 2026 run verified both native beforeunload prompts,
+keyboard veto, retained drafts, approved process exit, and clean relaunch.
+The exact executable and captures are indexed in
+`.local/linux-e2e/20261115-pinned-runtime-index.json`.
 
 ### CEF prototype
 

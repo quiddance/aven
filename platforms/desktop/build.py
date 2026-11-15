@@ -39,9 +39,12 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         msg = "Use a separate Chromium checkout for each desktop platform"
         raise ValueError(msg)
 
+    client = PLATFORMS / platform
+    patches = [DESKTOP / "chromium" / name for name in ("desktop.patch", "navigation.patch", "download_index.patch")]
+    if platform == "linux":
+        patches.append(client / "chromium/dialog_parent.patch")
     pending = []
-    for name in ("desktop.patch", "navigation.patch", "download_index.patch"):
-        patch = DESKTOP / "chromium" / name
+    for patch in patches:
         applied = subprocess.run(
             ["git", "apply", "--reverse", "--check", patch], cwd=chromium, capture_output=True, check=False
         )
@@ -53,7 +56,6 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
 
     overlay.mkdir(exist_ok=True)
     marker.write_text(f"{platform}\n", encoding="utf-8")
-    client = PLATFORMS / platform
     for source in [*(DESKTOP / "chromium").glob("*"), *(client / "chromium").glob("*")]:
         if source.suffix in {".cc", ".h"}:
             shutil.copyfile(source, overlay / source.name)

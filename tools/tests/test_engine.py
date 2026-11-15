@@ -604,7 +604,12 @@ class DesktopStagingTests(unittest.TestCase):
                 return subprocess.run(["git", *arguments], cwd=chromium, check=True, capture_output=True).stdout
 
             git("init", "-q")
-            patches = ("desktop.patch", "navigation.patch", "download_index.patch")
+            patches = {
+                "desktop.patch": "desktop",
+                "navigation.patch": "desktop",
+                "download_index.patch": "desktop",
+                "dialog_parent.patch": "linux",
+            }
             for name in patches:
                 (chromium / f"{name}.txt").write_bytes(b"original\n")
             git("add", ".")
@@ -636,10 +641,10 @@ class DesktopStagingTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8")
             shutil.copyfile(engine.ROOT / "platforms/desktop/build.py", script)
-            for name in patches:
+            for name, platform in patches.items():
                 tracked = chromium / f"{name}.txt"
                 tracked.write_bytes(b"patched\n")
-                (script.parent / "chromium" / name).write_bytes(git("diff", "--", tracked.name))
+                (root / "platforms" / platform / "chromium" / name).write_bytes(git("diff", "--", tracked.name))
                 tracked.write_bytes(b"original\n")
 
             def stage(*options):

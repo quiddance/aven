@@ -152,6 +152,9 @@ class Desktop : public content::WebContentsDelegate {
   virtual bool SupportsCommandHistory() const;
   virtual bool SupportsSplitView() const;
   virtual bool SupportsSpaceSwitching() const;
+  bool IsPendingWindowCloseCheck(const content::WebContents* page) const {
+    return closing_ && !unloading_ && checking_page_ == page;
+  }
 
  private:
   class TabState;

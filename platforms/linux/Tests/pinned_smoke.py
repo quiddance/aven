@@ -215,6 +215,7 @@ def process_arguments(command_line):
 
 
 def browser_driver():
+    from gi.repository import GLib
     from workspace_e2e import Atspi, Driver, nodes
 
     class PinnedDriver(Driver):
@@ -234,6 +235,7 @@ def browser_driver():
                     "systemd-run",
                     "--user",
                     "--quiet",
+                    "--remain-after-exit",
                     f"--unit={self.unit}",
                     f"--working-directory={self.executable.parent}",
                     *(
@@ -314,10 +316,10 @@ def browser_driver():
                 "the selected Space to commit",
             )
 
-        def prompt(self, label):
+        def prompt(self, label, capture=None, keyboard=False):
             observed = set()
 
-            def find_button():
+            def find_button(name=label):
                 for dialog in self.showing_nodes():
                     if dialog.get_role_name() not in {
                         "dialog",
@@ -330,20 +332,46 @@ def browser_driver():
                         continue
                     for item in nodes(dialog):
                         if (
-                            item.get_name() == label
+                            item.get_name() == name
                             and item.get_role_name() in {"push button", "button"}
                             and item.get_state_set().contains(Atspi.StateType.SHOWING)
                         ):
-                            return item
+                            return dialog, item
                 return None
 
+            def focused(name):
+                match = find_button(name)
+                return match and self.field_focused(match[1])
+
+            def dismissed(dialog):
+                try:
+                    return not dialog.get_state_set().contains(Atspi.StateType.ACTIVE)
+                except GLib.Error:
+                    return True
+
             try:
-                button = self.wait(find_button, f"the active test-process Chromium '{label}' unload action")
+                self.wait(find_button, f"the active test-process Chromium '{label}' unload action")
+                self.wait(
+                    lambda: focused("Cancel"),
+                    "Cancel to receive initial native unload focus",
+                )
+                if capture:
+                    self.capture(capture)
+                if keyboard and label == "Leave":
+                    self.input("key", "Tab")
+                    self.wait(lambda: focused("Leave"), "Leave to receive keyboard focus")
+                dialog, button = self.wait(find_button, f"the active test-process Chromium '{label}' unload action")
+                if keyboard:
+                    if not self.field_focused(button):
+                        raise RuntimeError(f"The owned unload dialog cannot receive the focused action {label!r}.")
+                    self.input("key", "Space" if label == "Leave" else "Return")
+                else:
+                    action = button.get_action_iface()
+                    if not action or not action.do_action(0):
+                        raise RuntimeError(f"Could not invoke Chromium unload action {label!r}")
+                self.wait(lambda: dismissed(dialog), f"the owned '{label}' dialog to deactivate")
             except RuntimeError as error:
                 raise RuntimeError(f"{error}. Active fixture window titles: {sorted(observed)!r}") from error
-            action = button.get_action_iface()
-            if not action or not action.do_action(0):
-                raise RuntimeError(f"Could not invoke Chromium unload action {label!r}")
 
         def process_roles(self):
             unit_cgroup = self.property("ControlGroup")
@@ -388,6 +416,24 @@ def browser_driver():
                 )
             processes[self.pid] = {"role": "browser", "start": self.browser_start}
             return processes
+
+        def wait_for_clean_exit(self, processes):
+            def exited():
+                state = self.property("SubState")
+                if state not in {"exited", "failed"}:
+                    return False
+                result = self.property("Result")
+                code = self.property("ExecMainCode")
+                status = self.property("ExecMainStatus")
+                if (state, result, code, status) != ("exited", "success", "1", "0"):
+                    raise RuntimeError(f"Pinned browser exit was {state!r}, {result!r}, code {code}, status {status}.")
+                return True
+
+            wait_until(exited, "the approved browser to exit successfully")
+            wait_until(
+                lambda: all(process_start(pid) != entry["start"] for pid, entry in processes.items()),
+                "all owned Chromium processes to retire",
+            )
 
     return Atspi, PinnedDriver
 
@@ -440,10 +486,9 @@ def exercise(driver, server, spaces, report):
     driver.wait(lambda: event("check", "work") in server.events, "the newer page's unload check")
     if event("check", "personal") in server.events:
         raise RuntimeError("The older page requested approval before the newer page was approved.")
-    driver.capture("unload")
-    driver.prompt("Leave")
+    driver.prompt("Leave", capture="unload-visible")
     driver.wait(lambda: event("check", "personal") in server.events, "the older page's unload check")
-    driver.prompt("Cancel")
+    driver.prompt("Cancel", capture="unload-background", keyboard=True)
     driver.wait_for_active_window()
     if driver.workspace_path().read_bytes() != before:
         raise RuntimeError("A late veto changed the saved Workspace.")
@@ -455,16 +500,15 @@ def exercise(driver, server, spaces, report):
     show("work", 2)
     if server.loads != original_loads:
         raise RuntimeError("Space switching or a veto reloaded an existing page.")
+    report["window_close"] = ["late-veto-retained-two-drafts"]
 
     approval_counts = {event("check", key): server.events.count(event("check", key)) for key in ("work", "personal")}
     driver.request_close()
-    for check, count in approval_counts.items():
+    for index, (check, count) in enumerate(approval_counts.items(), start=1):
         driver.wait(lambda check=check, count=count: server.events.count(check) > count, f"{check} unload retry")
-        driver.prompt("Leave")
-    wait_until(lambda: driver.unit_state() == "inactive", "the approved browser to exit")
-    for pid, entry in report["processes"].items():
-        if process_start(pid) == entry["start"]:
-            raise RuntimeError(f"Pinned child {pid} remained after approved close.")
+        driver.prompt("Leave", capture=f"unload-retry-{index}", keyboard=True)
+    driver.wait_for_clean_exit(report["processes"])
+    report["window_close"].append("approved-browser-and-renderers-retired")
     driver.stop()
 
     driver.launch()
@@ -476,6 +520,7 @@ def exercise(driver, server, spaces, report):
         for row, expected in zip(saved["spaces"], spaces.values(), strict=True)
     ):
         raise RuntimeError("Selected Space or tab identities changed on relaunch.")
+    report["window_close"].append("clean-relaunch-with-original-workspace")
     show("personal", 1)
     marker("personal", "Personal")
     local = driver.origin.replace("127.0.0.1", "localhost")
@@ -492,8 +537,10 @@ def exercise(driver, server, spaces, report):
     if BLOCKED_PATH in server.requests or server.requests.count("/allowed") != 1:
         raise RuntimeError("The wrong-profile destination received a request or the allowed one did not.")
     driver.capture("profile-storage")
+    relaunched_processes = driver.process_roles()
     driver.request_close()
-    wait_until(lambda: driver.unit_state() == "inactive", "the relaunched browser to exit")
+    driver.wait_for_clean_exit(relaunched_processes)
+    report["window_close"].append("relaunched-browser-and-renderers-retired")
     return [
         "space-profile-storage",
         "command-and-find",

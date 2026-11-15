@@ -1,0 +1,108 @@
+--- a/chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h
++++ b/chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h
+@@ -6,6 +6,23 @@
+ #define CHROME_BROWSER_UI_JAVASCRIPT_DIALOGS_CHROME_JAVASCRIPT_APP_MODAL_DIALOG_VIEW_FACTORY_H_
+
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_LINUX)
++#include "base/functional/callback_forward.h"
++
++namespace aura {
++class Window;
++}
++
++namespace content {
++class WebContents;
++}
++
++using ChromeBeforeUnloadParentResolver =
++    base::RepeatingCallback<aura::Window*(content::WebContents*)>;
++void SetChromeBeforeUnloadParentResolver(
++    ChromeBeforeUnloadParentResolver resolver);
++#endif
+
+ void InstallChromeJavaScriptAppModalDialogViewFactory();
+
+--- a/chrome/browser/ui/views/chrome_javascript_app_modal_view_factory_views.cc
++++ b/chrome/browser/ui/views/chrome_javascript_app_modal_view_factory_views.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include <memory>
++#include <utility>
+
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/blocked_content/popunder_preventer.h"
+@@ -18,6 +19,12 @@
+ #include "ui/gfx/native_ui_types.h"
+ #include "ui/views/widget/widget.h"
+
++#if BUILDFLAG(IS_LINUX)
++#include "base/functional/callback.h"
++#include "base/no_destructor.h"
++#include "ui/base/mojom/dialog_button.mojom.h"
++#endif
++
+ #if BUILDFLAG(IS_OZONE)
+ #include "ui/base/ui_base_features.h"
+ #include "ui/ozone/public/ozone_platform.h"
+@@ -28,6 +35,13 @@
+ #endif
+
+ namespace {
++
++#if BUILDFLAG(IS_LINUX)
++ChromeBeforeUnloadParentResolver& BeforeUnloadParentResolver() {
++  static base::NoDestructor<ChromeBeforeUnloadParentResolver> resolver;
++  return *resolver;
++}
++#endif
+
+ bool UseEventBlocker() {
+ #if BUILDFLAG(IS_OZONE)
+@@ -102,13 +116,29 @@
+
+ javascript_dialogs::AppModalDialogView* CreateViewsJavaScriptDialog(
+     std::unique_ptr<javascript_dialogs::AppModalDialogController> controller) {
++#if BUILDFLAG(IS_LINUX)
++  const bool before_unload = controller->is_before_unload_dialog();
++#endif
+   content::WebContents* web_contents = controller->web_contents();
+   javascript_dialogs::AppModalDialogViewViews* dialog =
+       new ChromeJavaScriptAppModalDialogViews(std::move(controller));
+   web_contents->GetDelegate()->ActivateContents(web_contents);
+   gfx::NativeWindow parent_window = web_contents->GetTopLevelNativeWindow();
++#if BUILDFLAG(IS_LINUX)
++  auto& resolve_parent = BeforeUnloadParentResolver();
++  if (before_unload && resolve_parent) {
++    if (auto* owner_window = resolve_parent.Run(web_contents)) {
++      dialog->SetDefaultButton(
++          static_cast<int>(ui::mojom::DialogButton::kCancel));
++      if (!parent_window || !parent_window->GetRootWindow() ||
++          !parent_window->IsVisible()) {
++        parent_window = owner_window;
++      }
++    }
++  }
++#endif
+ #if defined(USE_AURA)
+-  if (!parent_window->GetRootWindow()) {
++  if (parent_window && !parent_window->GetRootWindow()) {
+     // When we are part of a WebContents that isn't actually being displayed
+     // on the screen, we can't actually attach to it.
+     parent_window = nullptr;
+@@ -122,6 +152,13 @@
+
+ }  // namespace
+
++#if BUILDFLAG(IS_LINUX)
++void SetChromeBeforeUnloadParentResolver(
++    ChromeBeforeUnloadParentResolver resolver) {
++  BeforeUnloadParentResolver() = std::move(resolver);
++}
++#endif
++
+ void InstallChromeJavaScriptAppModalDialogViewFactory() {
+   javascript_dialogs::AppModalDialogManager::GetInstance()
+       ->SetNativeDialogFactory(
