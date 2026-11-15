@@ -1074,11 +1074,54 @@
         }
 
         func close(_ id: UUID) {
-            guard let tab = tab(id), workspace.finishClosing(tab, selectNext: true) != nil else { return }
-            if !tab.pinned { captureArchivedInteraction(of: id, in: workspace) }
+            guard let tab = tab(id) else { return }
+            if tab.pinned {
+                resetPin(tab)
+                return
+            }
+            guard workspace.finishClosing(tab, selectNext: true) != nil else { return }
+            captureArchivedInteraction(of: id, in: workspace)
             retire(id)
             prepareVisiblePages()
             save()
+        }
+
+        private func resetPin(_ original: AvenTab) {
+            guard !isPrivate else { return }
+            let id = original.id
+            let expected = documents(for: [id])
+            let apply = { [weak self] in
+                guard let self, !isPrivate, let current = tab(id), current.pinned,
+                    current.pinnedURL == original.pinnedURL
+                else {
+                    self?.expireWorkspaceConfirmation()
+                    return
+                }
+                guard approveDocuments(expected, for: [id]) else { return }
+                var updated = workspace
+                guard updated.finishClosing(current, selectNext: true) != nil else { return }
+                _ = commitWorkspaceChange(updated, retiring: [id])
+            }
+            if expected.isEmpty {
+                apply()
+            } else {
+                pendingWorkspaceChange = WorkspaceConfirmation(
+                    title: "Reset Pin?",
+                    message: "The page will close and the pin will stay. Unsaved page changes may be lost.",
+                    action: "Reset Pin", destructive: true, apply: apply)
+            }
+        }
+
+        func canRemoveUnloadedPin(_ id: UUID) -> Bool {
+            !isPrivate && pages[id] == nil && tab(id)?.pinned == true
+        }
+
+        func removeUnloadedPin(_ id: UUID) {
+            guard canRemoveUnloadedPin(id), let tab = tab(id) else { return }
+            var updated = workspace
+            guard updated.finishClosing(tab.removedPin(), selectNext: true) != nil else { return }
+            updated.tabNavigation?.removeValue(forKey: id)
+            _ = commitWorkspaceChange(updated, retiring: [id])
         }
 
         private func captureArchivedInteraction(of id: UUID, in workspace: Workspace) {
@@ -1363,6 +1406,24 @@
             workspace = updated
             prepareVisiblePages()
             save()
+        }
+
+        static func pinnedAddress(_ input: String) -> URL? {
+            guard let url = BrowserEditorInput.pinnedURL(input), WebKitPage.supports(url) else { return nil }
+            return url
+        }
+
+        func editPinnedURL(_ id: UUID, address: String) -> Bool {
+            guard !isPrivate, let tab = tab(id), tab.pinned, let url = Self.pinnedAddress(address) else { return false }
+            if url == tab.pinnedURL { return true }
+            var updated = workspace
+            guard updated.editPinnedURL(id, address: url.absoluteString) else { return false }
+            return commitWorkspaceChange(updated, retiring: [])
+        }
+
+        func replacePinnedURL(_ id: UUID) {
+            guard let tab = tab(id), tab.canReplacePinnedURL else { return }
+            _ = editPinnedURL(id, address: tab.url.absoluteString)
         }
 
         func returnToPin(_ id: UUID) {

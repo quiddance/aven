@@ -459,6 +459,13 @@
                 Button(tab.pinned ? "Unpin Tab" : "Pin Tab", systemImage: "pin") {
                     store.placeTab(tab.id, at: .init(space: space.id, placement: tab.pinned ? .tabs : .pins))
                 }
+                if tab.pinned {
+                    Menu("Edit Pinned Page", systemImage: "pin") {
+                        Button("Replace Pinned URL with Current") { store.replacePinnedURL(tab.id) }
+                            .disabled(!tab.canReplacePinnedURL)
+                        Button("Edit Pinned URL") { actions.editPinnedURL(tab) }
+                    }
+                }
                 if tab.isAwayFromPinnedURL {
                     Button("Back to Pinned URL", systemImage: "arrow.uturn.backward") {
                         store.returnToPin(tab.id)
@@ -507,7 +514,15 @@
                 }
             }
             reorderActions(tab)
-            Button("Close Tab", systemImage: "xmark", role: .destructive) { store.close(tab.id) }
+            if store.canRemoveUnloadedPin(tab.id) {
+                Button("Close Pinned Tab", systemImage: "minus", role: .destructive) {
+                    store.removeUnloadedPin(tab.id)
+                }
+            } else {
+                Button(tab.pinned ? "Reset Pin" : "Close Tab", systemImage: "xmark", role: .destructive) {
+                    store.close(tab.id)
+                }
+            }
         }
 
         @ViewBuilder private func reorderActions(_ tab: AvenTab) -> some View {
@@ -609,6 +624,7 @@
         let selectTab: (UUID) -> Void
         let newTab: () -> Void
         let renameTab: (AvenTab) -> Void
+        let editPinnedURL: (AvenTab) -> Void
         let searchFolder: (AvenFolder, UUID) -> Void
         let editFolder: (AvenFolder, UUID) -> Void
         let groupTabs: (UUID, UUID) -> Void

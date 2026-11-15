@@ -85,6 +85,145 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testPinnedPageReplacementResetAndUnloadedRemovalPreserveWorkspace() throws {
+        var seed = Workspace()
+        var pin = try transferTab("Notebook", stage: "write")
+        pin.pinned = true
+        pin.pinnedURL = pin.url
+        pin.pinnedTitle = pin.title
+        pin.customTitle = "Notebook Pin"
+        seed.spaces[0].tabs = [pin]
+        seed.spaces[0].selectedTabID = pin.id
+
+        let app = launch(seed, failFirstSettingsSave: true)
+        print("AVEN_PIN_RESET_WORKSPACE \(app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] ?? "")")
+        let noteText = "Keep the live note"
+        XCTAssertTrue(app.webViews.staticTexts["Notebook Start"].waitForExistence(timeout: 30))
+        let original = openLiveNote("Notebook", text: noteText, in: app)
+        let row = app.buttons["Notebook Pin"]
+        func pinMenu() {
+            showSidebar(app)
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.press(forDuration: 0.9)
+        }
+        func reset() -> XCUIElement {
+            pinMenu()
+            XCTAssertFalse(app.buttons["Close Pinned Tab"].exists)
+            tap("Reset Pin", in: app)
+            let prompt = app.alerts["Reset Pin?"]
+            XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+            return prompt
+        }
+
+        reset().buttons["Cancel"].tap()
+        closeDrawer(app)
+        verifyLiveNote("Notebook", original: original, text: noteText, in: app)
+
+        reset().buttons["Reset Pin"].tap()
+        let failure = app.alerts["Couldn’t Save Workspace Changes"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        failure.buttons["OK"].tap()
+        closeDrawer(app)
+        verifyLiveNote("Notebook", original: original, text: noteText, in: app)
+
+        pinMenu()
+        tap("Edit Pinned Page", in: app)
+        tap("Replace Pinned URL with Current", in: app)
+        XCTAssertTrue(
+            waitUntil {
+                app.buttons["Close Sidebar"].isHittable || app.webViews.staticTexts["Notebook Note"].exists
+            })
+        closeDrawer(app)
+        verifyLiveNote("Notebook", original: original, text: noteText, in: app)
+
+        reset().buttons["Reset Pin"].tap()
+        XCTAssertTrue(app.alerts["Reset Pin?"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(row.isSelected)
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_FAIL_SETTINGS_SAVE")
+        app.launch()
+        showSidebar(app)
+        XCTAssertFalse(row.isSelected)
+        row.tap()
+        closeDrawer(app)
+        XCTAssertTrue(app.webViews.staticTexts["Notebook Note"].waitForExistence(timeout: 10))
+        XCTAssertNotEqual(livePageMarker(app).label, original)
+        XCTAssertNotEqual(app.webViews.textFields["Live note"].value as? String, noteText)
+        XCTAssertFalse(app.buttons["Back"].isEnabled)
+
+        reset().buttons["Reset Pin"].tap()
+        XCTAssertTrue(app.alerts["Reset Pin?"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(row.isSelected)
+        pinMenu()
+        tap("Close Pinned Tab", in: app)
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        showSidebar(app)
+        XCTAssertFalse(row.exists)
+        tap("Archived Tabs", in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testPinnedAddressEditorValidatesCancelsAndPersistsWithoutNavigating() throws {
+        var seed = Workspace()
+        let pin = AvenTab(url: try XCTUnwrap(URL(string: "about:blank")), title: "Bookmark Pin", pinned: true)
+        let regular = try transferTab("Current", stage: "write")
+        seed.spaces[0].tabs = [pin, regular]
+        seed.spaces[0].selectedTabID = regular.id
+
+        let app = launch(seed)
+        print("AVEN_PIN_EDITOR_WORKSPACE \(app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] ?? "")")
+        XCTAssertTrue(app.webViews.staticTexts["Current Start"].waitForExistence(timeout: 30))
+        let original = openLiveNote("Current", text: "Keep the selected page", in: app)
+        let row = app.buttons["Bookmark Pin"]
+        let address = app.textFields["pinned-url"]
+        func showEditor() {
+            showSidebar(app)
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.press(forDuration: 0.9)
+            tap("Edit Pinned Page", in: app)
+            tap("Edit Pinned URL", in: app)
+            XCTAssertTrue(address.waitForExistence(timeout: 5))
+            XCTAssertEqual(address.value as? String, "about:blank")
+        }
+
+        showEditor()
+        overwriteShortValue(address, with: "not an address")
+        tap("Save", in: app)
+        XCTAssertTrue(app.staticTexts["Enter an HTTP or HTTPS address, or about:blank."].waitForExistence(timeout: 5))
+        tap("Cancel", in: app)
+        closeDrawer(app)
+        verifyLiveNote("Current", original: original, text: "Keep the selected page", in: app)
+
+        showEditor()
+        overwriteShortValue(address, with: "http://127.0.0.1:8769/second.html")
+        tap("Save", in: app)
+        XCTAssertTrue(address.waitForNonExistence(timeout: 5))
+        closeDrawer(app)
+        verifyLiveNote("Current", original: original, text: "Keep the selected page", in: app)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Current Note"].waitForExistence(timeout: 30))
+        showSidebar(app)
+        row.press(forDuration: 0.9)
+        tap("Back to Pinned URL", in: app)
+        closeDrawer(app)
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    private func overwriteShortValue(_ field: XCUIElement, with text: String) {
+        let existing = field.value as? String ?? ""
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
+        field.typeText(text)
+        XCTAssertEqual(field.value as? String, text)
+    }
+
+    @MainActor
     func testNoncurrentSpaceIdentityAndThemeSurviveSaveCancelAndRelaunch() {
         var seed = fixtureWorkspace(tabCount: 2)
         let id = seed.spaces[0].profileID
@@ -1360,7 +1499,10 @@ final class WorkspaceParityTests: XCTestCase {
         second.press(forDuration: 0.9)
         let earlier = app.buttons["Move Up"]
         XCTAssertTrue(earlier.waitForExistence(timeout: 5))
-        for title in ["Pin Tab", "Add to Essentials", "Move to Folder", "Move to Space", "Website Profile"] {
+        for title in [
+            "Pin Tab", "Add to Essentials", "Move to Folder", "Move to Space", "Website Profile",
+            "Edit Pinned Page", "Close Pinned Tab", "Reset Pin",
+        ] {
             XCTAssertFalse(app.buttons[title].exists, "Private tab menu exposed \(title)")
         }
         earlier.tap()

@@ -4,7 +4,7 @@
 
     struct TouchWorkspaceForm: View {
         enum Request {
-            case space, profile(UUID?), folder(UUID, AvenFolder?), group(UUID, UUID), tab(AvenTab)
+            case space, profile(UUID?), folder(UUID, AvenFolder?), group(UUID, UUID), tab(AvenTab), pinnedURL(AvenTab)
 
             var title: String {
                 switch self {
@@ -13,12 +13,13 @@
                 case .folder(_, nil), .group: "New Folder"
                 case .folder: "Edit Folder"
                 case .tab: "Rename Tab"
+                case .pinnedURL: "Edit Pinned Page"
                 }
             }
 
             var isEditing: Bool {
                 switch self {
-                case .folder(_, .some), .tab: true
+                case .folder(_, .some), .tab, .pinnedURL: true
                 default: false
                 }
             }
@@ -30,13 +31,29 @@
         @State private var name = ""
         @State private var emoji = ""
         @State private var profileID: UUID?
+        @State private var invalidAddress = false
         @FocusState private var focused: Bool
 
         var body: some View {
             NavigationStack {
                 Form {
                     Section {
-                        TextField("Name", text: $name).focused($focused).accessibilityIdentifier("workspace-name")
+                        if case .pinnedURL = request {
+                            TextField("Pinned URL", text: $name)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .focused($focused)
+                                .accessibilityIdentifier("pinned-url")
+                                .onChange(of: name) { _, _ in invalidAddress = false }
+                                .onSubmit { if !BrowserEditorInput.name(name).isEmpty { save() } }
+                            if invalidAddress {
+                                Text("Enter an HTTP or HTTPS address, or about:blank.")
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            TextField("Name", text: $name).focused($focused).accessibilityIdentifier("workspace-name")
+                        }
                     }
                     switch request {
                     case .space:
@@ -72,6 +89,7 @@
                         name = folder?.name ?? ""
                         emoji = folder?.icon ?? ""
                     case .tab(let tab): name = tab.displayTitle
+                    case .pinnedURL(let tab): name = (tab.pinnedURL ?? tab.url).absoluteString
                     case .profile, .group: break
                     }
                     focused = true
@@ -96,6 +114,12 @@
                 return
             case .tab(let tab):
                 store.renameTab(tab.id, to: name)
+            case .pinnedURL(let tab):
+                guard WebKitWorkspace.pinnedAddress(name) != nil else {
+                    invalidAddress = true
+                    return
+                }
+                guard store.editPinnedURL(tab.id, address: name) else { return }
             }
             dismiss()
         }

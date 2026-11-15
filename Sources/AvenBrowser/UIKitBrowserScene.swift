@@ -525,7 +525,9 @@
                 }
                 if store.canSplit { Button("Add Split", systemImage: "rectangle.split.2x1") { present(.split) } }
                 if let selected = store.selectedTab {
-                    Button("Close Tab", systemImage: "xmark") { store.close(selected.id) }
+                    Button(selected.pinned ? "Reset Pin" : "Close Tab", systemImage: "xmark") {
+                        store.close(selected.id)
+                    }
                 }
                 Button("Reopen Last Closed Tab", systemImage: "arrow.uturn.backward", action: reopenLastClosedTab)
                     .disabled(lastClosedTab == nil)
@@ -894,6 +896,7 @@
                     workspacePanel = nil
                 }, newTab: { present(.new) },
                 renameTab: { showWorkspacePanel(.form(.tab($0)), returnToManager: fromManager) },
+                editPinnedURL: { showWorkspacePanel(.form(.pinnedURL($0)), returnToManager: fromManager) },
                 searchFolder: { showWorkspacePanel(.folderSearch($0, $1), returnToManager: fromManager) },
                 editFolder: { showWorkspacePanel(.form(.folder($1, $0)), returnToManager: fromManager) },
                 groupTabs: { showWorkspacePanel(.form(.group($0, $1)), returnToManager: fromManager) },
