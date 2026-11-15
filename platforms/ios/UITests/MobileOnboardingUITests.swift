@@ -23,6 +23,23 @@ final class MobileOnboardingUITests: XCTestCase {
     }
 
     @MainActor
+    func testTargetedLinkDuringSetupWaitsForSkip() {
+        let app = firstRunApp()
+        app.launch()
+        let skip = app.buttons["Skip Setup"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 10))
+
+        app.open(fixture("second.html"))
+        XCTAssertTrue(skip.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["browser-address"].isHittable)
+        XCTAssertFalse(app.webViews.staticTexts["Second page"].exists)
+        skip.tap()
+
+        XCTAssertTrue(app.navigationBars["Glance"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 20))
+    }
+
+    @MainActor
     func testFirstRunRestoresAFileResumesAndCompletesTour() {
         let app = firstRunApp()
         app.launch()
