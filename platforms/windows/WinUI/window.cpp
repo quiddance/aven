@@ -530,6 +530,85 @@ class AvenWindow {
     }
   }
 
+  bool BindPinnedTabFocus(void* context,
+                          HWND owner,
+                          HWND viewport,
+                          PinnedTabFocusApi::FocusPage focus_page) {
+    if (!OwnsPinnedTabFocus(context, owner) || !viewport)
+      return false;
+    if (!focus_page) {
+      if (viewport != pinned_focus_viewport_)
+        return false;
+      UnbindPinnedTabFocus();
+      return true;
+    }
+    if (!pinned_pretranslate_ || !primary_ready_ || !island_ || !site_ ||
+        pinned_focus_viewport_ || GetParent(viewport) != owner ||
+        GetWindowThreadProcessId(viewport, nullptr) != GetCurrentThreadId()) {
+      return false;
+    }
+
+    try {
+      const HWND site = Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
+      if (!site || site == viewport || GetParent(site) != owner ||
+          GetWindowThreadProcessId(site, nullptr) != GetCurrentThreadId()) {
+        return false;
+      }
+      pinned_take_focus_ = island_.TakeFocusRequested(
+          auto_revoke, [this, context, owner, viewport, site, focus_page](
+                           auto&&, const auto& args) {
+            try {
+              if (!CanTraversePinnedTabFocus(owner, viewport) ||
+                  !IsIslandTabFocused(site)) {
+                return;
+              }
+              const auto reason = args.Request().Reason();
+              if (reason == XamlSourceFocusNavigationReason::First ||
+                  reason == XamlSourceFocusNavigationReason::Last) {
+                focus_page(context,
+                           reason == XamlSourceFocusNavigationReason::Last);
+              }
+            } catch (const hresult_error& error) {
+              OutputDebugStringW(error.message().c_str());
+            }
+          });
+      pinned_focus_site_ = site;
+      pinned_focus_viewport_ = viewport;
+      return true;
+    } catch (const hresult_error& error) {
+      OutputDebugStringW(error.message().c_str());
+      return false;
+    }
+  }
+
+  bool EnterPinnedTabFocus(void* context,
+                           HWND owner,
+                           HWND viewport,
+                           bool reverse) {
+    if (!OwnsPinnedTabFocus(context, owner))
+      return false;
+    try {
+      const HWND focus = GetFocus();
+      if (!CanTraversePinnedTabFocus(owner, viewport) || !focus ||
+          (focus != viewport && !IsChild(viewport, focus))) {
+        return false;
+      }
+      const auto reason = reverse ? XamlSourceFocusNavigationReason::Last
+                                  : XamlSourceFocusNavigationReason::First;
+      entering_pinned_tab_focus_ = true;
+      bool moved =
+          island_.NavigateFocus(XamlSourceFocusNavigationRequest(reason))
+              .WasFocusMoved();
+      entering_pinned_tab_focus_ = false;
+      return moved && GetForegroundWindow() == owner &&
+             IsIslandTabFocused(pinned_focus_site_);
+    } catch (const hresult_error& error) {
+      entering_pinned_tab_focus_ = false;
+      OutputDebugStringW(error.message().c_str());
+      return false;
+    }
+  }
+
   bool RetirePinnedBrowser(void* context, HWND owner, bool notify) {
     if (!pinned_browser_owner_ || callbacks_.context != context ||
         (notify && (!owner || hwnd_ != owner))) {
@@ -1044,6 +1123,7 @@ class AvenWindow {
     }
     if (primary_lifetime_) {
       const bool notify = std::exchange(primary_ready_, false);
+      UnbindPinnedTabFocus();
       if (view_) {
         if (unload_dialog_)
           unload_dialog_.Hide();
@@ -1105,6 +1185,36 @@ class AvenWindow {
   }
 
  private:
+  bool OwnsPinnedTabFocus(void* context, HWND owner) const {
+    return pinned_browser_owner_ && callbacks_.context == context && owner &&
+           owner == hwnd_ &&
+           GetWindowThreadProcessId(owner, nullptr) == GetCurrentThreadId();
+  }
+
+  bool CanTraversePinnedTabFocus(HWND owner, HWND viewport) const {
+    return !entering_pinned_tab_focus_ && !primary_close_queued_ &&
+           primary_ready_ && viewport && viewport == pinned_focus_viewport_ &&
+           GetParent(viewport) == owner && IsWindowVisible(viewport) &&
+           IsWindowEnabled(viewport) && IsWindowEnabled(owner) &&
+           GetForegroundWindow() == owner && CanRestorePageFocus(owner);
+  }
+
+  bool IsIslandTabFocused(HWND site) const {
+    const HWND focus = GetFocus();
+    if (!site || !focus || (focus != site && !IsChild(site, focus)) ||
+        !island_.HasFocus()) {
+      return false;
+    }
+    const auto root = view_->Root().XamlRoot();
+    return root && FocusManager::GetFocusedElement(root);
+  }
+
+  void UnbindPinnedTabFocus() {
+    pinned_focus_viewport_ = nullptr;
+    pinned_focus_site_ = nullptr;
+    pinned_take_focus_.revoke();
+  }
+
   bool RememberPrimaryFrame() {
     if (!placement_moved_ || !primary_ready_ || !IsWindowVisible(hwnd_) ||
         IsIconic(hwnd_) || IsZoomed(hwnd_)) {
@@ -1531,6 +1641,7 @@ class AvenWindow {
         case WM_NCDESTROY: {
           SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
           self->hwnd_ = nullptr;
+          self->UnbindPinnedTabFocus();
           auto island = std::exchange(self->island_, nullptr);
           auto site = std::exchange(self->site_, nullptr);
           self->primary_app_window_ = nullptr;
@@ -1609,6 +1720,10 @@ class AvenWindow {
   bool pinned_browser_owner_ = false;
   HMODULE pinned_input_module_ = nullptr;
   BOOL(WINAPI* pinned_pretranslate_)(const MSG*) = nullptr;
+  DesktopWindowXamlSource::TakeFocusRequested_revoker pinned_take_focus_;
+  HWND pinned_focus_site_ = nullptr;
+  HWND pinned_focus_viewport_ = nullptr;
+  bool entering_pinned_tab_focus_ = false;
   bool primary_close_queued_ = false;
   bool island_initialized_ = false;
   void* placement_context_ = nullptr;
@@ -2629,8 +2744,27 @@ const PinnedBrowserUiApi pinned_browser_api = {
     },
 };
 
+const PinnedTabFocusApi pinned_tab_focus_api = {
+    [](void* context,
+       HWND owner,
+       HWND viewport,
+       PinnedTabFocusApi::FocusPage focus_page) {
+      return window &&
+             window->BindPinnedTabFocus(context, owner, viewport, focus_page);
+    },
+    [](void* context, HWND owner, HWND viewport, bool reverse) {
+      return window &&
+             window->EnterPinnedTabFocus(context, owner, viewport, reverse);
+    },
+};
+
 }  // namespace
 }  // namespace aven
+
+extern "C" __declspec(dllexport) const aven::PinnedTabFocusApi*
+AvenGetPinnedTabFocusApi1() {
+  return &aven::pinned_tab_focus_api;
+}
 
 extern "C" __declspec(dllexport) const aven::PinnedBrowserUiApi*
 AvenGetPinnedBrowserUiApi1() {

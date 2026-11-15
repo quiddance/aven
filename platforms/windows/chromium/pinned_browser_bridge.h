@@ -28,6 +28,17 @@ using PreTranslatePinnedBrowserMessage = bool (*)(void* context,
                                                   const MSG* message);
 inline constexpr char kPreTranslatePinnedBrowserMessageSymbol[] =
     "AvenPreTranslatePinnedBrowserMessage1";
+// Optional directional focus for the exact pinned primary viewport.
+struct PinnedTabFocusApi {
+  using FocusPage = void (*)(void* context, bool reverse);
+  // A null callback unbinds the exact viewport.
+  bool (*bind)(void* context, HWND owner, HWND viewport, FocusPage focus_page);
+  bool (*enter_island)(void* context, HWND owner, HWND viewport, bool reverse);
+};
+
+using GetPinnedTabFocusApi = const PinnedTabFocusApi* (*)();
+inline constexpr char kGetPinnedTabFocusApiSymbol[] =
+    "AvenGetPinnedTabFocusApi1";
 inline constexpr char kPinnedWinUiSwitch[] = "aven-winui-island";
 
 }  // namespace aven

@@ -15,6 +15,7 @@ namespace {
 using aven::Action;
 using aven::FocusEmptyPageControl;
 using aven::PinnedBrowserUiApi;
+using aven::PinnedTabFocusApi;
 using aven::PreTranslatePinnedBrowserMessage;
 using aven::PrimaryIslandApi;
 using aven::UiApi;
@@ -27,6 +28,12 @@ struct Owner {
   HWND renderer = nullptr;
   int opened = 0;
   int command_ends = 0;
+  unsigned native_tabs = 0;
+  struct DirectionalWitness {
+    unsigned count = 0;
+    bool reverse = false;
+    bool moved = false;
+  } directional;
   int dismissed = 0;
   std::wstring query;
   int closed = 0;
@@ -45,6 +52,7 @@ struct Fixture {
   const UiApi* ui;
   PreTranslatePinnedBrowserMessage pretranslate;
   FocusEmptyPageControl focus_empty;
+  const PinnedTabFocusApi* tab_focus;
   DWORD main_thread;
   int entries = 0;
   bool chromium_returning = false;
@@ -106,6 +114,10 @@ bool PumpOnce(const Fixture* test, Owner* owner) {
   }
   if (msg.message == WM_QUIT)
     return false;
+  if (owner && msg.message == WM_KEYDOWN && msg.wParam == VK_TAB && msg.hwnd &&
+      GetAncestor(msg.hwnd, GA_ROOTOWNER) == owner->window) {
+    ++owner->native_tabs;
+  }
   if (test && owner &&
       test->pretranslate(owner, owner->window, owner->renderer, &msg)) {
     if (msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST) {
@@ -337,6 +349,138 @@ bool VerifyCommandKeyboard(const Fixture& test, Owner& owner) {
   return true;
 }
 
+bool VerifyDirectionalKeyboard(const Fixture& test, Owner& owner) {
+  const HWND site =
+      FindWindowExW(owner.window, nullptr,
+                    L"Microsoft.UI.Content.DesktopChildSiteBridge", nullptr);
+  if (!site || GetParent(site) != owner.window || GetFocus() != owner.renderer)
+    return false;
+  const auto& api = *test.tab_focus;
+  const auto enter = [&](bool reverse) {
+    return api.enter_island(&owner, owner.window, owner.renderer, reverse);
+  };
+  const auto wait = [&](auto condition) {
+    return PumpUntil(condition, 2500, &test, &owner);
+  };
+  const auto move_page = [](void* context, bool reverse) {
+    auto& watched = *static_cast<Owner*>(context);
+    auto& state = watched.directional;
+    ++state.count;
+    state.reverse = reverse;
+    if (OwnerHasKeyboard(watched)) {
+      SetFocus(watched.renderer);
+      state.moved = GetFocus() == watched.renderer;
+    }
+  };
+  auto& handoff = owner.directional;
+  Owner unrelated;
+  if (enter(false) ||
+      api.bind(&unrelated, owner.window, owner.renderer, move_page) ||
+      api.bind(&owner, owner.window, site, move_page) ||
+      !api.bind(&owner, owner.window, owner.renderer, move_page) ||
+      api.enter_island(&unrelated, owner.window, owner.renderer, false) ||
+      api.enter_island(&owner, owner.window, site, false)) {
+    std::puts("directional_binding=failed");
+    return false;
+  }
+  std::puts("directional_binding=passed wrong_context_and_site=declined");
+
+  const auto inner_xaml = [&] {
+    const HWND focus = GetFocus();
+    wchar_t name[64]{};
+    return OwnerHasKeyboard(owner) && focus && IsChild(site, focus) &&
+           GetClassNameW(focus, name, 64) &&
+           wcscmp(name, L"InputSiteWindowClass") == 0;
+  };
+  const auto send_tab = [&](bool reverse) {
+    if (!inner_xaml())
+      return false;
+    if (!reverse)
+      return SendOwnedKey(owner, VK_TAB);
+    INPUT keys[4]{};
+    for (auto& key : keys)
+      key.type = INPUT_KEYBOARD;
+    keys[0].ki.wVk = keys[3].ki.wVk = VK_LSHIFT;
+    keys[1].ki.wVk = keys[2].ki.wVk = VK_TAB;
+    keys[2].ki.dwFlags = keys[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    return SendInput(4, keys, sizeof(INPUT)) == 4;
+  };
+  const auto pause_for_dispatch = [&](ULONGLONG ms) {
+    const auto deadline = GetTickCount64() + ms;
+    return PumpUntil([&] { return GetTickCount64() >= deadline; }, ms + 750,
+                     &test, &owner);
+  };
+
+  // While a pop-up opening still leaves the stock HWND focused, entering
+  // chrome through the page boundary must yield to the command field.
+  const int dismissals = owner.dismissed;
+  test.ui->command_bar(false, L"modal fixture");
+  const bool modal_declined = GetFocus() == owner.renderer && !enter(false);
+  if (!modal_declined || !wait(inner_xaml) || !SendOwnedKey(owner, VK_ESCAPE) ||
+      !wait([&] {
+        return owner.dismissed == dismissals + 1 &&
+               GetFocus() == owner.renderer;
+      })) {
+    std::puts("directional_modal=failed");
+    api.bind(&owner, owner.window, owner.renderer, nullptr);
+    return false;
+  }
+  std::puts("directional_modal=declined exact_viewport_retained=1");
+
+  bool passed = true;
+  int typed = 0;
+  for (const bool reverse : {false, true}) {
+    if (GetForegroundWindow() != owner.window || GetFocus() != owner.renderer) {
+      passed = false;
+      break;
+    }
+    handoff = {};
+    if (!enter(reverse) || !inner_xaml() || enter(reverse)) {
+      std::printf("directional_enter=failed reverse=%d\n", reverse);
+      passed = false;
+      break;
+    }
+
+    int steps = 0;
+    while (steps < 24 && handoff.count == 0) {
+      const unsigned prior_tabs = owner.native_tabs;
+      ++steps;
+      if (!send_tab(reverse) ||
+          !wait([&] { return owner.native_tabs > prior_tabs; }) ||
+          !pause_for_dispatch(60) || !inner_xaml()) {
+        break;
+      }
+    }
+    const bool exactly_one_handoff =
+        steps > 2 && handoff.count == 1 && handoff.moved &&
+        handoff.reverse == reverse && GetFocus() == owner.renderer &&
+        owner.translated_viewport_keys == 0;
+    std::printf(
+        "island_crossing reverse=%d steps=%d requests=%u viewport_exact=%d\n",
+        reverse, steps, handoff.count, exactly_one_handoff);
+    if (!exactly_one_handoff) {
+      passed = false;
+      break;
+    }
+    ++typed;
+    const wchar_t* expected_text = typed == 1 ? L"nmk" : L"nmkk";
+    if (!SendOwnedKey(owner, 'K') || !wait([&] {
+          wchar_t text[16]{};
+          GetWindowTextW(owner.renderer, text, 16);
+          return CompareStringOrdinal(text, -1, expected_text, -1, TRUE) ==
+                 CSTR_EQUAL;
+        })) {
+      passed = false;
+      break;
+    }
+  }
+  const bool unbound =
+      api.bind(&owner, owner.window, owner.renderer, nullptr) && !enter(false);
+  std::printf("directional_focus=%d typed_on_same_viewport=%d unbound=%d\n",
+              passed, typed, unbound);
+  return passed && typed == 2 && unbound;
+}
+
 int RunOwnedBrowserLoop(void* scope) {
   auto& test = *static_cast<Fixture*>(scope);
   APTTYPE apartment = APTTYPE_CURRENT;
@@ -387,6 +531,8 @@ int RunOwnedBrowserLoop(void* scope) {
     test.api->retire_primary(&primary, nullptr, false);
     return 15;
   }
+  // Even a missing boundary must leave a complete lifetime trace.
+  const bool directional = VerifyDirectionalKeyboard(test, primary);
   wchar_t sdk_module[MAX_PATH]{};
   const HMODULE sdk = GetModuleHandleW(L"Microsoft.UI.Windowing.Core.dll");
   const DWORD path_length = GetModuleFileNameW(sdk, sdk_module, MAX_PATH);
@@ -425,8 +571,11 @@ int RunOwnedBrowserLoop(void* scope) {
   stale.hwnd = primary.window;
   stale.message = WM_KEYDOWN;
   stale.wParam = 'C';
-  if (test.pretranslate(&primary, primary.window, primary.window, &stale))
+  if (test.pretranslate(&primary, primary.window, primary.window, &stale) ||
+      test.tab_focus->enter_island(&primary, primary.window, primary.window,
+                                   false)) {
     return 16;
+  }
   const auto until = GetTickCount64() + 100;
   if (!PumpUntil([&] { return GetTickCount64() >= until; }, 1500))
     return 10;
@@ -434,12 +583,13 @@ int RunOwnedBrowserLoop(void* scope) {
   std::puts(
       "page_region=1 native_close_intent=1 renderer_first=1 native_closed=1 "
       "command_open_then_retire=1");
-  return kSentinel;
+  return directional ? kSentinel : 22;
 }
 
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc != 2)
     return 11;
   const HMODULE library =
@@ -469,8 +619,20 @@ int wmain(int argc, wchar_t** argv) {
     FreeLibrary(library);
     return 13;
   }
-  Fixture test{api,          island,      ui,
-               pretranslate, focus_empty, GetCurrentThreadId()};
+  const auto get_tab_focus = reinterpret_cast<aven::GetPinnedTabFocusApi>(
+      GetProcAddress(library, aven::kGetPinnedTabFocusApiSymbol));
+  const auto* tab_focus = get_tab_focus ? get_tab_focus() : nullptr;
+  if (!tab_focus || !tab_focus->bind || !tab_focus->enter_island) {
+    FreeLibrary(library);
+    return 23;
+  }
+  Fixture test{api,
+               island,
+               ui,
+               pretranslate,
+               focus_empty,
+               tab_focus,
+               GetCurrentThreadId()};
   int result = -1;
   const bool returned = api->run(RunOwnedBrowserLoop, &test, &result);
   std::printf("returned=%d callback_entries=%d result=%d\n", returned,

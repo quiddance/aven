@@ -165,6 +165,10 @@ class WindowsWindow final : public Desktop {
       const auto get_island = reinterpret_cast<GetPrimaryIslandApi>(
           base::GetFunctionPointerFromNativeLibrary(
               library, kGetPrimaryIslandApiSymbol));
+      const auto get_focus = reinterpret_cast<GetPinnedTabFocusApi>(
+          base::GetFunctionPointerFromNativeLibrary(
+              library, kGetPinnedTabFocusApiSymbol));
+      pinned_tab_focus_ = get_focus ? get_focus() : nullptr;
       pinned_api_ = get_pinned ? get_pinned() : nullptr;
       island_api_ = get_island ? get_island() : nullptr;
       pinned_pretranslate_ = reinterpret_cast<PreTranslatePinnedBrowserMessage>(
@@ -295,6 +299,14 @@ class WindowsWindow final : public Desktop {
     }
     primary_open_timeout_.Stop();
     StartPinnedPretranslation();
+    if (pinned_pretranslator_installed_ && pinned_tab_focus_ &&
+        pinned_tab_focus_->bind && pinned_tab_focus_->enter_island) {
+      pinned_tab_focus_bound_ = pinned_tab_focus_->bind(
+          this, host_, views::HWNDForWidget(renderer_.get()),
+          [](void* self, bool reverse) {
+            static_cast<WindowsWindow*>(self)->FocusPinnedPage(reverse);
+          });
+    }
     std::move(primary_ready_).Run(true);
   }
 
@@ -550,6 +562,41 @@ class WindowsWindow final : public Desktop {
         return;
       }
     }
+  }
+
+  HWND PinnedFocusableViewport(content::WebContents* page) const {
+    if (!pinned_tab_focus_bound_ || primary_ready_ || pinned_close_queued_ ||
+        pinned_retire_failed_ || !CanTraversePageFocus() || command_open_ ||
+        !renderer_ || !host_ || IsRegularChild() || split_layout_ || !page ||
+        page != active() || page->GetDelegate() != this ||
+        page->IsBeingDestroyed() || page->IsCrashed() ||
+        page->GetVisibility() != content::Visibility::VISIBLE ||
+        !page->GetRenderWidgetHostView() || !panes_[0].frame->IsDrawn() ||
+        panes_[0].web->web_contents() != page ||
+        GetForegroundWindow() != host_) {
+      return nullptr;
+    }
+    const HWND viewport = views::HWNDForWidget(renderer_.get());
+    return viewport && GetParent(viewport) == host_ &&
+                   IsWindowVisible(viewport) &&
+                   GetWindowThreadProcessId(viewport, nullptr) ==
+                       GetCurrentThreadId()
+               ? viewport
+               : nullptr;
+  }
+
+  void FocusPinnedPage(bool reverse) {
+    auto* page = active();
+    if (PinnedFocusableViewport(page)) {
+      page->FocusThroughTabTraversal(reverse);
+      page->Focus();
+    }
+  }
+
+  bool TakeFocus(content::WebContents* source, bool reverse) override {
+    const HWND viewport = PinnedFocusableViewport(source);
+    return viewport &&
+           pinned_tab_focus_->enter_island(this, host_, viewport, reverse);
   }
 
   void OpenCommandBar(bool new_tab) override {
@@ -887,6 +934,10 @@ class WindowsWindow final : public Desktop {
   }
 
   void ResetRenderer() {
+    if (std::exchange(pinned_tab_focus_bound_, false)) {
+      pinned_tab_focus_->bind(this, host_,
+                              views::HWNDForWidget(renderer_.get()), nullptr);
+    }
     for (auto& pane : panes_)
       pane = {};
     board_ = nullptr;
@@ -904,6 +955,8 @@ class WindowsWindow final : public Desktop {
   base::OnceClosure closed_;
   raw_ptr<const UiApi> api_ = nullptr;
   raw_ptr<const PinnedBrowserUiApi> pinned_api_ = nullptr;
+  raw_ptr<const PinnedTabFocusApi> pinned_tab_focus_ = nullptr;
+  bool pinned_tab_focus_bound_ = false;
   raw_ptr<const PrimaryIslandApi> island_api_ = nullptr;
   PreTranslatePinnedBrowserMessage pinned_pretranslate_ = nullptr;
   base::OnceCallback<void(bool)> primary_ready_;

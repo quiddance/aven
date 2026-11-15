@@ -267,6 +267,10 @@ class Desktop : public content::WebContentsDelegate {
   virtual bool SupportsCommandHistory() const;
   virtual bool SupportsSplitView() const;
   virtual bool SupportsSpaceSwitching() const;
+  bool CanTraversePageFocus() const {
+    return !closing_ && tab_closes_.empty() && !profile_replacement_ &&
+           !retiring_profile_page_ && !switching_space_;
+  }
   bool IsPendingWindowCloseCheck(const content::WebContents* page) const {
     return closing_ && !unloading_ && checking_page_ == page;
   }
