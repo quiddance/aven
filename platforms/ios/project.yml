@@ -12,6 +12,10 @@ targets:
     sources:
       - path: App.swift
       - path: Assets.xcassets
+      - path: ../../assets/aven-icon/fold/ivory.png
+        buildPhase: resources
+      - path: Resources/MobileReleaseNotes.json
+        buildPhase: resources
       - path: ../../chromium/adblock/lists
         type: folder
         buildPhase: resources

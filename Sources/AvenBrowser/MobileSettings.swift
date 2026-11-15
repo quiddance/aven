@@ -23,7 +23,7 @@
         let dockAvailable: Bool
         let close: () -> Void
         let profile: UUID?
-        @State private var path: [SettingsSection]
+        @State private var path: NavigationPath
 
         init(
             store: WebKitWorkspace, dockAvailable: Bool, section: SettingsSection? = nil, profile: UUID? = nil,
@@ -33,7 +33,7 @@
             self.dockAvailable = dockAvailable
             self.close = close
             self.profile = profile
-            _path = State(initialValue: section.map { [$0] } ?? [])
+            _path = State(initialValue: NavigationPath(section.map { [$0] } ?? []))
         }
 
         var body: some View {
@@ -55,6 +55,10 @@
                         Label("Keyboard Shortcuts", systemImage: "keyboard")
                     }
                     .accessibilityIdentifier("settings-shortcuts")
+                    NavigationLink(value: MobileAboutPage.overview) {
+                        Label("About Aven", systemImage: "info.circle")
+                    }
+                    .accessibilityIdentifier("settings-about")
                 }
                 .navigationTitle("Settings")
                 .navigationBarTitleDisplayMode(.inline)
@@ -76,6 +80,18 @@
                         MobileShortcutSettings(store: store).toolbar { closeButton }
                     default: EmptyView()
                     }
+                }
+                .navigationDestination(for: MobileAboutPage.self) { page in
+                    MobileAbout(page: page)
+                        .toolbar { closeButton }
+                        .environment(
+                            \.openURL,
+                            OpenURLAction { url in
+                                guard url.scheme == "https", url.host != nil else { return .discarded }
+                                store.openTab(url, inheriting: store.space.profileID)
+                                close()
+                                return .handled
+                            })
                 }
             }
         }
