@@ -1357,6 +1357,32 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testFullEssentialsGridExposesNamedButtonsAndSelection() throws {
+        var seed = fixtureWorkspace(tabCount: 12)
+        for index in seed.spaces[0].tabs.indices {
+            seed.spaces[0].tabs[index].pinned = true
+            seed.spaces[0].tabs[index].essential = true
+        }
+        seed.spaces[0].tabs[11].url = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/first.html"))
+        seed.spaces[0].selectedTabID = seed.spaces[0].tabs[0].id
+        let app = launch(seed)
+        showSidebar(app)
+        let tiles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Essential Fixture "))
+        let labels = tiles.allElementsBoundByIndex.map(\.label)
+        XCTAssertEqual(labels.sorted(), (1...12).map { "Essential Fixture \($0)" }.sorted())
+        let first = tiles["Essential Fixture 1"]
+        let last = tiles["Essential Fixture 12"]
+        XCTAssertTrue(first.isHittable)
+        XCTAssertTrue(last.isHittable)
+        XCTAssertTrue(first.isSelected)
+        last.tap()
+        XCTAssertTrue(app.webViews.staticTexts["First page"].waitForExistence(timeout: 12))
+        showSidebar(app)
+        XCTAssertTrue(last.isSelected)
+        XCTAssertFalse(first.isSelected)
+    }
+
+    @MainActor
     func testEssentialsCapacityRetainsTwelveAndCanReorder() throws {
         var seed = fixtureWorkspace(tabCount: 13)
         for index in 0..<12 {
@@ -1375,7 +1401,7 @@ final class WorkspaceParityTests: XCTestCase {
         window.coordinate(withNormalizedOffset: CGVector(dx: (viewport.width - 15) / viewport.width, dy: 0.18)).tap()
         let first = app.buttons["Essential Fixture 1"]
         let second = app.buttons["Essential Fixture 2"]
-        XCTAssertTrue(first.isHittable)
+        XCTAssertTrue(waitUntil { first.isHittable })
         let grip = app.images["Drag Fixture 1"]
         let destination = app.buttons["Essential Fixture 6"]
         grip.press(forDuration: 0.8, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.5)
