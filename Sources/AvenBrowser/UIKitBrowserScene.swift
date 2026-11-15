@@ -1462,78 +1462,158 @@
         func makeCoordinator() -> TapObserver { TapObserver() }
 
         func makeUIView(context: Context) -> PageHost {
-            view.addGestureRecognizer(context.coordinator.recognizer)
-            return PageHost(page: view)
+            PageHost(page: view, observer: context.coordinator)
         }
 
         func updateUIView(_ host: PageHost, context: Context) {
-            let coordinator = context.coordinator
-            coordinator.select = select
-            coordinator.browserCommand = browserCommand
-            coordinator.toolbarKeyboard = toolbarKeyboard
-            host.hideAccessibility(hidesAccessibility)
-            if let browser = host.page as? WebKitBrowserView {
-                if !browserShortcuts.isEmpty, browserCommand != nil, browser.superview === host {
-                    browser.bindBrowserCommands(
-                        to: coordinator, shortcuts: browserShortcuts,
-                        toolbarKeyboard: toolbarKeyboard.map { _ in
-                            WebKitBrowserView.ToolbarKeyboard { [weak coordinator, weak host] in
-                                guard let host, host.page.superview === host else { return false }
-                                return coordinator?.toolbarKeyboard?.isEnabled == true
-                            } handle: { [weak coordinator, weak host] key in
-                                guard let host, host.page.superview === host else { return }
-                                coordinator?.toolbarKeyboard?.handle(key)
-                            }
-                        }
-                    ) {
-                        [weak coordinator, weak host] command in
-                        guard let host, host.page.superview === host else { return }
-                        coordinator?.browserCommand?(command)
-                    }
-                } else {
-                    browser.unbindBrowserCommands(from: coordinator)
-                }
-            }
-            if let chromeVisibility {
-                context.coordinator.chrome.attach(to: view, onVisibility: chromeVisibility)
-            } else {
-                context.coordinator.chrome.detach()
-            }
+            host.update(self)
         }
 
         static func dismantleUIView(_ host: PageHost, coordinator: TapObserver) {
-            (host.page as? WebKitBrowserView)?.unbindBrowserCommands(from: coordinator)
-            host.page.removeGestureRecognizer(coordinator.recognizer)
-            coordinator.chrome.detach()
             host.tearDown()
         }
 
         final class PageHost: UIView {
+            // A snapshot can detach the view without ending its presentation.
+            private final class Attachment {
+                weak var host: PageHost?
+                var sessionID: String?
+                var requested = 0
+                var granted = 0
+            }
+
+            private static let attachments = NSMapTable<WKWebView, Attachment>(
+                keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+
             let page: WKWebView
+            private let observer: TapObserver
+            private let attachment: Attachment
+            private let request: Int
             private let preview = UIImageView()
+            private var presentation: MobilePageView?
+            private var retired = false
             private var hidesPage = false
             private var revision = 0
 
-            init(page: WKWebView) {
+            init(page: WKWebView, observer: TapObserver) {
                 self.page = page
+                self.observer = observer
+                attachment = Self.attachments.object(forKey: page) ?? Attachment()
+                Self.attachments.setObject(attachment, forKey: page)
+                attachment.requested += 1
+                request = attachment.requested
                 super.init(frame: .zero)
                 clipsToBounds = true
                 preview.contentMode = .topLeft
                 preview.clipsToBounds = true
                 preview.isAccessibilityElement = false
-                installPage()
             }
 
             @available(*, unavailable)
             required init?(coder: NSCoder) { fatalError() }
 
+            private var ownsPage: Bool {
+                attachment.host === self && attachment.granted == request
+            }
+
+            private var ownsPageInWindow: Bool {
+                guard let session = window?.windowScene?.session else { return false }
+                return !retired && ownsPage && attachment.sessionID == session.persistentIdentifier
+            }
+
+            private var routesPageInput: Bool {
+                ownsPageInWindow && !hidesPage && page.superview === self
+            }
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                guard !retired else { return }
+                guard let sessionID = window?.windowScene?.session.persistentIdentifier else {
+                    if ownsPage {
+                        revision += 1
+                        detachInput()
+                    }
+                    return
+                }
+                if ownsPage {
+                    guard attachment.sessionID == sessionID else {
+                        tearDown()
+                        return
+                    }
+                } else {
+                    guard request > attachment.granted,
+                        attachment.host == nil || attachment.sessionID == sessionID
+                    else { return }
+                    attachment.host?.tearDown()
+                    guard attachment.host == nil, request > attachment.granted else { return }
+                    attachment.host = self
+                    attachment.sessionID = sessionID
+                    attachment.granted = request
+                }
+                if hidesPage {
+                    snapshotPage()
+                } else {
+                    installPage()
+                }
+                applyPresentation()
+            }
+
             override func layoutSubviews() {
                 super.layoutSubviews()
-                if page.superview === self { page.frame = bounds }
+                if ownsPageInWindow, page.superview === self { page.frame = bounds }
                 preview.frame = bounds
             }
 
-            func hideAccessibility(_ hide: Bool) {
+            func update(_ presentation: MobilePageView) {
+                guard !retired else { return }
+                self.presentation = presentation
+                applyPresentation()
+            }
+
+            private func applyPresentation() {
+                guard ownsPageInWindow, let presentation else { return }
+                hideAccessibility(presentation.hidesAccessibility)
+                guard routesPageInput else {
+                    detachInput()
+                    return
+                }
+                if observer.recognizer.view !== page { page.addGestureRecognizer(observer.recognizer) }
+                if let browser = page as? WebKitBrowserView {
+                    if !presentation.browserShortcuts.isEmpty, presentation.browserCommand != nil {
+                        browser.bindBrowserCommands(
+                            to: observer, shortcuts: presentation.browserShortcuts,
+                            toolbarKeyboard: presentation.toolbarKeyboard.map { _ in
+                                WebKitBrowserView.ToolbarKeyboard { [weak self] in
+                                    guard let self, routesPageInput else { return false }
+                                    return self.presentation?.toolbarKeyboard?.isEnabled == true
+                                } handle: { [weak self] key in
+                                    guard let self, routesPageInput else { return }
+                                    self.presentation?.toolbarKeyboard?.handle(key)
+                                }
+                            }
+                        ) { [weak self] command in
+                            guard let self, routesPageInput else { return }
+                            self.presentation?.browserCommand?(command)
+                        }
+                    } else {
+                        browser.unbindBrowserCommands(from: observer)
+                    }
+                }
+                if presentation.chromeVisibility != nil {
+                    observer.chrome.attach(to: page) { [weak self] expanded in
+                        guard let self, routesPageInput else { return }
+                        self.presentation?.chromeVisibility?(expanded)
+                    }
+                } else {
+                    observer.chrome.detach()
+                }
+                observer.select = { [weak self] in
+                    guard let self, routesPageInput else { return }
+                    self.presentation?.select()
+                }
+            }
+
+            private func hideAccessibility(_ hide: Bool) {
                 guard hidesPage != hide else { return }
                 hidesPage = hide
                 revision += 1
@@ -1541,17 +1621,7 @@
                 page.accessibilityElementsHidden = hide
                 isUserInteractionEnabled = !hide
                 if hide {
-                    // WebKit can keep its remote accessibility tree visible under a SwiftUI overlay.
-                    // Keep the same live view and show its pixels while the native host is detached.
-                    let captured = revision
-                    page.takeSnapshot(with: nil) { [weak self] image, _ in
-                        guard let self, captured == revision, page.superview === self else { return }
-                        preview.image = image
-                        preview.backgroundColor = page.underPageBackgroundColor
-                        preview.frame = bounds
-                        addSubview(preview)
-                        page.removeFromSuperview()
-                    }
+                    snapshotPage()
                 } else {
                     installPage()
                     preview.removeFromSuperview()
@@ -1559,21 +1629,50 @@
                 }
             }
 
+            private func snapshotPage() {
+                guard page.superview === self else { return }
+                // Keep the same live view outside the remote accessibility hierarchy while covered.
+                let captured = revision
+                page.takeSnapshot(with: nil) { [weak self] image, _ in
+                    guard let self, ownsPageInWindow, captured == revision, page.superview === self else { return }
+                    preview.image = image
+                    preview.backgroundColor = page.underPageBackgroundColor
+                    preview.frame = bounds
+                    addSubview(preview)
+                    page.removeFromSuperview()
+                }
+            }
+
+            private func detachInput() {
+                (page as? WebKitBrowserView)?.unbindBrowserCommands(from: observer)
+                if observer.recognizer.view === page { page.removeGestureRecognizer(observer.recognizer) }
+                observer.chrome.detach()
+                observer.select = nil
+            }
+
             func tearDown() {
+                guard !retired else { return }
+                retired = true
+                presentation = nil
+                guard ownsPage else { return }
                 revision += 1
+                detachInput()
                 if page.superview === self { page.removeFromSuperview() }
                 page.accessibilityElementsHidden = false
+                preview.removeFromSuperview()
+                preview.image = nil
+                attachment.host = nil
+                attachment.sessionID = nil
             }
 
             private func installPage() {
+                guard ownsPageInWindow else { return }
                 if page.superview !== self { addSubview(page) }
                 page.frame = bounds
             }
         }
 
         final class TapObserver: NSObject, UIGestureRecognizerDelegate {
-            var browserCommand: ((BrowserCommand) -> Void)?
-            var toolbarKeyboard: WebKitBrowserView.ToolbarKeyboard?
             let chrome = WebKitScrollChromeObserver()
             var select: (() -> Void)?
             lazy var recognizer: UITapGestureRecognizer = {

@@ -53,6 +53,10 @@
 
         @Published private(set) var workspace: Workspace {
             didSet {
+                // Existing workspace commands still write the sole regular window's persisted selection.
+                if regularWorkspace == nil {
+                    primarySelection = RegularWindowSelection(workspace: workspace)
+                }
                 if let page = inspectedPage ?? webInspectionRequest?.page,
                     workspace.selectedSpaceID != oldValue.selectedSpaceID || selectedPage !== page
                         || space.selectedTabID.flatMap(workspace.profile(forTab:)) != page.profile
@@ -83,6 +87,7 @@
 
         private weak var inspectedPage: WebKitPage?
         private(set) var driver = WebKitDriver()
+        private var primarySelection: RegularWindowSelection
         private var regularWorkspace: Workspace?
         private var regularDriver: WebKitDriver?
         private var pages: [UUID: WebKitPage] = [:]
@@ -142,15 +147,20 @@
             #else
                 let bypassOnboarding = false
             #endif
+            var initial: Workspace
+            var startupError: String?
             do {
-                workspace = try Workspace.load(from: stateURL, migrateURLCredentials: true)
-                if !workspaceExists && !bypassOnboarding { workspace.onboardingPending = true }
-                workspace.applyMobileStartupSelection()
+                initial = try Workspace.load(from: stateURL, migrateURLCredentials: true)
+                if !workspaceExists && !bypassOnboarding { initial.onboardingPending = true }
+                initial.applyMobileStartupSelection()
             } catch {
-                workspace = Workspace()
+                initial = Workspace()
                 canSave = false
-                self.error = "Could not open the saved workspace. Your file was kept. \(error.localizedDescription)"
+                startupError = "Could not open the saved workspace. Your file was kept. \(error.localizedDescription)"
             }
+            workspace = initial
+            primarySelection = RegularWindowSelection(workspace: initial)
+            error = startupError
             if BrowserStartup.destination(
                 engineAvailable: true, previewUpdate: false, onboardingPending: workspace.onboardingPending == true,
                 startupError: error != nil, smoke: bypassOnboarding) == .onboarding
@@ -211,8 +221,15 @@
             return startup.finishOnboarding()
         }
 
-        var spaceIndex: Int { workspace.spaceIndex(workspace.selectedSpaceID) ?? 0 }
-        var space: AvenSpace { workspace.spaces[spaceIndex] }
+        var spaceIndex: Int {
+            workspace.spaceIndex(isPrivate ? workspace.selectedSpaceID : primarySelection.spaceID) ?? 0
+        }
+
+        var space: AvenSpace {
+            var active = workspace.spaces[spaceIndex]
+            if !isPrivate { active.selectedTabID = primarySelection.selectedTab(in: active) }
+            return active
+        }
         var selectedPage: WebKitPage? { space.selectedTabID.flatMap { pages[$0] } }
         var selectedTab: AvenTab? { space.tabs.first { $0.id == space.selectedTabID } }
         var downloads: WebKitDownloads { driver.downloads }
@@ -263,16 +280,30 @@
         }
 
         func selectTab(_ id: UUID) {
-            guard workspace.selectTab(id, visitedAt: Date()) else { return }
+            if isPrivate {
+                guard workspace.selectTab(id, visitedAt: Date()) else { return }
+            } else {
+                var updated = workspace
+                var selection = primarySelection
+                guard selection.selectTab(id, in: &updated, visitedAt: Date()) else { return }
+                workspace = selection.applying(to: updated)
+            }
             dismissDialog()
             prepareVisiblePages()
             save()
         }
 
         func selectSpace(_ id: UUID) {
-            guard workspace.spaceIndex(id) != nil else { return }
-            dismissDialog()
-            workspace.selectedSpaceID = id
+            if isPrivate {
+                guard workspace.spaceIndex(id) != nil else { return }
+                dismissDialog()
+                workspace.selectedSpaceID = id
+            } else {
+                var selection = primarySelection
+                guard selection.selectSpace(id, in: workspace) else { return }
+                dismissDialog()
+                workspace = selection.applying(to: workspace)
+            }
             prepareVisiblePages()
             save()
         }
@@ -1764,7 +1795,12 @@
         }
 
         func removeFolder(_ id: UUID, in spaceID: UUID) {
-            if !isPrivate, workspace.removeFolder(id, inSpace: spaceID) { save() }
+            guard !isPrivate, let index = workspace.spaceIndex(spaceID),
+                workspace.spaces[index].folders.contains(where: { $0.id == id })
+            else { return }
+            var updated = workspace
+            guard updated.removeFolder(id, inSpace: spaceID) else { return }
+            _ = commitWorkspaceChange(updated, retiring: [])
         }
 
         func unsplitSelectedPane() {

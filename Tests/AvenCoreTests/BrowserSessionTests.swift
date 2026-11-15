@@ -51,6 +51,52 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(workspace.spaces[0].selectedTabID, first.id)
     }
 
+    func testRegularWindowSelectionsShareRecencyAndKeepThePersistedPrimary() throws {
+        var workspace = Workspace()
+        let firstURL = try XCTUnwrap(URL(string: "https://example.test/first"))
+        let secondURL = try XCTUnwrap(URL(string: "https://example.test/second"))
+        let splitURL = try XCTUnwrap(URL(string: "https://example.test/split"))
+        let first = workspace.appendNavigationTab(firstURL, profileID: nil, inSpace: 0)
+        let second = workspace.appendNavigationTab(secondURL, profileID: nil, inSpace: 0)
+        let companion = workspace.appendNavigationTab(splitURL, profileID: nil, inSpace: 0)
+        workspace.spaces[0].splits = [
+            AvenSplit(tabIDs: [first, companion], layout: .sideBySide, anchor: first)
+        ]
+        let other = AvenSpace(name: "Studio", profileID: workspace.profiles[0].id)
+        workspace.spaces.append(other)
+
+        var primary = RegularWindowSelection(workspace: workspace)
+        var secondary = RegularWindowSelection(workspace: workspace, keepSelection: false)
+        let primaryVisit = Date(timeIntervalSince1970: 100)
+        let secondaryVisit = Date(timeIntervalSince1970: 200)
+        XCTAssertTrue(primary.selectTab(first, in: &workspace, visitedAt: primaryVisit))
+        workspace = primary.applying(to: workspace)
+        XCTAssertTrue(secondary.selectTab(second, in: &workspace, visitedAt: secondaryVisit))
+        XCTAssertTrue(secondary.selectSpace(other.id, in: workspace))
+        XCTAssertEqual(secondary.applying(to: workspace).selectedSpaceID, other.id)
+        XCTAssertEqual(workspace.selectedSpaceID, primary.spaceID)
+        XCTAssertTrue(secondary.selectSpace(workspace.spaces[0].id, in: workspace))
+        XCTAssertFalse(secondary.selectSpace(UUID(), in: workspace))
+        XCTAssertFalse(secondary.selectTab(UUID(), in: &workspace, visitedAt: secondaryVisit))
+
+        XCTAssertEqual(primary.selectedTab(in: workspace.spaces[0]), first)
+        XCTAssertEqual(secondary.selectedTab(in: workspace.spaces[0]), second)
+        XCTAssertEqual(primary.applying(to: workspace).spaces[0].visibleTabIDs, [first, companion])
+        XCTAssertEqual(secondary.applying(to: workspace).spaces[0].visibleTabIDs, [second])
+        XCTAssertEqual(workspace.spaces[0].selectedTabID, first)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("workspace.json")
+        try workspace.save(to: file, includeSessionHistory: false)
+        let restored = try Workspace.load(from: file)
+        XCTAssertEqual(restored.selectedSpaceID, primary.spaceID)
+        XCTAssertEqual(restored.spaces[0].selectedTabID, first)
+        XCTAssertEqual(restored.spaces[0].visibleTabIDs, [first, companion])
+        XCTAssertEqual(restored.spaces[0].tabs.first { $0.id == first }?.lastVisitedAt, primaryVisit)
+        XCTAssertEqual(restored.spaces[0].tabs.first { $0.id == second }?.lastVisitedAt, secondaryVisit)
+    }
+
     func testWindowHostPrefersFocusedEligibleWindowAndFallsBackToVisibleOwner() {
         let tab = UUID()
         let browsing = WindowPageVisibility(tabs: [tab], preview: nil, reader: nil, browsing: true)

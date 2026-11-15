@@ -59,8 +59,8 @@ public struct RegularWindowState: Codable, Equatable, Sendable, Identifiable {
 }
 
 package struct RegularWindowSelection {
-    let spaceID: UUID
-    let tabs: [UUID: UUID]
+    package private(set) var spaceID: UUID
+    fileprivate var tabs: [UUID: UUID]
 
     init(spaceID: UUID, tabs: [UUID: UUID]) {
         self.spaceID = spaceID
@@ -77,12 +77,30 @@ package struct RegularWindowSelection {
                 }) : [:]
     }
 
+    package mutating func selectSpace(_ id: UUID, in workspace: Workspace) -> Bool {
+        guard workspace.spaceIndex(id) != nil else { return false }
+        spaceID = id
+        return true
+    }
+
+    package mutating func selectTab(_ id: UUID, in workspace: inout Workspace, visitedAt date: Date) -> Bool {
+        guard let location = workspace.tabLocation(id) else { return false }
+        spaceID = workspace.spaces[location.space].id
+        tabs[spaceID] = id
+        workspace.spaces[location.space].tabs[location.tab].lastVisitedAt = date
+        return true
+    }
+
+    package func selectedTab(in space: AvenSpace) -> UUID? {
+        guard let id = tabs[space.id], space.tabs.contains(where: { $0.id == id }) else { return nil }
+        return id
+    }
+
     package func applying(to workspace: Workspace) -> Workspace {
         var result = workspace
         if workspace.spaces.contains(where: { $0.id == spaceID }) { result.selectedSpaceID = spaceID }
         for index in result.spaces.indices {
-            let id = tabs[result.spaces[index].id]
-            result.spaces[index].selectedTabID = result.spaces[index].tabs.contains(where: { $0.id == id }) ? id : nil
+            result.spaces[index].selectedTabID = selectedTab(in: result.spaces[index])
         }
         return result
     }

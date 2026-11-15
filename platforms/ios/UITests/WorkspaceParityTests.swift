@@ -136,6 +136,62 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactIPadFolderRemovalSaveFailureKeepsLiveChildAndAllowsRetry() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires an iPad window.")
+        guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }
+        let reading = AvenFolder(name: "Reading")
+        var seed = Workspace()
+        var child = try transferTab("Live", stage: "write")
+        child.customTitle = "Live"
+        child.pinned = true
+        child.folderID = reading.id
+        seed.spaces[0].folders = [reading]
+        seed.spaces[0].tabs = [child]
+        seed.spaces[0].selectedTabID = child.id
+        let app = launch(seed, failFirstSettingsSave: true)
+        resizeIPadWindow(app)
+        let window = app.windows.firstMatch
+        XCTAssertLessThan(window.frame.width, 500)
+        print("Compact folder save refusal window: \(window.frame)")
+        let draft = "Keep the child note after refusal"
+        let marker = openLiveNote("Live", text: draft, in: app)
+        let folder = app.buttons["Folder Reading"]
+        let selected = app.buttons["Live"]
+        func removeFolder() {
+            showSidebar(app)
+            XCTAssertTrue(folder.isHittable)
+            folder.press(forDuration: 0.9)
+            tap("Remove Folder, Keep Pins", in: app)
+        }
+
+        removeFolder()
+        let failure = app.alerts["Couldn’t Save Workspace Changes"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        failure.buttons["OK"].tap()
+        showSidebar(app)
+        XCTAssertEqual(folder.value as? String, "Expanded")
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertGreaterThan(selected.frame.minX, folder.frame.minX + 8)
+        closeDrawer(app)
+        verifyLiveNote("Live", original: marker, text: draft, in: app)
+
+        removeFolder()
+        XCTAssertTrue(folder.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(selected.isSelected)
+        closeDrawer(app)
+        verifyLiveNote("Live", original: marker, text: draft, in: app)
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_FAIL_SETTINGS_SAVE")
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launch()
+        showSidebar(app)
+        XCTAssertFalse(folder.exists)
+        XCTAssertTrue(selected.isSelected)
+        selected.press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["Reset Pin"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testPinnedPageReplacementResetAndUnloadedRemovalPreserveWorkspace() throws {
         var seed = Workspace()
         var pin = try transferTab("Notebook", stage: "write")

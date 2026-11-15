@@ -7,6 +7,7 @@
     @MainActor
     package final class WebKitBrowserView: WKWebView {
         private weak var commandOwner: AnyObject?
+        private var commandBindingID = UUID().uuidString
         private var shortcuts: [MobileBrowserShortcut] = []
         private var browserCommand: ((BrowserCommand) -> Void)?
         private var toolbarKeyboard: ToolbarKeyboard?
@@ -45,6 +46,7 @@
             if commandOwner !== owner || !shortcuts.contains(where: { $0.command == .find }) {
                 cancelFindEditor()
             }
+            if commandOwner !== owner { commandBindingID = UUID().uuidString }
             commandOwner = owner
             self.shortcuts = shortcuts
             browserCommand = handler
@@ -210,6 +212,12 @@
         }
 
         override public func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            if let key = sender as? UIKeyCommand,
+                action == #selector(performToolbarKey(_:)) || action == #selector(performBrowserCommand(_:)),
+                key.propertyList as? String != commandBindingID
+            {
+                return false
+            }
             if action == #selector(performToolbarKey(_:)) { return canUseToolbarKeyboard }
             if #available(iOS 26, *), usesSystemClose,
                 action == #selector(UIResponderStandardEditActions.performClose(_:))
@@ -246,7 +254,8 @@
                 shortcut.bindings.map { binding in
                     let command = UIKeyCommand(
                         title: shortcut.command.title, action: #selector(performBrowserCommand),
-                        input: binding.key, modifierFlags: UIKeyModifierFlags(rawValue: Int(binding.modifiers)))
+                        input: binding.key, modifierFlags: UIKeyModifierFlags(rawValue: Int(binding.modifiers)),
+                        propertyList: commandBindingID)
                     command.wantsPriorityOverSystemBehavior = !shortcut.defersToNativeKeyboard
                     return command
                 }
@@ -256,7 +265,9 @@
                 toolbarCommands = [
                     UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "\r", " ", UIKeyCommand.inputEscape,
                 ].map {
-                    let key = UIKeyCommand(input: $0, modifierFlags: [], action: #selector(performToolbarKey))
+                    let key = UIKeyCommand(
+                        title: "", action: #selector(performToolbarKey), input: $0, modifierFlags: [],
+                        propertyList: commandBindingID)
                     key.wantsPriorityOverSystemBehavior = true
                     return key
                 }
@@ -284,7 +295,9 @@
         }
 
         @objc private func performToolbarKey(_ command: UIKeyCommand) {
-            guard canUseToolbarKeyboard, let handle = toolbarKeyboard?.handle, let input = command.input else { return }
+            guard command.propertyList as? String == commandBindingID, canUseToolbarKeyboard,
+                let handle = toolbarKeyboard?.handle, let input = command.input
+            else { return }
             switch input {
             case UIKeyCommand.inputLeftArrow: handle(.left)
             case UIKeyCommand.inputRightArrow: handle(.right)
@@ -295,7 +308,9 @@
         }
 
         @objc private func performBrowserCommand(_ key: UIKeyCommand) {
-            guard commandOwner != nil, window?.isKeyWindow == true, let input = key.input else { return }
+            guard key.propertyList as? String == commandBindingID, commandOwner != nil,
+                window?.isKeyWindow == true, let input = key.input
+            else { return }
             let binding = ShortcutBinding(input, modifiers: UInt(key.modifierFlags.rawValue))
             guard let command = shortcuts.first(where: { $0.bindings.contains(binding) })?.command else { return }
             browserCommand?(command)
