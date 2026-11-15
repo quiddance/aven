@@ -60,6 +60,7 @@
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/site_instance.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/weak_document_ptr.h"
@@ -270,6 +271,8 @@ class Desktop::SwiftWorkspace {
         Symbol<&aven_core_workspace_open>(library, "aven_core_workspace_open");
     close_ = Symbol<&aven_core_workspace_close>(library,
                                                 "aven_core_workspace_close");
+    close_unloaded_pin_ = Symbol<&aven_core_workspace_close_unloaded_pin>(
+        library, "aven_core_workspace_close_unloaded_pin");
     dispose_ =
         Symbol<&aven_core_dispose_string>(library, "aven_core_dispose_string");
     visit_workspace_ = Symbol<&aven_core_workspace_visit>(
@@ -360,6 +363,19 @@ class Desktop::SwiftWorkspace {
   bool SupportsProfileReplacement() const {
     return prepare_replacement_ && commit_replacement_ &&
            acknowledge_replacement_;
+  }
+
+  bool SupportsUnloadedPinClose() const { return close_unloaded_pin_; }
+
+  bool CloseUnloadedPin(const std::string& id) {
+    CHECK(close_unloaded_pin_);
+    char* message = nullptr;
+    const auto status = close_unloaded_pin_(workspace_, id.c_str(), &message);
+    const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
+    if (status == AVEN_WORKSPACE_OK)
+      return true;
+    WarnSaveFailure(error.get());
+    return false;
   }
 
   std::string PrepareReplacement(const ProfileReplacement& route,
@@ -625,14 +641,7 @@ class Desktop::SwiftWorkspace {
     const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
     if (status == AVEN_WORKSPACE_OK)
       return result ? result.get() : "";
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       [](std::u16string message) {
-                         chrome::ShowWarningMessageBoxAsync(nullptr, u"Aven",
-                                                            message);
-                       },
-                       error ? base::UTF8ToUTF16(error.get())
-                             : u"Could not save the workspace."));
+    WarnSaveFailure(error.get());
     return std::nullopt;
   }
 
@@ -676,6 +685,17 @@ class Desktop::SwiftWorkspace {
  private:
   friend class CommandSession;
 
+  static void WarnSaveFailure(const char* error) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](std::u16string message) {
+                         chrome::ShowWarningMessageBoxAsync(nullptr, u"Aven",
+                                                            message);
+                       },
+                       error ? base::UTF8ToUTF16(error)
+                             : u"Could not save the workspace."));
+  }
+
   template <auto Function>
   static decltype(Function) Symbol(const base::ScopedNativeLibrary& library,
                                    const char* name) {
@@ -684,6 +704,8 @@ class Desktop::SwiftWorkspace {
   }
 
   decltype(&aven_core_workspace_close) close_ = nullptr;
+  decltype(&aven_core_workspace_close_unloaded_pin) close_unloaded_pin_ =
+      nullptr;
   decltype(&aven_core_dispose_string) dispose_ = nullptr;
   decltype(&aven_core_workspace_visit) visit_workspace_ = nullptr;
   decltype(&aven_core_workspace_visit_splits) visit_splits_ = nullptr;
@@ -935,6 +957,7 @@ class Desktop::TabState final : public NavigationCheck,
   bool close_committed = false;
   bool save_error = false;
   bool load_saved_url = true;
+  bool unpresented_placeholder = false;
   bool pending_web_navigation = false;
   bool attempted_pending_load = false;
   std::optional<url::Origin> pending_initiator;
@@ -956,6 +979,7 @@ class Desktop::TabState final : public NavigationCheck,
   void DidStartNavigation(content::NavigationHandle* handle) override {
     if (!handle->IsInPrimaryMainFrame())
       return;
+    unpresented_placeholder = false;
     navigation_id = handle->GetNavigationId();
     if (pending_initiator && !pending_navigation_id &&
         handle->GetURL() == saved_url &&
@@ -1509,6 +1533,7 @@ void Desktop::RestoreTab(const std::string& id,
   Add(std::move(page), selected, id, space_id);
 
   auto* state = TabState::Get(contents);
+  state->unpresented_placeholder = true;
   if (pending_web_navigation) {
     state->saved_url = url;
     state->saved_title = title;
@@ -1718,6 +1743,7 @@ void Desktop::LoadVisiblePage(content::WebContents* page) {
   auto* state = TabState::Get(page);
   if (!state)
     return;
+  state->unpresented_placeholder = false;
   if (!state->pending_web_navigation) {
     if (state->load_saved_url)
       page->GetController().LoadIfNecessary();
@@ -1915,6 +1941,54 @@ void Desktop::CloseSidebarPage(base::WeakPtr<content::WebContents> page) {
     RequestTabClose(page.get());
 }
 
+void Desktop::RunSidebarPinAction(base::WeakPtr<content::WebContents> page,
+                                  const std::string& expected_space,
+                                  SidebarPinAction expected_action) {
+  // The action may remove the row whose native button dispatched it.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&Desktop::PerformSidebarPinAction, weak_.GetWeakPtr(),
+                     std::move(page), expected_space, expected_action));
+}
+
+SidebarPinAction Desktop::PinActionForPage(content::WebContents* page) const {
+  const auto* state = TabState::Get(page);
+  if (swift_workspace_->SupportsUnloadedPinClose() && page != active_ &&
+      state->unpresented_placeholder && !state->pending_web_navigation &&
+      page->GetVisibility() == content::Visibility::HIDDEN &&
+      !page->IsLoading() && !page->GetController().GetPendingEntry() &&
+      !page->NeedToFireBeforeUnloadOrUnloadEvents()) {
+    return SidebarPinAction::kCloseUnloaded;
+  }
+  return SidebarPinAction::kReset;
+}
+
+void Desktop::PerformSidebarPinAction(base::WeakPtr<content::WebContents> page,
+                                      const std::string& expected_space,
+                                      SidebarPinAction expected_action) {
+  if (!page || expected_space.empty() || expected_space != active_space_id_ ||
+      switching_space_ || retiring_profile_page_ || !CanSwitchSpace()) {
+    return;
+  }
+  const auto sidebar = Sidebar();
+  if (std::ranges::none_of(sidebar.entries, [&](const auto& row) {
+        return row.page.get() == page.get() &&
+               row.pin_action == expected_action;
+      })) {
+    return;
+  }
+  if (expected_action == SidebarPinAction::kReset) {
+    RequestTabClose(page.get());
+    return;
+  }
+  auto* state = TabState::Get(page.get());
+  if (!swift_workspace_->CloseUnloadedPin(state->id))
+    return;
+  state->close_committed = true;
+  Remove(page);
+  DCHECK(!page);
+}
+
 bool Desktop::SelectPage(content::WebContents* page) {
   if (!InActiveSpace(page))
     return false;
@@ -1954,6 +2028,9 @@ SidebarDisplay Desktop::Sidebar() const {
   for (auto& row : sidebar.entries) {
     if (row.IsTab())
       resolve_page(row);
+    if (row.page && row.IsPin() &&
+        !TabState::Get(row.page.get())->close_committed)
+      row.pin_action = PinActionForPage(row.page.get());
   }
   return sidebar;
 }
@@ -2063,6 +2140,11 @@ void Desktop::CloseTab(size_t index) {
   const auto pages = tabs();
   if (index < pages.size())
     RequestTabClose(pages[index].get());
+}
+
+bool Desktop::IsPendingTabCloseCheck(content::WebContents* page) const {
+  const auto tab = tab_closes_.find(page);
+  return tab != tab_closes_.end() && tab->second == TabClosePhase::kChecking;
 }
 
 void Desktop::RequestTabClose(content::WebContents* page) {

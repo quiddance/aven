@@ -434,6 +434,8 @@ class Surface final : public views::View,
     base::WeakPtr<content::WebContents> page;
     raw_ptr<views::MdTextButton> select;
     raw_ptr<views::MdTextButton> close;
+    std::optional<SidebarPinAction> pin_action = std::nullopt;
+    std::string pin_action_space = {};
   };
   struct SidebarRow {
     base::WeakPtr<content::WebContents> anchor;
@@ -574,8 +576,10 @@ class LinuxWindow final : public Desktop,
         [](base::WeakPtr<LinuxWindow> owner,
            content::WebContents* page) -> aura::Window* {
           if (!owner || !page || page->GetDelegate() != owner.get() ||
-              !owner->IsPendingWindowCloseCheck(page) || !owner->surface_ ||
-              owner->widget_->IsClosed() || !owner->widget_->IsVisible()) {
+              (!owner->IsPendingWindowCloseCheck(page) &&
+               !owner->IsPendingTabCloseCheck(page)) ||
+              !owner->surface_ || owner->widget_->IsClosed() ||
+              !owner->widget_->IsVisible()) {
             return nullptr;
           }
           auto* native = owner->widget_->GetNativeWindow();
@@ -1353,7 +1357,36 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
       segment.select->SetTooltipText(title);
       segment.select->GetViewAccessibility().SetName(name);
       segment.select->GetViewAccessibility().SetIsSelected(page == active);
-      const auto close_name = u"Close " + name;
+      const auto pin_action = pin ? entry->pin_action : std::nullopt;
+      const std::string pin_action_space =
+          pin ? sidebar.space_id : std::string();
+      if (segment.pin_action != pin_action ||
+          segment.pin_action_space != pin_action_space) {
+        segment.pin_action = pin_action;
+        segment.pin_action_space = pin_action_space;
+        if (pin_action) {
+          segment.close->SetCallback(base::BindRepeating(
+              &Desktop::RunSidebarPinAction, base::Unretained(&*window_),
+              segment.page, segment.pin_action_space, *pin_action));
+        } else if (pin) {
+          segment.close->SetCallback(views::Button::PressedCallback());
+        } else {
+          segment.close->SetCallback(
+              base::BindRepeating(&Desktop::CloseSidebarPage,
+                                  base::Unretained(&*window_), segment.page));
+        }
+      }
+      const bool close_unloaded =
+          pin_action == SidebarPinAction::kCloseUnloaded;
+      segment.close->SetText(close_unloaded ? u"−" : u"×");
+      segment.close->SetEnabled(!pin || pin_action.has_value());
+      std::u16string close_name = u"Close " + name;
+      if (pin_action == SidebarPinAction::kReset)
+        close_name = u"Reset Pin " + name;
+      else if (close_unloaded)
+        close_name = u"Close Pinned Tab " + name;
+      else if (pin)
+        close_name = u"Pin action unavailable for " + name;
       segment.close->SetTooltipText(close_name);
       segment.close->GetViewAccessibility().SetName(close_name);
     }

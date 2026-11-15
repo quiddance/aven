@@ -82,12 +82,13 @@ struct EssentialTab {
   std::u16string icon;
 };
 
+enum class SidebarPinAction { kReset, kCloseUnloaded };
+
 struct SidebarEntry {
   enum class Kind { kPin, kFolder, kFolderTab, kDivider, kNewTab, kTab };
 
-  bool IsTab() const {
-    return kind == Kind::kPin || kind == Kind::kFolderTab || kind == Kind::kTab;
-  }
+  bool IsPin() const { return kind == Kind::kPin || kind == Kind::kFolderTab; }
+  bool IsTab() const { return IsPin() || kind == Kind::kTab; }
 
   Kind kind;
   std::string id;
@@ -95,6 +96,7 @@ struct SidebarEntry {
   std::u16string title;
   std::u16string icon;
   bool collapsed = false;
+  std::optional<SidebarPinAction> pin_action = std::nullopt;
 };
 
 struct SidebarDisplay {
@@ -156,6 +158,9 @@ class Desktop : public content::WebContentsDelegate {
   bool HandleSpaceShortcut(int key, bool control, bool alt);
   void CloseTab(size_t index);
   void CloseSidebarPage(base::WeakPtr<content::WebContents> page);
+  void RunSidebarPinAction(base::WeakPtr<content::WebContents> page,
+                           const std::string& expected_space,
+                           SidebarPinAction expected_action);
   void Run(Command command);
   bool RequestClose();
   void FindText(std::u16string_view text, bool forward, bool next);
@@ -188,6 +193,7 @@ class Desktop : public content::WebContentsDelegate {
   bool IsPendingWindowCloseCheck(const content::WebContents* page) const {
     return closing_ && !unloading_ && checking_page_ == page;
   }
+  bool IsPendingTabCloseCheck(content::WebContents* page) const;
 
  private:
   class TabState;
@@ -228,6 +234,10 @@ class Desktop : public content::WebContentsDelegate {
   content::WebContents* CreateTab(const GURL& url, bool activate);
   void FocusActive(bool focus_page = true);
   bool SelectPage(content::WebContents* page);
+  SidebarPinAction PinActionForPage(content::WebContents* page) const;
+  void PerformSidebarPinAction(base::WeakPtr<content::WebContents> page,
+                               const std::string& expected_space,
+                               SidebarPinAction expected_action);
   void RequestTabClose(content::WebContents* page);
   void Remove(base::WeakPtr<content::WebContents> page);
   void RestoreTab(const std::string& id,
