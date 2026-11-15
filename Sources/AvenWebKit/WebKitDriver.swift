@@ -145,6 +145,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     package private(set) var documentRevision = UUID()
     package private(set) var mediaPermission: WebKitMediaPermission?
     package var canPresentMediaPermission: (() -> Bool)?
+    package var webInspectionInvalidated: (() -> Void)?
     package var requestedClose: (() -> Void)?
     package var didChange: (() -> Void)?
     package var didFinishVisit: ((URL, String, Date) -> Void)?
@@ -155,6 +156,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         didSet {
             view.allowsBackForwardNavigationGestures = allowsNetworkNavigation && !isRestoringArchivedInteraction
             if !allowsNetworkNavigation {
+                invalidateWebInspection()
                 rejectArchivedNavigation()
                 if view.isLoading { view.stopLoading() }
             }
@@ -189,6 +191,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         super.init()
         view.navigationDelegate = self
         view.uiDelegate = self
+        view.isInspectable = false
         view.allowsBackForwardNavigationGestures = true
         #if os(iOS)
             view.isFindInteractionEnabled = true
@@ -213,7 +216,10 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         view.observe(\.url, options: [.old, .new]) { [weak self] _, change in
             guard change.oldValue != change.newValue else { return }
             // WKWebView updates its displayed URL on the UI actor.
-            MainActor.assumeIsolated { self?.pageActionRevision = UUID() }
+            MainActor.assumeIsolated {
+                self?.pageActionRevision = UUID()
+                self?.invalidateWebInspection()
+            }
             Task { @MainActor in self?.didChange?() }
         }
     }
@@ -225,6 +231,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     @discardableResult
     package func load(_ url: URL, restoringWorkspace: Bool = false) -> Bool {
+        invalidateWebInspection()
         guard Self.supports(url) else {
             failure = "This address can’t open in WebKit."
             didChange?()
@@ -244,6 +251,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func restoreInteraction(_ state: Any, at url: URL, retry: @escaping () -> Void) {
+        invalidateWebInspection()
         archivedNavigation = ArchivedNavigation(url: url, retry: retry)
         view.allowsBackForwardNavigationGestures = false
         requestedURL = url
@@ -262,6 +270,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     package func close() {
+        invalidateWebInspection()
         archivedNavigation = nil
         answerMediaPermission(allowed: false)
         pageActionRevision = UUID()
@@ -270,6 +279,11 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         view.navigationDelegate = nil
         view.uiDelegate = nil
         view.stopLoading()
+    }
+
+    private func invalidateWebInspection() {
+        if view.isInspectable { view.isInspectable = false }
+        webInspectionInvalidated?()
     }
 
     package func snapshot() -> PageNavigationSnapshot {
@@ -360,6 +374,8 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if action.shouldPerformDownload {
             decisionHandler(.download)
         } else {
+            // Close the inspector before a new top-level request, including a reload that could redirect.
+            if action.targetFrame?.isMainFrame == true { invalidateWebInspection() }
             // WebKit's opaque history can retain a request even after the page navigates to a GET destination.
             if action.request.httpMethod != "GET" { canArchiveInteraction = false }
             decisionHandler(.allow)
@@ -429,6 +445,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     package func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        invalidateWebInspection()
         currentNavigation = navigation
         visitStartedAt = Date()
         finishedVisit = nil
@@ -487,6 +504,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     package func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        invalidateWebInspection()
         rejectArchivedNavigation()
         answerMediaPermission(allowed: false)
         pageActionRevision = UUID()

@@ -43,7 +43,24 @@
             let url: URL
         }
 
-        @Published private(set) var workspace: Workspace
+        struct WebInspectionRequest: Identifiable {
+            let id = UUID()
+            let host: String
+            fileprivate weak var page: WebKitPage?
+            fileprivate let revision: UUID
+            fileprivate let url: URL
+        }
+
+        @Published private(set) var workspace: Workspace {
+            didSet {
+                if let page = inspectedPage ?? webInspectionRequest?.page,
+                    workspace.selectedSpaceID != oldValue.selectedSpaceID || selectedPage !== page
+                        || space.selectedTabID.flatMap(workspace.profile(forTab:)) != page.profile
+                {
+                    stopWebInspection(for: page)
+                }
+            }
+        }
         @Published private(set) var isPrivate = false
         @Published var error: String?
         @Published private(set) var onboardingPresented = false
@@ -53,14 +70,18 @@
         @Published var dialog: WebKitDialog?
         @Published private(set) var pendingWorkspaceChange: WorkspaceConfirmation?
         @Published var workspaceChangeNotice: (title: String, message: String)?
-        @Published var auxiliary: MobileAuxiliarySession?
+        @Published var auxiliary: MobileAuxiliarySession? {
+            didSet { if auxiliary != nil { stopWebInspection() } }
+        }
         @Published var auxiliaryPromotion: MobileAuxiliaryPromotion?
         @Published private(set) var auxiliaryCloseRequest: AuxiliaryCloseRequest?
         @Published var auxiliaryCloseFailure: String?
         @Published private(set) var privateIncomingLink: PrivateIncomingLink?
         @Published private(set) var blockingPending = true
         @Published private(set) var blockingFailure: String?
+        @Published private(set) var webInspectionRequest: WebInspectionRequest?
 
+        private weak var inspectedPage: WebKitPage?
         private(set) var driver = WebKitDriver()
         private var regularWorkspace: Workspace?
         private var regularDriver: WebKitDriver?
@@ -146,6 +167,7 @@
 
         func presentOnboarding() {
             guard canPresentOnboarding else { return }
+            stopWebInspection()
             startup.presentOnboarding()
             onboardingInProgress = true
             onboardingShowsIntro = workspace.onboardingPending == true && workspace.onboardingIntroSeen != true
@@ -191,6 +213,48 @@
         var canSplit: Bool { selectedTab != nil && space.visibleTabIDs.count < SplitLayout.limit }
 
         func page(_ id: UUID) -> WebKitPage? { pages[id] }
+
+        func canInspectOnMac(_ page: WebKitPage) -> Bool { webInspectionURL(for: page) != nil }
+
+        func requestWebInspection(for page: WebKitPage) {
+            guard webInspectionRequest == nil, !page.view.isInspectable,
+                let url = webInspectionURL(for: page), let host = WebsiteProfile.host(of: url)
+            else { return }
+            webInspectionRequest = WebInspectionRequest(
+                host: host, page: page, revision: page.pageActionRevision, url: url)
+        }
+
+        func resolveWebInspection(_ request: WebInspectionRequest, allow: Bool) {
+            guard webInspectionRequest?.id == request.id else { return }
+            webInspectionRequest = nil
+            guard allow, let page = request.page, request.revision == page.pageActionRevision,
+                webInspectionURL(for: page) == request.url,
+                page.view.window?.windowScene?.activationState == .foregroundActive
+            else { return }
+            inspectedPage = page
+            page.view.isInspectable = true
+        }
+
+        func stopWebInspection(for page: WebKitPage? = nil) {
+            if let request = webInspectionRequest, page == nil || request.page === page {
+                webInspectionRequest = nil
+            }
+            if let target = inspectedPage, page == nil || target === page {
+                objectWillChange.send()
+                target.view.isInspectable = false
+                inspectedPage = nil
+            }
+        }
+
+        private func webInspectionURL(for page: WebKitPage) -> URL? {
+            guard !isPrivate, !onboardingInProgress, auxiliary == nil, auxiliaryOpening == nil,
+                selectedPage === page, allowsNetworkNavigation, !page.isRestoringArchivedInteraction,
+                space.selectedTabID.flatMap(workspace.profile(forTab:)) == page.profile,
+                page.view.configuration.websiteDataStore.isPersistent,
+                let url = page.pageActionURL, url.user == nil, url.password == nil
+            else { return nil }
+            return url
+        }
 
         func selectTab(_ id: UUID) {
             guard workspace.selectTab(id, visitedAt: Date()) else { return }
@@ -1753,6 +1817,7 @@
         }
 
         func togglePrivate() {
+            stopWebInspection()
             if isPrivate { retireAuxiliaryPages() } else { dismissAuxiliaryPresentation() }
             privateIncomingLink = nil
             dismissDialog()
@@ -1833,6 +1898,10 @@
 
         private func installTabPage(_ page: WebKitPage, id: UUID) {
             pages[id] = page
+            page.webInspectionInvalidated = { [weak self, weak page] in
+                guard let page else { return }
+                self?.stopWebInspection(for: page)
+            }
             if !isPrivate {
                 page.didFinishVisit = { [weak self, weak page] url, title, date in
                     guard let self, let page, self.acceptsHistory(from: page, tab: id) else { return }

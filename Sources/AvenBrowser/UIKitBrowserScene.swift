@@ -131,6 +131,9 @@
         }
         private var showsPresentation: Bool { compactSidebar || showsBrowserPanel }
         private var showsBrowserPanel: Bool {
+            store.webInspectionRequest != nil || showsOtherBrowserPanel
+        }
+        private var showsOtherBrowserPanel: Bool {
             store.onboardingInProgress || command != nil || !recentTabs.ids.isEmpty || library != nil
                 || workspacePanel != nil || article != nil || migrationPresented || store.dialog != nil
                 || store.pendingWorkspaceChange != nil
@@ -181,8 +184,17 @@
                     MobileOnboarding(store: store)
                 }
                 .task(id: scenePhase) { await archiveInactiveTabs() }
+                .onDisappear { store.stopWebInspection() }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) {
+                    _ in
+                    store.stopWebInspection()
+                }
                 .onChange(of: scenePhase) { _, phase in
+                    if phase != .active, let request = store.webInspectionRequest {
+                        store.resolveWebInspection(request, allow: false)
+                    }
                     if phase == .background {
+                        store.stopWebInspection()
                         recentTabs = RecentTabs()
                         store.selectedPage?.answerMediaPermission(allowed: false)
                     }
@@ -203,6 +215,26 @@
                         .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel != nil))
                 }
                 .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel == nil && recentTabs.ids.isEmpty))
+                .background {
+                    if let request = store.webInspectionRequest {
+                        Color.clear.alert(
+                            "Allow Web Inspection?",
+                            isPresented: Binding(
+                                get: { store.webInspectionRequest?.id == request.id },
+                                set: { if !$0 { store.resolveWebInspection(request, allow: false) } })
+                        ) {
+                            Button("Cancel", role: .cancel) { store.resolveWebInspection(request, allow: false) }
+                            Button("Allow Inspection") {
+                                store.resolveWebInspection(
+                                    request, allow: scenePhase == .active && !compactSidebar && !showsOtherBrowserPanel)
+                            }
+                        } message: {
+                            Text(
+                                "A connected Mac can use Safari’s Develop menu to view and control the page on \(request.host), including its embedded content, network requests and signed-in content. Aven stops inspection when you leave the tab or the page changes."
+                            )
+                        }
+                    }
+                }
                 .background {
                     if let request = privateIncomingPrompt {
                         Color.clear.alert(
@@ -235,7 +267,7 @@
                         library == nil,
                         workspacePanel == nil, article == nil, !migrationPresented, connectionDetails == nil,
                         !exportingPage, store.auxiliary == nil,
-                        !glancesPresented,
+                        !glancesPresented, store.webInspectionRequest == nil,
                         store.error == nil, store.pendingWorkspaceChange == nil, scenePhase == .active
                     {
                         if let page = store.selectedPage, let permission = page.mediaPermission {
@@ -676,6 +708,7 @@
                     .frame(width: 44, height: 44)
             }
             .accessibilityLabel("Page Actions")
+            .accessibilityValue(store.selectedPage?.view.isInspectable == true ? "Web Inspection On" : "")
         }
 
         @ViewBuilder private var glanceActions: some View {
@@ -696,6 +729,14 @@
                 afterClosingSidebar {
                     guard inspection.isCurrent(store.selectedPage) else { return }
                     connectionDetails = inspection
+                }
+            }
+            if page.view.isInspectable {
+                Button("Stop Web Inspection", systemImage: "stop.circle") { store.stopWebInspection(for: page) }
+            } else if store.canInspectOnMac(page) {
+                Button("Inspect with Safari", systemImage: "chevron.left.forwardslash.chevron.right") {
+                    guard scenePhase == .active, !showsPresentation else { return }
+                    store.requestWebInspection(for: page)
                 }
             }
             if !store.isPrivate,

@@ -54,6 +54,35 @@ final class WebKitDriverTests: XCTestCase {
         XCTAssertNotEqual(page.documentRevision, inFlightDocument)
     }
 
+    func testWebInspectionDefaultsOffAndNativeViewRevokesItAcrossLifetimeChanges() throws {
+        let driver = WebKitDriver()
+        let profile = UUID()
+        let selected = try makePage(driver, profile: profile)
+        let other = try makePage(driver, profile: profile)
+        let privatePage = try makePage(WebKitDriver(isPrivate: true), profile: profile)
+        XCTAssertFalse(selected.view.isInspectable)
+        XCTAssertFalse(other.view.isInspectable)
+        XCTAssertFalse(privatePage.view.isInspectable)
+
+        selected.view.isInspectable = true
+        XCTAssertTrue(selected.load(try XCTUnwrap(URL(string: "about:blank"))))
+        XCTAssertFalse(selected.view.isInspectable)
+
+        selected.view.isInspectable = true
+        selected.webView(selected.view, didStartProvisionalNavigation: nil)
+        XCTAssertFalse(selected.view.isInspectable)
+
+        selected.view.isInspectable = true
+        selected.webViewWebContentProcessDidTerminate(selected.view)
+        XCTAssertFalse(selected.view.isInspectable)
+
+        selected.view.isInspectable = true
+        selected.close()
+        XCTAssertFalse(selected.view.isInspectable)
+        XCTAssertFalse(other.view.isInspectable)
+        XCTAssertFalse(privatePage.view.isInspectable)
+    }
+
     func testRejectedInteractionRetriesInFreshViewAndDoesNotOverrideSameURLNavigation() async throws {
         let source = WKWebView()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
