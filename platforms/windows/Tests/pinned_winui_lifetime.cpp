@@ -6,12 +6,15 @@
 #include <cwchar>
 
 #include "../chromium/pinned_browser_bridge.h"
+#include "../chromium/space_picker_bridge.h"
 #include "../chromium/ui_bridge.h"
 
 namespace {
 
 using aven::Action;
+using aven::FocusEmptyPageControl;
 using aven::PinnedBrowserUiApi;
+using aven::PreTranslatePinnedBrowserMessage;
 using aven::PrimaryIslandApi;
 using aven::UiCallbacks;
 
@@ -24,6 +27,9 @@ struct Owner {
   int closed = 0;
   int close_intents = 0;
   int layout_events = 0;
+  int translated_viewport_keys = 0;
+  bool translated_tab_down = false;
+  bool translated_tab_up = false;
   RECT viewport{};
   bool closed_after_native = false;
 };
@@ -31,6 +37,8 @@ struct Owner {
 struct Fixture {
   const PinnedBrowserUiApi* api;
   const PrimaryIslandApi* island;
+  PreTranslatePinnedBrowserMessage pretranslate;
+  FocusEmptyPageControl focus_empty;
   DWORD main_thread;
   int entries = 0;
   bool chromium_returning = false;
@@ -75,7 +83,7 @@ void Opened(void* scope, HWND owner) {
   state.window = owner;
 }
 
-bool PumpOnce() {
+bool PumpOnce(const Fixture* test, Owner* owner) {
   MSG msg{};
   if (!PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
     MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_ALLINPUT,
@@ -84,16 +92,31 @@ bool PumpOnce() {
   }
   if (msg.message == WM_QUIT)
     return false;
+  if (test && owner &&
+      test->pretranslate(owner, owner->window, owner->renderer, &msg)) {
+    if (msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST) {
+      if (msg.hwnd == owner->renderer || IsChild(owner->renderer, msg.hwnd))
+        ++owner->translated_viewport_keys;
+      if (msg.wParam == VK_TAB && msg.message == WM_KEYDOWN)
+        owner->translated_tab_down = true;
+      if (msg.wParam == VK_TAB && msg.message == WM_KEYUP)
+        owner->translated_tab_up = true;
+    }
+    return true;
+  }
   TranslateMessage(&msg);
   DispatchMessageW(&msg);
   return true;
 }
 
 template <class Ready>
-bool PumpUntil(Ready ready, ULONGLONG duration) {
+bool PumpUntil(Ready ready,
+               ULONGLONG duration,
+               const Fixture* test = nullptr,
+               Owner* owner = nullptr) {
   const auto deadline = GetTickCount64() + duration;
   while (!ready()) {
-    if (GetTickCount64() >= deadline || !PumpOnce())
+    if (GetTickCount64() >= deadline || !PumpOnce(test, owner))
       return false;
   }
   return true;
@@ -126,6 +149,91 @@ bool RegionExcludesPage(const Owner& owner) {
                         !PtInRegion(region, center.x, center.y);
   DeleteObject(region);
   return excluded;
+}
+
+bool OwnerHasKeyboard(const Owner& owner) {
+  const HWND foreground = GetForegroundWindow();
+  const HWND focus = GetFocus();
+  const auto belongs = [&](HWND child) {
+    return child && GetAncestor(child, GA_ROOTOWNER) == owner.window &&
+           GetWindowThreadProcessId(child, nullptr) == GetCurrentThreadId();
+  };
+  return belongs(foreground) && belongs(focus);
+}
+
+bool SendOwnedKey(const Owner& owner, WORD key) {
+  if (!OwnerHasKeyboard(owner))
+    return false;
+  INPUT events[2]{};
+  events[0].type = events[1].type = INPUT_KEYBOARD;
+  events[0].ki.wVk = events[1].ki.wVk = key;
+  events[1].ki.dwFlags = KEYEVENTF_KEYUP;
+  return SendInput(2, events, sizeof(INPUT)) == 2;
+}
+
+bool VerifyKeyboard(const Fixture& test, Owner& owner) {
+  const auto wait = [&](auto condition) {
+    return PumpUntil(condition, 4000, &test, &owner);
+  };
+  if (!wait([&] { return GetForegroundWindow() == owner.window; })) {
+    std::puts("input=foreground-unavailable");
+    return false;
+  }
+  SetFocus(owner.renderer);
+  if (GetFocus() != owner.renderer || !SendOwnedKey(owner, 'N') || !wait([&] {
+        wchar_t text[8]{};
+        return GetWindowTextW(owner.renderer, text, 8) == 1 &&
+               CompareStringOrdinal(text, -1, L"n", -1, TRUE) == CSTR_EQUAL;
+      }) ||
+      owner.translated_viewport_keys) {
+    std::puts("input=stock-edit-failed");
+    return false;
+  }
+  std::puts("stock_edit=pass unconsumed=1");
+
+  // These two test HWNDs exercise ownership without targeting another app.
+  const HWND popup_owners[] = {owner.window, nullptr};
+  for (HWND parent : popup_owners) {
+    const HWND stock =
+        CreateWindowExW(0, L"EDIT", L"", WS_POPUP, 0, 0, 1, 1, parent, nullptr,
+                        GetModuleHandleW(nullptr), nullptr);
+    if (!stock)
+      return false;
+    MSG message{};
+    message.hwnd = stock;
+    message.message = WM_KEYDOWN;
+    message.wParam = 'N';
+    const bool consumed =
+        test.pretranslate(&owner, owner.window, owner.renderer, &message);
+    DestroyWindow(stock);
+    if (consumed)
+      return false;
+  }
+  std::puts("owned_stock_and_non_owner=declined");
+
+  const HWND site =
+      FindWindowExW(owner.window, nullptr,
+                    L"Microsoft.UI.Content.DesktopChildSiteBridge", nullptr);
+  if (!site || GetParent(site) != owner.window ||
+      GetForegroundWindow() != owner.window) {
+    return false;
+  }
+  // Select the WinUI side explicitly. Crossing focus domains is a separate
+  // interaction from pretranslating messages for an already focused control.
+  SetFocus(site);
+  test.focus_empty();
+  if (!wait([&] {
+        return OwnerHasKeyboard(owner) && IsChild(site, GetFocus());
+      }) ||
+      !SendOwnedKey(owner, VK_TAB) || !wait([&] {
+        return owner.translated_tab_down && owner.translated_tab_up;
+      }) ||
+      owner.translated_viewport_keys) {
+    std::puts("input=winui-tab-not-consumed");
+    return false;
+  }
+  std::puts("winui_tab_down_and_up=consumed");
+  return true;
 }
 
 int RunOwnedBrowserLoop(void* scope) {
@@ -161,9 +269,9 @@ int RunOwnedBrowserLoop(void* scope) {
 
   const RECT& page = primary.viewport;
   primary.renderer = CreateWindowExW(
-      0, L"STATIC", L"Pinned lifetime viewport", WS_CHILD | WS_VISIBLE,
-      page.left, page.top, page.right - page.left, page.bottom - page.top,
-      primary.window, nullptr, GetModuleHandleW(nullptr), nullptr);
+      0, L"EDIT", L"", WS_CHILD | WS_VISIBLE, page.left, page.top,
+      page.right - page.left, page.bottom - page.top, primary.window, nullptr,
+      GetModuleHandleW(nullptr), nullptr);
   if (!primary.renderer ||
       !test.island->present_pages(primary.window, &primary.renderer, 1) ||
       !RegionExcludesPage(primary)) {
@@ -172,6 +280,22 @@ int RunOwnedBrowserLoop(void* scope) {
     test.api->retire_primary(&primary, nullptr, false);
     return 6;
   }
+
+  if (!VerifyKeyboard(test, primary)) {
+    DestroyWindow(primary.renderer);
+    test.api->retire_primary(&primary, nullptr, false);
+    return 15;
+  }
+  wchar_t sdk_module[MAX_PATH]{};
+  const HMODULE sdk = GetModuleHandleW(L"Microsoft.UI.Windowing.Core.dll");
+  const DWORD path_length = GetModuleFileNameW(sdk, sdk_module, MAX_PATH);
+  if (!sdk || !path_length || path_length == MAX_PATH ||
+      !GetProcAddress(sdk, "ContentPreTranslateMessage")) {
+    DestroyWindow(primary.renderer);
+    test.api->retire_primary(&primary, nullptr, false);
+    return 17;
+  }
+  std::printf("pretranslate_module=%ls\n", sdk_module);
 
   if (test.api->retire_primary(&cancelled, primary.window, true) ||
       !PostMessageW(primary.window, WM_CLOSE, 0, 0) ||
@@ -194,6 +318,12 @@ int RunOwnedBrowserLoop(void* scope) {
     test.api->retire_primary(&primary, nullptr, false);
     return 9;
   }
+  MSG stale{};
+  stale.hwnd = primary.window;
+  stale.message = WM_KEYDOWN;
+  stale.wParam = 'C';
+  if (test.pretranslate(&primary, primary.window, primary.window, &stale))
+    return 16;
   const auto until = GetTickCount64() + 100;
   if (!PumpUntil([&] { return GetTickCount64() >= until; }, 1500))
     return 10;
@@ -218,17 +348,21 @@ int wmain(int argc, wchar_t** argv) {
       GetProcAddress(library, aven::kGetPinnedBrowserUiApiSymbol));
   const auto get_island = reinterpret_cast<aven::GetPrimaryIslandApi>(
       GetProcAddress(library, aven::kGetPrimaryIslandApiSymbol));
+  const auto pretranslate = reinterpret_cast<PreTranslatePinnedBrowserMessage>(
+      GetProcAddress(library, aven::kPreTranslatePinnedBrowserMessageSymbol));
   const auto* api = get_api ? get_api() : nullptr;
   const auto* island = get_island ? get_island() : nullptr;
+  const auto focus_empty = reinterpret_cast<FocusEmptyPageControl>(
+      GetProcAddress(library, aven::kFocusEmptyPageControlSymbol));
   if (!api || !island || !api->run || !api->open_primary ||
       !api->cancel_primary_open || !api->retire_primary ||
-      !island->present_pages ||
-      !GetProcAddress(library, "AvenRunApplication") ||
-      !GetProcAddress(library, aven::kGetUiApiSymbol)) {
+      !island->present_pages || !pretranslate || !focus_empty ||
+      !GetProcAddress(library, aven::kGetUiApiSymbol) ||
+      !GetProcAddress(library, "AvenRunApplication")) {
     FreeLibrary(library);
     return 13;
   }
-  Fixture test{api, island, GetCurrentThreadId()};
+  Fixture test{api, island, pretranslate, focus_empty, GetCurrentThreadId()};
   int result = -1;
   const bool returned = api->run(RunOwnedBrowserLoop, &test, &result);
   std::printf("returned=%d callback_entries=%d result=%d\n", returned,

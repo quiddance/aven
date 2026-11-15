@@ -22,6 +22,12 @@ struct PinnedBrowserUiApi {
 using GetPinnedBrowserUiApi = const PinnedBrowserUiApi* (*)();
 inline constexpr char kGetPinnedBrowserUiApiSymbol[] =
     "AvenGetPinnedBrowserUiApi1";
+using PreTranslatePinnedBrowserMessage = bool (*)(void* context,
+                                                  HWND owner,
+                                                  HWND viewport,
+                                                  const MSG* message);
+inline constexpr char kPreTranslatePinnedBrowserMessageSymbol[] =
+    "AvenPreTranslatePinnedBrowserMessage1";
 inline constexpr char kPinnedWinUiSwitch[] = "aven-winui-island";
 
 }  // namespace aven

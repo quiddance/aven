@@ -12,9 +12,11 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -175,6 +177,8 @@ class AvenWindow {
 
   ~AvenWindow() {
     Close();
+    if (pinned_input_module_)
+      FreeLibrary(pinned_input_module_);
     if (dispatcher_)
       dispatcher_.ShutdownQueue();
   }
@@ -448,7 +452,67 @@ class AvenWindow {
 
   bool IsPrimaryIsland() const { return !!primary_lifetime_; }
 
-  void UsePinnedBrowserLifetime() { pinned_browser_owner_ = true; }
+  void UsePinnedBrowserLifetime() {
+    pinned_browser_owner_ = true;
+    pinned_input_module_ =
+        LoadLibraryExW(L"Microsoft.UI.Windowing.Core.dll", nullptr,
+                       LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+    if (pinned_input_module_) {
+      pinned_pretranslate_ = reinterpret_cast<decltype(pinned_pretranslate_)>(
+          GetProcAddress(pinned_input_module_, "ContentPreTranslateMessage"));
+    }
+  }
+
+  bool PreTranslatePinnedMessage(void* context,
+                                 HWND owner,
+                                 HWND viewport,
+                                 const MSG* message) {
+    if (!pinned_pretranslate_ || !pinned_browser_owner_ || !primary_ready_ ||
+        callbacks_.context != context || !owner || owner != hwnd_ || !site_ ||
+        !view_ || !viewport || GetParent(viewport) != owner || !message ||
+        !message->hwnd) {
+      return false;
+    }
+    HWND target = message->hwnd;
+    if (target == owner) {
+      if (message->message < WM_KEYFIRST || message->message > WM_KEYLAST)
+        return false;
+      target = GetFocus();
+    }
+    const DWORD ui_thread = GetCurrentThreadId();
+    DWORD process = 0;
+    if (!target || target == viewport || IsChild(viewport, target) ||
+        GetWindowThreadProcessId(target, &process) != ui_thread ||
+        process != GetCurrentProcessId()) {
+      return false;
+    }
+    try {
+      const HWND site = Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
+      if (!site || GetParent(site) != owner ||
+          GetWindowThreadProcessId(site, nullptr) != ui_thread) {
+        return false;
+      }
+      if (target != site && !IsChild(site, target)) {
+        const HWND popup = GetAncestor(target, GA_ROOT);
+        wchar_t name[96]{};
+        if (!popup || popup == owner || !PrimaryOwnsActivation(popup) ||
+            !IsWindowVisible(popup) ||
+            !GetClassNameW(popup, name, std::size(name)) ||
+            std::wstring_view(name) !=
+                L"Microsoft.UI.Content.PopupWindowSiteBridge") {
+          return false;
+        }
+        const auto root = view_->Root().XamlRoot();
+        if (!root ||
+            VisualTreeHelper::GetOpenPopupsForXamlRoot(root).Size() == 0)
+          return false;
+      }
+      return pinned_pretranslate_(message) != FALSE;
+    } catch (const hresult_error& error) {
+      OutputDebugStringW(error.message().c_str());
+      return false;
+    }
+  }
 
   bool RetirePinnedBrowser(void* context, HWND owner, bool notify) {
     if (!pinned_browser_owner_ || callbacks_.context != context ||
@@ -1533,6 +1597,8 @@ class AvenWindow {
   HRESULT primary_open_error_ = S_OK;
   bool primary_ready_ = false;
   bool pinned_browser_owner_ = false;
+  HMODULE pinned_input_module_ = nullptr;
+  BOOL(WINAPI* pinned_pretranslate_)(const MSG*) = nullptr;
   bool primary_close_queued_ = false;
   bool island_initialized_ = false;
   void* placement_context_ = nullptr;
@@ -2542,6 +2608,15 @@ const PinnedBrowserUiApi pinned_browser_api = {
 extern "C" __declspec(dllexport) const aven::PinnedBrowserUiApi*
 AvenGetPinnedBrowserUiApi1() {
   return &aven::pinned_browser_api;
+}
+
+extern "C" __declspec(dllexport) bool AvenPreTranslatePinnedBrowserMessage1(
+    void* context,
+    HWND owner,
+    HWND viewport,
+    const MSG* message) {
+  return aven::window && aven::window->PreTranslatePinnedMessage(
+                             context, owner, viewport, message);
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {

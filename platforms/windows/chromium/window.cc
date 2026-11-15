@@ -24,6 +24,7 @@
 #include "base/native_library.h"
 #include "base/path_service.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/current_thread.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
@@ -94,6 +95,7 @@ class WindowsWindow final : public Desktop {
 
   ~WindowsWindow() override {
     primary_open_timeout_.Stop();
+    StopPinnedPretranslation();
     weak_factory_.InvalidateWeakPtrs();
     if (pinned_api_)
       pinned_api_->cancel_primary_open(this);
@@ -165,6 +167,9 @@ class WindowsWindow final : public Desktop {
               library, kGetPrimaryIslandApiSymbol));
       pinned_api_ = get_pinned ? get_pinned() : nullptr;
       island_api_ = get_island ? get_island() : nullptr;
+      pinned_pretranslate_ = reinterpret_cast<PreTranslatePinnedBrowserMessage>(
+          base::GetFunctionPointerFromNativeLibrary(
+              library, kPreTranslatePinnedBrowserMessageSymbol));
       if (!pinned_api_ || !pinned_api_->open_primary ||
           !pinned_api_->cancel_primary_open || !pinned_api_->retire_primary ||
           !island_api_ || !island_api_->present_pages) {
@@ -289,7 +294,31 @@ class WindowsWindow final : public Desktop {
       return;
     }
     primary_open_timeout_.Stop();
+    StartPinnedPretranslation();
     std::move(primary_ready_).Run(true);
+  }
+
+  void StartPinnedPretranslation() {
+    if (!pinned_pretranslate_ || !base::CurrentUIThread::IsSet())
+      return;
+    pinned_pretranslator_installed_ =
+        base::CurrentUIThread::Get()->SetNativeMessagePretranslator(
+            base::BindRepeating(
+                [](base::WeakPtr<WindowsWindow> owner, const MSG& message) {
+                  return owner && owner->renderer_ &&
+                         owner->pinned_pretranslate_(
+                             owner.get(), owner->host_,
+                             views::HWNDForWidget(owner->renderer_.get()),
+                             &message);
+                },
+                weak_factory_.GetWeakPtr()));
+  }
+
+  void StopPinnedPretranslation() {
+    if (std::exchange(pinned_pretranslator_installed_, false) &&
+        base::CurrentUIThread::IsSet()) {
+      base::CurrentUIThread::Get()->SetNativeMessagePretranslator({});
+    }
   }
 
   void FailPrimaryShow() {
@@ -551,6 +580,7 @@ class WindowsWindow final : public Desktop {
   }
 
   void RetirePinnedOwner() {
+    StopPinnedPretranslation();
     ResetRenderer();
     if (!pinned_api_->retire_primary(this, host_, true)) {
       pinned_close_queued_ = false;
@@ -838,6 +868,7 @@ class WindowsWindow final : public Desktop {
 
   void OnClosed() {
     primary_open_timeout_.Stop();
+    StopPinnedPretranslation();
     EndRankedCommand();
     DismissFind(false);
     ResetRenderer();
@@ -874,12 +905,14 @@ class WindowsWindow final : public Desktop {
   raw_ptr<const UiApi> api_ = nullptr;
   raw_ptr<const PinnedBrowserUiApi> pinned_api_ = nullptr;
   raw_ptr<const PrimaryIslandApi> island_api_ = nullptr;
+  PreTranslatePinnedBrowserMessage pinned_pretranslate_ = nullptr;
   base::OnceCallback<void(bool)> primary_ready_;
   std::optional<NativeLayout> initial_layout_;
   base::OneShotTimer primary_open_timeout_;
   bool primary_attach_queued_ = false;
   bool pinned_close_queued_ = false;
   bool pinned_retire_failed_ = false;
+  bool pinned_pretranslator_installed_ = false;
   HWND host_ = nullptr;
   std::unique_ptr<views::Widget> renderer_;
   raw_ptr<views::View> board_ = nullptr;
