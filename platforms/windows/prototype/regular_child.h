@@ -53,7 +53,7 @@ class RegularChild final : public CefClient,
         workspace_changed_(std::move(workspace_changed)),
         closed_(std::move(closed)) {}
 
-  bool Open(HWND parent) {
+  bool Open(HWND parent, bool show_command = true) {
     const auto rows = session_.rows();
     const auto space = std::ranges::find_if(rows, [](const auto& item) {
       return item.kind == desktop::WorkspaceRowKind::kSpace && item.selected();
@@ -115,12 +115,86 @@ class RegularChild final : public CefClient,
     if (!handle_)
       return false;
     Update();
-    OpenCommand();
+    if (show_command)
+      OpenCommand();
     return true;
   }
 
   bool OwnsTab(std::string_view tab) const {
     return !tab_id_.empty() && tab_id_ == tab;
+  }
+
+  bool OwnsBorrowedBrowser(const CefRefPtr<CefBrowser>& browser) const {
+    // CEF still calls the original client, including after a native HWND dies.
+    return borrowed_parent_ && browser_ && browser && browser_->IsSame(browser);
+  }
+
+  bool AttachExisting(HWND source,
+                      CefRefPtr<CefBrowser> browser,
+                      std::string tab,
+                      const std::string& profile,
+                      std::string url,
+                      std::string title) {
+    const HWND destination = ui_.hwnd(handle_);
+    if (!destination || bounds_.IsEmpty() || browser_ || closing_ || command_ ||
+        profile != profile_ || !IsAttachedTo(browser, source) ||
+        !Allows(url, tab)) {
+      return false;
+    }
+    const auto actual = browser->GetHost()->GetRequestContext();
+    const auto before = browser->GetMainFrame();
+    if (!actual || !context_->IsSame(actual) || !before)
+      return false;
+    const auto frame = before->GetIdentifier();
+
+    browser_ = browser;
+    tab_id_ = tab;
+    url_ = url;
+    title_ = std::move(title);
+    borrowed_parent_ = source;
+    moving_browser_ = true;
+    const bool moved = MoveBrowser(browser, source, destination);
+    const auto after =
+        moved && browser->IsValid() ? browser->GetMainFrame() : nullptr;
+    if (after && after->GetIdentifier() == frame &&
+        after->GetURL().ToString() == url && OwnsBorrowedBrowser(browser) &&
+        !browser->IsLoading() && !browser->GetHost()->IsReadyToBeClosed() &&
+        Allows(url, tab) &&
+        session_.Select(desktop::WorkspaceAction::kSelectTab, tab)) {
+      borrowed_selected_ = true;
+      moving_browser_ = false;
+      SetWindowRgn(browser->GetHost()->GetWindowHandle(), nullptr, FALSE);
+      Update();
+      Focus();
+      return true;
+    }
+
+    if (OwnsBorrowedBrowser(browser)) {
+      if (IsAttachedTo(browser, destination))
+        MoveBrowser(browser, destination, source);
+      if (IsAttachedTo(browser, source))
+        ClearBorrowedBrowser();
+    }
+    moving_browser_ = false;
+    if (browser_) {
+      // A failed reversal must leave the remaining native page alive.
+      Update();
+      Status(
+          L"Could not complete the move. Close this window to try returning "
+          L"the page.");
+    }
+    return false;
+  }
+
+  void CloseEmpty() {
+    if (handle_ && !browser_)
+      Close();
+  }
+
+  bool CanFocusBorrowedBrowser() const {
+    const HWND parent = handle_ ? ui_.hwnd(handle_) : nullptr;
+    return CanUsePage() && visible_ && !command_ &&
+           IsAttachedTo(browser_, parent) && GetForegroundWindow() == parent;
   }
 
   void Activate() { ui_.activate(handle_); }
@@ -149,6 +223,54 @@ class RegularChild final : public CefClient,
            browser->IsSame(browser_);
   }
 
+  static bool IsAttachedTo(const CefRefPtr<CefBrowser>& browser, HWND parent) {
+    const HWND page = browser && browser->IsValid()
+                          ? browser->GetHost()->GetWindowHandle()
+                          : nullptr;
+    return parent && page && IsWindow(parent) &&
+           (GetWindowLongPtrW(page, GWL_STYLE) & WS_CHILD) &&
+           GetParent(page) == parent;
+  }
+
+  static bool MoveBrowser(const CefRefPtr<CefBrowser>& browser,
+                          HWND from,
+                          HWND to) {
+    if (!IsAttachedTo(browser, from) || !to || to == from)
+      return false;
+    const HWND page = browser->GetHost()->GetWindowHandle();
+    const auto awareness = GetWindowDpiAwarenessContext(page);
+    for (HWND window : {page, from, to}) {
+      DWORD process = 0;
+      if (GetWindowThreadProcessId(window, &process) != GetCurrentThreadId() ||
+          process != GetCurrentProcessId() ||
+          !AreDpiAwarenessContextsEqual(awareness,
+                                        GetWindowDpiAwarenessContext(window))) {
+        return false;
+      }
+    }
+    ShowWindow(page, SW_HIDE);
+    if (!IsAttachedTo(browser, from) ||
+        browser->GetHost()->GetWindowHandle() != page)
+      return false;
+    const HWND previous = SetParent(page, to);
+    return previous == from && IsAttachedTo(browser, to) &&
+           browser->GetHost()->GetWindowHandle() == page;
+  }
+
+  void ClearBorrowedBrowser() {
+    borrowed_parent_ = nullptr;
+    borrowed_selected_ = false;
+    browser_ = nullptr;
+    tab_id_.clear();
+    url_.clear();
+    title_.clear();
+  }
+
+  bool CanUsePage() const {
+    return !moving_browser_ && !closing_ && !unload_ &&
+           (!borrowed_parent_ || borrowed_selected_);
+  }
+
   bool Allows(const std::string& url, std::string_view tab = {}) const {
     const auto current = profiles_.Find(profile_);
     return !url.empty() && context_ && current && current->IsSame(context_) &&
@@ -157,7 +279,7 @@ class RegularChild final : public CefClient,
   }
 
   void OpenCommand() {
-    if (!handle_ || closing_ || unload_)
+    if (!handle_ || !CanUsePage())
       return;
     command_ = session_.NewCommandBar(!tab_id_.empty());
     if (!*command_) {
@@ -233,7 +355,7 @@ class RegularChild final : public CefClient,
   }
 
   bool Navigate(const std::string& url) {
-    if (discarding_browser_)
+    if (!CanUsePage() || discarding_browser_)
       return false;
     if (!Allows(url, tab_id_)) {
       Status(L"This address cannot open in this window’s profile.");
@@ -304,7 +426,7 @@ class RegularChild final : public CefClient,
       return true;
     if (opening_ && request->GetURL() == "about:blank")
       return false;
-    if (!Matches(browser) || closing_ || discarding_browser_)
+    if (!Matches(browser) || !CanUsePage() || discarding_browser_)
       return true;
     if (!frame->IsMain())
       return false;
@@ -420,7 +542,7 @@ class RegularChild final : public CefClient,
   }
 
   void SavePage() {
-    if (closing_ || tab_id_.empty() || !Allows(url_, tab_id_))
+    if (!CanUsePage() || tab_id_.empty() || !Allows(url_, tab_id_))
       return;
     const auto result = session_.ApplyNavigation(
         desktop::WorkspaceAction::kUpdateTab, tab_id_, url_, title_, profile_);
@@ -444,7 +566,7 @@ class RegularChild final : public CefClient,
   }
 
   void Layout() {
-    if (!browser_ || !handle_)
+    if (!browser_ || !handle_ || moving_browser_)
       return;
     const auto parent = ui_.hwnd(handle_);
     const auto child = browser_->GetHost()->GetWindowHandle();
@@ -461,8 +583,8 @@ class RegularChild final : public CefClient,
 
   void Focus() {
     const auto parent = handle_ ? ui_.hwnd(handle_) : nullptr;
-    if (parent && browser_ && visible_ && !unload_ && !command_ &&
-        GetForegroundWindow() == parent) {
+    if (IsAttachedTo(browser_, parent) && visible_ && !moving_browser_ &&
+        !closing_ && !unload_ && !command_ && GetForegroundWindow() == parent) {
       browser_->GetHost()->SetFocus(true);
     }
   }
@@ -512,7 +634,11 @@ class RegularChild final : public CefClient,
       command_.reset();
       return;
     }
-    if (closing_ || unload_)
+    if (action == Action::kCloseWindow) {
+      Close();
+      return;
+    }
+    if (!CanUsePage())
       return;
     switch (action) {
       case Action::kNewTab:
@@ -543,43 +669,71 @@ class RegularChild final : public CefClient,
             browser_->Reload();
         }
         break;
-      case Action::kCloseWindow:
-        Close();
-        break;
       default:
         break;
     }
   }
 
   void Close() {
-    if (closing_)
+    if (closing_ || moving_browser_ || unload_)
       return;
     closing_ = true;
     ui_.command(handle_, false, L"");
-    if (browser_ && !discarding_browser_)
-      browser_->GetHost()->CloseBrowser(false);
-    else if (!browser_)
+    if (borrowed_parent_) {
+      const auto browser = browser_;
+      if (!browser || !browser->IsValid() ||
+          browser->GetHost()->IsReadyToBeClosed()) {
+        closing_ = false;
+        return;
+      }
+      const HWND child = ui_.hwnd(handle_);
+      const HWND source = borrowed_parent_;
+      moving_browser_ = true;
+      const bool returned = MoveBrowser(browser, child, source);
+      moving_browser_ = false;
+      if (!OwnsBorrowedBrowser(browser))
+        return;
+      if (!returned && !IsAttachedTo(browser, source)) {
+        closing_ = false;
+        Update();
+        Status(L"Could not return this page. Try closing the window again.");
+        Focus();
+        return;
+      }
+      ClearBorrowedBrowser();
+      workspace_changed_.Run();
       RequestNativeClose();
+    } else if (browser_ && !discarding_browser_) {
+      browser_->GetHost()->CloseBrowser(false);
+    } else if (!browser_) {
+      RequestNativeClose();
+    }
   }
 
   bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser> browser,
                             const CefString&,
                             bool reload,
                             CefRefPtr<CefJSDialogCallback> callback) override {
-    if (!Matches(browser) || unload_) {
+    const HWND parent = handle_ ? ui_.hwnd(handle_) : nullptr;
+    if (!Matches(browser) || moving_browser_ || unload_ ||
+        !IsAttachedTo(browser, parent)) {
       callback->Continue(false, {});
       return true;
     }
     unload_ = std::move(callback);
     const auto prompt = ++prompt_;
     Layout();
-    const auto context = new Prompt{CefRefPtr<RegularChild>(this), prompt};
+    const auto context =
+        new Prompt{CefRefPtr<RegularChild>(this), prompt, browser, parent};
     ui_.prompt(handle_, reload, context, [](void* opaque, bool approved) {
       const std::unique_ptr<Prompt> request(static_cast<Prompt*>(opaque));
       auto& self = *request->owner;
       if (self.prompt_ != request->id || !self.unload_)
         return;
       auto reply = std::exchange(self.unload_, nullptr);
+      approved = approved && self.Matches(request->browser) &&
+                 self.ui_.hwnd(self.handle_) == request->parent &&
+                 IsAttachedTo(request->browser, request->parent);
       if (!approved)
         self.closing_ = false;
       reply->Continue(approved, {});
@@ -620,7 +774,17 @@ class RegularChild final : public CefClient,
   void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
     if (!browser_ || !browser->IsSame(browser_))
       return;
-    browser_ = nullptr;
+    const bool borrowed = OwnsBorrowedBrowser(browser);
+    if (borrowed) {
+      ClearBorrowedBrowser();
+      closing_ = true;
+      if (!handle_) {
+        std::move(closed_).Run();
+        return;
+      }
+    } else {
+      browser_ = nullptr;
+    }
     discarding_browser_ = false;
     if (closing_)
       RequestNativeClose();
@@ -645,7 +809,8 @@ class RegularChild final : public CefClient,
               }
               self->handle_ = 0;
               self->command_.reset();
-              std::move(self->closed_).Run();
+              if (!self->borrowed_parent_)
+                std::move(self->closed_).Run();
             },
             CefRefPtr<RegularChild>(this), handle_));
   }
@@ -653,6 +818,8 @@ class RegularChild final : public CefClient,
   struct Prompt {
     CefRefPtr<RegularChild> owner;
     uint64_t id;
+    CefRefPtr<CefBrowser> browser;
+    HWND parent;
   };
 
   const RegularChildApi& ui_;
@@ -663,6 +830,7 @@ class RegularChild final : public CefClient,
   Closed closed_;
   CefRefPtr<CefRequestContext> context_;
   CefRefPtr<CefBrowser> browser_;
+  HWND borrowed_parent_ = nullptr;
   std::optional<desktop::CommandBarSession> command_;
   CefRefPtr<CefJSDialogCallback> unload_;
   RegularWindowHandle handle_ = 0;
@@ -673,6 +841,8 @@ class RegularChild final : public CefClient,
   bool opening_ = false;
   bool closing_ = false;
   bool discarding_browser_ = false;
+  bool moving_browser_ = false;
+  bool borrowed_selected_ = false;
   IMPLEMENT_REFCOUNTING(RegularChild);
 };
 

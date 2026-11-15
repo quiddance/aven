@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,6 +22,7 @@
 #include "include/cef_app.h"
 #include "include/cef_client.h"
 #include "include/cef_command_line.h"
+#include "include/cef_context_menu_handler.h"
 #include "include/cef_download_handler.h"
 #include "include/cef_find_handler.h"
 #include "include/cef_focus_handler.h"
@@ -125,6 +128,7 @@ struct PendingArchive {
 #endif
 
 class BrowserShell : public CefClient,
+                     public CefContextMenuHandler,
                      public CefDisplayHandler,
                      public CefDownloadHandler,
                      public CefFindHandler,
@@ -153,6 +157,7 @@ class BrowserShell : public CefClient,
                const aven::PrivateWindowApi* private_window_api,
                const aven::GlanceApi* glance_api,
                const aven::RegularChildApi* regular_child_api,
+               aven::BindShowTabInWindow bind_show_tab_in_window,
                const aven::PageActionsApi* page_actions_api)
       : ui_(ui),
         workspace_(std::move(workspace)),
@@ -171,6 +176,7 @@ class BrowserShell : public CefClient,
         private_window_api_(private_window_api),
         glance_api_(glance_api),
         regular_child_api_(regular_child_api),
+        bind_show_tab_in_window_(bind_show_tab_in_window),
         page_actions_api_(page_actions_api) {}
 #else
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
@@ -296,8 +302,14 @@ class BrowserShell : public CefClient,
     }
     if (window_ && regular_child_api_) {
       regular_child_api_->bind(this, [](void* context) {
-        static_cast<BrowserShell*>(context)->OpenRegularChild();
+        static_cast<BrowserShell*>(context)->OpenRegularChild({});
       });
+      if (bind_show_tab_in_window_) {
+        bind_show_tab_in_window_(this, [](void* context, const char* id) {
+          auto& self = *static_cast<BrowserShell*>(context);
+          return !self.regular_child_ && self.TabForNewWindow(id);
+        });
+      }
     }
     if (window_ && page_actions_api_) {
       page_actions_api_->bind(this, [](void* context, aven::PageAction action) {
@@ -372,6 +384,11 @@ class BrowserShell : public CefClient,
   }
 
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
+#if defined(AVEN_CORE_BRIDGE)
+  CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override {
+    return this;
+  }
+#endif
   CefRefPtr<CefJSDialogHandler> GetJSDialogHandler() override { return this; }
   CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
@@ -385,7 +402,8 @@ class BrowserShell : public CefClient,
   bool CanDownload(CefRefPtr<CefBrowser> browser,
                    const CefString& url,
                    const CefString&) override {
-    if (!window_ || window_close_browser_ || !browser)
+    if (!window_ || window_close_browser_ || !browser ||
+        BorrowedBrowserOwner(browser))
       return false;
     const auto* tab = Find(browser);
     const auto profile =
@@ -472,6 +490,8 @@ class BrowserShell : public CefClient,
   CefRefPtr<CefFocusHandler> GetFocusHandler() override { return this; }
 
   bool OnSetFocus(CefRefPtr<CefBrowser> browser, FocusSource source) override {
+    if (const auto child = BorrowedBrowserOwner(browser))
+      return !child->CanFocusBorrowedBrowser();
     if (recent_tabs_ || archive_open_)
       return true;
     if (!quick_view_.id.empty())
@@ -481,7 +501,8 @@ class BrowserShell : public CefClient,
   }
 
   void OnGotFocus(CefRefPtr<CefBrowser> browser) override {
-    if (!quick_view_.id.empty() || recent_tabs_ || archive_open_)
+    if (BorrowedBrowserOwner(browser) || !quick_view_.id.empty() ||
+        recent_tabs_ || archive_open_)
       return;
     const auto* tab = Find(browser);
     if (!tab || tab->identity.tab == selected_workspace_tab_ ||
@@ -526,6 +547,8 @@ class BrowserShell : public CefClient,
 
   bool OnPreMouseEvent(CefRefPtr<CefBrowser> browser,
                        const CefMouseInputEvent& event) override {
+    if (BorrowedBrowserOwner(browser))
+      return false;
     if (recent_tabs_)
       return true;
     if (!quick_view_.id.empty())
@@ -569,6 +592,8 @@ class BrowserShell : public CefClient,
                           const CefKeyboardInputEvent& event,
                           const CefInputEventContext&,
                           bool*) override {
+    if (BorrowedBrowserOwner(browser))
+      return false;
     if (event.type != CEF_KEY_EVENT_RAWKEYDOWN)
       return false;
     quick_view_click_.reset();
@@ -596,6 +621,8 @@ class BrowserShell : public CefClient,
                         const CefString& url,
                         cef_window_open_disposition_t disposition,
                         bool user_gesture) override {
+    if (BorrowedBrowserOwner(browser))
+      return disposition != CEF_WOD_CURRENT_TAB;
     if (IsQuickView(browser))
       return disposition != CEF_WOD_CURRENT_TAB;
     return MaybeOpenQuickView(browser, frame, url, disposition, user_gesture);
@@ -604,8 +631,12 @@ class BrowserShell : public CefClient,
   bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser,
                       CefRefPtr<CefFrame> frame,
                       CefRefPtr<CefRequest> request,
-                      bool,
-                      bool) override {
+                      bool user_gesture,
+                      bool is_redirect) override {
+    if (const auto child = BorrowedBrowserOwner(browser)) {
+      return static_cast<CefRequestHandler*>(child.get())
+          ->OnBeforeBrowse(browser, frame, request, user_gesture, is_redirect);
+    }
     if (!frame->IsMain())
       return false;
     if (IsQuickView(browser)) {
@@ -645,6 +676,8 @@ class BrowserShell : public CefClient,
                      CefBrowserSettings&,
                      CefRefPtr<CefDictionaryValue>&,
                      bool*) override {
+    if (BorrowedBrowserOwner(browser))
+      return true;
     if (IsQuickView(browser) || MaybeOpenQuickView(browser, frame, target_url,
                                                    disposition, user_gesture)) {
       return true;
@@ -662,6 +695,16 @@ class BrowserShell : public CefClient,
   }
 #endif
 
+#if defined(AVEN_CORE_BRIDGE)
+  void OnBeforeContextMenu(CefRefPtr<CefBrowser> browser,
+                           CefRefPtr<CefFrame>,
+                           CefRefPtr<CefContextMenuParams>,
+                           CefRefPtr<CefMenuModel> menu) override {
+    if (BorrowedBrowserOwner(browser))
+      menu->Clear();
+  }
+#endif
+
   void OnTitleChange(CefRefPtr<CefBrowser> browser,
                      const CefString& title) override {
 #if defined(AVEN_CORE_BRIDGE)
@@ -673,6 +716,11 @@ class BrowserShell : public CefClient,
     if (auto* tab = Find(browser)) {
       tab->title = title.ToWString();
 #if defined(AVEN_CORE_BRIDGE)
+      if (const auto child = BorrowedBrowserOwner(browser)) {
+        static_cast<CefDisplayHandler*>(child.get())
+            ->OnTitleChange(browser, title);
+        return;
+      }
       SavePage(*tab);
 #endif
       Update();
@@ -696,6 +744,11 @@ class BrowserShell : public CefClient,
             tab->document_url != url.ToString()) {
           InvalidatePageActions(*tab);
         }
+        if (const auto child = BorrowedBrowserOwner(browser)) {
+          static_cast<CefDisplayHandler*>(child.get())
+              ->OnAddressChange(browser, frame, url);
+          return;
+        }
         SavePage(*tab);
 #endif
         Update();
@@ -705,9 +758,14 @@ class BrowserShell : public CefClient,
 
   void OnLoadingStateChange(CefRefPtr<CefBrowser> browser,
                             bool loading,
-                            bool,
-                            bool) override {
+                            bool can_go_back,
+                            bool can_go_forward) override {
 #if defined(AVEN_CORE_BRIDGE)
+    if (const auto child = BorrowedBrowserOwner(browser)) {
+      static_cast<CefLoadHandler*>(child.get())
+          ->OnLoadingStateChange(browser, loading, can_go_back, can_go_forward);
+      return;
+    }
     if (IsQuickView(browser)) {
       if (loading)
         quick_view_.title.clear();
@@ -717,6 +775,8 @@ class BrowserShell : public CefClient,
 #else
     static_cast<void>(browser);
     static_cast<void>(loading);
+    static_cast<void>(can_go_back);
+    static_cast<void>(can_go_forward);
 #endif
     Update();
   }
@@ -757,9 +817,9 @@ class BrowserShell : public CefClient,
 
   void OnLoadError(CefRefPtr<CefBrowser> browser,
                    CefRefPtr<CefFrame> frame,
-                   ErrorCode,
-                   const CefString&,
-                   const CefString&) override {
+                   ErrorCode error,
+                   const CefString& error_text,
+                   const CefString& failed_url) override {
     if (IsQuickView(browser) && frame->IsMain()) {
       quick_view_.loaded_url.clear();
       UpdateQuickViewPromotion();
@@ -769,13 +829,26 @@ class BrowserShell : public CefClient,
       if (auto* tab = Find(browser))
         InvalidatePageActions(*tab);
     }
+    if (const auto child = BorrowedBrowserOwner(browser)) {
+      static_cast<CefLoadHandler*>(child.get())
+          ->OnLoadError(browser, frame, error, error_text, failed_url);
+    }
   }
 #endif
 
   bool OnPreKeyEvent(CefRefPtr<CefBrowser> browser,
                      const CefKeyEvent& event,
-                     CefEventHandle,
-                     bool*) override {
+                     CefEventHandle os_event,
+                     bool* is_keyboard_shortcut) override {
+#if defined(AVEN_CORE_BRIDGE)
+    if (const auto child = BorrowedBrowserOwner(browser)) {
+      return static_cast<CefKeyboardHandler*>(child.get())
+          ->OnPreKeyEvent(browser, event, os_event, is_keyboard_shortcut);
+    }
+#else
+    static_cast<void>(os_event);
+    static_cast<void>(is_keyboard_shortcut);
+#endif
     const auto current = Current();
     if (!current || !browser->IsSame(current) ||
         event.type != KEYEVENT_RAWKEYDOWN)
@@ -825,7 +898,8 @@ class BrowserShell : public CefClient,
         !(event.modifiers & (EVENTFLAG_COMMAND_DOWN | EVENTFLAG_ALTGR_DOWN))) {
       if (!(event.modifiers & EVENTFLAG_IS_REPEAT)) {
         CefPostTask(TID_UI, base::BindOnce(&BrowserShell::OpenRegularChild,
-                                           CefRefPtr<BrowserShell>(this)));
+                                           CefRefPtr<BrowserShell>(this),
+                                           std::string{}));
       }
       return true;
     }
@@ -904,28 +978,42 @@ class BrowserShell : public CefClient,
   }
 
   bool DoClose(CefRefPtr<CefBrowser> browser) override {
+#if defined(AVEN_CORE_BRIDGE)
+    if (const auto child = BorrowedBrowserOwner(browser))
+      return static_cast<CefLifeSpanHandler*>(child.get())->DoClose(browser);
+#endif
     if (!Find(browser)
 #if defined(AVEN_CORE_BRIDGE)
         && !IsQuickView(browser)
 #endif
     )
       return false;
+    const HWND page = browser->GetHost()->GetWindowHandle();
+    const HWND parent = page ? GetParent(page) : nullptr;
     CefPostTask(TID_UI,
                 base::BindOnce(
-                    [](CefRefPtr<CefBrowser> closing) {
-                      if (closing->IsValid())
-                        DestroyWindow(closing->GetHost()->GetWindowHandle());
+                    [](CefRefPtr<CefBrowser> closing, HWND page, HWND parent) {
+                      if (parent && closing->IsValid() &&
+                          closing->GetHost()->GetWindowHandle() == page &&
+                          GetParent(page) == parent) {
+                        DestroyWindow(page);
+                      }
                     },
-                    browser));
+                    browser, page, parent));
     return true;
   }
 
   bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser> browser,
-                            const CefString&,
+                            const CefString& message,
                             bool is_reload,
                             CefRefPtr<CefJSDialogCallback> callback) override {
     const int browser_id = browser->GetIdentifier();
 #if defined(AVEN_CORE_BRIDGE)
+    if (const auto child = BorrowedBrowserOwner(browser)) {
+      return static_cast<CefJSDialogHandler*>(child.get())
+          ->OnBeforeUnloadDialog(browser, message, is_reload,
+                                 std::move(callback));
+    }
     if (recent_tabs_ && recent_closing_browser_ == browser_id) {
       if (pending_unload_browser_) {
         callback->Continue(false, {});
@@ -994,27 +1082,73 @@ class BrowserShell : public CefClient,
       });
       return true;
     }
+#else
+    static_cast<void>(message);
 #endif
-    if (!Find(browser) || window_close_browser_ != browser_id)
+    auto* tab = Find(browser);
+    if (!tab)
       return false;
+    const bool whole_window = window_close_browser_ == browser_id;
+#if defined(AVEN_CORE_BRIDGE)
+    const auto current = Current();
+    const bool interactive = current && browser->IsSame(current) &&
+                             tab->visible && OwnsRecentForeground();
+    const bool owned_tab_prompt =
+        bind_show_tab_in_window_ && window_ &&
+        GetParent(browser->GetHost()->GetWindowHandle()) == window_ &&
+        (tab->close_requested || interactive);
+    if (!whole_window && !owned_tab_prompt)
+      return false;
+#else
+    if (!whole_window)
+      return false;
+#endif
     if (pending_unload_browser_) {
+#if defined(AVEN_CORE_BRIDGE)
+      if (pending_unload_browser_ != browser_id)
+        tab->close_requested = false;
+#endif
       callback->Continue(false, {});
       return true;
     }
     pending_unload_browser_ = browser_id;
     auto* request = new UnloadRequest{CefRefPtr<BrowserShell>(this),
                                       std::move(callback), browser_id};
+    request->browser = browser;
+    request->parent = window_;
+#if defined(AVEN_CORE_BRIDGE)
+    if (!whole_window)
+      request->document_generation = tab->document_generation;
+#endif
     ui_.confirm_unload(is_reload, request, [](void* context, bool approved) {
       std::unique_ptr<UnloadRequest> request(
           static_cast<UnloadRequest*>(context));
       auto& shell = *request->shell;
+      if (shell.pending_unload_browser_ != request->browser_id) {
+        request->callback->Continue(false, {});
+        return;
+      }
       shell.pending_unload_browser_ = 0;
+      auto* target = shell.Find(request->browser);
+      const bool same_owner =
+          target && request->browser->IsValid() && request->parent &&
+          shell.window_ == request->parent &&
+          GetParent(request->browser->GetHost()->GetWindowHandle()) ==
+              request->parent;
+      approved = approved && same_owner;
+#if defined(AVEN_CORE_BRIDGE)
+      approved = approved &&
+                 (!request->document_generation ||
+                  *request->document_generation == target->document_generation);
+      if (!approved && target)
+        target->close_requested = false;
+#endif
       if (!approved && shell.window_close_browser_ == request->browser_id) {
         shell.window_close_browser_ = 0;
         shell.Update();
       }
       request->callback->Continue(approved, {});
-      if (!approved) {
+      if (!approved && same_owner) {
 #if defined(AVEN_CORE_BRIDGE)
         shell.RestoreSelection();
 #else
@@ -1026,6 +1160,13 @@ class BrowserShell : public CefClient,
   }
 
   void OnResetDialogState(CefRefPtr<CefBrowser> browser) override {
+#if defined(AVEN_CORE_BRIDGE)
+    if (const auto child = BorrowedBrowserOwner(browser)) {
+      static_cast<CefJSDialogHandler*>(child.get())
+          ->OnResetDialogState(browser);
+      return;
+    }
+#endif
     if (pending_unload_browser_ == browser->GetIdentifier())
       ui_.cancel_unload();
   }
@@ -1072,6 +1213,13 @@ class BrowserShell : public CefClient,
     const bool recent_close =
         recent_tabs_ && recent_closing_browser_ == browser->GetIdentifier();
     const auto closed_tab = tab->identity.tab;
+    if (const auto child = BorrowedBrowserOwner(browser)) {
+      lost_regular_tabs_.insert(closed_tab);
+      store_.FinishClosingTab(index, tabs_.size());
+      tabs_.erase(tabs_.begin() + index);
+      static_cast<CefLifeSpanHandler*>(child.get())->OnBeforeClose(browser);
+      return;
+    }
     const bool committed =
         !closing_window &&
         ApplyWorkspace(WorkspaceAction::kCloseTab, closed_tab);
@@ -1113,6 +1261,9 @@ class BrowserShell : public CefClient,
     CefRefPtr<BrowserShell> shell;
     CefRefPtr<CefJSDialogCallback> callback;
     int browser_id;
+    CefRefPtr<CefBrowser> browser = nullptr;
+    HWND parent = nullptr;
+    std::optional<uint64_t> document_generation;
   };
 
 #if defined(AVEN_CORE_BRIDGE)
@@ -1157,6 +1308,7 @@ class BrowserShell : public CefClient,
     uint64_t document_generation = 0;
     std::string document_frame, document_url;
     bool document_loaded = false;
+    bool close_requested = false;
     struct Identity {
       std::string tab;
       std::string profile;
@@ -1168,7 +1320,8 @@ class BrowserShell : public CefClient,
 #if defined(AVEN_CORE_BRIDGE)
     if (!window_close_browser_) {
       for (const auto& tab : tabs_) {
-        if (tab.identity.tab == selected_workspace_tab_)
+        if (tab.identity.tab == selected_workspace_tab_ &&
+            !BorrowedBrowserOwner(tab.browser))
           return tab.browser;
       }
       return nullptr;
@@ -1186,6 +1339,13 @@ class BrowserShell : public CefClient,
   }
 
 #if defined(AVEN_CORE_BRIDGE)
+  CefRefPtr<aven::windows::RegularChild> BorrowedBrowserOwner(
+      const CefRefPtr<CefBrowser>& browser) const {
+    return regular_child_ && regular_child_->OwnsBorrowedBrowser(browser)
+               ? regular_child_
+               : nullptr;
+  }
+
   bool IsQuickView(CefRefPtr<CefBrowser> browser) const {
     return browser && !quick_view_.id.empty() &&
            browser->GetIdentifier() == quick_view_.browser_id;
@@ -1881,6 +2041,7 @@ class BrowserShell : public CefClient,
 
   void EnsurePage(const WorkspaceRow& row) {
     if ((regular_child_ && regular_child_->OwnsTab(row.id)) ||
+        lost_regular_tabs_.contains(row.id) ||
         (row.flags & WorkspaceRow::kUnsupportedNavigation) ||
         std::ranges::any_of(
             tabs_, [&](const auto& tab) { return tab.identity.tab == row.id; }))
@@ -2083,21 +2244,74 @@ class BrowserShell : public CefClient,
     UpdatePageActions();
   }
 
-  void OpenRegularChild() {
-    DismissPageActions(false);
-    if (!regular_child_api_ || !window_ || !initialized_ || close_pending_ ||
-        window_close_browser_ || pending_unload_browser_ || private_window_ ||
-        glance_ || pending_glance_ || pending_archive_ || archive_open_ ||
-        !quick_view_.id.empty() || recent_tabs_ ||
-        store_.command_bar_presented()) {
-      return;
+  bool CanOpenRegularChild() const {
+    return regular_child_api_ && window_ && initialized_ && !close_pending_ &&
+           !window_close_browser_ && !pending_unload_browser_ &&
+           !private_window_ && !glance_ && !pending_glance_ &&
+           !pending_archive_ && !archive_open_ && quick_view_.id.empty() &&
+           !recent_tabs_ && !store_.command_bar_presented();
+  }
+
+  Tab* TabForNewWindow(std::string_view id) {
+    if (!CanOpenRegularChild() || id.empty() || active_split_ ||
+        id != selected_workspace_tab_) {
+      return nullptr;
     }
+    const auto browser = Current();
+    if (!browser || !browser->IsValid() || browser->IsLoading() ||
+        browser->GetHost()->IsReadyToBeClosed() ||
+        GetParent(browser->GetHost()->GetWindowHandle()) != window_) {
+      return nullptr;
+    }
+    auto* tab = Find(browser);
+    const auto frame = browser->GetMainFrame();
+    if (!tab || !show_page_ || !tab->visible || tab->close_requested ||
+        !tab->document_loaded || !frame ||
+        tab->document_frame != frame->GetIdentifier().ToString() ||
+        tab->document_url != frame->GetURL().ToString()) {
+      return nullptr;
+    }
+    const auto rows = workspace_.rows();
+    const auto space = std::ranges::find_if(rows, [](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSpace && row.selected();
+    });
+    const auto row = std::ranges::find_if(rows, [&](const auto& item) {
+      return item.kind == WorkspaceRowKind::kTab && item.id == id;
+    });
+    const auto context = profiles_.Find(tab->identity.profile);
+    const auto actual = browser->GetHost()->GetRequestContext();
+    if (space == rows.end() || row == rows.end() ||
+        row->container_id != space->id ||
+        row->profile_id != space->profile_id ||
+        row->profile_id != tab->identity.profile ||
+        (row->flags & WorkspaceRow::kUnsupportedNavigation) || !context ||
+        !actual || !context->IsSame(actual) ||
+        !AllowNavigation(tab->document_url, row->profile_id, id, false)) {
+      return nullptr;
+    }
+    return tab;
+  }
+
+  void OpenRegularChild(const std::string& tab_id) {
+    DismissPageActions(false);
+    if (!CanOpenRegularChild())
+      return;
     const HWND foreground = GetForegroundWindow();
     if (!foreground || GetAncestor(foreground, GA_ROOTOWNER) != window_)
       return;
     if (regular_child_) {
-      regular_child_->Activate();
+      if (tab_id.empty())
+        regular_child_->Activate();
       return;
+    }
+    CefRefPtr<CefBrowser> candidate;
+    if (!tab_id.empty()) {
+      if (const auto* tab = TabForNewWindow(tab_id))
+        candidate = tab->browser;
+      if (!candidate) {
+        ShowWorkspaceStatus(L"This tab cannot open in a new window right now.");
+        return;
+      }
     }
     auto session = workspace_.NewRegularWindow();
     if (!session) {
@@ -2109,19 +2323,42 @@ class BrowserShell : public CefClient,
             *regular_child_api_, std::move(session), profiles_,
             workspace_.GetBrowserPreference(BrowserPreference::kShowFullURL)
                 .value_or(false),
-            base::BindRepeating(&BrowserShell::UpdateWorkspace,
+            base::BindRepeating(&BrowserShell::UpdateRegularWorkspace,
                                 base::Unretained(this)),
             base::BindOnce(&BrowserShell::RegularChildClosed,
                            CefRefPtr<BrowserShell>(this))));
     regular_child_ = opening;
-    if (!opening->Open(window_)) {
+    regular_child_move_failed_ = false;
+    if (!opening->Open(window_, !candidate)) {
       regular_child_ = nullptr;
       ShowWorkspaceStatus(L"Could not open a new window for this profile.");
       return;
     }
     DismissFind(false);
     regular_child_api_->main_status(L"");
-    ShowWorkspaceStatus(L"");
+    if (candidate) {
+      auto* tab = TabForNewWindow(tab_id);
+      if (tab) {
+        tab->visible = false;
+        tab->clipped = false;
+      }
+      const bool attached =
+          tab && candidate->IsSame(tab->browser) &&
+          opening->AttachExisting(window_, candidate, tab_id,
+                                  tab->identity.profile, tab->document_url,
+                                  CefString(tab->title).ToString());
+      Update();
+      Layout();
+      if (!attached) {
+        regular_child_move_failed_ = true;
+        opening->CloseEmpty();
+      }
+      ShowWorkspaceStatus(attached
+                              ? L"This tab is open in another window."
+                              : L"Could not show this tab in a new window.");
+    } else {
+      ShowWorkspaceStatus(L"");
+    }
   }
 
   void RegularChildClosed() {
@@ -2129,10 +2366,21 @@ class BrowserShell : public CefClient,
     if (!window_)
       return;
     regular_child_api_->main_status(L"");
-    ShowWorkspaceStatus(L"");
     RestoreSelection(false);
+    if (lost_regular_tabs_.contains(selected_workspace_tab_)) {
+      ShowWorkspaceStatus(
+          L"The other window’s page closed unexpectedly. Select the tab to "
+          L"reload it.");
+    } else if (!regular_child_move_failed_) {
+      ShowWorkspaceStatus(L"");
+    }
     if (GetForegroundWindow() == window_)
       FocusPage();
+  }
+
+  void UpdateRegularWorkspace() {
+    RestoreSelection(false);
+    Layout();
   }
 
   void OpenGlance(bool deferred = false) {
@@ -2557,7 +2805,8 @@ class BrowserShell : public CefClient,
 
   void OpenPopupTab(const Tab::Identity& source, const std::string& url) {
     if (!window_ || window_close_browser_ ||
-        selected_workspace_tab_ != source.tab)
+        selected_workspace_tab_ != source.tab ||
+        (regular_child_ && regular_child_->OwnsTab(source.tab)))
       return;
     const auto rows = workspace_.rows();
     const auto space = std::ranges::find_if(rows, [](const auto& row) {
@@ -3021,6 +3270,9 @@ class BrowserShell : public CefClient,
         const auto tab = std::ranges::find_if(
             tabs_, [id](const auto& tab) { return tab.identity.tab == id; });
         if (tab != tabs_.end()) {
+          if (tab->close_requested)
+            return;
+          tab->close_requested = bind_show_tab_in_window_ != nullptr;
           tab->browser->GetHost()->CloseBrowser(false);
           return;
         }
@@ -3034,6 +3286,7 @@ class BrowserShell : public CefClient,
         action = WorkspaceAction::kSelectSpace;
         break;
       case Command::kSelectTab:
+        lost_regular_tabs_.erase(std::string(id));
         action = WorkspaceAction::kSelectTab;
         break;
       case Command::kAddFolder:
@@ -3090,6 +3343,13 @@ class BrowserShell : public CefClient,
       case Command::kDissolveSplit:
         action = WorkspaceAction::kDissolveSplit;
         break;
+      case Command::kShowTabInWindow:
+        if (bind_show_tab_in_window_) {
+          CefPostTask(TID_UI, base::BindOnce(&BrowserShell::OpenRegularChild,
+                                             CefRefPtr<BrowserShell>(this),
+                                             std::string(id)));
+        }
+        return;
     }
     if (!ApplyWorkspace(action, id, CefString(value).ToString()))
       return;
@@ -3392,6 +3652,13 @@ class BrowserShell : public CefClient,
       HWND child = tab.browser->GetHost()->GetWindowHandle();
       if (!child)
         continue;
+#if defined(AVEN_CORE_BRIDGE)
+      if (BorrowedBrowserOwner(tab.browser) || GetParent(child) != window_) {
+        tab.clipped = false;
+        tab.visible = false;
+        continue;
+      }
+#endif
       const bool selected = active && tab.browser->IsSame(active);
       CefRect frame = bounds_;
       bool mounted = selected;
@@ -3698,10 +3965,13 @@ class BrowserShell : public CefClient,
   const aven::GlanceApi* glance_api_;
   CefRefPtr<aven::windows::GlanceBrowser> glance_;
   const aven::RegularChildApi* regular_child_api_;
+  const aven::BindShowTabInWindow bind_show_tab_in_window_;
   const aven::PageActionsApi* page_actions_api_;
   int page_actions_browser_ = 0;
   uint64_t page_actions_generation_ = 0;
   CefRefPtr<aven::windows::RegularChild> regular_child_;
+  bool regular_child_move_failed_ = false;
+  std::set<std::string> lost_regular_tabs_;
   std::optional<std::pair<std::string, std::string>> pending_glance_;
   bool primary_parked_ = false;
   QuickViewState quick_view_;
@@ -3875,6 +4145,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       get_private_window ? get_private_window() : nullptr,
       get_glance ? get_glance() : nullptr,
       get_regular_child ? get_regular_child() : nullptr,
+      reinterpret_cast<aven::BindShowTabInWindow>(
+          GetProcAddress(winui, aven::kBindShowTabInWindowSymbol)),
       get_page_actions ? get_page_actions() : nullptr);
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());

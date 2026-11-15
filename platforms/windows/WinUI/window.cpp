@@ -575,6 +575,14 @@ class AvenWindow {
       view_->BindRegularChild(context, open);
   }
 
+  void BindShowTabInWindow(void* context, CanShowTabInWindow can_show) {
+    if (native_ && view_) {
+      view_->BindShowTabInWindow([context, can_show](const char* id) {
+        return can_show(context, id);
+      });
+    }
+  }
+
   void ConfigureRegularChild(HWND parent, bool right, bool sidebar_visible) {
     regular_child_parent_ = parent;
     native_.Title(L"Aven — New Window");
@@ -1531,6 +1539,13 @@ AvenGetRegularWindowApi1() {
 extern "C" __declspec(dllexport) const aven::RegularChildApi*
 AvenGetRegularChildApi1() {
   return &aven::regular_child_api;
+}
+
+extern "C" __declspec(dllexport) void AvenBindShowTabInWindow(
+    void* context,
+    aven::CanShowTabInWindow can_show) {
+  if (aven::window && aven::launch && can_show)
+    aven::window->BindShowTabInWindow(context, can_show);
 }
 
 extern "C" __declspec(dllexport) const aven::PageActionsApi*

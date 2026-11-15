@@ -37,6 +37,10 @@ struct RegularChildApi {
 using GetRegularChildApi = const RegularChildApi* (*)();
 inline constexpr char kGetRegularChildApiSymbol[] = "AvenGetRegularChildApi1";
 
+using CanShowTabInWindow = bool (*)(void*, const char*);
+using BindShowTabInWindow = void (*)(void*, CanShowTabInWindow);
+inline constexpr char kBindShowTabInWindowSymbol[] = "AvenBindShowTabInWindow";
+
 }  // namespace aven
 
 #endif

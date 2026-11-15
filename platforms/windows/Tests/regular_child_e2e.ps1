@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$WindowCapture,
+    [switch]$ShowInNewWindow,
     [string]$OutputRoot = (Join-Path $PSScriptRoot '..\..\..\.local\windows-e2e')
 )
 
@@ -8,7 +9,8 @@ $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $captureHelper = (Resolve-Path -LiteralPath $WindowCapture).Path
 $profile = Join-Path ([IO.Path]::GetTempPath()) ('aven-regular-child-fixture-' + [Guid]::NewGuid().ToString('N'))
-$run = Join-Path $OutputRoot (([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')) + '-windows-regular-child')
+$suite = if ($ShowInNewWindow) { 'windows-regular-transfer' } else { 'windows-regular-child' }
+$run = Join-Path $OutputRoot (([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')) + '-' + $suite)
 New-Item -ItemType Directory -Path $profile,$run | Out-Null
 $report = [ordered]@{ executable=$exe; status='failed'; architecture=$env:PROCESSOR_ARCHITECTURE
     started_utc=[DateTime]::UtcNow.ToString('o')
@@ -33,6 +35,9 @@ public sealed class RegularChildFixture : IDisposable {
     private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
     private int childRequests;
     public int ChildRequests { get { return System.Threading.Interlocked.CompareExchange(ref childRequests, 0, 0); } }
+    private int transferRequests, deniedRequests;
+    public int TransferRequests { get { return System.Threading.Interlocked.CompareExchange(ref transferRequests, 0, 0); } }
+    public int DeniedRequests { get { return System.Threading.Interlocked.CompareExchange(ref deniedRequests, 0, 0); } }
     private readonly ConcurrentDictionary<string,string> beacons = new ConcurrentDictionary<string,string>();
     public RegularChildFixture() { listener.Start(); Task.Run((Action)Serve); }
     public int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
@@ -58,17 +63,23 @@ public sealed class RegularChildFixture : IDisposable {
                     }
                     bool regular = path == "/regular-fixture";
                     bool child = path == "/child-fixture";
+                    bool transfer = path == "/transfer-draft";
+                    bool history = path == "/transfer-start";
                     if (child) System.Threading.Interlocked.Increment(ref childRequests);
-                    string id = regular ? "regular" : "child";
-                    string label = regular ? "Regular fixture draft" : "Child fixture draft";
-                    string title = regular ? "Regular fixture" : "Child fixture";
-                    string mark = regular ? "#c62e75" : "#286ba1";
+                    if (transfer) System.Threading.Interlocked.Increment(ref transferRequests);
+                    if (path == "/transfer-denied") System.Threading.Interlocked.Increment(ref deniedRequests);
+                    string id = transfer ? "transfer" : regular ? "regular" : "child";
+                    string label = transfer ? "Transfer fixture draft" : regular ? "Regular fixture draft" : "Child fixture draft";
+                    string title = transfer ? "Transfer fixture" : regular ? "Regular fixture" : "Child fixture";
+                    string mark = transfer || regular ? "#c62e75" : "#286ba1";
                     string body = "<!doctype html><title>" + title + "</title><style>body{font:26px system-ui;padding:42px;background:#eef1f7;}input{font:inherit}.marker{position:fixed;right:30px;bottom:30px;width:50px;height:50px;background:" + mark + "}</style><h1>" + title + "</h1><label>Draft <input aria-label='" + label + "'></label><div class=marker></div>" +
                         "<script>let draft=document.querySelector('input'); let cookie=(document.cookie.match(/(?:^|; )marker=([^;]+)/)||[])[1]||'none'; let storage=localStorage.getItem('marker')||'none';" +
                         "fetch('/state/" + id + "?'+encodeURIComponent(cookie+'|'+storage)); document.cookie='marker=" + id + ";path=/;max-age=3600'; localStorage.setItem('marker','" + id + "');" +
                         "draft.oninput=()=>{window.onbeforeunload=(!" + (regular ? "true" : "false") + " && draft.value) ? e=>{e.preventDefault();e.returnValue='';} : null; fetch('/state/" + id + "-protected?'+Boolean(window.onbeforeunload && navigator.userActivation.hasBeenActive));};" +
                         "let readMarker=()=>fetch('/state/" + id + "-current?'+encodeURIComponent((document.cookie.match(/(?:^|; )marker=([^;]+)/)||[])[1]+'|'+localStorage.getItem('marker'))); readMarker();setInterval(readMarker,1000);</script>";
-                    byte[] output = regular || child ? Encoding.UTF8.GetBytes(body) : new byte[0];
+                    if (transfer) body += "<script>fetch('/state/transfer-document?'+crypto.randomUUID());</script>";
+                    if (history) body = "<!doctype html><title>Transfer start</title><h1>Transfer start</h1>";
+                    byte[] output = regular || child || transfer || history ? Encoding.UTF8.GetBytes(body) : new byte[0];
                     var header = Encoding.ASCII.GetBytes("HTTP/1.1 " + (output.Length > 0 ? "200 OK" : "204 No Content") + "\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " + output.Length + "\r\n\r\n");
                     stream.Write(header, 0, header.Length); stream.Write(output, 0, output.Length);
                 } catch (System.IO.IOException) {}
@@ -143,12 +154,27 @@ public static class RegularChildNative {
 '@
     [RegularChildNative]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
     $fixture = [RegularChildFixture]::new()
-    $url = 'http://127.0.0.1:{0}/regular-fixture' -f $fixture.Port
-    foreach ($file in @('AvenPrototype.exe','AvenPrototype.dll','AvenWinUI.dll','AvenCoreDesktopBridge.dll')) {
+    $origin = 'http://127.0.0.1:{0}' -f $fixture.Port
+    $snapshotPath = Join-Path $profile 'Workspace.json'
+    $arguments = @('--force-renderer-accessibility', ('--user-data-dir="' + $profile + '"'))
+    if ($ShowInNewWindow) {
+        $personal = 'D1000000-0000-0000-0000-000000000001'
+        $work = 'D1000000-0000-0000-0000-000000000002'
+        $space = 'D1000000-0000-0000-0000-000000000003'
+        $tab = 'D1000000-0000-0000-0000-000000000004'
+        $seed = @{ version=1; profiles=@(@{ id=$personal; name='Personal' },@{ id=$work; name='Work' })
+            spaces=@(@{ id=$space; name='Work'; symbol='briefcase.fill'; profileID=$work; selectedTabID=$tab
+                tabs=@(@{ id=$tab; url="$origin/transfer-start"; title='Transfer start'; pinned=$false }) })
+            selectedSpaceID=$space; websiteProfiles=@{ localhost=$personal } }
+        [IO.File]::WriteAllText($snapshotPath,($seed | ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
+    } else {
+        $arguments += "$origin/regular-fixture"
+    }
+    foreach ($file in @('AvenPrototype.exe','AvenPrototype.dll','AvenWinUI.dll','AvenCoreDesktopBridge.dll','libcef.dll')) {
         $report.hashes[$file] = (Get-FileHash -LiteralPath (Join-Path (Split-Path $exe) $file)).Hash
     }
     $process = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) `
-        -ArgumentList @('--force-renderer-accessibility', ('--user-data-dir="' + $profile + '"'), $url) -PassThru
+        -ArgumentList $arguments -PassThru
     $report.pid = $process.Id
     function Wait-Result([string]$Name, [scriptblock]$Read) {
         $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -271,6 +297,157 @@ public static class RegularChildNative {
 
     $main = Wait-Result 'main native window' { Find-Window 'Aven' }
     $mainPage = Wait-Result 'main Chromium child' { Chromium $main }
+    if ($ShowInNewWindow) {
+        function Open-TransferMenu {
+            $row = Wait-Result 'selected native transfer row' {
+                Element $main 'Transfer fixture, selected' -Invokable
+            }
+            $row.SetFocus()
+            Wait-Result 'owned native sidebar row focus' {
+                $row.Current.HasKeyboardFocus -and (Owns-Foreground $main)
+            } | Out-Null
+            Send-OwnedKeys $main '+{F10}'
+            Wait-Result 'Show in New Window context menu command' {
+                Element $main 'Show in New Window' -Invokable
+            } | Out-Null
+            Invoke-Owned $main 'Show in New Window'
+        }
+        function Assert-LiveTransfer([IntPtr]$Owner,[string]$Draft,[string]$Document) {
+            $field = Wait-Result 'same retained Chromium field' {
+                if ((Chromium $Owner) -eq $mainPage -and
+                    [RegularChildNative]::IsWindowVisible($mainPage)) {
+                    Element $mainPage 'Transfer fixture draft'
+                }
+            }
+            if ((Value $field) -cne $Draft -or $fixture.TransferRequests -ne 1 -or
+                $fixture.Data('/state/transfer-document') -cne $Document) {
+                throw 'The original renderer document or its draft changed.'
+            }
+        }
+        Wait-Result 'original history document' { Element $mainPage 'Transfer start' } | Out-Null
+        Wait-Result 'source foreground' { Owns-Foreground $main } | Out-Null
+        Send-OwnedKeys $main '^l'
+        Set-Command (Ensure-CommandFocus $main) "$origin/transfer-draft"
+        Send-OwnedKeys $main '{ENTER}'
+        $field = Wait-Result 'source draft field' { Element $mainPage 'Transfer fixture draft' }
+        $field.SetFocus()
+        Wait-Result 'original Chromium owns active input' {
+            $field.Current.HasKeyboardFocus -and (Browser-Focus $main $mainPage)
+        } | Out-Null
+        $draft = 'draft survives transfer'
+        Send-OwnedKeys $main $draft
+        Wait-Result 'trusted beforeunload activation' {
+            $fixture.Data('/state/transfer-protected') -ceq 'true' -and (Value $field) -ceq $draft
+        } | Out-Null
+        $document = Wait-Result 'stable document token' { $fixture.Data('/state/transfer-document') }
+        Capture $main 'before-transfer' 0xc62e75
+        Send-OwnedKeys $main '^w'
+        $sourceStay = Wait-Result 'focused Stay for the original tab close' {
+            $button = Element $main 'Stay' -Invokable
+            if ((Element $main 'Leave this page?') -and $button -and $button.Current.HasKeyboardFocus) { $button }
+        }
+        Send-OwnedKeys $main '+{F10}'
+        if ((Element $main 'Show in New Window') -or
+            (Find-Window ('Aven ' + [char]0x2014 + ' New Window'))) {
+            throw 'A pending destructive close exposed the transfer command.'
+        }
+        $sourceStay.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-LiveTransfer $main $draft $document
+        $report.checks.Add('The native tab-close veto retained the source and blocked transfer while it was pending.')
+
+        $before = Get-Content -LiteralPath $snapshotPath -Raw
+        $lock = [IO.File]::Open($snapshotPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+        try {
+            Open-TransferMenu
+            Wait-Result 'failed move is reported after reversing the native attachment' {
+                (Element $main 'Could not show this tab in a new window.') -and
+                    !(Find-Window ('Aven ' + [char]0x2014 + ' New Window')) -and
+                    (Browser-Focus $main $mainPage)
+            } | Out-Null
+            Assert-LiveTransfer $main $draft $document
+            if ((Get-Content -LiteralPath $snapshotPath -Raw) -cne $before) {
+                throw 'An unsuccessful atomic selection changed the saved workspace.'
+            }
+            Capture $main 'save-rollback' 0xc62e75
+        } finally {
+            $lock.Dispose()
+        }
+        $report.checks.Add('Blocked Swift save returned the same painted renderer and draft without a durable change.')
+
+        Open-TransferMenu
+        $child = Wait-Result 'owned native destination' { Find-Window ('Aven ' + [char]0x2014 + ' New Window') }
+        Wait-Result 'live renderer moves into child and owns keyboard focus' {
+            (Browser-Focus $child $mainPage) -and !(Chromium $main)
+        } | Out-Null
+        Assert-LiveTransfer $child $draft $document
+        if (Element $child 'Search or Enter URL' -TextInput) { throw 'Moving a page opened an empty command field.' }
+        $after = Get-Content -LiteralPath $snapshotPath -Raw | ConvertFrom-Json
+        $shared = $after.spaces | Where-Object id -eq $space
+        if (!$shared -or $after.selectedSpaceID -ne $space -or $shared.profileID -ne $work -or
+            $shared.selectedTabID -ne $tab -or @($shared.tabs).Count -ne 1 -or $shared.tabs[0].id -ne $tab) {
+            throw 'Moving the live page changed the durable Work identity or the primary selection.'
+        }
+        Capture $child 'live-in-child' 0xc62e75
+        $report.renderer_hwnd = $mainPage.ToInt64()
+        $report.child_hwnd = $child.ToInt64()
+        $report.main_hwnd = $main.ToInt64()
+        $report.checks.Add('The native row command moved one unchanged Work tab and Chromium HWND to the focused child.')
+
+        Send-OwnedKeys $child '^l'
+        $denied = "http://localhost:$($fixture.Port)/transfer-denied"
+        Set-Command (Ensure-CommandFocus $child) $denied
+        Wait-Result 'disabled Open URL for another profile' {
+            $row = Element $child 'Open URL'
+            $row -and !$row.Current.IsEnabled
+        } | Out-Null
+        Send-OwnedKeys $child '{ENTER}'
+        if ((Value (Ensure-CommandFocus $child)) -cne $denied -or $fixture.DeniedRequests) {
+            throw 'The disabled profile destination was submitted.'
+        }
+        Send-OwnedKeys $child '{ESC}'
+        Wait-Result 'focus back to the unchanged child page' { Browser-Focus $child $mainPage } | Out-Null
+        Invoke-Owned $child 'Reload'
+        $stay = Wait-Result 'child native reload veto with focused Stay' {
+            $button = Element $child 'Stay' -Invokable
+            if ((Element $child 'Reload this page?') -and $button -and $button.Current.HasKeyboardFocus) { $button }
+        }
+        Capture $child 'child-veto'
+        $stay.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Assert-LiveTransfer $child $draft $document
+        $report.checks.Add('The transferred page rejected a cross-profile request and honored native Stay in the child.')
+
+        Close-Owned $child
+        Wait-Result 'borrowed page returns to main without a child unload' {
+            ![RegularChildNative]::IsWindow($child) -and (Browser-Focus $main $mainPage)
+        } | Out-Null
+        Assert-LiveTransfer $main $draft $document
+        Capture $main 'returned-live' 0xc62e75
+        $report.checks.Add('Closing the child returned the exact live page, draft and keyboard focus without a reload.')
+
+        Close-Owned $main
+        Wait-Result 'main native whole-window prompt after return' { Element $main 'Leave this page?' } | Out-Null
+        Invoke-Owned $main 'Stay'
+        Assert-LiveTransfer $main $draft $document
+        $field = Wait-Result 'original draft after main veto' { Element $mainPage 'Transfer fixture draft' }
+        $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('')
+        Invoke-Owned $main 'Back'
+        Wait-Result 'retained back history in the main renderer' { Element $mainPage 'Transfer start' } | Out-Null
+        Invoke-Owned $main 'Forward'
+        Wait-Result 'retained forward history in the main renderer' { Element $mainPage 'Transfer fixture draft' } | Out-Null
+        $report.checks.Add('The original owner handled the main-window veto, Back and Forward on the retained page.')
+
+        $handle = $process.Handle
+        $started = [Diagnostics.Stopwatch]::GetTimestamp()
+        Close-Owned $main
+        $exit = [RegularChildNative]::ObserveExit($handle,12000).GetAwaiter().GetResult()
+        if ($exit.Item1 -ne 0) { throw 'The transferred renderer prevented exit within 12 seconds.' }
+        $process.Refresh()
+        $report.exit_code = $process.ExitCode
+        $report.quit_elapsed_ms = [Math]::Round(($exit.Item2 - $started) * 1000.0 / [Diagnostics.Stopwatch]::Frequency,3)
+        if ($report.exit_code -ne 0 -or $report.quit_elapsed_ms -gt 12000) { throw 'Aven did not exit cleanly within 12 seconds.' }
+        $report.status = 'passed'
+        return
+    }
     $mainField = Wait-Result 'main Chromium draft' { Element $mainPage 'Regular fixture draft' }
     $valuePattern = [Windows.Automation.ValuePattern]::Pattern
     $mainField.GetCurrentPattern($valuePattern).SetValue('retained main draft')

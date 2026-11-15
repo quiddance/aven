@@ -191,6 +191,11 @@ class SidebarSpaces {
     open_archive_ = std::move(open);
     archive_.Visibility(Visibility::Visible);
   }
+
+  void BindShowTabInWindow(std::function<bool(const char*)> can_show) {
+    can_show_tab_in_window_ = std::move(can_show);
+  }
+
   bool active() const { return active_; }
   void SetLeft(bool left) {
     Grid::SetColumn(create_, left ? 2 : 0);
@@ -498,6 +503,24 @@ class SidebarSpaces {
     };
     if (row.can_add_to_split)
       append(L"Open in Split View", WorkspaceCommand::kAddTabToSplit);
+    if (can_show_tab_in_window_) {
+      MenuFlyoutItem show;
+      show.Text(L"Show in New Window");
+      show.Click([this, id = row.id](auto&&, auto&&) {
+        send_(WorkspaceCommand::kShowTabInWindow, id.c_str(), L"");
+      });
+      menu.Opening([this, id = row.id, item = make_weak(show),
+                    lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+        if (lifetime.expired())
+          return;
+        if (const auto entry = item.get()) {
+          entry.Visibility(can_show_tab_in_window_(id.c_str())
+                               ? Visibility::Visible
+                               : Visibility::Collapsed);
+        }
+      });
+      menu.Items().Append(show);
+    }
     append(
         row.pinned ? L"Unpin Tab" : L"Pin Tab",
         row.pinned ? WorkspaceCommand::kUnpinTab : WorkspaceCommand::kPinTab);
@@ -708,6 +731,7 @@ class SidebarSpaces {
   OpenNewTab new_tab_;
   std::function<void()> open_settings_;
   std::function<void()> open_archive_;
+  std::function<bool(const char*)> can_show_tab_in_window_;
   MenuFlyoutItem settings_;
   MenuFlyoutItem private_;
   std::function<void()> open_private_;

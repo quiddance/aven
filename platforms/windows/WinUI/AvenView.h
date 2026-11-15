@@ -412,6 +412,10 @@ class AvenView {
     Resize(width_, height_, caption_inset_);
   }
 
+  void BindShowTabInWindow(std::function<bool(const char*)> can_show) {
+    spaces_.BindShowTabInWindow(std::move(can_show));
+  }
+
   void CloseRegularChildCommand() { command_bar_.Dismiss(false); }
 
   void BindPrivate(void* context, void (*open)(void*)) {

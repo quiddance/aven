@@ -60,7 +60,8 @@ enum class WorkspaceCommand {
   kAddTabToSplit,
   kDetachSplitPane,
   kSetSplitLayout,
-  kDissolveSplit
+  kDissolveSplit,
+  kShowTabInWindow
 };
 
 struct SplitPaneDisplay {
