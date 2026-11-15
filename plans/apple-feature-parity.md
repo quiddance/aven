@@ -65,6 +65,18 @@ Three reviewers independently assessed the same app snapshot after split-member 
 
 Durable navigation, mobile credentials and cookies, extensions, developer and media controls, onboarding and multiple windows stay open. The tested iPad web-to-chrome Tab path and return to the previous web field after Find both failed. Physical keyboard, pointer, VoiceOver and signed iPhone and iPad permission and link checks remain required.
 
+### Whole-app review of `705f149`
+
+Three independent reviewers assessed the same committed app after first-run Getting Started, bounded History previews and the narrow iPad Grain fix. These are estimates against the full Mac inventory. The cookie importer and the keyboard focus candidate were outside the committed snapshot. The exact signed Mac build passed all 95 checks on retry after the first run stopped at the Picture in Picture fixture.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Total /10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.20 | 1.75 | 1.54 | 1.71 | 8.20 |
+| UI | 3.16 | 1.62 | 1.55 | 1.52 | 7.85 |
+| Verification | 3.20 | 1.80 | 1.60 | 1.70 | 8.30 |
+
+On iPad, Tab from the last web field failed to reach any of the tested browser controls. Escape from Find left the previous field unable to receive the next key. Durable navigation, credentials, extensions, inspection and capture, media and Picture in Picture, multiple windows, and physical keyboard and trackpad use remain open. Signed mobile browser handoff and real-device permission and accessibility checks are still needed.
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
@@ -137,6 +149,8 @@ A separately signed build from `4a604d7` used matching Chromium 158.0.8127.18 co
 
 A separately signed Mac build from `e36438b` stopped after 69 checks when the Picture in Picture fixture stayed at its ready title. The same artifact passed all 14 isolated Picture in Picture checks. A full rerun stopped after 45 checks at the prior fractional sidebar baseline. The next signed build at `99aedf2` waited for the collapsed page to equal the current full window before checking overlay geometry. It passed the sidebar and Picture in Picture sequences and completed 83 checks. It stopped because the smoke did not observe the expected denial button and localhost request after switching origins for fake media device capture. That assertion alone cannot distinguish a missing fixture action or prompt from an inherited grant. A comparison run of the previously passing `4a604d7` artifact stopped at its old fractional sidebar assertion before reaching the permission check. The signed `805a645` build subsequently passed all 95 checks, including exact settled sidebar geometry, fake-device approval and isolation, a matching native denial prompt on the localhost origin and the fixture’s `NotAllowedError` after denial. The previous ambiguous permission failure did not recur with the more explicit test. The tests used Aven’s signed Chromium 158.0.8127.18 build and synthetic devices. [Mac smoke runner](../tools/smoke.py) · [Native Mac checks](../Sources/AvenUI/EngineSmoke.swift)
 
+The signed `705f149` application passed all 95 Mac smoke checks with the same Chromium version. Its first run stopped at 69 checks when the Picture in Picture fixture stayed at its ready title. The complete retry used the same signed app without code or configuration changes. [Mac smoke runner](../tools/smoke.py)
+
 At Accessibility XXXL on docked iPadOS 17.0 and 26.5, the `8dbf903` test tapped within the named 44-point Page Actions control, opened and cancelled New Tab, and verified the same live page. Menu Move Down retained the selected tab and a native grip drag added a tab to Essentials. The iPadOS 17 outer accessibility element reported no XCTest hit point even though the actual touch succeeded. Both targeted accessibility audits reported two unnamed elements and no Dynamic Type findings. Both simulators returned to the original text size. VoiceOver remains unverified. [Large text test](../platforms/ios/UITests/SpaceAppearanceUITests.swift)
 
 The mobile Connection sheet in `f520880` stays tied to the selected page, document, origin and visible trust snapshot. The stock iPhone iOS 17 sheet changed its Website row after an authored page navigated to another host. The revised build dismissed the sheet and reported the new host on reopening. An in-page address change kept the sheet open. Both workflows passed on iPhone iOS 17 and docked iPadOS 26.5 using HTTP fixtures. [Connection tests](../platforms/ios/UITests/PageActionsTests.swift)
@@ -193,12 +207,14 @@ About Aven in `eb95c52` shows installed identity, version and build, WebKit, the
 
 | ID | Observable result | Mac | iPhone | Docked iPad | Compact iPad |
 | --- | --- | --- | --- | --- | --- |
-| F1 | A fresh workspace gets Getting Started. A saved legacy workspace opens the browser and can reopen the tour without losing a live form. | Existing Mac tour, with shared model checks. | Pass iOS 26.5 | Pass iPadOS 26.5 | Pending |
+| F1 | A fresh workspace gets Getting Started. A saved legacy workspace opens the browser and can reopen the tour without losing a live form. | Existing Mac tour, with shared model checks. | Pass iOS 17.0 and 26.5 | Pass iPadOS 26.5 | Pending |
 | F2 | Restore a selected Aven backup through Files during setup. Local setup remains pending through restore and relaunch until completing the tour. | Existing Mac migration and model tests. | Pass iOS 26.5 | Pass iPadOS 26.5 | Pending |
-| F3 | A refused completion save leaves setup visible and defers incoming links. Successful retry dismisses it and opens the pending link. | Existing Mac setup and shared state tests. | Pass iOS 26.5 | Pass iPadOS 26.5 | Pending |
-| F4 | Skip with two queued links. Preserve their order and existing Traffic Control delivery, including when initial content blocking needs a retry. | Existing desktop queue. Pending failed-filter scenario. | Pass iOS 26.5 | Pass iPadOS 26.5 | Pending |
+| F3 | A refused completion save leaves setup visible and defers incoming links. Successful retry dismisses it and opens the pending link. | Existing Mac setup and shared state tests. | Pass iOS 17.0 and 26.5 | Pass iPadOS 26.5 | Pending |
+| F4 | Skip with two queued links. Preserve their order and existing Traffic Control delivery, including when initial content blocking needs a retry. | Existing desktop queue. Pending failed-filter scenario. | Pass iOS 17.0 and 26.5 | Pass iPadOS 26.5 | Pending |
 
 Mobile setup reuses the shared tour artwork, local onboarding flags and Workspace Data flow. On iPhone 17e and docked 11-inch iPad Pro (M5), native runs verified true first launch, Files-based restore, all seven steps, relaunch, a legacy live form, failed-save retry and ordered Glance delivery. A second frozen candidate retained ordered links while the initial filter load paused networking and delivered both after Retry. An artwork-only adjustment kept the illustration at its natural height in a separate final native iPad check. Incoming tests use the existing scene handler with injected loopback URLs. Signed operating-system default-browser delivery and process relaunch while incoming links are deferred stay open. [Onboarding cases](../platforms/ios/UITests/MobileOnboardingUITests.swift) · [Mac startup and setup behavior](../docs/UI_BEHAVIOR.md)
+
+The integrated `705f149` built for the iOS simulator and unsigned devices and passed all 317 Mac Swift tests. On iPhone 15 Plus with iOS 17.0, four native cases passed. They covered first launch, normal ordered link delivery, reopening the tour over a legacy live form, a refused setup save, and delivering both deferred Glance links after content blocking recovered. The Files case reached the native export picker. The test looked for Save while the iOS 17 picker displayed Move, so restore and tour completion remain open on that runtime. [Onboarding cases](../platforms/ios/UITests/MobileOnboardingUITests.swift)
 
 ### Browser history import
 
