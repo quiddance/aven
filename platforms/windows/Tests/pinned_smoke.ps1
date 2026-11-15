@@ -5,10 +5,12 @@ param(
     [switch]$SelfTest,
     [ValidateSet('ARM64', 'x64')][string]$Architecture = 'ARM64',
     [switch]$BeforeUnloadPageOrigin,
-    [switch]$PinnedSidebar
+    [switch]$PinnedSidebar,
+    [switch]$PinnedReturn
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PinnedSidebar -and $PinnedReturn) { throw 'Run the sidebar disclosure and pinned Return checks separately.' }
 $fixtureModule = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\linux\Tests\pinned_smoke.py')).ProviderPath
 if (!$SelfTest) {
     $run = Join-Path $OutputRoot ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff') + '-pinned')
@@ -29,6 +31,7 @@ $report = [ordered]@{
     checks = [Collections.Generic.List[string]]::new()
 }
 if ($PinnedSidebar) { $report.pinned_sidebar_requested = $true }
+if ($PinnedReturn) { $report.pinned_return_requested = $true }
 $browser = $fixture = $window = $null
 $browserModules = @('chrome.dll', 'AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')
 
@@ -79,11 +82,15 @@ import json
 import sys
 from contextlib import ExitStack
 from pathlib import Path
+from threading import Event
 
 spec = importlib.util.spec_from_file_location("pinned_fixture", sys.argv[1])
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
-sidebar_enabled = len(sys.argv) > 4 and sys.argv[4] == "sidebar"
+sidebar_enabled = "sidebar" in sys.argv[4:]
+return_enabled = "return" in sys.argv[4:]
+home_path = "/pinned-return-home"
+release_path = "/release-pinned-return"
 
 class ReportingFixture(fixture.Fixture):
     def do_GET(self):
@@ -91,17 +98,41 @@ class ReportingFixture(fixture.Fixture):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({
+            report = {
                 "requests": self.server.requests,
                 "loads": self.server.loads,
                 "events": self.server.events,
-            }).encode())
+            }
+            if return_enabled:
+                report["return_released"] = self.server.return_gate.is_set()
+            self.wfile.write(json.dumps(report).encode())
         elif sidebar_enabled and self.path == "/sidebar-root-pin":
             self.server.requests.append(self.path)
             self.respond("<!doctype html><title>Sidebar Root Page</title>"
                          "<input aria-label='Sidebar Root field' autofocus>")
+        elif return_enabled and self.path == home_path:
+            self.server.requests.append(self.path)
+            if not self.server.return_gate.wait(30):
+                self.send_error(408)
+                return
+            self.respond("""<!doctype html><title>Pinned Return Home</title>
+<input aria-label="Pinned Return Home field">
+<script>
+const session = sessionStorage.getItem('aven-pinned-return') || 'empty';
+const marker = localStorage.getItem('smoke-marker') || 'empty';
+const cookie = document.cookie.match(/(?:^|; )smoke-marker=([^;]+)/)?.[1] || 'empty';
+navigator.sendBeacon('/event/return-home/' + session + '/' + marker + '|' + cookie);
+</script>""")
         else:
             super().do_GET()
+
+    def do_POST(self):
+        if return_enabled and self.path == release_path:
+            self.server.return_gate.set()
+            self.send_response(204)
+            self.end_headers()
+        else:
+            super().do_POST()
 
     def respond(self, page):
         if self.path == "/work":
@@ -114,6 +145,13 @@ for (const type of ['pointerdown', 'pointerup', 'click']) {
   });
 }
 </script>""", 1)
+            if return_enabled:
+                page = page.replace("</script>", """
+const returnSession = sessionStorage.getItem('aven-pinned-return') || crypto.randomUUID();
+sessionStorage.setItem('aven-pinned-return', returnSession);
+record('return-session', returnSession);
+addEventListener('pageshow', event => { if (event.persisted) record('return-session', returnSession); });
+</script>""", 1)
         super().respond(page)
 
 root = Path(sys.argv[2])
@@ -121,6 +159,8 @@ with ExitStack() as stack:
     server = stack.enter_context(fixture.ThreadingHTTPServer(("127.0.0.1", 0), ReportingFixture))
     server.requests, server.events = [], []
     server.loads = {key: [] for key in fixture.PAGES}
+    if return_enabled:
+        server.return_gate = Event()
     origin = fixture.origin_for(server)
     personal_origin = None
     if sys.argv[3] == "distinct":
@@ -140,6 +180,10 @@ with ExitStack() as stack:
             url = origin + route
             work["tabs"].append({"id": fixture.fixture_id(), "url": url, "title": title,
                                  "pinned": True, "pinnedURL": url, "pinnedTitle": title, "essential": essential})
+    elif return_enabled:
+        draft = spaces["work"]["tabs"][0]
+        draft.update(pinned=True, pinnedURL=origin + home_path, pinnedTitle="Return Fixture Pin")
+    if sidebar_enabled or return_enabled:
         snapshot = root / "browser" / "Default" / "Workspace.json"
         saved = json.loads(snapshot.read_text(encoding="utf-8"))
         saved["spaces"] = list(spaces.values())
@@ -250,6 +294,9 @@ public static class AvenPinnedInput {
     }
     public static void PressEnter(IntPtr owner, int pid, IntPtr focus) {
         PressKey(owner, pid, focus, 0x0D, false);
+    }
+    public static void PressSpace(IntPtr owner, int pid, IntPtr focus) {
+        PressKey(owner, pid, focus, 0x20, false);
     }
     private static void PressKey(IntPtr owner, int pid, IntPtr focus, ushort key, bool shift) {
         foreach (int held in new int[] { key, 0x10, 0x11, 0x12, 0x5B, 0x5C }) {
@@ -580,7 +627,7 @@ public static class AvenPinnedInput {
         }
     }
 
-    function Unload-Prompt([string]$Page, [string]$Action) {
+    function Unload-Prompt([string]$Page, [string]$Action, [scriptblock]$BeforeDecision) {
         $owner = [IntPtr]$script:window.Current.NativeWindowHandle
         $pidOfBrowser = $script:browser.Id
         $origin = ([Uri]($script:seed.spaces.$Page.tabs[0].url)).GetLeftPart([UriPartial]::Authority)
@@ -611,10 +658,16 @@ public static class AvenPinnedInput {
                 if ($labels.Count -ne 1 -or $labels[0] -cne "Page: $origin") { return }
                 $target = if ($Action -ceq 'Cancel') { $cancel } else { Find-Named $dialog $Action $buttonType }
                 if ($target -and !$target.Current.IsOffscreen) {
-                    [pscustomobject]@{ hwnd = $foreground; focus = $focus; button = $target; page_label = $labels[0] }
+                    [pscustomobject]@{ hwnd = $foreground; focus = $focus; button = $target; cancel = $cancel; page_label = $labels[0] }
                 }
             }
         } catch { throw "$_. Active fixture window titles: $($names -join ', ')." }
+        if ($BeforeDecision) {
+            & $BeforeDecision $prompt
+            if (!$prompt.cancel.Current.HasKeyboardFocus -or [AvenPinnedInput]::FocusedWindow($prompt.hwnd) -ne $prompt.focus) {
+                throw 'The genuine Cancel focus changed while reading the modal fixture state.'
+            }
+        }
         if ([AvenPinnedInput]::GetForegroundWindow() -ne $prompt.hwnd -or
             [AvenPinnedInput]::Owner($prompt.hwnd) -ne $pidOfBrowser -or
             [AvenPinnedInput]::ModalOwner($prompt.hwnd) -ne $owner -or
@@ -730,11 +783,12 @@ public static class AvenPinnedInput {
         }))
     }
 
-    function Saved-Workspace {
+    function Saved-Workspace([switch]$Digest) {
         # Swift may atomically replace the snapshot while this read is open.
         $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
         $stream = [IO.File]::Open($workspace, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
         try {
+            if ($Digest) { return (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
             $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::Default, $true)
             try { $content = $reader.ReadToEnd() } finally { $reader.Dispose() }
         } finally { $stream.Dispose() }
@@ -759,7 +813,7 @@ public static class AvenPinnedInput {
         if ($item -and !$item.Current.IsOffscreen -and $item.Current.ProcessId -eq $script:browser.Id) { $item }
     }
 
-    function Press-SidebarButton([IntPtr]$Owner, [string]$Name) {
+    function Press-SidebarButton([IntPtr]$Owner, [string]$Name, [switch]$UseSpace) {
         $button = Wait-For $Name { Sidebar-Button $Name }
         $identity = $button.GetRuntimeId() -join ','
         $button.SetFocus()
@@ -767,7 +821,11 @@ public static class AvenPinnedInput {
             $observed = Read-TabFocus $Owner
             if ($observed.surface -ceq 'chrome' -and $observed.runtime_id -ceq $identity) { $observed }
         }
-        [AvenPinnedInput]::PressEnter($Owner, $script:browser.Id, [IntPtr]$focus.focus_hwnd)
+        if ($UseSpace) {
+            [AvenPinnedInput]::PressSpace($Owner, $script:browser.Id, [IntPtr]$focus.focus_hwnd)
+        } else {
+            [AvenPinnedInput]::PressEnter($Owner, $script:browser.Id, [IntPtr]$focus.focus_hwnd)
+        }
         $focus
     }
 
@@ -814,6 +872,158 @@ public static class AvenPinnedInput {
             throw 'Sidebar disclosure changed the Work document, draft, viewport, or navigation requests.'
         }
         $observed
+    }
+
+    function Read-PinnedReturnTab {
+        $expected = $script:seed.spaces.work
+        $saved = Saved-Workspace
+        $space = $saved.spaces | Where-Object { $_.id -ceq $expected.id }
+        $tab = $space.tabs | Where-Object { $_.id -ceq $expected.tabs[0].id }
+        $profile = if ($tab.profileID) { $tab.profileID } else { $space.profileID }
+        if ($saved.selectedSpaceID -cne $expected.id -or $space.selectedTabID -cne $expected.tabs[0].id -or
+            @($space.tabs).Count -ne 1 -or !$tab.pinned -or $tab.essential -or $tab.folderID -or
+            $profile -cne $expected.profileID -or $tab.pinnedURL -cne $expected.tabs[0].pinnedURL) {
+            throw 'Pinned Return changed the selected pin identity, placement, saved destination, or Work profile.'
+        }
+        $tab
+    }
+
+    function Verify-PinnedReturn {
+        $awayField = 'Work Draft field'
+        $homeField = 'Pinned Return Home field'
+        $arrow = 'Back to pinned URL'
+        $seedWork = $script:seed.spaces.work
+        $away = $seedWork.tabs[0].url
+        $home = $seedWork.tabs[0].pinnedURL
+        $homePath = ([Uri]$home).AbsolutePath
+        $owner = [IntPtr]$script:window.Current.NativeWindowHandle
+        Show-Space work 2 'Personal Draft field'
+        Marker work empty
+        Verify-WorkPointer
+        Edit $awayField 'retained pin draft'
+        $page = Read-SidebarPage $owner $awayField
+        $token = $report.work_pointer.document
+        $event = "/event/check/work/$token/"
+        $sessionPrefix = "/event/return-session/work/$token/"
+        $initial = Wait-For 'the original Work session marker' {
+            $state = Fixture-State
+            if ($state.events | Where-Object { $_.StartsWith($sessionPrefix, [StringComparison]::Ordinal) }) { $state }
+        }
+        $sessionEvent = @($initial.events | Where-Object { $_.StartsWith($sessionPrefix, [StringComparison]::Ordinal) })
+        if ($sessionEvent.Count -ne 1 -or (Read-PinnedReturnTab).url -cne $away -or $initial.return_released -ne $false -or
+            $initial.requests -ccontains $homePath) {
+            throw 'Pinned Return requires the settled original Work document and an unreleased destination.'
+        }
+        $session = $sessionEvent[0].Substring($sessionPrefix.Length)
+        if ($session -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$') { throw 'Invalid Work tab session marker.' }
+        $requests = @($initial.requests | Where-Object { $_ -cne '/favicon.ico' })
+        $digest = Saved-Workspace -Digest
+        $lastWrite = [IO.File]::GetLastWriteTimeUtc($workspace)
+        $report.pinned_return = [ordered]@{
+            tab_id = $seedWork.tabs[0].id; profile_id = $seedWork.profileID; document = $token; session = $session
+            away_url = $away; pinned_url = $home; viewport_hwnd = $page.viewport_hwnd
+            initial_workspace_sha256 = $digest; initial_workspace_write_utc = $lastWrite.ToString('o'); initial_requests = $requests
+            snapshots = [ordered]@{}; activations = [Collections.Generic.List[object]]::new()
+        }
+        $assertSource = {
+            param([string]$Phase, [string[]]$ExpectedRequests, [int]$CheckCount, $Modal)
+            $state = Fixture-State
+            $navigation = @($state.requests | Where-Object { $_ -cne '/favicon.ico' })
+            $snapshot = [ordered]@{
+                utc = [DateTime]::UtcNow.ToString('o'); sha256 = (Saved-Workspace -Digest)
+                write_utc = [IO.File]::GetLastWriteTimeUtc($workspace).ToString('o')
+                url = (Read-PinnedReturnTab).url; requests = $navigation; released = $state.return_released
+                checks = @($state.events | Where-Object { $_ -ceq $event }).Count
+                document_retired = $state.events -ccontains "/event/retired/work/$token/"
+            }
+            if ($Modal) {
+                $snapshot.dialog_hwnd = $Modal.hwnd.ToInt64()
+                $snapshot.page_label = $Modal.page_label
+            }
+            $report.pinned_return.snapshots[$Phase] = $snapshot
+            if ($snapshot.sha256 -cne $digest -or $snapshot.write_utc -cne $lastWrite.ToString('o') -or
+                $snapshot.url -cne $away -or $snapshot.released -ne $false -or
+                $snapshot.checks -ne $CheckCount -or $snapshot.document_retired -or ($state.loads.work -join ',') -cne $token -or
+                ($navigation -join ',') -cne ($ExpectedRequests -join ',')) {
+                throw "Pinned Return changed the source or request order during $Phase."
+            }
+        }
+        $waitForOwner = {
+            Wait-For 'foreground owner after the unload decision' {
+                [AvenPinnedInput]::GetForegroundWindow() -eq $owner -and [AvenPinnedInput]::IsWindowEnabled($owner)
+            } | Out-Null
+        }
+        & $assertSource 'ready' $requests 0
+        $report.pinned_return.activations.Add((Press-SidebarButton $owner $arrow -UseSpace))
+        Unload-Prompt work Cancel {
+            param($modal)
+            Wait-For 'the original Work document unload check' { (Fixture-State).events -ccontains $event } | Out-Null
+            & $assertSource 'cancel_prompt' $requests 1 $modal
+        }
+        & $waitForOwner
+        $report.pinned_return.after_cancel = Assert-SidebarWorkPage $owner $page $token $requests
+        & $assertSource 'after_cancel' $requests 1
+
+        $heldRequests = $requests + $homePath
+        try {
+            $report.pinned_return.activations.Add((Press-SidebarButton $owner $arrow -UseSpace))
+            Unload-Prompt work Leave {
+                param($modal)
+                Wait-For 'the repeated Work unload check' {
+                    @((Fixture-State).events | Where-Object { $_ -ceq $event }).Count -ge 2
+                } | Out-Null
+                & $assertSource 'leave_prompt' $requests 2 $modal
+            }
+            Wait-For 'the approved destination GET with its response held' { (Fixture-State).requests -ccontains $homePath } | Out-Null
+            & $waitForOwner
+            $report.pinned_return.held_page = Assert-SidebarWorkPage $owner $page $token $heldRequests
+            & $assertSource 'held_response' $heldRequests 2
+        } finally {
+            Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($script:seed.origin + '/release-pinned-return') -TimeoutSec 2 | Out-Null
+        }
+
+        $homeEvent = "/event/return-home/$session/Work|Work"
+        Wait-For 'the committed pinned address and live Work session on the destination' {
+            (Read-PinnedReturnTab).url -ceq $home -and (Fixture-State).events -ccontains $homeEvent
+        } | Out-Null
+        $committed = Read-SidebarPage $owner $homeField
+        $state = Fixture-State
+        if ($committed.viewport_hwnd -ne $page.viewport_hwnd -or !$state.return_released -or
+            (@($state.requests | Where-Object { $_ -cne '/favicon.ico' }) -join ',') -cne ($heldRequests -join ',') -or
+            (Sidebar-Button $arrow)) {
+            throw 'The committed destination changed viewport, duplicated navigation, or still offers Return.'
+        }
+        $report.pinned_return.committed = [ordered]@{ url = $home; workspace_sha256 = (Saved-Workspace -Digest)
+            viewport = $committed; session_event = $homeEvent; requests = $state.requests }
+
+        $previousSessions = @($state.events | Where-Object { $_ -clike "/event/return-session/work/*/$session" }).Count
+        Wait-For 'enabled native Back' { (Sidebar-Button Back).Current.IsEnabled } | Out-Null
+        $report.pinned_return.back_activation = Press-SidebarButton $owner 'Back'
+        $restored = Wait-For 'native Back to the previous address and same Work tab session' {
+            $state = Fixture-State
+            $sessions = @($state.events | Where-Object { $_ -clike "/event/return-session/work/*/$session" })
+            if ((Read-PinnedReturnTab).url -ceq $away -and $sessions.Count -gt $previousSessions -and
+                $sessions[-1] -ceq "/event/return-session/work/$($state.loads.work[-1])/$session" -and
+                (Sidebar-Button $arrow)) { $state }
+        }
+        $back = Read-SidebarPage $owner $awayField
+        if ($back.viewport_hwnd -ne $page.viewport_hwnd -or @($restored.requests | Where-Object { $_ -ceq $homePath }).Count -ne 1) {
+            throw 'Back replaced the Work viewport or repeated the destination request.'
+        }
+        $report.pinned_return.back = [ordered]@{ url = $away; workspace_sha256 = (Saved-Workspace -Digest)
+            viewport = $back; document = $restored.loads.work[-1]; requests = $restored.requests }
+        if ($back.value) {
+            $field = UIA-Item $awayField ([Windows.Automation.ControlType]::Edit)
+            $field.SetFocus()
+            $null = Wait-SidebarPageFocus $owner $awayField
+            Press '^a'
+            Press '{DELETE}'
+            Wait-For 'cleared Work draft before final quit' { (Field-Value $field) -ceq '' } | Out-Null
+        }
+        $report.processes = @(Process-Roles)
+        Request-Close
+        if (!$script:browser.WaitForExit(15000) -or $script:browser.ExitCode -ne 0) { throw 'Pinned Return browser did not quit cleanly.' }
+        $report.checks.Add('Pinned Return kept the original draft and Workspace on Cancel, saved only after the held response committed, and kept tab history and Work profile.')
     }
 
     function Verify-PinnedSidebar {
@@ -979,6 +1189,7 @@ public static class AvenPinnedInput {
     $origins = if ($BeforeUnloadPageOrigin) { 'distinct' } else { 'same' }
     $fixtureArgs = @('"' + $fixtureHost + '"', '"' + $fixtureModule + '"', '"' + $temp + '"', $origins)
     if ($PinnedSidebar) { $fixtureArgs += 'sidebar' }
+    if ($PinnedReturn) { $fixtureArgs += 'return' }
     $fixture = Start-Process -FilePath $pythonPath -ArgumentList $fixtureArgs -WorkingDirectory $temp -PassThru
     $script:seed = Wait-For 'loopback fixture to generate the private Workspace' {
         if ($fixture.HasExited) { throw "Fixture process exited ($($fixture.ExitCode))." }
@@ -1047,10 +1258,32 @@ public static class AvenPinnedInput {
                 throw 'The optional root pin did not serve and report one distinct request.'
             }
         }
+        if ($PinnedReturn) {
+            $space = $saved.spaces | Where-Object { $_.id -ceq $script:seed.spaces.work.id }
+            $pin = $space.tabs[0]
+            if (@($space.tabs).Count -ne 1 -or $space.selectedTabID -cne $pin.id -or !$pin.pinned -or
+                $pin.essential -or $pin.folderID -or $pin.pinnedURL -cne ($script:seed.origin + '/pinned-return-home') -or
+                $pin.url -cne ($script:seed.origin + '/work') -or $state.return_released -ne $false -or
+                (Saved-Workspace -Digest) -cne (Get-FileHash -LiteralPath $workspace -Algorithm SHA256).Hash) {
+                throw 'The pinned Return seed, response gate, or Workspace digest is invalid.'
+            }
+            Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($script:seed.origin + '/release-pinned-return') -TimeoutSec 2 | Out-Null
+            $homePage = Invoke-WebRequest -UseBasicParsing -Uri $pin.pinnedURL -TimeoutSec 2
+            $released = Fixture-State
+            if (!$homePage.Content.Contains('Pinned Return Home field') -or !$released.return_released -or
+                (@($released.requests) -join ',') -cne ((@($state.requests) + '/pinned-return-home') -join ',')) {
+                throw 'The pinned Return gate did not release exactly one destination response.'
+            }
+        }
         Write-Output 'Windows loopback helper, Workspace seed, and request reporting passed without launching Chromium.'
         return
     }
     Start-Browser
+    if ($PinnedReturn) {
+        Verify-PinnedReturn
+        $report.status = 'passed'
+        return
+    }
     $personal = 'Personal Draft field'
     $work = 'Work Draft field'
     $shared = 'Shared Work field'
