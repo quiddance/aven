@@ -142,19 +142,28 @@ def exercise(driver, atspi, server, path, space, pin, folder_pin, blocked, repor
             raise RuntimeError("The native return icon was unavailable to the keyboard.")
         return button.get_component_iface().get_extents(atspi.CoordType.WINDOW)
 
-    def leave_prompt(choice, capture):
+    def return_prompt(choice, capture):
+        with frame_scope(driver, None):
+            page_label = driver.prompt(choice, capture, keyboard=True, page_origin=driver.origin)
+        report.setdefault("native_prompts", []).append(
+            {"initial_focus": "Cancel", "page": page_label, "action": choice}
+        )
+
+    def cancel_ordinary_prompt():
         dialog = expect_prompt()
         buttons = [
             item for item in nodes(dialog) if item.get_role_name() in {"button", "push button"} and item.get_name()
         ]
-        button = next(item for item in buttons if item.get_name() == choice)
-        report.setdefault("native_prompts", []).append(
-            {"initial_focus": [item.get_name() for item in buttons if driver.field_focused(item)], "action": choice}
-        )
+        leave = next(item for item in buttons if item.get_name() == "Leave")
+        driver.wait(lambda: driver.field_focused(leave), "ordinary navigation's Leave default")
+        if any(item.get_name().startswith("Page: ") for item in nodes(dialog)):
+            raise RuntimeError("The canceled Return marked the ordinary navigation prompt.")
+        report["ordinary_prompt"] = {"initial_focus": "Leave", "page": None, "action": "Cancel"}
+        driver.capture("sidebar-return-ordinary-prompt")
+        button = next(item for item in buttons if item.get_name() == "Cancel")
         if not button.get_component_iface().grab_focus():
-            raise RuntimeError(f"Could not focus the native unload action {choice}.")
-        driver.wait(lambda: driver.field_focused(button), f"native {choice} button focus")
-        driver.capture(capture)
+            raise RuntimeError("Could not focus the ordinary unload Cancel action.")
+        driver.wait(lambda: driver.field_focused(button), "the ordinary Cancel button focus")
         driver.input("key", "Space")
         with frame_scope(driver, None):
             driver.wait(lambda: not driver.find("Leave site?"), "the real Chromium unload prompt to dismiss")
@@ -213,7 +222,7 @@ def exercise(driver, atspi, server, path, space, pin, folder_pin, blocked, repor
     expect_prompt()
     if workspace_witness(path) != before or server.requests != requests:
         raise RuntimeError("Return wrote the Workspace or requested the pin address before the native veto.")
-    leave_prompt("Cancel", "sidebar-return-veto-prompt")
+    return_prompt("Cancel", "sidebar-return-veto-prompt")
     driver.wait_for_active_window()
     driver.present("Document " + token)
     if driver.text(AWAY_FIELD) != DRAFT or workspace_witness(path) != before or server.requests != requests:
@@ -222,14 +231,24 @@ def exercise(driver, atspi, server, path, space, pin, folder_pin, blocked, repor
     driver.capture("sidebar-return-after-veto")
     checks.append("veto-kept-exact-workspace-original-live-draft-and-independent-row-controls")
 
+    driver.click("Back", "button")
+    driver.wait(lambda: server.events.count(event) == 2, "the ordinary Back to the same destination")
+    cancel_ordinary_prompt()
+    driver.wait_for_active_window()
+    driver.present("Document " + token)
+    if driver.text(AWAY_FIELD) != DRAFT or workspace_witness(path) != before or server.requests != requests:
+        raise RuntimeError("Ordinary Back's native Cancel changed the document, Workspace, or requests.")
+    checks.append("same-destination-ordinary-back-kept-its-native-prompt-after-the-return-cancelled")
+
+    focus_return(AWAY_PAGE)
     server.gate_home.set()
     try:
         driver.key("Space")
-        driver.wait(lambda: server.events.count(event) == 2, "the original page's unload retry")
+        driver.wait(lambda: server.events.count(event) == 3, "the original page's unload retry")
         expect_prompt()
         if workspace_witness(path) != before or server.requests != requests:
             raise RuntimeError("Retry wrote or requested its destination before approval.")
-        leave_prompt("Leave", "sidebar-return-approval-prompt")
+        return_prompt("Leave", "sidebar-return-approval-prompt")
         driver.wait(server.approved_request.is_set, "the approved request with its response held")
         if (
             server.request_workspace["url"] != saved(pin)["url"]

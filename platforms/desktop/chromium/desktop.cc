@@ -1389,8 +1389,13 @@ class Desktop::TabState final : public NavigationCheck,
     content::WeakDocumentPtr document;
     GURL url;
   };
+  struct PinReturnPrompt {
+    content::WeakDocumentPtr document;
+    base::WeakPtr<content::NavigationHandle> navigation;
+  };
   std::string page_generation;
   std::optional<CloseLease> child_close_lease;
+  std::optional<PinReturnPrompt> pending_pin_return_prompt;
   GURL saved_url;
   std::u16string saved_title;
   bool close_committed = false;
@@ -1418,6 +1423,7 @@ class Desktop::TabState final : public NavigationCheck,
   void DidStartNavigation(content::NavigationHandle* handle) override {
     if (!handle->IsInPrimaryMainFrame())
       return;
+    pending_pin_return_prompt.reset();
     unpresented_placeholder = false;
     navigation_id = handle->GetNavigationId();
     if (pending_initiator && !pending_navigation_id &&
@@ -1742,12 +1748,30 @@ Desktop* Desktop::FindPendingBeforeUnloadWindow(content::WebContents* page) {
   auto* owner = page->GetDelegate() == this
                     ? this
                     : (parts_ ? parts_->OtherWindow(*this) : nullptr);
-  if (!owner || page->GetDelegate() != owner ||
-      (!owner->IsPendingWindowCloseCheck(page) &&
-       !owner->IsPendingTabCloseCheck(page))) {
+  if (!owner || page->GetDelegate() != owner)
+    return nullptr;
+  if (owner->IsPendingWindowCloseCheck(page) ||
+      owner->IsPendingTabCloseCheck(page)) {
+    return owner;
+  }
+  if (owner->IsRegularChild() || owner->active_ != page || owner->closing_ ||
+      !owner->tab_closes_.empty() || owner->switching_space_ ||
+      owner->profile_replacement_ || owner->retiring_profile_page_ ||
+      !owner->InActiveSpace(page)) {
     return nullptr;
   }
-  return owner;
+  const auto* state = TabState::Get(page);
+  if (!state || !state->pending_pin_return_prompt)
+    return nullptr;
+  const auto& prompt = *state->pending_pin_return_prompt;
+  const auto* pending = page->GetController().GetPendingEntry();
+  return prompt.navigation && pending &&
+                 prompt.navigation->GetNavigationEntry() == pending &&
+                 prompt.document.AsRenderFrameHostIfValid() ==
+                     page->GetPrimaryMainFrame() &&
+                 owner->CanNavigate(prompt.navigation->GetURL(), page)
+             ? owner
+             : nullptr;
 }
 
 bool Desktop::HandlePlatformShortcut(int key, bool shift) {
@@ -2955,9 +2979,20 @@ void Desktop::ReturnToSidebarPin(const std::string& space_id,
       !CanNavigate(expected.destination, page.get())) {
     return;
   }
-  // Chromium owns beforeunload and updates the saved URL after commit.
-  page->GetController().LoadURLWithParams(
+  // Chromium drives the prompt and invalidates this handle if the navigation
+  // is cancelled or replaced before DidStartNavigation.
+  auto document = page->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+  auto navigation = page->GetController().LoadURLWithParams(
       content::NavigationController::LoadURLParams(expected.destination));
+  if (!page || !navigation ||
+      document.AsRenderFrameHostIfValid() != page->GetPrimaryMainFrame()) {
+    return;
+  }
+  auto* state = TabState::Get(page.get());
+  if (state && state->navigation_id == expected.navigation_id) {
+    state->pending_pin_return_prompt =
+        TabState::PinReturnPrompt{std::move(document), std::move(navigation)};
+  }
 }
 
 bool Desktop::SelectPage(content::WebContents* page) {
