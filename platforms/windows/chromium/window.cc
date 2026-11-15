@@ -1059,13 +1059,19 @@ class WindowsWindow final : public Desktop {
     using Result = content::KeyboardEventProcessingResult;
     using Key = blink::WebInputEvent;
     const int key = event.windows_key_code;
+    const int modifiers = event.GetModifiers();
+    const int shortcut_modifiers = modifiers & Key::kKeyModifiers;
+    const bool history = shortcut_modifiers == Key::kAltKey &&
+                         (key == ui::VKEY_LEFT || key == ui::VKEY_RIGHT);
+    const bool toggle_sidebar = pinned_sidebar_preferences_bound_ &&
+                                shortcut_modifiers == Key::kControlKey &&
+                                key == ui::VKEY_S;
     if (event.GetType() != Key::Type::kRawKeyDown ||
-        (event.GetModifiers() & Key::kKeyModifiers) != Key::kAltKey ||
-        (key != ui::VKEY_LEFT && key != ui::VKEY_RIGHT)) {
+        (!history && !toggle_sidebar)) {
       return Desktop::PreHandleKeyboardEvent(page, event);
     }
-    if ((event.GetModifiers() & (Key::kIsComposing | Key::kIsAutoRepeat)) ||
-        !page || page != active() || page->GetDelegate() != this ||
+    if ((modifiers & (Key::kIsComposing | Key::kIsAutoRepeat)) || !page ||
+        page != active() || page->GetDelegate() != this ||
         page->IsBeingDestroyed() || page->IsCrashed() ||
         page->GetVisibility() != content::Visibility::VISIBLE || !renderer_ ||
         !host_ || !CanTraversePageFocus() || command_open_ || primary_ready_ ||
@@ -1083,6 +1089,10 @@ class WindowsWindow final : public Desktop {
           return pane.frame->IsDrawn() && pane.web->web_contents() == page;
         })) {
       return Result::NOT_HANDLED;
+    }
+    if (toggle_sidebar) {
+      OnAction(Action::kToggleSidebar, 0);
+      return Result::HANDLED;
     }
     auto& navigation = page->GetController();
     const bool back = key == ui::VKEY_LEFT;
