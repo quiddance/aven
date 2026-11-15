@@ -70,14 +70,23 @@ final class WebKitDriverTests: XCTestCase {
         let page = try makePage(WebKitDriver(isPrivate: true), profile: UUID())
         let document = page.documentRevision
         let action = page.pageActionRevision
+        XCTAssertFalse(page.hasCommittedDocument)
         page.webView(page.view, didStartProvisionalNavigation: nil)
         XCTAssertNotEqual(page.documentRevision, document)
         XCTAssertNotEqual(page.pageActionRevision, action)
+        XCTAssertFalse(page.hasCommittedDocument)
         let inFlightDocument = page.documentRevision
         page.webView(page.view, didCommit: nil)
         XCTAssertEqual(page.documentRevision, inFlightDocument)
+        XCTAssertTrue(page.hasCommittedDocument)
+        page.webView(page.view, didStartProvisionalNavigation: nil)
+        XCTAssertFalse(page.hasCommittedDocument)
+        page.webView(page.view, didCommit: nil)
+        XCTAssertTrue(page.hasCommittedDocument)
+        let replacement = page.documentRevision
         page.webViewWebContentProcessDidTerminate(page.view)
-        XCTAssertNotEqual(page.documentRevision, inFlightDocument)
+        XCTAssertNotEqual(page.documentRevision, replacement)
+        XCTAssertFalse(page.hasCommittedDocument)
     }
 
     func testWebInspectionDefaultsOffAndNativeViewRevokesItAcrossLifetimeChanges() throws {

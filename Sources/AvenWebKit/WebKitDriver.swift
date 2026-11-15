@@ -175,6 +175,8 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private let downloads: WebKitDownloads
     private var observations: [NSKeyValueObservation] = []
     private var currentNavigation: WKNavigation?
+    private var committedDocumentRevision: UUID?
+    package var hasCommittedDocument: Bool { committedDocumentRevision == documentRevision }
     private weak var workspaceRestoration: WKNavigation?
     private var archivedNavigation: ArchivedNavigation?
     private(set) var canArchiveInteraction = true
@@ -481,6 +483,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     package func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        committedDocumentRevision = documentRevision
         committedURL = webView.url
         requestedURL = committedURL
         didChange?()

@@ -190,7 +190,7 @@
                 .accessibilityLabel("Essential \(tab.displayTitle)")
                 .accessibilityAddTraits(space.selectedTabID == tab.id ? .isSelected : [])
                 .contextMenu { tabMenu(tab) }
-                .accessibilityActions { reorderActions(tab) }
+                .accessibilityActions { reorderActions(tab.id) }
                 dragGrip(tab.id, title: tab.displayTitle)
             }
             .modifier(EssentialTileSurface(selected: space.selectedTabID == tab.id, placeholder: placeholder))
@@ -304,7 +304,7 @@
                     .accessibilityLabel(tab.displayTitle)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .contextMenu { tabMenu(tab) }
-                    .accessibilityActions { reorderActions(tab) }
+                    .accessibilityActions { reorderActions(tab.id) }
                 } else {
                     ZStack {
                         tabSelectionLabel(tab)
@@ -312,7 +312,7 @@
                             .allowsHitTesting(false)
                         LegacySidebarButton(
                             title: tab.displayTitle, selected: selected, action: { actions.selectTab(tab.id) },
-                            moveUp: tabMove(tab, by: -1), moveDown: tabMove(tab, by: 1)
+                            moveUp: tabMove(tab.id, by: -1), moveDown: tabMove(tab.id, by: 1)
                         )
                     }
                     .contextMenu { tabMenu(tab) }
@@ -360,8 +360,8 @@
                                 LegacySidebarButton(
                                     title: tab.displayTitle, selected: space.selectedTabID == id, iconTab: tab,
                                     action: { actions.selectTab(id) },
-                                    moveUp: tabMove(self.tab(split.anchor), by: -1),
-                                    moveDown: tabMove(self.tab(split.anchor), by: 1)
+                                    moveUp: tabMove(id, by: -1, in: split),
+                                    moveDown: tabMove(id, by: 1, in: split)
                                 )
                                 .frame(maxWidth: .infinity, minHeight: 44)
                             }
@@ -371,7 +371,7 @@
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Split View")
                 .contextMenu {
-                    if let tab = tab(split.anchor) { reorderActions(tab) }
+                    reorderActions(split.anchor, in: split)
                     Button("Unsplit Tabs") { store.dissolveSplit(split.id, in: space.id) }
                     Button("Close Split View", role: .destructive) { store.closeSplit(split) }
                 }
@@ -396,17 +396,15 @@
             .accessibilityLabel(tab.displayTitle)
             .accessibilityIdentifier("sidebar-split-pane-\(tab.id.uuidString)")
             .accessibilityAddTraits(space.selectedTabID == tab.id ? .isSelected : [])
-            .accessibilityActions {
-                if let anchor = self.tab(split.anchor) { reorderActions(anchor) }
-            }
+            .accessibilityActions { reorderActions(tab.id, in: split) }
         }
 
-        private func tabMove(_ tab: AvenTab?, by direction: Int) -> (() -> Bool)? {
-            guard let tab,
-                let target = WorkspacePlacement.reorder(tab, by: direction, in: space)
+        private func tabMove(_ id: UUID, by direction: Int, in split: AvenSplit? = nil) -> (() -> Bool)? {
+            guard let row = tab(split?.anchor ?? id),
+                let target = WorkspacePlacement.reorder(row, by: direction, in: space)
             else { return nil }
             let origin = WorkspacePlacement(space: target.space, placement: target.placement)
-            return { [store, id = tab.id] in store.moveTab(id, by: direction, within: origin) }
+            return { [store] in store.moveTab(id, by: direction, within: origin, split: split) }
         }
 
         private func dragGrip(_ id: UUID, title: String) -> some View {
@@ -529,7 +527,7 @@
                     }.id(host)
                 }
             }
-            reorderActions(tab)
+            reorderActions(tab.id)
             if store.canRemoveUnloadedPin(tab.id) {
                 Button("Close Pinned Tab", systemImage: "minus", role: .destructive) {
                     store.removeUnloadedPin(tab.id)
@@ -541,11 +539,11 @@
             }
         }
 
-        @ViewBuilder private func reorderActions(_ tab: AvenTab) -> some View {
-            if let earlier = tabMove(tab, by: -1) {
+        @ViewBuilder private func reorderActions(_ id: UUID, in split: AvenSplit? = nil) -> some View {
+            if let earlier = tabMove(id, by: -1, in: split) {
                 Button("Move Up", systemImage: "arrow.up") { _ = earlier() }
             }
-            if let later = tabMove(tab, by: 1) {
+            if let later = tabMove(id, by: 1, in: split) {
                 Button("Move Down", systemImage: "arrow.down") { _ = later() }
             }
         }

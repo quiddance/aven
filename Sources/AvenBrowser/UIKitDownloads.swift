@@ -4,13 +4,81 @@
     import QuickLook
     import QuickLookThumbnailing
     import SwiftUI
+    import WebKit
+
+    struct MobileMediaLibrary: View {
+        struct OpeningDocument {
+            let tabID: UUID
+            let pageID: ObjectIdentifier
+            let documentRevision: UUID
+            let actionRevision: UUID
+
+            @MainActor init?(tab: AvenTab?, page: WebKitPage?) {
+                guard let tab, let page, page.hasCommittedDocument else { return nil }
+                tabID = tab.id
+                pageID = ObjectIdentifier(page)
+                documentRevision = page.documentRevision
+                actionRevision = page.pageActionRevision
+            }
+
+            @MainActor func matches(_ page: WebKitPage, tabID: UUID) -> Bool {
+                self.tabID == tabID && pageID == ObjectIdentifier(page) && documentRevision == page.documentRevision
+                    && actionRevision == page.pageActionRevision
+            }
+        }
+
+        @ObservedObject var store: WebKitWorkspace
+        @Binding var keyboardDismissalBlocked: Bool
+        @Environment(\.scenePhase) private var scenePhase
+        let openingDocument: OpeningDocument?
+        let isPresented: @MainActor () -> Bool
+        let dismiss: @MainActor () -> Void
+
+        var body: some View {
+            MobileDownloads(
+                downloads: store.downloads, profiles: store.workspace.profiles,
+                keyboardDismissalBlocked: $keyboardDismissalBlocked, mediaOnly: true,
+                pageMedia: selectedPageMedia)
+        }
+
+        private var selectedPageMedia: MobileDownloads.PageMediaSource? {
+            guard scenePhase == .active, !store.isPrivate, store.allowsNetworkNavigation,
+                let openingDocument, let tab = store.selectedTab, let page = store.selectedPage,
+                openingDocument.matches(page, tabID: tab.id), let url = page.pageActionURL,
+                let host = WebsiteProfile.host(of: url)
+            else { return nil }
+            let revision = openingDocument.actionRevision
+            return MobileDownloads.PageMediaSource(
+                page: page, revision: revision, title: tab.displayTitle, host: host,
+                isCurrent: {
+                    isPresented() && scenePhase == .active && !store.isPrivate && store.allowsNetworkNavigation
+                        && store.space.selectedTabID == tab.id
+                        && store.workspace.profile(forTab: tab.id) == page.profile
+                        && store.selectedPage === page && openingDocument.matches(page, tabID: tab.id)
+                        && page.pageActionURL == url
+                        && page.view.window?.windowScene?.activationState == .foregroundActive
+                },
+                returnToTab: dismiss)
+        }
+    }
 
     struct MobileDownloads: View {
+        struct PageMediaSource {
+            let page: WebKitPage
+            let revision: UUID
+            let title: String
+            let host: String
+            let isCurrent: @MainActor () -> Bool
+            let returnToTab: @MainActor () -> Void
+        }
+
         @ObservedObject var downloads: WebKitDownloads
         var profiles: [AvenProfile] = []
         @Binding var keyboardDismissalBlocked: Bool
         var mediaOnly = false
+        var pageMedia: PageMediaSource?
 
+        @State private var mediaObservation: (revision: UUID, available: Bool)?
         @State private var filter = DownloadFilter()
         @State private var searchPresented = false
         @State private var preview: URL?
@@ -43,16 +111,24 @@
             Group {
                 if mediaOnly {
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148))], spacing: 12) {
-                            ForEach(items) { item in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    if let file = downloads.verifiedURL(for: item) {
-                                        DownloadThumbnail(file: file).frame(height: 100)
-                                    }
-                                    row(item)
+                        VStack(alignment: .leading, spacing: 16) {
+                            if let source = availablePageMedia {
+                                pageMediaCard(source)
+                                if items.isEmpty, filtered {
+                                    ContentUnavailableView("No Matches", systemImage: "magnifyingglass")
                                 }
-                                .padding(8)
-                                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 148))], spacing: 12) {
+                                ForEach(items) { item in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        if let file = downloads.verifiedURL(for: item) {
+                                            DownloadThumbnail(file: file).frame(height: 100)
+                                        }
+                                        row(item)
+                                    }
+                                    .padding(8)
+                                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 12))
+                                }
                             }
                         }
                         .padding()
@@ -81,8 +157,9 @@
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { filterMenu }
             }
+            .task(id: pageMedia?.revision) { await observePageMedia() }
             .overlay {
-                if items.isEmpty, downloads.catalogError == nil {
+                if items.isEmpty, availablePageMedia == nil, downloads.catalogError == nil {
                     ContentUnavailableView(
                         filtered ? "No Matches" : (mediaOnly ? "No Media Yet" : "No Downloads Yet"),
                         systemImage: filtered ? "magnifyingglass" : "arrow.down.circle"
@@ -101,6 +178,45 @@
                     "The file moved, changed, or can’t be previewed. Use Share File to open supported files in another app."
                 )
             }
+        }
+
+        private var availablePageMedia: PageMediaSource? {
+            guard let pageMedia, mediaObservation?.revision == pageMedia.revision,
+                mediaObservation?.available == true, pageMedia.isCurrent()
+            else { return nil }
+            return pageMedia
+        }
+
+        private func observePageMedia() async {
+            guard !Task.isCancelled, let pageMedia, pageMedia.isCurrent() else { return }
+            mediaObservation = (pageMedia.revision, false)
+            let state = await pageMedia.page.view.requestMediaPlaybackState()
+            guard !Task.isCancelled, pageMedia.isCurrent() else { return }
+            // A preloaded player can report playing before the page starts it.
+            mediaObservation = (pageMedia.revision, state == .playing || state == .paused)
+        }
+
+        private func pageMediaCard(_ source: PageMediaSource) -> some View {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Page Media").font(.headline).accessibilityAddTraits(.isHeader)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(source.title).font(.body)
+                    Text(source.host).font(.footnote).foregroundStyle(.secondary)
+                }
+                Button {
+                    if source.isCurrent() { source.page.view.pauseAllMediaPlayback(completionHandler: nil) }
+                } label: {
+                    Label("Pause Page Media", systemImage: "pause.fill").frame(minHeight: 44)
+                }
+                Button {
+                    if source.isCurrent() { source.returnToTab() }
+                } label: {
+                    Label("Return to Tab", systemImage: "arrow.uturn.backward").frame(minHeight: 44)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 12))
         }
 
         private var hasActivePresentation: Bool {

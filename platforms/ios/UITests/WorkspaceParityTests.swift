@@ -961,6 +961,51 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testSidebarMoveSaveFailureKeepsLiveTabAndRetryPersists() throws {
+        var seed = Workspace()
+        let first = try transferTab("First", stage: "write")
+        var next = try transferTab("Next", stage: "start")
+        next.customTitle = "Next sidebar tab"
+        seed.spaces[0].tabs = [first, next]
+        seed.spaces[0].selectedTabID = first.id
+
+        let app = launch(seed, failFirstSettingsSave: true)
+        let draft = "Keep this form while retrying"
+        let document = openLiveNote("First", text: draft, in: app)
+        let selected = app.buttons["First Note"]
+        let neighbor = app.buttons["Next sidebar tab"]
+
+        func moveDown() {
+            showSidebar(app)
+            selected.press(forDuration: 0.9)
+            tap("Move Down", in: app)
+        }
+
+        moveDown()
+        let failure = app.alerts["Couldn’t Save Workspace Changes"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        failure.buttons["OK"].tap()
+        XCTAssertLessThan(selected.frame.midY, neighbor.frame.midY)
+        XCTAssertTrue(selected.isSelected)
+        closeDrawer(app)
+        verifyLiveNote("First", original: document, text: draft, in: app)
+
+        moveDown()
+        XCTAssertTrue(waitUntil { neighbor.frame.midY < selected.frame.midY })
+        XCTAssertTrue(selected.isSelected)
+        closeDrawer(app)
+        verifyLiveNote("First", original: document, text: draft, in: app)
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_FAIL_SETTINGS_SAVE")
+        app.launch()
+        showSidebar(app)
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        XCTAssertLessThan(neighbor.frame.midY, selected.frame.midY)
+        XCTAssertTrue(selected.isSelected)
+    }
+
+    @MainActor
     func testNativeDragReordersFolderChildrenPinsAndSplitWithoutInvalidDropChangingWorkspace() throws {
         var seed = Workspace()
         let folder = AvenFolder(name: "Research")

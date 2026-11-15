@@ -1533,16 +1533,45 @@
             }
         }
 
-        func moveTab(_ id: UUID, by direction: Int, within origin: WorkspacePlacement) -> Bool {
-            guard let location = workspace.tabLocation(id) else { return false }
+        func moveTab(_ id: UUID, by direction: Int, within origin: WorkspacePlacement, split originalSplit: AvenSplit?)
+            -> Bool
+        {
+            let row = originalSplit?.anchor ?? id
+            guard let location = workspace.tabLocation(row) else { return false }
             let space = workspace.spaces[location.space]
             let tab = space.tabs[location.tab]
+            let split = space.split(containing: id)
             guard space.id == origin.space, WorkspacePlacement.section(for: tab, in: space) == origin.placement,
-                let target = WorkspacePlacement.reorder(tab, by: direction, in: space)
+                split?.id == originalSplit?.id, split?.anchor == originalSplit?.anchor,
+                split.map({ Set($0.tabIDs) }) == originalSplit.map({ Set($0.tabIDs) }),
+                let target = WorkspacePlacement.reorder(tab, by: direction, in: space),
+                target.isAvailable(for: row, in: workspace)
             else { return false }
-            placeTab(id, at: target)
-            guard let moved = workspace.tabLocation(id) else { return false }
-            return moved.space == location.space && moved.tab != location.tab
+
+            var updated = workspace
+            if split != nil {
+                guard updated.reorderSplit(row, before: target.before, inSpace: target.space) else { return false }
+            } else {
+                let request = TabTransfer(
+                    tabID: row, destinationID: target.space, placement: target.placement, before: target.before,
+                    activate: false)
+                let hasLivePage = pages[row] != nil
+                guard
+                    case .ready(let plan) = request.decide(
+                        in: workspace, isPrivate: isPrivate, hasLivePage: hasLivePage),
+                    !plan.replacesIdentity,
+                    let moved = plan.applying(to: workspace, replacementID: row, hasLivePage: hasLivePage)
+                else { return false }
+                updated = moved
+            }
+            guard let moved = updated.tabLocation(row), moved.space == location.space, moved.tab != location.tab
+            else { return false }
+            if isPrivate {
+                workspace = updated
+                prepareVisiblePages()
+                return true
+            }
+            return commitWorkspaceChange(updated, retiring: [])
         }
 
         func placeTab(_ id: UUID, at target: WorkspacePlacement, activate: Bool = false) {

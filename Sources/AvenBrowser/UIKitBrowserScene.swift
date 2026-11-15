@@ -18,6 +18,7 @@
         @State private var command: Command?
         @State private var recentTabs = RecentTabs()
         @State private var library: Library?
+        @State private var mediaOpeningDocument: MobileMediaLibrary.OpeningDocument?
         @State private var downloadKeyboardDismissalBlocked = false
         @State private var glancesPresented = false
         #if DEBUG
@@ -617,9 +618,10 @@
                                 downloads: store.downloads, profiles: store.workspace.profiles,
                                 keyboardDismissalBlocked: $downloadKeyboardDismissalBlocked)
                         case .media:
-                            MobileDownloads(
-                                downloads: store.downloads, profiles: store.workspace.profiles,
-                                keyboardDismissalBlocked: $downloadKeyboardDismissalBlocked, mediaOnly: true)
+                            MobileMediaLibrary(
+                                store: store, keyboardDismissalBlocked: $downloadKeyboardDismissalBlocked,
+                                openingDocument: mediaOpeningDocument,
+                                isPresented: { library == .media }, dismiss: { library = nil })
                         case .archive: MobileArchivedTabs(store: store) { library = nil }
                         case .history: MobileBrowsingHistory(store: store) { library = nil }
                         case .settings, .searchSettings, .keyboardShortcuts: EmptyView()
@@ -1299,6 +1301,9 @@
         private func showLibrary(_ item: Library) {
             afterClosingSidebar {
                 downloadKeyboardDismissalBlocked = false
+                mediaOpeningDocument =
+                    item == .media
+                    ? MobileMediaLibrary.OpeningDocument(tab: store.selectedTab, page: store.selectedPage) : nil
                 library = item
             }
         }
