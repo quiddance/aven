@@ -1075,6 +1075,105 @@ final class WorkspaceParityTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testLargeTypeRegularTabTitlesRetainSelection() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires the iPad sidebar dock.")
+        let (app, north, south) = try launchLongTitleWorkspace(nestedPins: false)
+        try XCTSkipUnless(!app.buttons["Close Sidebar"].exists, "Use a regular-width iPad window.")
+        revealLongTitleRows(in: app, first: north, second: south)
+        XCTAssertLessThan(north.frame.minY, south.frame.minY)
+        XCTAssertTrue(north.isSelected)
+        captureLongTitleRows("long-regular-titles", app: app, north: north, south: south)
+
+        north.press(forDuration: 0.9)
+        tap("Move Down", in: app)
+        XCTAssertTrue(waitUntil { south.frame.minY < north.frame.minY })
+        XCTAssertTrue(north.isSelected)
+        XCTAssertFalse(south.isSelected)
+        captureLongTitleRows("long-regular-titles-reordered", app: app, north: north, south: south)
+    }
+
+    @MainActor
+    func testLargeTypeNestedPinTitlesCanDrag() throws {
+        let (app, north, south) = try launchLongTitleWorkspace(nestedPins: true)
+        try XCTSkipIf(
+            UIDevice.current.userInterfaceIdiom == .pad && app.buttons["Close Sidebar"].isHittable,
+            "Use a regular-width iPad window for this drag.")
+        XCTAssertTrue(app.buttons["Folder Reviews"].exists)
+        revealLongTitleRows(in: app, first: north, second: south)
+        captureLongTitleRows("long-nested-pin-titles", app: app, north: north, south: south)
+
+        let grip = app.images["Drag \(north.label)"]
+        grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+            forDuration: 0.8, thenDragTo: south.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.90)),
+            withVelocity: .slow, thenHoldForDuration: 0.6
+        )
+        XCTAssertTrue(waitUntil { south.exists && north.exists && south.frame.minY < north.frame.minY })
+        XCTAssertTrue(north.isSelected)
+        captureLongTitleRows("long-nested-pin-titles-reordered", app: app, north: north, south: south)
+    }
+
+    @MainActor
+    private func launchLongTitleWorkspace(nestedPins: Bool) throws -> (XCUIApplication, XCUIElement, XCUIElement) {
+        try XCTSkipUnless(
+            UIApplication.shared.preferredContentSizeCategory == .accessibilityExtraExtraExtraLarge,
+            "Set the simulator system text size to Accessibility XXXL for this check.")
+        let titles = ["Field review release — NORTH", "Field review release — SOUTH"]
+        var seed = fixtureWorkspace(tabCount: titles.count)
+        var preferences = BrowserPreferences()
+        preferences.contentBlocking.blockAds = false
+        preferences.contentBlocking.blockTrackers = false
+        seed.preferences = preferences
+        let folder = AvenFolder(name: "Reviews")
+        if nestedPins { seed.spaces[0].folders = [folder] }
+        for (index, title) in titles.enumerated() {
+            seed.spaces[0].tabs[index].customTitle = title
+            seed.spaces[0].tabs[index].pinned = nestedPins
+            if nestedPins { seed.spaces[0].tabs[index].folderID = folder.id }
+        }
+        seed.spaces[0].selectedTabID = seed.spaces[0].tabs[0].id
+        let app = launch(seed)
+        showSidebar(app)
+        return (app, app.buttons[titles[0]], app.buttons[titles[1]])
+    }
+
+    @MainActor
+    private func revealLongTitleRows(in app: XCUIApplication, first: XCUIElement, second: XCUIElement) {
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        let list = app.scrollViews.containing(.button, identifier: first.label).firstMatch
+        let viewport = list.frame
+        for _ in 0..<4 {
+            if second.exists, first.frame.minY >= viewport.minY, second.frame.maxY <= viewport.maxY { return }
+            let desired = first.frame.minY - viewport.minY - 4
+            let fraction = min(max(desired / viewport.height, -0.65), 0.65)
+            let start = fraction > 0 ? 0.8 : 0.2
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: start)).press(
+                forDuration: 0.05,
+                thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: start - fraction)),
+                withVelocity: .slow, thenHoldForDuration: 0.15
+            )
+        }
+    }
+
+    @MainActor
+    private func captureLongTitleRows(
+        _ label: String, app: XCUIApplication, north: XCUIElement, south: XCUIElement
+    ) {
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = label
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCTAssertTrue(north.isHittable)
+        XCTAssertTrue(south.isHittable)
+        for row in [north, south] {
+            let grip = app.images["Drag \(row.label)"]
+            XCTAssertTrue(grip.isHittable)
+            XCTAssertGreaterThanOrEqual(grip.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(grip.frame.height, 44)
+            XCTAssertGreaterThan(row.frame.height, grip.frame.height * 2)
+        }
+    }
+
     private func fixtureWorkspace(tabCount: Int) -> Workspace {
         var workspace = Workspace()
         let url = URL(string: "http://127.0.0.1:8769/second.html")!

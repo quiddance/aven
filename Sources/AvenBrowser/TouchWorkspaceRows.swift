@@ -271,16 +271,26 @@
                     actions.selectTab(tab.id)
                 } label: {
                     HStack(spacing: 10) {
-                        tabIcon(tab).frame(width: 24)
+                        tabIcon(tab)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .frame(width: 24)
                         if tab.isAwayFromPinnedURL {
                             Text("/").foregroundStyle(.tertiary).accessibilityHidden(true)
                         }
-                        Text(tab.displayTitle).lineLimit(1)
+                        Text(tab.displayTitle)
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            .truncationMode(typeSize.isAccessibilitySize ? .head : .tail)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
                         Spacer(minLength: 0)
                     }
-                    .padding(.leading, 12).frame(minHeight: 44).contentShape(Rectangle())
+                    .padding(.leading, 12)
+                    .padding(.vertical, typeSize.isAccessibilitySize ? 6 : 0)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(tab.displayTitle)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .contextMenu { tabMenu(tab) }
                 .accessibilityActions { reorderActions(tab) }
