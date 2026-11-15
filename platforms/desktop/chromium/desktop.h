@@ -33,6 +33,7 @@ class NavigationThrottleRegistry;
 namespace aven {
 
 class DesktopDownloadIndex;
+class DesktopParts;
 
 enum class Command {
   kNewTab,
@@ -81,6 +82,7 @@ struct EssentialTab {
   base::WeakPtr<content::WebContents> page;
   std::u16string title;
   std::u16string icon;
+  bool in_other_window = false;
 };
 
 enum class SidebarPinAction { kReset, kCloseUnloaded };
@@ -98,6 +100,7 @@ struct SidebarEntry {
   std::u16string icon;
   bool collapsed = false;
   std::optional<SidebarPinAction> pin_action = std::nullopt;
+  bool in_other_window = false;
 };
 
 struct SidebarDisplay {
@@ -166,6 +169,10 @@ class Desktop : public content::WebContentsDelegate {
   CommandSubmission SubmitCommand(std::optional<size_t> row,
                                   bool provider_only);
   bool Submit(const GURL& url, bool new_tab);
+  bool CanOpenRegularWindow() const;
+  void OpenRegularWindow();
+  bool IsRegularChild() const;
+  bool HandleRegularChildOnPrimaryClose();
   void Select(size_t index);
   void SelectSidebarPage(base::WeakPtr<content::WebContents> page);
   bool CanReorderOrdinarySidebarTab(content::WebContents* page) const;
@@ -186,6 +193,7 @@ class Desktop : public content::WebContentsDelegate {
   void SelectSpace(std::string id, bool focus_page);
   bool HandleSpaceShortcut(int key, bool control, bool alt);
   void CloseTab(size_t index);
+  bool CanCloseSidebarTab(content::WebContents* page) const;
   void CloseSidebarPage(base::WeakPtr<content::WebContents> page);
   void RunSidebarPinAction(base::WeakPtr<content::WebContents> page,
                            const std::string& expected_space,
@@ -208,6 +216,8 @@ class Desktop : public content::WebContentsDelegate {
   virtual void Update() = 0;
   virtual void OpenCommandBar(bool new_tab) = 0;
   virtual void CloseWindow() = 0;
+  virtual void ActivateRegularWindow();
+  virtual void ParkRegularWindow();
   virtual bool HandlePlatformShortcut(int key, bool shift);
   virtual bool IsCommandBarOpen() const = 0;
   virtual bool CanFocusAfterSpaceSwitch() const;
@@ -224,16 +234,25 @@ class Desktop : public content::WebContentsDelegate {
     return closing_ && !unloading_ && checking_page_ == page;
   }
   bool IsPendingTabCloseCheck(content::WebContents* page) const;
+  Desktop* FindPendingBeforeUnloadWindow(content::WebContents* page);
 
  private:
+  friend class DesktopParts;
+
   class TabState;
   class SwiftWorkspace;
   class FindSession;
   class CommandSession;
+  struct RegularWindow;
   struct ProfileReplacement;
   struct WorkspaceSpace;
   using WorkspaceReady = base::OnceCallback<void(std::string)>;
 
+  bool OpenRegularWorkspace(Desktop& primary);
+  bool OwnsTab(std::string_view id) const;
+  bool TabInOtherWindow(std::string_view id) const;
+  void NotifyOtherWindowOfWorkspaceChange();
+  void RefreshAfterChildClose();
   std::optional<std::vector<std::string>> PendingProfiles(
       const WorkspaceSpace& space) const;
   void LoadWorkspaceProfiles(std::vector<std::string> pending,
@@ -316,6 +335,8 @@ class Desktop : public content::WebContentsDelegate {
       const input::NativeWebKeyboardEvent&) override;
 
   raw_ptr<Profile> profile_;
+  raw_ptr<DesktopParts> parts_ = nullptr;
+  raw_ptr<Desktop> primary_ = nullptr;
   struct LoadedContext {
     raw_ptr<Profile> profile;
     std::unique_ptr<ScopedProfileKeepAlive> keep_alive;
@@ -324,7 +345,9 @@ class Desktop : public content::WebContentsDelegate {
   std::unique_ptr<DesktopDownloadIndex> download_index_;
   std::string active_space_id_;
   std::string space_profile_id_;
-  std::unique_ptr<SwiftWorkspace> swift_workspace_;
+  std::unique_ptr<SwiftWorkspace> owned_swift_workspace_;
+  raw_ptr<SwiftWorkspace> swift_workspace_ = nullptr;
+  std::unique_ptr<RegularWindow> regular_window_;
   std::unique_ptr<CommandSession> command_;
   std::unique_ptr<FindSession> find_;
   std::u16string find_query_;

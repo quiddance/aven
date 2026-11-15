@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -131,6 +132,7 @@ constexpr int kEditSpaceButtonWidth = 86;
 
 enum AppMenuItem {
   kMenuNewTab = 1,
+  kMenuNewWindow,
   kMenuCloseWindow,
   kMenuSpaces,
   kMenuTabs,
@@ -192,6 +194,14 @@ bool KeepNativeBackdrop(views::View* view) {
 SkColor SidebarHighlight(const ui::ColorProvider& colors, double opacity) {
   return SkColorSetA(colors.GetColor(ui::kColorSysOnSurface),
                      static_cast<SkAlpha>(std::lround(opacity * 255)));
+}
+
+std::u16string UnavailableTabLabel(std::u16string_view title,
+                                   bool in_other_window) {
+  std::u16string label(title.empty() ? u"New Tab" : title);
+  label += in_other_window ? u" · In another window"
+                           : u" · Unavailable in this window";
+  return label;
 }
 
 void SetSidebarForeground(views::MdTextButton* button, ui::ColorId foreground) {
@@ -470,9 +480,11 @@ class Surface final : public views::View,
                            bool real_movement);
   void StopSidebarTracking();
   void ResetSidebarReveal();
+  void SetParked(bool parked);
+  void RestoreBrowsingFocus();
   bool SidebarOwnsPointer(gfx::Point widget_point) const;
   int TitleHitTest(const gfx::Point& point) const;
-  void Dismiss();
+  void Dismiss(bool restore_focus = true);
   void Layout(PassKey) override;
   void OnThemeChanged() override;
   gfx::Size GetMinimumSize() const override {
@@ -518,7 +530,6 @@ class Surface final : public views::View,
   void WebContentsDestroyed() override;
   void BlockPageEvents();
   void SetBrowsingModal(bool modal);
-  void RestoreBrowsingFocus();
   void OpenSpaceEditor();
   void SpaceEditorChanged();
   bool SaveSpaceEditor();
@@ -664,6 +675,7 @@ class Surface final : public views::View,
       bool folder_tab);
   std::vector<SidebarRow> tab_rows_;
   std::map<std::string, raw_ptr<views::MdTextButton>> folder_rows_;
+  std::map<std::string, raw_ptr<views::MdTextButton>> unavailable_rows_;
   Destination destination_;
   desktop::AvenStore store_;
   base::OneShotTimer sidebar_hover_timer_;
@@ -785,7 +797,7 @@ class LinuxWindow final : public Desktop,
   }
 
   bool Show() override {
-    delegate_.SetTitle(u"Aven");
+    delegate_.SetTitle(IsRegularChild() ? u"Aven — New Window" : u"Aven");
     delegate_.SetHasWindowSizeControls(true);
     surface_ =
         delegate_.SetContentsView(std::make_unique<Surface>(*this, profile_));
@@ -794,9 +806,10 @@ class LinuxWindow final : public Desktop,
         views::Widget::InitParams::CLIENT_OWNS_WIDGET);
     gfx::Size size(appearance::kInitialWindowWidth,
                    appearance::kInitialWindowHeight);
-    restore_logical_size_ = !ui::OzonePlatform::GetInstance()
-                                 ->GetPlatformProperties()
-                                 .supports_global_screen_coordinates;
+    restore_logical_size_ =
+        !IsRegularChild() && !ui::OzonePlatform::GetInstance()
+                                  ->GetPlatformProperties()
+                                  .supports_global_screen_coordinates;
     if (restore_logical_size_) {
       if (auto saved = GetPrimaryWindowSize()) {
         const auto* screen = display::Screen::Get();
@@ -822,23 +835,28 @@ class LinuxWindow final : public Desktop,
     }
     native->AddPreTargetHandler(this);
     surface_->UpdateSpaceBackdrop();
+    if (IsRegularChild())
+      surface_->UpdateSpacePicker();
     widget_->Show();
-    SetChromeBeforeUnloadParentResolver(base::BindRepeating(
-        [](base::WeakPtr<LinuxWindow> owner,
-           content::WebContents* page) -> aura::Window* {
-          if (!owner || !page || page->GetDelegate() != owner.get() ||
-              (!owner->IsPendingWindowCloseCheck(page) &&
-               !owner->IsPendingTabCloseCheck(page)) ||
-              !owner->surface_ || owner->widget_->IsClosed() ||
-              !owner->widget_->IsVisible()) {
-            return nullptr;
-          }
-          auto* native = owner->widget_->GetNativeWindow();
-          return native && native->GetRootWindow() && native->IsVisible()
-                     ? native
-                     : nullptr;
-        },
-        weak_factory_.GetWeakPtr()));
+    if (!IsRegularChild()) {
+      SetChromeBeforeUnloadParentResolver(base::BindRepeating(
+          [](base::WeakPtr<LinuxWindow> primary,
+             content::WebContents* page) -> aura::Window* {
+            if (!primary)
+              return nullptr;
+            auto* owner = static_cast<LinuxWindow*>(
+                primary->FindPendingBeforeUnloadWindow(page));
+            if (!owner || !owner->surface_ || !owner->widget_ ||
+                owner->widget_->IsClosed() || !owner->widget_->IsVisible()) {
+              return nullptr;
+            }
+            auto* native = owner->widget_->GetNativeWindow();
+            return native && native->GetRootWindow() && native->IsVisible()
+                       ? native
+                       : nullptr;
+          },
+          weak_factory_.GetWeakPtr()));
+    }
     Update();
     return true;
   }
@@ -855,6 +873,7 @@ class LinuxWindow final : public Desktop,
       if (window_->surface_)
         window_->surface_->DismissPageActions(false);
       if ((window_->surface_ && !window_->surface_->CloseSpaceEditor(false)) ||
+          window_->HandleRegularChildOnPrimaryClose() ||
           !window_->RequestClose()) {
         return false;
       }
@@ -902,6 +921,28 @@ class LinuxWindow final : public Desktop,
 
   void CloseWindow() override { widget_->Close(); }
 
+  void ActivateRegularWindow() override {
+    if (!surface_ || widget_->IsClosed())
+      return;
+    if (std::exchange(parked_, false)) {
+      restore_parked_focus_ = true;
+      surface_->SetParked(false);
+      widget_->Show();
+    }
+    if (widget_->IsMinimized())
+      widget_->Restore();
+    widget_->Activate();
+  }
+
+  void ParkRegularWindow() override {
+    if (!surface_ || widget_->IsClosed() || parked_)
+      return;
+    parked_ = true;
+    restore_parked_focus_ = false;
+    surface_->SetParked(true);
+    widget_->Hide();
+  }
+
   void RememberNormalSize(const gfx::Rect& bounds) {
     if (restore_logical_size_ && widget_->IsVisible() &&
         !widget_->IsMaximized() && !widget_->IsMinimized() &&
@@ -911,6 +952,8 @@ class LinuxWindow final : public Desktop,
   }
 
   void SaveApprovedWindowSize() {
+    if (IsRegularChild())
+      return;
     RememberNormalSize(widget_->GetWindowBoundsInScreen());
     if (normal_size_)
       SavePrimaryWindowSize(*normal_size_);
@@ -940,6 +983,10 @@ class LinuxWindow final : public Desktop,
 
   bool IsCommandBarOpen() const override {
     return surface_ && surface_->IsCommandBarOpen();
+  }
+
+  bool CanFocusAfterSpaceSwitch() const override {
+    return surface_ && widget_->IsActive();
   }
 
   bool PrepareSpaceSwitch() override {
@@ -983,6 +1030,8 @@ class LinuxWindow final : public Desktop,
     if (!surface_)
       return;
     if (active) {
+      if (std::exchange(restore_parked_focus_, false))
+        surface_->RestoreBrowsingFocus();
       surface_->RestoreInspectorFocus();
     } else {
       surface_->DismissPageActions(false);
@@ -1041,6 +1090,8 @@ class LinuxWindow final : public Desktop,
   std::unique_ptr<views::Widget> widget_;
   raw_ptr<Surface> surface_ = nullptr;
   std::unique_ptr<aura::ScopedWindowTargeter> sidebar_targeter_;
+  bool parked_ = false;
+  bool restore_parked_focus_ = false;
   bool restore_logical_size_ = false;
   std::optional<gfx::Size> normal_size_;
   base::WeakPtrFactory<LinuxWindow> weak_factory_{this};
@@ -1305,7 +1356,7 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
 
   // Keep these layered siblings above browsing_'s embedded Aura WebView.
   scrim_ = AddChildView(std::make_unique<Scrim>(
-      base::BindRepeating(&Surface::Dismiss, base::Unretained(this))));
+      base::BindRepeating(&Surface::Dismiss, base::Unretained(this), true)));
   page_actions_scrim_ = AddChildView(
       std::make_unique<Scrim>(base::BindRepeating(&Surface::DismissPageActions,
                                                   base::Unretained(this), true),
@@ -1385,6 +1436,8 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
 
   for (auto key : {ui::VKEY_T, ui::VKEY_L, ui::VKEY_W, ui::VKEY_R})
     AddAccelerator(ui::Accelerator(key, ui::EF_CONTROL_DOWN));
+  if (window_->CanOpenRegularWindow())
+    AddAccelerator(ui::Accelerator(ui::VKEY_N, ui::EF_CONTROL_DOWN));
   AddAccelerator(ui::Accelerator(ui::VKEY_F12, ui::EF_NONE));
   AddAccelerator(ui::Accelerator(ui::VKEY_F, ui::EF_CONTROL_DOWN));
   AddAccelerator(ui::Accelerator(ui::VKEY_G, ui::EF_CONTROL_DOWN));
@@ -1463,6 +1516,8 @@ void Surface::ShowAppMenu(const ui::Event& event) {
   menu_tabs_.Clear();
   menu_destinations_.clear();
   app_menu_model_.AddItem(kMenuNewTab, u"New Tab");
+  if (window_->CanOpenRegularWindow())
+    app_menu_model_.AddItem(kMenuNewWindow, u"New Window");
   const auto spaces = window_->Spaces();
   const auto tabs = window_->tabs();
   const auto add = [&](ui::SimpleMenuModel& menu, std::u16string title,
@@ -1545,6 +1600,9 @@ void Surface::ExecuteCommand(int command_id, int event_flags) {
   if (command_id == kMenuNewTab) {
     action = base::BindRepeating(&Desktop::Run, base::Unretained(&*window_),
                                  Command::kNewTab);
+  } else if (command_id == kMenuNewWindow) {
+    action = base::BindRepeating(&Desktop::OpenRegularWindow,
+                                 base::Unretained(&*window_));
   } else if (command_id == kMenuCloseWindow) {
     action = base::BindRepeating(
         [](Surface* surface) { surface->GetWidget()->Close(); },
@@ -1568,6 +1626,8 @@ void Surface::ExecuteCommand(int command_id, int event_flags) {
 }
 
 bool Surface::IsCommandIdEnabled(int command_id) const {
+  if (command_id == kMenuNewWindow)
+    return window_->CanOpenRegularWindow();
   return (command_id != kMenuMoveTabUp && command_id != kMenuMoveTabDown) ||
          NeighborForReorder(tab_reorder_menu_source_.get(),
                             command_id == kMenuMoveTabDown)
@@ -1583,9 +1643,10 @@ bool Surface::IsCommandIdChecked(int command_id) const {
 
 bool Surface::GetAcceleratorForCommandId(int command_id,
                                          ui::Accelerator* accelerator) const {
-  if (command_id != kMenuNewTab)
+  if (command_id != kMenuNewTab && command_id != kMenuNewWindow)
     return false;
-  *accelerator = ui::Accelerator(ui::VKEY_T, ui::EF_CONTROL_DOWN);
+  *accelerator = ui::Accelerator(
+      command_id == kMenuNewTab ? ui::VKEY_T : ui::VKEY_N, ui::EF_CONTROL_DOWN);
   return true;
 }
 
@@ -1742,19 +1803,27 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
   const auto sidebar = window_->Sidebar();
   UpdateEssentials(sidebar.essentials);
   using Kind = SidebarEntry::Kind;
+  const bool child = window_->IsRegularChild();
   const bool ordered =
       complete_split_projection && !sidebar.space_id.empty() &&
       std::ranges::find(sidebar.entries, Kind::kNewTab, &SidebarEntry::kind) !=
           sidebar.entries.end() &&
-      std::ranges::all_of(
-          sidebar.entries,
-          [](const auto& row) { return !row.IsTab() || row.page; }) &&
+      std::ranges::all_of(sidebar.entries,
+                          [child](const auto& row) {
+                            return !row.IsTab() || row.page ||
+                                   row.in_other_window || child;
+                          }) &&
       std::ranges::all_of(groups, [&](const auto& group) {
         return std::ranges::any_of(sidebar.entries, [&](const auto& row) {
           return row.kind == Kind::kTab && row.page.get() == group.anchor;
         });
       });
-  const auto reorder_space = ordered ? sidebar.space_id : std::string();
+  const bool all_tab_rows_local = std::ranges::none_of(
+      sidebar.entries,
+      [](const auto& row) { return row.IsTab() && !row.page; });
+  const auto reorder_space = ordered && !child && all_tab_rows_local
+                                 ? sidebar.space_id
+                                 : std::string();
   if (tab_reorder_space_ != reorder_space) {
     CancelTabReorder();
     tab_reorder_space_ = reorder_space;
@@ -1762,11 +1831,31 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
   }
   auto existing = std::move(tab_rows_);
   auto existing_folders = std::move(folder_rows_);
+  auto existing_unavailable = std::move(unavailable_rows_);
   tab_rows_.clear();
   folder_rows_.clear();
+  unavailable_rows_.clear();
   tab_rows_.reserve(tabs.size());
   size_t position =
       1;  // The Essentials grid stays at the start of the viewport.
+  const auto append_unavailable = [&](const SidebarEntry& entry) {
+    auto previous = existing_unavailable.extract(entry.id);
+    auto* row =
+        previous.empty()
+            ? rows_->AddChildView(std::make_unique<views::MdTextButton>())
+            : previous.mapped().get();
+    unavailable_rows_.emplace(entry.id, row);
+    const auto label = UnavailableTabLabel(entry.title, entry.in_other_window);
+    row->SetText(label);
+    row->SetTooltipText(label);
+    row->GetViewAccessibility().SetName(label);
+    row->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    row->SetElideBehavior(gfx::ELIDE_TAIL);
+    row->SetPreferredSize(gfx::Size(1, appearance::kTabRowHeight));
+    row->SetStyle(ui::ButtonStyle::kText);
+    row->SetEnabled(false);
+    rows_->ReorderChildView(row, position++);
+  };
   const auto append_tab = [&](content::WebContents* anchor,
                               const SidebarEntry* entry) {
     const auto found = member_groups.find(anchor);
@@ -1799,7 +1888,8 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
       const bool pin =
           !group && entry && (entry->kind == Kind::kPin || folder_tab);
       segment.select->SetReorderAvailable(
-          !group && entry && entry->kind == Kind::kTab &&
+          !reorder_space.empty() && !group && entry &&
+          entry->kind == Kind::kTab &&
           window_->CanReorderOrdinarySidebarTab(page));
       auto title =
           pin && !entry->title.empty() ? entry->title : page->GetTitle();
@@ -1840,7 +1930,8 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
       const bool close_unloaded =
           pin_action == SidebarPinAction::kCloseUnloaded;
       segment.close->SetText(close_unloaded ? u"−" : u"×");
-      segment.close->SetEnabled(!pin || pin_action.has_value());
+      segment.close->SetEnabled(window_->CanCloseSidebarTab(page) &&
+                                (!pin || pin_action.has_value()));
       std::u16string close_name = u"Close " + name;
       if (pin_action == SidebarPinAction::kReset)
         close_name = u"Reset Pin " + name;
@@ -1853,6 +1944,7 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
     }
   };
   pins_header_->SetVisible(ordered);
+  pins_header_->SetEnabled(!child);
   pins_divider_->SetVisible(
       ordered &&
       std::ranges::find(sidebar.entries, Kind::kDivider, &SidebarEntry::kind) !=
@@ -1870,7 +1962,10 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
         case Kind::kPin:
         case Kind::kFolderTab:
         case Kind::kTab:
-          append_tab(entry.page.get(), &entry);
+          if (entry.page)
+            append_tab(entry.page.get(), &entry);
+          else
+            append_unavailable(entry);
           break;
         case Kind::kFolder: {
           auto previous = existing_folders.extract(entry.id);
@@ -1887,6 +1982,7 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
                         entry.icon.empty() ? entry.title
                                            : entry.icon + u"  " + entry.title,
                         u"Folder " + entry.title, entry.collapsed);
+          folder->SetEnabled(!child);
           rows_->ReorderChildView(folder, position++);
           break;
         }
@@ -1922,6 +2018,10 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
     auto retired = rows_->RemoveChildViewT(folder.get());
     folder = nullptr;
   }
+  for (auto& [id, row] : existing_unavailable) {
+    auto retired = rows_->RemoveChildViewT(row.get());
+    row = nullptr;
+  }
   if (tab_reorder_drag_ && !ReorderRow(tab_reorder_drag_->source.get()))
     CancelTabReorder();
   UpdateSidebarPaint();
@@ -1938,6 +2038,23 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
 void Surface::CancelSidebarDrag() {
   divider_->CancelDrag();
   CancelTabReorder();
+}
+
+void Surface::SetParked(bool parked) {
+  if (parked) {
+    if (app_menu_runner_ && app_menu_runner_->IsRunning())
+      app_menu_runner_->Cancel();
+    if (tab_reorder_menu_runner_ && tab_reorder_menu_runner_->IsRunning())
+      tab_reorder_menu_runner_->Cancel();
+    DismissPageActions(false);
+    Dismiss(false);
+    window_->DismissFind(false);
+    CancelSidebarDrag();
+    ResetSidebarReveal();
+    StopSidebarTracking();
+  }
+  SetBrowsingModal(parked);
+  SetVisible(!parked);
 }
 
 const Surface::SidebarRow* Surface::ReorderRow(
@@ -2246,7 +2363,8 @@ void Surface::UpdateEssentials(const std::vector<EssentialTab>& essentials) {
     const auto& essential = essentials[index];
     auto* tile =
         static_cast<views::MdTextButton*>(essentials_->children()[index].get());
-    const bool selected = essential.page.get() == window_->active();
+    const bool selected =
+        essential.page && essential.page.get() == window_->active();
     const std::u16string title =
         essential.title.empty() ? u"New Tab" : essential.title;
     tile->SetBgColorIdOverride(selected ? ui::kColorSysTonalContainer
@@ -2268,8 +2386,12 @@ void Surface::UpdateEssentials(const std::vector<EssentialTab>& essentials) {
       tile->SetImageModel(views::Button::STATE_NORMAL, std::nullopt);
       tile->SetImageModel(views::Button::STATE_DISABLED, std::nullopt);
     }
-    tile->SetTooltipText(title);
-    tile->GetViewAccessibility().SetName(title);
+    const auto label =
+        essential.page ? title
+                       : UnavailableTabLabel(title, essential.in_other_window);
+    tile->SetEnabled(!!essential.page);
+    tile->SetTooltipText(label);
+    tile->GetViewAccessibility().SetName(label);
     tile->GetViewAccessibility().SetIsSelected(selected);
   }
 }
@@ -2619,6 +2741,11 @@ void Surface::ResizeSidebar(int delta) {
 }
 
 bool Surface::HandlePlatformShortcut(int key, bool shift) {
+  if (key == ui::VKEY_N && !shift && window_->CanOpenRegularWindow()) {
+    if (!HasModalOverlay())
+      window_->OpenRegularWindow();
+    return true;
+  }
   if (key != ui::VKEY_S)
     return false;
   if (space_editor_)
@@ -2626,8 +2753,9 @@ bool Surface::HandlePlatformShortcut(int key, bool shift) {
   const bool right =
       store_.sidebar_position() == desktop::SidebarPosition::kLeft;
   const bool saved =
-      shift ? window_->SetSidebarOnRight(right)
-            : window_->SetSidebarVisible(!store_.sidebar_visible());
+      window_->IsRegularChild() ||
+      (shift ? window_->SetSidebarOnRight(right)
+             : window_->SetSidebarVisible(!store_.sidebar_visible()));
   if (!saved)
     return true;
   CancelSidebarDrag();
@@ -2776,7 +2904,7 @@ void Surface::OpenCommandBar(bool new_tab) {
   input_->SelectAll(false);
 }
 
-void Surface::Dismiss() {
+void Surface::Dismiss(bool restore_focus) {
   if (!command_open_)
     return;
   command_open_ = false;
@@ -2790,7 +2918,8 @@ void Surface::Dismiss() {
   scrim_->SetCanProcessEventsWithinSubtree(false);
   SetBrowsingModal(false);
   AnimateCommandBar();
-  RestoreBrowsingFocus();
+  if (restore_focus)
+    RestoreBrowsingFocus();
 }
 
 void Surface::SetBrowsingModal(bool modal) {
@@ -3262,6 +3391,7 @@ bool Surface::AcceleratorPressed(const ui::Accelerator& accelerator) {
       else
         window_->Run(Command::kCloseTab);
       return true;
+    case ui::VKEY_N:
     case ui::VKEY_S:
       return HandlePlatformShortcut(accelerator.key_code(),
                                     accelerator.IsShiftDown());
