@@ -3,7 +3,14 @@
 
 namespace aven {
 
-enum class PageAction { kOpen, kDismiss, kZoomOut, kResetZoom, kZoomIn };
+enum class PageAction {
+  kOpen,
+  kDismiss,
+  kZoomOut,
+  kResetZoom,
+  kZoomIn,
+  kDevTools,
+};
 
 struct PageActionDisplay {
   const wchar_t* origin;
@@ -26,6 +33,10 @@ struct PageActionsApi {
 
 using GetPageActionsApi = const PageActionsApi* (*)();
 inline constexpr char kGetPageActionsApiSymbol[] = "AvenGetPageActionsApi1";
+
+using SetPageActionDevTools = void (*)(bool available);
+inline constexpr char kSetPageActionDevToolsSymbol[] =
+    "AvenSetPageActionDevTools1";
 
 }  // namespace aven
 

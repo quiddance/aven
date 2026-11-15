@@ -687,6 +687,11 @@ class AvenWindow {
       view_->UpdatePageActions(display);
   }
 
+  void SetPageActionDevTools(bool available) {
+    if (view_)
+      view_->SetPageActionDevTools(available);
+  }
+
   bool OpenPageActions() {
     return Windowed() && view_ && !settings_.open() && view_->OpenPageActions();
   }
@@ -1951,6 +1956,12 @@ extern "C" __declspec(dllexport) void AvenBindShowTabInWindow(
 extern "C" __declspec(dllexport) const aven::PageActionsApi*
 AvenGetPageActionsApi1() {
   return &aven::page_actions_api;
+}
+
+extern "C" __declspec(dllexport) void AvenSetPageActionDevTools1(
+    bool available) {
+  if (aven::window)
+    aven::window->SetPageActionDevTools(available);
 }
 
 extern "C" __declspec(dllexport) const aven::GlanceApi* AvenGetGlanceApi1() {

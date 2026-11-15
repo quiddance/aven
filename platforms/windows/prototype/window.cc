@@ -159,7 +159,8 @@ class BrowserShell : public CefClient,
                const aven::RegularChildApi* regular_child_api,
                const aven::RegularChildIslandApi* regular_child_island,
                aven::BindShowTabInWindow bind_show_tab_in_window,
-               const aven::PageActionsApi* page_actions_api)
+               const aven::PageActionsApi* page_actions_api,
+               aven::SetPageActionDevTools set_page_action_devtools)
       : ui_(ui),
         workspace_(std::move(workspace)),
         data_root_(std::move(profile_root)),
@@ -179,7 +180,8 @@ class BrowserShell : public CefClient,
         regular_child_api_(regular_child_api),
         regular_child_island_(regular_child_island),
         bind_show_tab_in_window_(bind_show_tab_in_window),
-        page_actions_api_(page_actions_api) {}
+        page_actions_api_(page_actions_api),
+        set_page_action_devtools_(set_page_action_devtools) {}
 #else
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
 #endif
@@ -2164,6 +2166,18 @@ class BrowserShell : public CefClient,
     UpdatePageActions();
   }
 
+  bool CanOpenPageDevTools(CefRefPtr<CefBrowser> browser,
+                           const Tab& tab) const {
+    const auto expected = profiles_.Find(tab.identity.profile);
+    const auto actual = browser->GetHost()->GetRequestContext();
+    if (!expected || !actual || !expected->IsSame(actual))
+      return false;
+    const auto availability = actual->GetPreference("devtools.availability");
+    // Chromium still enforces URL-specific and other detailed policies.
+    return !availability || (availability->GetType() == VTYPE_INT &&
+                             availability->GetInt() != 2);
+  }
+
   void UpdatePageActions() {
     if (!page_actions_api_ || !window_)
       return;
@@ -2198,6 +2212,8 @@ class BrowserShell : public CefClient,
         origin.c_str(), security.c_str(), percent, insecure != 0,
         facts->can_zoom_out, facts->can_zoom_in};
     page_actions_api_->update(&display);
+    if (set_page_action_devtools_)
+      set_page_action_devtools_(CanOpenPageDevTools(browser, *tab));
   }
 
   void DismissPageActions(bool restore_focus) {
@@ -2212,6 +2228,25 @@ class BrowserShell : public CefClient,
       page_actions_api_->close();
     if (was_open && restore_focus && same && GetForegroundWindow() == window_)
       FocusPage();
+  }
+
+  void OpenPageDevTools(HWND owner,
+                        CefRefPtr<CefBrowser> browser,
+                        uint64_t generation,
+                        const std::string& frame,
+                        const std::string& url,
+                        const std::string& profile) {
+    const auto current = Current();
+    const auto* tab = current ? Find(current) : nullptr;
+    if (!owner || owner != window_ ||
+        GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) != owner || !tab ||
+        !current->IsSame(browser) || tab->document_generation != generation ||
+        tab->document_frame != frame || tab->document_url != url ||
+        tab->identity.profile != profile || !PageFacts(current, tab) ||
+        !CanOpenPageDevTools(current, *tab)) {
+      return;
+    }
+    Run(Action::kDevTools, 0);
   }
 
   void RunPageAction(aven::PageAction action) {
@@ -2239,6 +2274,17 @@ class BrowserShell : public CefClient,
         page_actions_browser_ != browser->GetIdentifier() ||
         page_actions_generation_ != tab->document_generation) {
       DismissPageActions(false);
+      return;
+    }
+    if (action == aven::PageAction::kDevTools) {
+      if (!set_page_action_devtools_ || !CanOpenPageDevTools(browser, *tab))
+        return;
+      auto task = base::BindOnce(
+          &BrowserShell::OpenPageDevTools, CefRefPtr<BrowserShell>(this),
+          window_, browser, tab->document_generation, tab->document_frame,
+          tab->document_url, tab->identity.profile);
+      DismissPageActions(true);
+      CefPostTask(TID_UI, std::move(task));
       return;
     }
     const auto command = action == aven::PageAction::kZoomOut ? CEF_ZOOM_COMMAND_OUT
@@ -4004,6 +4050,7 @@ class BrowserShell : public CefClient,
   const aven::RegularChildIslandApi* regular_child_island_;
   const aven::BindShowTabInWindow bind_show_tab_in_window_;
   const aven::PageActionsApi* page_actions_api_;
+  const aven::SetPageActionDevTools set_page_action_devtools_;
   int page_actions_browser_ = 0;
   uint64_t page_actions_generation_ = 0;
   CefRefPtr<aven::windows::RegularChild> regular_child_;
@@ -4192,7 +4239,9 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       get_regular_child_island ? get_regular_child_island() : nullptr,
       reinterpret_cast<aven::BindShowTabInWindow>(
           GetProcAddress(winui, aven::kBindShowTabInWindowSymbol)),
-      get_page_actions ? get_page_actions() : nullptr);
+      get_page_actions ? get_page_actions() : nullptr,
+      reinterpret_cast<aven::SetPageActionDevTools>(
+          GetProcAddress(winui, aven::kSetPageActionDevToolsSymbol)));
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif

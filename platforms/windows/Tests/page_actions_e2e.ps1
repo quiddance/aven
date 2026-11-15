@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$WindowCapture,
     [switch]$KeyboardReset,
     [switch]$TestOwnerActivation,
+    [switch]$TestDevTools,
     [switch]$RequirePrimaryIsland,
     [string]$OutputRoot = (Join-Path $PSScriptRoot '..\..\..\.local\windows-e2e')
 )
@@ -231,8 +232,9 @@ public static class PageActionsNative {
             }
         }
     }
-    function Capture([IntPtr]$Target,[string]$Phase,[int]$Marker = -1) {
-        if (!(OwnsProcess $Target) -or [PageActionsNative]::GetAncestor($Target,3) -ne $main) {
+    function Capture([IntPtr]$Target,[string]$Phase,[int]$Marker = -1,[switch]$DevTools) {
+        if (!(OwnsProcess $Target) -or ($DevTools -and [PageActionsNative]::Title($Target) -cnotmatch '^DevTools\b') -or
+            (!$DevTools -and [PageActionsNative]::GetAncestor($Target,3) -ne $main)) {
             throw 'Aven capture target ownership changed.'
         }
         $file = Join-Path $profile "$Phase.bmp"
@@ -362,6 +364,16 @@ public static class PageActionsNative {
         } | Out-Null
         $anchor
     }
+    function Assert-ToolReturn {
+        Wait-Result 'the Aven tool closed and the main browser resumed' {
+            (Owns-Foreground $main) -and (Chromium $main) -eq $mainPage -and
+                !(Element $main 'Zoom In') -and [PageActionsNative]::IsWindowVisible($mainPage)
+        } | Out-Null
+        $field = Wait-Result 'the original live Chromium draft' { Element $mainPage 'Page Actions draft' }
+        if ((Value $field) -cne 'draft survives page zoom' -or $fixture.DocumentRequests -ne 1) {
+            throw 'The Page Action changed the original draft or reloaded the document.'
+        }
+    }
 
     $main = Wait-Result 'main native window' { Find-Window 'Aven' }
     $report.main_class = [PageActionsNative]::ClassName($main)
@@ -425,6 +437,29 @@ public static class PageActionsNative {
         !(Element $main 'Zoom In') -and (Browser-Focus $main $mainPage)
     } | Out-Null
     $report.checks.Add('Escape closed Page Actions and returned native keyboard focus to the original Chromium page.')
+    if ($TestDevTools) {
+        Open-PageActions | Out-Null
+        if (Element $main 'Print' -Invokable) { throw 'The unverified Print action is visible.' }
+        Invoke-Owned $main 'Developer Tools'
+        $inspectedPage = ([uri]$url).Authority + ([uri]$url).AbsolutePath
+        $tools = Wait-Result 'a separate live Chromium DevTools window' {
+            $hwnd = [PageActionsNative]::GetForegroundWindow()
+            if ($hwnd -ne $main -and (OwnsProcess $hwnd) -and
+                [PageActionsNative]::IsWindowVisible($hwnd) -and
+                [PageActionsNative]::Title($hwnd) -ceq "DevTools - $inspectedPage" -and
+                ((Element $hwnd 'Elements') -or (Element $hwnd 'Console'))) { $hwnd }
+        }
+        $report.devtools = @{ hwnd=$tools.ToInt64(); class=[PageActionsNative]::ClassName($tools)
+            title=[PageActionsNative]::Title($tools); closed=$false }
+        Capture $tools 'chromium-devtools' -DevTools
+        Close-Owned $tools
+        Wait-Result 'the exact DevTools window is gone' { ![PageActionsNative]::IsWindowVisible($tools) } | Out-Null
+        $report.devtools.closed = $true
+        Assert-ToolReturn
+        $report.devtools.browser_focus_after_close = Browser-Focus $main $mainPage
+        Capture $main 'page-actions-after-devtools' 0x286ba1
+        $report.checks.Add('Developer Tools opened the real Chromium inspector and closing it retained the original page and draft.')
+    }
     $dpi = [PageActionsNative]::GetDpiForWindow($main)
     $frame = [PageActionsNative]::Frame($main)
     if (!(OwnsProcess $main) -or ![PageActionsNative]::SetWindowPos($main,[IntPtr]::Zero,0,0,
@@ -439,7 +474,9 @@ public static class PageActionsNative {
     $minus = Button 'Zoom Out'
     $plus = Button 'Zoom In'
     $bounds = [PageActionsNative]::Frame($main)
-    foreach ($control in @($anchor,$minus,$plus)) {
+    $controls = @($anchor,$minus,$plus)
+    if ($TestDevTools) { $controls += (Button 'Developer Tools') }
+    foreach ($control in $controls) {
         $box = $control.Current.BoundingRectangle
         if ($box.Left -lt $bounds.left -or $box.Right -gt $bounds.right -or $box.Width -le 0) {
             throw 'Page Actions clipped at the minimum width.'

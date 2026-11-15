@@ -375,6 +375,10 @@ class AvenView {
     page_actions_.Update(display);
   }
 
+  void SetPageActionDevTools(bool available) {
+    page_actions_.SetDevTools(available);
+  }
+
   bool OpenPageActions() {
     if (!CanShowRecentTabs() || recent_tabs_.open() || library_.open())
       return false;

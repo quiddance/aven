@@ -66,6 +66,18 @@ class PageActions {
     header.Children().Append(close);
     body.Children().Append(header);
 
+    devtools_ = style.MakeButton(L"Developer Tools");
+    devtools_.Background(style.address());
+    devtools_.Height(34);
+    devtools_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    devtools_.Content(box_value(L"Developer Tools"));
+    devtools_.Visibility(Visibility::Collapsed);
+    devtools_.Click([this](auto&&, auto&&) {
+      if (open_ && action_)
+        action_(context_, PageAction::kDevTools);
+    });
+    body.Children().Append(devtools_);
+
     Grid zoom;
     zoom.ColumnSpacing(6);
     for (int i = 0; i < 3; ++i)
@@ -143,6 +155,15 @@ class PageActions {
     zoom_[2].IsEnabled(page->can_zoom_in);
     zoom_[1].Content(box_value(hstring(percent)));
     Name(zoom_[1], hstring(L"Reset Zoom, " + percent));
+  }
+
+  void SetDevTools(bool available) {
+    if (open_ && !available &&
+        devtools_.FocusState() != FocusState::Unfocused) {
+      zoom_[1].Focus(FocusState::Programmatic);
+    }
+    devtools_.Visibility(available ? Visibility::Visible
+                                   : Visibility::Collapsed);
   }
 
   bool Open() {
@@ -241,6 +262,7 @@ class PageActions {
   Button anchor_;
   Border panel_;
   TextBlock origin_, security_;
+  Button devtools_{nullptr};
   std::array<Button, 3> zoom_{{nullptr, nullptr, nullptr}};
   Microsoft::UI::Xaml::Controls::Primitives::Popup popup_{nullptr};
   CommandScrim scrim_;
