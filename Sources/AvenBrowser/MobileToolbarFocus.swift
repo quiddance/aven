@@ -2,6 +2,7 @@
     import AvenCore
     import AvenWebKit
     import SwiftUI
+    import UIKit
 
     @MainActor
     final class MobileToolbarFocus: ObservableObject {
@@ -67,6 +68,67 @@
                 }
             case .cancel: finish()
             case .up, .down: break
+            }
+        }
+    }
+
+    struct CompactSidebarKeyReceiver: UIViewRepresentable {
+        var canHandle: (UIWindow) -> Bool
+        var handle: (WebKitBrowserView.ToolbarKey) -> Void
+        var acquisitionFailed: () -> Void
+
+        func makeUIView(context: Context) -> Receiver {
+            let receiver = Receiver(frame: .zero)
+            updateUIView(receiver, context: context)
+            return receiver
+        }
+
+        func updateUIView(_ view: Receiver, context: Context) {
+            view.canHandle = canHandle
+            view.handle = handle
+            view.acquisitionFailed = acquisitionFailed
+        }
+
+        final class Receiver: UIView {
+            var canHandle: ((UIWindow) -> Bool)?
+            var handle: ((WebKitBrowserView.ToolbarKey) -> Void)?
+            var acquisitionFailed: (() -> Void)?
+
+            override var canBecomeFirstResponder: Bool {
+                guard let window else { return false }
+                return canHandle?(window) == true
+            }
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                guard let window, canBecomeFirstResponder, !becomeFirstResponder() else { return }
+                DispatchQueue.main.async { [weak self, weak window] in
+                    guard let self, let window, self.window === window,
+                        canBecomeFirstResponder, !isFirstResponder
+                    else { return }
+                    acquisitionFailed?()
+                }
+            }
+
+            override var keyCommands: [UIKeyCommand]? {
+                guard isFirstResponder, canBecomeFirstResponder else { return super.keyCommands }
+                return [
+                    UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow,
+                    UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "\r", " ", UIKeyCommand.inputEscape,
+                ].map { UIKeyCommand(input: $0, modifierFlags: [], action: #selector(receiveKey)) }
+            }
+
+            @objc private func receiveKey(_ command: UIKeyCommand) {
+                guard isFirstResponder, canBecomeFirstResponder else { return }
+                switch command.input {
+                case UIKeyCommand.inputUpArrow: handle?(.up)
+                case UIKeyCommand.inputDownArrow: handle?(.down)
+                case UIKeyCommand.inputLeftArrow: handle?(.left)
+                case UIKeyCommand.inputRightArrow: handle?(.right)
+                case "\r", " ": handle?(.activate)
+                case UIKeyCommand.inputEscape: handle?(.cancel)
+                default: break
+                }
             }
         }
     }

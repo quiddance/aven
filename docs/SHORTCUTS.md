@@ -50,7 +50,7 @@ Option-Shift-Command-F opens **New Folder** in the active regular Space. Type th
 
 ## iPad toolbar keyboard focus
 
-Option-Command-E focuses the visible browser toolbar from a live page. Left and Right move between available controls. Space or Return activates the current control. On docked iPad, press Down from Sidebar to focus its tab rows. Up and Down move through the visible tabs, including Essentials and expanded folder children. Left or Right returns to the toolbar. Choose Return to Page, press Escape, or press the same shortcut to exit. Find the command in Page Actions, the iPadOS 26 Browser menu, or Settings → Keyboard Shortcuts. [Current mobile behavior](UI_BEHAVIOR.md#iphone-and-ipad)
+Option-Command-E focuses the visible browser toolbar from a live page. Left and Right move between available controls. Space or Return activates the current control. Press Down from Sidebar to focus its tab rows, opening the compact drawer when needed. Up and Down move through the visible tabs, including Essentials and expanded folder children. Space or Return opens the highlighted tab. Left or Right returns to the toolbar in the dock and closes the compact drawer. Choose Return to Page or press Escape to exit. The toolbar shortcut can also end toolbar focus. Find the command in Page Actions, the iPadOS 26 Browser menu, or Settings → Keyboard Shortcuts. [Current mobile behavior](UI_BEHAVIOR.md#iphone-and-ipad)
 
 In the iPad command bar, type a tab name and use Down or Up to highlight a result. Return activates the highlighted result, including matching Essentials or tabs in collapsed folders. With no highlight, Return submits the address or search as usual.
 

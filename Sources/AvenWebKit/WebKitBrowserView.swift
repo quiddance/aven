@@ -82,6 +82,10 @@
             return becomeFirstResponder() && Self.firstResponder(in: self) != nil
         }
 
+        package var canMoveToolbarKeyboard: Bool {
+            hasActiveWindow && !Self.hasMarkedText(in: self) && findInteraction?.isFindNavigatorVisible != true
+        }
+
         package typealias FinishPageEditor = @MainActor (Bool) -> Void
 
         package func preparePageEditorForSheet(
@@ -331,8 +335,7 @@
         }
 
         private var canUseToolbarKeyboard: Bool {
-            commandOwner != nil && hasActiveWindow && toolbarKeyboard?.isEnabled == true
-                && findInteraction?.isFindNavigatorVisible != true && !Self.hasMarkedText(in: self)
+            commandOwner != nil && canMoveToolbarKeyboard && toolbarKeyboard?.isEnabled == true
         }
 
         private static func hasMarkedText(in view: UIView) -> Bool {

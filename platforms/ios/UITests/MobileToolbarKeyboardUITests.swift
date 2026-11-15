@@ -49,19 +49,7 @@ final class MobileToolbarKeyboardUITests: XCTestCase {
     func testCompactToolbarActivationAndReturn() throws {
         continueAfterFailure = false
         let app = try launch()
-        let address = app.buttons["browser-address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        let window = app.windows.firstMatch
-        let before = window.frame
-        if address.frame.midY < before.midY {
-            window.coordinate(withNormalizedOffset: CGVector(dx: 1 - 12 / before.width, dy: 1 - 12 / before.height))
-                .press(
-                    forDuration: 0.3,
-                    thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.44, dy: 0.70)),
-                    withVelocity: .slow, thenHoldForDuration: 0.5)
-        }
-        try XCTSkipUnless(
-            window.frame.width < 500 && address.frame.midY > window.frame.midY, "Requires a compact iPad window.")
+        try requireCompactWindow(in: app)
         verifyToolbar(in: app, page: app.webViews.firstMatch)
     }
 
@@ -158,6 +146,127 @@ final class MobileToolbarKeyboardUITests: XCTestCase {
         app.typeKey("7", modifierFlags: [])
         XCTAssertEqual(note.value as? String, "befor7e")
         XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+    }
+
+    @MainActor
+    func testCompactSidebarRowsAndCaretReturn() throws {
+        continueAfterFailure = false
+        let app = try launch(withFolder: true)
+        try requireCompactWindow(in: app)
+        let page = app.webViews.firstMatch
+        let note = focusNote(in: app, page: page)
+        let expected = try expectedAfterTypingAtInteriorCaret(in: note, app: app)
+        let close = openCompactKeyboardSidebar(in: app, page: page, note: note)
+        closeDrawerWithKey(close, in: app)
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        app.typeKey("7", modifierFlags: [])
+        XCTAssertEqual(note.value as? String, expected)
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+
+        _ = openCompactKeyboardSidebar(in: app, page: page, note: note)
+        app.typeKey(.upArrow, modifierFlags: [])
+        let choice = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        choice.name = "Compact keyboard sidebar and isolated page"
+        choice.lifetime = .keepAlways
+        add(choice)
+        // Literal LF gives XCTest's hardware Return event on iPad Simulator.
+        close.typeKey("\n", modifierFlags: [])
+        XCTAssertTrue(page.staticTexts["Second page"].waitForExistence(timeout: 7))
+        XCTAssertFalse(close.exists)
+    }
+
+    @MainActor
+    func testCompactSidebarKeyboardReleasesOnBackground() throws {
+        continueAfterFailure = false
+        let app = try launch(withFolder: true)
+        try requireCompactWindow(in: app)
+        let page = app.webViews.firstMatch
+        let note = focusNote(in: app, page: page)
+        let close = openCompactKeyboardSidebar(in: app, page: page, note: note)
+        app.typeKey(.upArrow, modifierFlags: [])
+
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.activate()
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 8))
+        let leftBrowser = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                app.state == .runningBackground || app.state == .runningBackgroundSuspended
+            }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [leftBrowser], timeout: 8), .completed)
+        app.activate()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["browser-toolbar-keyboard-focus"].exists)
+        close.typeKey("\n", modifierFlags: [])
+        XCTAssertTrue(close.isHittable, "Return cannot activate the stale keyboard row after backgrounding.")
+        close.tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertTrue(page.staticTexts["Keyboard focus fixture"].exists)
+        XCTAssertEqual(note.value as? String, "before")
+
+        note.tap()
+        _ = openCompactKeyboardSidebar(in: app, page: page, note: note)
+        closeDrawerWithKey(close, in: app)
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        app.typeKey("8", modifierFlags: [])
+        let value = try XCTUnwrap(note.value as? String)
+        XCTAssertTrue(value.contains("8"))
+        XCTAssertEqual(value.replacingOccurrences(of: "8", with: ""), "before")
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+    }
+
+    @MainActor
+    private func closeDrawerWithKey(_ close: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<2 where close.exists {
+            app.typeKey(.leftArrow, modifierFlags: [])
+            if close.waitForNonExistence(timeout: 2) { return }
+        }
+        XCTFail("The drawer did not close after native Left.")
+    }
+
+    @MainActor
+    private func expectedAfterTypingAtInteriorCaret(in note: XCUIElement, app: XCUIApplication) throws -> String {
+        // Observe an interior edit first because Simulator can miss an arrow event.
+        for marker: Character in ["6", "5", "4"] {
+            app.typeKey(.leftArrow, modifierFlags: [])
+            app.typeKey(String(marker), modifierFlags: [])
+            guard var value = note.value as? String, let marked = value.firstIndex(of: marker) else { continue }
+            let after = value.index(after: marked)
+            if after < value.endIndex {
+                value.insert("7", at: after)
+                return value
+            }
+        }
+        throw XCTSkip("Simulator did not deliver an arrow to put the web caret inside its text.")
+    }
+
+    @MainActor
+    private func openCompactKeyboardSidebar(
+        in app: XCUIApplication, page: XCUIElement, note: XCUIElement
+    ) -> XCUIElement {
+        openToolbar(in: app, page: page)
+        app.typeKey(.downArrow, modifierFlags: [])
+        let close = app.buttons["Close Sidebar"]
+        XCTAssertTrue(close.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Workshop Pin"].isHittable)
+        XCTAssertTrue(note.waitForNonExistence(timeout: 6), "The covered page must leave accessibility.")
+        return close
+    }
+
+    @MainActor
+    private func requireCompactWindow(in app: XCUIApplication) throws {
+        let address = app.buttons["browser-address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        let window = app.windows.firstMatch
+        let before = window.frame
+        if address.frame.midY < before.midY {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 1 - 12 / before.width, dy: 1 - 12 / before.height))
+                .press(
+                    forDuration: 0.3,
+                    thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.44, dy: 0.70)),
+                    withVelocity: .slow, thenHoldForDuration: 0.5)
+        }
+        try XCTSkipUnless(
+            window.frame.width < 500 && address.frame.midY > window.frame.midY, "Requires a compact iPad window.")
     }
 
     @MainActor

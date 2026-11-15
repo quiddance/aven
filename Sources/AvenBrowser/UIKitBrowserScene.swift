@@ -14,6 +14,7 @@
         @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
         @State private var sidebarVisible = true
         @State private var compactSidebar = false
+        @State private var compactSidebarKeyboard: CompactSidebarKeyboard?
         @State private var bottomChromeExpanded = true
         @AccessibilityFocusState private var drawerFocus: DrawerFocus?
         @State private var command: Command?
@@ -84,6 +85,22 @@
             var isManager: Bool {
                 if case .manager = content { return true }
                 return false
+            }
+        }
+
+        @MainActor
+        private final class CompactSidebarKeyboard {
+            weak var page: WebKitPage?
+            weak var window: UIWindow?
+            let revision: UUID
+            let space: UUID
+            var finish: WebKitBrowserView.FinishPageEditor?
+
+            init(page: WebKitPage, window: UIWindow, space: UUID) {
+                self.page = page
+                self.window = window
+                revision = page.pageActionRevision
+                self.space = space
             }
         }
 
@@ -195,9 +212,15 @@
                 .onAppear(perform: attachOnboarding)
                 .task(id: scenePhase) { await archiveInactiveTabs() }
                 .onDisappear {
+                    cancelCompactSidebarKeyboard()
                     toolbarFocus.finish()
                     finishFolderFocus(restore: false)
                     store.stopWebInspection()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIWindow.didResignKeyNotification)) { change in
+                    if let window = compactSidebarKeyboard?.window, change.object as? UIWindow === window {
+                        cancelCompactSidebarKeyboard()
+                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) {
                     _ in
@@ -209,6 +232,7 @@
                         store.resolveWebInspection(request, allow: false)
                     }
                     if phase != .active {
+                        cancelCompactSidebarKeyboard()
                         toolbarFocus.finish()
                         finishFolderFocus(restore: false)
                     }
@@ -476,25 +500,32 @@
                         scheme: browserScheme ?? windowSceneScheme ?? systemScheme)
                 )
                 .onChange(of: isCompact) { _, compact in
-                    if !compact { compactSidebar = false }
+                    if !compact {
+                        cancelCompactSidebarKeyboard()
+                        compactSidebar = false
+                    }
                     setBottomChrome(true)
                 }
                 .onChange(of: store.space.id) { _, _ in
+                    cancelCompactSidebarKeyboard()
                     toolbarFocus.finish()
                     setBottomChrome(true)
                 }
                 .onChange(of: store.space.selectedTabID) { _, _ in
+                    cancelCompactSidebarKeyboard()
                     toolbarFocus.finish()
                     setBottomChrome(true)
                 }
                 .onChange(of: store.selectedTab?.url) { _, _ in setBottomChrome(true) }
-                .onChange(of: showsPresentation || privateIncomingPrompt != nil) { _, showing in
+                .onChange(of: showsBrowserPanel || privateIncomingPrompt != nil) { _, showing in
                     if showing {
+                        cancelCompactSidebarKeyboard()
                         toolbarFocus.finish()
                         (store.selectedPage?.view as? WebKitBrowserView)?.cancelFindEditor()
                     }
                 }
                 .onChange(of: store.selectedPage?.pageActionRevision) { _, _ in
+                    cancelCompactSidebarKeyboard()
                     toolbarFocus.finish()
                     (store.selectedPage?.view as? WebKitBrowserView)?.cancelFindEditor()
                 }
@@ -503,7 +534,10 @@
                 }
                 .onChange(of: toolbarFocusCommands) { _, commands in toolbarFocus.update(commands) }
                 .onChange(of: store.space.sidebarTabIDs) { _, ids in
-                    if let id = toolbarFocus.sidebarTab, !ids.contains(id) { toolbarFocus.sidebarTab = nil }
+                    if let id = toolbarFocus.sidebarTab, !ids.contains(id) {
+                        cancelCompactSidebarKeyboard()
+                        toolbarFocus.sidebarTab = nil
+                    }
                 }
                 .onChange(of: toolbarFocus.activation) { _, activation in
                     toolbarFocus.activation = nil
@@ -701,19 +735,25 @@
                 }
                 if wrapAddress { address }
                 if toolbarFocus.selection != nil {
-                    HStack {
-                        Text(toolbarKeyboardInstructions)
-                            .font(.caption).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("browser-toolbar-keyboard-focus")
-                        Button("Return to Page") { toolbarFocus.finish() }
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .frame(minHeight: 44)
-                            .browserKeyboardOutline(toolbarFocus.selection == .focusBrowserToolbar)
-                    }
-                    .padding(.horizontal, 6)
+                    toolbarKeyboardHelp
                 }
             }
+        }
+
+        private var toolbarKeyboardHelp: some View {
+            HStack {
+                Text(toolbarKeyboardInstructions)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("browser-toolbar-keyboard-focus")
+                Button("Return to Page") {
+                    if compactSidebar { setCompactSidebar(false) } else { toolbarFocus.finish() }
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 6)
+                .frame(minHeight: 44)
+                .browserKeyboardOutline(toolbarFocus.selection == .focusBrowserToolbar)
+            }
+            .padding(.horizontal, 6)
         }
 
         private var toolbarKeyboardInstructions: String {
@@ -723,7 +763,8 @@
         }
 
         private var canFocusSidebarTabs: Bool {
-            !isCompact && toolbarFocus.selection == .sidebar && !store.space.sidebarTabIDs.isEmpty
+            UIDevice.current.userInterfaceIdiom == .pad && toolbarFocus.selection == .sidebar
+                && !store.space.sidebarTabIDs.isEmpty
         }
 
         private var address: some View {
@@ -971,6 +1012,11 @@
 
         private func performBrowserCommand(_ command: BrowserCommand) {
             guard canPerformBrowserCommand(command) else { return }
+            if !compactSidebar, compactSidebarKeyboard != nil {
+                let wasFocusingToolbar = toolbarFocus.selection != nil
+                cancelCompactSidebarKeyboard()
+                if command == .focusBrowserToolbar, wasFocusingToolbar { return }
+            }
             if command != .focusBrowserToolbar, toolbarFocus.selection != nil { toolbarFocus.finish() }
             switch store.workspace.navigationShortcut(command, selectedTab: store.space.selectedTabID) {
             case .tab(let id):
@@ -1110,6 +1156,9 @@
                         .accessibilityLabel("Close Sidebar")
                         .accessibilityFocused($drawerFocus, equals: .close)
                     }.padding(.horizontal, 8)
+                    if compactSidebarKeyboard != nil, toolbarFocus.sidebarTab != nil {
+                        toolbarKeyboardHelp
+                    }
                 }
             } space: {
                 SidebarSpaces(workspace: { store.workspace }, pane: sidebarSpace)
@@ -1176,6 +1225,19 @@
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
+            .background {
+                if compactSidebar, let keyboard = compactSidebarKeyboard, toolbarFocus.sidebarTab != nil {
+                    CompactSidebarKeyReceiver { window in
+                        compactSidebar && compactSidebarKeyboard === keyboard && keyboard.window === window
+                            && isCurrentCompactSidebarKeyboard(keyboard) && toolbarFocus.sidebarTab != nil
+                    } handle: { key in
+                        handleToolbarKey(key)
+                    } acquisitionFailed: {
+                        if compactSidebarKeyboard === keyboard { cancelCompactSidebarKeyboard() }
+                    }
+                    .accessibilityHidden(true)
+                }
+            }
             .accessibilityAction(.escape) {
                 if compactSidebar { setCompactSidebar(false) }
             }
@@ -1195,7 +1257,11 @@
                 }
                 TouchWorkspaceRows(
                     store: store, space: space, manager: false, drag: $drag, actions: workspaceActions(),
-                    keyboardTab: toolbarFocus.sidebarTab, finishKeyboardFocus: toolbarFocus.finish)
+                    keyboardTab: toolbarFocus.sidebarTab,
+                    finishKeyboardFocus: {
+                        cancelCompactSidebarKeyboard()
+                        toolbarFocus.finish()
+                    })
             }
         }
 
@@ -1462,25 +1528,39 @@
         private func handleToolbarKey(_ key: WebKitBrowserView.ToolbarKey) {
             let ids = store.space.sidebarTabIDs
             if let id = toolbarFocus.sidebarTab {
-                guard showDock, let index = ids.firstIndex(of: id) else {
+                guard let index = ids.firstIndex(of: id),
+                    showDock || (compactSidebar && compactSidebarKeyboard.map(isCurrentCompactSidebarKeyboard) == true)
+                else {
+                    cancelCompactSidebarKeyboard()
                     toolbarFocus.finish()
                     return
                 }
                 switch key {
                 case .up: toolbarFocus.sidebarTab = ids[(index - 1 + ids.count) % ids.count]
                 case .down: toolbarFocus.sidebarTab = ids[(index + 1) % ids.count]
-                case .left, .right: toolbarFocus.sidebarTab = nil
+                case .left, .right:
+                    if compactSidebar { setCompactSidebar(false) } else { toolbarFocus.sidebarTab = nil }
                 case .activate:
-                    toolbarFocus.finish()
-                    workspaceActions().selectTab(id)
-                case .cancel: toolbarFocus.finish()
+                    if compactSidebar {
+                        setCompactSidebar(false, selectAfterClosing: id)
+                    } else {
+                        toolbarFocus.finish()
+                        workspaceActions().selectTab(id)
+                    }
+                case .cancel:
+                    if compactSidebar { setCompactSidebar(false) } else { toolbarFocus.finish() }
                 }
                 return
             }
             if key == .down, canFocusSidebarTabs {
-                sidebarVisible = true
                 let selected = store.space.activeSplit?.anchor ?? store.space.selectedTabID
-                toolbarFocus.sidebarTab = ids.first { $0 == selected } ?? ids.first
+                guard let target = ids.first(where: { $0 == selected }) ?? ids.first else { return }
+                if isCompact {
+                    openKeyboardSidebar(on: target)
+                } else {
+                    sidebarVisible = true
+                    toolbarFocus.sidebarTab = target
+                }
                 return
             }
             toolbarFocus.handle(key, rightToLeft: layoutDirection == .rightToLeft)
@@ -1531,19 +1611,84 @@
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { bottomChromeExpanded = expanded }
         }
 
-        private func setCompactSidebar(_ open: Bool, then finish: (() -> Void)? = nil) {
+        private func openKeyboardSidebar(on target: UUID) {
+            guard compactSidebarKeyboard == nil, !showsPresentation, let page = store.selectedPage,
+                let view = page.view as? WebKitBrowserView, let window = view.window
+            else { return }
+            let keyboard = CompactSidebarKeyboard(page: page, window: window, space: store.space.id)
+            guard isCurrentCompactSidebarKeyboard(keyboard) else { return }
+            compactSidebarKeyboard = keyboard
+            view.preparePageEditorForSheet { [weak view] finish in
+                guard compactSidebarKeyboard === keyboard else {
+                    finish?(false)
+                    return
+                }
+                guard !compactSidebar, toolbarFocus.selection == .sidebar, toolbarFocus.isCurrentPage,
+                    isCurrentCompactSidebarKeyboard(keyboard), view?.window === keyboard.window,
+                    view?.canMoveToolbarKeyboard == true, store.space.sidebarTabIDs.contains(target)
+                else {
+                    cancelCompactSidebarKeyboard()
+                    finish?(false)
+                    return
+                }
+                keyboard.finish = finish
+                toolbarFocus.sidebarTab = target
+                setCompactSidebar(true)
+            }
+        }
+
+        private func isCurrentCompactSidebarKeyboard(_ keyboard: CompactSidebarKeyboard) -> Bool {
+            guard isCompact, scenePhase == .active, !showsBrowserPanel, store.privateIncomingLink == nil,
+                let window = keyboard.window, window.isKeyWindow,
+                window.windowScene?.activationState == .foregroundActive,
+                window.rootViewController?.presentedViewController == nil,
+                let page = keyboard.page, store.selectedPage === page, page.pageActionRevision == keyboard.revision,
+                store.space.id == keyboard.space, page.view.findInteraction?.isFindNavigatorVisible != true
+            else { return false }
+            return true
+        }
+
+        private func cancelCompactSidebarKeyboard() {
+            guard let keyboard = compactSidebarKeyboard else { return }
+            compactSidebarKeyboard = nil
+            toolbarFocus.finish()
+            keyboard.finish?(false)
+        }
+
+        private func setCompactSidebar(_ open: Bool, selectAfterClosing: UUID? = nil, then finish: (() -> Void)? = nil)
+        {
             guard isCompact, open != compactSidebar else {
+                if finish != nil { cancelCompactSidebarKeyboard() }
                 finish?()
                 return
             }
+            let keyboard = compactSidebarKeyboard
             if open {
-                for id in store.space.visibleTabIDs { store.page(id)?.view.endEditing(true) }
+                (store.selectedPage?.view as? WebKitBrowserView)?.cancelFindEditor()
+                if toolbarFocus.sidebarTab == nil || keyboard == nil {
+                    cancelCompactSidebarKeyboard()
+                    toolbarFocus.finish()
+                    for id in store.space.visibleTabIDs { store.page(id)?.view.endEditing(true) }
+                }
+            } else if keyboard != nil {
+                toolbarFocus.finish()
             }
             let motion: Animation? = reduceMotion ? nil : .timingCurve(0.32, 0.72, 0, 1, duration: 0.24)
-            withAnimation(motion, completionCriteria: .logicallyComplete) {
+            withAnimation(motion, completionCriteria: !open && keyboard != nil ? .removed : .logicallyComplete) {
                 compactSidebar = open
             } completion: {
                 guard compactSidebar == open else { return }
+                if !open, let keyboard, compactSidebarKeyboard === keyboard {
+                    compactSidebarKeyboard = nil
+                    let current =
+                        isCurrentCompactSidebarKeyboard(keyboard)
+                        && keyboard.page?.view.window === keyboard.window
+                    let target = selectAfterClosing
+                    let eligible = current && (target.map { store.space.sidebarTabIDs.contains($0) } ?? true)
+                    let switchingTabs = target != nil && target != store.space.selectedTabID
+                    keyboard.finish?(eligible && !switchingTabs && finish == nil)
+                    if eligible, switchingTabs, let target { store.selectTab(target) }
+                }
                 if let finish {
                     finish()
                 } else {
