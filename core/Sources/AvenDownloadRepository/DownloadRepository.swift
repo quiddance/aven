@@ -11,6 +11,10 @@ package final class DownloadRepository {
         case invalidRecord, sqlite(Int32)
     }
 
+    package enum FileObservation {
+        case present(identity: String), missing, unverified
+    }
+
     package struct Entry {
         package let record: DownloadRecord
         package let kind: DownloadKind
@@ -70,16 +74,7 @@ package final class DownloadRepository {
         else { throw Failure.invalidRecord }
         let key: [DownloadSQLite.Value] = [.text(Self.id(profile: profile, guid: guid)), .text(profile.uuidString)]
         try db.transaction {
-            let stored = try db.first(
-                "SELECT path,identity,payload FROM downloads WHERE id=? AND profile=?", key
-            ) { statement in
-                (
-                    DownloadSQLite.text(statement, 0), DownloadSQLite.optionalText(statement, 1),
-                    try decode(statement, at: 2)
-                )
-            }
-            guard let stored, stored.2.state == .complete, !stored.2.blocked else { throw Failure.invalidRecord }
-            let file = DownloadFileReference(path: stored.0, identity: stored.1)
+            let (file, _) = try completedFile(key, profile: profile, guid: guid)
             // Only the original completed identity can authorize a relocation.
             let matches =
                 !path.isEmpty && Self.isAbsolutePath(path) && file.identity != nil
@@ -89,11 +84,58 @@ package final class DownloadRepository {
                     "UPDATE downloads SET path=?,name=?,kind=?,available=1 WHERE id=? AND profile=?",
                     [.text(path), .text(name), .text(kind.rawValue)] + key)
             } else if path == file.path {
-                try db.write("UPDATE downloads SET available=0 WHERE id=? AND profile=?", key)
+                try markUnavailable(key, file: file)
             } else {
                 throw Failure.invalidRecord
             }
         }
+    }
+
+    package func checkCompletedFile(
+        guid: UUID, in profile: UUID, at path: String, observation: FileObservation
+    ) throws -> Bool {
+        guard Self.isAbsolutePath(path) else { throw Failure.invalidRecord }
+        let key: [DownloadSQLite.Value] = [.text(Self.id(profile: profile, guid: guid)), .text(profile.uuidString)]
+        let (file, available) = try completedFile(key, profile: profile, guid: guid)
+        guard file.path.utf8.elementsEqual(path.utf8), let original = file.identity, !original.isEmpty
+        else { throw Failure.invalidRecord }
+        guard available else { return false }
+        switch observation {
+        case .unverified:
+            return false
+        case .present(let identity):
+            guard !identity.isEmpty, Self.isSafeText(identity) else { throw Failure.invalidRecord }
+            if original.utf8.elementsEqual(identity.utf8) { return true }
+        case .missing:
+            break
+        }
+        try markUnavailable(key, file: file)
+        return false
+    }
+
+    private func completedFile(_ key: [DownloadSQLite.Value], profile: UUID, guid: UUID) throws
+        -> (DownloadFileReference, Bool)
+    {
+        let stored = try db.first(
+            "SELECT path,identity,payload,available FROM downloads WHERE id=? AND profile=?", key
+        ) { statement in
+            (
+                DownloadFileReference(
+                    path: DownloadSQLite.text(statement, 0),
+                    identity: DownloadSQLite.optionalText(statement, 1)),
+                try decode(statement, at: 2), sqlite3_column_int(statement, 3) != 0
+            )
+        }
+        guard let (file, record, available) = stored, record.profile == profile,
+            record.id == Self.id(profile: profile, guid: guid), record.state == .complete, !record.blocked
+        else { throw Failure.invalidRecord }
+        return (file, available)
+    }
+
+    private func markUnavailable(_ key: [DownloadSQLite.Value], file: DownloadFileReference) throws {
+        try db.write(
+            "UPDATE downloads SET available=0 WHERE id=? AND profile=? AND path=? AND identity IS ? AND available=1",
+            key + [.text(file.path), file.identity.map(DownloadSQLite.Value.text) ?? .null])
     }
 
     package func search(_ filter: DownloadFilter, before: DownloadRecord? = nil, limit: Int = pageSize)

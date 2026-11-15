@@ -15,6 +15,7 @@ constexpr char kWork[] = "DE000000-0000-0000-0000-000000000001";
 constexpr char kPersonal[] = "DE000000-0000-0000-0000-000000000002";
 constexpr char kFirst[] = "de000000-0000-0000-0000-000000000003";
 constexpr char kSecond[] = "de000000-0000-0000-0000-000000000004";
+constexpr char kUnknown[] = "de000000-0000-0000-0000-000000000005";
 
 void Check(bool condition, const char* failure) {
   if (!condition) {
@@ -73,6 +74,88 @@ Repository Open(const std::filesystem::path& path) {
   Check(repository && status == AVEN_DOWNLOAD_REPOSITORY_OK,
         "Could not open the SQLite repository on its worker");
   return repository;
+}
+
+void CheckCompletedFiles(const std::filesystem::path& directory) {
+  const auto db_path = directory / "files.sqlite";
+  auto repository = Open(db_path);
+  const auto work_path = (directory / u8"Caf\u00e9.txt").u8string();
+  const auto other_spelling = (directory / u8"Cafe\u0301.txt").u8string();
+  const auto personal_path = (directory / "Personal.txt").u8string();
+  const auto work = reinterpret_cast<const char*>(work_path.c_str());
+  const auto personal = reinterpret_cast<const char*>(personal_path.c_str());
+  const AvenDownloadRepositorySnapshot completed{kFirst,
+                                                 "Caf\xC3\xA9.txt",
+                                                 work,
+                                                 "https://work.example/",
+                                                 "text/plain",
+                                                 "document",
+                                                 "work-file-identity",
+                                                 30,
+                                                 3,
+                                                 3,
+                                                 0,
+                                                 1,
+                                                 0};
+  auto other = completed;
+  other.name = "Personal.txt";
+  other.path = personal;
+  other.file_identity = "personal-file-identity";
+  auto running = completed;
+  running.guid = kSecond;
+  running.file_identity = nullptr;
+  running.state = 0;
+  const AvenDownloadRepositorySnapshot work_rows[] = {completed, running};
+  Check(aven_download_repository_upsert(repository.get(), kWork, work_rows,
+                                        2) == AVEN_DOWNLOAD_REPOSITORY_OK &&
+            aven_download_repository_upsert(repository.get(), kPersonal, &other,
+                                            1) == AVEN_DOWNLOAD_REPOSITORY_OK,
+        "Could not record independent regular-profile observations");
+  repository.reset();
+  repository = Open(db_path);
+
+  const auto check = [&](const char* profile, const char* guid,
+                         const char* path, int32_t observation,
+                         const char* identity, int32_t expected_status,
+                         int32_t expected_reveal) {
+    int32_t can_reveal = -1;
+    Check(aven_download_repository_check_completed_file(
+              repository.get(), profile, guid, path, observation, identity,
+              &can_reveal) == expected_status &&
+              can_reveal == expected_reveal,
+          "Unexpected completed-file contract result");
+  };
+  constexpr auto kPresent = AVEN_DOWNLOAD_REPOSITORY_FILE_PRESENT;
+  constexpr auto kMissing = AVEN_DOWNLOAD_REPOSITORY_FILE_MISSING;
+  constexpr auto kUnverified = AVEN_DOWNLOAD_REPOSITORY_FILE_UNVERIFIED;
+  constexpr auto kOK = AVEN_DOWNLOAD_REPOSITORY_OK;
+  constexpr auto kInvalid = AVEN_DOWNLOAD_REPOSITORY_INVALID;
+  check(kWork, kFirst, work, kPresent, completed.file_identity, kOK, 1);
+  check(kPersonal, kFirst, personal, kPresent, other.file_identity, kOK, 1);
+  check(kUnknown, kFirst, work, kMissing, nullptr, kInvalid, 0);
+  check(kWork, kUnknown, work, kMissing, nullptr, kInvalid, 0);
+  check(kWork, kSecond, work, kMissing, nullptr, kInvalid, 0);
+  check(kPersonal, kFirst, work, kMissing, nullptr, kInvalid, 0);
+  check(kWork, kFirst, reinterpret_cast<const char*>(other_spelling.c_str()),
+        kMissing, nullptr, kInvalid, 0);
+  check(kWork, kFirst, work, kPresent, "", kInvalid, 0);
+  check(kWork, kFirst, work, kMissing, completed.file_identity, kInvalid, 0);
+  check(kWork, kFirst, work, kUnverified, nullptr, kOK, 0);
+  check(kWork, kFirst, work, kPresent, completed.file_identity, kOK, 1);
+
+  check(kWork, kFirst, work, kPresent, "replacement-identity", kOK, 0);
+  Check(aven_download_repository_upsert(repository.get(), kWork, &completed,
+                                        1) == AVEN_DOWNLOAD_REPOSITORY_OK &&
+            Visit(repository.get(), kWork).size() == 1 &&
+            Visit(repository.get(), kPersonal).size() == 1,
+        "Replacement must hide only its original record, surviving replay");
+  check(kPersonal, kFirst, personal, kMissing, nullptr, kOK, 0);
+  repository.reset();
+  repository = Open(db_path);
+  check(kWork, kFirst, work, kPresent, completed.file_identity, kOK, 0);
+  check(kPersonal, kFirst, personal, kPresent, other.file_identity, kOK, 0);
+  Check(Visit(repository.get(), kPersonal).empty(),
+        "A confirmed missing file remains unavailable after reopen");
 }
 
 std::vector<Row> WorkspaceOnWorker(const std::filesystem::path& path) {
@@ -177,6 +260,7 @@ int main(int argc, char** argv) {
     Check(std::this_thread::get_id() != ui_thread,
           "Repository must run off UI");
     may_finish.wait();
+    CheckCompletedFiles(directory);
     return WorkspaceOnWorker(path);
   });
 

@@ -128,6 +128,35 @@ public func removeDownloadRepositoryRecord(
     } catch { return Status(error).rawValue }
 }
 
+@c(aven_download_repository_check_completed_file)
+public func checkCompletedDownloadFile(
+    _ handle: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?, _ guid: UnsafePointer<CChar>?,
+    _ path: UnsafePointer<CChar>?, _ observation: Int32, _ identity: UnsafePointer<CChar>?,
+    _ canReveal: UnsafeMutablePointer<Int32>?
+) -> Int32 {
+    canReveal?.pointee = 0
+    do {
+        let owner = try repository(handle)
+        guard let profile = uuid(profile), let guid = uuid(guid), let path = boundedText(path), let canReveal
+        else { throw Status.invalid }
+        let observedFile: DownloadRepository.FileObservation
+        switch observation {
+        case Int32(AVEN_DOWNLOAD_REPOSITORY_FILE_PRESENT.rawValue):
+            guard let value = boundedText(identity, limit: 1024), !value.isEmpty else { throw Status.invalid }
+            observedFile = .present(identity: value)
+        case Int32(AVEN_DOWNLOAD_REPOSITORY_FILE_MISSING.rawValue) where identity == nil:
+            observedFile = .missing
+        case Int32(AVEN_DOWNLOAD_REPOSITORY_FILE_UNVERIFIED.rawValue) where identity == nil:
+            observedFile = .unverified
+        default:
+            throw Status.invalid
+        }
+        canReveal.pointee =
+            try owner.checkCompletedFile(guid: guid, in: profile, at: path, observation: observedFile) ? 1 : 0
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
 public typealias DownloadRepositoryVisitor =
     @convention(c) (
         UnsafeMutableRawPointer?, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,

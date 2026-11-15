@@ -22,6 +22,12 @@ enum AvenDownloadRepositoryFlags {
   AVEN_DOWNLOAD_REPOSITORY_BLOCKED = 1u << 2,
 };
 
+enum AvenDownloadRepositoryFileObservation {
+  AVEN_DOWNLOAD_REPOSITORY_FILE_PRESENT = 0,
+  AVEN_DOWNLOAD_REPOSITORY_FILE_MISSING,
+  AVEN_DOWNLOAD_REPOSITORY_FILE_UNVERIFIED,
+};
+
 // States follow AvenCore DownloadState, in order: running, complete,
 // cancelled, interrupted. kind is a DownloadKind value other than "all".
 // The optional file_identity must come from a verified completed regular file.
@@ -98,6 +104,24 @@ int32_t aven_download_repository_visit(AvenDownloadRepositoryHandle handle,
                                        int32_t limit,
                                        void* context,
                                        AvenDownloadRepositoryVisitor visitor);
+
+// Optional ABI 1 symbol. A current native regular-profile authorization and
+// an absolute, canonical path matching the stored path byte-for-byte are
+// required. Only PRESENT takes a nonempty identity from a verified file
+// handle. MISSING means definitively absent. Use UNVERIFIED for a temporary
+// failure to inspect the file. An identity mismatch or MISSING marks the
+// exact record unavailable. UNVERIFIED leaves it alone. No file is modified.
+// On OK, can_reveal is 1 only for an available completed record with a
+// matching identity. The native host must still validate the live file and
+// presentation before revealing it. All other outcomes forbid reveal.
+int32_t aven_download_repository_check_completed_file(
+    AvenDownloadRepositoryHandle handle,
+    const char* profile_uuid,
+    const char* guid,
+    const char* canonical_path,
+    int32_t observation,
+    const char* observed_identity,
+    int32_t* can_reveal);
 
 #ifdef __cplusplus
 }
