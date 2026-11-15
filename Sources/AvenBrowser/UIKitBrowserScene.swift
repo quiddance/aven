@@ -300,6 +300,7 @@
         private var browserChrome: some View {
             browserViewport
                 .background { browserKeyboardActions }
+                .focusedSceneValue(\.mobileBrowserMenu, browserMenuContext)
                 .preferredColorScheme(store.isPrivate ? .dark : activeTheme.appearance.colorScheme)
                 .tint(.spaceAccent(gradient: activeTheme.gradient, tint: activeTint, scheme: systemScheme))
                 .onChange(of: isCompact) { _, compact in
@@ -684,6 +685,13 @@
             case .glance: store.openAuxiliary(mode: .glance)
             default: break
             }
+        }
+
+        private var browserMenuContext: MobileBrowserMenuContext? {
+            guard MobileBrowserMenu.isAvailable else { return nil }
+            let commands = MobileBrowserShortcut.all.filter(\.appearsInBrowserMenu).map(\.command)
+            return MobileBrowserMenuContext(
+                available: Set(commands.filter(canPerformBrowserCommand)), perform: performBrowserCommand)
         }
 
         private var browserKeyboardActions: some View {
@@ -1182,7 +1190,7 @@
             ) -> Bool { true }
         }
     }
-    private extension MobileBrowserShortcut {
+    extension MobileBrowserShortcut {
         var eventModifiers: EventModifiers {
             let flags = UIKeyModifierFlags(rawValue: Int(binding.modifiers))
             var modifiers: EventModifiers = []

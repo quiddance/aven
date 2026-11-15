@@ -7,5 +7,6 @@ struct AvenApp: App {
         WindowGroup {
             UIKitBrowserScene()
         }
+        .commands { MobileBrowserMenu() }
     }
 }
