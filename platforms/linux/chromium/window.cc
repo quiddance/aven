@@ -96,6 +96,8 @@ constexpr int kEssentialColumns = 4;
 constexpr int kEssentialTileHeight = 52;
 constexpr int kEssentialGap = 8;
 constexpr int kEssentialIconSize = 24;
+constexpr int kPinSectionHeaderHeight = 28;
+constexpr int kFolderTabIndent = 16;
 constexpr int kFindWidth = 360;
 constexpr int kFindHeight = 44;
 constexpr int kFindInset = 12;
@@ -361,8 +363,15 @@ class Surface final : public views::View,
   void Submit(std::optional<size_t> row, bool provider_only);
   void RefreshCommandRows();
   void UpdatePanes(const SplitGroup* split);
-  void UpdateSidebar(const std::vector<SplitGroup>& groups);
+  void UpdateSidebar(const std::vector<SplitGroup>& groups,
+                     bool complete_split_projection);
   void UpdateEssentials(const std::vector<EssentialTab>& essentials);
+  void SetDisclosure(views::MdTextButton* button,
+                     std::u16string title,
+                     std::u16string label,
+                     bool collapsed);
+  void QueueDisclosure(const std::string& space_id,
+                       const std::string& folder_id);
   void OnPaneFocused(views::WebView* view);
   void ConfirmPaneFocus(base::WeakPtr<content::WebContents> page);
   void BlockPageEvents();
@@ -396,6 +405,7 @@ class Surface final : public views::View,
     base::WeakPtr<content::WebContents> anchor;
     raw_ptr<views::View> row;
     std::vector<TabRow> segments;
+    bool folder_tab = false;
     bool active_group = false;
   };
 
@@ -416,6 +426,9 @@ class Surface final : public views::View,
   raw_ptr<views::View> rows_;
   raw_ptr<EssentialsGrid> essentials_;
   std::vector<base::WeakPtr<content::WebContents>> essential_pages_;
+  raw_ptr<views::MdTextButton> pins_header_;
+  raw_ptr<views::View> pins_divider_;
+  raw_ptr<views::MdTextButton> new_tab_button_;
   raw_ptr<views::Combobox> space_picker_;
   std::vector<SpaceDisplay> spaces_;
   std::optional<size_t> selected_space_;
@@ -445,8 +458,10 @@ class Surface final : public views::View,
   std::optional<size_t> command_selection_;
   SidebarRow CreateSidebarRow(
       content::WebContents* anchor,
-      const std::vector<raw_ptr<content::WebContents>>& pages);
+      const std::vector<raw_ptr<content::WebContents>>& pages,
+      bool folder_tab);
   std::vector<SidebarRow> tab_rows_;
+  std::map<std::string, raw_ptr<views::MdTextButton>> folder_rows_;
   Destination destination_;
   desktop::AvenStore store_;
   base::OneShotTimer sidebar_hover_timer_;
@@ -792,9 +807,19 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   essentials_->GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
   essentials_->GetViewAccessibility().SetName(u"Essentials");
   essentials_->SetVisible(false);
-  auto* add = button(rows_, u"New Tab", command(Command::kNewTab));
-  add->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  add->SetPreferredSize(gfx::Size(1, appearance::kTabRowHeight));
+  pins_header_ = button(rows_, u"", base::RepeatingClosure());
+  pins_header_->SetPreferredSize(gfx::Size(1, kPinSectionHeaderHeight));
+  pins_header_->SetVisible(false);
+  pins_divider_ = rows_->AddChildView(std::make_unique<views::View>());
+  pins_divider_->SetPreferredSize(gfx::Size(1, 1));
+  pins_divider_->SetBackground(
+      views::CreateSolidBackground(ui::kColorSysNeutralOutline));
+  pins_divider_->GetViewAccessibility().SetIsIgnored(true);
+  pins_divider_->SetCanProcessEventsWithinSubtree(false);
+  pins_divider_->SetVisible(false);
+  new_tab_button_ = button(rows_, u"New Tab", command(Command::kNewTab));
+  new_tab_button_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  new_tab_button_->SetPreferredSize(gfx::Size(1, appearance::kTabRowHeight));
   space_picker_ = sidebar_->AddChildView(std::make_unique<views::Combobox>());
   space_picker_->SetTooltipTextAndAccessibleName(u"Switch Space");
   space_picker_->SetForegroundColorId(ui::kColorSysOnSurface);
@@ -1188,7 +1213,8 @@ void Surface::ConfirmPaneFocus(base::WeakPtr<content::WebContents> page) {
 
 void Surface::Update() {
   auto* active = window_->active();
-  const auto groups = window_->GetSplitGroups();
+  bool complete_split_projection = false;
+  const auto groups = window_->GetSplitGroups(&complete_split_projection);
   const auto split = std::ranges::find(groups, active, &SplitGroup::selected);
   UpdatePanes(active && split != groups.end() ? &*split : nullptr);
   empty_->SetVisible(!active);
@@ -1206,11 +1232,12 @@ void Surface::Update() {
                                                   : u"Reload");
   reload_->SetTooltipText(loading ? u"Stop Loading" : u"Reload");
 
-  UpdateSidebar(groups);
+  UpdateSidebar(groups, complete_split_projection);
   InvalidateLayout();
 }
 
-void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups) {
+void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
+                            bool complete_split_projection) {
   std::map<content::WebContents*, const SplitGroup*> member_groups;
   for (const auto& group : groups) {
     for (auto pane : group.pages)
@@ -1221,42 +1248,54 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups) {
   auto* focus = GetFocusManager();
   auto* focused = focus ? focus->GetFocusedView() : nullptr;
   const bool restore_sidebar_focus = focused && rows_->Contains(focused);
-  const auto essentials = window_->Essentials();
-  UpdateEssentials(essentials);
+  const auto sidebar = window_->Sidebar();
+  UpdateEssentials(sidebar.essentials);
+  using Kind = SidebarEntry::Kind;
+  const bool ordered =
+      complete_split_projection && !sidebar.space_id.empty() &&
+      std::ranges::find(sidebar.entries, Kind::kNewTab, &SidebarEntry::kind) !=
+          sidebar.entries.end() &&
+      std::ranges::all_of(
+          sidebar.entries,
+          [](const auto& row) { return !row.IsTab() || row.page; }) &&
+      std::ranges::all_of(groups, [&](const auto& group) {
+        return std::ranges::any_of(sidebar.entries, [&](const auto& row) {
+          return row.kind == Kind::kTab && row.page.get() == group.anchor;
+        });
+      });
   auto existing = std::move(tab_rows_);
+  auto existing_folders = std::move(folder_rows_);
   tab_rows_.clear();
+  folder_rows_.clear();
   tab_rows_.reserve(tabs.size());
-  for (const auto& tab : tabs) {
-    auto* anchor = tab.get();
-    if (std::ranges::any_of(essentials, [anchor](const auto& essential) {
-          return essential.page.get() == anchor;
-        })) {
-      continue;
-    }
+  size_t position =
+      1;  // The Essentials grid stays at the start of the viewport.
+  const auto append_tab = [&](content::WebContents* anchor,
+                              const SidebarEntry* entry) {
     const auto found = member_groups.find(anchor);
     const auto* group = found == member_groups.end() ? nullptr : found->second;
     if (group && group->anchor != anchor)
-      continue;
+      return;
+    const bool folder_tab = !group && entry && entry->kind == Kind::kFolderTab;
     const auto pages = group
                            ? group->pages
                            : std::vector<raw_ptr<content::WebContents>>{anchor};
     auto reuse = std::ranges::find_if(existing, [&](const auto& row) {
       return row.row && row.anchor.get() == anchor &&
+             row.folder_tab == folder_tab &&
              std::ranges::equal(
                  row.segments, pages, {},
                  [](const auto& segment) { return segment.page.get(); },
                  [](auto page) { return page.get(); });
     });
     if (reuse == existing.end()) {
-      tab_rows_.push_back(CreateSidebarRow(anchor, pages));
+      tab_rows_.push_back(CreateSidebarRow(anchor, pages, folder_tab));
     } else {
       tab_rows_.push_back(std::move(*reuse));
       reuse->row = nullptr;
     }
     auto& row = tab_rows_.back();
-    // The Essentials group and New Tab precede the ordinary rows in the
-    // viewport.
-    rows_->ReorderChildView(row.row, tab_rows_.size() + 1);
+    rows_->ReorderChildView(row.row, position++);
     const bool active_group = group && group->selected;
     if (group && row.active_group != active_group) {
       row.row->SetBackground(views::CreateRoundedRectBackground(
@@ -1267,7 +1306,10 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups) {
     for (size_t index = 0; index < row.segments.size(); ++index) {
       auto& segment = row.segments[index];
       auto* page = pages[index].get();
-      auto title = page->GetTitle();
+      const bool pin =
+          !group && entry && (entry->kind == Kind::kPin || folder_tab);
+      auto title =
+          pin && !entry->title.empty() ? entry->title : page->GetTitle();
       if (title.empty())
         title = base::UTF8ToUTF16(page->GetVisibleURL().host());
       if (title.empty())
@@ -1277,7 +1319,9 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups) {
         name += u", pane " + base::NumberToString16(index + 1) + u" of " +
                 base::NumberToString16(pages.size());
       }
-      segment.select->SetText(title);
+      const auto label =
+          pin && !entry->icon.empty() ? entry->icon + u"  " + title : title;
+      segment.select->SetText(label);
       segment.select->SetTooltipText(title);
       segment.select->SetStyle(page == active ? ui::ButtonStyle::kTonal
                                               : ui::ButtonStyle::kText);
@@ -1286,6 +1330,63 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups) {
       const auto close_name = u"Close " + name;
       segment.close->SetTooltipText(close_name);
       segment.close->GetViewAccessibility().SetName(close_name);
+    }
+  };
+  pins_header_->SetVisible(ordered);
+  pins_divider_->SetVisible(
+      ordered &&
+      std::ranges::find(sidebar.entries, Kind::kDivider, &SidebarEntry::kind) !=
+          sidebar.entries.end());
+  if (ordered) {
+    pins_header_->SetCallback(base::BindRepeating(
+        &Surface::QueueDisclosure, weak_factory_.GetWeakPtr(), sidebar.space_id,
+        std::string()));
+    SetDisclosure(pins_header_, sidebar.space_title,
+                  u"Pinned tabs in " + sidebar.space_title,
+                  sidebar.pins_collapsed);
+    rows_->ReorderChildView(pins_header_, position++);
+    for (const auto& entry : sidebar.entries) {
+      switch (entry.kind) {
+        case Kind::kPin:
+        case Kind::kFolderTab:
+        case Kind::kTab:
+          append_tab(entry.page.get(), &entry);
+          break;
+        case Kind::kFolder: {
+          auto previous = existing_folders.extract(entry.id);
+          auto* folder =
+              previous.empty()
+                  ? rows_->AddChildView(std::make_unique<views::MdTextButton>())
+                  : previous.mapped().get();
+          folder_rows_.emplace(entry.id, folder);
+          folder->SetPreferredSize(gfx::Size(1, appearance::kTabRowHeight));
+          folder->SetCallback(base::BindRepeating(&Surface::QueueDisclosure,
+                                                  weak_factory_.GetWeakPtr(),
+                                                  sidebar.space_id, entry.id));
+          SetDisclosure(folder,
+                        entry.icon.empty() ? entry.title
+                                           : entry.icon + u"  " + entry.title,
+                        u"Folder " + entry.title, entry.collapsed);
+          rows_->ReorderChildView(folder, position++);
+          break;
+        }
+        case Kind::kDivider:
+          rows_->ReorderChildView(pins_divider_, position++);
+          break;
+        case Kind::kNewTab:
+          rows_->ReorderChildView(new_tab_button_, position++);
+          break;
+      }
+    }
+  } else {
+    // TAB-only workspaces cannot distinguish hidden pins from omitted panes.
+    rows_->ReorderChildView(new_tab_button_, position++);
+    for (const auto& tab : tabs) {
+      if (!std::ranges::any_of(sidebar.essentials, [&](const auto& essential) {
+            return essential.page.get() == tab.get();
+          })) {
+        append_tab(tab.get(), nullptr);
+      }
     }
   }
   for (auto& row : existing) {
@@ -1296,6 +1397,11 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups) {
       row = {};
     }
   }
+  for (auto& [id, folder] : existing_folders) {
+    folder->SetVisible(false);
+    auto retired = rows_->RemoveChildViewT(folder.get());
+    folder = nullptr;
+  }
   if (restore_sidebar_focus && !focus->GetFocusedView()) {
     if (page_)
       page_->RequestFocus();
@@ -1304,6 +1410,44 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups) {
     else
       empty_->RequestFocus();
   }
+}
+
+void Surface::SetDisclosure(views::MdTextButton* button,
+                            std::u16string title,
+                            std::u16string label,
+                            bool collapsed) {
+  button->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  button->SetFocusBehavior(FocusBehavior::ALWAYS);
+  button->SetElideBehavior(gfx::ELIDE_TAIL);
+  button->SetStyle(ui::ButtonStyle::kText);
+  button->SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
+  button->SetEnabledTextColors(ui::kColorSysOnSurface);
+  const auto text = (collapsed ? u"›  " : u"⌄  ") + title;
+  if (button->GetText() != text)
+    button->SetText(text);
+  button->SetTooltipText(label);
+  auto& accessibility = button->GetViewAccessibility();
+  accessibility.SetName(label);
+  if (collapsed)
+    accessibility.SetIsCollapsed();
+  else
+    accessibility.SetIsExpanded();
+}
+
+void Surface::QueueDisclosure(const std::string& space_id,
+                              const std::string& folder_id) {
+  // Refresh the row after the button finishes dispatching its callback.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<Surface> surface, std::string space,
+             std::string folder) {
+            if (surface && surface->pins_header_->IsDrawn() &&
+                (folder.empty() || surface->folder_rows_.contains(folder))) {
+              surface->window_->ToggleSidebarDisclosure(space, folder);
+            }
+          },
+          weak_factory_.GetWeakPtr(), space_id, folder_id));
 }
 
 void Surface::UpdateEssentials(const std::vector<EssentialTab>& essentials) {
@@ -1364,14 +1508,16 @@ void Surface::UpdateEssentials(const std::vector<EssentialTab>& essentials) {
 
 Surface::SidebarRow Surface::CreateSidebarRow(
     content::WebContents* anchor,
-    const std::vector<raw_ptr<content::WebContents>>& pages) {
+    const std::vector<raw_ptr<content::WebContents>>& pages,
+    bool folder_tab) {
   constexpr int kSegmentInset = 4;
   constexpr int kSegmentCloseWidth = 22;
   const bool group = pages.size() > 1;
   auto* row = rows_->AddChildView(std::make_unique<views::View>());
   auto* layout = row->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kHorizontal,
-      group ? gfx::Insets(kSegmentInset) : gfx::Insets(),
+      group ? gfx::Insets(kSegmentInset)
+            : gfx::Insets::TLBR(0, folder_tab ? kFolderTabIndent : 0, 0, 0),
       group ? kSegmentInset : 2));
   layout->set_cross_axis_alignment(
       views::BoxLayout::CrossAxisAlignment::kStretch);
@@ -1382,7 +1528,7 @@ Surface::SidebarRow Surface::CreateSidebarRow(
     row->GetViewAccessibility().SetName(u"Split view");
   }
   row->SetPreferredSize(gfx::Size(1, appearance::kTabRowHeight));
-  SidebarRow result{anchor->GetWeakPtr(), row, {}};
+  SidebarRow result{anchor->GetWeakPtr(), row, {}, folder_tab};
   for (auto page : pages) {
     auto* parent = row;
     auto* segment_layout = layout;

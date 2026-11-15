@@ -485,19 +485,58 @@ class Desktop::SwiftWorkspace {
     return spaces;
   }
 
-  std::vector<EssentialTab> Essentials() const {
-    std::vector<EssentialTab> essentials;
+  SidebarDisplay Sidebar() const {
+    SidebarDisplay sidebar;
     visit_workspace_(
-        workspace_, &essentials,
+        workspace_, &sidebar,
         [](void* context, int32_t kind, const char* id, const char*,
            const char*, const char* title, const char*, const char* icon,
-           uint32_t) {
-          if (kind == AVEN_WORKSPACE_ESSENTIAL) {
-            static_cast<std::vector<EssentialTab>*>(context)->push_back(
-                {id, {}, base::UTF8ToUTF16(title), base::UTF8ToUTF16(icon)});
+           uint32_t flags) {
+          auto& sidebar = *static_cast<SidebarDisplay*>(context);
+          if (kind == AVEN_WORKSPACE_SPACE &&
+              (flags & AVEN_WORKSPACE_SELECTED)) {
+            sidebar.space_id = id;
+            sidebar.space_title = base::UTF8ToUTF16(title);
+            sidebar.pins_collapsed = flags & AVEN_WORKSPACE_COLLAPSED;
+            return;
           }
+          if (kind == AVEN_WORKSPACE_ESSENTIAL) {
+            sidebar.essentials.push_back(
+                {id, {}, base::UTF8ToUTF16(title), base::UTF8ToUTF16(icon)});
+            return;
+          }
+          using Kind = SidebarEntry::Kind;
+          Kind entry;
+          switch (kind) {
+            case AVEN_WORKSPACE_PIN:
+              entry = Kind::kPin;
+              break;
+            case AVEN_WORKSPACE_FOLDER:
+              entry = Kind::kFolder;
+              break;
+            case AVEN_WORKSPACE_FOLDER_TAB:
+              entry = Kind::kFolderTab;
+              break;
+            case AVEN_WORKSPACE_DIVIDER:
+              entry = Kind::kDivider;
+              break;
+            case AVEN_WORKSPACE_NEW_TAB:
+              entry = Kind::kNewTab;
+              break;
+            case AVEN_WORKSPACE_REGULAR:
+              entry = Kind::kTab;
+              break;
+            default:
+              return;
+          }
+          sidebar.entries.push_back({entry,
+                                     id,
+                                     {},
+                                     base::UTF8ToUTF16(title),
+                                     base::UTF8ToUTF16(icon),
+                                     !!(flags & AVEN_WORKSPACE_COLLAPSED)});
         });
-    return essentials;
+    return sidebar;
   }
 
   std::pair<std::string, bool> ResolveSpaceShortcut(int kind,
@@ -526,17 +565,23 @@ class Desktop::SwiftWorkspace {
     return ids;
   }
 
-  std::vector<Split> SplitGroups() const {
-    std::vector<Split> splits;
+  std::vector<Split> SplitGroups(bool& complete) const {
+    complete = false;
     if (!visit_splits_)
-      return splits;
+      return {};
+    struct Projection {
+      std::vector<Split> groups;
+      bool valid = true;
+    } projection;
     visit_splits_(
-        workspace_, &splits,
+        workspace_, &projection,
         [](void* context, const char* id, const char* anchor, int32_t layout,
            const char* selected, const char* pane, int32_t index) {
-          if (!*id)
+          auto& [groups, valid] = *static_cast<Projection*>(context);
+          if (!*id) {
+            valid = false;
             return;
-          auto& groups = *static_cast<std::vector<Split>*>(context);
+          }
           auto group = std::ranges::find(groups, id, &Split::id);
           if (group == groups.end()) {
             groups.push_back({id, anchor, selected, layout, {}});
@@ -552,15 +597,17 @@ class Desktop::SwiftWorkspace {
           }
           group->panes.emplace_back(pane);
         });
-    std::erase_if(splits, [](const Split& split) {
-      return !split.valid ||
-             std::ranges::find(split.panes, split.anchor) ==
-                 split.panes.end() ||
-             (!split.selected.empty() &&
-              std::ranges::find(split.panes, split.selected) ==
-                  split.panes.end());
-    });
-    return splits;
+    const size_t removed =
+        std::erase_if(projection.groups, [](const Split& split) {
+          return !split.valid ||
+                 std::ranges::find(split.panes, split.anchor) ==
+                     split.panes.end() ||
+                 (!split.selected.empty() &&
+                  std::ranges::find(split.panes, split.selected) ==
+                      split.panes.end());
+        });
+    complete = projection.valid && removed == 0;
+    return std::move(projection.groups);
   }
 
   std::optional<std::string> Apply(AvenCoreWorkspaceAction action,
@@ -1885,22 +1932,42 @@ bool Desktop::SelectPage(content::WebContents* page) {
   return true;
 }
 
-std::vector<EssentialTab> Desktop::Essentials() const {
+SidebarDisplay Desktop::Sidebar() const {
   if (!swift_workspace_)
     return {};
 
-  auto essentials = swift_workspace_->Essentials();
-  const auto pages = tabs();
-  for (auto& essential : essentials) {
-    const auto match = std::ranges::find_if(pages, [&](auto page) {
-      return TabState::Get(page.get())->id == essential.id;
-    });
-    if (match != pages.end())
-      essential.page = (*match)->GetWeakPtr();
-  }
-  std::erase_if(essentials,
+  auto sidebar = swift_workspace_->Sidebar();
+  if (sidebar.space_id != active_space_id_)
+    return {};
+  std::map<std::string_view, content::WebContents*> by_id;
+  for (auto page : tabs())
+    by_id.emplace(TabState::Get(page.get())->id, page.get());
+  const auto resolve_page = [&](auto& row) {
+    const auto match = by_id.find(row.id);
+    if (match != by_id.end())
+      row.page = match->second->GetWeakPtr();
+  };
+  for (auto& essential : sidebar.essentials)
+    resolve_page(essential);
+  std::erase_if(sidebar.essentials,
                 [](const auto& essential) { return !essential.page; });
-  return essentials;
+  for (auto& row : sidebar.entries) {
+    if (row.IsTab())
+      resolve_page(row);
+  }
+  return sidebar;
+}
+
+void Desktop::ToggleSidebarDisclosure(const std::string& expected_space,
+                                      const std::string& folder_id) {
+  if (expected_space.empty() || expected_space != active_space_id_ ||
+      switching_space_ || !CanSwitchSpace()) {
+    return;
+  }
+  const auto action = folder_id.empty() ? AVEN_WORKSPACE_TOGGLE_PINS
+                                        : AVEN_WORKSPACE_TOGGLE_FOLDER;
+  if (swift_workspace_->Apply(action, folder_id))
+    Update();
 }
 
 std::optional<SplitGroup> Desktop::GetActiveSplit() const {
@@ -1913,7 +1980,9 @@ std::optional<SplitGroup> Desktop::GetActiveSplit() const {
                                : std::optional(std::move(*group));
 }
 
-std::vector<SplitGroup> Desktop::GetSplitGroups() const {
+std::vector<SplitGroup> Desktop::GetSplitGroups(bool* complete) const {
+  if (complete)
+    *complete = false;
   std::vector<SplitGroup> groups;
   if (!swift_workspace_ || !SupportsSplitView())
     return groups;
@@ -1931,7 +2000,9 @@ std::vector<SplitGroup> Desktop::GetSplitGroups() const {
   for (auto page : tabs())
     by_id.emplace(TabState::Get(page.get())->id, page.get());
   std::set<content::WebContents*> grouped;
-  for (const auto& saved : swift_workspace_->SplitGroups()) {
+  bool valid_rows = false;
+  const auto saved_groups = swift_workspace_->SplitGroups(valid_rows);
+  for (const auto& saved : saved_groups) {
     if (saved.layout < 0 || static_cast<size_t>(saved.layout) >= layouts.size())
       continue;
     const auto [layout, count] = layouts[saved.layout];
@@ -1954,6 +2025,8 @@ std::vector<SplitGroup> Desktop::GetSplitGroups() const {
       grouped.insert(page.get());
     groups.push_back(std::move(group));
   }
+  if (complete)
+    *complete = valid_rows && groups.size() == saved_groups.size();
   return groups;
 }
 

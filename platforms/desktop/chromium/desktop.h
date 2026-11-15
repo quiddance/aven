@@ -82,6 +82,29 @@ struct EssentialTab {
   std::u16string icon;
 };
 
+struct SidebarEntry {
+  enum class Kind { kPin, kFolder, kFolderTab, kDivider, kNewTab, kTab };
+
+  bool IsTab() const {
+    return kind == Kind::kPin || kind == Kind::kFolderTab || kind == Kind::kTab;
+  }
+
+  Kind kind;
+  std::string id;
+  base::WeakPtr<content::WebContents> page;
+  std::u16string title;
+  std::u16string icon;
+  bool collapsed = false;
+};
+
+struct SidebarDisplay {
+  std::string space_id;
+  std::u16string space_title;
+  bool pins_collapsed = false;
+  std::vector<EssentialTab> essentials;
+  std::vector<SidebarEntry> entries;
+};
+
 enum class CommandSubmission { kNone, kProvider, kDismiss };
 
 struct SpaceDisplay {
@@ -137,9 +160,11 @@ class Desktop : public content::WebContentsDelegate {
   bool RequestClose();
   void FindText(std::u16string_view text, bool forward, bool next);
   bool DismissFind(bool focus_page);
-  std::vector<EssentialTab> Essentials() const;
+  SidebarDisplay Sidebar() const;
+  void ToggleSidebarDisclosure(const std::string& expected_space,
+                               const std::string& folder_id);
   std::optional<SplitGroup> GetActiveSplit() const;
-  std::vector<SplitGroup> GetSplitGroups() const;
+  std::vector<SplitGroup> GetSplitGroups(bool* complete = nullptr) const;
   void SelectFocusedPane(content::WebContents* page);
 
   content::WebContents* active() const;
