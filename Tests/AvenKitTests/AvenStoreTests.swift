@@ -1510,6 +1510,87 @@ final class AvenStoreTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testSpaceExportRefusedWriteKeepsWindowSelectionsAndLivePagesUntilRetry() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let state = directory.appendingPathComponent("state.json")
+        let backup = directory.appendingPathComponent("pre-export.json")
+        let engine = TestEngine()
+        let primary = AvenStore(engine: engine, stateURL: state)
+        defer { primary.shutdown() }
+        let group = RegularWindows(primary: primary)
+        let source = primary.space.id
+        primary.navigate("https://example.com/home")
+        let sourceTab = try XCTUnwrap(primary.selectedTab?.id)
+        primary.togglePin(sourceTab)
+        primary.addSpace(name: "Destination", profileID: primary.space.profileID)
+        let destination = primary.space.id
+        primary.navigate("https://example.org/")
+        let destinationTab = try XCTUnwrap(primary.selectedTab?.id)
+        primary.selectSpace(source)
+
+        let windowID = UUID()
+        let initial = primary.regularWindowState(id: windowID, frame: CGRect(x: 80, y: 60, width: 900, height: 680))
+        let secondary = primary.makeRegularWindowStore(restoring: initial)
+        group.add(secondary)
+        group.activate(secondary)
+        group.windowLayout = { selection in
+            (
+                [
+                    secondary.regularWindowState(
+                        id: windowID, frame: CGRect(x: 80, y: 60, width: 900, height: 680),
+                        workspace: selection(secondary))
+                ], nil, false
+            )
+        }
+        group.saveLayout()
+        let sourcePage = try XCTUnwrap(secondary.pages[sourceTab] as? TestPage)
+        let destinationPage = try XCTUnwrap(secondary.pages[destinationTab])
+        secondary.findPresented = true
+        let stoppedFind = sourcePage.stoppedFind
+        let primaryBefore = primary.workspace
+        let secondaryBefore = secondary.workspace
+        let diskBefore = try Data(contentsOf: state)
+        try files.moveItem(at: state, to: backup)
+        try files.createDirectory(at: state, withIntermediateDirectories: false)
+
+        secondary.exportSpace(source, toSpace: destination)
+        XCTAssertNotNil(secondary.error)
+        XCTAssertEqual(primary.workspace, primaryBefore)
+        XCTAssertEqual(secondary.workspace, secondaryBefore)
+        XCTAssertTrue(secondary.findPresented)
+        XCTAssertEqual(sourcePage.stoppedFind, stoppedFind)
+        XCTAssertTrue(secondary.selectedPage === sourcePage)
+        XCTAssertTrue(secondary.pages[destinationTab] === destinationPage)
+        XCTAssertEqual(try Data(contentsOf: backup), diskBefore)
+
+        try files.removeItem(at: state)
+        try files.moveItem(at: backup, to: state)
+        secondary.error = nil
+        secondary.exportSpace(source, toSpace: destination)
+        XCTAssertNil(secondary.error)
+        XCTAssertEqual(primary.space.id, source)
+        XCTAssertEqual(secondary.space.id, destination)
+        XCTAssertFalse(secondary.findPresented)
+        XCTAssertEqual(sourcePage.stoppedFind, stoppedFind + 1)
+        XCTAssertTrue(secondary.pages[sourceTab] === sourcePage)
+        XCTAssertTrue(secondary.selectedPage === destinationPage)
+        XCTAssertTrue(engine.closed.isEmpty)
+        let saved = try Workspace.load(from: state)
+        XCTAssertEqual(saved, primary.workspace)
+        XCTAssertEqual(saved.selectedSpaceID, source)
+        XCTAssertEqual(saved.regularWindowStates?.first?.applying(to: saved).selectedSpaceID, destination)
+        let savedDestination = try XCTUnwrap(saved.spaces.first { $0.id == destination })
+        XCTAssertEqual(savedDestination.folders.map(\.name), [primary.space.name])
+        XCTAssertEqual(savedDestination.tabs.count, 2)
+        XCTAssertEqual(savedDestination.tabs.first?.id, destinationTab)
+        XCTAssertEqual(savedDestination.tabs.last?.url.absoluteString, "https://example.com/home")
+        XCTAssertEqual(savedDestination.tabs.last?.folderID, savedDestination.folders.first?.id)
+        XCTAssertEqual(saved.spaces.first { $0.id == source }, primaryBefore.spaces.first { $0.id == source })
+    }
+
     func testDeletingSpacesHonorsUnloadAndKeepsProfilesAndTheLastSpace() async throws {
         try await MainActor.run {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1737,7 +1818,7 @@ final class AvenStoreTests: XCTestCase {
         XCTAssertEqual(engine.createdProfiles.count, 2)
 
         let state = secondary.regularWindowState(id: UUID(), frame: CGRect(x: 80, y: 60, width: 900, height: 680))
-        group.windowLayout = { ([state], nil, false) }
+        group.windowLayout = { _ in ([state], nil, false) }
         group.saveLayout()
         let saved = try Workspace.load(from: primary.workspaceURL)
         XCTAssertEqual(saved.regularWindowStates, [state])

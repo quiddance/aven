@@ -1268,6 +1268,52 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testPinGripSaveFailureKeepsLiveTabAndRetryPersists() throws {
+        var seed = Workspace()
+        var north = try transferTab("North", stage: "write")
+        north.customTitle = "North"
+        north.pinned = true
+        var south = try transferTab("South", stage: "start")
+        south.customTitle = "South"
+        south.pinned = true
+        seed.spaces[0].tabs = [north, south]
+        seed.spaces[0].selectedTabID = north.id
+        let app = launch(seed, failFirstSettingsSave: true)
+        let draft = "Keep the live pinned note"
+        let document = openLiveNote("North", text: draft, in: app)
+        let selected = app.buttons["North"]
+        let neighbor = app.buttons["South"]
+        func moveDown() {
+            showSidebar(app)
+            dragWorkspaceRow("North", to: neighbor, y: 0.84, in: app)
+        }
+
+        moveDown()
+        let failure = app.alerts["Couldn’t Save Workspace Changes"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        failure.buttons["OK"].tap()
+        showSidebar(app)
+        XCTAssertLessThan(selected.frame.midY, neighbor.frame.midY)
+        XCTAssertTrue(selected.isSelected)
+        closeDrawer(app)
+        verifyLiveNote("North", original: document, text: draft, in: app)
+
+        moveDown()
+        XCTAssertTrue(waitUntil { neighbor.frame.midY < selected.frame.midY })
+        XCTAssertTrue(selected.isSelected)
+        closeDrawer(app)
+        verifyLiveNote("North", original: document, text: draft, in: app)
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_FAIL_SETTINGS_SAVE")
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launch()
+        showSidebar(app)
+        XCTAssertLessThan(neighbor.frame.midY, selected.frame.midY)
+        XCTAssertTrue(selected.isSelected)
+    }
+
+    @MainActor
     private func dragWorkspaceRow(_ name: String, to destination: XCUIElement, y: Double, in app: XCUIApplication) {
         let grip = app.images["Drag \(name)"]
         XCTAssertTrue(grip.waitForExistence(timeout: 8))

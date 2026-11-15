@@ -407,9 +407,10 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return
         }
         regularGroup = RegularWindows(primary: store)
-        regularGroup?.windowLayout = { [weak self] in
+        regularGroup?.windowLayout = { [weak self] selection in
             guard let self else { return ([], nil, false) }
-            return (self.regularChildren.compactMap(\.savedWindow), self.window?.frame, self.primaryHidden)
+            let children = self.regularChildren.compactMap { $0.savedWindow(workspace: selection($0.store)) }
+            return (children, self.window?.frame, self.primaryHidden)
         }
         if let image = avenIcon(store.preferences.icon) { NSApp.applicationIconImage = image }
         settingsObservation = store.$settingsPresented.removeDuplicates().sink { [weak self] presented in
@@ -495,9 +496,9 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if root.restoredWindows { root.regularGroup?.saveLayout() }
     }
 
-    private var savedWindow: RegularWindowState? {
+    private func savedWindow(workspace: Workspace) -> RegularWindowState? {
         guard let regularWindowID, let frame = window?.frame else { return nil }
-        return store.regularWindowState(id: regularWindowID, frame: frame)
+        return store.regularWindowState(id: regularWindowID, frame: frame, workspace: workspace)
     }
 
     private func restoreFrame(_ frame: CGRect) {

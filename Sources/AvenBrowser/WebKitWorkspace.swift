@@ -1600,7 +1600,13 @@
             guard target.isAvailable(for: id, in: workspace), let source = workspace.tabLocation(id) else { return }
             let sourceSpace = workspace.spaces[source.space]
             if sourceSpace.split(containing: id) != nil {
-                if workspace.reorderSplit(id, before: target.before, inSpace: target.space) { save() }
+                var updated = workspace
+                guard updated.reorderSplit(id, before: target.before, inSpace: target.space) else { return }
+                if isPrivate {
+                    workspace = updated
+                } else {
+                    _ = commitWorkspaceChange(updated, retiring: [])
+                }
                 return
             }
             let request = TabTransfer(
@@ -1621,13 +1627,12 @@
                     var updated = plan.applying(
                         to: workspace, replacementID: plan.replacesIdentity ? UUID() : id, hasLivePage: page != nil)
                 else { return }
-                if plan.replacesIdentity {
-                    updated.tabNavigation?.removeValue(forKey: id)
-                    _ = commitWorkspaceChange(updated, retiring: [id])
-                } else {
+                if isPrivate {
                     workspace = updated
                     prepareVisiblePages()
-                    save()
+                } else {
+                    if plan.replacesIdentity { updated.tabNavigation?.removeValue(forKey: id) }
+                    _ = commitWorkspaceChange(updated, retiring: plan.replacesIdentity ? [id] : [])
                 }
             case .needsUnload(let source):
                 guard let page, let tab = tab(id),

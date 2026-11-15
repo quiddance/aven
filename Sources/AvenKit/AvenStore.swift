@@ -695,14 +695,18 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     public func selectSpace(_ id: UUID) {
         guard workspace.spaces.contains(where: { $0.id == id }) else { return }
+        prepareSpaceSelection(id)
+        workspace.selectedSpaceID = id
+        ensureSelectedPage()
+        persist()
+    }
+
+    private func prepareSpaceSelection(_ id: UUID) {
         if space.id != id {
             dismissFind(focusPage: false)
             releaseNotesSelected = false
         }
         finishRecentTabs(commit: false)
-        workspace.selectedSpaceID = id
-        ensureSelectedPage()
-        persist()
     }
 
     public func openReleaseNotes(_ notes: BrowserReleaseNotes) {
@@ -820,7 +824,24 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
 
     public func exportSpace(_ id: UUID, toSpace target: UUID) {
-        if applyWorkspace({ $0.exportSpace(id, toSpace: target) }) { selectSpace(target) }
+        guard !isPrivate else { return }
+        var updated = workspace
+        guard updated.exportSpace(id, toSpace: target) else { return }
+        updated.selectedSpaceID = target
+        updated.pruneSavedNavigation()
+        do {
+            if let regularWindows {
+                try regularWindows.commitWorkspace(updated, from: self) { prepareSpaceSelection(target) }
+            } else {
+                try saveWorkspace(updated)
+                prepareSpaceSelection(target)
+                workspace = updated
+                ensureSelectedPage()
+            }
+        } catch {
+            self.error =
+                "Could not export the Space. Your tabs and Spaces are still in place. Check that the workspace file is writable, then try again."
+        }
     }
 
     public func togglePin(_ id: UUID) {
@@ -1531,10 +1552,15 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         writeWorkspace()
     }
 
+    func saveWorkspace(_ snapshot: Workspace) throws {
+        guard canPersist else { throw WorkspaceMigrationError.unavailableWorkspace }
+        try snapshot.save(to: stateURL)
+    }
+
     func writeWorkspace() {
         guard canPersist else { return }
         pruneSavedNavigation()
-        do { try workspace.save(to: stateURL) } catch {
+        do { try saveWorkspace(workspace) } catch {
             self.error = "Could not save the workspace: \(error.localizedDescription)"
         }
     }

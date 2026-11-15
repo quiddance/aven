@@ -38,7 +38,10 @@ public final class RegularWindows {
     private var primaryVisible = true
     private var synchronizing = false
     private var publishingPages = false
-    public var windowLayout: (() -> (records: [RegularWindowState], primaryFrame: CGRect?, primaryHidden: Bool))?
+    public var windowLayout:
+        (
+            ((AvenStore) -> Workspace) -> (records: [RegularWindowState], primaryFrame: CGRect?, primaryHidden: Bool)
+        )?
 
     public init(primary: AvenStore) {
         self.primary = primary
@@ -129,22 +132,51 @@ public final class RegularWindows {
     func save(from source: AvenStore) {
         guard !synchronizing else { return }
         synchronizing = true
+        defer { synchronizing = false }
+        synchronizeWorkspace(from: source)
+        refreshVisibility()
+        var updated = primary.workspace
+        recordLayout(in: &updated) { $0.workspace }
+        if updated != primary.workspace { primary.workspace = updated }
+        primary.writeWorkspace()
+    }
+
+    func commitWorkspace(_ updated: Workspace, from source: AvenStore, prepare: () -> Void) throws {
+        guard !synchronizing else { throw WorkspaceMigrationError.unavailableWorkspace }
+        synchronizing = true
+        defer { synchronizing = false }
+
+        var persisted =
+            source === primary
+            ? updated : RegularWindowSelection(workspace: primary.workspace).applying(to: updated)
+        recordLayout(in: &persisted) { $0 === source ? updated : $0.workspace }
+        try primary.saveWorkspace(persisted)
+
+        prepare()
+        source.workspace = source === primary ? persisted : updated
+        synchronizeWorkspace(from: source, primaryWorkspace: persisted)
+        refreshVisibility()
+    }
+
+    private func synchronizeWorkspace(from source: AvenStore, primaryWorkspace: Workspace? = nil) {
         for store in allStores where store !== source {
             let selection = RegularWindowSelection(workspace: store.workspace)
-            let projected = selection.applying(to: source.workspace)
+            let projected =
+                if store === primary, let primaryWorkspace { primaryWorkspace } else {
+                    selection.applying(to: source.workspace)
+                }
             if projected != store.workspace { store.workspace = projected }
             if let reader = store.readerArticle, store.tab(reader.tabID)?.url != reader.sourceURL {
                 store.closeReader()
             }
         }
-        refreshVisibility()
-        if let layout = windowLayout?() {
-            primary.workspace.regularWindowStates = layout.records.isEmpty ? nil : layout.records
-            primary.workspace.primaryWindowFrame = layout.primaryFrame
-            primary.workspace.primaryWindowHidden = layout.primaryHidden ? true : nil
-        }
-        primary.writeWorkspace()
-        synchronizing = false
+    }
+
+    private func recordLayout(in workspace: inout Workspace, selection: (AvenStore) -> Workspace) {
+        guard let layout = windowLayout?(selection) else { return }
+        workspace.regularWindowStates = layout.records.isEmpty ? nil : layout.records
+        workspace.primaryWindowFrame = layout.primaryFrame
+        workspace.primaryWindowHidden = layout.primaryHidden ? true : nil
     }
 
     public func saveLayout() { save(from: primary) }
@@ -163,7 +195,8 @@ extension AvenStore {
         return AvenStore(engine: engine, stateURL: workspaceURL, mirror: starting.applying(to: workspace), shared: self)
     }
 
-    public func regularWindowState(id: UUID, frame: CGRect) -> RegularWindowState {
-        RegularWindowState(id: id, frame: frame, workspace: workspace)
+    public func regularWindowState(id: UUID, frame: CGRect, workspace snapshot: Workspace? = nil) -> RegularWindowState
+    {
+        RegularWindowState(id: id, frame: frame, workspace: snapshot ?? workspace)
     }
 }
