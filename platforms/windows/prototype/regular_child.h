@@ -41,12 +41,14 @@ class RegularChild final : public CefClient,
   using Closed = base::OnceCallback<void()>;
 
   RegularChild(const RegularChildApi& ui,
+               const RegularChildIslandApi* island,
                desktop::RegularWindow session,
                const desktop::ProfileContexts& profiles,
                bool show_full_url,
                base::RepeatingClosure workspace_changed,
                Closed closed)
       : ui_(ui),
+        island_(island),
         session_(std::move(session)),
         profiles_(profiles),
         show_full_url_(show_full_url),
@@ -73,45 +75,50 @@ class RegularChild final : public CefClient,
         break;
       }
     }
-    handle_ =
-        ui_.open(parent,
-                 {.context = this,
-                  .action =
-                      [](void* opaque, Action action, size_t index) {
-                        static_cast<RegularChild*>(opaque)->Run(action, index);
-                      },
-                  .resolve =
-                      [](void*, const wchar_t*, bool* valid) {
-                        *valid = false;
-                        return static_cast<const wchar_t*>(L"");
-                      },
-                  .submit = [](void*) {},
-                  .layout =
-                      [](void* opaque, int x, int y, int width, int height,
-                         bool visible) {
-                        auto& self = *static_cast<RegularChild*>(opaque);
-                        self.bounds_ = CefRect(x, y, width, height);
-                        self.visible_ = visible;
-                        self.Layout();
-                      },
-                  .closed =
-                      [](void* opaque) {
-                        static_cast<RegularChild*>(opaque)->NativeClosed();
-                      },
-                  .command_results =
-                      [](void* opaque, const wchar_t* query, int move,
-                         bool clear, void* sink, CommandResults receiver) {
-                        static_cast<RegularChild*>(opaque)->Results(
-                            query, move, clear, sink, receiver);
-                      },
-                  .command_submit =
-                      [](void* opaque, size_t index, bool with_index,
-                         bool provider_only) {
-                        return static_cast<RegularChild*>(opaque)->Submit(
-                            with_index ? std::optional(index) : std::nullopt,
-                            provider_only);
-                      }},
-                 right, sidebar_visible);
+    const UiCallbacks callbacks{
+        .context = this,
+        .action =
+            [](void* opaque, Action action, size_t index) {
+              static_cast<RegularChild*>(opaque)->Run(action, index);
+            },
+        .resolve =
+            [](void*, const wchar_t*, bool* valid) {
+              *valid = false;
+              return static_cast<const wchar_t*>(L"");
+            },
+        .submit = [](void*) {},
+        .layout =
+            [](void* opaque, int x, int y, int width, int height,
+               bool visible) {
+              auto& self = *static_cast<RegularChild*>(opaque);
+              self.bounds_ = CefRect(x, y, width, height);
+              self.visible_ = visible;
+              self.Layout();
+            },
+        .closed =
+            [](void* opaque) {
+              static_cast<RegularChild*>(opaque)->NativeClosed();
+            },
+        .command_results =
+            [](void* opaque, const wchar_t* query, int move, bool clear,
+               void* sink, CommandResults receiver) {
+              static_cast<RegularChild*>(opaque)->Results(query, move, clear,
+                                                          sink, receiver);
+            },
+        .command_submit =
+            [](void* opaque, size_t index, bool with_index,
+               bool provider_only) {
+              return static_cast<RegularChild*>(opaque)->Submit(
+                  with_index ? std::optional(index) : std::nullopt,
+                  provider_only);
+            }};
+    if (island_) {
+      handle_ = island_->open(parent, callbacks, right, sidebar_visible);
+      if (!handle_)
+        island_ = nullptr;
+    }
+    if (!island_)
+      handle_ = ui_.open(parent, callbacks, right, sidebar_visible);
     if (!handle_)
       return false;
     Update();
@@ -159,11 +166,12 @@ class RegularChild final : public CefClient,
     if (after && after->GetIdentifier() == frame &&
         after->GetURL().ToString() == url && OwnsBorrowedBrowser(browser) &&
         !browser->IsLoading() && !browser->GetHost()->IsReadyToBeClosed() &&
-        Allows(url, tab) &&
+        Allows(url, tab) && PrepareIslandPage(destination, browser) &&
         session_.Select(desktop::WorkspaceAction::kSelectTab, tab)) {
       borrowed_selected_ = true;
       moving_browser_ = false;
-      SetWindowRgn(browser->GetHost()->GetWindowHandle(), nullptr, FALSE);
+      if (!island_)
+        SetWindowRgn(browser->GetHost()->GetWindowHandle(), nullptr, FALSE);
       Update();
       Focus();
       return true;
@@ -176,6 +184,7 @@ class RegularChild final : public CefClient,
         ClearBorrowedBrowser();
     }
     moving_browser_ = false;
+    Layout();
     if (browser_) {
       // A failed reversal must leave the remaining native page alive.
       Update();
@@ -194,7 +203,9 @@ class RegularChild final : public CefClient,
   bool CanFocusBorrowedBrowser() const {
     const HWND parent = handle_ ? ui_.hwnd(handle_) : nullptr;
     return CanUsePage() && visible_ && !command_ &&
-           IsAttachedTo(browser_, parent) && GetForegroundWindow() == parent;
+           IsAttachedTo(browser_, parent) &&
+           IsWindowVisible(browser_->GetHost()->GetWindowHandle()) &&
+           GetForegroundWindow() == parent;
   }
 
   void Activate() { ui_.activate(handle_); }
@@ -565,26 +576,48 @@ class RegularChild final : public CefClient,
     return text;
   }
 
+  bool PresentPage(HWND child) {
+    return SetWindowPos(child, HWND_TOP, bounds_.x, bounds_.y, bounds_.width,
+                        bounds_.height, SWP_NOACTIVATE | SWP_SHOWWINDOW) &&
+           (!island_ || island_->present_page(handle_, child));
+  }
+
+  bool PrepareIslandPage(HWND parent, const CefRefPtr<CefBrowser>& browser) {
+    if (!island_)
+      return true;
+    if (!IsAttachedTo(browser, parent) || bounds_.IsEmpty())
+      return false;
+    const HWND child = browser->GetHost()->GetWindowHandle();
+    // The source mask is in its old viewport coordinates. Verify the new
+    // viewport before Swift selects the borrowed tab in this window.
+    return SetWindowRgn(child, nullptr, FALSE) && PresentPage(child) &&
+           IsAttachedTo(browser, parent);
+  }
+
   void Layout() {
-    if (!browser_ || !handle_ || moving_browser_)
+    if (!handle_ || moving_browser_)
       return;
     const auto parent = ui_.hwnd(handle_);
-    const auto child = browser_->GetHost()->GetWindowHandle();
-    if (!parent || !child || GetParent(child) != parent)
-      return;
-    if (tab_id_.empty() || !visible_ || unload_ || command_ ||
-        bounds_.IsEmpty()) {
+    const auto child = IsAttachedTo(browser_, parent)
+                           ? browser_->GetHost()->GetWindowHandle()
+                           : nullptr;
+    if (child) {
+      if (!tab_id_.empty() && visible_ && !unload_ && !command_ &&
+          !bounds_.IsEmpty() && PresentPage(child)) {
+        return;
+      }
       ShowWindow(child, SW_HIDE);
-      return;
     }
-    SetWindowPos(child, HWND_TOP, bounds_.x, bounds_.y, bounds_.width,
-                 bounds_.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (island_)
+      island_->present_page(handle_, nullptr);
   }
 
   void Focus() {
     const auto parent = handle_ ? ui_.hwnd(handle_) : nullptr;
     if (IsAttachedTo(browser_, parent) && visible_ && !moving_browser_ &&
-        !closing_ && !unload_ && !command_ && GetForegroundWindow() == parent) {
+        !closing_ && !unload_ && !command_ &&
+        IsWindowVisible(browser_->GetHost()->GetWindowHandle()) &&
+        GetForegroundWindow() == parent) {
       browser_->GetHost()->SetFocus(true);
     }
   }
@@ -701,6 +734,7 @@ class RegularChild final : public CefClient,
         return;
       }
       ClearBorrowedBrowser();
+      Layout();
       workspace_changed_.Run();
       RequestNativeClose();
     } else if (browser_ && !discarding_browser_) {
@@ -823,6 +857,7 @@ class RegularChild final : public CefClient,
   };
 
   const RegularChildApi& ui_;
+  const RegularChildIslandApi* island_;
   desktop::RegularWindow session_;
   const desktop::ProfileContexts& profiles_;
   bool show_full_url_;

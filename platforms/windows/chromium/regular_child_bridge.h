@@ -37,6 +37,20 @@ struct RegularChildApi {
 using GetRegularChildApi = const RegularChildApi* (*)();
 inline constexpr char kGetRegularChildApiSymbol[] = "AvenGetRegularChildApi1";
 
+struct RegularChildIslandApi {
+  RegularWindowHandle (*open)(HWND parent,
+                              UiCallbacks callbacks,
+                              bool right,
+                              bool sidebar_visible);
+  // A null page restores the entire site. Any page must be a visible, direct
+  // child of the identified window on its UI thread.
+  bool (*present_page)(RegularWindowHandle, HWND page);
+};
+
+using GetRegularChildIslandApi = const RegularChildIslandApi* (*)();
+inline constexpr char kGetRegularChildIslandApiSymbol[] =
+    "AvenGetRegularChildIslandApi1";
+
 using CanShowTabInWindow = bool (*)(void*, const char*);
 using BindShowTabInWindow = void (*)(void*, CanShowTabInWindow);
 inline constexpr char kBindShowTabInWindowSymbol[] = "AvenBindShowTabInWindow";

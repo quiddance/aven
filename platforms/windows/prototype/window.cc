@@ -157,6 +157,7 @@ class BrowserShell : public CefClient,
                const aven::PrivateWindowApi* private_window_api,
                const aven::GlanceApi* glance_api,
                const aven::RegularChildApi* regular_child_api,
+               const aven::RegularChildIslandApi* regular_child_island,
                aven::BindShowTabInWindow bind_show_tab_in_window,
                const aven::PageActionsApi* page_actions_api)
       : ui_(ui),
@@ -176,6 +177,7 @@ class BrowserShell : public CefClient,
         private_window_api_(private_window_api),
         glance_api_(glance_api),
         regular_child_api_(regular_child_api),
+        regular_child_island_(regular_child_island),
         bind_show_tab_in_window_(bind_show_tab_in_window),
         page_actions_api_(page_actions_api) {}
 #else
@@ -2324,7 +2326,8 @@ class BrowserShell : public CefClient,
     }
     const auto opening =
         CefRefPtr<aven::windows::RegularChild>(new aven::windows::RegularChild(
-            *regular_child_api_, std::move(session), profiles_,
+            *regular_child_api_, regular_child_island_, std::move(session),
+            profiles_,
             workspace_.GetBrowserPreference(BrowserPreference::kShowFullURL)
                 .value_or(false),
             base::BindRepeating(&BrowserShell::UpdateRegularWorkspace,
@@ -3998,6 +4001,7 @@ class BrowserShell : public CefClient,
   const aven::GlanceApi* glance_api_;
   CefRefPtr<aven::windows::GlanceBrowser> glance_;
   const aven::RegularChildApi* regular_child_api_;
+  const aven::RegularChildIslandApi* regular_child_island_;
   const aven::BindShowTabInWindow bind_show_tab_in_window_;
   const aven::PageActionsApi* page_actions_api_;
   int page_actions_browser_ = 0;
@@ -4164,6 +4168,9 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       GetProcAddress(winui, aven::kGetGlanceApiSymbol));
   const auto get_regular_child = reinterpret_cast<aven::GetRegularChildApi>(
       GetProcAddress(winui, aven::kGetRegularChildApiSymbol));
+  const auto get_regular_child_island =
+      reinterpret_cast<aven::GetRegularChildIslandApi>(
+          GetProcAddress(winui, aven::kGetRegularChildIslandApiSymbol));
   const auto get_page_actions = reinterpret_cast<aven::GetPageActionsApi>(
       GetProcAddress(winui, aven::kGetPageActionsApiSymbol));
   CefRefPtr<BrowserShell> shell = new BrowserShell(
@@ -4182,6 +4189,7 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       get_private_window ? get_private_window() : nullptr,
       get_glance ? get_glance() : nullptr,
       get_regular_child ? get_regular_child() : nullptr,
+      get_regular_child_island ? get_regular_child_island() : nullptr,
       reinterpret_cast<aven::BindShowTabInWindow>(
           GetProcAddress(winui, aven::kBindShowTabInWindowSymbol)),
       get_page_actions ? get_page_actions() : nullptr);

@@ -2,20 +2,23 @@ param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$WindowCapture,
     [switch]$ShowInNewWindow,
+    [switch]$TestTransferPointer,
     [string]$OutputRoot = (Join-Path $PSScriptRoot '..\..\..\.local\windows-e2e')
 )
 
 $ErrorActionPreference = 'Stop'
+if ($TestTransferPointer -and !$ShowInNewWindow) { throw '-TestTransferPointer requires -ShowInNewWindow.' }
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $captureHelper = (Resolve-Path -LiteralPath $WindowCapture).Path
 $profile = Join-Path ([IO.Path]::GetTempPath()) ('aven-regular-child-fixture-' + [Guid]::NewGuid().ToString('N'))
-$suite = if ($ShowInNewWindow) { 'windows-regular-transfer' } else { 'windows-regular-child' }
+$suite = if ($TestTransferPointer) { 'windows-regular-child-pointer' } elseif ($ShowInNewWindow) { 'windows-regular-transfer' } else { 'windows-regular-child' }
 $run = Join-Path $OutputRoot (([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')) + '-' + $suite)
 New-Item -ItemType Directory -Path $profile,$run | Out-Null
 $report = [ordered]@{ executable=$exe; status='failed'; architecture=$env:PROCESSOR_ARCHITECTURE
     started_utc=[DateTime]::UtcNow.ToString('o')
     checks=[Collections.Generic.List[string]]::new(); captures=[Collections.Generic.List[object]]::new()
     keyboard_activation=[Collections.Generic.List[string]]::new(); hashes=[ordered]@{} }
+if ($TestTransferPointer) { $report.pointer = [Collections.Generic.List[object]]::new() }
 $main = [IntPtr]::Zero
 $child = [IntPtr]::Zero
 $process = $null
@@ -39,7 +42,8 @@ public sealed class RegularChildFixture : IDisposable {
     public int TransferRequests { get { return System.Threading.Interlocked.CompareExchange(ref transferRequests, 0, 0); } }
     public int DeniedRequests { get { return System.Threading.Interlocked.CompareExchange(ref deniedRequests, 0, 0); } }
     private readonly ConcurrentDictionary<string,string> beacons = new ConcurrentDictionary<string,string>();
-    public RegularChildFixture() { listener.Start(); Task.Run((Action)Serve); }
+    private readonly bool pointerTest;
+    public RegularChildFixture(bool testPointer) { pointerTest = testPointer; listener.Start(); Task.Run((Action)Serve); }
     public int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
     public void Reset(string path) { string removed; beacons.TryRemove(path, out removed); }
     public string Data(string path) { string value; return beacons.TryGetValue(path, out value) ? value : null; }
@@ -77,7 +81,13 @@ public sealed class RegularChildFixture : IDisposable {
                         "fetch('/state/" + id + "?'+encodeURIComponent(cookie+'|'+storage)); document.cookie='marker=" + id + ";path=/;max-age=3600'; localStorage.setItem('marker','" + id + "');" +
                         "draft.oninput=()=>{window.onbeforeunload=(!" + (regular ? "true" : "false") + " && draft.value) ? e=>{e.preventDefault();e.returnValue='';} : null; fetch('/state/" + id + "-protected?'+Boolean(window.onbeforeunload && navigator.userActivation.hasBeenActive));};" +
                         "let readMarker=()=>fetch('/state/" + id + "-current?'+encodeURIComponent((document.cookie.match(/(?:^|; )marker=([^;]+)/)||[])[1]+'|'+localStorage.getItem('marker'))); readMarker();setInterval(readMarker,1000);</script>";
-                    if (transfer) body += "<script>fetch('/state/transfer-document?'+crypto.randomUUID());</script>";
+                    if (transfer && pointerTest) body += "<button type=button id=target style='position:fixed;top:290px;left:72px;padding:14px 24px;font:inherit'>Transfer pointer target</button>" +
+                        "<script>let identity=crypto.randomUUID(),down=0,up=0,click=0; fetch('/state/transfer-document?'+identity);" +
+                        "let button=document.querySelector('#target');let genuine=e=>e.isTrusted&&e.pointerType==='mouse'&&e.button===0;" +
+                        "button.addEventListener('pointerdown',e=>{if(genuine(e))++down;});button.addEventListener('pointerup',e=>{if(genuine(e))++up;});" +
+                        "button.addEventListener('click',e=>{if(genuine(e)&&e.detail>0)++click;});" +
+                        "for(let name of ['pointerdown','pointerup','click'])button.addEventListener(name,()=>fetch('/state/transfer-'+(name==='click'?'pointer':name)+'?'+encodeURIComponent([identity,down,up,click].join('|')),{cache:'no-store'}));</script>";
+                    else if (transfer) body += "<script>fetch('/state/transfer-document?'+crypto.randomUUID());</script>";
                     if (history) body = "<!doctype html><title>Transfer start</title><h1>Transfer start</h1>";
                     byte[] output = regular || child || transfer || history ? Encoding.UTF8.GetBytes(body) : new byte[0];
                     var header = Encoding.ASCII.GetBytes("HTTP/1.1 " + (output.Length > 0 ? "200 OK" : "204 No Content") + "\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " + output.Length + "\r\n\r\n");
@@ -144,6 +154,57 @@ public static class RegularChildNative {
         uint process;
         return IsWindow(hwnd) && GetWindowThreadProcessId(hwnd, out process) != 0 && process == expected;
     }
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int x, y; }
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+    private static bool SafePoint(IntPtr owner, IntPtr page, uint pid, Point point) {
+        var hit = WindowFromPoint(point);
+        return GetForegroundWindow() == owner && Owned(owner,pid) && Owned(page,pid) &&
+            GetParent(page) == owner && IsWindowVisible(page) && Owned(hit,pid) &&
+            (hit == page || IsChild(page,hit));
+    }
+    public static bool ClickPage(IntPtr owner, IntPtr page, uint pid, Point point) {
+        if (!SafePoint(owner,page,pid,point) || !SetCursorPos(point.x,point.y) ||
+            !SafePoint(owner,page,pid,point)) return false;
+        mouse_event(2,0,0,0,UIntPtr.Zero);
+        mouse_event(4,0,0,0,UIntPtr.Zero);
+        return true;
+    }
+    [DllImport("user32.dll")] private static extern int GetWindowRgn(IntPtr hwnd, IntPtr region);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int a,int b,int c,int d);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr region);
+    [DllImport("gdi32.dll")] private static extern bool PtInRegion(IntPtr region,int x,int y);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
+    public static bool SiteExposesPage(IntPtr owner, IntPtr site, IntPtr page, Point point) {
+        Rect bounds, client, viewport;
+        uint pid;
+        var thread = GetWindowThreadProcessId(owner,out pid);
+        var origin = new Point();
+        if (thread == 0 || GetWindowThreadProcessId(site,out pid) != thread ||
+            GetWindowThreadProcessId(page,out pid) != thread ||
+            GetParent(site) != owner || !GetWindowRect(site,out bounds) ||
+            !GetWindowRect(page,out viewport) || !GetClientRect(owner,out client) ||
+            !ClientToScreen(owner,ref origin) || bounds.left != origin.x || bounds.top != origin.y ||
+            bounds.right - bounds.left != client.right || bounds.bottom - bounds.top != client.bottom ||
+            viewport.left <= origin.x || viewport.top <= origin.y ||
+            point.x <= bounds.left || point.x >= bounds.right ||
+            point.y <= bounds.top || point.y >= bounds.bottom) return false;
+        var region=CreateRectRgn(0,0,0,0);
+        if (region==IntPtr.Zero) return false;
+        try {
+            if (GetWindowRgn(site,region)!=3) return false;
+            var title = new Point { x=point.x, y=(origin.y+viewport.top)/2 };
+            var sidebar = new Point { x=(origin.x+viewport.left)/2, y=point.y };
+            if (!ScreenToClient(site,ref point) || !ScreenToClient(site,ref title) ||
+                !ScreenToClient(site,ref sidebar)) return false;
+            return PtInRegion(region,title.x,title.y) && PtInRegion(region,sidebar.x,sidebar.y) &&
+                !PtInRegion(region,point.x,point.y);
+        } finally { DeleteObject(region); }
+    }
     public static IntPtr Focus(IntPtr hwnd) {
         uint process;
         var info = new Gui(); info.size = (uint)Marshal.SizeOf(typeof(Gui));
@@ -153,7 +214,7 @@ public static class RegularChildNative {
 }
 '@
     [RegularChildNative]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
-    $fixture = [RegularChildFixture]::new()
+    $fixture = [RegularChildFixture]::new($TestTransferPointer.IsPresent)
     $origin = 'http://127.0.0.1:{0}' -f $fixture.Port
     $snapshotPath = Join-Path $profile 'Workspace.json'
     $arguments = @('--force-renderer-accessibility', ('--user-data-dir="' + $profile + '"'))
@@ -324,13 +385,91 @@ public static class RegularChildNative {
                 throw 'The original renderer document or its draft changed.'
             }
         }
+        function Click-TransferPage([IntPtr]$Owner,[string]$Phase,[string]$Document,[int]$Count) {
+            $target = Wait-Result 'named target in original live Chromium' {
+                if ((Chromium $Owner) -eq $mainPage) {
+                    Element $mainPage 'Transfer pointer target' -Invokable
+                }
+            }
+            Wait-Result 'exact unoccluded transfer owner foreground' {
+                (OwnsProcess $Owner) -and [RegularChildNative]::GetForegroundWindow() -eq $Owner
+            } | Out-Null
+            $bounds = $target.Current.BoundingRectangle
+            $point = [RegularChildNative+Point]::new()
+            $point.x = [int]($bounds.X + $bounds.Width / 2)
+            $point.y = [int]($bounds.Y + $bounds.Height / 2)
+            $frame = [RegularChildNative+Rect]::new()
+            if (!$bounds.IsEmpty -and ![RegularChildNative]::GetWindowRect($mainPage,[ref]$frame)) {
+                throw 'Could not read the currently attached Chromium rectangle.'
+            }
+            $hit = [RegularChildNative]::WindowFromPoint($point)
+            $before = $fixture.Data('/state/transfer-pointer')
+            $observed = [ordered]@{ phase=$Phase; owner=$Owner.ToInt64(); page=$mainPage.ToInt64()
+                foreground=[RegularChildNative]::GetForegroundWindow().ToInt64(); hit=$hit.ToInt64()
+                owner_class=[RegularChildNative]::ClassName($Owner); hit_class=[RegularChildNative]::ClassName($hit)
+                point=@($point.x,$point.y); viewport=@($frame.left,$frame.top,$frame.right,$frame.bottom)
+                before=$before; injected=$false }
+            if ($Count -ge 3) {
+                $prior = $report.pointer[4 - $Count]
+                if ($observed.owner -ne $prior.owner -or $observed.hit -ne $prior.hit -or
+                    ($observed.point -join ',') -cne ($prior.point -join ',')) {
+                    throw "The original native pointer target changed in $Phase."
+                }
+            }
+            $report.pointer.Add($observed)
+            $expectedClass = if ($Owner -eq $main) { 'AvenPrimaryIslandWindow' } else { 'AvenRegularChildIslandWindow' }
+            if ($observed.owner_class -cne $expectedClass) { throw "Expected $expectedClass in $Phase." }
+            $sites = @([RegularChildNative]::Children($Owner) | Where-Object {
+                [RegularChildNative]::ClassName($_) -ceq 'Microsoft.UI.Content.DesktopChildSiteBridge' -and
+                    [RegularChildNative]::GetParent($_) -eq $Owner -and (OwnsProcess $_)
+            })
+            if ($sites.Count -ne 1 -or ![RegularChildNative]::SiteExposesPage($Owner,$sites[0],$mainPage,$point)) {
+                throw "The owned site does not expose Chromium at the tested position in $Phase."
+            }
+            $observed.site = $sites[0].ToInt64()
+            $observed.site_region = 'title and sidebar included, renderer point excluded'
+            if ($bounds.IsEmpty -or $point.x -le $frame.left -or $point.x -ge $frame.right -or
+                $point.y -le $frame.top -or $point.y -ge $frame.bottom -or
+                !(OwnsProcess $mainPage) -or
+                ![RegularChildNative]::ClickPage($Owner,$mainPage,$process.Id,$point)) {
+                throw "Owned browser pointer hit failed in $Phase."
+            }
+            $observed.injected = $true
+            $expected = "$Document|$Count|$Count|$Count"
+            $pointerClock = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                $observed.after = $fixture.Data('/state/transfer-pointer')
+                if ($observed.after -ceq $expected) { break }
+                Start-Sleep -Milliseconds 75
+            } while (!$process.HasExited -and $pointerClock.Elapsed.TotalSeconds -lt 3)
+            $observed.trusted = $observed.after -ceq $expected
+            if (!$observed.trusted) { throw "Trusted Chromium pointer events are missing in $Phase." }
+            $observed.down = $fixture.Data('/state/transfer-pointerdown')
+            $observed.up = $fixture.Data('/state/transfer-pointerup')
+            $observed.document = $fixture.Data('/state/transfer-document')
+            $observed.document_requests = $fixture.TransferRequests
+            if ($observed.document -cne $Document -or $observed.document_requests -ne 1) {
+                throw "Document changed at $Phase."
+            }
+        }
         Wait-Result 'original history document' { Element $mainPage 'Transfer start' } | Out-Null
         Wait-Result 'source foreground' { Owns-Foreground $main } | Out-Null
         Send-OwnedKeys $main '^l'
         Set-Command (Ensure-CommandFocus $main) "$origin/transfer-draft"
         Send-OwnedKeys $main '{ENTER}'
         $field = Wait-Result 'source draft field' { Element $mainPage 'Transfer fixture draft' }
-        $field.SetFocus()
+        if ($TestTransferPointer) {
+            $document = Wait-Result 'stable document token' { $fixture.Data('/state/transfer-document') }
+            Click-TransferPage $main 'main-before' $document 1
+            $bounds = $field.Current.BoundingRectangle
+            $point = [RegularChildNative+Point]::new()
+            $point.x = [int]($bounds.X + $bounds.Width / 2)
+            $point.y = [int]($bounds.Y + $bounds.Height / 2)
+            if ($bounds.IsEmpty -or !(OwnsProcess $mainPage) -or
+                ![RegularChildNative]::ClickPage($main,$mainPage,$process.Id,$point)) {
+                throw 'Could not focus the original draft using Chromium pointer input.'
+            }
+        } else { $field.SetFocus() }
         Wait-Result 'original Chromium owns active input' {
             $field.Current.HasKeyboardFocus -and (Browser-Focus $main $mainPage)
         } | Out-Null
@@ -393,6 +532,7 @@ public static class RegularChildNative {
         $report.main_hwnd = $main.ToInt64()
         $report.checks.Add('The native row command moved one unchanged Work tab and Chromium HWND to the focused child.')
 
+        if ($TestTransferPointer) { Click-TransferPage $child 'child-before-veto' $document 2 }
         Send-OwnedKeys $child '^l'
         $denied = "http://localhost:$($fixture.Port)/transfer-denied"
         Set-Command (Ensure-CommandFocus $child) $denied
@@ -414,6 +554,7 @@ public static class RegularChildNative {
         Capture $child 'child-veto'
         $stay.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         Assert-LiveTransfer $child $draft $document
+        if ($TestTransferPointer) { Click-TransferPage $child 'child-after-veto' $document 3 }
         $report.checks.Add('The transferred page rejected a cross-profile request and honored native Stay in the child.')
 
         Close-Owned $child
@@ -422,6 +563,10 @@ public static class RegularChildNative {
         } | Out-Null
         Assert-LiveTransfer $main $draft $document
         Capture $main 'returned-live' 0xc62e75
+        if ($TestTransferPointer) {
+            Click-TransferPage $main 'main-after-return' $document 4
+            $report.checks.Add('The exposed Chromium page received one trusted native pointer click in each owner before and after Stay and return.')
+        }
         $report.checks.Add('Closing the child returned the exact live page, draft and keyboard focus without a reload.')
 
         Close-Owned $main

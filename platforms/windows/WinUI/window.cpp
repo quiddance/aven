@@ -262,12 +262,14 @@ class AvenWindow {
     return hwnd_;
   }
 
-  HWND OpenPrimaryIsland() {
+  HWND OpenBrowserIsland(HWND regular_parent = nullptr) {
+    regular_child_parent_ = regular_parent;
     primary_lifetime_ = std::make_shared<int>(0);
     WNDCLASSW type{};
     type.hInstance = module;
     type.lpfnWndProc = PrimaryProcedure;
-    type.lpszClassName = L"AvenPrimaryIslandWindow";
+    type.lpszClassName = regular_parent ? L"AvenRegularChildIslandWindow"
+                                        : L"AvenPrimaryIslandWindow";
     type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     type.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
     if (!RegisterClassW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
@@ -286,7 +288,8 @@ class AvenWindow {
       x = work.left + (work.right - work.left - width) / 2;
       y = work.top + (work.bottom - work.top - height) / 2;
     }
-    if (!CreateWindowExW(0, type.lpszClassName, L"Aven",
+    if (!CreateWindowExW(0, type.lpszClassName,
+                         regular_parent ? L"Aven — New Window" : L"Aven",
                          WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, width,
                          height, nullptr, nullptr, module, this)) {
       if (FAILED(primary_open_error_))
@@ -710,7 +713,8 @@ class AvenWindow {
 
   void ConfigureRegularChild(HWND parent, bool right, bool sidebar_visible) {
     regular_child_parent_ = parent;
-    native_.Title(L"Aven — New Window");
+    if (native_)
+      native_.Title(L"Aven — New Window");
     RECT source{}, work{};
     MONITORINFO display{sizeof(MONITORINFO)};
     if (GetWindowRect(parent, &source) &&
@@ -722,9 +726,18 @@ class AvenWindow {
           source.top + offset >= work.top &&
           source.right + offset <= work.right &&
           source.bottom + offset <= work.bottom) {
-        native_.AppWindow().MoveAndResize(
-            {source.left + offset, source.top + offset,
-             source.right - source.left, source.bottom - source.top});
+        const auto app_window =
+            native_ ? native_.AppWindow() : primary_app_window_;
+        if (app_window) {
+          app_window.MoveAndResize({source.left + offset, source.top + offset,
+                                    source.right - source.left,
+                                    source.bottom - source.top});
+        } else {
+          SetWindowPos(hwnd_, nullptr, source.left + offset,
+                       source.top + offset, source.right - source.left,
+                       source.bottom - source.top,
+                       SWP_NOACTIVATE | SWP_NOZORDER);
+        }
       }
     }
     view_->ConfigureRegularChild(right, sidebar_visible);
@@ -743,17 +756,23 @@ class AvenWindow {
   void ActivateRegularChild() {
     if (native_ && hwnd_)
       native_.Activate();
+    else if (primary_lifetime_ && hwnd_)
+      ShowWindow(hwnd_, IsIconic(hwnd_) ? SW_RESTORE : SW_SHOW);
   }
 
-  bool can_retire_regular_window() const { return regular_closed_; }
+  bool can_retire_regular_window() const {
+    return regular_closed_ && !regular_callbacks_armed_;
+  }
   void ArmRegularCallbacks() { regular_callbacks_armed_ = true; }
 
   bool RequestRegularClose(std::weak_ptr<AvenWindow> owner) {
-    if (!native_ || !hwnd_)
+    if (!Windowed() || !hwnd_)
       return false;
     if (regular_close_queued_)
       return true;
-    regular_close_queued_ = native_.DispatcherQueue().TryEnqueue([owner] {
+    const auto queue =
+        Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+    regular_close_queued_ = queue && queue.TryEnqueue([owner] {
       if (const auto window = owner.lock(); window && window->hwnd_) {
         const auto foreground = GetForegroundWindow();
         const auto parent = window->regular_child_parent_;
@@ -790,7 +809,12 @@ class AvenWindow {
       }
       view_.reset();
       primary_lifetime_.reset();
-      if (notify) {
+      if (regular_child_parent_) {
+        regular_closed_ = true;
+        if (notify && regular_callbacks_armed_)
+          callbacks_.closed(callbacks_.context);
+        regular_callbacks_armed_ = false;
+      } else if (notify) {
         callbacks_.closed(callbacks_.context);
         const auto queue =
             Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
@@ -866,6 +890,7 @@ class AvenWindow {
         window->hwnd_ = nullptr;
         if (window->regular_callbacks_armed_)
           window->callbacks_.closed(window->callbacks_.context);
+        window->regular_callbacks_armed_ = false;
         window->regular_closed_ = true;
       }
     });
@@ -1209,14 +1234,18 @@ class AvenWindow {
             self->DeferPrimaryDeactivation();
           break;
         case WM_CLOSE: {
-          if (!self->primary_ready_ || self->primary_close_queued_)
+          if (!self->primary_ready_ || self->primary_close_queued_ ||
+              (self->regular_child_parent_ &&
+               (!self->regular_callbacks_armed_ ||
+                self->regular_close_queued_)))
             return 0;
           const auto queue = Microsoft::UI::Dispatching::DispatcherQueue::
               GetForCurrentThread();
           const auto lifetime = std::weak_ptr<int>(self->primary_lifetime_);
           self->primary_close_queued_ =
               queue && queue.TryEnqueue([self, lifetime] {
-                if (!lifetime.lock() || !self->primary_ready_)
+                if (!lifetime.lock() || !self->primary_ready_ ||
+                    self->regular_close_queued_)
                   return;
                 self->primary_close_queued_ = false;
                 self->callbacks_.action(self->callbacks_.context,
@@ -1464,7 +1493,7 @@ const PrimaryIslandApi primary_island_api = {
         HWND owner = nullptr;
         try {
           window = std::make_unique<AvenWindow>(callbacks);
-          owner = window->OpenPrimaryIsland();
+          owner = window->OpenBrowserIsland();
         } catch (const hresult_error& error) {
           OutputDebugStringW(error.message().c_str());
           window.reset();
@@ -1492,8 +1521,43 @@ const PrimaryIslandApi primary_island_api = {
 thread_local RegularWindowHandle regular_child_handle;
 
 std::shared_ptr<AvenWindow> FindRegularChild(RegularWindowHandle handle) {
-  return handle && regular_child_handle == handle ? FindRegularWindow(handle)
-                                                  : nullptr;
+  if (!handle || regular_child_handle != handle)
+    return nullptr;
+  const auto child = FindRegularWindow(handle);
+  return child && child->hwnd() ? child : nullptr;
+}
+
+RegularWindowHandle OpenRegularChild(HWND parent,
+                                     UiCallbacks callbacks,
+                                     bool right,
+                                     bool sidebar_visible,
+                                     bool use_island) {
+  if (!launch || !regular_window_application_active || !window ||
+      window->hwnd() != parent || !window->CanOpenPrivate() ||
+      !regular_windows.empty() || !callbacks.action || !callbacks.resolve ||
+      !callbacks.submit || !callbacks.layout || !callbacks.closed ||
+      !callbacks.command_results || !callbacks.command_submit ||
+      GetWindowThreadProcessId(parent, nullptr) != GetCurrentThreadId()) {
+    return 0;
+  }
+  try {
+    auto child = std::make_shared<AvenWindow>(callbacks);
+    const HWND child_hwnd =
+        use_island ? child->OpenBrowserIsland(parent) : child->Open(child);
+    if (!child_hwnd)
+      return 0;
+    child->ConfigureRegularChild(parent, right, sidebar_visible);
+    const auto handle =
+        next_regular_window.fetch_add(1, std::memory_order_relaxed);
+    if (!regular_windows.emplace(handle, child).second)
+      return 0;
+    regular_child_handle = handle;
+    child->ArmRegularCallbacks();
+    return handle;
+  } catch (const hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return 0;
+  }
 }
 
 const RegularChildApi regular_child_api = {
@@ -1503,30 +1567,7 @@ const RegularChildApi regular_child_api = {
     },
     [](HWND parent, UiCallbacks callbacks, bool right, bool sidebar_visible)
         -> RegularWindowHandle {
-      if (!launch || !regular_window_application_active || !window ||
-          window->hwnd() != parent || !window->CanOpenPrivate() ||
-          !regular_windows.empty() || !callbacks.action || !callbacks.resolve ||
-          !callbacks.submit || !callbacks.layout || !callbacks.closed ||
-          !callbacks.command_results || !callbacks.command_submit ||
-          GetWindowThreadProcessId(parent, nullptr) != GetCurrentThreadId()) {
-        return 0;
-      }
-      try {
-        auto child = std::make_shared<AvenWindow>(callbacks);
-        if (!child->Open(child))
-          return 0;
-        child->ConfigureRegularChild(parent, right, sidebar_visible);
-        const auto handle =
-            next_regular_window.fetch_add(1, std::memory_order_relaxed);
-        if (!regular_windows.emplace(handle, child).second)
-          return 0;
-        regular_child_handle = handle;
-        child->ArmRegularCallbacks();
-        return handle;
-      } catch (const hresult_error& error) {
-        OutputDebugStringW(error.message().c_str());
-        return 0;
-      }
+      return OpenRegularChild(parent, callbacks, right, sidebar_visible, false);
     },
     [](RegularWindowHandle handle) -> HWND {
       const auto child = FindRegularChild(handle);
@@ -1574,7 +1615,7 @@ const RegularChildApi regular_child_api = {
              regular_window_api.request_close(handle);
     },
     [](RegularWindowHandle handle) {
-      if (!FindRegularChild(handle) || !regular_window_api.retire(handle))
+      if (regular_child_handle != handle || !regular_window_api.retire(handle))
         return false;
       regular_child_handle = 0;
       return true;
@@ -1586,6 +1627,25 @@ const RegularChildApi regular_child_api = {
     [](const wchar_t* message) {
       if (window)
         window->ReopenArchiveStatus(message);
+    },
+};
+
+const RegularChildIslandApi regular_child_island_api = {
+    [](HWND parent, UiCallbacks callbacks, bool right, bool sidebar_visible) {
+      return OpenRegularChild(parent, callbacks, right, sidebar_visible, true);
+    },
+    [](RegularWindowHandle handle, HWND page) {
+      const auto child = FindRegularChild(handle);
+      if (!child || !child->IsPrimaryIsland() ||
+          GetWindowThreadProcessId(child->hwnd(), nullptr) !=
+              GetCurrentThreadId())
+        return false;
+      try {
+        return child->PresentPrimaryPages(page ? &page : nullptr, page ? 1 : 0);
+      } catch (const hresult_error& error) {
+        OutputDebugStringW(error.message().c_str());
+        return false;
+      }
     },
 };
 
@@ -1874,6 +1934,11 @@ AvenGetRegularWindowApi1() {
 extern "C" __declspec(dllexport) const aven::RegularChildApi*
 AvenGetRegularChildApi1() {
   return &aven::regular_child_api;
+}
+
+extern "C" __declspec(dllexport) const aven::RegularChildIslandApi*
+AvenGetRegularChildIslandApi1() {
+  return &aven::regular_child_island_api;
 }
 
 extern "C" __declspec(dllexport) void AvenBindShowTabInWindow(
