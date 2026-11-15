@@ -517,6 +517,43 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testInvalidDropOverWebPageKeepsSelectionFormAndBack() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires a docked sidebar") }
+        var seed = Workspace()
+        let anchor = try transferTab("Anchor", stage: "start")
+        let live = try transferTab("Drag", stage: "write")
+        seed.spaces[0].tabs = [anchor, live]
+        seed.spaces[0].selectedTabID = live.id
+        let app = launch(seed)
+        let text = "Keep this form after the drop"
+        let instance = openLiveNote("Drag", text: text, in: app)
+        showSidebar(app)
+        guard !app.buttons["Close Sidebar"].isHittable else { throw XCTSkip("Requires a regular-width window") }
+        let first = app.buttons["Anchor Start"]
+        let selected = app.buttons["Drag Note"]
+        let page = app.webViews.firstMatch
+        XCTAssertTrue(first.isHittable)
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertLessThan(first.frame.midY, selected.frame.midY)
+        XCTAssertGreaterThan(page.frame.minX, selected.frame.maxX)
+
+        dragWorkspaceRow("Drag Note", to: page, y: 0.65, in: app)
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertLessThan(first.frame.midY, selected.frame.midY)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        verifyLiveNote("Drag", original: instance, text: text, in: app)
+
+        dragWorkspaceRow("Drag Note", to: first, y: 0.2, in: app)
+        XCTAssertTrue(waitUntil { selected.frame.midY < first.frame.midY })
+        XCTAssertTrue(selected.isSelected)
+        verifyLiveNote("Drag", original: instance, text: text, in: app)
+        tap("Back", in: app)
+        XCTAssertTrue(page.staticTexts["Drag Start"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Forward"].isEnabled)
+    }
+
+    @MainActor
     func testNativeDragReordersFolderChildrenPinsAndSplitWithoutInvalidDropChangingWorkspace() throws {
         var seed = Workspace()
         let folder = AvenFolder(name: "Research")

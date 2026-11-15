@@ -18,6 +18,23 @@ final class WorkspacePlacementTests: XCTestCase {
         XCTAssertFalse(intent.isAvailable(for: moving.id, in: workspace))
     }
 
+    func testSourcePlacementUsesSpaceAndSectionWithoutTrackingUnrelatedOrder() throws {
+        var workspace = Workspace()
+        let url = try XCTUnwrap(URL(string: "https://example.test"))
+        let moving = AvenTab(url: url)
+        let neighbor = AvenTab(url: url)
+        let space = workspace.selectedSpaceID
+        workspace.spaces[0].tabs = [moving, neighbor]
+        let original = WorkspacePlacement(space: space, placement: .tabs)
+        XCTAssertEqual(WorkspacePlacement.source(of: moving.id, in: workspace), original)
+        workspace.spaces[0].tabs.swapAt(0, 1)
+        XCTAssertEqual(WorkspacePlacement.source(of: moving.id, in: workspace), original)
+        workspace.spaces[0].tabs[1].pinned = true
+        XCTAssertEqual(WorkspacePlacement.source(of: moving.id, in: workspace), .init(space: space, placement: .pins))
+        workspace.spaces[0].tabs.removeLast()
+        XCTAssertNil(WorkspacePlacement.source(of: moving.id, in: workspace))
+    }
+
     func testMoveUpAndDownPreserveTheEssentialsSection() throws {
         var workspace = Workspace()
         let url = try XCTUnwrap(URL(string: "https://example.test"))

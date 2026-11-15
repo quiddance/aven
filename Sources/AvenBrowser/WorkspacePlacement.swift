@@ -37,6 +37,12 @@ package struct WorkspacePlacement: Equatable {
         return true
     }
 
+    package static func source(of tab: UUID, in workspace: Workspace) -> Self? {
+        guard let location = workspace.tabLocation(tab) else { return nil }
+        let space = workspace.spaces[location.space]
+        return Self(space: space.id, placement: section(for: space.tabs[location.tab], in: space))
+    }
+
     static func section(for tab: AvenTab, in space: AvenSpace) -> TabPlacement {
         tab.isEssential ? .essentials : space.dropPlacement(for: tab)
     }

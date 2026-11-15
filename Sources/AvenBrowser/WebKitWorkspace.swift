@@ -1055,6 +1055,7 @@
                 save()
             case .needsUnload(let source):
                 guard let page, let tab = tab(id),
+                    let originalPlacement = WorkspacePlacement.source(of: id, in: workspace),
                     let destination = workspace.spaceIndex(target.space).map({ workspace.spaces[$0] })
                 else { return }
                 let document = OpenDocument(page)
@@ -1069,8 +1070,10 @@
                         workspace.profile(forTab: id) == originalProfile,
                         workspace.spaceIndex(target.space).map({ self.workspace.spaces[$0].profileID })
                             == destination.profileID,
+                        WorkspacePlacement.source(of: id, in: workspace) == originalPlacement,
                         target.isAvailable(for: id, in: workspace),
-                        workspace.tabLocation(id).map({ self.workspace.spaces[$0.space].id }) == source
+                        request.decide(in: workspace, isPrivate: isPrivate, hasLivePage: true)
+                            == .needsUnload(sourceID: source)
                     else {
                         expireWorkspaceConfirmation()
                         return
@@ -1098,6 +1101,7 @@
                 return
             }
             guard grouping.replacesIdentity, let page = pages[moving],
+                let originalPlacement = WorkspacePlacement.source(of: moving, in: workspace),
                 let destination = workspace.spaces.first(where: { $0.id == grouping.destinationID })
             else {
                 if commitGrouping(grouping, moving: moving, pin: pin) { finish() }
@@ -1114,6 +1118,7 @@
                 guard let self else { return }
                 guard documents(for: [moving]) == [moving: document],
                     workspace.profile(forTab: moving) == originalProfile,
+                    WorkspacePlacement.source(of: moving, in: workspace) == originalPlacement,
                     workspace.spaces.first(where: { $0.id == destination.id })?.profileID == destination.profileID,
                     let current = tabGrouping(moving, with: pin, name: name),
                     current.sourceID == grouping.sourceID, current.destinationID == grouping.destinationID,
