@@ -103,5 +103,12 @@ and a clean relaunch. The report records the owned process roles, loaded module
 paths, fixture requests, available browser log, Windows build and update
 revision (UBR), and checked PE architectures.
 `-SelfTest -Python $python` checks PE parsing, the seed, and loopback reporting
-without starting Chromium. Windows 10 1809 x64 (build 17763) remains a runtime
-verification target. [Native architecture API](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2) · [Windows App SDK support](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/support)
+without starting Chromium. [Native architecture API](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2)
+
+Windows 10 1809 x64 (build 17763) is the intended minimum, and the earliest
+working update revision (UBR) remains unverified. Windows 11 ARM64 is a separate
+validation target. [Windows App SDK support](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/support) · [Chrome system requirements](https://support.google.com/chrome/answer/95414?hl=en-en)
+
+On 1809, verify the staged `d3dcompiler_47.dll` with the system's Universal C
+Runtime (UCRT), since Chromium documents possible Direct3D failures with newer
+SDKs on Windows 1909 and earlier. [Pinned Chromium Windows build guide](https://chromium.googlesource.com/chromium/src/+/6449d9f9a6a906edff724b7b220199b3fde4615c/docs/windows_build_instructions.md)
