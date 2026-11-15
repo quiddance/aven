@@ -1,4 +1,5 @@
 import AvenCore
+import UIKit
 import XCTest
 
 final class MobileSettingsUITests: XCTestCase {
@@ -134,11 +135,84 @@ final class MobileSettingsUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch(_ seed: Workspace = Workspace()) throws -> XCUIApplication {
+    func testKeyboardShortcutEditingConflictsDisableRestoreAndRelaunch() throws {
+        var workspace = Workspace()
+        let modifiers = UIKeyModifierFlags([.shift, .command])
+        workspace.shortcutOverrides = [
+            "newTab": ShortcutOverride(binding: ShortcutBinding("g", modifiers: UInt(modifiers.rawValue))),
+            "findPrevious": ShortcutOverride(binding: nil),
+        ]
+        workspace.mobileShortcutOverrides = [
+            "reopenTab": ShortcutOverride(binding: ShortcutBinding("e", modifiers: UInt(modifiers.rawValue)))
+        ]
+        let app = try launch(workspace)
+        let newTab = app.buttons["shortcut-newTab"]
+        let save = app.buttons["Save"]
+        let error = app.staticTexts["shortcut-error"]
+        openSettings(app, section: "settings-shortcuts")
+        XCTAssertTrue(newTab.waitForExistence(timeout: 8))
+        XCTAssertTrue(newTab.label.contains("Command + T"), newTab.debugDescription)
+        tap(newTab)
+        XCTAssertFalse(save.isEnabled)
+        tap(app.buttons["shortcut-key"])
+        XCTAssertFalse(app.buttons["G"].exists)
+        tap(app.buttons["E"])
+        tap(save)
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(error.label.contains("Reopen Last Closed Tab"))
+
+        tap(app.buttons["shortcut-modifiers"])
+        tap(app.buttons["Option + Shift + Command"])
+        tap(app.buttons["shortcut-key"])
+        tap(app.buttons["F"])
+        tap(save)
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(newTab.label.contains("Option + Shift + Command + F"), newTab.debugDescription)
+
+        app.terminate()
+        app.launch()
+        openSettings(app, section: "settings-shortcuts")
+        XCTAssertTrue(newTab.label.contains("Option + Shift + Command + F"), newTab.debugDescription)
+        tap(newTab)
+        tap(app.buttons["Disable Shortcut"])
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(newTab.label.contains("Disabled"), newTab.debugDescription)
+
+        app.terminate()
+        app.launch()
+        openSettings(app, section: "settings-shortcuts")
+        XCTAssertTrue(newTab.label.contains("Disabled"), newTab.debugDescription)
+        tap(newTab)
+        tap(app.buttons["Restore Default"])
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(newTab.label.contains("Command + T"), newTab.debugDescription)
+    }
+
+    @MainActor
+    func testShortcutSaveFailureKeepsActiveAndStoredValues() throws {
+        let app = try launch(failSettingsSave: true)
+        let newTab = app.buttons["shortcut-newTab"]
+        openSettings(app, section: "settings-shortcuts")
+        tap(newTab)
+        tap(app.buttons["Disable Shortcut"])
+        let error = app.staticTexts["shortcut-error"]
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(error.label.contains("previous settings"))
+        tap(app.buttons["Cancel"])
+        XCTAssertTrue(newTab.label.contains("Command + T"), newTab.debugDescription)
+        app.terminate()
+        app.launch()
+        openSettings(app, section: "settings-shortcuts")
+        XCTAssertTrue(newTab.label.contains("Command + T"), newTab.debugDescription)
+    }
+
+    @MainActor
+    private func launch(_ seed: Workspace = Workspace(), failSettingsSave: Bool = false) throws -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(seed).base64EncodedString()
+        if failSettingsSave { app.launchEnvironment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] = "1" }
         app.launch()
         return app
     }

@@ -4,10 +4,10 @@ public struct ShortcutBinding: Codable, Hashable, Sendable {
     public let key: String
     public let modifiers: UInt
     // Persisted modifier bits match the original macOS shortcut encoding.
-    private static let shift: UInt = 1 << 17
-    private static let control: UInt = 1 << 18
-    private static let option: UInt = 1 << 19
-    private static let command: UInt = 1 << 20
+    package static let shift: UInt = 1 << 17
+    package static let control: UInt = 1 << 18
+    package static let option: UInt = 1 << 19
+    package static let command: UInt = 1 << 20
     package static let supportedModifiers = shift | control | option | command
     public static let escape = Self("\u{1B}", modifiers: 0)
 

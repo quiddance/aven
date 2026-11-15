@@ -44,7 +44,7 @@ The recent switcher freezes its ordering while held. Release the controlling mod
 
 AvenCore defines stable command IDs and validates overrides. The macOS client supplies its default bindings and aliases. `AvenStore.setShortcut(_:binding:)` changes one command; passing `nil` disables it. `resetShortcut(_:)` restores one default and `resetAllShortcuts()` restores all defaults. Invalid combinations and conflicts throw without changing saved state. A custom binding replaces all aliases for that action. Menus and shortcut tooltips observe changes immediately.
 
-Workspace JSON persists optional `shortcutOverrides`; an absent command inherits its defaults, while a present entry with no binding disables it. Older workspaces load unchanged. Invalid shortcut preferences cannot prevent valid tabs from loading. Known custom assignments take priority over new defaults after an upgrade; unknown action IDs are preserved and ignored.
+Workspace JSON persists optional `shortcutOverrides`; an absent command inherits its defaults, while a present entry with no binding disables it. Older workspaces load unchanged. Invalid shortcut preferences cannot prevent valid tabs from loading. Known custom assignments take priority over new defaults after an upgrade; unknown action IDs are preserved and ignored. iPhone and iPad use an independent optional `mobileShortcutOverrides` field with the same encoding. Both fields travel in workspace backups. Each platform edits and resolves its own assignments.
 
 Native Settings uses this customization API, and ⌘, opens Aven Settings. Bindable commands without a default key remain available for assignment. Unsupported browser features have no placeholder bindings. The Settings list supports search by category, action, or binding.
 

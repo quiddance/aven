@@ -689,17 +689,20 @@
 
         private var browserMenuContext: MobileBrowserMenuContext? {
             guard MobileBrowserMenu.isAvailable else { return nil }
-            let commands = MobileBrowserShortcut.all.filter(\.appearsInBrowserMenu).map(\.command)
+            let shortcuts = store.browserShortcuts.filter(\.appearsInBrowserMenu)
             return MobileBrowserMenuContext(
-                available: Set(commands.filter(canPerformBrowserCommand)), perform: performBrowserCommand)
+                shortcuts: shortcuts, available: Set(shortcuts.map(\.command).filter(canPerformBrowserCommand)),
+                perform: performBrowserCommand)
+        }
+
+        private var activeBrowserShortcuts: [MobileBrowserShortcut] {
+            store.browserShortcuts.filter { $0.binding != nil && canPerformBrowserCommand($0.command) }
         }
 
         private var browserKeyboardActions: some View {
-            ForEach(MobileBrowserShortcut.all.filter { canPerformBrowserCommand($0.command) }) { shortcut in
-                if let key = shortcut.binding.key.first {
-                    Button(shortcut.command.title) { performBrowserCommand(shortcut.command) }
-                        .keyboardShortcut(KeyEquivalent(key), modifiers: shortcut.eventModifiers)
-                }
+            ForEach(activeBrowserShortcuts) { shortcut in
+                Button(shortcut.command.title) { performBrowserCommand(shortcut.command) }
+                    .keyboardShortcut(shortcut.binding?.keyboardShortcut)
             }
             .frame(width: 0, height: 0)
             .clipped()
@@ -983,8 +986,8 @@
                             ? { expanded in
                                 if expanded || !showsPresentation { setBottomChrome(expanded) }
                             } : nil,
-                        browserCommands: !showsPresentation && store.selectedPage === page
-                            ? Set(MobileBrowserShortcut.all.map(\.command).filter(canPerformBrowserCommand)) : [],
+                        browserShortcuts: !showsPresentation && store.selectedPage === page
+                            ? activeBrowserShortcuts : [],
                         browserCommand: { command in
                             guard store.selectedPage === page else { return }
                             performBrowserCommand(command)
@@ -1067,7 +1070,7 @@
         let view: WKWebView
         let hidesAccessibility: Bool
         let chromeVisibility: ((Bool) -> Void)?
-        var browserCommands: Set<BrowserCommand> = []
+        var browserShortcuts: [MobileBrowserShortcut] = []
         var browserCommand: ((BrowserCommand) -> Void)? = nil
         let select: () -> Void
 
@@ -1084,8 +1087,8 @@
             coordinator.browserCommand = browserCommand
             host.hideAccessibility(hidesAccessibility)
             if let browser = host.page as? WebKitBrowserView {
-                if !browserCommands.isEmpty, browserCommand != nil, browser.superview === host {
-                    browser.bindBrowserCommands(to: coordinator, available: browserCommands) {
+                if !browserShortcuts.isEmpty, browserCommand != nil, browser.superview === host {
+                    browser.bindBrowserCommands(to: coordinator, shortcuts: browserShortcuts) {
                         [weak coordinator, weak host] command in
                         guard let host, host.page.superview === host else { return }
                         coordinator?.browserCommand?(command)
@@ -1190,15 +1193,16 @@
             ) -> Bool { true }
         }
     }
-    extension MobileBrowserShortcut {
-        var eventModifiers: EventModifiers {
-            let flags = UIKeyModifierFlags(rawValue: Int(binding.modifiers))
+    extension ShortcutBinding {
+        var keyboardShortcut: KeyboardShortcut? {
+            guard let key = key.first else { return nil }
+            let flags = UIKeyModifierFlags(rawValue: Int(modifiers))
             var modifiers: EventModifiers = []
             if flags.contains(.command) { modifiers.insert(.command) }
             if flags.contains(.shift) { modifiers.insert(.shift) }
             if flags.contains(.alternate) { modifiers.insert(.option) }
             if flags.contains(.control) { modifiers.insert(.control) }
-            return modifiers
+            return KeyboardShortcut(KeyEquivalent(key), modifiers: modifiers)
         }
     }
 

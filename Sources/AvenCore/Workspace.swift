@@ -201,6 +201,7 @@ public struct Workspace: Codable, Equatable, Sendable {
     public var sidebarPosition: SidebarPosition?
     public var sidebarVisible: Bool?
     public var shortcutOverrides: [String: ShortcutOverride]?
+    public var mobileShortcutOverrides: [String: ShortcutOverride]?
     public var backgroundOpacity: Double?
     public var preferences: BrowserPreferences?
     public var websiteProfiles: [String: UUID]?
@@ -220,8 +221,8 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case version, profiles, spaces, selectedSpaceID, archivedTabs, sidebarPosition, sidebarVisible
-        case shortcutOverrides, backgroundOpacity, preferences, glances, onboardingPending, onboardingIntroSeen,
-            tabNavigation
+        case shortcutOverrides, mobileShortcutOverrides, backgroundOpacity, preferences, glances
+        case onboardingPending, onboardingIntroSeen, tabNavigation
         case regularWindowStates, primaryWindowPlacement = "primaryWindowFrame", primaryWindowHidden, websiteProfiles
     }
 
@@ -236,6 +237,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         sidebarVisible = try values.decodeIfPresent(Bool.self, forKey: .sidebarVisible)
         // Shortcut preferences must never prevent valid tabs and profiles from being restored.
         shortcutOverrides = try? values.decode([String: ShortcutOverride].self, forKey: .shortcutOverrides)
+        mobileShortcutOverrides = try? values.decode([String: ShortcutOverride].self, forKey: .mobileShortcutOverrides)
         preferences = try? values.decode(BrowserPreferences.self, forKey: .preferences)
         let profileIDs = Set(profiles.map(\.id))
         websiteProfiles = (try? values.decode([String: UUID].self, forKey: .websiteProfiles))?.filter {

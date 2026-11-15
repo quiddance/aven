@@ -73,7 +73,7 @@
                         MobilePrivacySettings(store: store)
                             .toolbar { closeButton }
                     case .shortcuts:
-                        MobileShortcutSettings().toolbar { closeButton }
+                        MobileShortcutSettings(store: store).toolbar { closeButton }
                     default: EmptyView()
                     }
                 }
@@ -84,18 +84,6 @@
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Done", action: close).keyboardShortcut(.cancelAction)
             }
-        }
-    }
-
-    private struct MobileShortcutSettings: View {
-        var body: some View {
-            List(MobileBrowserShortcut.all) { shortcut in
-                LabeledContent(shortcut.command.title) {
-                    Text(shortcut.keys).foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("Keyboard Shortcuts")
-            .navigationBarTitleDisplayMode(.inline)
         }
     }
 

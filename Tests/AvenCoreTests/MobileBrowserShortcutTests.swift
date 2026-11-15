@@ -1,0 +1,133 @@
+import AvenCore
+import Foundation
+import XCTest
+
+final class MobileBrowserShortcutTests: XCTestCase {
+    func testSettingsChangesPreserveUnknownMobileEntriesAndRestoreTheMobileDefault() throws {
+        let future = ShortcutOverride(binding: binding("b", .optionShiftCommand))
+        let retained = ["futureCommand": future]
+        let assigned = try MobileBrowserShortcut.updating(retained, command: .newTab, override: future)
+        XCTAssertEqual(effective(.newTab, assigned), future.binding)
+        XCTAssertEqual(assigned?["futureCommand"], future)
+
+        let disabled = try MobileBrowserShortcut.updating(
+            assigned, command: .newTab, override: ShortcutOverride(binding: nil))
+        XCTAssertNil(effective(.newTab, disabled))
+        XCTAssertTrue(MobileBrowserShortcut.resolve(disabled).contains { $0.command == .newTab })
+        XCTAssertEqual(disabled?["futureCommand"], future)
+
+        let restored = try MobileBrowserShortcut.updating(disabled, command: .newTab, override: nil)
+        XCTAssertEqual(restored, retained)
+        XCTAssertEqual(effective(.newTab, restored), ShortcutBinding("t", modifiers: ShortcutBinding.command))
+    }
+
+    func testConflictingAssignmentsAndResetsRefuseToReplaceAnotherShortcut() throws {
+        let takeReopen = ShortcutOverride(binding: binding("t", .shiftCommand))
+        XCTAssertThrowsError(try MobileBrowserShortcut.updating(nil, command: .newTab, override: takeReopen)) {
+            XCTAssertEqual($0 as? ShortcutError, .conflict(.reopenTab))
+        }
+        let disabled = ["reopenTab": ShortcutOverride(binding: nil)]
+        let reassigned = try MobileBrowserShortcut.updating(disabled, command: .newTab, override: takeReopen)
+        XCTAssertThrowsError(try MobileBrowserShortcut.updating(reassigned, command: .reopenTab, override: nil)) {
+            XCTAssertEqual($0 as? ShortcutError, .conflict(.newTab))
+        }
+
+        let duplicate = ShortcutOverride(binding: binding("e", .shiftCommand))
+        let imported = ["newTab": duplicate, "reopenTab": duplicate, "futureCommand": duplicate]
+        XCTAssertEqual(effective(.newTab, imported), duplicate.binding)
+        XCTAssertNil(effective(.reopenTab, imported))
+        let restored = try MobileBrowserShortcut.updating(imported, command: .reopenTab, override: nil)
+        XCTAssertEqual(effective(.newTab, restored), duplicate.binding)
+        XCTAssertEqual(effective(.reopenTab, restored), takeReopen.binding)
+        XCTAssertEqual(restored?["futureCommand"], duplicate)
+    }
+
+    func testReservedAndUnsafeImportedBindingsDoNotOverrideNativeBehavior() throws {
+        let nativeCopy = ShortcutOverride(binding: ShortcutBinding("c", modifiers: ShortcutBinding.command))
+        let unsupported = ["newTab": nativeCopy, "find": ShortcutOverride(binding: nil)]
+        XCTAssertEqual(effective(.newTab, unsupported), effective(.newTab, nil))
+        XCTAssertEqual(effective(.find, unsupported), effective(.find, nil))
+        XCTAssertThrowsError(try MobileBrowserShortcut.updating(nil, command: .newTab, override: nativeCopy)) {
+            XCTAssertEqual($0 as? ShortcutError, .invalidBinding)
+        }
+        XCTAssertThrowsError(
+            try MobileBrowserShortcut.updating(nil, command: .find, override: ShortcutOverride(binding: nil))
+        ) {
+            XCTAssertEqual($0 as? ShortcutError, .invalidBinding)
+        }
+        XCTAssertThrowsError(
+            try MobileBrowserShortcut.updating(
+                nil, command: .newTab, override: ShortcutOverride(binding: binding("z", .shiftCommand))
+            )
+        ) {
+            XCTAssertEqual($0 as? ShortcutError, .invalidBinding)
+        }
+        XCTAssertFalse(MobileBrowserShortcut.Modifiers.shiftCommand.keys.contains("g"))
+        for fixed in MobileBrowserShortcut.defaults where !MobileBrowserShortcut.canCustomize(fixed.command) {
+            let stolen = ShortcutOverride(binding: try XCTUnwrap(fixed.binding))
+            let imported = ["newTab": stolen, fixed.command.rawValue: ShortcutOverride(binding: nil)]
+            XCTAssertEqual(effective(.newTab, imported), effective(.newTab, nil))
+            XCTAssertEqual(effective(fixed.command, imported), fixed.binding)
+            XCTAssertThrowsError(try MobileBrowserShortcut.updating(nil, command: .newTab, override: stolen)) {
+                XCTAssertEqual($0 as? ShortcutError, .invalidBinding)
+            }
+        }
+    }
+
+    func testLegacyMacOverridesSurviveMobileEditResetLoadAndBackup() throws {
+        var workspace = Workspace()
+        let mac = [
+            "newTab": ShortcutOverride(binding: binding("g", .shiftCommand)),
+            "findPrevious": ShortcutOverride(binding: nil),
+            "futureMacCommand": ShortcutOverride(binding: binding("e", .optionShiftCommand)),
+        ]
+        workspace.shortcutOverrides = mac
+        let legacy = try WorkspaceSnapshot.encode(workspace, includeSessionHistory: true)
+        var loaded = try WorkspaceSnapshot.decode(legacy).workspace
+        XCTAssertEqual(loaded.shortcutOverrides, mac)
+        XCTAssertNil(loaded.mobileShortcutOverrides)
+        XCTAssertEqual(effective(.findPrevious, loaded.mobileShortcutOverrides), mac["newTab"]?.binding)
+        XCTAssertEqual(effective(.newTab, loaded.mobileShortcutOverrides), effective(.newTab, nil))
+
+        let changed = ShortcutOverride(binding: binding("e", .shiftCommand))
+        loaded.mobileShortcutOverrides = try MobileBrowserShortcut.updating(
+            loaded.mobileShortcutOverrides, command: .newTab, override: changed)
+        let saved = try WorkspaceSnapshot.encode(loaded, includeSessionHistory: true)
+        let reloaded = try WorkspaceSnapshot.decode(saved).workspace
+        XCTAssertEqual(reloaded.shortcutOverrides, mac)
+        XCTAssertEqual(effective(.newTab, reloaded.mobileShortcutOverrides), changed.binding)
+        let backup = try WorkspaceSnapshot.encode(reloaded, includeSessionHistory: false)
+        var imported = try WorkspaceRestorePolicy.decodeBackup(backup)
+        XCTAssertEqual(imported.shortcutOverrides, mac)
+        XCTAssertEqual(effective(.newTab, imported.mobileShortcutOverrides), changed.binding)
+        imported.mobileShortcutOverrides = try MobileBrowserShortcut.updating(
+            imported.mobileShortcutOverrides, command: .newTab, override: nil)
+        XCTAssertNil(imported.mobileShortcutOverrides)
+        XCTAssertEqual(imported.shortcutOverrides, mac)
+    }
+
+    func testMalformedPlatformOverridesDoNotAffectTheOtherPlatformOrWorkspace() throws {
+        var workspace = Workspace()
+        let assigned = ["newTab": ShortcutOverride(binding: binding("e", .shiftCommand))]
+        workspace.shortcutOverrides = assigned
+        workspace.mobileShortcutOverrides = assigned
+        let encoded = try JSONEncoder().encode(workspace)
+        let values = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        for key in ["shortcutOverrides", "mobileShortcutOverrides"] {
+            var malformed = values
+            malformed[key] = ["newTab": ["binding": ["key": "a", "modifiers": "invalid"]]]
+            let decoded = try WorkspaceSnapshot.decode(JSONSerialization.data(withJSONObject: malformed)).workspace
+            XCTAssertEqual(decoded.spaces, workspace.spaces)
+            XCTAssertEqual(decoded.shortcutOverrides, key == "shortcutOverrides" ? nil : assigned)
+            XCTAssertEqual(decoded.mobileShortcutOverrides, key == "mobileShortcutOverrides" ? nil : assigned)
+        }
+    }
+
+    private func effective(_ command: BrowserCommand, _ overrides: [String: ShortcutOverride]?) -> ShortcutBinding? {
+        MobileBrowserShortcut.resolve(overrides).first { $0.command == command }?.binding
+    }
+
+    private func binding(_ key: String, _ modifiers: MobileBrowserShortcut.Modifiers) -> ShortcutBinding {
+        ShortcutBinding(key, modifiers: modifiers.flags)
+    }
+}

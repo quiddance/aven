@@ -6,21 +6,21 @@
     @MainActor
     package final class WebKitBrowserView: WKWebView {
         private weak var commandOwner: AnyObject?
-        private var availableCommands: Set<BrowserCommand> = []
+        private var shortcuts: [MobileBrowserShortcut] = []
         private var browserCommand: ((BrowserCommand) -> Void)?
 
         package func bindBrowserCommands(
-            to owner: AnyObject, available: Set<BrowserCommand>, handler: @escaping (BrowserCommand) -> Void
+            to owner: AnyObject, shortcuts: [MobileBrowserShortcut], handler: @escaping (BrowserCommand) -> Void
         ) {
             commandOwner = owner
-            availableCommands = available
+            self.shortcuts = shortcuts
             browserCommand = handler
         }
 
         package func unbindBrowserCommands(from owner: AnyObject) {
             guard commandOwner === owner else { return }
             commandOwner = nil
-            availableCommands = []
+            shortcuts = []
             browserCommand = nil
         }
 
@@ -28,13 +28,13 @@
             guard commandOwner != nil, browserCommand != nil, window?.isKeyWindow == true else {
                 return super.keyCommands
             }
-            let commands = MobileBrowserShortcut.all.filter { availableCommands.contains($0.command) }.map { shortcut in
-                let binding = UIKeyCommand(
+            let commands = shortcuts.compactMap { shortcut -> UIKeyCommand? in
+                guard let binding = shortcut.binding else { return nil }
+                let command = UIKeyCommand(
                     title: shortcut.command.title, action: #selector(performBrowserCommand),
-                    input: shortcut.binding.key,
-                    modifierFlags: UIKeyModifierFlags(rawValue: Int(shortcut.binding.modifiers)))
-                binding.wantsPriorityOverSystemBehavior = true
-                return binding
+                    input: binding.key, modifierFlags: UIKeyModifierFlags(rawValue: Int(binding.modifiers)))
+                command.wantsPriorityOverSystemBehavior = true
+                return command
             }
             return commands + (super.keyCommands ?? [])
         }
@@ -42,9 +42,7 @@
         @objc private func performBrowserCommand(_ key: UIKeyCommand) {
             guard commandOwner != nil, window?.isKeyWindow == true, let input = key.input else { return }
             let binding = ShortcutBinding(input, modifiers: UInt(key.modifierFlags.rawValue))
-            guard let command = MobileBrowserShortcut.all.first(where: { $0.binding == binding })?.command,
-                availableCommands.contains(command)
-            else { return }
+            guard let command = shortcuts.first(where: { $0.binding == binding })?.command else { return }
             browserCommand?(command)
         }
     }

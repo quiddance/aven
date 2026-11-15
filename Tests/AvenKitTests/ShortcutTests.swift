@@ -1,4 +1,6 @@
 import AppKit
+import enum AvenCore.WorkspaceRestorePolicy
+import enum AvenCore.WorkspaceSnapshot
 import XCTest
 @testable import AvenKit
 
@@ -225,6 +227,35 @@ final class ShortcutTests: XCTestCase {
                 XCTAssertNil(store.workspace.shortcutOverrides)
                 XCTAssertEqual(try Workspace.load(from: state), store.workspace)
                 XCTAssertEqual(store.selectedTab?.id, selected)
+            }
+        }
+    }
+
+    func testMacEditsResetAndExportPreserveMobileShortcutPreferences() async throws {
+        try await MainActor.run {
+            try withShortcutStore { initial, state in
+                var workspace = initial.workspace
+                let mobile: [String: ShortcutOverride] = [
+                    "newTab": .init(binding: .init("e", [.shift, .command])),
+                    "reopenTab": .init(binding: nil),
+                    "futureMobileCommand": .init(binding: .init("x")),
+                ]
+                workspace.mobileShortcutOverrides = mobile
+                try workspace.save(to: state)
+                let store = AvenStore(engine: nil, stateURL: state)
+                XCTAssertEqual(store.shortcuts(for: .newTab), BrowserCommand.newTab.defaults)
+
+                try store.setShortcut(.newTab, binding: .init("e", [.shift, .command]))
+                XCTAssertEqual(try Workspace.load(from: state).mobileShortcutOverrides, mobile)
+                try store.resetShortcut(.newTab)
+                XCTAssertEqual(try Workspace.load(from: state).mobileShortcutOverrides, mobile)
+                try store.setShortcut(.openLocation, binding: .init("e", [.shift, .command]))
+                store.resetAllShortcuts()
+                let reloaded = try Workspace.load(from: state)
+                XCTAssertEqual(reloaded.mobileShortcutOverrides, mobile)
+                XCTAssertNil(reloaded.shortcutOverrides)
+                let exported = try WorkspaceSnapshot.encode(reloaded, includeSessionHistory: false)
+                XCTAssertEqual(try WorkspaceRestorePolicy.decodeBackup(exported).mobileShortcutOverrides, mobile)
             }
         }
     }

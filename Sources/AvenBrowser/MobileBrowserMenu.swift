@@ -5,6 +5,7 @@
     import UIKit
 
     struct MobileBrowserMenuContext {
+        let shortcuts: [MobileBrowserShortcut]
         let available: Set<BrowserCommand>
         let perform: (BrowserCommand) -> Void
     }
@@ -26,12 +27,11 @@
         public var body: some Commands {
             if Self.isAvailable {
                 CommandMenu("Browser") {
-                    ForEach(MobileBrowserShortcut.all.filter(\.appearsInBrowserMenu)) { shortcut in
-                        if let key = shortcut.binding.key.first {
-                            Button(shortcut.command.title) { context?.perform(shortcut.command) }
-                                .keyboardShortcut(KeyEquivalent(key), modifiers: shortcut.eventModifiers)
-                                .disabled(context?.available.contains(shortcut.command) != true)
-                        }
+                    ForEach(context?.shortcuts ?? MobileBrowserShortcut.defaults.filter(\.appearsInBrowserMenu)) {
+                        shortcut in
+                        Button(shortcut.command.title) { context?.perform(shortcut.command) }
+                            .keyboardShortcut(shortcut.binding?.keyboardShortcut)
+                            .disabled(context?.available.contains(shortcut.command) != true)
                     }
                 }
             }

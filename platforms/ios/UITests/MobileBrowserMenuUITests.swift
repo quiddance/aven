@@ -1,3 +1,4 @@
+import AvenCore
 import XCTest
 
 final class MobileBrowserMenuUITests: XCTestCase {
@@ -75,6 +76,34 @@ final class MobileBrowserMenuUITests: XCTestCase {
         browser.tap()
         XCTAssertTrue(find.isEnabled)
         XCTAssertEqual(note.value as? String, "intact")
+    }
+
+    @MainActor
+    func testDisablingNewTabShortcutKeepsTheMenuAction() throws {
+        guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("Requires the native iPadOS 26 menu bar.")
+        }
+        continueAfterFailure = false
+        var workspace = Workspace()
+        workspace.mobileShortcutOverrides = ["newTab": ShortcutOverride(binding: nil)]
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
+        app.launch()
+        XCTAssertTrue(app.buttons["browser-address"].waitForExistence(timeout: 8))
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        revealMenu(in: app)
+        try XCTSkipUnless(
+            system.buttons["File"].firstMatch.waitForExistence(timeout: 3),
+            "Run on an iPad with Windowed Apps or Stage Manager and the browser filling the display."
+        )
+        let browser = system.buttons["Browser"]
+        XCTAssertTrue(browser.waitForExistence(timeout: 3))
+        browser.tap()
+        let newTab = system.buttons["New Tab…"]
+        XCTAssertTrue(newTab.isEnabled)
+        newTab.tap()
+        XCTAssertTrue(app.textFields["address-input"].waitForExistence(timeout: 5))
     }
 
     @MainActor

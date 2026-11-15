@@ -304,6 +304,18 @@
             (isPrivate ? regularWorkspace?.sidebarPosition : workspace.sidebarPosition) ?? .left
         }
 
+        var browserShortcuts: [MobileBrowserShortcut] {
+            MobileBrowserShortcut.resolve(
+                isPrivate ? regularWorkspace?.mobileShortcutOverrides : workspace.mobileShortcutOverrides)
+        }
+
+        func updateBrowserShortcut(_ command: BrowserCommand, override value: ShortcutOverride?) throws {
+            var updated = workspace
+            updated.mobileShortcutOverrides = try MobileBrowserShortcut.updating(
+                workspace.mobileShortcutOverrides, command: command, override: value)
+            try saveSettings(updated)
+        }
+
         func updateGeneralPreferences(_ change: (inout BrowserPreferences) -> Void) throws {
             var updated = workspace
             guard let effects = updated.updateBrowserPreferences(change) else { throw SettingsError.invalidPreference }
