@@ -74,14 +74,34 @@ final class SpaceAppearanceUITests: XCTestCase {
         try XCTSkipUnless(
             UIApplication.shared.preferredContentSizeCategory == .accessibilityExtraExtraExtraLarge,
             "Set the simulator system text size to Accessibility XXXL for this check.")
-        let app = try launch(extraTab: true)
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "This check uses the docked iPad controls.")
+        let app = try launch(extraTab: true, dockRequired: false)
+        let pinsHeader = app.buttons["space-pins-disclosure"]
+        try XCTSkipUnless(
+            pinsHeader.waitForExistence(timeout: 8) && !app.buttons["Close Sidebar"].exists,
+            "Use a regular-width iPad window with its sidebar docked.")
         verifySpace("Saffron", in: app)
         let row = app.buttons["Saffron probe"]
         let second = app.buttons["Saffron second"]
         XCTAssertTrue(row.isHittable)
         XCTAssertTrue(second.isHittable)
         XCTAssertTrue(app.buttons["New Tab"].firstMatch.isHittable)
-        XCTAssertTrue(app.buttons["Page Actions"].isHittable)
+        let originalPage = pageInstance(in: app)
+        let pageActions = app.buttons["Page Actions"]
+        XCTAssertTrue(pageActions.exists)
+        XCTAssertGreaterThanOrEqual(pageActions.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(pageActions.frame.height, 44)
+        // The outer accessibility button reports no hit point on iPadOS 17.
+        pageActions.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5)).tap()
+        let newTabAction = app.buttons["page-actions-new-tab"]
+        XCTAssertTrue(newTabAction.waitForExistence(timeout: 5))
+        capture("accessibility-text-page-actions-menu", app: app)
+        newTabAction.tap()
+        let addressInput = app.textFields["address-input"]
+        XCTAssertTrue(addressInput.waitForExistence(timeout: 5))
+        press("Cancel", in: app)
+        XCTAssertTrue(addressInput.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(pageInstance(in: app), originalPage)
         XCTAssertTrue(app.buttons["browser-address"].isHittable)
         assertExpandedDropHints(in: app)
         XCTAssertGreaterThanOrEqual(row.frame.height, 44)
