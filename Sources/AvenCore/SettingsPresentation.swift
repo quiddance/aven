@@ -34,7 +34,7 @@ package enum ShortcutCategory: String, CaseIterable {
             .hideOthers, .quit:
             self = .windows
         case .newTab, .closeTab, .reopenTab, .nextTab, .previousTab, .recentTab, .previousRecentTab,
-            .closeRecentTab, .tab1, .tab2, .tab3, .tab4, .tab5, .tab6, .tab7, .tab8, .lastTab,
+            .closeRecentTab, .openRecentTab, .tab1, .tab2, .tab3, .tab4, .tab5, .tab6, .tab7, .tab8, .lastTab,
             .pinTab, .resetPin, .replacePin, .newFolder, .duplicateTab, .muteTab, .clearTabs:
             self = .tabs
         case .newSpace, .newProfile, .editSpace, .spaceTheme, .spaceIcon, .resetSpacePins, .nextSpace,
@@ -114,7 +114,7 @@ extension Workspace {
     package func matchingShortcuts(
         _ query: String, bindings: [BrowserCommand: [ShortcutBinding]], display: (ShortcutBinding) -> String
     ) -> [BrowserCommand] {
-        BrowserCommand.allCases.filter { command in
+        BrowserCommand.catalogCommands.filter { command in
             if BrowserCommand.legacySpaceEditorCommands.contains(command),
                 shortcutOverrides?[command.rawValue]?.binding == nil
             {

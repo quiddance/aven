@@ -3,6 +3,25 @@ import Foundation
 import XCTest
 
 final class MobileBrowserShortcutTests: XCTestCase {
+    func testRecentTabDefaultsDeferToNativeKeyboardAndKeepExistingOwners() {
+        let forward = binding("u", .shiftCommand)
+        let backward = binding("u", .optionShiftCommand)
+        XCTAssertEqual(effective(.recentTab, nil), forward)
+        XCTAssertEqual(effective(.previousRecentTab, nil), backward)
+        let imported = [
+            "newTab": ShortcutOverride(binding: forward),
+            "reopenTab": ShortcutOverride(binding: backward),
+        ]
+        let actions = MobileBrowserShortcut.resolve(imported)
+        XCTAssertEqual(effective(.newTab, imported), forward)
+        XCTAssertEqual(effective(.reopenTab, imported), backward)
+        for command in [BrowserCommand.recentTab, .previousRecentTab] {
+            let entry = actions.first { $0.command == command }
+            XCTAssertEqual(entry?.bindings, [])
+            XCTAssertEqual(entry?.defersToNativeKeyboard, true)
+        }
+    }
+
     func testDownloadsAndZoomDefaultsKeepOneActionAndAllEffectiveKeys() throws {
         let command = ShortcutBinding.command
         let defaults = MobileBrowserShortcut.resolve(nil)

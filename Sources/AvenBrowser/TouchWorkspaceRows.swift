@@ -181,7 +181,7 @@
                 Button {
                     actions.selectTab(tab.id)
                 } label: {
-                    tabIcon(tab).font(.title3)
+                    MobileTabIcon(tab: tab).font(.title3)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                         .frame(maxWidth: .infinity).frame(height: Self.touchTargetSize)
                         .contentShape(Rectangle())
@@ -315,7 +315,7 @@
 
         private func tabSelectionLabel(_ tab: AvenTab) -> some View {
             HStack(spacing: 10) {
-                tabIcon(tab)
+                MobileTabIcon(tab: tab)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .frame(width: 24)
                 if tab.isAwayFromPinnedURL {
@@ -374,7 +374,7 @@
             Button {
                 actions.selectTab(tab.id)
             } label: {
-                tabIcon(tab).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                MobileTabIcon(tab: tab).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .modifier(SidebarTabSurface(selected: space.selectedTabID == tab.id))
@@ -534,18 +534,24 @@
             }
         }
 
-        @ViewBuilder private func tabIcon(_ tab: AvenTab) -> some View {
+        private func tab(_ id: UUID) -> AvenTab? { space.tabs.first { $0.id == id } }
+    }
+
+    struct MobileTabIcon: View {
+        let tab: AvenTab
+        var size: CGFloat = 24
+
+        var body: some View {
             if let icon = tab.icon {
                 Text(icon)
             } else if let data = tab.faviconData, let icon = UIImage(data: data) {
-                Image(uiImage: icon).resizable().scaledToFit().frame(width: 24, height: 24).accessibilityHidden(true)
+                Image(uiImage: icon).resizable().scaledToFit().frame(width: size, height: size).accessibilityHidden(
+                    true)
             } else {
                 Image(systemName: tab.pinned && !tab.isEssential ? "pin" : "globe")
                     .foregroundStyle(.secondary).accessibilityHidden(true)
             }
         }
-
-        private func tab(_ id: UUID) -> AvenTab? { space.tabs.first { $0.id == id } }
     }
 
     private struct LegacyTabSelectionButton: UIViewRepresentable {

@@ -16,6 +16,7 @@
         @State private var bottomChromeExpanded = true
         @AccessibilityFocusState private var drawerFocus: DrawerFocus?
         @State private var command: Command?
+        @State private var recentTabs = RecentTabs()
         @State private var library: Library?
         @State private var downloadKeyboardDismissalBlocked = false
         @State private var glancesPresented = false
@@ -130,7 +131,7 @@
         }
         private var showsPresentation: Bool { compactSidebar || showsBrowserPanel }
         private var showsBrowserPanel: Bool {
-            command != nil || library != nil || workspacePanel != nil || article != nil
+            command != nil || !recentTabs.ids.isEmpty || library != nil || workspacePanel != nil || article != nil
                 || migrationPresented || store.dialog != nil || store.pendingWorkspaceChange != nil
                 || store.workspaceChangeNotice != nil
                 || store.error != nil || connectionDetails != nil || exportingPage
@@ -138,7 +139,7 @@
         }
         private var canDismissTransferLibrary: Bool {
             (library == .downloads || library == .media) && scenePhase == .active
-                && !downloadKeyboardDismissalBlocked && !compactSidebar && command == nil
+                && !downloadKeyboardDismissalBlocked && !compactSidebar && command == nil && recentTabs.ids.isEmpty
                 && workspacePanel == nil && article == nil && !migrationPresented && connectionDetails == nil
                 && !exportingPage
                 && store.error == nil && store.pendingWorkspaceChange == nil && store.workspaceChangeNotice == nil
@@ -174,7 +175,14 @@
             browserSheets
                 .task(id: scenePhase) { await archiveInactiveTabs() }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .background { store.selectedPage?.answerMediaPermission(allowed: false) }
+                    if phase == .background {
+                        recentTabs = RecentTabs()
+                        store.selectedPage?.answerMediaPermission(allowed: false)
+                    }
+                }
+                .onChange(of: store.isPrivate) { _, _ in recentTabs = RecentTabs() }
+                .onChange(of: hasPagePrompt) { _, showing in
+                    if showing { recentTabs = RecentTabs() }
                 }
                 .onChange(of: connectionDetails?.isCurrent(store.selectedPage)) { _, current in
                     if current == false { connectionDetails = nil }
@@ -183,7 +191,7 @@
                     workspacePanelView(panel)
                         .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel != nil))
                 }
-                .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel == nil))
+                .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel == nil && recentTabs.ids.isEmpty))
                 .background {
                     if let request = privateIncomingPrompt {
                         Color.clear.alert(
@@ -212,8 +220,9 @@
                     Text(store.error ?? "")
                 }
                 .background {
-                    if !compactSidebar, command == nil, library == nil, workspacePanel == nil, article == nil,
-                        !migrationPresented, connectionDetails == nil, !exportingPage, store.auxiliary == nil,
+                    if !compactSidebar, recentTabs.ids.isEmpty, command == nil, library == nil,
+                        workspacePanel == nil, article == nil, !migrationPresented, connectionDetails == nil,
+                        !exportingPage, store.auxiliary == nil,
                         !glancesPresented,
                         store.error == nil, store.pendingWorkspaceChange == nil, scenePhase == .active
                     {
@@ -228,6 +237,8 @@
                 }
         }
 
+        private var hasPagePrompt: Bool { store.dialog != nil || store.selectedPage?.mediaPermission != nil }
+
         private func openIncomingURL(_ url: URL) {
             guard WebsiteProfile.host(of: url) != nil else { return }
             if store.isPrivate {
@@ -236,6 +247,7 @@
             }
             setCompactSidebar(false)
             command = nil
+            recentTabs = RecentTabs()
             library = nil
             workspacePanel = nil
             glancesPresented = false
@@ -321,6 +333,13 @@
                             }
                         })
                 }
+                .sheet(
+                    isPresented: Binding(
+                        get: { !recentTabs.ids.isEmpty }, set: { if !$0 { recentTabs = RecentTabs() } })
+                ) {
+                    MobileRecentTabs(store: store, snapshot: $recentTabs) { selectRecentTab($0) }
+                        .focusedSceneValue(\.mobileBrowserMenu, browserMenuContext)
+                }
                 .sheet(item: $library) { item in
                     libraryView(item)
                         .overlay(alignment: .topLeading) {
@@ -360,7 +379,7 @@
             let browserScheme: ColorScheme? = store.isPrivate ? .dark : activeTheme.appearance.colorScheme
             return
                 browserViewport
-                .background { browserKeyboardActions }
+                .background { if recentTabs.ids.isEmpty { browserKeyboardActions } }
                 .background {
                     BrowserWindowAppearance(systemScheme: $windowSceneScheme, browserScheme: browserScheme)
                         .allowsHitTesting(false)
@@ -575,6 +594,8 @@
             Menu {
                 Button("New Tab", systemImage: "plus") { present(.new) }
                     .accessibilityIdentifier("page-actions-new-tab")
+                Button("Recent Tabs", systemImage: "clock") { performBrowserCommand(.recentTab) }
+                    .disabled(!canPerformBrowserCommand(.recentTab))
                 if let page = store.selectedPage {
                     Button("Find in Page", systemImage: "magnifyingglass", action: findInSelectedPage)
                     Button("Reader", systemImage: "doc.plaintext", action: read)
@@ -703,9 +724,29 @@
             }
         }
 
+        private var canUseRecentTabShortcuts: Bool {
+            !recentTabs.ids.isEmpty && scenePhase == .active && library == nil && !hasPagePrompt
+                && store.pendingWorkspaceChange == nil && store.workspaceChangeNotice == nil
+        }
+
+        private func selectRecentTab(_ requested: UUID? = nil) {
+            guard canUseRecentTabShortcuts, let id = recentTabs.choice(requested, in: store.workspace) else { return }
+            recentTabs = RecentTabs()
+            if id != store.space.selectedTabID { store.selectTab(id) }
+        }
+
         private func canPerformBrowserCommand(_ command: BrowserCommand) -> Bool {
-            if command == .dismissFeature { return canDismissTransferLibrary }
-            guard scenePhase == .active, !showsBrowserPanel, privateIncomingPrompt == nil,
+            if command == .dismissFeature { return canDismissTransferLibrary || canUseRecentTabShortcuts }
+            guard scenePhase == .active else { return false }
+            if !recentTabs.ids.isEmpty {
+                guard canUseRecentTabShortcuts else { return false }
+                return switch command {
+                case .recentTab, .previousRecentTab: recentTabs.ids.count > 1
+                case .openRecentTab: recentTabs.choice(nil, in: store.workspace) != nil
+                default: false
+                }
+            }
+            guard !showsBrowserPanel, privateIncomingPrompt == nil,
                 !compactSidebar || command == .sidebar, !store.isPrivate || !command.requiresRegularWorkspace
             else {
                 return false
@@ -719,6 +760,7 @@
             return switch command {
             case .newTab, .openLocation, .sidebar, .downloads: true
             case .closeTab: store.selectedTab != nil
+            case .recentTab, .previousRecentTab: store.workspace.spaces.contains { !$0.tabs.isEmpty }
             case .reopenTab: lastClosedTab != nil
             case .back: store.pageState.canGoBack
             case .forward: store.pageState.canGoForward
@@ -744,10 +786,15 @@
             case .unhandled: break
             }
             switch command {
-            case .dismissFeature: library = nil
+            case .dismissFeature:
+                if canUseRecentTabShortcuts { recentTabs = RecentTabs() } else { library = nil }
+            case .openRecentTab: selectRecentTab()
             case .newTab: present(.new)
             case .openLocation: present(.edit)
             case .closeTab: if let id = store.selectedTab?.id { store.close(id) }
+            case .recentTab, .previousRecentTab:
+                recentTabs.advance(
+                    in: store.workspace, selected: store.space.selectedTabID, backward: command == .previousRecentTab)
             case .reopenTab: reopenLastClosedTab()
             case .back: store.selectedPage?.view.goBack()
             case .forward: store.selectedPage?.view.goForward()
@@ -793,7 +840,7 @@
         private var browserKeyboardActions: some View {
             ForEach(activeBrowserShortcuts) { shortcut in
                 ForEach(shortcut.bindings, id: \.self) { binding in
-                    Button(shortcut.command.title) { performBrowserCommand(shortcut.command) }
+                    Button(shortcut.menuTitle) { performBrowserCommand(shortcut.command) }
                         .keyboardShortcut(binding.keyboardShortcut)
                 }
             }
@@ -1106,6 +1153,10 @@
         private func webShortcuts(for page: WebKitPage) -> [MobileBrowserShortcut] {
             guard store.selectedPage === page else { return [] }
             if canDismissTransferLibrary { return [.dismissPresentation] }
+            if canUseRecentTabShortcuts {
+                return [.dismissPresentation, .openRecentTab]
+                    + activeBrowserShortcuts.filter { $0.defersToNativeKeyboard }
+            }
             return showsPresentation ? [] : activeBrowserShortcuts
         }
 

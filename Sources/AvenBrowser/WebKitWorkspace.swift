@@ -1143,10 +1143,10 @@
             return true
         }
 
-        func close(_ id: UUID, requestedByPage: Bool = false) {
+        func close(_ id: UUID, requestedByPage: Bool = false, didClose: (() -> Void)? = nil) {
             guard let tab = tab(id) else { return }
             if tab.pinned {
-                resetPin(tab, confirm: !requestedByPage)
+                resetPin(tab, confirm: !requestedByPage, didClose: didClose)
                 return
             }
             guard workspace.finishClosing(tab, selectNext: true) != nil else { return }
@@ -1154,9 +1154,10 @@
             retire(id)
             prepareVisiblePages()
             save()
+            didClose?()
         }
 
-        private func resetPin(_ original: AvenTab, confirm: Bool) {
+        private func resetPin(_ original: AvenTab, confirm: Bool, didClose: (() -> Void)?) {
             guard !isPrivate, pendingWorkspaceChange == nil else { return }
             let id = original.id
             let expected = documents(for: [id])
@@ -1169,8 +1170,10 @@
                 }
                 guard approveDocuments(expected, for: [id]) else { return }
                 var updated = workspace
-                guard updated.finishClosing(current, selectNext: true) != nil else { return }
-                _ = commitWorkspaceChange(updated, retiring: [id])
+                guard updated.finishClosing(current, selectNext: true) != nil,
+                    commitWorkspaceChange(updated, retiring: [id])
+                else { return }
+                didClose?()
             }
             if expected.isEmpty || !confirm {
                 apply()

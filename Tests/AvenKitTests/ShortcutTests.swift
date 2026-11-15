@@ -13,6 +13,37 @@ private func withShortcutStore(_ body: (AvenStore, URL) throws -> Void) throws {
 }
 
 final class ShortcutTests: XCTestCase {
+    func testMobileRecentTabReturnIsUnavailableInMacShortcutSettings() async throws {
+        try await MainActor.run {
+            try withShortcutStore { store, _ in
+                let binding = ShortcutBinding("t")
+                let openCommand = BrowserCommand.openRecentTab.rawValue
+                let overrides = [openCommand: ShortcutOverride(binding: binding)]
+                store.workspace.shortcutOverrides = overrides
+                let resolved = ShortcutCatalog.resolve(overrides)
+                XCTAssertNil(resolved[.openRecentTab])
+                XCTAssertEqual(resolved[.newTab], [binding])
+                XCTAssertTrue(BrowserCommand.openRecentTab.bindings(overrides: overrides).isEmpty)
+
+                let workspace = store.workspace
+                let commands = workspace.matchingShortcuts("", bindings: resolved, display: \.display)
+                XCTAssertFalse(commands.contains(.openRecentTab))
+                XCTAssertTrue(commands.contains(.dismissFeature))
+                XCTAssertTrue(commands.contains(.closeRecentTab))
+                XCTAssertFalse(
+                    workspace.matchingShortcuts("open highlighted tab", bindings: resolved, display: \.display)
+                        .contains(.openRecentTab))
+                XCTAssertThrowsError(try store.setShortcut(.openRecentTab, binding: binding)) {
+                    XCTAssertEqual($0 as? ShortcutError, .invalidBinding)
+                }
+                let edited = ShortcutBinding("x", .control)
+                try store.setShortcut(.closeRecentTab, binding: edited)
+                XCTAssertEqual(store.shortcuts(for: .closeRecentTab), [edited])
+                XCTAssertEqual(store.workspace.shortcutOverrides?[openCommand], overrides[openCommand])
+            }
+        }
+    }
+
     func testDeveloperModeFollowsLoopbackAndCanBeOverriddenPerTab() async throws {
         try await MainActor.run {
             try withShortcutStore { store, state in
@@ -125,7 +156,7 @@ final class ShortcutTests: XCTestCase {
         XCTAssertTrue(bindings.allSatisfy(\.isValid))
         XCTAssertEqual(Set(bindings).count, bindings.count)
         let resolved = ShortcutCatalog.resolve(nil)
-        for command in BrowserCommand.allCases {
+        for command in BrowserCommand.catalogCommands {
             XCTAssertEqual(resolved[command], command.defaults, command.rawValue)
         }
         let primary: [BrowserCommand: ShortcutBinding] = [

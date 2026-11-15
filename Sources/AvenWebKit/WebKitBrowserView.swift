@@ -33,7 +33,7 @@
                     let command = UIKeyCommand(
                         title: shortcut.command.title, action: #selector(performBrowserCommand),
                         input: binding.key, modifierFlags: UIKeyModifierFlags(rawValue: Int(binding.modifiers)))
-                    command.wantsPriorityOverSystemBehavior = true
+                    command.wantsPriorityOverSystemBehavior = !shortcut.defersToNativeKeyboard
                     return command
                 }
             }

@@ -29,8 +29,10 @@
                 CommandMenu("Browser") {
                     ForEach(context?.shortcuts ?? MobileBrowserShortcut.defaults.filter(\.appearsInBrowserMenu)) {
                         shortcut in
-                        Button(shortcut.command.title) { context?.perform(shortcut.command) }
-                            .keyboardShortcut(shortcut.binding?.keyboardShortcut)
+                        Button(shortcut.menuTitle) { context?.perform(shortcut.command) }
+                            .keyboardShortcut(
+                                shortcut.defersToNativeKeyboard ? nil : shortcut.binding?.keyboardShortcut
+                            )
                             .disabled(context?.available.contains(shortcut.command) != true)
                     }
                 }
@@ -39,10 +41,19 @@
     }
 
     extension MobileBrowserShortcut {
+        var menuTitle: String {
+            switch command {
+            case .recentTab: "Recent Tabs…"
+            case .previousRecentTab: "Recent Tabs Backward…"
+            default: command.title
+            }
+        }
+
         var appearsInBrowserMenu: Bool {
             switch command {
             case .newTab, .openLocation, .reopenTab, .back, .forward, .reload, .stop,
-                .find, .sidebar, .history, .glance, .downloads, .zoomIn, .zoomOut, .resetZoom:
+                .find, .sidebar, .history, .glance, .downloads, .zoomIn, .zoomOut, .resetZoom,
+                .recentTab, .previousRecentTab:
                 true
             default: false
             }

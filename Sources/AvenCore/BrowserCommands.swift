@@ -39,13 +39,14 @@ package struct RecentTabs {
     package private(set) var ids: [UUID]
     package private(set) var index: Int
 
-    package init(ids: [UUID], index: Int) {
+    package init(ids: [UUID] = [], index: Int = 0) {
         self.ids = ids
         self.index = index
     }
 
     package mutating func advance(in workspace: Workspace, selected: UUID?, backward: Bool) {
         if ids.isEmpty {
+            let selected = selected.flatMap { workspace.tabLocation($0) == nil ? nil : $0 }
             let tabs = workspace.spaces.flatMap(\.tabs).enumerated().sorted {
                 let first = $0.element.lastVisitedAt ?? .distantPast
                 let second = $1.element.lastVisitedAt ?? .distantPast
@@ -53,14 +54,22 @@ package struct RecentTabs {
             }.map(\.element.id)
             ids = selected.map { id in [id] + tabs.filter { $0 != id } } ?? tabs
             index = selected == nil && !backward ? -1 : 0
+        } else {
+            discardMissing(in: workspace)
         }
-        ids = ids.filter { workspace.tabLocation($0) != nil }
         index = ids.isEmpty ? 0 : (index + (backward ? -1 : 1) + ids.count) % ids.count
     }
 
     package func choice(_ selected: UUID?, in workspace: Workspace) -> UUID? {
         let id = selected ?? (ids.indices.contains(index) ? ids[index] : nil)
-        return id.flatMap { workspace.tabLocation($0) == nil ? nil : $0 }
+        return id.flatMap { ids.contains($0) && workspace.tabLocation($0) != nil ? $0 : nil }
+    }
+
+    package mutating func discardMissing(in workspace: Workspace) {
+        let live = Set(workspace.spaces.flatMap { $0.tabs.map(\.id) })
+        let removedBefore = ids.prefix(index).filter { !live.contains($0) }.count
+        ids.removeAll { !live.contains($0) }
+        index = max(0, min(index - removedBefore, ids.count - 1))
     }
 
     package mutating func remove(_ id: UUID) -> Bool {

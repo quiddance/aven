@@ -3,6 +3,38 @@ import Foundation
 import XCTest
 
 final class BrowserSessionTests: XCTestCase {
+    func testRecentTabsKeepsSnapshotAndRejectsDisappearedOrUnlistedChoices() {
+        var workspace = Workspace()
+        let url = URL(string: "https://example.test")!
+        let first = AvenTab(url: url)
+        var second = AvenTab(url: url)
+        let third = AvenTab(url: url)
+        let fourth = AvenTab(url: url)
+        second.lastVisitedAt = Date()
+        workspace.spaces[0].tabs = [first, second, third]
+        var another = AvenSpace(name: "Another", profileID: workspace.profiles[0].id)
+        another.tabs = [fourth]
+        workspace.spaces.append(another)
+
+        var snapshot = RecentTabs()
+        snapshot.advance(in: workspace, selected: first.id, backward: false)
+        XCTAssertEqual(snapshot.ids, [first.id, second.id, third.id, fourth.id])
+        XCTAssertEqual(snapshot.choice(nil, in: workspace), second.id)
+        let newlyOpened = AvenTab(url: url)
+        workspace.spaces[0].tabs.append(newlyOpened)
+        workspace.spaces[0].tabs.removeFirst()
+        snapshot.discardMissing(in: workspace)
+        XCTAssertEqual(snapshot.choice(nil, in: workspace), second.id)
+        XCTAssertNil(snapshot.choice(first.id, in: workspace))
+        XCTAssertNil(snapshot.choice(newlyOpened.id, in: workspace))
+        snapshot.advance(in: workspace, selected: second.id, backward: true)
+        XCTAssertEqual(snapshot.choice(nil, in: workspace), fourth.id)
+        workspace.spaces.removeLast()
+        XCTAssertNil(snapshot.choice(fourth.id, in: workspace))
+        snapshot.discardMissing(in: workspace)
+        XCTAssertEqual(snapshot.choice(nil, in: workspace), third.id)
+    }
+
     func testWindowSelectionSurvivesSharedWorkspaceEditsAndDropsRemovedTabs() {
         var workspace = Workspace()
         let first = AvenTab(url: URL(string: "https://example.test/first")!)

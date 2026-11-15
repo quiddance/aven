@@ -3,8 +3,10 @@ package struct MobileBrowserShortcut: Equatable, Identifiable {
     package let bindings: [ShortcutBinding]
     package var binding: ShortcutBinding? { bindings.first }
     package var id: BrowserCommand { command }
+    package var defersToNativeKeyboard: Bool { command == .recentTab || command == .previousRecentTab }
 
     package static let dismissPresentation = Self(command: .dismissFeature, bindings: [.escape])
+    package static let openRecentTab = Self(command: .openRecentTab, bindings: [ShortcutBinding("\r", modifiers: 0)])
 
     package var keys: String { bindings.isEmpty ? "Disabled" : bindings.map(Self.keys).joined(separator: " or ") }
 
@@ -62,6 +64,8 @@ package struct MobileBrowserShortcut: Equatable, Identifiable {
             (.reopenTab, "t", command | shift),
             (.nextTab, "]", command | shift),
             (.previousTab, "[", command | shift),
+            (.recentTab, "u", command | shift),
+            (.previousRecentTab, "u", command | shift | option),
             (.lastTab, "9", command),
             (.nextSpace, "]", command | option),
             (.previousSpace, "[", command | option),

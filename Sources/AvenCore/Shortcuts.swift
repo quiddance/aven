@@ -54,9 +54,14 @@ public enum BrowserCommand: String, CaseIterable, Codable, Sendable {
     case zoomIn, zoomOut, resetZoom, printPage, savePage, developerMode, developerTools, console, inspectElements
     case undo, redo, cut, copy, paste, pasteMatchingStyle, selectAll
     case hideApp, hideOthers, quit, minimize, fullscreen
-    case dismissFeature, closeRecentTab
+    case dismissFeature, closeRecentTab, openRecentTab
 
-    public var isContextualShortcut: Bool { self == .dismissFeature || self == .closeRecentTab }
+    package var isCatalogShortcut: Bool { self != .openRecentTab }
+    package static let catalogCommands = allCases.filter(\.isCatalogShortcut)
+
+    public var isContextualShortcut: Bool {
+        self == .dismissFeature || self == .closeRecentTab || self == .openRecentTab
+    }
 
     public var requiresRegularWorkspace: Bool {
         switch self {
@@ -165,6 +170,7 @@ public enum BrowserCommand: String, CaseIterable, Codable, Sendable {
         case .fullscreen: return "Enter/Exit Full Screen"
         case .dismissFeature: return "Dismiss Active Feature"
         case .closeRecentTab: return "Close Highlighted Tab in Switcher"
+        case .openRecentTab: return "Open Highlighted Tab in Switcher"
         default: return rawValue
         }
     }
@@ -172,6 +178,7 @@ public enum BrowserCommand: String, CaseIterable, Codable, Sendable {
     public func bindings(overrides: [String: ShortcutOverride]?, defaults: (Self) -> [ShortcutBinding])
         -> [ShortcutBinding]
     {
+        guard isCatalogShortcut else { return [] }
         if let custom = overrides?[rawValue] { return custom.binding.map { [$0] } ?? [] }
         return defaults(self)
     }
@@ -186,11 +193,15 @@ public enum ShortcutCatalog {
     )
         throws
     {
-        guard (overrides ?? [:]).values.allSatisfy({ $0.binding?.isValid ?? true }) else {
+        guard editedCommand?.isCatalogShortcut != false,
+            (overrides ?? [:]).allSatisfy({ id, override in
+                BrowserCommand(rawValue: id)?.isCatalogShortcut == false || (override.binding?.isValid ?? true)
+            })
+        else {
             throw ShortcutError.invalidBinding
         }
         var owners = [ShortcutBinding: BrowserCommand]()
-        for command in BrowserCommand.allCases {
+        for command in BrowserCommand.catalogCommands {
             for binding in command.bindings(overrides: overrides, defaults: defaults) {
                 guard command == .dismissFeature || binding != .escape else { throw ShortcutError.invalidBinding }
                 if let owner = owners[binding], owner != command,
@@ -207,8 +218,8 @@ public enum ShortcutCatalog {
         _ overrides: [String: ShortcutOverride]?, defaults: (BrowserCommand) -> [ShortcutBinding]
     ) -> [BrowserCommand: [ShortcutBinding]] {
         // User bindings win over new defaults after an upgrade; malformed settings cannot break tab restoration.
-        let custom = BrowserCommand.allCases.filter { overrides?[$0.rawValue] != nil }
-        let inherited = BrowserCommand.allCases.filter { overrides?[$0.rawValue] == nil }
+        let custom = BrowserCommand.catalogCommands.filter { overrides?[$0.rawValue] != nil }
+        let inherited = BrowserCommand.catalogCommands.filter { overrides?[$0.rawValue] == nil }
         var claimed = Set<ShortcutBinding>()
         var result = [BrowserCommand: [ShortcutBinding]]()
         for command in custom + inherited {
