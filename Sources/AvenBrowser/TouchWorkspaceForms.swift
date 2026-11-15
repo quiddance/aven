@@ -105,7 +105,8 @@
                 store.addProfile(name, icon: emoji.isEmpty ? nil : emoji, assignedTo: spaceID)
             case .folder(let spaceID, let folder):
                 if let folder {
-                    store.editFolder(folder.id, name: name, icon: emoji.isEmpty ? "📁" : emoji, in: spaceID)
+                    guard store.editFolder(folder.id, name: name, icon: emoji.isEmpty ? "📁" : emoji, in: spaceID)
+                    else { return }
                 } else {
                     store.addFolder(name, in: spaceID)
                 }

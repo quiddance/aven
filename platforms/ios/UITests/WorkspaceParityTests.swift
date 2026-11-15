@@ -136,6 +136,92 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactIPadFolderEditSaveFailureKeepsLiveChildAndAllowsRetry() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires an iPad window.")
+        guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }
+        var reading = AvenFolder(name: "Reading")
+        reading.icon = "📚"
+        var seed = Workspace()
+        var child = try transferTab("Live", stage: "write")
+        child.customTitle = "Live"
+        child.pinned = true
+        child.folderID = reading.id
+        seed.spaces[0].folders = [reading]
+        seed.spaces[0].tabs = [child]
+        seed.spaces[0].selectedTabID = child.id
+        let app = launch(seed, failFirstSettingsSave: true)
+        resizeIPadWindow(app)
+        let window = app.windows.firstMatch
+        XCTAssertLessThan(window.frame.width, 500)
+        print("Compact folder edit save refusal window: \(window.frame)")
+        let draft = "Keep this note through a folder edit"
+        let marker = openLiveNote("Live", text: draft, in: app)
+        let original = app.buttons["Folder Reading"]
+        let edited = app.buttons["Folder Research"]
+        let selected = app.buttons["Live"]
+        let name = app.textFields["workspace-name"]
+        let emoji = app.textFields["Folder Emoji"]
+        let failure = app.alerts["Couldn’t Save Workspace Changes"]
+
+        func openEditor(for folder: XCUIElement, name expectedName: String, icon: String) {
+            showSidebar(app)
+            XCTAssertTrue(folder.isHittable)
+            folder.press(forDuration: 0.9)
+            tap("Edit Folder", in: app)
+            XCTAssertTrue(name.waitForExistence(timeout: 5))
+            XCTAssertTrue(waitUntil { name.value as? String == expectedName && emoji.value as? String == icon })
+        }
+
+        func editAndSave() {
+            replaceText(name, with: "Research")
+            replaceText(emoji, with: "🗂️")
+            XCTAssertEqual(name.value as? String, "Research")
+            XCTAssertEqual(emoji.value as? String, "🗂️")
+            tap("Save", in: app)
+        }
+
+        openEditor(for: original, name: "Reading", icon: "📚")
+        tap("Save", in: app)
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(failure.exists, "An unchanged draft should leave the one-shot failure pending.")
+
+        openEditor(for: original, name: "Reading", icon: "📚")
+        editAndSave()
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        failure.buttons["OK"].tap()
+        XCTAssertTrue(waitUntil { name.value as? String == "Research" && emoji.value as? String == "🗂️" })
+        tap("Cancel", in: app)
+        showSidebar(app)
+        XCTAssertFalse(edited.exists)
+        XCTAssertEqual(original.value as? String, "Expanded")
+        XCTAssertTrue(selected.isSelected)
+        closeDrawer(app)
+        verifyLiveNote("Live", original: marker, text: draft, in: app)
+
+        openEditor(for: original, name: "Reading", icon: "📚")
+        editAndSave()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        showSidebar(app)
+        XCTAssertTrue(edited.waitForExistence(timeout: 5))
+        XCTAssertTrue(selected.isSelected)
+        closeDrawer(app)
+        verifyLiveNote("Live", original: marker, text: draft, in: app)
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_FAIL_SETTINGS_SAVE")
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launch()
+        resizeIPadWindow(app)
+        XCTAssertLessThan(window.frame.width, 500)
+        openEditor(for: edited, name: "Research", icon: "🗂️")
+        tap("Cancel", in: app)
+        showSidebar(app)
+        XCTAssertFalse(original.exists)
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertGreaterThan(selected.frame.minX, edited.frame.minX + 8)
+    }
+
+    @MainActor
     func testCompactIPadFolderRemovalSaveFailureKeepsLiveChildAndAllowsRetry() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires an iPad window.")
         guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }

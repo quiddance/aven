@@ -1983,13 +1983,16 @@
             if !isPrivate, workspace.toggleFolder(id, inSpace: spaceID) { save() }
         }
 
-        func editFolder(_ id: UUID, name: String, icon: String, in spaceID: UUID) {
+        func editFolder(_ id: UUID, name: String, icon: String, in spaceID: UUID) -> Bool {
+            guard !isPrivate, let index = workspace.spaceIndex(spaceID),
+                let folder = workspace.spaces[index].folders.first(where: { $0.id == id }),
+                folder.name != BrowserEditorInput.name(name) || folder.icon != icon
+            else { return true }
             var updated = workspace
-            guard !isPrivate, updated.renameFolder(id, name: name, inSpace: spaceID),
+            guard updated.renameFolder(id, name: name, inSpace: spaceID),
                 updated.setFolderIcon(id, icon: icon, inSpace: spaceID)
-            else { return }
-            workspace = updated
-            save()
+            else { return true }
+            return commitWorkspaceChange(updated, retiring: [])
         }
 
         func removeFolder(_ id: UUID, in spaceID: UUID) {
