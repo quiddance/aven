@@ -20,6 +20,7 @@ param(
     [switch]$PrimaryPlacementOnly,
     [switch]$KeyboardFocusOnly,
     [switch]$OrdinaryReorderOnly,
+    [switch]$TestRightDarkReorder,
     [switch]$QuickViewOnly,
     [switch]$TestQuickViewPromotion,
     [switch]$TestQuickViewRail,
@@ -59,6 +60,7 @@ $report = [ordered]@{
     primary_placement_enabled = $PrimaryPlacementOnly.IsPresent
     keyboard_focus_enabled = $KeyboardFocusOnly.IsPresent
     ordinary_reorder_enabled = $OrdinaryReorderOnly.IsPresent
+    right_dark_reorder_enabled = $OrdinaryReorderOnly.IsPresent -and $TestRightDarkReorder.IsPresent
     profiles_enabled = $TestProfiles.IsPresent -or $ProfilesOnly.IsPresent
     navigation_shortcuts_enabled = $TestNavigationShortcuts.IsPresent -or $ShortcutsOnly.IsPresent
     find_enabled = $FindOnly.IsPresent
@@ -1163,6 +1165,10 @@ public sealed class AvenTestDesktop : IDisposable {
                             @{ id = $last; url = "$origin/reorder-last"; title = 'Reorder last'; pinned = $false }) })
             selectedSpaceID = $reorderSpace
         }
+        if ($TestRightDarkReorder) {
+            $seed.sidebarPosition = 'right'
+            $seed.spaces[0].theme = @{ appearance = 'dark' }
+        }
         New-Item -ItemType Directory -Path $profile | Out-Null
         [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
@@ -1300,8 +1306,10 @@ public sealed class AvenTestDesktop : IDisposable {
             @([int]($bounds.Left + $bounds.Width * 0.38), [int]($bounds.Top + $bounds.Height / 2))
         }
         function Assert-ReorderPointer([int[]]$Point) {
-            if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -or
-                ![AvenTestDesktop]::XamlSiteOwnsControl($hwnd, $Point[0], $Point[1], $process.Id)) {
+            $foreground = [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)
+            if (!$foreground -or ![AvenTestDesktop]::XamlSiteOwnsControl($hwnd, $Point[0], $Point[1], $process.Id)) {
+                $report.reorder_rejected_point = @{ point = $Point; exact_foreground = $foreground;
+                    hit_class = [AvenTestDesktop]::PointerWindowClass($Point[0], $Point[1]) }
                 throw "The exact Aven XAML site does not own $($Point -join ',')."
             }
         }
@@ -1334,6 +1342,7 @@ public sealed class AvenTestDesktop : IDisposable {
             [AvenTestDesktop]::PressPointer()
             try {
                 Wait-For 'the test-held pointer' { [AvenTestDesktop]::LeftPointerDown() } | Out-Null
+                Start-Sleep -Milliseconds 50
                 for ($step = 1; $step -le 6; ++$step) {
                     $point = @([int]($from[0] + ($to[0] - $from[0]) * $step / 6),
                         [int]($from[1] + ($to[1] - $from[1]) * $step / 6))
@@ -1371,6 +1380,34 @@ public sealed class AvenTestDesktop : IDisposable {
             }
             $peak
         }
+        function Assert-RightDarkReorder([string]$Capture) {
+            $sidebar = (Find-Named $window 'Sidebar').Current.BoundingRectangle
+            $owner = $window.Current.BoundingRectangle
+            $row = (Reorder-Row 'Reorder draft, selected').Current.BoundingRectangle
+            $draft = Wait-For 'visible Chromium form next to the right dock' { Find-PageElement 'Draft' $edit }
+            $saved = Read-Workspace
+            if ($sidebar.Left -lt $owner.Left + $owner.Width / 2 -or
+                $draft.Current.BoundingRectangle.Right -ge $sidebar.Left -or
+                $saved.sidebarPosition -cne 'right' -or
+                ($saved.spaces | Where-Object id -ceq $reorderSpace).theme.appearance -cne 'dark') {
+                throw 'The selected Dark Space or its native right dock differs.'
+            }
+            $rows = @('Reorder first', 'Reorder last', 'Reorder draft, selected') | ForEach-Object {
+                (Reorder-Row $_).Current.BoundingRectangle.Bottom
+            }
+            $pixel = @([int]($row.Left + 40), [int](($rows | Measure-Object -Maximum).Maximum + 20))
+            Move-ReorderPointer $pixel
+            Save-Capture $Capture
+            $bitmap = [Drawing.Bitmap]::new((Join-Path $run "$Capture.png"))
+            try {
+                $color = $bitmap.GetPixel([int]($pixel[0] - $owner.Left), [int]($pixel[1] - $owner.Top))
+                if ([Math]::Max($color.R, [Math]::Max($color.G, $color.B)) -ge 96) {
+                    throw 'The right-docked sidebar did not paint the Dark Space backdrop.'
+                }
+                $report["${Capture}_paint"] = @{ sample = $pixel; rgb = @($color.R, $color.G, $color.B);
+                    sidebar_left = $sidebar.Left; window_left = $owner.Left }
+            } finally { $bitmap.Dispose() }
+        }
         function Choose-ReorderMove([string]$Row, [string]$Direction, [string[]]$Expected) {
             (Reorder-Row $Row).SetFocus()
             Reorder-Key '+{F10}'
@@ -1392,16 +1429,17 @@ public sealed class AvenTestDesktop : IDisposable {
             } | Out-Null
         }
 
+        Wait-For 'the initially selected fixture page' {
+            $fixture.RequestCount('/reorder-first') -eq 1 -and (Find-PageElement 'Draft' $edit)
+        } | Out-Null
         $click = Reorder-Point 'Reorder draft'
-        Assert-ReorderPointer $click
-        Move-Pointer @click
-        Assert-ReorderPointer $click
+        Move-ReorderPointer $click
         [AvenTestDesktop]::PressPointer()
         try {
+            Wait-For 'the below-threshold click press' { [AvenTestDesktop]::LeftPointerDown() } | Out-Null
+            Start-Sleep -Milliseconds 50
             $tinyMove = @(($click[0] + 2), $click[1])
-            Assert-ReorderPointer $tinyMove
-            Move-Pointer @tinyMove
-            Assert-ReorderPointer $tinyMove
+            Move-ReorderPointer $tinyMove
         } finally { [AvenTestDesktop]::ReleasePointer() }
         Reorder-Row 'Reorder draft, selected' | Out-Null
         $draft = Wait-For 'selected real Chromium draft' { Find-PageElement 'Draft' $edit }
@@ -1438,6 +1476,7 @@ public sealed class AvenTestDesktop : IDisposable {
         if ($reorderPitch -ne $expectedPitch) { throw 'The native rows do not have a consistent 40-DIP pitch.' }
         $report.reorder_pitch_px = $reorderPitch
         $ownerBounds = $window.Current.BoundingRectangle
+        if ($TestRightDarkReorder) { Assert-RightDarkReorder 'reorder-right-dark' }
         $exposedSource = [Windows.Automation.AndCondition]::new(
             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Reorder last'),
             [Windows.Automation.Automation]::ControlViewCondition)
@@ -1470,13 +1509,22 @@ public sealed class AvenTestDesktop : IDisposable {
         $reorderedBytes = [IO.File]::ReadAllText($workspacePath)
         $originalTop = (Reorder-Row 'Reorder draft, selected').Current.BoundingRectangle.Top
         Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true { Reorder-Key '{ESC}' }
+        Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true {
+            Reorder-Key '^l'
+            Wait-CommandInput | Out-Null
+            Reorder-Key '{ESC}'
+            Wait-For 'the real command modal closed after canceling the held drag' {
+                !(Find-AvenElement 'Search or Enter URL' $edit) -and
+                    [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)
+            } | Out-Null
+        }
         Reorder-Drag 'Reorder last' 'Reorder pin' $false
         Reorder-Drag 'Reorder last' 'Reorder first' $false
         if ([IO.File]::ReadAllText($workspacePath) -cne $reorderedBytes -or !(Saved-Reorder $afterDrag) -or
             (Reorder-Row 'Reorder draft, selected').Current.BoundingRectangle.Top -ne $originalTop) {
-            throw 'An Escape, pinned target or equivalent drop affected the durable order.'
+            throw 'Escape, opening the command modal, an invalid target or a no-op affected the durable order.'
         }
-        $report.checks.Add('Physical Escape, an invalid pinned destination and an equivalent drop preserved the Workspace bytes.')
+        $report.checks.Add('Physical Escape, the native command modal, an invalid pinned destination and an equivalent drop preserved the Workspace bytes.')
 
         # Share reads while denying the replacement required by an atomic save.
         $denyReplace = [IO.File]::Open($workspacePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
@@ -1514,12 +1562,14 @@ public sealed class AvenTestDesktop : IDisposable {
             $center = [int](($top + $bottom) / 2)
             $upperCue = Reorder-Delta $upper $lower $left $top 3
             $lowerCue = Reorder-Delta $upper $lower $left $bottom 3
-            $newRow = Reorder-Delta $beforeMotion $lower $left $center
+            $rowTop = [Math]::Abs([int]$lower.GetPixel($left, $top + 5).R - $lower.GetPixel($left, $top - 4).R)
+            $rowBottom = [Math]::Abs([int]$upper.GetPixel($left, $bottom - 5).R - $upper.GetPixel($left, $bottom + 4).R)
             $oldRow = Reorder-Delta $beforeMotion $lower $left ($center + $reorderPitch)
             $rowJitter = Reorder-Delta $upper $lower $left $center
             $report.reorder_motion_pixels = @{ upper_cue = $upperCue; lower_cue = $lowerCue;
-                new_row = $newRow; old_row = $oldRow; same_row = $rowJitter }
-            if ($upperCue -lt 50 -or $lowerCue -lt 50 -or $newRow -lt 15 -or $oldRow -lt 15 -or $rowJitter -gt 4) {
+                shifted_row_top = $rowTop; shifted_row_bottom = $rowBottom; old_row = $oldRow; same_row = $rowJitter }
+            if ($upperCue -lt 50 -or $lowerCue -lt 50 -or $rowTop -lt 15 -or $rowBottom -lt 15 -or
+                $oldRow -lt 15 -or $rowJitter -gt 4) {
                 throw 'The held captures did not show a one-pitch source vacancy with two independent cue positions.'
             }
         } finally { $beforeMotion.Dispose(); $upper.Dispose(); $lower.Dispose() }
@@ -1544,6 +1594,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Wait-For 'reopened order keeps the same durable selection' {
             (Saved-Reorder $afterDrag) -and (Live-ReorderOrder @('Reorder last', 'Reorder first', 'Reorder draft, selected'))
         } | Out-Null
+        if ($TestRightDarkReorder) { Assert-RightDarkReorder 'reorder-right-dark-reopened' }
         Request-WindowClose
         Wait-ForExit 'reopened sidebar reorder session'
         $report.checks.Add('The original Chromium child retained its form with one document request. A clean restart restored the new order and the original selected tab.')

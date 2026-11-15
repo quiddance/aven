@@ -442,11 +442,17 @@ class AvenView {
         callbacks,
         [this, owner] {
           const auto xaml = root_.XamlRoot();
-          return GetForegroundWindow() == owner && xaml &&
-                 CanShowRecentTabs() && !recent_tabs_.open() &&
-                 !library_.open() && !page_actions_.open() &&
-                 Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xaml)
-                         .Size() == 0;
+          if (GetForegroundWindow() != owner || !xaml || !CanShowRecentTabs() ||
+              recent_tabs_.open() || library_.open() || page_actions_.open()) {
+            return false;
+          }
+          for (const auto& popup :
+               Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xaml)) {
+            const auto child = popup.Child();
+            if (!child || !child.try_as<ToolTip>())
+              return false;
+          }
+          return true;
         },
         [this] { return background_.command_surface(); });
     root_.PreviewKeyDown([this](auto&&, const Input::KeyRoutedEventArgs& args) {
