@@ -671,9 +671,10 @@
             case .stop: store.selectedPage?.view.stopLoading()
             case .find: findInSelectedPage()
             case .findNext, .findPrevious:
-                if let find = store.selectedPage?.view.findInteraction,
-                    let search = find.activeFindSession, search.resultCount > 0
-                {
+                guard let find = store.selectedPage?.view.findInteraction else { return }
+                if !find.isFindNavigatorVisible {
+                    find.presentFindNavigator(showingReplace: false)
+                } else if let search = find.activeFindSession, search.resultCount > 0 {
                     if command == .findNext { find.findNext() } else { find.findPrevious() }
                 }
             case .sidebar:
