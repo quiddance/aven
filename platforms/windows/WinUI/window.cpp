@@ -97,6 +97,21 @@ void ActivateRuntime(HANDLE& activation, ULONG_PTR& cookie) {
     throw_last_error();
 }
 
+// The XAML runtime stays active while the host dispatches window messages.
+struct RuntimeScope {
+  ~RuntimeScope() {
+    if (initialized_apartment)
+      uninit_apartment();
+    if (cookie)
+      DeactivateActCtx(0, cookie);
+    if (activation != INVALID_HANDLE_VALUE)
+      ReleaseActCtx(activation);
+  }
+  HANDLE activation = INVALID_HANDLE_VALUE;
+  ULONG_PTR cookie = 0;
+  bool initialized_apartment = false;
+};
+
 struct ApplicationHost
     : ApplicationT<ApplicationHost, Markup::IXamlMetadataProvider> {
   ApplicationHost() {
@@ -1140,21 +1155,6 @@ class AvenWindow {
       }
     });
   }
-
-  // The XAML runtime stays active while the host dispatches window messages.
-  struct RuntimeScope {
-    ~RuntimeScope() {
-      if (initialized_apartment)
-        uninit_apartment();
-      if (cookie)
-        DeactivateActCtx(0, cookie);
-      if (activation != INVALID_HANDLE_VALUE)
-        ReleaseActCtx(activation);
-    }
-    HANDLE activation = INVALID_HANDLE_VALUE;
-    ULONG_PTR cookie = 0;
-    bool initialized_apartment = false;
-  };
 
   void Build() {
     const bool native = Windowed();
@@ -2545,6 +2545,16 @@ bool RunPinnedApplication(PinnedBrowserUiApi::RunChromium chromium,
                           int* chromium_result) {
   if (!chromium || !chromium_result || launch || pinned_browser_application)
     return false;
+
+  // The Chromium executable does not register the app-local WinUI classes.
+  RuntimeScope runtime;
+  try {
+    ActivateRuntime(runtime.activation, runtime.cookie);
+  } catch (const hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+
   struct Entry {
     PinnedBrowserUiApi::RunChromium chromium;
     void* context;
