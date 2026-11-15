@@ -2,6 +2,7 @@
 #include "../chromium/space_picker_bridge.h"
 #include "../chromium/regular_child_bridge.h"
 #include "../chromium/page_actions_bridge.h"
+#include "../chromium/primary_placement_bridge.h"
 #include "../chromium/space_editor_bridge.h"
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -137,6 +139,33 @@ struct ApplicationHost
   XamlTypeInfo::XamlControlsXamlMetaDataProvider provider_;
 };
 
+std::optional<RECT> FitPrimaryFrame(const RECT& frame, UINT dpi) {
+  MONITORINFO monitor{sizeof(monitor)};
+  if (!GetMonitorInfoW(MonitorFromRect(&frame, MONITOR_DEFAULTTONEAREST),
+                       &monitor)) {
+    return std::nullopt;
+  }
+  const auto work = monitor.rcWork;
+  const LONG work_width = work.right - work.left;
+  const LONG work_height = work.bottom - work.top;
+  if (work_width <= 0 || work_height <= 0)
+    return std::nullopt;
+  namespace appearance = desktop::appearance;
+  const LONG min_width = std::min<LONG>(
+      work_width,
+      std::max(1, MulDiv(appearance::kMinimumWindowWidth, dpi, 96)));
+  const LONG min_height = std::min<LONG>(
+      work_height,
+      std::max(1, MulDiv(appearance::kMinimumWindowHeight, dpi, 96)));
+  const auto width = static_cast<LONG>(std::clamp<int64_t>(
+      int64_t{frame.right} - frame.left, min_width, work_width));
+  const auto height = static_cast<LONG>(std::clamp<int64_t>(
+      int64_t{frame.bottom} - frame.top, min_height, work_height));
+  const LONG x = std::clamp(frame.left, work.left, work.right - width);
+  const LONG y = std::clamp(frame.top, work.top, work.bottom - height);
+  return RECT{x, y, x + width, y + height};
+}
+
 class AvenWindow {
  public:
   explicit AvenWindow(UiCallbacks callbacks) : callbacks_(callbacks) {}
@@ -263,7 +292,8 @@ class AvenWindow {
     return hwnd_;
   }
 
-  HWND OpenBrowserIsland(HWND regular_parent = nullptr) {
+  HWND OpenBrowserIsland(HWND regular_parent = nullptr,
+                         const std::optional<RECT>& primary_frame = {}) {
     regular_child_parent_ = regular_parent;
     primary_lifetime_ = std::make_shared<int>(0);
     WNDCLASSW type{};
@@ -289,6 +319,15 @@ class AvenWindow {
       x = work.left + (work.right - work.left - width) / 2;
       y = work.top + (work.bottom - work.top - height) / 2;
     }
+    const auto fitted = primary_frame && !regular_parent
+                            ? FitPrimaryFrame(*primary_frame, 0)
+                            : std::nullopt;
+    if (fitted) {
+      x = fitted->left;
+      y = fitted->top;
+      width = fitted->right - fitted->left;
+      height = fitted->bottom - fitted->top;
+    }
     if (!CreateWindowExW(0, type.lpszClassName,
                          regular_parent ? L"Aven — New Window" : L"Aven",
                          WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, width,
@@ -296,6 +335,17 @@ class AvenWindow {
       if (FAILED(primary_open_error_))
         throw_hresult(primary_open_error_);
       throw_last_error();
+    }
+    if (fitted) {
+      const auto target = FitPrimaryFrame(*fitted, GetDpiForWindow(hwnd_));
+      if (target && !EqualRect(&*fitted, &*target)) {
+        if (!SetWindowPos(hwnd_, nullptr, target->left, target->top,
+                          target->right - target->left,
+                          target->bottom - target->top,
+                          SWP_NOACTIVATE | SWP_NOZORDER)) {
+          throw_last_error();
+        }
+      }
     }
     if (!PresentPrimaryPages(nullptr, 0))
       throw_hresult(E_FAIL);
@@ -326,7 +376,25 @@ class AvenWindow {
     ShowWindow(hwnd_, SW_SHOW);
     Resize();
     primary_ready_ = true;
+    RememberPrimaryFrame();
     return hwnd_;
+  }
+
+  void TrackPrimaryPlacement(void* context, PrimaryPlacementApi::Moved moved) {
+    placement_context_ = context;
+    placement_moved_ = moved;
+  }
+
+  bool PrimaryNormalFrame(HWND owner, RECT* frame) {
+    if (!frame || hwnd_ != owner || !placement_moved_ || !primary_ready_ ||
+        GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId()) {
+      return false;
+    }
+    RememberPrimaryFrame();
+    if (!primary_normal_frame_)
+      return false;
+    *frame = *primary_normal_frame_;
+    return true;
   }
 
   bool PresentPrimaryPages(const HWND* pages, size_t count) {
@@ -875,6 +943,24 @@ class AvenWindow {
   }
 
  private:
+  bool RememberPrimaryFrame() {
+    if (!placement_moved_ || !primary_ready_ || !IsWindowVisible(hwnd_) ||
+        IsIconic(hwnd_) || IsZoomed(hwnd_)) {
+      return false;
+    }
+    using Microsoft::UI::Windowing::AppWindowPresenterKind;
+    if (primary_app_window_) {
+      const auto presenter = primary_app_window_.Presenter();
+      if (presenter && presenter.Kind() == AppWindowPresenterKind::FullScreen)
+        return false;
+    }
+    RECT frame{};
+    if (!GetWindowRect(hwnd_, &frame) || IsRectEmpty(&frame))
+      return false;
+    primary_normal_frame_ = frame;
+    return true;
+  }
+
   void BindRegularClose(std::weak_ptr<AvenWindow> owner) {
     native_.SizeChanged([owner](auto&&, auto&&) {
       if (const auto window = owner.lock())
@@ -1254,6 +1340,15 @@ class AvenWindow {
         case WM_SIZE:
           self->Resize();
           break;
+        case WM_WINDOWPOSCHANGED:
+          self->RememberPrimaryFrame();
+          break;
+        case WM_EXITSIZEMOVE:
+          if (self->RememberPrimaryFrame()) {
+            self->placement_moved_(self->placement_context_, hwnd,
+                                   *self->primary_normal_frame_);
+          }
+          break;
         case WM_DPICHANGED: {
           const auto* bounds = reinterpret_cast<const RECT*>(lparam);
           SetWindowPos(hwnd, nullptr, bounds->left, bounds->top,
@@ -1366,6 +1461,9 @@ class AvenWindow {
   bool primary_ready_ = false;
   bool primary_close_queued_ = false;
   bool island_initialized_ = false;
+  void* placement_context_ = nullptr;
+  PrimaryPlacementApi::Moved placement_moved_ = nullptr;
+  std::optional<RECT> primary_normal_frame_;
   HWND regular_child_parent_ = nullptr;
   bool regular_close_queued_ = false;
   bool regular_decision_queued_ = false;
@@ -1514,27 +1612,36 @@ const UiApi api = {
     },
 };
 
+bool QueuePrimaryIsland(UiCallbacks callbacks,
+                        void* context,
+                        PrimaryIslandApi::Opened opened,
+                        std::optional<RECT> frame = {},
+                        PrimaryPlacementApi::Moved moved = nullptr) {
+  if (!launch || !opened || window || !regular_windows.empty() ||
+      regular_window_application_quitting) {
+    return false;
+  }
+  const auto queue =
+      Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+  return queue && queue.TryEnqueue([callbacks, context, opened, frame, moved] {
+    HWND owner = nullptr;
+    try {
+      window = std::make_unique<AvenWindow>(callbacks);
+      window->TrackPrimaryPlacement(context, moved);
+      owner = window->OpenBrowserIsland(nullptr, frame);
+    } catch (const hresult_error& error) {
+      OutputDebugStringW(error.message().c_str());
+      window.reset();
+    }
+    if (!owner)
+      owner = api.open(callbacks);
+    opened(context, owner);
+  });
+}
+
 const PrimaryIslandApi primary_island_api = {
     [](UiCallbacks callbacks, void* context, PrimaryIslandApi::Opened opened) {
-      if (!launch || !opened || window || !regular_windows.empty() ||
-          regular_window_application_quitting) {
-        return false;
-      }
-      const auto queue =
-          Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
-      return queue && queue.TryEnqueue([callbacks, context, opened] {
-        HWND owner = nullptr;
-        try {
-          window = std::make_unique<AvenWindow>(callbacks);
-          owner = window->OpenBrowserIsland();
-        } catch (const hresult_error& error) {
-          OutputDebugStringW(error.message().c_str());
-          window.reset();
-        }
-        if (!owner)
-          owner = api.open(callbacks);
-        opened(context, owner);
-      });
+      return QueuePrimaryIsland(callbacks, context, opened);
     },
     [](HWND owner, const HWND* pages, size_t count) {
       if (!window || window->hwnd() != owner ||
@@ -1544,6 +1651,26 @@ const PrimaryIslandApi primary_island_api = {
       try {
         return !window->IsPrimaryIsland() ||
                window->PresentPrimaryPages(pages, count);
+      } catch (const hresult_error& error) {
+        OutputDebugStringW(error.message().c_str());
+        return false;
+      }
+    },
+};
+
+const PrimaryPlacementApi primary_placement_api = {
+    [](UiCallbacks callbacks,
+       void* context,
+       PrimaryIslandApi::Opened opened,
+       const RECT* frame,
+       PrimaryPlacementApi::Moved moved) {
+      return QueuePrimaryIsland(callbacks, context, opened,
+                                frame ? std::optional(*frame) : std::nullopt,
+                                moved);
+    },
+    [](HWND owner, RECT* frame) {
+      try {
+        return window && window->PrimaryNormalFrame(owner, frame);
       } catch (const hresult_error& error) {
         OutputDebugStringW(error.message().c_str());
         return false;
@@ -1957,6 +2084,11 @@ extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi10() {
 extern "C" __declspec(dllexport) const aven::PrimaryIslandApi*
 AvenGetPrimaryIslandApi1() {
   return &aven::primary_island_api;
+}
+
+extern "C" __declspec(dllexport) const aven::PrimaryPlacementApi*
+AvenGetPrimaryPlacementApi1() {
+  return &aven::primary_placement_api;
 }
 
 extern "C" __declspec(dllexport) const aven::RegularWindowApi*

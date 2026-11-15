@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -41,6 +42,7 @@
 #include "cef_page_actions.h"
 #include "download_path.h"
 #include "../chromium/page_actions_bridge.h"
+#include "../chromium/primary_placement_bridge.h"
 #include "../chromium/space_editor_bridge.h"
 #include "downloads.h"
 #include "glance_window.h"
@@ -66,6 +68,24 @@ using aven::desktop::WorkspaceRowKind;
 constexpr int kSplitRingDips = 4;
 constexpr int kSplitAccentDips = 2;
 constexpr int kQuickViewHeaderDips = 24;
+
+std::optional<RECT> NativePrimaryFrame(
+    const std::optional<aven::desktop::PrimaryWindowFrame>& saved) {
+  if (!saved)
+    return std::nullopt;
+  const double left = std::round(saved->x);
+  const double top = std::round(saved->y);
+  const double right = std::round(saved->x + saved->width);
+  const double bottom = std::round(saved->y + saved->height);
+  constexpr double minimum = std::numeric_limits<LONG>::lowest();
+  constexpr double maximum = std::numeric_limits<LONG>::max();
+  if (!(left >= minimum && top >= minimum && right <= maximum &&
+        bottom <= maximum && left < right && top < bottom)) {
+    return std::nullopt;
+  }
+  return RECT{static_cast<LONG>(left), static_cast<LONG>(top),
+              static_cast<LONG>(right), static_cast<LONG>(bottom)};
+}
 
 std::wstring FormatArchiveDate(double seconds) {
   if (!std::isfinite(seconds) || seconds < -11644473600.0 ||
@@ -142,29 +162,32 @@ class BrowserShell : public CefClient,
                      public CefRequestHandler {
  public:
 #if defined(AVEN_CORE_BRIDGE)
-  BrowserShell(const aven::UiApi& ui,
-               Workspace workspace,
-               std::filesystem::path profile_root,
-               std::string default_profile_id,
-               aven::SplitCommandPreview split_command_preview,
-               const aven::QuickViewApi* quick_view_api,
-               const aven::QuickViewPromotionApi* quick_view_promotion_api,
-               const aven::QuickViewRailApi* quick_view_rail_api,
-               const aven::RecentTabsApi* recent_tabs_api,
-               const aven::SettingsApi* settings_api,
-               aven::BindWebsiteProfileSettings bind_website_profiles,
-               const aven::ArchiveApi* archive_api,
-               const aven::ReopenArchiveApi* reopen_archive_api,
-               const aven::PrivateWindowApi* private_window_api,
-               const aven::GlanceApi* glance_api,
-               const aven::RegularChildApi* regular_child_api,
-               const aven::RegularChildIslandApi* regular_child_island,
-               aven::BindShowTabInWindow bind_show_tab_in_window,
-               const aven::PageActionsApi* page_actions_api,
-               aven::SetPageActionDevTools set_page_action_devtools,
-               aven::CanRestorePageFocus can_restore_page_focus,
-               const aven::SpaceEditorAutosaveApi* space_editor,
-               decltype(&aven_core_space_editor_name) space_editor_name)
+  BrowserShell(
+      const aven::UiApi& ui,
+      Workspace workspace,
+      std::filesystem::path profile_root,
+      std::string default_profile_id,
+      aven::SplitCommandPreview split_command_preview,
+      const aven::QuickViewApi* quick_view_api,
+      const aven::QuickViewPromotionApi* quick_view_promotion_api,
+      const aven::QuickViewRailApi* quick_view_rail_api,
+      const aven::RecentTabsApi* recent_tabs_api,
+      const aven::SettingsApi* settings_api,
+      aven::BindWebsiteProfileSettings bind_website_profiles,
+      const aven::ArchiveApi* archive_api,
+      const aven::ReopenArchiveApi* reopen_archive_api,
+      const aven::PrivateWindowApi* private_window_api,
+      const aven::GlanceApi* glance_api,
+      const aven::RegularChildApi* regular_child_api,
+      const aven::RegularChildIslandApi* regular_child_island,
+      aven::BindShowTabInWindow bind_show_tab_in_window,
+      const aven::PageActionsApi* page_actions_api,
+      aven::SetPageActionDevTools set_page_action_devtools,
+      aven::CanRestorePageFocus can_restore_page_focus,
+      const aven::PrimaryPlacementApi* placement,
+      decltype(&aven_core_workspace_set_primary_window_placement) set_placement,
+      const aven::SpaceEditorAutosaveApi* space_editor,
+      decltype(&aven_core_space_editor_name) space_editor_name)
       : ui_(ui),
         workspace_(std::move(workspace)),
         data_root_(std::move(profile_root)),
@@ -187,6 +210,8 @@ class BrowserShell : public CefClient,
         page_actions_api_(page_actions_api),
         set_page_action_devtools_(set_page_action_devtools),
         can_restore_page_focus_(can_restore_page_focus),
+        placement_(placement),
+        set_placement_(set_placement),
         space_editor_(space_editor),
         space_editor_name_(space_editor_name) {}
 #else
@@ -246,6 +271,20 @@ class BrowserShell : public CefClient,
 #endif
     };
   }
+
+#if defined(AVEN_CORE_BRIDGE)
+  void SavePrimaryFrame(HWND owner, const RECT& frame) {
+    if (!placement_ || owner != window_ || primary_parked_ ||
+        IsRectEmpty(&frame)) {
+      return;
+    }
+    workspace_.SetPrimaryWindowFrame(
+        set_placement_,
+        {static_cast<double>(frame.left), static_cast<double>(frame.top),
+         static_cast<double>(frame.right) - frame.left,
+         static_cast<double>(frame.bottom) - frame.top});
+  }
+#endif
 
   void Open(HWND window, const aven::PrimaryIslandApi* island) {
     window_ = window;
@@ -4050,6 +4089,11 @@ class BrowserShell : public CefClient,
 
   void CloseWindow() {
     close_pending_ = false;
+#if defined(AVEN_CORE_BRIDGE)
+    RECT frame{};
+    if (placement_ && window_ && placement_->normal_frame(window_, &frame))
+      SavePrimaryFrame(window_, frame);
+#endif
     StopPump();
     ui_.close();
   }
@@ -4247,6 +4291,9 @@ class BrowserShell : public CefClient,
   const aven::PageActionsApi* page_actions_api_;
   const aven::SetPageActionDevTools set_page_action_devtools_;
   const aven::CanRestorePageFocus can_restore_page_focus_;
+  const aven::PrimaryPlacementApi* placement_;
+  const decltype(&aven_core_workspace_set_primary_window_placement)
+      set_placement_;
   const aven::SpaceEditorAutosaveApi* space_editor_;
   const decltype(&aven_core_space_editor_name) space_editor_name_;
   bool space_editor_autosave_ = false;
@@ -4423,6 +4470,29 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
   const auto get_space_editor = reinterpret_cast<aven::GetSpaceEditorAutosave>(
       GetProcAddress(winui, aven::kGetSpaceEditorAutosaveSymbol));
   const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+  const auto get_primary_placement =
+      reinterpret_cast<aven::GetPrimaryPlacementApi>(
+          GetProcAddress(winui, aven::kGetPrimaryPlacementApiSymbol));
+  const auto read_frame =
+      core ? reinterpret_cast<
+                 decltype(&aven_core_workspace_get_primary_window_placement)>(
+                 GetProcAddress(
+                     core, "aven_core_workspace_get_primary_window_placement"))
+           : nullptr;
+  const auto write_frame =
+      core ? reinterpret_cast<
+                 decltype(&aven_core_workspace_set_primary_window_placement)>(
+                 GetProcAddress(
+                     core, "aven_core_workspace_set_primary_window_placement"))
+           : nullptr;
+  const auto placement =
+      get_primary_island && get_primary_placement && read_frame && write_frame
+          ? get_primary_placement()
+          : nullptr;
+  const auto initial_frame =
+      placement
+          ? NativePrimaryFrame(workspace->GetPrimaryWindowFrame(read_frame))
+          : std::nullopt;
   const auto space_editor_name =
       core ? reinterpret_cast<decltype(&aven_core_space_editor_name)>(
                  GetProcAddress(core, "aven_core_space_editor_name"))
@@ -4451,7 +4521,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
           GetProcAddress(winui, aven::kSetPageActionDevToolsSymbol)),
       reinterpret_cast<aven::CanRestorePageFocus>(
           GetProcAddress(winui, aven::kCanRestorePageFocusSymbol)),
-      get_space_editor ? get_space_editor() : nullptr, space_editor_name);
+      placement, write_frame, get_space_editor ? get_space_editor() : nullptr,
+      space_editor_name);
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif
@@ -4462,6 +4533,10 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
     const CefMainArgs& args;
     const CefSettings& settings;
     void* sandbox_info;
+#if defined(AVEN_CORE_BRIDGE)
+    const aven::PrimaryPlacementApi* placement = nullptr;
+    std::optional<RECT> frame;
+#endif
     int error = 0;
   } startup{shell.get(),
             *get_ui(),
@@ -4469,6 +4544,10 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
             args,
             settings,
             sandbox_info};
+#if defined(AVEN_CORE_BRIDGE)
+  startup.placement = placement;
+  startup.frame = initial_frame;
+#endif
   static Startup* pending = nullptr;
   pending = &startup;
   const int result = run(
@@ -4495,6 +4574,18 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
           });
         };
         const auto callbacks = startup.shell->Callbacks();
+#if defined(AVEN_CORE_BRIDGE)
+        if (startup.placement &&
+            startup.placement->open(
+                callbacks, context, opened,
+                startup.frame ? &*startup.frame : nullptr,
+                [](void* context, HWND owner, RECT frame) {
+                  static_cast<Startup*>(context)->shell->SavePrimaryFrame(
+                      owner, frame);
+                })) {
+          return;
+        }
+#endif
         if (startup.island && startup.island->open(callbacks, context, opened))
           return;
         startup.island = nullptr;

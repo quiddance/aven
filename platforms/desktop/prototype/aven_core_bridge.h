@@ -216,6 +216,24 @@ int32_t aven_core_workspace_set_website_profile(
     const char* profile_id,
     char** error);
 
+// Get or save only the primary regular window's normal frame. Hosts own the
+// coordinate system and platform fit. Disabled session restore is unsupported.
+// Get leaves the output pointers untouched unless it succeeds. Call on the
+// owning UI thread, and dispose any save error with aven_core_dispose_string.
+int32_t aven_core_workspace_get_primary_window_placement(
+    AvenCoreWorkspaceHandle workspace,
+    double* x,
+    double* y,
+    double* width,
+    double* height);
+int32_t aven_core_workspace_set_primary_window_placement(
+    AvenCoreWorkspaceHandle workspace,
+    double x,
+    double y,
+    double width,
+    double height,
+    char** error);
+
 typedef struct AvenCoreRegularWindow* AvenCoreRegularWindowHandle;
 
 // Open a regular child using the active Space of source_child, or of the

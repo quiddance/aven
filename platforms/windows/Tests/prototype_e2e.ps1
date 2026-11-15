@@ -17,6 +17,7 @@ param(
     [switch]$SplitCommandOnly,
     [switch]$SpaceEditorOnly,
     [switch]$SpaceEditorAutosaveOnly,
+    [switch]$PrimaryPlacementOnly,
     [switch]$QuickViewOnly,
     [switch]$TestQuickViewPromotion,
     [switch]$TestQuickViewRail,
@@ -53,6 +54,7 @@ $report = [ordered]@{
     live_overlay_enabled = $TestLiveOverlay.IsPresent
     space_style_enabled = $TestSpaceStyle.IsPresent -or $SpaceEditorOnly.IsPresent -or $SpaceEditorAutosaveOnly.IsPresent
     space_autosave_enabled = $SpaceEditorAutosaveOnly.IsPresent
+    primary_placement_enabled = $PrimaryPlacementOnly.IsPresent
     profiles_enabled = $TestProfiles.IsPresent -or $ProfilesOnly.IsPresent
     navigation_shortcuts_enabled = $TestNavigationShortcuts.IsPresent -or $ShortcutsOnly.IsPresent
     find_enabled = $FindOnly.IsPresent
@@ -116,6 +118,13 @@ public sealed class AvenTestDesktop : IDisposable {
     [DllImport("user32.dll")] private static extern bool GetLayeredWindowAttributes(
         IntPtr window, out uint key, out byte alpha, out uint flags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rectangle rect);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern bool GetMonitorInfo(
+        IntPtr monitor, ref MonitorInformation info);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(
+        IntPtr window, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr answer);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
@@ -127,6 +136,12 @@ public sealed class AvenTestDesktop : IDisposable {
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct Rectangle { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInformation {
+        public uint Size;
+        public Rectangle Monitor, Work;
+        public uint Flags;
+    }
     [StructLayout(LayoutKind.Sequential)]
     private struct GuiThreadInfo {
         public uint Size, Flags;
@@ -264,6 +279,46 @@ public sealed class AvenTestDesktop : IDisposable {
         var name = new StringBuilder(128);
         GetClassName(window, name, name.Capacity);
         return name.ToString();
+    }
+
+    public static IntPtr VisibleWindow(uint process, string name) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr window, IntPtr unused) {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner != process || !IsWindowVisible(window) || WindowClass(window) != name) return true;
+            result = window;
+            return false;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    public static int[] WindowFrame(IntPtr window) {
+        Rectangle frame;
+        return GetWindowRect(window, out frame)
+            ? new[] { frame.Left, frame.Top, frame.Right - frame.Left, frame.Bottom - frame.Top }
+            : new int[0];
+    }
+
+    public static int[] WorkArea(IntPtr window) {
+        var info = new MonitorInformation { Size = (uint)Marshal.SizeOf(typeof(MonitorInformation)) };
+        return GetMonitorInfo(MonitorFromWindow(window, 2), ref info)
+            ? new[] { info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom }
+            : new int[0];
+    }
+
+    public static int NonClientTarget(IntPtr window, int x, int y) {
+        IntPtr result;
+        IntPtr point = new IntPtr(unchecked((int)(((uint)y << 16) | ((uint)x & 0xffff))));
+        return SendMessageTimeout(window, 0x84, IntPtr.Zero, point, 2, 200, out result) != IntPtr.Zero
+            ? result.ToInt32() : 0;
+    }
+
+    public static bool MovingWindow(IntPtr window) {
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        uint process;
+        var thread = GetWindowThreadProcessId(window, out process);
+        return thread != 0 && GetGUIThreadInfo(thread, ref info) && info.MoveSize == window;
     }
 
     public static int PointerTargetAlpha(int x, int y) {
@@ -830,6 +885,23 @@ public sealed class AvenTestDesktop : IDisposable {
         }
     }
 
+    function Observe-PrimaryFrame($Browser) {
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ($Browser.HasExited) { throw "Aven exited during startup with code $($Browser.ExitCode)." }
+            $owner = [AvenTestDesktop]::VisibleWindow($Browser.Id, 'AvenPrimaryIslandWindow')
+            if ($owner -ne [IntPtr]::Zero) {
+                $frame = [AvenTestDesktop]::WindowFrame($owner)
+                if ($frame.Count -eq 4) {
+                    return @{ hwnd = $owner; frame = $frame; observed_ms = $deadline.Elapsed.TotalMilliseconds;
+                        dpi = [AvenTestDesktop]::GetDpiForWindow($owner); work = [AvenTestDesktop]::WorkArea($owner) }
+                }
+            }
+            Start-Sleep -Milliseconds 10
+        } while ($deadline.Elapsed.TotalSeconds -lt 12)
+        throw 'The exact primary Island never became visible.'
+    }
+
     function Focus-AvenWindow($Window) {
         $handle = [IntPtr]$Window.Current.NativeWindowHandle
         if ($handle -eq [IntPtr]::Zero) { throw 'Aven has no native window handle.' }
@@ -1045,6 +1117,26 @@ public sealed class AvenTestDesktop : IDisposable {
         [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
+    } elseif ($PrimaryPlacementOnly) {
+        $workArea = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $seedFrame = @(($workArea.Left + 100), ($workArea.Top + 100),
+            [Math]::Min(1700, $workArea.Width - 240), [Math]::Min(1210, $workArea.Height - 240))
+        $personal = 'C3000000-0000-0000-0000-000000000001'
+        $space = 'C3000000-0000-0000-0000-000000000002'
+        $tab = 'C3000000-0000-0000-0000-000000000003'
+        $seed = @{
+            version = 1
+            profiles = @(@{ id = $personal; name = 'Personal' })
+            spaces = @(@{ id = $space; name = 'Personal'; symbol = 'house.fill'; profileID = $personal
+                          selectedTabID = $tab
+                          tabs = @(@{ id = $tab; url = "$origin/protected"; title = 'Unsaved fixture'; pinned = $false }) })
+            selectedSpaceID = $space
+            primaryWindowFrame = @(@($seedFrame[0], $seedFrame[1]), @($seedFrame[2], $seedFrame[3]))
+        }
+        New-Item -ItemType Directory -Path $profile | Out-Null
+        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+            [Text.UTF8Encoding]::new($false))
+        $process = Start-WorkspaceBrowser @()
     } elseif ($SpaceEditorAutosaveOnly) {
         $personal = 'C2000000-0000-0000-0000-000000000001'
         $work = 'C2000000-0000-0000-0000-000000000002'
@@ -1127,17 +1219,21 @@ public sealed class AvenTestDesktop : IDisposable {
     } else {
         $process = Start-WorkspaceBrowser @("$origin$initialPath")
     }
-    $window = Wait-BrowserWindow $process 'Aven window'
+    $window = if ($PrimaryPlacementOnly) {
+        $firstVisible = Observe-PrimaryFrame $process
+        [Windows.Automation.AutomationElement]::FromHandle($firstVisible.hwnd)
+    } else { Wait-BrowserWindow $process 'Aven window' }
     $hwnd = if ($WebsiteProfileSettingsOnly -or ($SettingsOnly -and $SettingsAutomationOnly) -or ($ArchiveOnly -and $ArchiveAutomationOnly)) {
         [IntPtr]$window.Current.NativeWindowHandle
-    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly) {
+    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly -or $PrimaryPlacementOnly) {
         $handle = [IntPtr]$window.Current.NativeWindowHandle
         Wait-For 'natural foreground ownership by the exact disposable Aven window' {
             [AvenTestDesktop]::OwnsExactForeground($handle, $process.Id)
         } | Out-Null
         $handle
     } else { Focus-AvenWindow $window }
-    Wait-For 'first selected tab' { Find-Named $window 'First fixture, selected' } | Out-Null
+    $firstTitle = if ($PrimaryPlacementOnly) { 'Unsaved fixture, selected' } else { 'First fixture, selected' }
+    Wait-For 'first selected tab' { Find-Named $window $firstTitle } | Out-Null
     if ($GlanceOnly) {
         $glanceTitle = 'Glance ' + [char]0x2014 + ' Aven'
         $buttonType = [Windows.Automation.ControlType]::Button
@@ -2243,6 +2339,206 @@ public sealed class AvenTestDesktop : IDisposable {
         Request-WindowClose
         Wait-ForExit 'the relaunched Settings session'
         $report.checks.Add('All three Settings values survived relaunch, and parent shutdown also closed the Settings window.')
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($PrimaryPlacementOnly) {
+        $workspacePath = Join-Path $profile 'Workspace.json'
+        $button = [Windows.Automation.ControlType]::Button
+        $edit = [Windows.Automation.ControlType]::Edit
+        $placementValuePattern = [Windows.Automation.ValuePattern]::Pattern
+        function Stored-Frame {
+            foreach ($pair in (Read-Workspace).primaryWindowFrame) { foreach ($edge in $pair) { $edge } }
+        }
+        function Assert-Frame($Actual, $Expected, [string]$Phase) {
+            if (($Actual -join ',') -cne ($Expected -join ',')) {
+                throw "$Phase frame is [$($Actual -join ',')], expected [$($Expected -join ',')]."
+            }
+        }
+        function Set-FixtureFrame([IntPtr]$Owner, [int[]]$Frame) {
+            if (![AvenTestDesktop]::SetWindowPos($Owner, [IntPtr]::Zero,
+                    $Frame[0], $Frame[1], $Frame[2], $Frame[3], 0x14)) {
+                throw 'Could not position the exact fixture window.'
+            }
+            Wait-For 'updated native fixture bounds' {
+                ([AvenTestDesktop]::WindowFrame($Owner) -join ',') -ceq ($Frame -join ',')
+            } | Out-Null
+        }
+        function Native-Drag([int]$Hit, [int]$DX, [int]$DY) {
+            $frame = [AvenTestDesktop]::WindowFrame($hwnd)
+            $point = $null
+            if ($Hit -eq 2) {
+                for ($y = $frame[1] + 20; $y -lt $frame[1] + 70 -and !$point; $y += 5) {
+                    for ($x = $frame[0] + 180; $x -lt $frame[0] + $frame[2] - 220; $x += 35) {
+                        if ([AvenTestDesktop]::NonClientTarget($hwnd, $x, $y) -eq $Hit) {
+                            $point = @($x, $y); break
+                        }
+                    }
+                }
+            } else {
+                for ($edgeY = 2; $edgeY -le 18 -and !$point; $edgeY += 2) {
+                    for ($edgeX = 2; $edgeX -le 18; $edgeX += 2) {
+                        $x = $frame[0] + $frame[2] - $edgeX
+                        $y = $frame[1] + $frame[3] - $edgeY
+                        if ([AvenTestDesktop]::NonClientTarget($hwnd, $x, $y) -eq $Hit) {
+                            $point = @($x, $y); break
+                        }
+                    }
+                }
+            }
+            if (!$point -or ![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -or
+                ![AvenTestDesktop]::OwnsPointerTarget($point[0], $point[1], $process.Id)) {
+                throw "The exact Aven HWND did not own the native hit target $Hit."
+            }
+            Move-Pointer $point[0] $point[1]
+            if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -or
+                ![AvenTestDesktop]::OwnsPointerTarget($point[0], $point[1], $process.Id)) {
+                throw 'The exact native drag target lost ownership.'
+            }
+            [AvenTestDesktop]::PressPointer()
+            try {
+                Wait-For 'native window owns Win32 move or resize' { [AvenTestDesktop]::MovingWindow($hwnd) } | Out-Null
+                for ($step = 1; $step -le 4; $step++) {
+                    if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -or
+                        ![AvenTestDesktop]::MovingWindow($hwnd)) { throw 'Aven lost the native drag.' }
+                    Move-Pointer ($point[0] + $DX * $step / 4) ($point[1] + $DY * $step / 4)
+                    Start-Sleep -Milliseconds 60
+                }
+            } finally { [AvenTestDesktop]::ReleasePointer() }
+            Wait-For 'native move or resize closed' { ![AvenTestDesktop]::MovingWindow($hwnd) } | Out-Null
+            $moved = [AvenTestDesktop]::WindowFrame($hwnd)
+            if (($moved -join ',') -ceq ($frame -join ',')) { throw 'The native window frame stayed unchanged.' }
+            Wait-For 'the actual settled normal frame saved before quit' {
+                ((Stored-Frame) -join ',') -ceq ($moved -join ',')
+            } | Out-Null
+            $moved
+        }
+        function Placement-Close([string]$Phase) {
+            Request-WindowClose
+            Wait-ForExit $Phase
+        }
+        function Placement-Launch {
+            $script:window = $null
+            $script:process = Start-WorkspaceBrowser @()
+            $seen = Observe-PrimaryFrame $process
+            $script:window = [Windows.Automation.AutomationElement]::FromHandle($seen.hwnd)
+            Wait-For 'the restored protected page' { Find-Named $window 'Unsaved fixture, selected' } | Out-Null
+            @{ process = $process; window = $window; seen = $seen }
+        }
+        function Write-FixtureWorkspace($Workspace) {
+            [IO.File]::WriteAllText($workspacePath, ($Workspace | ConvertTo-Json -Depth 24),
+                [Text.UTF8Encoding]::new($false))
+        }
+        Assert-Frame $firstVisible.frame $seedFrame 'First visible native'
+        if ($firstVisible.dpi -eq 0 -or $firstVisible.work.Count -ne 4) { throw 'Could not read actual monitor geometry.' }
+        $report.initial_placement = @{ frame = $firstVisible.frame; dpi = $firstVisible.dpi;
+            work = $firstVisible.work; first_visible_ms = $firstVisible.observed_ms }
+        Save-Capture 'placement-first-visible'
+        $report.checks.Add('The first observed visible primary Island used its saved native frame at the actual monitor DPI.')
+
+        $moved = @(Native-Drag 2 52 35)
+        if ($moved[2] -ne $seedFrame[2] -or $moved[3] -ne $seedFrame[3]) {
+            throw 'Dragging the title changed the native size.'
+        }
+        $resized = @(Native-Drag 17 132 108)
+        if ($resized[2] - $moved[2] -lt 100 -or $resized[3] - $moved[3] -lt 80) {
+            throw 'The bottom-right native resize did not grow by at least 100 by 80 physical pixels.'
+        }
+        $report.settled_placement = @{ moved = $moved; resized = $resized }
+        $report.checks.Add('Native title dragging and bottom-right resizing both saved the actual final frame before quit.')
+
+        if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) { throw 'The original Aven root lost foreground.' }
+        [Windows.Forms.SendKeys]::SendWait('^n')
+        $child = Wait-For 'a visible child Island' {
+            $seen = [AvenTestDesktop]::VisibleWindow($process.Id, 'AvenRegularChildIslandWindow')
+            if ($seen -ne [IntPtr]::Zero) { $seen }
+        }
+        $childFrame = [AvenTestDesktop]::WindowFrame($child)
+        Set-FixtureFrame $child @(($childFrame[0] + 37), ($childFrame[1] + 29), $childFrame[2], $childFrame[3])
+        if (![AvenTestDesktop]::PostMessage($child, 0x0232, [IntPtr]::Zero, [IntPtr]::Zero) -or
+            ![AvenTestDesktop]::PostMessage($child, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) {
+            throw 'Could not finish the exact child fixture.'
+        }
+        Wait-For 'the different regular Island closed' {
+            [AvenTestDesktop]::VisibleWindow($process.Id, 'AvenRegularChildIslandWindow') -eq [IntPtr]::Zero
+        } | Out-Null
+        Assert-Frame @(Stored-Frame) $resized 'Primary record after moving and closing the child'
+        Wait-For 'the original root is foreground after closing the child' {
+            [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)
+        } | Out-Null
+        $report.checks.Add('Moving and closing a different owned regular Window Island left the primary frame unchanged.')
+
+        $lastNormal = @(($resized[0] + 32), ($resized[1] + 20), ($resized[2] + 42), ($resized[3] + 31))
+        Set-FixtureFrame $hwnd $lastNormal
+        $draft = Wait-For 'accessible protected page draft' { Find-PageElement 'Draft' $edit }
+        $draft.SetFocus()
+        Wait-For 'the live Chromium edit owns keyboard focus' { Find-FocusedPageField 'Draft' } | Out-Null
+        if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) { throw 'Aven lost foreground before typing.' }
+        [Windows.Forms.SendKeys]::SendWait('preserve this draft')
+        Wait-For 'the protected page received typing' {
+            $draft.GetCurrentPattern($placementValuePattern).Current.Value -ceq 'preserve this draft'
+        } | Out-Null
+        Request-WindowClose
+        Invoke-AvenButton 'Stay'
+        Wait-For 'protected live draft after veto' {
+            $current = Find-PageElement 'Draft' $edit
+            $current -and $current.GetCurrentPattern($placementValuePattern).Current.Value -ceq 'preserve this draft'
+        } | Out-Null
+        Assert-Frame @(Stored-Frame) $resized 'Last saved frame after quit veto'
+        Assert-Frame ([AvenTestDesktop]::WindowFrame($hwnd)) $lastNormal 'Current normal frame after quit veto'
+        if ($fixture.RequestCount('/protected') -ne 1) { throw 'The protected document reloaded.' }
+        $report.checks.Add('A real Chromium beforeunload veto kept the newer live frame, the previous durable frame, and the original draft.')
+
+        if (![AvenTestDesktop]::PostMessage($hwnd, 0x0112, [IntPtr]0xF030, [IntPtr]::Zero)) { throw 'Could not maximize Aven.' }
+        Wait-For 'native maximized Aven' { [AvenTestDesktop]::IsZoomed($hwnd) } | Out-Null
+        $maximized = [AvenTestDesktop]::WindowFrame($hwnd)
+        if (($maximized -join ',') -ceq ($lastNormal -join ',')) { throw 'Maximized and normal bounds are equal.' }
+        Request-WindowClose
+        Invoke-AvenButton 'Leave'
+        Wait-ForExit 'the approved maximized primary quit'
+        Assert-Frame @(Stored-Frame) $lastNormal 'Primary frame saved on approved quit'
+        $relaunch = Placement-Launch
+        $process = $relaunch.process; $window = $relaunch.window; $hwnd = $relaunch.seen.hwnd
+        Assert-Frame $relaunch.seen.frame $lastNormal 'First visible frame at relaunch'
+        if ([AvenTestDesktop]::IsZoomed($hwnd)) { throw 'The transient maximized state was restored.' }
+        $report.relaunch_geometry = @{ last_normal = $lastNormal; maximized = $maximized; first_visible = $relaunch.seen.frame }
+        Placement-Close 'the relaunched normal primary'
+        $report.checks.Add('Approved quit saved the last normal frame while maximized, and first observed relaunch matched it exactly.')
+
+        $workspace = Read-Workspace
+        $area = $firstVisible.work
+        $workspace.primaryWindowFrame = @(@(($area[2] + 140), ($area[3] + 120)), @(300, 150))
+        Write-FixtureWorkspace $workspace
+        $clamped = Placement-Launch
+        $process = $clamped.process; $window = $clamped.window; $hwnd = $clamped.seen.hwnd
+        $fit = $clamped.seen.frame
+        $area = $clamped.seen.work
+        $minWidth = [Math]::Min(($area[2] - $area[0]), [Math]::Round(560 * $clamped.seen.dpi / 96))
+        $minHeight = [Math]::Min(($area[3] - $area[1]), [Math]::Round(520 * $clamped.seen.dpi / 96))
+        if ($fit[0] -lt $area[0] -or $fit[1] -lt $area[1] -or $fit[0] + $fit[2] -gt $area[2] -or
+            $fit[1] + $fit[3] -gt $area[3] -or $fit[2] -lt $minWidth -or $fit[3] -lt $minHeight) {
+            throw 'The initial off-screen frame did not fit the actual working area and DPI minimum size.'
+        }
+        $report.clamped_placement = @{ frame = $fit; dpi = $clamped.seen.dpi; work = $area }
+        Placement-Close 'the clamped Workspace fixture'
+        $report.checks.Add('An off-screen undersized saved frame was visible within the work area at the actual DPI minimum.')
+
+        $workspace = Read-Workspace
+        $workspace | Add-Member -NotePropertyName preferences -NotePropertyValue @{ restoreSession = $false } -Force
+        $workspace.primaryWindowFrame = @(@($seedFrame[0], $seedFrame[1]), @($seedFrame[2], $seedFrame[3]))
+        Write-FixtureWorkspace $workspace
+        $disabled = Placement-Launch
+        $process = $disabled.process; $window = $disabled.window; $hwnd = $disabled.seen.hwnd
+        if (($disabled.seen.frame -join ',') -ceq ($seedFrame -join ',')) { throw 'Disabled session restore applied the seeded frame.' }
+        $report.restore_disabled_frame = $disabled.seen.frame
+        Placement-Close 'the session-disabled Workspace fixture'
+        $disabledSaved = @(Stored-Frame)
+        if ($disabledSaved.Count -and ($disabledSaved -join ',') -cne ($seedFrame -join ',')) {
+            throw 'The browser wrote new geometry while session restore was disabled.'
+        }
+        $report.checks.Add('Disabling session restore ignored saved geometry and prevented new placement writes.')
         $report.status = 'passed'
         $exitCode = 0
         exit 0

@@ -700,6 +700,13 @@ class Glance {
   std::string generation_;
 };
 
+struct PrimaryWindowFrame {
+  double x = 0;
+  double y = 0;
+  double width = 0;
+  double height = 0;
+};
+
 class Workspace {
  public:
   Workspace(Workspace&&) = default;
@@ -720,6 +727,27 @@ class Workspace {
     const auto status = aven_core_workspace_set_browser_preference(
         handle_.get(), static_cast<int32_t>(key), value, &message);
     return {{}, TakeString(message), static_cast<WorkspaceStatus>(status)};
+  }
+
+  std::optional<PrimaryWindowFrame> GetPrimaryWindowFrame(
+      decltype(&aven_core_workspace_get_primary_window_placement) get) const {
+    PrimaryWindowFrame frame;
+    if (!get || get(handle_.get(), &frame.x, &frame.y, &frame.width,
+                    &frame.height) != AVEN_WORKSPACE_OK) {
+      return std::nullopt;
+    }
+    return frame;
+  }
+
+  WorkspaceResult SetPrimaryWindowFrame(
+      decltype(&aven_core_workspace_set_primary_window_placement) set,
+      const PrimaryWindowFrame& frame) {
+    if (!set)
+      return {{}, {}, WorkspaceStatus::kUnsupported};
+    char* error = nullptr;
+    const auto status =
+        set(handle_.get(), frame.x, frame.y, frame.width, frame.height, &error);
+    return {{}, TakeString(error), static_cast<WorkspaceStatus>(status)};
   }
 
   std::vector<WebsiteProfileRule> website_profiles() const {
