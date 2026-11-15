@@ -328,6 +328,22 @@ Three independent reviewers scored the same committed app on 15 November 2026. T
 
 The exact product passed both mobile builds, 334 Swift tests and two integrated docked iPad keyboard tests. Three signed Mac runs on the same commit stopped at Find Next or the live split tile dragged into the sidebar. The earlier signed build without the command-bar change passed all 95 checks. A follow-up on the unchanged signed `e5267ef` build then passed all 95 during uninterrupted foreground use. Both the prior and current builds also passed all 14 focused signed Picture in Picture checks. The cause of the intermediate failures remains unconfirmed. Native history has priority while a live branch can navigate, so an older saved address can remain inaccessible until restart. Signed default-browser routing, device permission and accessibility checks, and the rest of the Mac action inventory remain open. [Native iPad tests](../platforms/ios/UITests/MobileCommandResultsKeyboardTests.swift) · [Native WebKit history tests](../platforms/ios/UITests/MobileNavigationTrailTests.swift) · [Acceptance ledger](apple-workspace-acceptance.md)
 
+### Whole-app review of `4ac1362`
+
+On 15 November 2026, docked iPad toolbar focus gained row navigation. With Sidebar outlined, Down enters the visible tab order. Arrows bring an offscreen row into view. Return opens the highlighted tab. Touching the dock close control or Scroll to Selected Tab returns input to the same eligible web editor. Native iPadOS 17.0 and 26.5 cases verified the folder-child selection, original caret, reveal, and touch close. The floor reveal retry allowed the selected row to settle before checking visibility, then the original web field accepted Space. The earlier immediate visibility assertion missed. The integrated iPadOS 26.5 build passed all three focused cases, and the iOS 17.0 iPhone passed its existing touch reveal and drag case. [Native toolbar tests](../platforms/ios/UITests/MobileToolbarKeyboardUITests.swift) · [Keyboard and workspace ledger](apple-workspace-acceptance.md#ipad-keyboard-and-trackpad)
+
+An isolated compact iPad trial at 375 × 615 points opened the left drawer through toolbar focus, used a drawer-local native responder, and removed the hidden web accessibility tree. Left closed the drawer and returned typing to the original caret. A new run through the drawer opened the folder child with Return. It remains a prototype. Before shipping, it needs input ownership at actual key delivery and revalidation of the original page, Space, and chosen row after the drawer finishes closing. Ordinary Tab still stops at the web boundary on the tested releases. [Native mobile host](../Sources/AvenBrowser/UIKitBrowserScene.swift)
+
+The three reviewers applied the approved single-window scope and system credential workflow. The UI reviewer estimated Magic Keyboard readiness at 8.4/10.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Raw /10 | Gated /10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.88 | 1.99 | 1.98 | 1.99 | 9.84 | 9.50 |
+| UI | 3.93 | 1.99 | 1.99 | 1.99 | 9.90 | 9.50 |
+| Verification | 3.95 | 1.99 | 1.99 | 1.94 | 9.87 | 9.50 |
+
+The device and simulator builds and 334 Swift tests passed. Signed Chromium passed all 95 on `e5267ef` with matching Mac product inputs. Physical Magic Keyboard and trackpad, Full Keyboard Access, VoiceOver, Find Escape, signed mobile links and device permissions, support for secure-origin Password AutoFill, and remaining extension, media, and developer workflows stay open. Stock Mac Reduce Motion still needs motion and interaction evidence. [Workspace and keyboard acceptance](apple-workspace-acceptance.md) · [Signed smoke runner](../tools/smoke.py)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
