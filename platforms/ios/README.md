@@ -19,6 +19,12 @@ Start the loopback fixture in a separate terminal for navigation, private browsi
 python3 -m http.server 8769 --bind 127.0.0.1 --directory platforms/ios/UITests/Fixtures
 ```
 
+The Archived Tabs form tests also need a separate fixture for counting local submissions.
+
+```sh
+python3 platforms/ios/UITests/Fixtures/archive/server.py
+```
+
 The mobile Privacy test uses a separate loopback fixture that serves only local resources.
 
 ```sh

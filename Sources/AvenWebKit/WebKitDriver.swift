@@ -71,7 +71,7 @@ package final class WebKitDriver: BrowserDriver {
     }
 
     package func archiveInteraction(from id: UUID, as archiveID: UUID, at url: URL) {
-        guard let page = pages[id], page.committedURL == url, page.view.url == url,
+        guard let page = pages[id], page.canArchiveInteraction, page.committedURL == url, page.view.url == url,
             !page.view.isLoading, page.failure == nil, page.view.canGoBack || page.view.canGoForward
         else { return }
         let history = page.view.backForwardList
@@ -171,6 +171,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var currentNavigation: WKNavigation?
     private weak var workspaceRestoration: WKNavigation?
     private var archivedNavigation: ArchivedNavigation?
+    private(set) var canArchiveInteraction = true
     package var isRestoringArchivedInteraction: Bool { archivedNavigation != nil }
     private var visitStartedAt: Date?
     private var visitMayBeSaved = false
@@ -319,7 +320,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         let webDownload = action.shouldPerformDownload && ["blob", "data"].contains(url.scheme?.lowercased() ?? "")
         if let frame = action.targetFrame, !frame.isMainFrame {
-            decisionHandler(action.shouldPerformDownload ? .download : .allow)
+            allowNavigation(action, decisionHandler: decisionHandler)
         } else if webDownload {
             decisionHandler(.download)
         } else if !Self.supports(url) {
@@ -348,8 +349,20 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             if route?(url, action.request.httpMethod == "GET") == true {
                 decisionHandler(.cancel)
             } else {
-                decisionHandler(action.shouldPerformDownload ? .download : .allow)
+                allowNavigation(action, decisionHandler: decisionHandler)
             }
+        }
+    }
+
+    private func allowNavigation(
+        _ action: WKNavigationAction, decisionHandler: (WKNavigationActionPolicy) -> Void
+    ) {
+        if action.shouldPerformDownload {
+            decisionHandler(.download)
+        } else {
+            // WebKit's opaque history can retain a request even after the page navigates to a GET destination.
+            if action.request.httpMethod != "GET" { canArchiveInteraction = false }
+            decisionHandler(.allow)
         }
     }
 
