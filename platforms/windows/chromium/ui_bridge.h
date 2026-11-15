@@ -6,6 +6,14 @@
 
 #include <windows.h>
 
+// WinUI borrows these pointers across a fixed C++ DLL interface.
+#if defined(AVEN_DESKTOP)
+#include "base/memory/raw_ptr_exclusion.h"
+#define AVEN_UI_BORROWED RAW_PTR_EXCLUSION
+#else
+#define AVEN_UI_BORROWED
+#endif
+
 namespace aven {
 
 enum class Action {
@@ -80,7 +88,7 @@ struct SidebarRowDisplay {
   bool pinned;
   const char* profile_id = "";
   const char* split_id = nullptr;
-  const SplitPaneDisplay* split_panes = nullptr;
+  AVEN_UI_BORROWED const SplitPaneDisplay* split_panes = nullptr;
   size_t split_pane_count = 0;
   bool can_add_to_split = false;
 };
@@ -152,7 +160,7 @@ using CommandResults = void (*)(void*,
                                 const wchar_t* provider);
 
 struct UiCallbacks {
-  void* context;
+  AVEN_UI_BORROWED void* context;
   void (*action)(void*, Action, size_t);
   const wchar_t* (*resolve)(void*, const wchar_t*, bool*);
   void (*submit)(void*);
@@ -187,7 +195,7 @@ struct TabDisplay {
 };
 struct TabSplitDisplay {
   size_t anchor;
-  const size_t* panes;
+  AVEN_UI_BORROWED const size_t* panes;
   size_t pane_count;
 };
 struct UiApi {
@@ -352,7 +360,7 @@ using WebsiteProfileSnapshot = void (*)(void* sink,
                                         size_t,
                                         const char* active_profile);
 struct WebsiteProfileSettingsCallbacks {
-  void* context;
+  AVEN_UI_BORROWED void* context;
   // All strings and rows are borrowed for the synchronous callback only.
   void (*read)(void*, void*, WebsiteProfileSnapshot);
   bool (*can_assign)(void*, const wchar_t*, const char* profile_id);
@@ -407,5 +415,7 @@ using GetPrimaryIslandApi = const PrimaryIslandApi* (*)();
 inline constexpr char kGetPrimaryIslandApiSymbol[] = "AvenGetPrimaryIslandApi1";
 
 }  // namespace aven
+
+#undef AVEN_UI_BORROWED
 
 #endif  // AVEN_DESKTOP_UI_BRIDGE_H_

@@ -38,6 +38,9 @@
 #include "ui/views/widget/widget.h"
 #include "ui/views/win/hwnd_util.h"
 
+// The Windows SDK macro conflicts with Aven's factory.
+#undef CreateWindow
+
 namespace aven {
 namespace {
 

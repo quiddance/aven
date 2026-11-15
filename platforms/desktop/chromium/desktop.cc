@@ -77,6 +77,9 @@
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
+
+// The Windows SDK macro conflicts with Aven's factory.
+#undef CreateWindow
 #endif
 
 namespace aven {
@@ -1507,9 +1510,13 @@ Desktop::Desktop(Profile* profile) : profile_(profile) {
 Desktop::~Desktop() = default;
 
 bool Desktop::CanOpenRegularWindow() const {
-  return BUILDFLAG(IS_LINUX) && parts_ && swift_workspace_ &&
+#if BUILDFLAG(IS_LINUX)
+  return parts_ && swift_workspace_ &&
          swift_workspace_->SupportsRegularWindow() && !switching_space_ &&
          !retiring_profile_page_ && CanSwitchSpace();
+#else
+  return false;
+#endif
 }
 
 void Desktop::OpenRegularWindow() {
