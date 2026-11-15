@@ -13,6 +13,7 @@
 
         @Published private(set) var selection: BrowserCommand?
         @Published var activation: Activation?
+        @Published var sidebarTab: UUID?
         private var commands: [BrowserCommand] = []
         private weak var page: WebKitPage?
         private var revision: UUID?
@@ -37,6 +38,7 @@
 
         func finish() {
             selection = nil
+            sidebarTab = nil
             page = nil
             revision = nil
             isCurrent = nil
@@ -64,6 +66,7 @@
                     activation = Activation(command: selection, page: ObjectIdentifier(page), revision: revision)
                 }
             case .cancel: finish()
+            case .up, .down: break
             }
         }
     }

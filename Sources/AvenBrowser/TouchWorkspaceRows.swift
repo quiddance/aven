@@ -8,6 +8,8 @@
         let manager: Bool
         @Binding var drag: TouchTabDrag
         let actions: WorkspaceSidebarActions
+        var keyboardTab: UUID? = nil
+        var finishKeyboardFocus: () -> Void = {}
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @Environment(\.dynamicTypeSize) private var typeSize
         @State private var rowHeight: [UUID: CGFloat] = [:]
@@ -64,6 +66,9 @@
                     .animation(rowMotion, value: rows.items)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: keyboardTab, initial: true) { _, tab in
+                    if let tab { scrollToTab(tab, with: proxy, anchor: .top) }
+                }
                 .overlayPreferenceValue(TouchSelectedTabBounds.Preference.self) { anchors in
                     if drag.session == nil, let selected {
                         GeometryReader { viewport in
@@ -73,14 +78,23 @@
                                 frame: { id in anchors[id].map { viewport[$0] } })
                             if let direction {
                                 revealButton(direction) {
+                                    if keyboardTab != nil { finishKeyboardFocus() }
                                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                        proxy.scrollTo(selected, anchor: direction == .top ? .top : .bottom)
+                                        scrollToTab(selected, with: proxy, anchor: direction == .top ? .top : .bottom)
                                     }
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        private func scrollToTab(_ id: UUID, with proxy: ScrollViewProxy, anchor: UnitPoint) {
+            if essentials.contains(id) {
+                proxy.scrollTo(id, anchor: anchor)
+            } else {
+                proxy.scrollTo(TabStackItem.tab(id), anchor: anchor)
             }
         }
 
@@ -192,6 +206,8 @@
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Essential \(tab.displayTitle)")
+                .browserKeyboardOutline(keyboardTab == tab.id)
+                .accessibilityHint(keyboardTab == tab.id ? "Keyboard focus" : "")
                 .accessibilityAddTraits(space.selectedTabID == tab.id ? .isSelected : [])
                 .contextMenu { tabMenu(tab) }
                 .accessibilityActions { reorderActions(tab.id) }
@@ -324,6 +340,8 @@
                 dragGrip(tab.id, title: tab.displayTitle)
             }
             .modifier(SidebarTabSurface(selected: selected))
+            .browserKeyboardOutline(keyboardTab == tab.id)
+            .accessibilityHint(keyboardTab == tab.id ? "Keyboard focus" : "")
             .onGeometryChange(for: CGFloat.self) {
                 $0.size.height
             } action: {
@@ -391,6 +409,8 @@
                 rowHeight[split.anchor] = $0
             }
             .modifier(rowTarget(tab(split.anchor)))
+            .browserKeyboardOutline(keyboardTab == split.anchor)
+            .accessibilityHint(keyboardTab == split.anchor ? "Keyboard focus" : "")
         }
 
         private func splitPane(_ tab: AvenTab, in split: AvenSplit) -> some View {

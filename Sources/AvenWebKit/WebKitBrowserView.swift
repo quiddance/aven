@@ -13,15 +13,20 @@
         private var toolbarKeyboard: ToolbarKeyboard?
 
         package enum ToolbarKey {
-            case left, right, activate, cancel
+            case left, right, up, down, activate, cancel
         }
 
         package struct ToolbarKeyboard {
             private let isActive: () -> Bool
+            package let usesVerticalArrows: () -> Bool
             package let handle: (ToolbarKey) -> Void
 
-            package init(isActive: @escaping () -> Bool, handle: @escaping (ToolbarKey) -> Void) {
+            package init(
+                isActive: @escaping () -> Bool, usesVerticalArrows: @escaping () -> Bool,
+                handle: @escaping (ToolbarKey) -> Void
+            ) {
                 self.isActive = isActive
+                self.usesVerticalArrows = usesVerticalArrows
                 self.handle = handle
             }
 
@@ -306,9 +311,13 @@
             }
             let toolbarCommands: [UIKeyCommand]
             if canUseToolbarKeyboard {
-                toolbarCommands = [
+                var inputs = [
                     UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "\r", " ", UIKeyCommand.inputEscape,
-                ].map {
+                ]
+                if toolbarKeyboard?.usesVerticalArrows() == true {
+                    inputs += [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow]
+                }
+                toolbarCommands = inputs.map {
                     let key = UIKeyCommand(
                         title: "", action: #selector(performToolbarKey), input: $0, modifierFlags: [],
                         propertyList: commandBindingID)
@@ -345,6 +354,8 @@
             switch input {
             case UIKeyCommand.inputLeftArrow: handle(.left)
             case UIKeyCommand.inputRightArrow: handle(.right)
+            case UIKeyCommand.inputUpArrow where toolbarKeyboard?.usesVerticalArrows() == true: handle(.up)
+            case UIKeyCommand.inputDownArrow where toolbarKeyboard?.usesVerticalArrows() == true: handle(.down)
             case "\r", " ": handle(.activate)
             case UIKeyCommand.inputEscape: handle(.cancel)
             default: break

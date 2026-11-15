@@ -498,7 +498,13 @@
                     toolbarFocus.finish()
                     (store.selectedPage?.view as? WebKitBrowserView)?.cancelFindEditor()
                 }
+                .onChange(of: showDock) { _, visible in
+                    if !visible, toolbarFocus.sidebarTab != nil { toolbarFocus.finish() }
+                }
                 .onChange(of: toolbarFocusCommands) { _, commands in toolbarFocus.update(commands) }
+                .onChange(of: store.space.sidebarTabIDs) { _, ids in
+                    if let id = toolbarFocus.sidebarTab, !ids.contains(id) { toolbarFocus.sidebarTab = nil }
+                }
                 .onChange(of: toolbarFocus.activation) { _, activation in
                     toolbarFocus.activation = nil
                     guard let activation, let page = store.selectedPage, activation.page == ObjectIdentifier(page),
@@ -681,7 +687,7 @@
                         if isCompact { setCompactSidebar(true) } else { sidebarVisible.toggle() }
                     }
                     .accessibilityFocused($drawerFocus, equals: .open)
-                    .browserKeyboardOutline(toolbarFocus.selection == .sidebar)
+                    .browserKeyboardOutline(toolbarFocus.selection == .sidebar && toolbarFocus.sidebarTab == nil)
                     BrowserNavigation(
                         state: store.pageState,
                         engineHasPage: store.pageState.exists
@@ -696,7 +702,7 @@
                 if wrapAddress { address }
                 if toolbarFocus.selection != nil {
                     HStack {
-                        Text("Arrow keys move. Space or Return activates.")
+                        Text(toolbarKeyboardInstructions)
                             .font(.caption).foregroundStyle(.secondary)
                             .accessibilityIdentifier("browser-toolbar-keyboard-focus")
                         Button("Return to Page") { toolbarFocus.finish() }
@@ -708,6 +714,16 @@
                     .padding(.horizontal, 6)
                 }
             }
+        }
+
+        private var toolbarKeyboardInstructions: String {
+            if toolbarFocus.sidebarTab != nil { return "Up and Down move. Space or Return opens." }
+            if canFocusSidebarTabs { return "Down focuses sidebar tabs. Space or Return activates." }
+            return "Left and Right move. Space or Return activates."
+        }
+
+        private var canFocusSidebarTabs: Bool {
+            !isCompact && toolbarFocus.selection == .sidebar && !store.space.sidebarTabIDs.isEmpty
         }
 
         private var address: some View {
@@ -1177,7 +1193,9 @@
                         spaceMenu(space)
                     }
                 }
-                TouchWorkspaceRows(store: store, space: space, manager: false, drag: $drag, actions: workspaceActions())
+                TouchWorkspaceRows(
+                    store: store, space: space, manager: false, drag: $drag, actions: workspaceActions(),
+                    keyboardTab: toolbarFocus.sidebarTab, finishKeyboardFocus: toolbarFocus.finish)
             }
         }
 
@@ -1434,9 +1452,38 @@
                 guard let store, let page, store.selectedPage === page else { return false }
                 return toolbarFocus.isCurrentPage && scenePhase == .active && !showsPresentation
                     && privateIncomingPrompt == nil
+            } usesVerticalArrows: {
+                canFocusSidebarTabs
             } handle: { key in
-                toolbarFocus.handle(key, rightToLeft: layoutDirection == .rightToLeft)
+                handleToolbarKey(key)
             }
+        }
+
+        private func handleToolbarKey(_ key: WebKitBrowserView.ToolbarKey) {
+            let ids = store.space.sidebarTabIDs
+            if let id = toolbarFocus.sidebarTab {
+                guard showDock, let index = ids.firstIndex(of: id) else {
+                    toolbarFocus.finish()
+                    return
+                }
+                switch key {
+                case .up: toolbarFocus.sidebarTab = ids[(index - 1 + ids.count) % ids.count]
+                case .down: toolbarFocus.sidebarTab = ids[(index + 1) % ids.count]
+                case .left, .right: toolbarFocus.sidebarTab = nil
+                case .activate:
+                    toolbarFocus.finish()
+                    workspaceActions().selectTab(id)
+                case .cancel: toolbarFocus.finish()
+                }
+                return
+            }
+            if key == .down, canFocusSidebarTabs {
+                sidebarVisible = true
+                let selected = store.space.activeSplit?.anchor ?? store.space.selectedTabID
+                toolbarFocus.sidebarTab = ids.first { $0 == selected } ?? ids.first
+                return
+            }
+            toolbarFocus.handle(key, rightToLeft: layoutDirection == .rightToLeft)
         }
 
         private func webShortcuts(for page: WebKitPage) -> [MobileBrowserShortcut] {
@@ -1652,6 +1699,8 @@
                                 WebKitBrowserView.ToolbarKeyboard { [weak self] in
                                     guard let self, routesPageInput else { return false }
                                     return self.presentation?.toolbarKeyboard?.isEnabled == true
+                                } usesVerticalArrows: { [weak self] in
+                                    self?.presentation?.toolbarKeyboard?.usesVerticalArrows() == true
                                 } handle: { [weak self] key in
                                     guard let self, routesPageInput else { return }
                                     self.presentation?.toolbarKeyboard?.handle(key)
