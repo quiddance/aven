@@ -8,7 +8,7 @@
         let manager: Bool
         @Binding var drag: TouchTabDrag
         let actions: WorkspaceSidebarActions
-        var keyboardTab: UUID? = nil
+        var keyboardItem: TabStackItem? = nil
         var finishKeyboardFocus: () -> Void = {}
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @Environment(\.dynamicTypeSize) private var typeSize
@@ -66,8 +66,8 @@
                     .animation(rowMotion, value: rows.items)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .onChange(of: keyboardTab, initial: true) { _, tab in
-                    if let tab { scrollToTab(tab, with: proxy, anchor: .top) }
+                .onChange(of: keyboardItem, initial: true) { _, item in
+                    if let item { scrollToItem(item, with: proxy, anchor: .top) }
                 }
                 .overlayPreferenceValue(TouchSelectedTabBounds.Preference.self) { anchors in
                     if drag.session == nil, let selected {
@@ -78,9 +78,10 @@
                                 frame: { item in anchors[item].map { viewport[$0] } })
                             if let direction {
                                 revealButton(direction) {
-                                    if keyboardTab != nil { finishKeyboardFocus() }
+                                    if keyboardItem != nil { finishKeyboardFocus() }
                                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                        scrollToTab(selected, with: proxy, anchor: direction == .top ? .top : .bottom)
+                                        scrollToItem(
+                                            .tab(selected), with: proxy, anchor: direction == .top ? .top : .bottom)
                                     }
                                 }
                             }
@@ -90,11 +91,11 @@
             }
         }
 
-        private func scrollToTab(_ id: UUID, with proxy: ScrollViewProxy, anchor: UnitPoint) {
-            if essentials.contains(id) {
+        private func scrollToItem(_ item: TabStackItem, with proxy: ScrollViewProxy, anchor: UnitPoint) {
+            if case .tab(let id) = item, essentials.contains(id) {
                 proxy.scrollTo(id, anchor: anchor)
             } else {
-                proxy.scrollTo(TabStackItem.tab(id), anchor: anchor)
+                proxy.scrollTo(item, anchor: anchor)
             }
         }
 
@@ -208,8 +209,8 @@
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Essential \(tab.displayTitle)")
-                .browserKeyboardOutline(keyboardTab == tab.id)
-                .accessibilityHint(keyboardTab == tab.id ? "Keyboard focus" : "")
+                .browserKeyboardOutline(keyboardItem == .tab(tab.id))
+                .accessibilityHint(keyboardItem == .tab(tab.id) ? "Keyboard focus" : "")
                 .accessibilityAddTraits(space.selectedTabID == tab.id ? .isSelected : [])
                 .contextMenu { tabMenu(tab) }
                 .accessibilityActions { reorderActions(tab.id) }
@@ -293,6 +294,8 @@
                     }
                 }
             }
+            .browserKeyboardOutline(keyboardItem == .folder(folder.id))
+            .accessibilityHint(keyboardItem == .folder(folder.id) ? "Keyboard focus" : "")
             .contextMenu {
                 Button("Search Folder", systemImage: "magnifyingglass") { actions.searchFolder(folder, space.id) }
                 Button("Edit Folder", systemImage: "pencil") { actions.editFolder(folder, space.id) }
@@ -347,8 +350,8 @@
                 dragGrip(tab.id, title: tab.displayTitle)
             }
             .modifier(SidebarTabSurface(selected: selected))
-            .browserKeyboardOutline(keyboardTab == tab.id)
-            .accessibilityHint(keyboardTab == tab.id ? "Keyboard focus" : "")
+            .browserKeyboardOutline(keyboardItem == .tab(tab.id))
+            .accessibilityHint(keyboardItem == .tab(tab.id) ? "Keyboard focus" : "")
             .onGeometryChange(for: CGFloat.self) {
                 $0.size.height
             } action: {
@@ -416,8 +419,8 @@
                 rowHeight[split.anchor] = $0
             }
             .modifier(rowTarget(tab(split.anchor)))
-            .browserKeyboardOutline(keyboardTab == split.anchor)
-            .accessibilityHint(keyboardTab == split.anchor ? "Keyboard focus" : "")
+            .browserKeyboardOutline(keyboardItem == .tab(split.anchor))
+            .accessibilityHint(keyboardItem == .tab(split.anchor) ? "Keyboard focus" : "")
         }
 
         private func splitPane(_ tab: AvenTab, in split: AvenSplit) -> some View {

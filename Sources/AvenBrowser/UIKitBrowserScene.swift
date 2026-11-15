@@ -530,13 +530,13 @@
                     (store.selectedPage?.view as? WebKitBrowserView)?.cancelFindEditor()
                 }
                 .onChange(of: showDock) { _, visible in
-                    if !visible, toolbarFocus.sidebarTab != nil { toolbarFocus.finish() }
+                    if !visible, toolbarFocus.sidebarItem != nil { toolbarFocus.finish() }
                 }
                 .onChange(of: toolbarFocusCommands) { _, commands in toolbarFocus.update(commands) }
-                .onChange(of: store.space.sidebarTabIDs) { _, ids in
-                    if let id = toolbarFocus.sidebarTab, !ids.contains(id) {
+                .onChange(of: sidebarKeyboardItems) { _, items in
+                    if let item = toolbarFocus.sidebarItem, !items.contains(item) {
                         cancelCompactSidebarKeyboard()
-                        toolbarFocus.sidebarTab = nil
+                        toolbarFocus.sidebarItem = nil
                     }
                 }
                 .onChange(of: toolbarFocus.activation) { _, activation in
@@ -725,7 +725,7 @@
                         if isCompact { setCompactSidebar(true) } else { sidebarVisible.toggle() }
                     }
                     .accessibilityFocused($drawerFocus, equals: .open)
-                    .browserKeyboardOutline(toolbarFocus.selection == .sidebar && toolbarFocus.sidebarTab == nil)
+                    .browserKeyboardOutline(toolbarFocus.selection == .sidebar && toolbarFocus.sidebarItem == nil)
                     BrowserNavigation(
                         state: store.pageState,
                         engineHasPage: store.pageState.exists
@@ -761,14 +761,25 @@
         }
 
         private var toolbarKeyboardInstructions: String {
-            if toolbarFocus.sidebarTab != nil { return "Up and Down move. Space or Return opens." }
-            if canFocusSidebarTabs { return "Down focuses sidebar tabs. Space or Return activates." }
+            if case .folder = toolbarFocus.sidebarItem {
+                return "Up and Down move. Space or Return toggles the folder."
+            }
+            if toolbarFocus.sidebarItem != nil { return "Up and Down move. Space or Return opens." }
+            if canFocusSidebarRows { return "Down focuses the sidebar. Space or Return activates." }
             return "Left and Right move. Space or Return activates."
         }
 
-        private var canFocusSidebarTabs: Bool {
+        private var canFocusSidebarRows: Bool {
             UIDevice.current.userInterfaceIdiom == .pad && toolbarFocus.selection == .sidebar
-                && !store.space.sidebarTabIDs.isEmpty
+                && !sidebarKeyboardItems.isEmpty
+        }
+
+        private var sidebarKeyboardItems: [TabStackItem] {
+            let space = store.space
+            let rows = SidebarRows(space: space, manager: false)
+            if store.isPrivate { return rows.regular }
+            let essentials = space.standaloneTabs.filter(\.isEssential).map { TabStackItem.tab($0.id) }
+            return essentials + rows.pins.filter { $0 != .pinsEnd } + rows.regular
         }
 
         private var address: some View {
@@ -1160,7 +1171,7 @@
                         .accessibilityLabel("Close Sidebar")
                         .accessibilityFocused($drawerFocus, equals: .close)
                     }.padding(.horizontal, 8)
-                    if compactSidebarKeyboard != nil, toolbarFocus.sidebarTab != nil {
+                    if compactSidebarKeyboard != nil, toolbarFocus.sidebarItem != nil {
                         toolbarKeyboardHelp
                     }
                 }
@@ -1230,10 +1241,10 @@
                 .accessibilityHidden(true)
             }
             .background {
-                if compactSidebar, let keyboard = compactSidebarKeyboard, toolbarFocus.sidebarTab != nil {
+                if compactSidebar, let keyboard = compactSidebarKeyboard, toolbarFocus.sidebarItem != nil {
                     CompactSidebarKeyReceiver { window in
                         compactSidebar && compactSidebarKeyboard === keyboard && keyboard.window === window
-                            && isCurrentCompactSidebarKeyboard(keyboard) && toolbarFocus.sidebarTab != nil
+                            && isCurrentCompactSidebarKeyboard(keyboard) && toolbarFocus.sidebarItem != nil
                     } handle: { key in
                         handleToolbarKey(key)
                     } acquisitionFailed: {
@@ -1261,7 +1272,7 @@
                 }
                 TouchWorkspaceRows(
                     store: store, space: space, manager: false, drag: $drag, actions: workspaceActions(),
-                    keyboardTab: toolbarFocus.sidebarTab,
+                    keyboardItem: toolbarFocus.sidebarItem,
                     finishKeyboardFocus: {
                         cancelCompactSidebarKeyboard()
                         toolbarFocus.finish()
@@ -1535,16 +1546,16 @@
                 return toolbarFocus.isCurrentPage && scenePhase == .active && !showsPresentation
                     && privateIncomingPrompt == nil
             } usesVerticalArrows: {
-                canFocusSidebarTabs
+                canFocusSidebarRows
             } handle: { key in
                 handleToolbarKey(key)
             }
         }
 
         private func handleToolbarKey(_ key: WebKitBrowserView.ToolbarKey) {
-            let ids = store.space.sidebarTabIDs
-            if let id = toolbarFocus.sidebarTab {
-                guard let index = ids.firstIndex(of: id),
+            let items = sidebarKeyboardItems
+            if let item = toolbarFocus.sidebarItem {
+                guard let index = items.firstIndex(of: item),
                     showDock || (compactSidebar && compactSidebarKeyboard.map(isCurrentCompactSidebarKeyboard) == true)
                 else {
                     cancelCompactSidebarKeyboard()
@@ -1552,30 +1563,41 @@
                     return
                 }
                 switch key {
-                case .up: toolbarFocus.sidebarTab = ids[(index - 1 + ids.count) % ids.count]
-                case .down: toolbarFocus.sidebarTab = ids[(index + 1) % ids.count]
+                case .up: toolbarFocus.sidebarItem = items[(index - 1 + items.count) % items.count]
+                case .down: toolbarFocus.sidebarItem = items[(index + 1) % items.count]
                 case .left, .right:
-                    if compactSidebar { setCompactSidebar(false) } else { toolbarFocus.sidebarTab = nil }
+                    if compactSidebar { setCompactSidebar(false) } else { toolbarFocus.sidebarItem = nil }
                 case .activate:
-                    if compactSidebar {
-                        setCompactSidebar(false, selectAfterClosing: id)
-                    } else {
-                        toolbarFocus.finish()
-                        workspaceActions().selectTab(id)
+                    switch item {
+                    case .folder(let id):
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                            store.toggleFolder(id, in: store.space.id)
+                        }
+                    case .tab(let id):
+                        if compactSidebar {
+                            setCompactSidebar(false, selectAfterClosing: id)
+                        } else {
+                            toolbarFocus.finish()
+                            workspaceActions().selectTab(id)
+                        }
+                    default: break
                     }
                 case .cancel:
                     if compactSidebar { setCompactSidebar(false) } else { toolbarFocus.finish() }
                 }
                 return
             }
-            if key == .down, canFocusSidebarTabs {
+            if key == .down, canFocusSidebarRows {
                 let selected = store.space.activeSplit?.anchor ?? store.space.selectedTabID
-                guard let target = ids.first(where: { $0 == selected }) ?? ids.first else { return }
+                let tab = selected.map(TabStackItem.tab)
+                let folder = selected.flatMap { store.tab($0)?.folderID }.map(TabStackItem.folder)
+                guard let target = [tab, folder].compactMap({ $0 }).first(where: items.contains) ?? items.first
+                else { return }
                 if isCompact {
                     openKeyboardSidebar(on: target)
                 } else {
                     sidebarVisible = true
-                    toolbarFocus.sidebarTab = target
+                    toolbarFocus.sidebarItem = target
                 }
                 return
             }
@@ -1627,7 +1649,7 @@
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { bottomChromeExpanded = expanded }
         }
 
-        private func openKeyboardSidebar(on target: UUID) {
+        private func openKeyboardSidebar(on target: TabStackItem) {
             guard compactSidebarKeyboard == nil, !showsPresentation, let page = store.selectedPage,
                 let view = page.view as? WebKitBrowserView, let window = view.window
             else { return }
@@ -1641,14 +1663,14 @@
                 }
                 guard !compactSidebar, toolbarFocus.selection == .sidebar, toolbarFocus.isCurrentPage,
                     isCurrentCompactSidebarKeyboard(keyboard), view?.window === keyboard.window,
-                    view?.canMoveToolbarKeyboard == true, store.space.sidebarTabIDs.contains(target)
+                    view?.canMoveToolbarKeyboard == true, sidebarKeyboardItems.contains(target)
                 else {
                     cancelCompactSidebarKeyboard()
                     finish?(false)
                     return
                 }
                 keyboard.finish = finish
-                toolbarFocus.sidebarTab = target
+                toolbarFocus.sidebarItem = target
                 setCompactSidebar(true)
             }
         }
@@ -1681,7 +1703,7 @@
             let keyboard = compactSidebarKeyboard
             if open {
                 (store.selectedPage?.view as? WebKitBrowserView)?.cancelFindEditor()
-                if toolbarFocus.sidebarTab == nil || keyboard == nil {
+                if toolbarFocus.sidebarItem == nil || keyboard == nil {
                     cancelCompactSidebarKeyboard()
                     toolbarFocus.finish()
                     for id in store.space.visibleTabIDs { store.page(id)?.view.endEditing(true) }

@@ -176,6 +176,97 @@ final class MobileToolbarKeyboardUITests: XCTestCase {
     }
 
     @MainActor
+    func testKeyboardDisclosesFolderContainingSelectedTab() throws {
+        continueAfterFailure = false
+        let app = try launch(withFolder: true, selectedTabInCollapsedFolder: true)
+        let page = app.webViews.firstMatch
+        let note = focusNote(in: app, page: page)
+        let expected = try expectedAfterTypingAtInteriorCaret(in: note, app: app)
+        let compact = !app.buttons["Space Personal"].isHittable
+        let window = app.windows.firstMatch.frame
+        if compact {
+            XCTAssertLessThanOrEqual(window.width, 460)
+            XCTAssertGreaterThan(app.buttons["browser-address"].frame.midY, window.midY)
+        }
+        print("AVEN_KEYBOARD_FOLDERS window=\(window) compact=\(compact)")
+
+        openToolbar(in: app, page: page)
+        app.typeKey(.downArrow, modifierFlags: [])
+        let folder = app.buttons["Folder Workshop"]
+        let empty = app.buttons["Folder Empty"]
+        let child = app.buttons["Workshop Pin"]
+        let original = app.buttons["Keyboard fixture"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 6))
+        XCTAssertEqual(folder.value as? String, "Collapsed")
+        XCTAssertFalse(child.exists)
+
+        app.typeKey(" ", modifierFlags: [])
+        assertFolder(folder, state: "Expanded")
+        XCTAssertTrue(child.waitForExistence(timeout: 5))
+        XCTAssertTrue(original.isSelected)
+        XCTAssertTrue(app.staticTexts["browser-toolbar-keyboard-focus"].exists)
+        let expanded = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        expanded.name = "Keyboard focus remains on expanded folder"
+        expanded.lifetime = .keepAlways
+        add(expanded)
+
+        app.typeKey(" ", modifierFlags: [])
+        assertFolder(folder, state: "Collapsed")
+        XCTAssertTrue(child.waitForNonExistence(timeout: 5))
+        app.typeKey(.upArrow, modifierFlags: [])
+        app.typeKey(" ", modifierFlags: [])
+        assertFolder(empty, state: "Expanded")
+        XCTAssertEqual(folder.value as? String, "Collapsed")
+
+        app.typeKey(.leftArrow, modifierFlags: [])
+        if !compact {
+            app.typeKey(.leftArrow, modifierFlags: [])
+            app.typeKey(" ", modifierFlags: [])
+        }
+        XCTAssertTrue(app.staticTexts["browser-toolbar-keyboard-focus"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(note.waitForExistence(timeout: 7))
+        app.typeKey("7", modifierFlags: [])
+        XCTAssertEqual(
+            note.value as? String, expected, "Closing the folder keyboard session returns to the same caret.")
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+        XCTAssertTrue(app.buttons["Back"].isEnabled)
+        XCTAssertTrue(page.staticTexts["Next position"].exists)
+
+        openToolbar(in: app, page: page)
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(" ", modifierFlags: [])
+        assertFolder(folder, state: "Expanded")
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.downArrow, modifierFlags: [])
+        let receiver = compact ? app.buttons["Close Sidebar"] : note
+        receiver.typeKey("\n", modifierFlags: [])
+        XCTAssertTrue(page.staticTexts["Second page"].waitForExistence(timeout: 7))
+        XCTAssertFalse(app.staticTexts["browser-toolbar-keyboard-focus"].exists)
+        if compact { app.buttons["Sidebar"].tap() }
+        XCTAssertTrue(original.isHittable)
+        original.tap()
+        XCTAssertTrue(page.staticTexts["Next position"].waitForExistence(timeout: 7))
+        XCTAssertEqual(note.value as? String, expected)
+        print("AVEN_KEYBOARD_FOLDERS expanded, collapsed, opened child, and returned live form and Back")
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launch()
+        XCTAssertTrue(page.staticTexts["Keyboard focus fixture"].waitForExistence(timeout: 8))
+        if compact { app.buttons["Sidebar"].tap() }
+        assertFolder(folder, state: "Expanded")
+        assertFolder(empty, state: "Expanded")
+        XCTAssertTrue(original.isSelected)
+        print("AVEN_KEYBOARD_FOLDERS both disclosures and selected pin restored from disk")
+    }
+
+    @MainActor
+    private func assertFolder(_ element: XCUIElement, state: String) {
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", state), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed, "Folder should be \(state).")
+    }
+
+    @MainActor
     func testCompactSidebarKeyboardReleasesOnBackground() throws {
         continueAfterFailure = false
         let app = try launch(withFolder: true)
@@ -440,7 +531,9 @@ final class MobileToolbarKeyboardUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch(withFolder: Bool = false, withOffscreenTab: Bool = false) throws -> XCUIApplication {
+    private func launch(
+        withFolder: Bool = false, withOffscreenTab: Bool = false, selectedTabInCollapsedFolder: Bool = false
+    ) throws -> XCUIApplication {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         var workspace = Workspace()
         let port = ProcessInfo.processInfo.environment["AVEN_UI_TEST_WEBSITE_FIXTURE_PORT"] ?? "8769"
@@ -449,12 +542,21 @@ final class MobileToolbarKeyboardUITests: XCTestCase {
         workspace.spaces[0].tabs = [tab]
         workspace.spaces[0].selectedTabID = tab.id
         if withFolder {
-            let folder = AvenFolder(name: "Workshop")
+            var folder = AvenFolder(name: "Workshop")
             let destination = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/second.html"))
             var pin = AvenTab(url: destination, title: "Workshop Pin", pinned: true)
             pin.folderID = folder.id
             workspace.spaces[0].folders = [folder]
             workspace.spaces[0].tabs.append(pin)
+            if selectedTabInCollapsedFolder {
+                folder.collapsed = true
+                var empty = AvenFolder(name: "Empty")
+                empty.collapsed = true
+                workspace.spaces[0].folders = [empty, folder]
+                workspace.spaces[0].tabs[0].pinned = true
+                workspace.spaces[0].tabs[0].folderID = folder.id
+                workspace.spaces[0].tabs.append(AvenTab(url: url, title: "Outside Folder"))
+            }
         }
         if withOffscreenTab {
             workspace.spaces[0].tabs += (1...35).map { AvenTab(url: url, title: "Filler \($0)") }

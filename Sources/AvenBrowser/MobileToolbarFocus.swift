@@ -14,7 +14,7 @@
 
         @Published private(set) var selection: BrowserCommand?
         @Published var activation: Activation?
-        @Published var sidebarTab: UUID?
+        @Published var sidebarItem: TabStackItem?
         private var commands: [BrowserCommand] = []
         private weak var page: WebKitPage?
         private var revision: UUID?
@@ -39,7 +39,7 @@
 
         func finish() {
             selection = nil
-            sidebarTab = nil
+            sidebarItem = nil
             page = nil
             revision = nil
             isCurrent = nil
