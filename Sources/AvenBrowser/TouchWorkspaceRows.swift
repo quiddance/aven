@@ -44,11 +44,15 @@
                         }
                         BrowserSidebarRows(rows.regular) { item in
                             if case .tab(let id) = item, let tab = tab(id) {
-                                if let split = space.split(containing: id) {
-                                    splitRow(split).modifier(TouchSelectedTabBounds(id: id, target: selected))
-                                } else {
-                                    tabRow(tab).modifier(TouchSelectedTabBounds(id: id, target: selected))
+                                // Keep the scroll anchor outside the changing row content.
+                                Group {
+                                    if let split = space.split(containing: id) {
+                                        splitRow(split)
+                                    } else {
+                                        tabRow(tab)
+                                    }
                                 }
+                                .modifier(TouchSelectedTabBounds(id: id, target: selected))
                             }
                         }
                         if !manager || !rows.regular.isEmpty {

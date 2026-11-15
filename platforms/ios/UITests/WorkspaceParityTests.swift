@@ -740,6 +740,56 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testSidebarUnsplitAndRegroupRefreshRowsAndKeepLivePage() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires the docked iPad sidebar.")
+        var seed = Workspace()
+        let left = try transferTab("Split Original", stage: "write")
+        var right = try transferTab("Split Other", stage: "start")
+        right.customTitle = "Other pane"
+        seed.spaces[0].tabs = [left, right]
+        seed.spaces[0].selectedTabID = left.id
+        seed.spaces[0].splits = [
+            AvenSplit(tabIDs: [left.id, right.id], layout: .sideBySide, anchor: left.id)
+        ]
+
+        let app = launch(seed)
+        let draft = "Keep this page when the split changes"
+        let document = openLiveNote("Split Original", text: draft, in: app)
+        showSidebar(app)
+        let leftPane = app.buttons["sidebar-split-pane-\(left.id.uuidString)"]
+        let rightPane = app.buttons["sidebar-split-pane-\(right.id.uuidString)"]
+        let grip = app.images["Drag Split View"]
+        XCTAssertTrue(leftPane.isSelected)
+        XCTAssertTrue(rightPane.isHittable)
+        XCTAssertTrue(grip.exists)
+
+        rightPane.press(forDuration: 0.9)
+        tap("Unsplit Tabs", in: app)
+        XCTAssertTrue(grip.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(leftPane.exists)
+        XCTAssertFalse(rightPane.exists)
+        XCTAssertTrue(app.buttons["Split Original Note"].isSelected)
+        XCTAssertTrue(app.buttons["Other pane"].isHittable)
+        let standaloneGrip = app.images["Drag Other pane"]
+        XCTAssertTrue(standaloneGrip.exists)
+        verifyLiveNote("Split Original", original: document, text: draft, in: app)
+
+        tap("Page Actions", in: app)
+        tap("Add Split", in: app)
+        let result = app.buttons
+            .matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Other pane", "Add to Split"))
+            .firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 8))
+        result.tap()
+        XCTAssertTrue(grip.waitForExistence(timeout: 5))
+        XCTAssertTrue(rightPane.isSelected)
+        XCTAssertTrue(standaloneGrip.waitForNonExistence(timeout: 5))
+        leftPane.tap()
+        XCTAssertTrue(leftPane.isSelected)
+        verifyLiveNote("Split Original", original: document, text: draft, in: app)
+    }
+
+    @MainActor
     private func showWorkspaceSidebar(_ app: XCUIApplication) {
         let disclosure = app.buttons["space-pins-disclosure"]
         if !disclosure.isHittable { tap("Sidebar", in: app) }
