@@ -59,6 +59,18 @@ class DownloadViews {
     scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
     scroll.Content(rows_);
     stack.Children().Append(scroll);
+    library_ = style_.MakeButton(L"Open Downloads Library");
+    library_.Content(box_value(L"Open Downloads Library"));
+    library_.Margin({8, 0, 8, 8});
+    library_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    library_.Visibility(Visibility::Collapsed);
+    library_.Click([this](auto&&, auto&&) {
+      if (popup_.IsOpen() && prepare_library_ && prepare_library_()) {
+        open_library_requested_ = true;
+        popup_.IsOpen(false);
+      }
+    });
+    stack.Children().Append(library_);
     panel_.Width(300);
     panel_.CornerRadius(Radius(16));
     panel_.BorderThickness({0.5, 0.5, 0.5, 0.5});
@@ -82,6 +94,10 @@ class DownloadViews {
     popup_.Child(panel_);
     popup_.Opened(
         [this](auto&&, auto&&) { close_.Focus(FocusState::Programmatic); });
+    popup_.Closed([this](auto&&, auto&&) {
+      if (std::exchange(open_library_requested_, false) && open_library_)
+        open_library_();
+    });
     button_.Click([this](auto&&, auto&&) { Toggle(); });
     Update({}, 0, -1);
   }
@@ -89,6 +105,16 @@ class DownloadViews {
   ~DownloadViews() { Close(); }
 
   Button Control() const { return button_; }
+  void BindLibrary(std::function<bool()> prepare, std::function<void()> open) {
+    prepare_library_ = std::move(prepare);
+    open_library_ = std::move(open);
+  }
+
+  void SetLibraryAvailable(bool available) {
+    library_.Visibility(available ? Visibility::Visible
+                                  : Visibility::Collapsed);
+  }
+
   void ApplyTheme(Windows::UI::Color color) { panel_.Background(Brush(color)); }
   void SetLeft(bool left) {
     using Microsoft::UI::Xaml::Controls::Primitives::PopupPlacementMode;
@@ -108,6 +134,7 @@ class DownloadViews {
   }
 
   void Close(bool focus = false) {
+    open_library_requested_ = false;
     if (!popup_.IsOpen())
       return;
     popup_.IsOpen(false);
@@ -243,7 +270,10 @@ class DownloadViews {
   const SidebarStyle& style_;
   Act act_;
   Button button_;
-  Button close_{nullptr};
+  Button close_{nullptr}, library_{nullptr};
+  std::function<bool()> prepare_library_;
+  std::function<void()> open_library_;
+  bool open_library_requested_ = false;
   Grid indicator_;
   ProgressRing progress_ring_;
   Border panel_;

@@ -504,6 +504,21 @@ class AvenView {
         [context, action] { action(context, ArchiveAction::kOpen, L""); });
   }
 
+  void BindDownloadLibrary(void* context, DownloadLibraryCallback action) {
+    library_.BindDownloads(context, action);
+    downloads_.BindLibrary(
+        [context, action] {
+          return action(context, DownloadLibraryAction::kPrepare, L"");
+        },
+        [context, action] {
+          action(context, DownloadLibraryAction::kOpen, L"");
+        });
+  }
+
+  void SetDownloadLibraryAvailable(bool available) {
+    downloads_.SetLibraryAvailable(available);
+  }
+
   void BindReopenArchive(void* context,
                          void (*reopen)(void*),
                          bool (*available)(void*)) {
@@ -539,24 +554,39 @@ class AvenView {
     }
   }
 
-  bool OpenArchive() {
+  bool OpenArchive() { return OpenLibrary(false); }
+
+  bool OpenDownloadLibrary() { return OpenLibrary(true); }
+
+  bool OpenLibrary(bool downloads) {
     if (!CanShowRecentTabs() || recent_tabs_.open() || library_.open())
       return false;
     downloads_.Close();
     ResetReveal();
     browsing_.Visibility(Visibility::Collapsed);
-    library_.Open();
+    library_.Open(downloads);
     LayoutPage();
     return true;
   }
 
   void CloseArchive() {
+    if (library_.open() && !library_.downloads_open())
+      CloseLibrary(true);
+  }
+
+  void CloseDownloadLibrary(bool focus_empty) {
+    if (library_.downloads_open())
+      CloseLibrary(focus_empty);
+  }
+
+  void CloseLibrary(bool focus_empty) {
     if (!library_.open())
       return;
     library_.Close();
     browsing_.Visibility(Visibility::Visible);
     LayoutPage();
-    FocusEmptyPage();
+    if (focus_empty)
+      FocusEmptyPage();
   }
 
   void UpdateArchive(const ArchiveRowDisplay* rows,
@@ -564,6 +594,13 @@ class AvenView {
                      const wchar_t* message,
                      bool restoring) {
     library_.Update(rows, count, message, restoring);
+  }
+
+  void UpdateDownloadLibrary(const CompletedDownloadDisplay* rows,
+                             size_t count,
+                             const wchar_t* message,
+                             bool more) {
+    library_.UpdateDownloads(rows, count, message, more);
   }
 
   bool HasPage() const { return has_page_; }

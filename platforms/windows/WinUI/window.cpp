@@ -1,4 +1,5 @@
 #include "../chromium/ui_bridge.h"
+#include "../chromium/download_library_bridge.h"
 #include "../chromium/space_picker_bridge.h"
 #include "../chromium/regular_child_bridge.h"
 #include "../chromium/page_actions_bridge.h"
@@ -597,6 +598,34 @@ class AvenWindow {
   void BindArchive(void* context, ArchiveActionCallback action) {
     if (view_)
       view_->BindArchive(context, action);
+  }
+
+  void BindDownloadLibrary(void* context, DownloadLibraryCallback action) {
+    if (view_)
+      view_->BindDownloadLibrary(context, action);
+  }
+
+  void SetDownloadLibraryAvailable(bool available) {
+    if (view_)
+      view_->SetDownloadLibraryAvailable(available);
+  }
+
+  bool OpenDownloadLibrary() {
+    return Windowed() && hwnd_ && view_ && !settings_.open() &&
+           view_->OpenDownloadLibrary();
+  }
+
+  void CloseDownloadLibrary(bool focus_empty) {
+    if (view_)
+      view_->CloseDownloadLibrary(focus_empty);
+  }
+
+  void UpdateDownloadLibrary(const CompletedDownloadDisplay* rows,
+                             size_t count,
+                             const wchar_t* message,
+                             bool more) {
+    if (view_)
+      view_->UpdateDownloadLibrary(rows, count, message, more);
   }
 
   void BindReopenArchive(void* context,
@@ -2070,6 +2099,29 @@ const ArchiveApi archive_api = {
     },
 };
 
+const DownloadLibraryApi download_library_api = {
+    [](void* context, DownloadLibraryCallback action) {
+      if (window)
+        window->BindDownloadLibrary(context, action);
+    },
+    [](bool available) {
+      if (window)
+        window->SetDownloadLibraryAvailable(available);
+    },
+    [] { return window && window->OpenDownloadLibrary(); },
+    [](bool focus_empty) {
+      if (window)
+        window->CloseDownloadLibrary(focus_empty);
+    },
+    [](const CompletedDownloadDisplay* rows,
+       size_t count,
+       const wchar_t* message,
+       bool more) {
+      if (window)
+        window->UpdateDownloadLibrary(rows, count, message, more);
+    },
+};
+
 const ReopenArchiveApi reopen_archive_api = {
     [](void* context, void (*reopen)(void*), bool (*available)(void*)) {
       if (window && launch)
@@ -2213,6 +2265,11 @@ AvenGetReopenArchiveApi1() {
 
 extern "C" __declspec(dllexport) const aven::ArchiveApi* AvenGetArchiveApi() {
   return &aven::archive_api;
+}
+
+extern "C" __declspec(dllexport) const aven::DownloadLibraryApi*
+AvenGetDownloadLibraryApi1() {
+  return &aven::download_library_api;
 }
 
 extern "C" __declspec(dllexport) void AvenRefreshCommandResults() {

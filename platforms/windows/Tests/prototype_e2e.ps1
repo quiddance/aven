@@ -13,6 +13,7 @@ param(
     [switch]$ShortcutsOnly,
     [switch]$DownloadsOnly,
     [string]$DownloadCaptureProbe,
+    [switch]$TestDownloadLibrary,
     [switch]$TestAbsentDownloadRepository,
     [switch]$SplitOnly,
     [switch]$OverlayMotionOnly,
@@ -68,6 +69,7 @@ $report = [ordered]@{
     find_enabled = $FindOnly.IsPresent
     downloads_enabled = $DownloadsOnly.IsPresent
     durable_downloads_enabled = [bool]$DownloadCaptureProbe
+    download_library_enabled = $TestDownloadLibrary.IsPresent
     absent_download_repository = $TestAbsentDownloadRepository.IsPresent
     split_enabled = $SplitOnly.IsPresent
     overlay_motion_diagnostic = $OverlayMotionOnly.IsPresent
@@ -500,11 +502,12 @@ public sealed class AvenTestDesktop : IDisposable {
                             stream.Write(redirect, 0, redirect.Length);
                             continue;
                         }
-                        if (path == "/download-finished" || path == "/download-work" || path == "/download-slow") {
+                        if (path == "/download-finished" || path == "/download-work" || path == "/download-library-work" || path == "/download-slow") {
                             bool slow = path == "/download-slow";
                             byte[] payload = slow ? new byte[32768] : Encoding.UTF8.GetBytes("Aven downloads fixture\n");
                             int chunks = slow ? 384 : 1;
-                            string name = slow ? "slow-fixture.bin" : "fixture-caf%C3%A9.txt";
+                            string name = slow ? "slow-fixture.bin" : path == "/download-library-work"
+                                ? "work-caf%C3%A9.txt" : "fixture-caf%C3%A9.txt";
                             byte[] attachment = Encoding.ASCII.GetBytes(
                                 "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n" +
                                 "Content-Disposition: attachment; filename*=UTF-8''" + name +
@@ -606,8 +609,9 @@ public sealed class AvenTestDesktop : IDisposable {
                                 "if (seed) { localStorage.setItem('fixture-marker', seed);" +
                                 "document.cookie = 'fixture-marker=' + seed + '; Max-Age=86400; Path=/'; }</script>";
                         }
-                        if (path == "/downloads" || path == "/downloads-work") {
-                            string attachment = path == "/downloads" ? "/download-finished" : "/download-work";
+                        if (path == "/downloads" || path == "/downloads-work" || path == "/downloads-library-work") {
+                            string attachment = path == "/downloads-library-work" ? "/download-library-work"
+                                : path == "/downloads-work" ? "/download-work" : "/download-finished";
                             html += "<p><a href='" + attachment + "'>Download fixture</a></p>" +
                                 "<p><a href='/download-slow'>Download slow fixture</a></p>" +
                                 "<script>const draft = document.querySelector('input');" +
@@ -720,7 +724,11 @@ public sealed class AvenTestDesktop : IDisposable {
         if ($bounds.IsEmpty) { throw 'The Aven control has no visible bounds.' }
         $x = [int]($bounds.X + $bounds.Width / 2)
         $y = [int]($bounds.Y + $bounds.Height / 2)
+        if ($TestDownloadLibrary -and ![AvenTestDesktop]::OwnsForeground($process.Id)) {
+            throw 'Aven lost foreground before Downloads Library pointer input.'
+        }
         if (![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
+            if ($TestDownloadLibrary) { throw 'Another window covers the Downloads Library control.' }
             Focus-AvenWindow $window | Out-Null
             if (![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
                 throw 'Another window covers the Aven control.'
@@ -763,7 +771,7 @@ public sealed class AvenTestDesktop : IDisposable {
 
     function Press([string]$Keys) {
         if ($process -and ![AvenTestDesktop]::OwnsForeground($process.Id)) {
-            if (($QuickViewOnly -and $TestQuickViewRail) -or $SpaceEditorAutosaveOnly) {
+            if (($QuickViewOnly -and $TestQuickViewRail) -or $SpaceEditorAutosaveOnly -or $TestDownloadLibrary) {
                 throw 'Aven lost foreground before keyboard input.'
             }
             Focus-AvenWindow $window | Out-Null
@@ -1133,6 +1141,9 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     $initialPath = if ($GlanceOnly) { '/glance-source' } elseif ($DownloadsOnly) { '/downloads' } elseif ($QuickViewOnly) { '/quick-source' } elseif ($KeyboardFocusOnly) { '/keyboard-focus' } elseif ($OverlayMotionOnly -or $SpaceEditorOnly) { '/overlay' } else { '/first' }
+    if ($TestDownloadLibrary -and (!$DownloadCaptureProbe -or !$DownloadsOnly)) {
+        throw 'Downloads Library requires the native capture probe and DownloadsOnly.'
+    }
     if ($DownloadCaptureProbe) {
         if (!$DownloadsOnly) { throw 'The repository probe requires DownloadsOnly.' }
         $DownloadCaptureProbe = (Resolve-Path -LiteralPath $DownloadCaptureProbe).Path
@@ -1142,6 +1153,8 @@ public sealed class AvenTestDesktop : IDisposable {
         $workSpace = 'D1000000-0000-0000-0000-000000000004'
         $personalTab = 'D1000000-0000-0000-0000-000000000005'
         $workTab = 'D1000000-0000-0000-0000-000000000006'
+        $workPage = if ($TestDownloadLibrary) { '/downloads-library-work' } else { '/downloads-work' }
+        $workAttachment = if ($TestDownloadLibrary) { '/download-library-work' } else { '/download-work' }
         $seed = @{
             version = 1
             profiles = @(@{ id = $personal; name = 'Personal' }, @{ id = $work; name = 'Work' })
@@ -1151,7 +1164,7 @@ public sealed class AvenTestDesktop : IDisposable {
                    tabs = @(@{ id = $personalTab; url = "$origin/downloads"; title = 'First fixture'; pinned = $false }) },
                 @{ id = $workSpace; name = 'Work'; symbol = 'briefcase.fill'; profileID = $work
                    selectedTabID = $workTab
-                   tabs = @(@{ id = $workTab; url = "$origin/downloads-work"; title = 'First fixture'; pinned = $false }) })
+                   tabs = @(@{ id = $workTab; url = "$origin$workPage"; title = 'First fixture'; pinned = $false }) })
             selectedSpaceID = $personalSpace
         }
         New-Item -ItemType Directory -Path $profile | Out-Null
@@ -3585,6 +3598,9 @@ public sealed class AvenTestDesktop : IDisposable {
         })
         Wait-For 'native Downloads panel filename' { Find-AvenElement $name } | Out-Null
         Wait-For 'completed transfer state' { Find-AvenElement 'Completed' } | Out-Null
+        if ($TestAbsentDownloadRepository -and (Find-AvenElement 'Open Downloads Library')) {
+            throw 'A build without the optional addon offered the Downloads Library.'
+        }
         Save-Capture 'downloads-complete'
         Press '{ESC}'
         Wait-For 'Downloads panel closed by Escape' { !(Find-AvenElement $name) } | Out-Null
@@ -3626,6 +3642,57 @@ public sealed class AvenTestDesktop : IDisposable {
                     throw "Completed file check returned $observed instead of $Expected."
                 }
             }
+            $downloadSearchName = 'Search Downloads'
+            $downloadLibraryEntry = 'Open Downloads Library'
+            function Open-DownloadsLibrary {
+                if (!(Find-AvenElement 'Close Downloads')) {
+                    Click-Element (Wait-For 'native Downloads footer control for Library' {
+                        Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::Button)
+                    })
+                }
+                Wait-For $downloadLibraryEntry { Find-AvenElement $downloadLibraryEntry } | Out-Null
+                for ($step = 0; $step -lt 8; ++$step) {
+                    $focused = [Windows.Automation.AutomationElement]::FocusedElement
+                    if ($focused -and $focused.Current.ProcessId -eq $process.Id -and
+                        $focused.Current.Name -ceq $downloadLibraryEntry) { break }
+                    Press '{TAB}'
+                }
+                if ($step -eq 8) { throw 'Tab did not reach the native Downloads Library entry.' }
+                Press '{ENTER}'
+                Wait-For 'focused Downloads Library search' {
+                    $input = Find-AvenElement $downloadSearchName ([Windows.Automation.ControlType]::Edit)
+                    if ($input -and $input.Current.HasKeyboardFocus) { $input }
+                }
+            }
+            function Assert-DownloadsLibraryHidesPage {
+                if (@([AvenTestDesktop]::VisibleChromiumChildren($hwnd)).Count -or
+                    (Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit))) {
+                    throw 'The original Chromium page remained visible or exposed to accessibility.'
+                }
+            }
+            function Move-DownloadsLibraryPointer($Control) {
+                $bounds = $Control.Current.BoundingRectangle
+                $x = [int]($bounds.X + $bounds.Width / 2)
+                $y = [int]($bounds.Y + $bounds.Height / 2)
+                if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -or
+                    ![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
+                    throw 'The disposable Library does not own the exact pointer target.'
+                }
+                if (![AvenTestDesktop]::SendPointerMove($x, $y)) { throw 'The native Library pointer move failed.' }
+                Wait-For 'the owned Library pointer position' {
+                    ([AvenTestDesktop]::CursorLocation() -join ',') -ceq "$x,$y"
+                } | Out-Null
+            }
+            function Assert-DownloadsLibraryReturn([string]$Renderer, [string]$Expected, [string]$Path, [int]$Requests) {
+                Wait-For 'same Chromium renderer and draft after leaving Downloads Library' {
+                    $draft = Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+                    !(Find-AvenElement $downloadSearchName) -and $draft -and
+                        [AvenTestDesktop]::ChromiumHasFocus($hwnd) -and
+                        (@([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ',') -ceq $Renderer -and
+                        $draft.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Expected
+                } | Out-Null
+                if ($fixture.RequestCount($Path) -ne $Requests) { throw 'Leaving the Library loaded another page.' }
+            }
             $personalPath = $file.FullName
             $personalGuid = $file.Directory.Name.Trim('{}').ToUpperInvariant()
             $personalLine = "$personal $personalGuid 127.0.0.1 $($file.Length) 1"
@@ -3636,19 +3703,68 @@ public sealed class AvenTestDesktop : IDisposable {
             Check-CompletedFile $personal $personalPath 'state=0 status=0 reveal=1'
             $report.checks.Add('One real Personal completion was recorded under its original GUID, profile and native file identity.')
 
+            if ($TestDownloadLibrary) {
+                $personalRenderer = @([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ','
+                $personalRequests = $fixture.RequestCount('/downloads')
+                if (!$personalRenderer -or $personalRequests -ne 1) {
+                    throw 'The Personal fixture did not start with one live document request.'
+                }
+                $search = Open-DownloadsLibrary
+                Wait-For 'visible Personal completion in the Downloads Library' { Find-AvenElement $name } | Out-Null
+                Assert-DownloadsLibraryHidesPage
+                $rail = Wait-For 'selected native Downloads rail with its full accessibility name' {
+                    $section = Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::Button)
+                    if ($section -and $section.Current.ItemStatus -ceq 'Selected') { $section }
+                }
+                Move-DownloadsLibraryPointer $rail
+                Wait-For 'native tooltip with the full Downloads name' {
+                    Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::ToolTip)
+                } | Out-Null
+                $report.download_library_dpi = [AvenTestDesktop]::GetDpiForWindow($hwnd)
+                $report.download_library_rail_automation_name = $rail.Current.Name
+                $report.download_library_rail_tooltip = 'Downloads'
+                Save-Capture 'download-library-rail-tooltip'
+                Move-DownloadsLibraryPointer $search
+                Wait-For 'the Downloads tooltip cleared' {
+                    !(Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::ToolTip))
+                } | Out-Null
+                Press 'doesnotmatch'
+                Wait-For 'no matching Personal downloads' { Find-AvenElement 'No Matches' } | Out-Null
+                if (Find-AvenElement $name) { throw 'A stale Personal result survived an empty query result.' }
+                Press '^a'
+                Press 'cafe'
+                Wait-For 'accent-insensitive completed download match' { Find-AvenElement $name } | Out-Null
+                Save-Capture 'download-library-personal-search'
+                Press '{ESC}'
+                Assert-DownloadsLibraryReturn $personalRenderer 'draft before switching' '/downloads' $personalRequests
+                $report.download_library_personal_document_requests = $personalRequests
+                $report.checks.Add('Keyboard entry focused the Library search. Empty and matching queries hid live Chromium and Escape returned to the same draft without another request.')
+            }
+
             Invoke-Button 'Space Work'
             Wait-For 'Work page and actual profile selection' {
-                (Read-Workspace).selectedSpaceID -ceq $workSpace -and $fixture.RequestCount('/downloads-work') -eq 1
+                (Read-Workspace).selectedSpaceID -ceq $workSpace -and $fixture.RequestCount($workPage) -eq 1
             } | Out-Null
+            $workName = if ($TestDownloadLibrary) { 'work-caf' + [char]0x00e9 + '.txt' } else { $name }
+            if ($TestDownloadLibrary) {
+                $draft = Wait-For 'the actual Work Chromium draft field' {
+                    Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+                }
+                $draft.SetFocus()
+                Press 'work draft during capture'
+                Wait-StorageMarker '/download-draft' 'work draft during capture'
+                $workRenderer = @([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ','
+                $workRequests = $fixture.RequestCount($workPage)
+            }
             $locked = Join-Path $profile 'test-writer-ready'
             $release = Join-Path $profile 'test-writer-release'
             $writer = Start-Process -FilePath $DownloadCaptureProbe -ArgumentList @('lock', ('"' + $database + '"'),
                 ('"' + $locked + '"'), ('"' + $release + '"')) -WindowStyle Hidden -PassThru
             try {
                 Wait-For 'an exact SQLite writer lock in the fixture' { Test-Path -LiteralPath $locked } | Out-Null
-                Open-DownloadLink 'Download fixture' '/download-work'
+                Open-DownloadLink 'Download fixture' $workAttachment
                 $workFile = Wait-For 'a second Unicode attachment in a new private directory' {
-                    Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Filter $name -File -Recurse |
+                    Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Filter $workName -File -Recurse |
                         Where-Object FullName -cne $personalPath
                 }
                 Click-Element (Wait-For 'Work Downloads footer control' {
@@ -3669,8 +3785,24 @@ public sealed class AvenTestDesktop : IDisposable {
                         $true
                     }
                 } | Out-Null
+                $busyTime = [Diagnostics.Stopwatch]::StartNew()
+                if ($TestDownloadLibrary) {
+                    $loading = 'Loading downloads' + [char]0x2026
+                    $search = Open-DownloadsLibrary
+                    $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('stale term')
+                    if (!(Find-AvenElement $loading)) { throw 'The SQLite writer did not delay the first presentation query.' }
+                    Press '{ESC}'
+                    Wait-For 'first delayed Library dismissed' { !(Find-AvenElement $downloadSearchName) } | Out-Null
+                    $search = Open-DownloadsLibrary
+                    $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('work cafe')
+                    if ($writer.HasExited -or !(Find-AvenElement $loading) -or (Find-AvenElement 'No Matches')) {
+                        throw 'The current Library query did not wait behind the writer.'
+                    }
+                }
                 # The SQLite worker times out its first write at 2 seconds, then retries once.
-                Start-Sleep -Milliseconds 2250
+                $remaining = 2250 - [int]$busyTime.ElapsedMilliseconds
+                if ($remaining -gt 0) { Start-Sleep -Milliseconds $remaining }
+                if ($TestDownloadLibrary) { $report.download_library_writer_hold_ms = $busyTime.ElapsedMilliseconds }
             } finally {
                 [IO.File]::WriteAllText($release, 'release')
                 if (!$writer.WaitForExit(3000)) { $writer.Kill() }
@@ -3686,7 +3818,20 @@ public sealed class AvenTestDesktop : IDisposable {
                 throw 'The retry modified the previous row or reused a profile destination.'
             }
             $report.checks.Add('A second regular profile retained its original completed file during a SQLite writer lock and recorded exactly one row after release.')
-            Press '{ESC}'
+            if ($TestDownloadLibrary) {
+                Wait-For 'only the newest query result after the independent writer releases' {
+                    (Find-AvenElement $workName) -and !(Find-AvenElement $name) -and !(Find-AvenElement 'No Matches')
+                } | Out-Null
+                Assert-DownloadsLibraryHidesPage
+                Move-DownloadsLibraryPointer (Find-AvenElement $downloadSearchName ([Windows.Automation.ControlType]::Edit))
+                Save-Capture 'download-library-work-newest-query'
+                Invoke-AvenButton 'Back to Browser'
+                Assert-DownloadsLibraryReturn $workRenderer 'work draft during capture' $workPage $workRequests
+                $report.download_library_work_document_requests = $workRequests
+                $report.checks.Add('A real database delay left the old Work query pending when the Library closed and reopened. The newest result alone appeared, and Back restored the same Work renderer and draft.')
+            } else {
+                Press '{ESC}'
+            }
             Request-WindowClose
             Wait-ForExit 'the durable capture run'
 
@@ -3701,6 +3846,27 @@ public sealed class AvenTestDesktop : IDisposable {
             if ((@(Capture-Rows $work) -join '') -cne $workLine -or
                 (@(Capture-Rows $personal) -join '') -cne $personalLine) {
                 throw 'The exact committed completions did not survive process reopen.'
+            }
+            if ($TestDownloadLibrary) {
+                Open-DownloadsLibrary | Out-Null
+                Wait-For 'only Work download in the Library after relaunch' {
+                    (Find-AvenElement $workName) -and !(Find-AvenElement $name)
+                } | Out-Null
+                Press '{ESC}'
+                Invoke-Button 'Space Personal'
+                Wait-For 'selected Personal Space after relaunch' {
+                    (Read-Workspace).selectedSpaceID -ceq $personalSpace -and
+                        (Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit))
+                } | Out-Null
+                Open-DownloadsLibrary | Out-Null
+                Wait-For 'only Personal download in the Library after relaunch' {
+                    (Find-AvenElement $name) -and !(Find-AvenElement $workName)
+                } | Out-Null
+                Press '{ESC}'
+                Wait-For 'the relaunched Library released native focus' {
+                    !(Find-AvenElement $downloadSearchName) -and [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+                } | Out-Null
+                $report.checks.Add('The two real profile-scoped completions remained visible only in their own Library after relaunch.')
             }
             Request-WindowClose
             Wait-ForExit 'the relaunched durable capture run'

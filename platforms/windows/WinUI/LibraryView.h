@@ -7,6 +7,7 @@
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Windows.System.h>
 
+#include "../chromium/download_library_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "SidebarStyle.h"
 
@@ -25,24 +26,25 @@ class LibraryView {
     Grid rail;
     rail.Background(style_.address());
     rail.Padding({8, 8, 8, 8});
-    auto archive = style_.MakeButton(L"Archived Tabs");
-    archive.VerticalAlignment(VerticalAlignment::Center);
-    archive.HorizontalAlignment(HorizontalAlignment::Stretch);
-    archive.Height(74);
-    archive.Background(style_.selected());
-    archive.CornerRadius(Radius(12));
-    Automation::AutomationProperties::SetItemStatus(archive, L"Selected");
+    section_ = style_.MakeButton(L"Archived Tabs");
+    section_.VerticalAlignment(VerticalAlignment::Center);
+    section_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    section_.Height(74);
+    section_.Background(style_.selected());
+    section_.CornerRadius(Radius(12));
+    Automation::AutomationProperties::SetItemStatus(section_, L"Selected");
     StackPanel icon;
     icon.Spacing(7);
-    icon.Children().Append(Glyph(L"\uE7B8", 22));
-    auto caption = Label(L"Archived Tabs", 10, false);
-    caption.TextWrapping(TextWrapping::Wrap);
-    caption.TextAlignment(TextAlignment::Center);
-    icon.Children().Append(caption);
-    archive.Content(icon);
-    archive.Click(
+    section_glyph_ = Glyph(L"\uE7B8", 22);
+    icon.Children().Append(section_glyph_);
+    section_caption_ = Label(L"Archived Tabs", 10, false);
+    section_caption_.TextWrapping(TextWrapping::Wrap);
+    section_caption_.TextAlignment(TextAlignment::Center);
+    icon.Children().Append(section_caption_);
+    section_.Content(icon);
+    section_.Click(
         [this](auto&&, auto&&) { search_.Focus(FocusState::Programmatic); });
-    rail.Children().Append(archive);
+    rail.Children().Append(section_);
     auto back = style_.MakeButton(L"Back to Browser", true);
     back.Width(32);
     back.Height(32);
@@ -50,7 +52,7 @@ class LibraryView {
     back.Content(Glyph(L"\uE72B", 16));
     back.HorizontalAlignment(HorizontalAlignment::Center);
     back.VerticalAlignment(VerticalAlignment::Bottom);
-    back.Click([this](auto&&, auto&&) { Send(ArchiveAction::kClose); });
+    back.Click([this](auto&&, auto&&) { Dismiss(); });
     rail.Children().Append(back);
     root_.Children().Append(rail);
 
@@ -65,7 +67,9 @@ class LibraryView {
     search_.PlaceholderText(L"Search Archived Tabs…");
     Name(search_, L"Search Archived Tabs");
     search_.TextChanged([this](auto&&, auto&&) {
-      if (open())
+      if (downloads_open())
+        SendDownload(DownloadLibraryAction::kSearch, search_.Text().c_str());
+      else if (open())
         Send(ArchiveAction::kSearch, search_.Text().c_str());
     });
     panel.Children().Append(search_);
@@ -77,15 +81,19 @@ class LibraryView {
         status_, Automation::Peers::AutomationLiveSetting::Polite);
     Grid::SetRow(status_, 1);
     panel.Children().Append(status_);
-    ScrollViewer list;
-    list.Margin({0, 12, 0, 0});
-    list.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
-    list.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+    list_.Margin({0, 12, 0, 0});
+    list_.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+    list_.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
     rows_.Spacing(4);
-    list.Content(rows_);
-    Name(list, L"Archived tab results");
-    Grid::SetRow(list, 2);
-    panel.Children().Append(list);
+    list_.Content(rows_);
+    Name(list_, L"Archived tab results");
+    Grid::SetRow(list_, 2);
+    panel.Children().Append(list_);
+    more_ = style_.MakeButton(L"Load More Downloads");
+    more_.Content(box_value(L"Load More"));
+    more_.MinHeight(36);
+    more_.Click(
+        [this](auto&&, auto&&) { SendDownload(DownloadLibraryAction::kMore); });
     Grid::SetColumn(panel, 1);
     root_.Children().Append(panel);
 
@@ -108,20 +116,42 @@ class LibraryView {
     escape.Key(Windows::System::VirtualKey::Escape);
     escape.Invoked([this](auto&&, const auto& args) {
       args.Handled(true);
-      Send(ArchiveAction::kClose);
+      Dismiss();
     });
     root_.KeyboardAccelerators().Append(escape);
   }
 
   Grid Root() const { return root_; }
   bool open() const { return root_.Visibility() == Visibility::Visible; }
+  bool downloads_open() const { return open() && downloads_; }
 
   void Bind(void* context, ArchiveActionCallback action) {
     context_ = context;
     action_ = action;
   }
 
-  void Open() {
+  void BindDownloads(void* context, DownloadLibraryCallback action) {
+    download_context_ = context;
+    download_action_ = action;
+  }
+
+  void Open(bool downloads = false) {
+    downloads_ = downloads;
+    const auto section = downloads ? L"Downloads" : L"Archived Tabs";
+    const auto search =
+        downloads ? L"Search Downloads" : L"Search Archived Tabs";
+    Name(section_, section);
+    ToolTipService::SetToolTip(section_, box_value(section));
+    section_.Padding(downloads ? Thickness{4, 0, 4, 0}
+                               : Thickness{10, 0, 10, 0});
+    section_caption_.TextWrapping(downloads ? TextWrapping::NoWrap
+                                            : TextWrapping::Wrap);
+    section_caption_.Text(section);
+    section_glyph_.Glyph(downloads ? L"\uE896" : L"\uE7B8");
+    Name(search_, search);
+    search_.PlaceholderText(std::wstring(search) + L"…");
+    Name(list_, downloads ? L"Download results" : L"Archived tab results");
+    SetStatus(L"");
     search_.Text(L"");
     root_.Visibility(Visibility::Visible);
     search_.Focus(FocusState::Programmatic);
@@ -138,17 +168,17 @@ class LibraryView {
     const double pane =
         std::min(540.0, compact ? width : std::max(360.0, width - 280));
     archive_column_.Width({std::max(0.0, pane - 80), GridUnitType::Pixel});
-    prompt_.Visibility(compact ? Visibility::Collapsed : Visibility::Visible);
+    prompt_.Visibility(compact || downloads_ ? Visibility::Collapsed
+                                             : Visibility::Visible);
   }
 
   void Update(const ArchiveRowDisplay* rows,
               size_t count,
               const wchar_t* message,
               bool restoring) {
-    if (!open())
+    if (!open() || downloads_)
       return;
-    status_.Text(message);
-    status_.Visibility(*message ? Visibility::Visible : Visibility::Collapsed);
+    SetStatus(message);
     const auto focused =
         Microsoft::UI::Xaml::Input::FocusManager::GetFocusedElement(
             root_.XamlRoot())
@@ -223,6 +253,41 @@ class LibraryView {
       search_.Focus(FocusState::Programmatic);
   }
 
+  void UpdateDownloads(const CompletedDownloadDisplay* rows,
+                       size_t count,
+                       const wchar_t* message,
+                       bool more) {
+    if (!downloads_open())
+      return;
+    SetStatus(message);
+    const bool more_focused = more_.FocusState() != FocusState::Unfocused;
+    rows_.Children().Clear();
+    for (size_t index = 0; index < count; ++index) {
+      const auto& row = rows[index];
+      StackPanel item;
+      item.MinHeight(52);
+      item.Padding({10, 7, 8, 7});
+      item.Spacing(3);
+      item.Children().Append(Label(row.name, 13, false));
+      std::wstring detail = row.host;
+      if (*row.date) {
+        if (!detail.empty())
+          detail.append(L"  ·  ");
+        detail.append(row.date);
+      }
+      if (!detail.empty())
+        detail.append(L"  ·  ");
+      detail.append(L"Completed");
+      item.Children().Append(Label(detail.c_str(), 11, true));
+      rows_.Children().Append(item);
+    }
+    if (more)
+      rows_.Children().Append(more_);
+    if (more_focused)
+      (more ? more_.as<Control>() : search_.as<Control>())
+          .Focus(FocusState::Programmatic);
+  }
+
  private:
   TextBlock Label(const wchar_t* text, double size, bool secondary) const {
     TextBlock label;
@@ -238,14 +303,38 @@ class LibraryView {
       action_(context_, action, value);
   }
 
+  void SendDownload(DownloadLibraryAction action, const wchar_t* value = L"") {
+    if (downloads_open() && download_action_)
+      download_action_(download_context_, action, value);
+  }
+
+  void Dismiss() {
+    if (downloads_open())
+      SendDownload(DownloadLibraryAction::kClose);
+    else if (open())
+      Send(ArchiveAction::kClose);
+  }
+
+  void SetStatus(const wchar_t* message) {
+    status_.Text(message);
+    status_.Visibility(*message ? Visibility::Visible : Visibility::Collapsed);
+  }
+
   const SidebarStyle& style_;
   Grid root_;
   ColumnDefinition rail_column_, archive_column_;
+  Button section_{nullptr}, more_{nullptr};
+  FontIcon section_glyph_{nullptr};
+  TextBlock section_caption_{nullptr};
   TextBox search_;
+  ScrollViewer list_;
   TextBlock status_;
   StackPanel rows_, prompt_;
   void* context_ = nullptr;
   ArchiveActionCallback action_ = nullptr;
+  void* download_context_ = nullptr;
+  DownloadLibraryCallback download_action_ = nullptr;
+  bool downloads_ = false;
 };
 
 }  // namespace aven::winui

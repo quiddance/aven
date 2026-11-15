@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -28,6 +29,33 @@ struct CompletedDownload {
   std::filesystem::path path;
   double started;
   int64_t received, total;
+};
+
+struct DownloadHistoryCursor {
+  std::string guid;
+  double started;
+
+  bool operator==(const DownloadHistoryCursor&) const = default;
+};
+
+struct DownloadHistoryQuery {
+  uint64_t presentation, serial;
+  std::string profile, search;
+  std::optional<DownloadHistoryCursor> before;
+
+  bool operator==(const DownloadHistoryQuery&) const = default;
+};
+
+struct DownloadHistoryRow {
+  std::string name, host;
+  double started;
+};
+
+struct DownloadHistoryPage {
+  DownloadHistoryQuery query;
+  std::vector<DownloadHistoryRow> rows;
+  std::optional<DownloadHistoryCursor> next;
+  int32_t status;
 };
 
 inline std::string DownloadUtf8(const std::filesystem::path& path) {
@@ -88,6 +116,36 @@ class DownloadRepositoryWorker {
     ready_.notify_one();
   }
 
+  bool HistoryAvailable() {
+    const std::lock_guard lock(mutex_);
+    return opened_;
+  }
+
+  bool ReadHistory(DownloadHistoryQuery query) {
+    {
+      const std::lock_guard lock(mutex_);
+      if (!opened_ || stopping_)
+        return false;
+      history_serial_ = query.serial;
+      history_query_ = std::move(query);
+      history_page_.reset();
+    }
+    ready_.notify_one();
+    return true;
+  }
+
+  void CancelHistory() {
+    const std::lock_guard lock(mutex_);
+    history_serial_ = 0;
+    history_query_.reset();
+    history_page_.reset();
+  }
+
+  std::optional<DownloadHistoryPage> TakeHistory() {
+    const std::lock_guard lock(mutex_);
+    return std::exchange(history_page_, std::nullopt);
+  }
+
  private:
   DownloadRepositoryWorker(std::filesystem::path root,
                            std::filesystem::path addon)
@@ -98,7 +156,10 @@ class DownloadRepositoryWorker {
     worker.Run(worker.root_, worker.addon_);
     const std::lock_guard lock(worker.mutex_);
     worker.stopping_ = true;
+    worker.opened_ = false;
     worker.pending_.clear();
+    worker.history_query_.reset();
+    worker.history_page_.reset();
     return 0;
   }
 
@@ -156,6 +217,39 @@ class DownloadRepositoryWorker {
     return "other";
   }
 
+  void VisitHistory(AvenDownloadRepositoryHandle repository,
+                    decltype(&aven_download_repository_visit) visit,
+                    DownloadHistoryQuery query) {
+    constexpr int32_t kPageSize = 40;
+    struct Projection {
+      DownloadHistoryPage page;
+      int32_t count = 0;
+    } projection{{std::move(query), {}, {}, AVEN_DOWNLOAD_REPOSITORY_INVALID}};
+    const auto& request = projection.page.query;
+    projection.page.status = visit(
+        repository, request.profile.c_str(), request.search.c_str(), nullptr, 1,
+        0, request.before ? request.before->started : 0,
+        request.before ? request.before->guid.c_str() : nullptr, kPageSize,
+        &projection,
+        [](void* context, const char* profile, const char* guid,
+           const char* name, const char* host, const char*, double started,
+           int64_t, int64_t, int64_t, int32_t state, uint32_t flags) {
+          auto& result = *static_cast<Projection*>(context);
+          if (result.page.query.profile != profile || state != 1)
+            return;
+          ++result.count;
+          result.page.next = DownloadHistoryCursor{guid, started};
+          if (!(flags & AVEN_DOWNLOAD_REPOSITORY_BLOCKED))
+            result.page.rows.push_back({name, host, started});
+        });
+    if (projection.count != kPageSize)
+      projection.page.next.reset();
+
+    const std::lock_guard lock(mutex_);
+    if (!stopping_ && history_serial_ == request.serial)
+      history_page_ = std::move(projection.page);
+  }
+
   void Run(const std::filesystem::path& root,
            const std::filesystem::path& addon) {
     const auto load_addon = [&]() -> HMODULE {
@@ -179,9 +273,9 @@ class DownloadRepositoryWorker {
         module.get(), "aven_download_repository_close");
     const auto upsert = Symbol<&aven_download_repository_upsert>(
         module.get(), "aven_download_repository_upsert");
-    if (!version || version() != 1 || !open || !close || !upsert ||
-        !Symbol<&aven_download_repository_visit>(
-            module.get(), "aven_download_repository_visit") ||
+    const auto visit = Symbol<&aven_download_repository_visit>(
+        module.get(), "aven_download_repository_visit");
+    if (!version || version() != 1 || !open || !close || !upsert || !visit ||
         !Symbol<&aven_download_repository_check_completed_file>(
             module.get(), "aven_download_repository_check_completed_file")) {
       return;
@@ -214,12 +308,24 @@ class DownloadRepositoryWorker {
                                                             close);
     if (!repository || status != AVEN_DOWNLOAD_REPOSITORY_OK)
       return;
+    {
+      const std::lock_guard lock(mutex_);
+      opened_ = true;
+    }
 
     for (;;) {
       std::unique_lock lock(mutex_);
-      ready_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
-      if (pending_.empty())
-        return;
+      ready_.wait(lock, [this] {
+        return stopping_ || !pending_.empty() || history_query_;
+      });
+      if (pending_.empty()) {
+        if (stopping_)
+          return;
+        auto query = std::exchange(history_query_, std::nullopt);
+        lock.unlock();
+        VisitHistory(repository.get(), visit, std::move(*query));
+        continue;
+      }
       auto download = std::move(pending_.front());
       pending_.pop_front();
       lock.unlock();
@@ -267,6 +373,10 @@ class DownloadRepositoryWorker {
   std::mutex mutex_;
   std::condition_variable ready_;
   std::deque<CompletedDownload> pending_;
+  uint64_t history_serial_ = 0;
+  std::optional<DownloadHistoryQuery> history_query_;
+  std::optional<DownloadHistoryPage> history_page_;
+  bool opened_ = false;
   bool stopping_ = false;
   const std::filesystem::path root_, addon_;
   DownloadFileHandle thread_;

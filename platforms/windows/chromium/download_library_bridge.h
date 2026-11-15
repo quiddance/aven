@@ -1,0 +1,33 @@
+#ifndef AVEN_WINDOWS_CHROMIUM_DOWNLOAD_LIBRARY_BRIDGE_H_
+#define AVEN_WINDOWS_CHROMIUM_DOWNLOAD_LIBRARY_BRIDGE_H_
+
+#include <cstddef>
+
+namespace aven {
+
+enum class DownloadLibraryAction { kPrepare, kOpen, kClose, kSearch, kMore };
+using DownloadLibraryCallback = bool (*)(void*,
+                                         DownloadLibraryAction,
+                                         const wchar_t*);
+
+struct CompletedDownloadDisplay {
+  const wchar_t* name;
+  const wchar_t* host;
+  const wchar_t* date;
+};
+
+struct DownloadLibraryApi {
+  void (*bind)(void*, DownloadLibraryCallback);
+  void (*available)(bool);
+  bool (*open)();
+  void (*close)(bool focus_empty);
+  void (*update)(const CompletedDownloadDisplay*, size_t, const wchar_t*, bool);
+};
+
+using GetDownloadLibraryApi = const DownloadLibraryApi* (*)();
+inline constexpr char kGetDownloadLibraryApiSymbol[] =
+    "AvenGetDownloadLibraryApi1";
+
+}  // namespace aven
+
+#endif  // AVEN_WINDOWS_CHROMIUM_DOWNLOAD_LIBRARY_BRIDGE_H_
