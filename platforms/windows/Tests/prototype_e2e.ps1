@@ -24,6 +24,7 @@ param(
     [switch]$SplitCommandOnly,
     [switch]$SpaceEditorOnly,
     [switch]$SpaceEditorAutosaveOnly,
+    [switch]$TestSpaceBackdrop,
     [switch]$PrimaryPlacementOnly,
     [switch]$KeyboardFocusOnly,
     [switch]$HistoryShortcutsOnly,
@@ -53,6 +54,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($TestSpaceBackdrop -and !$SpaceEditorAutosaveOnly) {
+    throw '-TestSpaceBackdrop requires -SpaceEditorAutosaveOnly.'
+}
 if ($TestUnloadPageOrigin -and (!$PinnedReturnOnly -or $PinnedReturnRuntime -ne 'Current')) {
     throw '-TestUnloadPageOrigin requires -PinnedReturnOnly with the current components.'
 }
@@ -73,6 +77,7 @@ $report = [ordered]@{
     live_overlay_enabled = $TestLiveOverlay.IsPresent
     space_style_enabled = $TestSpaceStyle.IsPresent -or $SpaceEditorOnly.IsPresent -or $SpaceEditorAutosaveOnly.IsPresent
     space_autosave_enabled = $SpaceEditorAutosaveOnly.IsPresent
+    space_backdrop_enabled = $TestSpaceBackdrop.IsPresent
     primary_placement_enabled = $PrimaryPlacementOnly.IsPresent
     keyboard_focus_enabled = $KeyboardFocusOnly.IsPresent
     history_shortcuts_enabled = $HistoryShortcutsOnly.IsPresent
@@ -1497,6 +1502,12 @@ public sealed class AvenTestDesktop : IDisposable {
                 @{ id = $workSpace; name = 'Work'; symbol = 'briefcase.fill'; profileID = $work; tabs = @() }
             )
             selectedSpaceID = $personalSpace
+        }
+        if ($TestSpaceBackdrop) {
+            $seed.spaces[0].theme = @{
+                appearance='light'; opacity=1.0
+                gradient=@{ hue=0.45; spread=1.0/3.0; hasThirdColor=$true }
+            }
         }
         New-Item -ItemType Directory -Path $profile | Out-Null
         [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
@@ -4026,6 +4037,132 @@ public sealed class AvenTestDesktop : IDisposable {
         Wait-StorageMarker '/overlay-draft' 'retained during Space autosave'
         $renderer = @([AvenTestDesktop]::VisibleChromiumChildren($hwnd))[0]
         if (!$renderer) { throw 'The first Chromium renderer was not visible.' }
+        if ($TestSpaceBackdrop) {
+            $dpi = [AvenTestDesktop]::GetDpiForWindow($hwnd)
+            if ($dpi -ne 192) { throw "Expected the 192 DPI Space backdrop seat, got $dpi." }
+            $null = [Windows.UI.ViewManagement.AccessibilitySettings,Windows.UI.ViewManagement,ContentType=WindowsRuntime]
+            $contrast = (New-Object Windows.UI.ViewManagement.AccessibilitySettings).HighContrast
+            $bounds = $window.Current.BoundingRectangle
+            $toggleBounds = (Find-Named $window 'Hide Sidebar' $button).Current.BoundingRectangle
+            $pageBounds = [AvenTestDesktop]::WindowFrame($renderer)
+            $samples = [ordered]@{}
+            $report.space_backdrop = [ordered]@{ dpi=$dpi; high_contrast=$contrast; samples=$samples }
+            function Sample-SpaceBackdrop([string]$Name) {
+                if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -or
+                    $window.Current.BoundingRectangle -ne $bounds -or
+                    (Find-Named $window 'Hide Sidebar' $button).Current.BoundingRectangle -ne $toggleBounds -or
+                    ([AvenTestDesktop]::WindowFrame($renderer) -join ',') -cne ($pageBounds -join ',') -or
+                    !([AvenTestDesktop]::VisibleChromiumChildren($hwnd) -contains $renderer) -or
+                    $fixture.RequestCount('/overlay') -ne 1) {
+                    throw 'The exact foreground, page or title layout changed between backdrop samples.'
+                }
+                Capture-LiveOverlay $Name
+                $bitmap = [Drawing.Bitmap]::new((Join-Path $run "$Name.png"))
+                try {
+                    if ($bitmap.Width -ne [int]$bounds.Width -or $bitmap.Height -ne [int]$bounds.Height) {
+                        throw 'The owned backdrop capture was cropped.'
+                    }
+                    $result = [ordered]@{}
+                    $points = [ordered]@{
+                        top=@(0.07,0.25); middle=@(0.07,0.48); bottom=@(0.07,0.84); page=@(0.80,0.55)
+                    }
+                    foreach ($point in $points.GetEnumerator()) {
+                        $x = [int]($bitmap.Width * $point.Value[0])
+                        $y = [int]($bitmap.Height * $point.Value[1])
+                        if (![AvenTestDesktop]::OwnsPointerTarget([int]$bounds.Left + $x, [int]$bounds.Top + $y, $process.Id)) {
+                            throw 'Another window covers the owned backdrop sample.'
+                        }
+                        $pixel = $bitmap.GetPixel($x,$y)
+                        $result[$point.Name] = @([int]$pixel.R,[int]$pixel.G,[int]$pixel.B)
+                    }
+                    $samples[$Name] = $result
+                } finally { $bitmap.Dispose() }
+            }
+            Sample-SpaceBackdrop 'trio-initial'
+            Open-SpaceEditor 'Personal' | Out-Null
+            Invoke-AvenButton 'Theme'
+            Invoke-AvenButton 'Coast'
+            Wait-For 'saved two-color Space gradient' {
+                $theme = (Saved-Space).theme
+                $theme.gradient -and !$theme.gradient.hasThirdColor -and $theme.gradient.hue -eq 0.54 -and $theme.opacity -eq 1
+            } | Out-Null
+            Space-Key '{ESC}'
+            Wait-EditorClosed
+            Sample-SpaceBackdrop 'pair-after-trio'
+            Open-SpaceEditor 'Personal' | Out-Null
+            Invoke-AvenButton 'Theme'
+            Invoke-AvenButton 'Default'
+            Wait-For 'saved neutral Space backdrop' {
+                $saved = Saved-Space
+                !$saved.theme.gradient -and !$saved.themeColor -and $saved.theme.opacity -eq 1
+            } | Out-Null
+            Space-Key '{ESC}'
+            Wait-EditorClosed
+            Sample-SpaceBackdrop 'neutral-after-pair'
+            Open-SpaceEditor 'Personal' | Out-Null
+            Invoke-AvenButton 'Theme'
+            Invoke-AvenButton 'Aurora'
+            Wait-For 'saved Aurora gradient again' {
+                $theme = (Saved-Space).theme
+                $theme.gradient.hasThirdColor -and $theme.gradient.hue -eq 0.45 -and $theme.opacity -eq 1
+            } | Out-Null
+            Space-Key '{ESC}'
+            Wait-EditorClosed
+            Sample-SpaceBackdrop 'trio-restored'
+            $trio = $samples['trio-initial']
+            $pair = $samples['pair-after-trio']
+            $neutral = $samples['neutral-after-pair']
+            if ($contrast) {
+                foreach ($point in @('top','middle','bottom')) {
+                    if (($trio[$point] -join ',') -cne ($neutral[$point] -join ',') -or
+                        ($pair[$point] -join ',') -cne ($neutral[$point] -join ',')) {
+                        throw 'A Space color changed the opaque contrast palette.'
+                    }
+                }
+            } else {
+                # The bottom fade drops Aurora's blue channel along the washed sidebar.
+                # The old flattened brush is effectively constant down this strip.
+                if ($trio.top[2] -lt 231 -or
+                    $trio.middle[2] -ge $trio.top[2] - 5 -or
+                    $trio.bottom[2] -ge $trio.middle[2] - 9 -or
+                    $trio.bottom[2] -lt 195 -or $trio.bottom[2] -gt 234 -or
+                    [Math]::Abs($pair.top[2] - $pair.bottom[2]) -gt 12 -or
+                    ($neutral.bottom -join ',') -cne '255,255,255') {
+                    throw 'The independently fading Aurora color or its removal did not match the owned sidebar samples.'
+                }
+            }
+            foreach ($point in @('top','middle','bottom','page')) {
+                if (($trio[$point] -join ',') -cne ($samples['trio-restored'][$point] -join ',')) {
+                    throw 'Returning to the original gradient did not restore the same native paint.'
+                }
+            }
+            foreach ($frame in $samples.Values) {
+                if (($frame.page -join ',') -cne ($trio.page -join ',')) {
+                    throw 'Changing the Space backdrop altered the live Chromium page paint.'
+                }
+            }
+            $draft = Find-PageElement 'Draft' $edit
+            if (!$draft -or $draft.GetCurrentPattern($valuePattern).Current.Value -cne 'retained during Space autosave') {
+                throw 'Backdrop changes lost the live Chromium draft.'
+            }
+            $x = [int]($bounds.Left + $bounds.Width * 0.75)
+            $y = [int]($bounds.Top + $bounds.Height * 0.63)
+            if (![AvenTestDesktop]::ChromiumOwnsPointerTarget($hwnd, $x, $y)) {
+                throw 'The persistent backdrop intercepted the live page target.'
+            }
+            $count = $fixture.RequestCount('/overlay-page-pointer')
+            Move-Pointer $x $y
+            [AvenTestDesktop]::Click()
+            Wait-For 'trusted page pointer after backdrop changes' { $fixture.RequestCount('/overlay-page-pointer') -eq $count + 1 } | Out-Null
+            $report.checks.Add($(if ($contrast) { 'The contrast palette stayed constant in trio, pair and neutral modes.' }
+                else { 'Aurora uses a separate bottom fade, absent from pair and neutral modes, with stable native paint after restoration.' }))
+            $report.checks.Add('The native title control, window and Chromium bounds, page samples, one request, live draft and trusted pointer stayed intact.')
+            Request-WindowClose
+            Wait-ForExit 'Space backdrop browser'
+            $report.status = 'passed'
+            $exitCode = 0
+            return
+        }
         $field = Open-SpaceEditor 'Personal'
         if (Find-AvenElement 'Save' $button) { throw 'The editor remained in legacy explicit-Save mode.' }
         $before = [IO.File]::ReadAllText($workspacePath)

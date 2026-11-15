@@ -2,6 +2,7 @@
 #define AVEN_WINDOWS_WINUI_BROWSER_BACKGROUND_H_
 
 #include <algorithm>
+#include <array>
 #include <optional>
 #include <string_view>
 
@@ -45,6 +46,14 @@ inline Windows::UI::Color SpaceHue(double hue,
 
 class BrowserBackground {
  public:
+  void Attach(const Grid& root) {
+    bottom_.IsHitTestVisible(false);
+    bottom_.Visibility(Visibility::Collapsed);
+    Automation::AutomationProperties::SetAccessibilityView(
+        bottom_, Automation::Peers::AccessibilityView::Raw);
+    root.Children().Append(bottom_);
+  }
+
   template <class Host>
   void Install(const Host& window) {
     using Microsoft::UI::Composition::SystemBackdrops::DesktopAcrylicController;
@@ -105,29 +114,36 @@ class BrowserBackground {
                                    settings.AdvancedEffectsEnabled()
                                ? space_opacity_
                                : 1.0;
+    const auto alphas = appearance::SpaceBackdropAlphas(opacity);
+    LinearGradientBrush bottom_fade{nullptr};
     if (!high_contrast && gradient_count_ > 1) {
-      LinearGradientBrush gradient;
-      gradient.StartPoint({0, 0.4f});
-      gradient.EndPoint({1, 0.6f});
-      for (int index = 0; index < gradient_count_; ++index) {
-        GradientStop stop;
-        stop.Offset(static_cast<double>(index) / (gradient_count_ - 1));
-        const auto color = SpaceHue(
-            hues_[index], dark ? saturation_ : saturation_ * (0.59 / 0.70),
-            dark ? 0.78 : 0.99);
-        stop.Color(
-            Overlay(surface, opacity, color, 0.52 * (0.30 + 0.70 * opacity)));
-        gradient.GradientStops().Append(stop);
+      const auto colors = appearance::SpaceGradientColors(
+          hues_, saturation_, dark, gradient_count_ == 3);
+      root.Background(TwoColorGradient(
+          {0, static_cast<float>(appearance::kSpaceGradientStartY)},
+          {1, static_cast<float>(appearance::kSpaceGradientEndY)},
+          Overlay(surface, opacity, Color(colors.pair[0]), alphas.gradient),
+          Overlay(surface, opacity, Color(colors.pair[1]), alphas.gradient)));
+      if (colors.bottom) {
+        auto color = Color(*colors.bottom);
+        color.A = Byte(alphas.gradient);
+        auto clear = color;
+        clear.A = 0;
+        bottom_fade = TwoColorGradient(
+            {0.5f, 1},
+            {0.5f,
+             static_cast<float>(appearance::kSpaceGradientBottomFadeEndY)},
+            color, clear);
       }
-      root.Background(gradient);
     } else if (!high_contrast && tint_) {
-      const double amount = 0.12 * (0.30 + 0.70 * opacity) /
-                            appearance::kDefaultBackgroundOpacity;
-      root.Background(
-          SolidColorBrush(Overlay(surface, opacity, *tint_, amount)));
+      root.Background(SolidColorBrush(
+          Overlay(surface, opacity, *tint_, alphas.solid_tint)));
     } else {
       root.Background(Brush(surface, opacity));
     }
+    bottom_.Background(bottom_fade);
+    bottom_.Visibility(bottom_fade ? Visibility::Visible
+                                   : Visibility::Collapsed);
     sidebar.Background(
         high_contrast ? Brush(system)
                       : Brush(dark ? Windows::UI::Color{255, 0, 0, 0}
@@ -143,6 +159,24 @@ class BrowserBackground {
   Windows::UI::Color command_surface() const { return command_surface_; }
 
  private:
+  static LinearGradientBrush TwoColorGradient(Windows::Foundation::Point start,
+                                              Windows::Foundation::Point end,
+                                              Windows::UI::Color first,
+                                              Windows::UI::Color last) {
+    LinearGradientBrush gradient;
+    gradient.StartPoint(start);
+    gradient.EndPoint(end);
+    GradientStop start_stop;
+    start_stop.Offset(0);
+    start_stop.Color(first);
+    gradient.GradientStops().Append(start_stop);
+    GradientStop end_stop;
+    end_stop.Offset(1);
+    end_stop.Color(last);
+    gradient.GradientStops().Append(end_stop);
+    return gradient;
+  }
+
   static Windows::UI::Color Overlay(Windows::UI::Color background,
                                     double base_opacity,
                                     Windows::UI::Color foreground,
@@ -157,13 +191,14 @@ class BrowserBackground {
             component(background.B, foreground.B)};
   }
 
+  Border bottom_;
   SidebarStyle style_;
   Windows::UI::Color command_surface_{};
   Windows::UI::Color caption_foreground_{};
   SpaceAppearance style_appearance_ = SpaceAppearance::kAutomatic;
   std::optional<Windows::UI::Color> tint_;
   double space_opacity_ = appearance::kDefaultBackgroundOpacity;
-  double hues_[3]{};
+  std::array<double, 3> hues_{};
   int gradient_count_ = 0;
   double saturation_ = 0.0;
   bool acrylic_ = false;

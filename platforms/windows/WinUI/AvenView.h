@@ -220,6 +220,7 @@ class AvenView {
     Name(divider_, L"Sidebar resize divider");
     browsing_.Children().Append(divider_);
 
+    background_.Attach(root_);
     root_.Children().Append(browsing_);
     root_.Children().Append(title_bar_.Root());
     reopen_status_.Foreground(style.secondary());
