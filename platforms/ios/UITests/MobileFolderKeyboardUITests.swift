@@ -3,6 +3,99 @@ import XCTest
 
 final class MobileFolderKeyboardUITests: XCTestCase {
     @MainActor
+    func testNewFolderCancelReturnsToOriginalEditor() throws {
+        try verifyEditorReturn(create: false)
+    }
+
+    @MainActor
+    func testNewFolderCreateReturnsToOriginalEditor() throws {
+        try verifyEditorReturn(create: true)
+    }
+
+    @MainActor
+    func testNewFolderDoesNotRestoreAnEditorThePageReplaced() throws {
+        try verifyEditorReturn(create: false, movesFocus: true)
+    }
+
+    @MainActor
+    private func verifyEditorReturn(create: Bool, movesFocus: Bool = false) throws {
+        guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("Requires the iPadOS Browser menu.")
+        }
+        continueAfterFailure = false
+        var workspace = Workspace()
+        let path = movesFocus ? "keyboard-focus.html?during-find=move" : "keyboard-focus.html"
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/\(path)"))
+        let tab = AvenTab(url: url, title: "Keyboard fixture")
+        workspace.spaces[0].tabs = [tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
+        app.launch()
+
+        let window = app.windows.firstMatch
+        if ProcessInfo.processInfo.environment["AVEN_UI_TEST_COMPACT_WINDOW"] == "1" {
+            let address = app.buttons["browser-address"]
+            let before = window.frame
+            if address.frame.midY < before.midY {
+                window.coordinate(
+                    withNormalizedOffset: CGVector(dx: 1 - 12 / before.width, dy: 1 - 12 / before.height)
+                )
+                .press(
+                    forDuration: 0.3,
+                    thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.44, dy: 0.70)),
+                    withVelocity: .slow, thenHoldForDuration: 0.5)
+            }
+            XCTAssertLessThan(window.frame.width, 500)
+            XCTAssertGreaterThan(address.frame.midY, window.frame.midY)
+        }
+        let page = app.webViews.firstMatch
+        let note = page.textFields.firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 15))
+        note.tap()
+        note.typeText("before")
+        app.typeKey("7", modifierFlags: [])
+        XCTAssertEqual(note.value as? String, "before7")
+        app.typeKey(.leftArrow, modifierFlags: [])
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let browser = system.buttons["Browser"].firstMatch
+        print("Return to Folder editor window: \(window.frame)")
+        if !browser.isHittable {
+            let menuAnchor = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+            let globalTop = menuAnchor.withOffset(CGVector(dx: 0, dy: 1 - window.frame.minY))
+            globalTop.press(
+                forDuration: 0.02, thenDragTo: globalTop.withOffset(CGVector(dx: 0, dy: 110)),
+                withVelocity: .fast, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(browser.waitForExistence(timeout: 5))
+        browser.tap()
+        let folder = system.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Folder")).firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        folder.tap()
+
+        let name = app.textFields["workspace-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 6))
+        app.typeKey("9", modifierFlags: [])
+        XCTAssertEqual(name.value as? String, "9")
+        app.buttons[create ? "Create" : "Cancel"].tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 6))
+        if movesFocus {
+            XCTAssertTrue(page.staticTexts["Site focused second field"].waitForExistence(timeout: 6))
+            XCTAssertTrue(page.staticTexts["Second input focused"].exists)
+            app.typeKey("8", modifierFlags: [])
+            XCTAssertEqual(note.value as? String, "before7")
+            return
+        }
+        app.typeKey("8", modifierFlags: [])
+        XCTAssertEqual(note.value as? String, "before87")
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+        XCTAssertEqual(page.textFields.element(boundBy: 1).value as? String, "")
+    }
+
+    @MainActor
     func testNativeNewFolderMenuSupportsSaveRetryWithDisabledBinding() throws {
         guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else {
             throw XCTSkip("Requires the iPadOS Browser menu.")

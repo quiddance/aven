@@ -28,7 +28,7 @@
             package var isEnabled: Bool { isActive() }
         }
         private var findEditor: FindEditor?
-        private static let findEditorWorld = WKContentWorld.world(name: "Aven.FindEditor")
+        private static let editorWorld = WKContentWorld.world(name: "Aven.PageEditor")
 
         private final class FindEditor {
             let token = UUID().uuidString
@@ -75,6 +75,32 @@
             guard hasActiveWindow, commandOwner != nil else { return false }
             if Self.firstResponder(in: self) != nil { return true }
             return becomeFirstResponder() && Self.firstResponder(in: self) != nil
+        }
+
+        package typealias FinishPageEditor = @MainActor (Bool) -> Void
+
+        package func preparePageEditorForSheet(
+            _ ready: @escaping @MainActor (FinishPageEditor?) -> Void
+        ) {
+            guard traitCollection.userInterfaceIdiom == .pad, let window, hasActiveWindow,
+                !Self.hasMarkedText(in: self)
+            else {
+                ready(nil)
+                return
+            }
+            let token = UUID().uuidString
+            let finish: FinishPageEditor = { [weak self, weak window] restore in
+                guard let self else { return }
+                let responder = window.flatMap { Self.firstResponder(in: $0) }
+                let eligible =
+                    restore && window != nil && self.window === window && hasActiveWindow
+                    && !Self.hasMarkedText(in: self)
+                    && (!(responder is UITextInput) || responder?.isDescendant(of: self) == true)
+                finishPageEditor(token, restore: eligible)
+            }
+            capturePageEditor(token) { prepared in
+                ready(prepared ? finish : nil)
+            }
         }
 
         package func presentFindNavigator(whileCurrent stillCurrent: @escaping @MainActor () -> Bool) {
@@ -140,7 +166,20 @@
                 findInteraction.presentFindNavigator(showingReplace: false)
             }
 
-            // Wait briefly for the web process to record the active editor before UIKit moves keyboard focus.
+            capturePageEditor(editor.token, completion: present)
+        }
+
+        private func capturePageEditor(_ token: String, completion: @escaping @MainActor (Bool) -> Void) {
+            var pending: (@MainActor (Bool) -> Void)? = completion
+            let complete: @MainActor (Bool) -> Void = { [weak self] captured in
+                guard let completion = pending else {
+                    if captured { self?.finishPageEditor(token, restore: false) }
+                    return
+                }
+                pending = nil
+                completion(captured)
+            }
+            // Record the active editor before UIKit moves keyboard focus.
             callAsyncJavaScript(
                 """
                 const field = document.activeElement;
@@ -150,12 +189,12 @@
                     field.readOnly || field.disabled)
                     return false;
 
-                globalThis.avenFindEditor?.cleanup();
+                globalThis.avenPageEditor?.cleanup();
                 const events = new AbortController();
                 const cleanup = () => {
                     events.abort();
                     observer.disconnect();
-                    if (globalThis.avenFindEditor?.token === token) delete globalThis.avenFindEditor;
+                    if (globalThis.avenPageEditor?.token === token) delete globalThis.avenPageEditor;
                 };
                 const observer = new MutationObserver(cleanup);
                 observer.observe(field, {attributes: true});
@@ -165,39 +204,44 @@
                 for (const name of ["pointerdown", "beforeinput", "compositionstart", "pagehide"]) {
                     document.addEventListener(name, cleanup, options);
                 }
-                globalThis.avenFindEditor = {token, field: new WeakRef(field), cleanup};
+                globalThis.avenPageEditor = {token, field: new WeakRef(field), cleanup};
                 return true;
-                """, arguments: ["token": editor.token], in: nil, in: Self.findEditorWorld
+                """, arguments: ["token": token], in: nil, in: Self.editorWorld
             ) { result in
-                present((try? result.get()) as? Bool == true)
+                complete((try? result.get()) as? Bool == true)
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) {
-                present(false)
-            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) { complete(false) }
         }
 
         package func cancelFindEditor() {
             guard let editor = findEditor else { return }
             findEditor = nil
-            callAsyncJavaScript(
-                "if (globalThis.avenFindEditor?.token === token) globalThis.avenFindEditor.cleanup();",
-                arguments: ["token": editor.token], in: nil, in: Self.findEditorWorld, completionHandler: nil)
+            finishPageEditor(editor.token, restore: false)
         }
 
         private func restoreFindEditor(_ editor: FindEditor) {
+            finishPageEditor(editor.token, restore: true) { [weak self, weak editor] in
+                guard let editor, self?.findEditor === editor else { return }
+                self?.findEditor = nil
+            }
+        }
+
+        private func finishPageEditor(
+            _ token: String, restore: Bool, completion: (@MainActor () -> Void)? = nil
+        ) {
             callAsyncJavaScript(
                 """
-                const saved = globalThis.avenFindEditor;
-                if (saved?.token !== token) return false;
+                const saved = globalThis.avenPageEditor;
+                if (saved?.token !== token) return;
+                if (!restore) { saved.cleanup(); return; }
                 const field = saved.field.deref();
                 saved.cleanup();
                 if (document.visibilityState === "visible" && field?.isConnected &&
                     field === document.activeElement && !field.readOnly && !field.disabled)
                     field.focus({preventScroll: true});
-                """, arguments: ["token": editor.token], in: nil, in: Self.findEditorWorld
-            ) { [weak self, weak editor] _ in
-                guard let editor, self?.findEditor === editor else { return }
-                self?.findEditor = nil
+                """, arguments: ["token": token, "restore": restore], in: nil, in: Self.editorWorld
+            ) { _ in
+                completion?()
             }
         }
 

@@ -28,6 +28,7 @@
         @Environment(\.colorScheme) private var systemScheme
         @State private var windowSceneScheme: ColorScheme?
         @State private var workspacePanel: WorkspacePanel?
+        @State private var folderFocusReturn: FolderFocusReturn?
         @State private var spaceDraft = SpaceEditorDraft()
         @State private var drag = TouchTabDrag()
         @State private var footerSelection: UUID?
@@ -84,6 +85,11 @@
                 if case .manager = content { return true }
                 return false
             }
+        }
+
+        private struct FolderFocusReturn {
+            let id = UUID()
+            var finish: WebKitBrowserView.FinishPageEditor?
         }
 
         private struct ConnectionInspection: Identifiable {
@@ -190,6 +196,7 @@
                 .task(id: scenePhase) { await archiveInactiveTabs() }
                 .onDisappear {
                     toolbarFocus.finish()
+                    finishFolderFocus(restore: false)
                     store.stopWebInspection()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) {
@@ -201,7 +208,10 @@
                     if phase != .active, let request = store.webInspectionRequest {
                         store.resolveWebInspection(request, allow: false)
                     }
-                    if phase != .active { toolbarFocus.finish() }
+                    if phase != .active {
+                        toolbarFocus.finish()
+                        finishFolderFocus(restore: false)
+                    }
                     if phase == .background {
                         store.stopWebInspection()
                         recentTabs = RecentTabs()
@@ -219,7 +229,7 @@
                 .onChange(of: connectionDetails?.isCurrent(store.selectedPage)) { _, current in
                     if current == false { connectionDetails = nil }
                 }
-                .sheet(item: $workspacePanel) { panel in
+                .sheet(item: $workspacePanel, onDismiss: restoreFolderFocus) { panel in
                     workspacePanelView(panel)
                         .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel != nil))
                 }
@@ -919,7 +929,8 @@
             }
             return switch command {
             case .newTab, .openLocation, .sidebar, .downloads: true
-            case .newFolder: store.selectedPage?.view.findInteraction?.isFindNavigatorVisible != true
+            case .newFolder:
+                folderFocusReturn == nil && store.selectedPage?.view.findInteraction?.isFindNavigatorVisible != true
             case .focusBrowserToolbar:
                 UIDevice.current.userInterfaceIdiom == .pad && store.selectedPage != nil
                     && store.selectedPage?.view.findInteraction?.isFindNavigatorVisible != true
@@ -960,7 +971,7 @@
                 if canUseRecentTabShortcuts { recentTabs = RecentTabs() } else { library = nil }
             case .openRecentTab: selectRecentTab()
             case .newTab: present(.new)
-            case .newFolder: showWorkspacePanel(.form(.folder(store.space.id, nil)))
+            case .newFolder: showNewFolder()
             case .openLocation: present(.edit)
             case .closeTab: if let id = store.selectedTab?.id { store.close(id) }
             case .pinTab: if let id = store.selectedTab?.id { store.togglePin(id) }
@@ -1051,7 +1062,9 @@
         }
 
         private func findInSelectedPage() {
-            guard let page = store.selectedPage, let view = page.view as? WebKitBrowserView else { return }
+            guard folderFocusReturn == nil, workspacePanel == nil, let page = store.selectedPage,
+                let view = page.view as? WebKitBrowserView
+            else { return }
             if toolbarFocus.selection != nil { toolbarFocus.finish() }
             let revision = page.pageActionRevision
             view.presentFindNavigator(whileCurrent: { [weak store, weak page] in
@@ -1284,8 +1297,59 @@
             afterClosingSidebar { workspacePanel = WorkspacePanel(content, returnToManager: shouldReturn) }
         }
 
+        private func showNewFolder() {
+            guard folderFocusReturn == nil else { return }
+            let space = store.space.id
+            guard let page = store.selectedPage, let view = page.view as? WebKitBrowserView else {
+                showWorkspacePanel(.form(.folder(space, nil)))
+                return
+            }
+            view.cancelFindEditor()
+            let revision = page.pageActionRevision
+            let pending = FolderFocusReturn()
+            folderFocusReturn = pending
+            view.preparePageEditorForSheet { [weak store, weak page, weak view] finish in
+                guard folderFocusReturn?.id == pending.id else {
+                    finish?(false)
+                    return
+                }
+                guard let store, store.space.id == space, scenePhase == .active, !showsPresentation,
+                    view?.findInteraction?.isFindNavigatorVisible != true
+                else {
+                    folderFocusReturn = nil
+                    finish?(false)
+                    return
+                }
+                if let finish, let page, store.selectedPage === page, page.pageActionRevision == revision {
+                    folderFocusReturn?.finish = { [weak store, weak page] restore in
+                        guard restore, let page, store?.selectedPage === page, page.pageActionRevision == revision
+                        else {
+                            finish(false)
+                            return
+                        }
+                        finish(true)
+                    }
+                } else {
+                    folderFocusReturn = nil
+                    finish?(false)
+                }
+                showWorkspacePanel(.form(.folder(space, nil)))
+            }
+        }
+
         private func closeWorkspacePanel(_ panel: WorkspacePanel) {
             workspacePanel = panel.returnToManager ? WorkspacePanel(.manager) : nil
+        }
+
+        private func restoreFolderFocus() {
+            guard workspacePanel == nil, folderFocusReturn?.finish != nil else { return }
+            finishFolderFocus(restore: scenePhase == .active && !showsPresentation && privateIncomingPrompt == nil)
+        }
+
+        private func finishFolderFocus(restore: Bool) {
+            let finish = folderFocusReturn?.finish
+            folderFocusReturn = nil
+            finish?(restore)
         }
 
         private var content: some View {
