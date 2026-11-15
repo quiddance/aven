@@ -278,33 +278,30 @@
         private func tabRow(_ tab: AvenTab) -> some View {
             let selected = space.selectedTabID == tab.id
             return HStack(spacing: 0) {
-                Button {
-                    actions.selectTab(tab.id)
-                } label: {
-                    HStack(spacing: 10) {
-                        tabIcon(tab)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            .frame(width: 24)
-                        if tab.isAwayFromPinnedURL {
-                            Text("/").foregroundStyle(.tertiary).accessibilityHidden(true)
-                        }
-                        Text(tab.displayTitle)
-                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                            .truncationMode(typeSize.isAccessibilitySize ? .head : .tail)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
-                        Spacer(minLength: 0)
+                if #available(iOS 18, *) {
+                    Button {
+                        actions.selectTab(tab.id)
+                    } label: {
+                        tabSelectionLabel(tab)
                     }
-                    .padding(.leading, 12)
-                    .padding(.vertical, typeSize.isAccessibilitySize ? 6 : 0)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tab.displayTitle)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .contextMenu { tabMenu(tab) }
+                    .accessibilityActions { reorderActions(tab) }
+                } else {
+                    ZStack {
+                        tabSelectionLabel(tab)
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
+                        LegacyTabSelectionButton(
+                            tab: tab, selected: selected, displaysIcon: false,
+                            select: { actions.selectTab(tab.id) },
+                            moveUp: tabMove(tab, by: -1), moveDown: tabMove(tab, by: 1)
+                        )
+                    }
+                    .contextMenu { tabMenu(tab) }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tab.displayTitle)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .contextMenu { tabMenu(tab) }
-                .accessibilityActions { reorderActions(tab) }
                 dragGrip(tab.id, title: tab.displayTitle)
             }
             .modifier(SidebarTabSurface(selected: selected))
@@ -316,6 +313,27 @@
             .modifier(rowTarget(tab))
         }
 
+        private func tabSelectionLabel(_ tab: AvenTab) -> some View {
+            HStack(spacing: 10) {
+                tabIcon(tab)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .frame(width: 24)
+                if tab.isAwayFromPinnedURL {
+                    Text("/").foregroundStyle(.tertiary).accessibilityHidden(true)
+                }
+                Text(tab.displayTitle)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(typeSize.isAccessibilitySize ? .head : .tail)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 12)
+            .padding(.vertical, typeSize.isAccessibilitySize ? 6 : 0)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+
         private func splitRow(_ split: AvenSplit) -> some View {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
@@ -324,10 +342,11 @@
                             if #available(iOS 18, *) {
                                 splitPane(tab, in: split)
                             } else {
-                                LegacySplitPaneButton(
-                                    tab: tab, selected: space.selectedTabID == id,
+                                LegacyTabSelectionButton(
+                                    tab: tab, selected: space.selectedTabID == id, displaysIcon: true,
                                     select: { actions.selectTab(id) },
-                                    moveUp: splitMove(split, by: -1), moveDown: splitMove(split, by: 1)
+                                    moveUp: tabMove(self.tab(split.anchor), by: -1),
+                                    moveDown: tabMove(self.tab(split.anchor), by: 1)
                                 )
                                 .frame(maxWidth: .infinity, minHeight: 44)
                             }
@@ -367,11 +386,11 @@
             }
         }
 
-        private func splitMove(_ split: AvenSplit, by direction: Int) -> (() -> Void)? {
-            guard let anchor = tab(split.anchor),
-                let target = WorkspacePlacement.reorder(anchor, by: direction, in: space)
+        private func tabMove(_ tab: AvenTab?, by direction: Int) -> (() -> Void)? {
+            guard let tab,
+                let target = WorkspacePlacement.reorder(tab, by: direction, in: space)
             else { return nil }
-            return { store.placeTab(anchor.id, at: target) }
+            return { store.placeTab(tab.id, at: target) }
         }
 
         private func dragGrip(_ id: UUID, title: String) -> some View {
@@ -514,9 +533,10 @@
         private func tab(_ id: UUID) -> AvenTab? { space.tabs.first { $0.id == id } }
     }
 
-    private struct LegacySplitPaneButton: UIViewRepresentable {
+    private struct LegacyTabSelectionButton: UIViewRepresentable {
         let tab: AvenTab
         let selected: Bool
+        let displaysIcon: Bool
         let select: () -> Void
         let moveUp: (() -> Void)?
         let moveDown: (() -> Void)?
@@ -538,17 +558,19 @@
 
         func updateUIView(_ button: UIButton, context: Context) {
             context.coordinator.select = select
-            let favicon = tab.faviconData.flatMap { UIImage(data: $0) }?
-                .preparingThumbnail(of: CGSize(width: 24, height: 24))
-            let icon = favicon ?? UIImage(systemName: tab.pinned && !tab.isEssential ? "pin" : "globe")
-            button.tintColor = .secondaryLabel
-            button.setImage(tab.icon == nil ? icon : nil, for: .normal)
-            button.setTitle(tab.icon, for: .normal)
-            button.setTitleColor(.label, for: .normal)
+            if displaysIcon {
+                let favicon = tab.faviconData.flatMap { UIImage(data: $0) }?
+                    .preparingThumbnail(of: CGSize(width: 24, height: 24))
+                let icon = favicon ?? UIImage(systemName: tab.pinned && !tab.isEssential ? "pin" : "globe")
+                button.tintColor = .secondaryLabel
+                button.setImage(tab.icon == nil ? icon : nil, for: .normal)
+                button.setTitle(tab.icon, for: .normal)
+                button.setTitleColor(.label, for: .normal)
+                button.accessibilityIdentifier = "sidebar-split-pane-\(tab.id.uuidString)"
+                button.backgroundColor = selected ? UIColor.label.withAlphaComponent(0.16) : .clear
+            }
             button.accessibilityLabel = tab.displayTitle
-            button.accessibilityIdentifier = "sidebar-split-pane-\(tab.id.uuidString)"
             button.accessibilityTraits = selected ? [.button, .selected] : .button
-            button.backgroundColor = selected ? UIColor.label.withAlphaComponent(0.16) : .clear
             button.accessibilityCustomActions = [
                 moveUp.map { move in
                     UIAccessibilityCustomAction(name: "Move Up") { _ in

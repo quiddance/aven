@@ -289,6 +289,53 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testDockedSidebarSelectsTabsAndPinsWithoutLosingTheLiveForm() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires the docked iPad sidebar.")
+        var seed = Workspace()
+        let folder = AvenFolder(name: "Research")
+        let note = try transferTab("Inherited", stage: "write")
+        let other = try transferTab("Other Tab", stage: "start")
+        var loosePin = try transferTab("Loose Pin", stage: "start")
+        var child = try transferTab("Folder Child", stage: "start")
+        var sibling = try transferTab("Folder Sibling", stage: "start")
+        loosePin.pinned = true
+        child.pinned = true
+        child.folderID = folder.id
+        sibling.pinned = true
+        sibling.folderID = folder.id
+        seed.spaces[0].folders = [folder]
+        seed.spaces[0].tabs = [loosePin, child, sibling, note, other]
+        seed.spaces[0].selectedTabID = note.id
+        let app = launch(seed)
+        let text = "Keep the sidebar form"
+        let document = openLiveNote("Inherited", text: text, in: app)
+        app.webViews.textFields["Live note"].coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.5)).tap()
+        showSidebar(app)
+        try XCTSkipIf(app.buttons["Close Sidebar"].isHittable, "Requires a regular-width iPad window.")
+        for title in ["Other Tab Start", "Loose Pin Start", "Folder Child Start"] {
+            let row = app.buttons[title]
+            XCTAssertTrue(row.isHittable)
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(waitUntil { row.isSelected }, "Select \(title)")
+            XCTAssertTrue(app.webViews.staticTexts[title].waitForExistence(timeout: 8))
+        }
+
+        let selected = app.buttons["Folder Child Start"]
+        let siblingRow = app.buttons["Folder Sibling Start"]
+        selected.press(forDuration: 0.9)
+        tap("Move Down", in: app)
+        XCTAssertTrue(waitUntil { selected.frame.midY > siblingRow.frame.midY })
+        XCTAssertTrue(selected.isSelected)
+        dragWorkspaceRow("Folder Sibling Start", to: selected, y: 0.9, in: app)
+        XCTAssertTrue(waitUntil { siblingRow.frame.midY > selected.frame.midY })
+        XCTAssertTrue(selected.isSelected)
+
+        tap("Inherited Note", in: app)
+        verifyLiveNote("Inherited", original: document, text: text, in: app)
+        XCTAssertTrue(app.buttons["Inherited Note"].isSelected)
+    }
+
+    @MainActor
     func testSpaceProfileChangePreservesExplicitLiveTabAndReopensOnlyInheritedTab() throws {
         var seed = Workspace()
         let original = seed.profiles[0].id
