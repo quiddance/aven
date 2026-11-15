@@ -173,6 +173,44 @@
             }
         }
 
+        private var usesSystemClose: Bool {
+            if #available(iOS 26, *) { return traitCollection.userInterfaceIdiom == .pad }
+            return false
+        }
+
+        private var canCloseSelectedTab: Bool {
+            hasActiveWindow && commandOwner != nil && browserCommand != nil
+                && shortcuts.contains { $0.command == .closeTab }
+        }
+
+        override public func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            if #available(iOS 26, *), usesSystemClose,
+                action == #selector(UIResponderStandardEditActions.performClose(_:))
+            {
+                return canCloseSelectedTab
+            }
+            return super.canPerformAction(action, withSender: sender)
+        }
+
+        override public func validate(_ command: UICommand) {
+            super.validate(command)
+            if #available(iOS 26, *), usesSystemClose, canCloseSelectedTab,
+                command.action == #selector(UIResponderStandardEditActions.performClose(_:))
+            {
+                command.title = "Close Tab"
+            }
+        }
+
+        @available(iOS 26, *)
+        override public func performClose(_ sender: Any?) {
+            guard usesSystemClose else {
+                super.performClose(sender)
+                return
+            }
+            guard canCloseSelectedTab else { return }
+            browserCommand?(.closeTab)
+        }
+
         override public var keyCommands: [UIKeyCommand]? {
             guard commandOwner != nil, browserCommand != nil, window?.isKeyWindow == true else {
                 return super.keyCommands

@@ -66,6 +66,137 @@ final class MobileBrowserMenuUITests: XCTestCase {
     }
 
     @MainActor
+    func testNativePerformCloseTargetsOnlyFocusedTab() throws {
+        let (app, firstNote, _) = try launchCloseFixture()
+        try fileCommand("Close Tab", in: app).tap()
+        XCTAssertTrue(firstNote.waitForExistence(timeout: 5))
+        XCTAssertEqual(firstNote.value as? String, "keep me")
+        XCTAssertFalse(app.buttons["Second page"].exists)
+        XCTAssertTrue(app.buttons["browser-address"].exists)
+    }
+
+    @MainActor
+    func testNativePerformCloseUsesPinResetConfirmation() throws {
+        let (app, firstNote, secondNote) = try launchCloseFixture(pin: true)
+        try fileCommand("Close Tab", in: app).tap()
+        let reset = app.alerts["Reset Pin?"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        reset.buttons["Cancel"].tap()
+        XCTAssertTrue(secondNote.waitForExistence(timeout: 5))
+        XCTAssertEqual(secondNote.value as? String, "close this tab")
+        secondNote.tap()
+        try fileCommand("Close Tab", in: app).tap()
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        reset.buttons["Reset Pin"].tap()
+        XCTAssertTrue(secondNote.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Second page"].exists, "Reset retains the unloaded pin.")
+        app.buttons["Keyboard fixture"].tap()
+        XCTAssertTrue(firstNote.waitForExistence(timeout: 6))
+        XCTAssertEqual(firstNote.value as? String, "keep me")
+    }
+
+    @MainActor
+    func testNativeWindowControlsRemainAvailableWithoutSelectedPage() throws {
+        try requireNativeIPadMenu()
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launch()
+        XCTAssertTrue(app.buttons["browser-address"].waitForExistence(timeout: 8))
+        let system = try openFileMenu(in: app)
+        let closeTab = system.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Close Tab"))
+        XCTAssertFalse(closeTab.firstMatch.exists)
+        XCTAssertTrue(system.buttons["Window Controls"].firstMatch.isEnabled)
+    }
+
+    @MainActor
+    func testNativeAddressSheetKeepsFocusedTabFromClosing() throws {
+        let (app, _, secondNote) = try launchCloseFixture()
+        app.buttons["browser-address"].tap()
+        let address = app.textFields["address-input"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        let original = try XCTUnwrap(address.value as? String)
+        address.typeKey("x", modifierFlags: [])
+        XCTAssertEqual(address.value as? String, original + "x")
+
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        revealMenu(in: app)
+        let file = system.buttons["File"].firstMatch
+        if file.waitForExistence(timeout: 3), file.isHittable {
+            file.tap()
+            XCTAssertFalse(
+                system.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Close Tab")).firstMatch.exists)
+            file.tap()
+        }
+        XCTAssertTrue(address.exists)
+        XCTAssertEqual(address.value as? String, original + "x")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(secondNote.waitForExistence(timeout: 5))
+        XCTAssertEqual(secondNote.value as? String, "close this tab")
+    }
+
+    @MainActor
+    private func requireNativeIPadMenu() throws {
+        guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("Requires the native iPadOS 26 File menu.")
+        }
+    }
+
+    @MainActor
+    private func launchCloseFixture(pin: Bool = false) throws -> (XCUIApplication, XCUIElement, XCUIElement) {
+        try requireNativeIPadMenu()
+        continueAfterFailure = false
+        var workspace = Workspace()
+        let first = AvenTab(
+            url: try XCTUnwrap(URL(string: "http://127.0.0.1:8769/keyboard-focus.html")),
+            title: "Keyboard fixture")
+        let second = AvenTab(
+            url: try XCTUnwrap(URL(string: "http://127.0.0.1:8769/second.html")),
+            title: "Second page", pinned: pin)
+        workspace.spaces[0].tabs = [first, second]
+        workspace.spaces[0].selectedTabID = first.id
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
+        app.launch()
+        let firstNote = app.webViews.textFields["Page Note"].firstMatch
+        XCTAssertTrue(firstNote.waitForExistence(timeout: 40))
+        firstNote.tap()
+        firstNote.typeText("keep me")
+        app.buttons["Second page"].tap()
+        let secondNote = app.webViews.textFields["Second pane note"].firstMatch
+        XCTAssertTrue(secondNote.waitForExistence(timeout: 8))
+        secondNote.tap()
+        secondNote.typeText("close this tab")
+        return (app, firstNote, secondNote)
+    }
+
+    @MainActor
+    private func openFileMenu(in app: XCUIApplication) throws -> XCUIApplication {
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        revealMenu(in: app)
+        let file = system.buttons["File"].firstMatch
+        try XCTSkipUnless(
+            file.waitForExistence(timeout: 3),
+            "Run on an iPad with Windowed Apps or Stage Manager and the browser filling the display."
+        )
+        file.tap()
+        let hierarchy = XCTAttachment(string: system.debugDescription)
+        hierarchy.name = "Native File menu"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+        return system
+    }
+
+    @MainActor
+    private func fileCommand(_ name: String, in app: XCUIApplication) throws -> XCUIElement {
+        let system = try openFileMenu(in: app)
+        let command = system.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(command.waitForExistence(timeout: 4))
+        XCTAssertTrue(command.isEnabled)
+        return command
+    }
+
+    @MainActor
     func testNativeBrowserMenuRespectsPageAndAddressEditor() throws {
         guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else {
             throw XCTSkip("Requires the native iPadOS 26 menu bar.")
