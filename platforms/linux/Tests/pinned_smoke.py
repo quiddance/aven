@@ -240,6 +240,7 @@ def browser_driver():
     class PinnedDriver(Driver):
         browser_start = None
         executable_stat = None
+        force_high_contrast = False
 
         def field_focused(self, field):
             return field.get_state_set().contains(Atspi.StateType.FOCUSED)
@@ -275,6 +276,7 @@ def browser_driver():
                     "--force-renderer-accessibility",
                     "--enable-logging=stderr",
                     "--lang=en-US",
+                    *(["--force-high-contrast"] if self.force_high_contrast else []),
                     f"--user-data-dir={self.data}",
                 ],
                 check=True,

@@ -202,9 +202,22 @@ class SpaceBackground final : public views::Background {
     const auto* palette = view->GetColorProvider();
     const SkColor native = palette->GetColor(ui::kColorWindowBackground);
     if (KeepNativeBackdrop(view)) {
-      canvas->FillRect(view->GetLocalBounds(), native);
+      canvas->FillRect(view->GetLocalBounds(),
+                       SkColorSetA(native, SK_AlphaOPAQUE));
       return;
     }
+    const auto* widget = view->GetWidget();
+    const bool reduce_transparency =
+        widget && widget->GetNativeTheme()->prefers_reduced_transparency();
+    const double opacity =
+        reduce_transparency ? 1 : std::clamp(style_.opacity, 0.0, 1.0);
+    const bool translucent = widget &&
+                             views::Widget::IsWindowCompositingSupported() &&
+                             widget->ShouldWindowContentsBeTransparent();
+    const SkAlpha base_alpha =
+        translucent
+            ? static_cast<SkAlpha>(std::lround(opacity * SK_AlphaOPAQUE))
+            : SK_AlphaOPAQUE;
     const bool native_dark = SkColorGetR(native) < 128;
     const bool dark = style_.dark.value_or(native_dark);
     const SkColor base =
@@ -217,7 +230,7 @@ class SpaceBackground final : public views::Background {
                   style_.gradient->third))
             : std::nullopt;
     PaintSpaceBackdrop(canvas, view->GetLocalBounds(), base, tint_, colors,
-                       appearance::SpaceBackdropAlphas(style_.opacity));
+                       appearance::SpaceBackdropAlphas(opacity), base_alpha);
   }
 
   void OnViewThemeChanged(views::View* view) override {
@@ -588,6 +601,9 @@ class LinuxWindow final : public Desktop,
                               appearance::kInitialWindowHeight);
     params.delegate = &delegate_;
     params.remove_standard_frame = true;
+    if (views::Widget::IsWindowCompositingSupported() &&
+        GetActiveSpaceBackdrop())
+      params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
     widget_->Init(std::move(params));
     widget_->AddObserver(this);
     auto* native = widget_->GetNativeWindow();

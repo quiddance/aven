@@ -30,10 +30,11 @@ inline void PaintSpaceBackdrop(
     SkColor base,
     std::optional<SkColor> tint,
     const std::optional<desktop::appearance::BackdropGradientColors>& gradient,
-    desktop::appearance::BackdropAlphas alphas) {
+    desktop::appearance::BackdropAlphas alphas,
+    SkAlpha base_alpha = SK_AlphaOPAQUE) {
   if (bounds.IsEmpty())
     return;
-  canvas->FillRect(bounds, SkColorSetA(base, 255));
+  canvas->FillRect(bounds, SkColorSetA(base, base_alpha));
   if (!gradient) {
     if (tint) {
       canvas->FillRect(
