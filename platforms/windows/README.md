@@ -154,19 +154,31 @@ architectures. The runner also preserves the Chromium log when available.
   that the editor retains the opacity draft and the page stays live, and
   retries the save. Focus must return to the same Space heading. Relaunch
   verifies the saved style and inherited opacity in the same profile.
+- `-PinnedPrimaryPlacement` runs separately with the linked WinUI and Swift
+  placement exports. It gives Personal a separate loopback origin so the
+  hidden page's unload veto is distinguishable from Work's approval. It
+  records the first observed visible primary frame before fixture activation,
+  then checks that physical caption movement and border resizing save their
+  exact completed frames. The late veto must keep the previous saved frame,
+  the newer normal bounds, and both drafts. Approved quit while maximized
+  must save those normal bounds for relaunch. A final launch with Restore
+  Session off checks the native default frame and preserves the seed on exit.
 - `-BeforeUnloadPageOrigin` gives the Personal fixture a separate loopback
   port. The default and sidebar runs verify that each unload prompt shows the
   committed page's origin. The Return and Space Editor modes still exercise
   Work on one origin when this switch is enabled.
 - `-SelfTest -Python $python` checks the Windows input helper, PE parser,
   Workspace seed and loopback reporting for the selected mode without
-  launching Chromium. All sixteen setup combinations passed on Windows 11
+  launching Chromium. All seventeen setup combinations passed on Windows 11
   ARM64. Default, sidebar, Return, Space Editor, and the four combinations
   of optional preferences checks each ran with and without
-  `-BeforeUnloadPageOrigin`.
+  `-BeforeUnloadPageOrigin`. Primary placement uses the distinct-origin
+  setup only.
   A disposable Win32 window also passed the mouse ownership and button
-  release checks. Live paint, input, focus, navigation, unload and editor
-  persistence still need the linked Chromium run.
+  release checks. A standalone WinUI primary at 192 DPI passed the placement
+  helper's physical caption move and corner resize. Live page paint, input,
+  focus, navigation, unload, and editor and placement persistence still need
+  the linked Chromium run.
   [Native architecture API](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2)
 
 Windows 10 1809 x64 (build 17763) is the intended minimum, and the earliest

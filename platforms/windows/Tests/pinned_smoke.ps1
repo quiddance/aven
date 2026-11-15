@@ -10,7 +10,8 @@ param(
     [switch]$PinnedSidebarPreferences,
     [switch]$TestRendererSidebarShortcut,
     [switch]$TestSidebarPointer,
-    [switch]$PinnedSpaceEditor
+    [switch]$PinnedSpaceEditor,
+    [switch]$PinnedPrimaryPlacement
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +21,12 @@ if ($TestRendererSidebarShortcut -and !$PinnedSidebarPreferences) { throw 'The r
 if ($TestSidebarPointer -and !$PinnedSidebarPreferences) { throw 'The sidebar pointer check requires -PinnedSidebarPreferences.' }
 if ($PinnedSpaceEditor -and ($PinnedSidebar -or $PinnedReturn -or $PinnedSidebarPreferences)) {
     throw 'Run the Space editor check in a separate invocation.'
+}
+if ($PinnedPrimaryPlacement) {
+    if ($PinnedSidebar -or $PinnedReturn -or $PinnedSidebarPreferences -or $PinnedSpaceEditor) {
+        throw 'Run the primary placement check in a separate invocation.'
+    }
+    $BeforeUnloadPageOrigin = $true
 }
 $fixtureModule = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\linux\Tests\pinned_smoke.py')).ProviderPath
 if (!$SelfTest) {
@@ -46,6 +53,9 @@ if ($PinnedSidebarPreferences) { $report.pinned_sidebar_preferences_requested = 
 if ($TestRendererSidebarShortcut) { $report.renderer_sidebar_shortcut_requested = $true }
 if ($TestSidebarPointer) { $report.sidebar_pointer_requested = $true }
 if ($PinnedSpaceEditor) { $report.pinned_space_editor_requested = $true }
+if ($PinnedPrimaryPlacement) {
+    $report.pinned_primary_placement = [ordered]@{ openings = [Collections.Generic.List[object]]::new() }
+}
 $browser = $fixture = $window = $null
 $browserModules = @('chrome.dll', 'AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')
 
@@ -250,7 +260,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class AvenPinnedInput {
-    private static bool sidebarDragHeld;
+    private static bool dragHeld;
     [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool IsWow64Process2(IntPtr process, out ushort processMachine, out ushort nativeMachine);
@@ -275,9 +285,24 @@ public static class AvenPinnedInput {
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr window, EnumWindow callback, IntPtr value);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, IntPtr value);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point point, uint flags);
+    [DllImport("user32.dll", ExactSpelling = true)] private static extern bool GetMonitorInfoW(IntPtr monitor, ref MonitorInfo info);
+    [DllImport("user32.dll")] private static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")] private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool AreDpiAwarenessContextsEqual(IntPtr first, IntPtr second);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after,
+        int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll", ExactSpelling = true)] private static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message,
+        IntPtr first, IntPtr second, uint flags, uint timeout, out IntPtr result);
     private delegate bool EnumWindow(IntPtr window, IntPtr value);
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo { public int Size; public NativeRect Bounds, Work; public uint Flags; }
     [StructLayout(LayoutKind.Sequential)]
     private struct GuiThreadInfo {
         public uint Size, Flags;
@@ -498,25 +523,133 @@ public static class AvenPinnedInput {
     public static void BeginSidebarDrag(IntPtr owner, int pid, IntPtr island, int x, int y) {
         RequireIdleMouse();
         Point cursor;
-        if (sidebarDragHeld || island == IntPtr.Zero || IslandHit(owner, pid, x, y) != island || !GetPhysicalCursorPos(out cursor) ||
+        if (dragHeld || island == IntPtr.Zero || IslandHit(owner, pid, x, y) != island || !GetPhysicalCursorPos(out cursor) ||
             cursor.X != x || cursor.Y != y)
             throw new InvalidOperationException("The exact WinUI divider lost its pointer target before press.");
-        sidebarDragHeld = SendInput(1, new[] { Mouse(2) }, Marshal.SizeOf(typeof(NativeInput))) == 1;
-        if (!sidebarDragHeld)
-            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        HoldOwnedDrag();
     }
-    public static void ReleaseSidebarDrag() {
-        if (!sidebarDragHeld) return;
+    private static void HoldOwnedDrag() {
+        dragHeld = SendInput(1, new[] { Mouse(2) }, Marshal.SizeOf(typeof(NativeInput))) == 1;
+        if (!dragHeld) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+    public static void ReleaseOwnedDrag() {
+        if (!dragHeld) return;
         var release = new[] { Mouse(4) };
         int size = Marshal.SizeOf(typeof(NativeInput));
         if (SendInput(1, release, size) != 1 && SendInput(1, release, size) != 1)
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-        sidebarDragHeld = false;
+        dragHeld = false;
     }
+    public static void ReleaseSidebarDrag() { ReleaseOwnedDrag(); }
     public static void MoveSidebarDrag(IntPtr owner, int pid, int x, int y) {
-        if (!sidebarDragHeld || (GetAsyncKeyState(1) & 0x8000) == 0)
+        if (!dragHeld || (GetAsyncKeyState(1) & 0x8000) == 0)
             throw new InvalidOperationException("The fixture's divider drag lost its held button.");
         MovePointer(owner, pid, x, y, false);
+    }
+
+    private static bool IsPrimaryIsland(IntPtr owner, int pid) {
+        return owner != IntPtr.Zero && Owner(owner) == pid && GetAncestor(owner, 2) == owner &&
+            ClassName(owner) == "AvenPrimaryIslandWindow" && IsWindowVisible(owner);
+    }
+    public static IntPtr VisiblePrimary(int pid) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr candidate, IntPtr unused) {
+            if (!IsPrimaryIsland(candidate, pid)) return true;
+            found = candidate;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+    private static IntPtr UsePhysicalCoordinates() {
+        IntPtr saved = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        if (saved == IntPtr.Zero) throw new InvalidOperationException("Cannot use physical placement coordinates.");
+        return saved;
+    }
+    public static Rectangle PrimaryFrame(IntPtr owner, int pid) {
+        IntPtr saved = UsePhysicalCoordinates();
+        try {
+            NativeRect rect;
+            if (IsPrimaryIsland(owner, pid) && GetWindowRect(owner, out rect) &&
+                rect.Left < rect.Right && rect.Top < rect.Bottom)
+                return Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+            return Rectangle.Empty;
+        } finally { SetThreadDpiAwarenessContext(saved); }
+    }
+    public static Rectangle WorkArea(IntPtr owner) {
+        IntPtr saved = UsePhysicalCoordinates();
+        try {
+            IntPtr monitor = owner == IntPtr.Zero ? MonitorFromPoint(Point.Empty, 1) : MonitorFromWindow(owner, 0);
+            var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+            if (monitor == IntPtr.Zero || !GetMonitorInfoW(monitor, ref info))
+                throw new InvalidOperationException("Cannot read the fixture monitor work area.");
+            return Rectangle.FromLTRB(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom);
+        } finally { SetThreadDpiAwarenessContext(saved); }
+    }
+    public static uint PrimaryMonitorDpi() {
+        IntPtr saved = UsePhysicalCoordinates();
+        try { return GetDpiForSystem(); }
+        finally { SetThreadDpiAwarenessContext(saved); }
+    }
+    public static bool PrimaryIsPerMonitorV2(IntPtr owner) {
+        return AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(owner), new IntPtr(-4));
+    }
+    private static bool OwnsNormalPrimary(IntPtr owner, int pid) {
+        return IsPrimaryIsland(owner, pid) && GetForegroundWindow() == owner &&
+            IsWindowEnabled(owner) && !IsZoomed(owner) && !IsIconic(owner);
+    }
+    public static int PrimaryHit(IntPtr owner, int pid, int x, int y) {
+        if (!OwnsNormalPrimary(owner, pid) || x < short.MinValue || x > short.MaxValue ||
+            y < short.MinValue || y > short.MaxValue)
+            return 0;
+        IntPtr point = new IntPtr(unchecked((int)(((uint)y << 16) | ((uint)x & 0xffff))));
+        IntPtr result;
+        IntPtr saved = UsePhysicalCoordinates();
+        try {
+            if (OwnedHit(owner, pid, x, y, false) == IntPtr.Zero) return 0;
+            return SendMessageTimeoutW(owner, 0x0084, IntPtr.Zero, point, 2, 200, out result) != IntPtr.Zero
+                ? result.ToInt32() : 0;
+        } finally { SetThreadDpiAwarenessContext(saved); }
+    }
+    public static void BeginPlacementDrag(IntPtr owner, int pid, int x, int y, int hit) {
+        RequireIdleMouse();
+        if (dragHeld || (hit != 2 && hit != 17) || PrimaryHit(owner, pid, x, y) != hit)
+            throw new InvalidOperationException("The primary lost the exact caption or resize target.");
+        IntPtr saved = UsePhysicalCoordinates();
+        try {
+            MovePointer(owner, pid, x, y, false);
+            if (PrimaryHit(owner, pid, x, y) != hit || !OwnsNormalPrimary(owner, pid))
+                throw new InvalidOperationException("The primary nonclient target changed before press.");
+            HoldOwnedDrag();
+        } finally { SetThreadDpiAwarenessContext(saved); }
+    }
+    public static bool PrimaryMoving(IntPtr owner, int pid) {
+        int actual;
+        uint thread = GetWindowThreadProcessId(owner, out actual);
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        return thread != 0 && actual == pid && GetGUIThreadInfo(thread, ref info) && info.MoveSize == owner;
+    }
+    public static void MovePlacementDrag(IntPtr owner, int pid, int x, int y) {
+        Point cursor;
+        IntPtr saved = UsePhysicalCoordinates();
+        try {
+            if (!dragHeld || (GetAsyncKeyState(1) & 0x8000) == 0 || !OwnsNormalPrimary(owner, pid) ||
+                !PrimaryMoving(owner, pid) || !WorkArea(owner).Contains(x, y) ||
+                !SetPhysicalCursorPos(x, y) || !GetPhysicalCursorPos(out cursor) || cursor.X != x || cursor.Y != y ||
+                !OwnsNormalPrimary(owner, pid) || !PrimaryMoving(owner, pid)) {
+                throw new InvalidOperationException("The exact primary no longer owns the move or resize loop.");
+            }
+        } finally { SetThreadDpiAwarenessContext(saved); }
+    }
+    public static bool SetNormalPrimaryFrame(IntPtr owner, int pid, Rectangle frame) {
+        IntPtr saved = UsePhysicalCoordinates();
+        try {
+            return OwnsNormalPrimary(owner, pid) && !PrimaryMoving(owner, pid) && WorkArea(owner).Contains(frame) &&
+                SetWindowPos(owner, IntPtr.Zero, frame.X, frame.Y, frame.Width, frame.Height, 0x14);
+        } finally { SetThreadDpiAwarenessContext(saved); }
+    }
+    public static bool MaximizePrimary(IntPtr owner, int pid) {
+        return OwnsNormalPrimary(owner, pid) && !PrimaryMoving(owner, pid) &&
+            PostMessage(owner, 0x0112, new IntPtr(0xF030), IntPtr.Zero);
     }
 }
 '@
@@ -733,7 +866,12 @@ public static class AvenPinnedInput {
         $options = @('--aven-desktop', '--aven-winui-island', '--aven-desktop-swift', '--force-renderer-accessibility',
             '--enable-logging', '--lang=en-US', ('--user-data-dir="' + $data + '"'),
             ('--log-file="' + (Join-Path $temp 'chrome_debug.log') + '"'))
+        if ($PinnedPrimaryPlacement) { $startup = [Diagnostics.Stopwatch]::StartNew() }
         $script:browser = Start-Process -FilePath $exe -ArgumentList $options -WorkingDirectory $stage -PassThru
+        if ($PinnedPrimaryPlacement) {
+            $opening = Observe-PrimaryPlacement $startup
+            $report.pinned_primary_placement.openings.Add($opening)
+        }
         $root = [Windows.Automation.AutomationElement]::RootElement
         $script:window = Wait-For 'the visible pinned WinUI Island' {
             if ($script:browser.HasExited) { throw "Pinned Chromium exited ($($script:browser.ExitCode))." }
@@ -748,6 +886,9 @@ public static class AvenPinnedInput {
         }
         $null = Browser-Identity
         $hwnd = [IntPtr]$script:window.Current.NativeWindowHandle
+        if ($PinnedPrimaryPlacement -and $opening.hwnd -ne $hwnd.ToInt64()) {
+            throw 'The first observed primary window did not become the verified fixture owner.'
+        }
         $report.primary_window_class = [AvenPinnedInput]::ClassName($hwnd)
         [AvenPinnedInput]::SetForegroundWindow($hwnd) | Out-Null
         Wait-For 'foreground fixture browser' {
@@ -929,6 +1070,136 @@ public static class AvenPinnedInput {
             try { $content = $reader.ReadToEnd() } finally { $reader.Dispose() }
         } finally { $stream.Dispose() }
         $content | ConvertFrom-Json
+    }
+
+    function Observe-PrimaryPlacement([Diagnostics.Stopwatch]$Startup) {
+        do {
+            if ($script:browser.HasExited) { throw "Pinned Chromium exited ($($script:browser.ExitCode))." }
+            $pidOfBrowser = $script:browser.Id
+            $handle = [AvenPinnedInput]::VisiblePrimary($pidOfBrowser)
+            if ($handle -ne [IntPtr]::Zero) {
+                $frame = [AvenPinnedInput]::PrimaryFrame($handle, $pidOfBrowser)
+                if (!$frame.IsEmpty) {
+                    $elapsed = $Startup.Elapsed.TotalMilliseconds
+                    $dpi = [AvenPinnedInput]::GetDpiForWindow($handle)
+                    if (!$dpi -or ![AvenPinnedInput]::PrimaryIsPerMonitorV2($handle)) {
+                        throw 'The visible pinned primary must use Per Monitor V2 coordinates.'
+                    }
+                    return [pscustomobject]@{ hwnd = $handle.ToInt64(); pid = $pidOfBrowser; frame = $frame;
+                        first_observed_visible_ms = $elapsed; dpi = $dpi; per_monitor_v2 = $true;
+                        work_area = [AvenPinnedInput]::WorkArea($handle) }
+                }
+            }
+            Start-Sleep -Milliseconds 10
+        } while ($Startup.Elapsed.TotalSeconds -lt 15)
+        throw 'The fixture did not expose a visible native primary frame.'
+    }
+
+    function Placement-SeedFrame([Drawing.Rectangle]$Area, [int]$Dpi) {
+        $width = [Math]::Max([Math]::Ceiling(560 * $Dpi / 96), [Math]::Floor($Area.Width * 0.56))
+        $height = [Math]::Max([Math]::Ceiling(520 * $Dpi / 96), [Math]::Floor($Area.Height * 0.56))
+        $frame = [Drawing.Rectangle]::new(($Area.X + 32), ($Area.Y + 36), $width, $height)
+        $clearance = [Drawing.Rectangle]::new($frame.X, $frame.Y, ($frame.Width + 240), ($frame.Height + 200))
+        if (!$Dpi -or !$Area.Contains($clearance)) { throw 'The fixture work area lacks room for safe native movement and resizing.' }
+        $frame
+    }
+
+    function Placement-DefaultFrame([Drawing.Rectangle]$Area, [int]$Dpi) {
+        # Match OpenBrowserIsland's positive MulDiv rounding and integer centering.
+        $width = [Math]::Min($Area.Width, [Math]::Floor(1240 * $Dpi / 96 + 0.5))
+        $height = [Math]::Min($Area.Height, [Math]::Floor(820 * $Dpi / 96 + 0.5))
+        [Drawing.Rectangle]::new(($Area.X + [Math]::Floor(($Area.Width - $width) / 2)),
+            ($Area.Y + [Math]::Floor(($Area.Height - $height) / 2)), $width, $height)
+    }
+
+    function Workspace-Placement($Saved) {
+        $frame = $Saved.primaryWindowFrame
+        if ($frame.Count -ne 2 -or $frame[0].Count -ne 2 -or $frame[1].Count -ne 2) {
+            throw 'The disposable Workspace did not contain an outer window placement.'
+        }
+        foreach ($pair in $frame) {
+            foreach ($edge in $pair) {
+                if ($edge -ne [int]$edge) { throw 'The Workspace did not store an exact native pixel coordinate.' }
+            }
+        }
+        [Drawing.Rectangle]::new($frame[0][0], $frame[0][1], $frame[1][0], $frame[1][1])
+    }
+
+    function Seed-Placement([Drawing.Rectangle]$Frame, [bool]$Restore) {
+        if ($script:browser -and !$script:browser.HasExited) { throw 'The fixture browser still owns the Workspace.' }
+        $saved = Saved-Workspace
+        $saved | Add-Member -NotePropertyName primaryWindowFrame -NotePropertyValue @(@($Frame.X, $Frame.Y), @($Frame.Width, $Frame.Height)) -Force
+        $saved | Add-Member -NotePropertyName preferences -NotePropertyValue @{ restoreSession = $Restore } -Force
+        [IO.File]::WriteAllText($workspace, ($saved | ConvertTo-Json -Depth 24), [Text.UTF8Encoding]::new($false))
+        if (!(Workspace-Placement (Saved-Workspace)).Equals($Frame) -or (Saved-Workspace).preferences.restoreSession -ne $Restore) {
+            throw 'The disposable Workspace did not retain the exact placement seed.'
+        }
+    }
+
+    function Move-PrimaryPlacement([IntPtr]$Owner, [int]$Hit, [int]$DX, [int]$DY) {
+        $pidOfBrowser = $script:browser.Id
+        $before = [AvenPinnedInput]::PrimaryFrame($Owner, $pidOfBrowser)
+        $dpi = [AvenPinnedInput]::GetDpiForWindow($Owner)
+        $scale = $dpi / 96
+        $area = [AvenPinnedInput]::WorkArea($Owner)
+        $point = $null
+        if ($Hit -eq 2) {  # HTCAPTION
+            for ($y = $before.Top + [int](10 * $scale); $y -lt $before.Top + [int](35 * $scale) -and !$point; $y += 5) {
+                for ($x = $before.Left + [int](90 * $scale); $x -lt $before.Right - [int](110 * $scale); $x += 35) {
+                    if ([AvenPinnedInput]::PrimaryHit($Owner, $pidOfBrowser, $x, $y) -eq $Hit) { $point = @($x, $y); break }
+                }
+            }
+        } else {  # HTBOTTOMRIGHT
+            for ($y = 2; $y -le [int](9 * $scale) -and !$point; $y += 2) {
+                for ($x = 2; $x -le [int](9 * $scale); $x += 2) {
+                    if ([AvenPinnedInput]::PrimaryHit($Owner, $pidOfBrowser, ($before.Right - $x), ($before.Bottom - $y)) -eq $Hit) {
+                        $point = @(($before.Right - $x), ($before.Bottom - $y)); break
+                    }
+                }
+            }
+        }
+        if (!$point -or !$area.Contains($point[0], $point[1]) -or !$area.Contains(($point[0] + $DX), ($point[1] + $DY))) {
+            throw "The fixture lacks an owned, in-work-area native drag path for hit $Hit."
+        }
+        $savedBefore = Workspace-Placement (Saved-Workspace)
+        $digest = Saved-Workspace -Digest
+        $writeTime = [IO.File]::GetLastWriteTimeUtc($workspace)
+        try {
+            [AvenPinnedInput]::BeginPlacementDrag($Owner, $pidOfBrowser, $point[0], $point[1], $Hit)
+            $capture = [Diagnostics.Stopwatch]::StartNew()
+            while (![AvenPinnedInput]::PrimaryMoving($Owner, $pidOfBrowser)) {
+                if ($capture.ElapsedMilliseconds -ge 2500 -or [AvenPinnedInput]::GetForegroundWindow() -ne $Owner) {
+                    throw 'The exact primary did not enter its move or resize loop.'
+                }
+                Start-Sleep -Milliseconds 15
+            }
+            for ($step = 1; $step -le 4; $step++) {
+                [AvenPinnedInput]::MovePlacementDrag($Owner, $pidOfBrowser,
+                    [int]($point[0] + $DX * $step / 4), [int]($point[1] + $DY * $step / 4))
+                Start-Sleep -Milliseconds 60
+            }
+            if (!(Workspace-Placement (Saved-Workspace)).Equals($savedBefore) -or (Saved-Workspace -Digest) -cne $digest -or
+                [IO.File]::GetLastWriteTimeUtc($workspace) -ne $writeTime) {
+                throw 'Workspace changed during the held native move or resize.'
+            }
+        } finally { [AvenPinnedInput]::ReleaseOwnedDrag() }
+        Wait-For 'the completed native move or resize' { ![AvenPinnedInput]::PrimaryMoving($Owner, $pidOfBrowser) } | Out-Null
+        $after = [AvenPinnedInput]::PrimaryFrame($Owner, $pidOfBrowser)
+        if (($Hit -eq 2 -and ($after.Size -ne $before.Size -or $after.X - $before.X -lt 30 -or $after.Y - $before.Y -lt 20)) -or
+            ($Hit -eq 17 -and ($after.Location -ne $before.Location -or $after.Width - $before.Width -lt 100 -or $after.Height - $before.Height -lt 80))) {
+            throw 'The physical native move or resize did not create the intended frame change.'
+        }
+        Wait-For 'the exact settled primary frame saved on release' { (Workspace-Placement (Saved-Workspace)).Equals($after) } | Out-Null
+        [pscustomobject]@{ hit = $Hit; press = $point; before = $before; after = $after;
+            saved_while_held = $savedBefore; held_workspace_digest = $digest; held_workspace_write_utc = $writeTime.ToString('o') }
+    }
+
+    function Set-PlacementCache([IntPtr]$Owner, [Drawing.Rectangle]$Frame) {
+        $pidOfBrowser = $script:browser.Id
+        if (![AvenPinnedInput]::SetNormalPrimaryFrame($Owner, $pidOfBrowser, $Frame)) {
+            throw 'Could not update the exact owned normal frame without a native drag.'
+        }
+        Wait-For 'the new live normal frame' { ([AvenPinnedInput]::PrimaryFrame($Owner, $pidOfBrowser)).Equals($Frame) } | Out-Null
     }
 
     function Wait-PinnedSidebarState([string]$Selected, [bool]$PinsCollapsed, [bool]$FolderCollapsed) {
@@ -1872,6 +2143,18 @@ public static class AvenPinnedInput {
         $roles
     }
 
+    function Close-PlacementRestart {
+        $owned = @(Process-Roles)
+        Request-Close
+        if (!$script:browser.WaitForExit(15000) -or $script:browser.ExitCode -ne 0) {
+            throw 'The relaunched placement browser did not quit cleanly.'
+        }
+        foreach ($proc in $owned) {
+            $remaining = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.pid)"
+            if ($remaining -and $remaining.CreationDate -eq $proc.created) { throw "Fixture process $($proc.pid) remained." }
+        }
+    }
+
     $pythonPath = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
     $origins = if ($BeforeUnloadPageOrigin) { 'distinct' } else { 'same' }
     $fixtureArgs = @('"' + $fixtureHost + '"', '"' + $fixtureModule + '"', '"' + $temp + '"', $origins)
@@ -1989,10 +2272,34 @@ public static class AvenPinnedInput {
                 throw 'The optional Space editor seed did not preserve explicit opacity, inherited opacity, grain, and gradient.'
             }
         }
+        if ($PinnedPrimaryPlacement) {
+            $area = [Drawing.Rectangle]::new(-3424, 0, 3424, 1930)
+            $frame = Placement-SeedFrame $area 192
+            $default = Placement-DefaultFrame $area 192
+            if (!$default.Equals([Drawing.Rectangle]::new(-2952, 145, 2480, 1640))) {
+                throw 'The mirrored native default frame changed on the test work area.'
+            }
+            Seed-Placement $frame $true
+            Seed-Placement $frame $false
+        }
         Write-Output 'Windows loopback helper, Workspace seed, and request reporting passed without launching Chromium.'
         return
     }
+    if ($PinnedPrimaryPlacement) {
+        $placement = $report.pinned_primary_placement
+        $placementArea = [AvenPinnedInput]::WorkArea([IntPtr]::Zero)
+        $placementDpi = [AvenPinnedInput]::PrimaryMonitorDpi()
+        $placement.seed = Placement-SeedFrame $placementArea $placementDpi
+        Seed-Placement $placement.seed $true
+    }
     Start-Browser
+    if ($PinnedPrimaryPlacement) {
+        $first = $placement.openings[0]
+        if (!$first.frame.Equals($placement.seed) -or !$first.work_area.Equals($placementArea) -or $first.dpi -ne $placementDpi) {
+            throw 'The first observed visible primary did not use the saved physical frame on the fixture monitor.'
+        }
+        $report.checks.Add('The first observed visible primary used the saved physical frame at the measured monitor DPI.')
+    }
     if ($PinnedReturn) {
         Verify-PinnedReturn
         $report.status = 'passed'
@@ -2054,7 +2361,25 @@ public static class AvenPinnedInput {
     Edit $work 'newer draft'
     if ($PinnedSidebar) { Verify-PinnedSidebar }
     $report.processes = @(Process-Roles)
-    $before = [IO.File]::ReadAllText($workspace)
+    if ($PinnedPrimaryPlacement) {
+        $primary = [IntPtr]$script:window.Current.NativeWindowHandle
+        $placement.trusted_work = Read-SidebarPage $primary $work
+        if ($placement.trusted_work.value -cne 'newer draft' -or $placement.trusted_work.viewport_hwnd -ne $report.work_pointer.viewport_hwnd) {
+            throw 'The original Work field was missing before native movement.'
+        }
+        $workBeforeMove = Fixture-State
+        $workToken = $workBeforeMove.loads.work[-1]
+        $workRequests = @($workBeforeMove.requests | Where-Object { $_ -cne '/favicon.ico' })
+        $placement.move = Move-PrimaryPlacement $primary 2 52 35
+        $placement.resize = Move-PrimaryPlacement $primary 17 132 108
+        $frame = $placement.resize.after
+        $placement.cached_normal = [Drawing.Rectangle]::new(($frame.X + 32), ($frame.Y + 20), ($frame.Width + 42), ($frame.Height + 31))
+        Set-PlacementCache $primary $placement.cached_normal
+        if (!(Workspace-Placement (Saved-Workspace)).Equals($frame)) { throw 'Changing the live normal frame wrote geometry before close.' }
+        $placement.work_after_geometry = Assert-SidebarWorkPage $primary $placement.trusted_work $workToken $workRequests
+        $report.checks.Add('Physical title dragging and border resizing both saved their exact frame only after release.')
+    }
+    $before = if ($PinnedPrimaryPlacement) { Saved-Workspace -Digest } else { [IO.File]::ReadAllText($workspace) }
     $pages = Fixture-State
     $newer = $pages.loads.work[-1]
     if ($newer -cne $report.work_pointer.document -or
@@ -2068,20 +2393,35 @@ public static class AvenPinnedInput {
     Request-Close
     Wait-For 'the newer page unload check' { (Fixture-State).events -ccontains $newerCheck } | Out-Null
     if ((Fixture-State).events -ccontains $olderCheck) { throw 'The hidden page checked out of order.' }
-    Unload-Prompt work Leave
+    if ($PinnedPrimaryPlacement) {
+        Unload-Prompt work Leave { if ((Saved-Workspace -Digest) -cne $before) { throw 'Workspace changed before the Work prompt decision.' } }
+    } else { Unload-Prompt work Leave }
     Wait-For 'the older page unload check' { (Fixture-State).events -ccontains $olderCheck } | Out-Null
-    Unload-Prompt personal Cancel
+    if ($PinnedPrimaryPlacement) {
+        Unload-Prompt personal Cancel { if ((Saved-Workspace -Digest) -cne $before) { throw 'Workspace changed before the hidden Personal veto.' } }
+    } else { Unload-Prompt personal Cancel }
     Wait-For 'browser after late veto' {
         $owner = [IntPtr]$script:window.Current.NativeWindowHandle
         [AvenPinnedInput]::GetForegroundWindow() -eq $owner -and [AvenPinnedInput]::IsWindowEnabled($owner)
     } | Out-Null
     $after = Fixture-State
-    if ([IO.File]::ReadAllText($workspace) -cne $before -or
+    $afterWorkspace = if ($PinnedPrimaryPlacement) { Saved-Workspace -Digest } else { [IO.File]::ReadAllText($workspace) }
+    if ($afterWorkspace -cne $before -or
         $after.events -ccontains "/event/retired/work/$newer/" -or
         $after.events -ccontains "/event/retired/personal/$older/") {
         throw 'The late veto altered the Workspace or retired a live page.'
     }
     if ((Field-Value (UIA-Item $work $editType)) -cne 'newer draft') { throw 'The newer draft did not survive.' }
+    if ($PinnedPrimaryPlacement) {
+        $heldFrame = [AvenPinnedInput]::PrimaryFrame($primary, $script:browser.Id)
+        if (!$heldFrame.Equals($placement.cached_normal) -or !(Workspace-Placement (Saved-Workspace)).Equals($placement.resize.after)) {
+            throw 'The late veto changed the live normal frame or saved placement.'
+        }
+        $requests = @($pages.requests | Where-Object { $_ -cne '/favicon.ico' })
+        $placement.work_after_veto = Assert-SidebarWorkPage $primary $placement.trusted_work $newer $requests
+        $placement.veto = [ordered]@{ live_frame = $heldFrame; saved_frame = $placement.resize.after; workspace_digest = $afterWorkspace }
+        $report.checks.Add('The hidden Personal veto preserved the durable frame, newer live frame and original Work viewport and draft.')
+    }
     Show-Space personal 1 $work
     if ((Field-Value (UIA-Item $personal $editType)) -cne 'older draft') { throw 'The older draft did not survive.' }
     Show-Space work 2 $personal
@@ -2091,16 +2431,35 @@ public static class AvenPinnedInput {
     }
     $report.checks.Add('Isolated profiles, same-profile sharing, and both drafts retained after a late veto.')
 
+    if ($PinnedPrimaryPlacement) {
+        if (![AvenPinnedInput]::MaximizePrimary($primary, $script:browser.Id)) { throw 'Could not maximize the exact fixture owner.' }
+        Wait-For 'the exact primary maximized' { [AvenPinnedInput]::IsZoomed($primary) } | Out-Null
+        $placement.maximized = [AvenPinnedInput]::PrimaryFrame($primary, $script:browser.Id)
+        if ($placement.maximized.IsEmpty -or $placement.maximized.Equals($placement.cached_normal) -or
+            !(Workspace-Placement (Saved-Workspace)).Equals($placement.resize.after)) {
+            throw 'Maximize did not produce a transient frame with the previous durable placement.'
+        }
+    }
     Request-Close
     foreach ($page in @('work', 'personal')) {
         $check = if ($page -ceq 'work') { $newerCheck } else { $olderCheck }
         Wait-For 'the repeated unload check' { @((Fixture-State).events | Where-Object { $_ -ceq $check }).Count -ge 2 } | Out-Null
-        Unload-Prompt $page Leave
+        if ($PinnedPrimaryPlacement) {
+            Unload-Prompt $page Leave {
+                if (![AvenPinnedInput]::IsZoomed($primary) -or !(Workspace-Placement (Saved-Workspace)).Equals($placement.resize.after)) {
+                    throw 'The maximized browser wrote placement before all unload prompts approved.'
+                }
+            }
+        } else { Unload-Prompt $page Leave }
     }
     if (!$script:browser.WaitForExit(15000) -or $script:browser.ExitCode -ne 0) { throw 'Pinned browser did not quit cleanly.' }
     foreach ($proc in $report.processes) {
         $remaining = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.pid)"
         if ($remaining -and $remaining.CreationDate -eq $proc.created) { throw "Fixture process $($proc.pid) remained." }
+    }
+    if ($PinnedPrimaryPlacement) {
+        $placement.approved_saved_frame = Workspace-Placement (Saved-Workspace)
+        if (!$placement.approved_saved_frame.Equals($placement.cached_normal)) { throw 'Clean maximized quit did not save the last normal frame.' }
     }
     Start-Browser
     Marker work Work
@@ -2112,6 +2471,32 @@ public static class AvenPinnedInput {
         }
     }
     if ($saved.selectedSpaceID -ne $script:seed.spaces.work.id) { throw 'Work selection was not restored.' }
+    if ($PinnedPrimaryPlacement) {
+        $reopened = $placement.openings[1]
+        if (!$reopened.frame.Equals($placement.cached_normal) -or [AvenPinnedInput]::IsZoomed([IntPtr]$reopened.hwnd)) {
+            throw 'The relaunched primary did not show the last normal frame restored after approved quit.'
+        }
+        if (@((Fixture-State).loads.work).Count -ne @($pages.loads.work).Count + 1) { throw 'The relaunched Work document did not load exactly once.' }
+        Close-PlacementRestart
+        $report.checks.Add('Approved quit while maximized saved the last normal frame and the next browser showed it as normal.')
+
+        Seed-Placement $placement.seed $false
+        Start-Browser
+        $disabled = $placement.openings[2]
+        $placement.disabled_default_frame = Placement-DefaultFrame $disabled.work_area $placementDpi
+        if (!$disabled.frame.Equals($placement.disabled_default_frame) -or $disabled.frame.Equals($placement.seed) -or
+            !$disabled.work_area.Equals($placementArea) -or $disabled.dpi -ne $placementDpi -or
+            [AvenPinnedInput]::IsZoomed([IntPtr]$disabled.hwnd)) { throw 'Restore Session off did not use an ordinary default frame.' }
+        Marker work Work
+        Set-PlacementCache ([IntPtr]$disabled.hwnd) $placement.cached_normal
+        if (!(Workspace-Placement (Saved-Workspace)).Equals($placement.seed)) { throw 'Restore Session off let a placement write through before quit.' }
+        Close-PlacementRestart
+        $placement.disabled_saved_frame = Workspace-Placement (Saved-Workspace)
+        if (!$placement.disabled_saved_frame.Equals($placement.seed)) { throw 'Restore Session off replaced the saved frame on exit.' }
+        $report.checks.Add('Restore Session off ignored the saved placement and left it intact after moving and quitting.')
+        $report.status = 'passed'
+        return
+    }
     if ($PinnedSidebar) { Verify-RestoredPinnedSidebar }
     Show-Space personal 1 $work
     Marker personal Personal
