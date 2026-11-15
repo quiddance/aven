@@ -1,25 +1,38 @@
 #include <windows.h>
 
 #include <objbase.h>
+#include <uiautomation.h>
+#include <wrl/client.h>
 
+#include <array>
+#include <chrono>
 #include <cstdio>
 #include <cwchar>
+#include <future>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "../chromium/pinned_browser_bridge.h"
+#include "../chromium/pinned_sidebar_bridge.h"
 #include "../chromium/space_picker_bridge.h"
 #include "../chromium/ui_bridge.h"
 
 namespace {
 
+#pragma comment(lib, "oleaut32.lib")
+
 using aven::Action;
 using aven::FocusEmptyPageControl;
 using aven::PinnedBrowserUiApi;
+using aven::PinnedSidebarAction;
+using aven::PinnedSidebarTarget;
 using aven::PinnedTabFocusApi;
 using aven::PreTranslatePinnedBrowserMessage;
 using aven::PrimaryIslandApi;
 using aven::UiApi;
 using aven::UiCallbacks;
+using aven::UpdatePinnedSidebar;
 
 constexpr int kSentinel = 37;
 
@@ -44,6 +57,8 @@ struct Owner {
   bool translated_tab_up = false;
   RECT viewport{};
   bool closed_after_native = false;
+  uint64_t sidebar_ticket = 0;
+  PinnedSidebarAction sidebar_action{};
 };
 
 struct Fixture {
@@ -53,6 +68,7 @@ struct Fixture {
   PreTranslatePinnedBrowserMessage pretranslate;
   FocusEmptyPageControl focus_empty;
   const PinnedTabFocusApi* tab_focus;
+  UpdatePinnedSidebar sidebar;
   DWORD main_thread;
   int entries = 0;
   bool chromium_returning = false;
@@ -481,6 +497,310 @@ bool VerifyDirectionalKeyboard(const Fixture& test, Owner& owner) {
   return passed && typed == 2 && unbound;
 }
 
+enum class SidebarQuery {
+  kPresent,
+  kMissing,
+  kFocus,
+  kFocused,
+  kDisabled,
+  kBounds,
+  kFocusMenuItem,
+  kIdentity,
+};
+
+bool QuerySidebar(const Fixture& test,
+                  Owner& owner,
+                  const wchar_t* name,
+                  SidebarQuery query,
+                  RECT* bounds = nullptr,
+                  std::vector<int>* identity = nullptr) {
+  // A separate apartment avoids an in-process UI Automation call blocking the
+  // Island dispatcher that serves it. The future can time out without joining
+  // a worker still waiting on that dispatcher.
+  struct Match {
+    bool found = false;
+    RECT bounds{};
+    std::vector<int> identity;
+  };
+  std::packaged_task<Match()> task([name = std::wstring(name),
+                                    hwnd = owner.window, query] {
+    Match match;
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
+      return match;
+    match.found = [&] {
+      using Microsoft::WRL::ComPtr;
+      ComPtr<IUIAutomation> uia;
+      ComPtr<IUIAutomationElement> root, element;
+      ComPtr<IUIAutomationCondition> name_condition, condition;
+      if (FAILED(CoCreateInstance(__uuidof(CUIAutomation), nullptr,
+                                  CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) ||
+          FAILED(uia->ElementFromHandle(hwnd, &root))) {
+        return false;
+      }
+      VARIANT value{};
+      value.vt = VT_BSTR;
+      value.bstrVal = SysAllocString(name.c_str());
+      const auto status = uia->CreatePropertyCondition(UIA_NamePropertyId,
+                                                       value, &name_condition);
+      SysFreeString(value.bstrVal);
+      if (FAILED(status))
+        return false;
+      condition = name_condition;
+      if (query == SidebarQuery::kFocusMenuItem) {
+        ComPtr<IUIAutomationCondition> menu_item;
+        value.vt = VT_I4;
+        value.lVal = UIA_MenuItemControlTypeId;
+        if (FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId,
+                                                value, &menu_item)) ||
+            FAILED(uia->CreateAndCondition(name_condition.Get(),
+                                           menu_item.Get(), &condition))) {
+          return false;
+        }
+      }
+      if (FAILED(root->FindFirst(TreeScope_Descendants, condition.Get(),
+                                 &element))) {
+        return false;
+      }
+      if (!element)
+        return query == SidebarQuery::kMissing;
+      switch (query) {
+        case SidebarQuery::kPresent:
+          return true;
+        case SidebarQuery::kMissing:
+          return false;
+        case SidebarQuery::kFocus:
+        case SidebarQuery::kFocusMenuItem:
+          return SUCCEEDED(element->SetFocus());
+        case SidebarQuery::kFocused: {
+          BOOL focused = false;
+          return SUCCEEDED(element->get_CurrentHasKeyboardFocus(&focused)) &&
+                 focused;
+        }
+        case SidebarQuery::kDisabled: {
+          BOOL enabled = true;
+          return SUCCEEDED(element->get_CurrentIsEnabled(&enabled)) && !enabled;
+        }
+        case SidebarQuery::kBounds:
+          return SUCCEEDED(
+                     element->get_CurrentBoundingRectangle(&match.bounds)) &&
+                 !IsRectEmpty(&match.bounds);
+        case SidebarQuery::kIdentity: {
+          SAFEARRAY* ids = nullptr;
+          if (FAILED(element->GetRuntimeId(&ids)) || !ids)
+            return false;
+          LONG start = 0, end = -1;
+          const bool limits = SafeArrayGetDim(ids) == 1 &&
+                              SUCCEEDED(SafeArrayGetLBound(ids, 1, &start)) &&
+                              SUCCEEDED(SafeArrayGetUBound(ids, 1, &end));
+          for (LONG index = start; limits && index <= end; ++index) {
+            int value = 0;
+            if (FAILED(SafeArrayGetElement(ids, &index, &value))) {
+              match.identity.clear();
+              break;
+            }
+            match.identity.push_back(value);
+          }
+          SafeArrayDestroy(ids);
+          return !match.identity.empty();
+        }
+      }
+      return false;
+    }();
+    CoUninitialize();
+    return match;
+  });
+  auto result = task.get_future();
+  std::thread(std::move(task)).detach();
+  const bool ready = PumpUntil(
+      [&] {
+        return result.wait_for(std::chrono::seconds(0)) ==
+               std::future_status::ready;
+      },
+      3500, &test, &owner);
+  if (!ready)
+    return false;
+  const auto match = result.get();
+  if (bounds)
+    *bounds = match.bounds;
+  if (identity)
+    *identity = match.identity;
+  return match.found;
+}
+
+bool VerifyPinnedSidebar(const Fixture& test, Owner& owner) {
+  using enum aven::SidebarRowKind;
+  using enum PinnedSidebarAction;
+  using aven::SidebarRowDisplay;
+  const auto dispatch = [](void* context, PinnedSidebarAction action,
+                           uint64_t ticket) {
+    auto& state = *static_cast<Owner*>(context);
+    state.sidebar_action = action;
+    state.sidebar_ticket = ticket;
+  };
+  constexpr aven::SplitPaneDisplay panes[] = {
+      {"pane-a", L"Left Document", false}, {"pane-b", L"Right Document", true}};
+  const SidebarRowDisplay initial[] = {
+      {kEssential, "essential", L"Essential Document", L"", false, false, true},
+      {kSpace, "space", L"Saved Space", L"", true, false, false},
+      {kPin, "pin", L"Root Pin", L"", false, false, true},
+      {kFolder, "folder", L"Reading Folder", L"", false, false, false},
+      {kFolderTab, "folder-pin", L"Folder Document", L"", false, false, true},
+      {kDivider, "", L"", L"", false, false, false},
+      {kNewTab, "", L"", L"", false, false, false},
+      {kRegular, "regular", L"Ordinary Document", L"", false, false, false},
+      {kRegular, "elsewhere", L"Borrowed · In another window", L"", false,
+       false, false},
+      {kSplit, "split", L"", L"", true, false, false, "", "split", panes, 2}};
+  PinnedSidebarTarget targets[] = {{"space", 101},      {"essential", 102},
+                                   {"pin", 103},        {"folder", 104},
+                                   {"folder-pin", 105}, {"regular", 106},
+                                   {"pane-a", 107},     {"pane-b", 108}};
+  const auto publish = [&](const auto& rows) {
+    return test.sidebar(owner.window, rows.data(), rows.size(), targets,
+                        std::size(targets), &owner, dispatch);
+  };
+  const auto query = [&](const wchar_t* name, SidebarQuery operation) {
+    return QuerySidebar(test, owner, name, operation);
+  };
+  const auto press = [&](const wchar_t* name, PinnedSidebarAction action,
+                         uint64_t ticket) {
+    owner.sidebar_ticket = 0;
+    const bool handled =
+        query(name, SidebarQuery::kFocus) && SendOwnedKey(owner, VK_SPACE) &&
+        PumpUntil([&] { return owner.sidebar_ticket != 0; }, 4000, &test,
+                  &owner) &&
+        owner.sidebar_action == action && owner.sidebar_ticket == ticket;
+    if (!handled)
+      std::printf("pinned_sidebar_expected_ticket=%llu got=%llu\n",
+                  static_cast<unsigned long long>(ticket),
+                  static_cast<unsigned long long>(owner.sidebar_ticket));
+    return handled;
+  };
+
+  constexpr aven::TabDisplay flat[] = {{L"Legacy Flat Tab", true}};
+  test.ui->update(flat, 1, L"fixture.invalid", false, false, false, true);
+  Owner wrong_owner;
+  if (test.sidebar(owner.window, initial, std::size(initial), targets,
+                   std::size(targets), &wrong_owner, dispatch) ||
+      !publish(std::to_array(initial)) ||
+      !query(L"Borrowed · In another window", SidebarQuery::kDisabled) ||
+      !query(L"Close Root Pin", SidebarQuery::kMissing) ||
+      !query(L"Create New", SidebarQuery::kMissing) ||
+      !query(L"Legacy Flat Tab, selected", SidebarQuery::kMissing)) {
+    std::puts("pinned_sidebar=projection_failed");
+    return false;
+  }
+  RECT above{};
+  for (const wchar_t* title :
+       {L"Essential Essential Document", L"Saved Space", L"Root Pin",
+        L"Reading Folder", L"Folder Document", L"New Tab", L"Ordinary Document",
+        L"Split pane Left Document, pane 1 of 2"}) {
+    RECT bounds{};
+    if (!QuerySidebar(test, owner, title, SidebarQuery::kBounds, &bounds) ||
+        (above.bottom && above.bottom > bounds.top)) {
+      std::puts("pinned_sidebar=order_failed");
+      return false;
+    }
+    above = bounds;
+  }
+  RECT second_pane{};
+  if (!QuerySidebar(test, owner, L"Split pane Right Document, pane 2 of 2",
+                    SidebarQuery::kBounds, &second_pane) ||
+      second_pane.top != above.top || second_pane.left <= above.left) {
+    std::puts("pinned_sidebar=pane_order_failed");
+    return false;
+  }
+  if (!press(L"Essential Essential Document", kSelect, 102) ||
+      !press(L"Root Pin", kSelect, 103) ||
+      !press(L"Folder Document", kSelect, 105) ||
+      !press(L"Ordinary Document", kSelect, 106) ||
+      !press(L"Split pane Left Document, pane 1 of 2", kSelect, 107) ||
+      !press(L"Close Ordinary Document", kClose, 106) ||
+      !press(L"Close Split pane Right Document, pane 2 of 2", kClose, 108) ||
+      !press(L"Reading Folder", kToggleFolder, 104)) {
+    std::puts("pinned_sidebar=action_failed");
+    return false;
+  }
+  auto changed = std::vector(std::begin(initial), std::end(initial));
+  changed[3].collapsed = true;
+  changed.erase(changed.begin() + 4);
+  targets[3].ticket = 204;
+  std::vector<int> original_folder, current_folder;
+  if (!query(L"Reading Folder", SidebarQuery::kFocused) ||
+      !QuerySidebar(test, owner, L"Reading Folder", SidebarQuery::kIdentity,
+                    nullptr, &original_folder)) {
+    std::puts("pinned_sidebar=original_folder_focus_failed");
+    return false;
+  }
+  if (!publish(changed) || !query(L"Folder Document", SidebarQuery::kMissing)) {
+    std::puts("pinned_sidebar=folder_rebuild_failed");
+    return false;
+  }
+  const auto retained_folder_focus = [&] {
+    return query(L"Reading Folder", SidebarQuery::kFocused) &&
+           QuerySidebar(test, owner, L"Reading Folder", SidebarQuery::kIdentity,
+                        nullptr, &current_folder) &&
+           original_folder == current_folder;
+  };
+  if (!retained_folder_focus()) {
+    std::puts("pinned_sidebar=folder_focus_failed");
+    return false;
+  }
+  owner.sidebar_ticket = 0;
+  if (!SendOwnedKey(owner, VK_SPACE) ||
+      !PumpUntil([&] { return owner.sidebar_ticket != 0; }, 4000, &test,
+                 &owner) ||
+      owner.sidebar_action != kToggleFolder || owner.sidebar_ticket != 204) {
+    std::puts("pinned_sidebar=rebuilt_disclosure_failed");
+    return false;
+  }
+  targets[3].ticket = 304;
+  if (!publish(std::to_array(initial)) ||
+      !query(L"Folder Document", SidebarQuery::kPresent) ||
+      !retained_folder_focus() || !press(L"Saved Space", kTogglePins, 101)) {
+    std::puts("pinned_sidebar=reexpanded_disclosure_failed");
+    return false;
+  }
+  std::puts("pinned_sidebar_folder_identity_focus=pass");
+  if (!test.sidebar(owner.window, nullptr, 0, nullptr, 0, &owner, nullptr) ||
+      !query(L"Legacy Flat Tab, selected", SidebarQuery::kPresent) ||
+      !query(L"Saved Space", SidebarQuery::kMissing) ||
+      !publish(std::to_array(initial))) {
+    std::puts("pinned_sidebar=fallback_failed");
+    return false;
+  }
+  std::puts("pinned_sidebar_fallback=pass");
+  const auto menu_ready = [&](const wchar_t* name) {
+    return PumpUntil([&] { return query(name, SidebarQuery::kFocusMenuItem); },
+                     1600, &test, &owner);
+  };
+  const auto menu_step = [](bool reached, const char* name) {
+    if (!reached)
+      std::printf("pinned_sidebar_title_menu_failed_at=%s\n", name);
+    return reached;
+  };
+  owner.sidebar_ticket = 0;
+  if (!menu_step(query(L"Aven Menu", SidebarQuery::kFocus), "anchor_focus") ||
+      !menu_step(SendOwnedKey(owner, VK_SPACE), "open_key") ||
+      !menu_step(menu_ready(L"Tabs"), "tabs_submenu_focus") ||
+      !menu_step(SendOwnedKey(owner, VK_RIGHT), "submenu_key") ||
+      !menu_step(menu_ready(L"Ordinary Document"), "selected_item_focus") ||
+      !menu_step(SendOwnedKey(owner, VK_RETURN), "select_key") ||
+      !menu_step(PumpUntil([&] { return owner.sidebar_ticket != 0; }, 4000,
+                           &test, &owner) &&
+                     owner.sidebar_action == kSelect &&
+                     owner.sidebar_ticket == 106,
+                 "dispatch_after_close")) {
+    return false;
+  }
+  std::puts("pinned_sidebar_title_menu=pass");
+  SetFocus(owner.renderer);
+  std::puts(
+      "pinned_sidebar=pass order=1 selection=5 close=2 disclosure_focus=1 "
+      "fallback=1");
+  return GetFocus() == owner.renderer;
+}
+
 int RunOwnedBrowserLoop(void* scope) {
   auto& test = *static_cast<Fixture*>(scope);
   APTTYPE apartment = APTTYPE_CURRENT;
@@ -533,6 +853,7 @@ int RunOwnedBrowserLoop(void* scope) {
   }
   // Even a missing boundary must leave a complete lifetime trace.
   const bool directional = VerifyDirectionalKeyboard(test, primary);
+  const bool sidebar = !test.sidebar || VerifyPinnedSidebar(test, primary);
   wchar_t sdk_module[MAX_PATH]{};
   const HMODULE sdk = GetModuleHandleW(L"Microsoft.UI.Windowing.Core.dll");
   const DWORD path_length = GetModuleFileNameW(sdk, sdk_module, MAX_PATH);
@@ -583,14 +904,14 @@ int RunOwnedBrowserLoop(void* scope) {
   std::puts(
       "page_region=1 native_close_intent=1 renderer_first=1 native_closed=1 "
       "command_open_then_retire=1");
-  return directional ? kSentinel : 22;
+  return !directional ? 22 : sidebar ? kSentinel : 27;
 }
 
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  if (argc != 2)
+  if (argc != 2 && !(argc == 3 && !wcscmp(argv[2], L"--sidebar")))
     return 11;
   const HMODULE library =
       LoadLibraryExW(argv[1], nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -611,6 +932,8 @@ int wmain(int argc, wchar_t** argv) {
   const auto* island = get_island ? get_island() : nullptr;
   const auto focus_empty = reinterpret_cast<FocusEmptyPageControl>(
       GetProcAddress(library, aven::kFocusEmptyPageControlSymbol));
+  const auto sidebar = reinterpret_cast<UpdatePinnedSidebar>(
+      GetProcAddress(library, aven::kUpdatePinnedSidebarSymbol));
   if (!ui || !ui->update || !ui->command_bar || !api || !island || !api->run ||
       !api->open_primary || !api->cancel_primary_open || !api->retire_primary ||
       !island->present_pages || !pretranslate || !focus_empty ||
@@ -626,12 +949,17 @@ int wmain(int argc, wchar_t** argv) {
     FreeLibrary(library);
     return 23;
   }
+  if (argc == 3 && !sidebar) {
+    FreeLibrary(library);
+    return 27;
+  }
   Fixture test{api,
                island,
                ui,
                pretranslate,
                focus_empty,
                tab_focus,
+               argc == 3 ? sidebar : nullptr,
                GetCurrentThreadId()};
   int result = -1;
   const bool returned = api->run(RunOwnedBrowserLoop, &test, &result);

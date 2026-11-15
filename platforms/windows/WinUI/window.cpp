@@ -8,6 +8,7 @@
 #include "../chromium/space_editor_bridge.h"
 #include "../chromium/pinned_browser_bridge.h"
 #include "../chromium/pinned_return_bridge.h"
+#include "../chromium/pinned_sidebar_bridge.h"
 
 #include <algorithm>
 #include <atomic>
@@ -665,6 +666,23 @@ class AvenWindow {
                        SplitTabAction action) {
     if (view_)
       view_->UpdateSplitTabs(tabs, count, groups, group_count, context, action);
+  }
+
+  bool UpdatePinnedSidebar(HWND owner,
+                           const SidebarRowDisplay* rows,
+                           size_t count,
+                           const PinnedSidebarTarget* targets,
+                           size_t target_count,
+                           void* context,
+                           PinnedSidebarDispatch action) {
+    if (!OwnsPinnedTabFocus(context, owner) || !primary_ready_ ||
+        primary_close_queued_ || !view_ || callbacks_.workspace_action ||
+        (count && (!rows || !action)) || (target_count && !targets)) {
+      return false;
+    }
+    view_->UpdatePinnedSidebar({rows, count}, {targets, target_count}, context,
+                               count ? action : nullptr);
+    return true;
   }
 
   void UpdateSpacePicker(const SidebarRowDisplay* rows,
@@ -2681,6 +2699,24 @@ extern "C" __declspec(dllexport) void AvenUpdateSplitTabs(
   if (aven::window)
     aven::window->UpdateSplitTabs(tabs, count, groups, group_count, context,
                                   action);
+}
+
+extern "C" __declspec(dllexport) bool AvenUpdatePinnedSidebar1(
+    HWND owner,
+    const aven::SidebarRowDisplay* rows,
+    size_t count,
+    const aven::PinnedSidebarTarget* targets,
+    size_t target_count,
+    void* context,
+    aven::PinnedSidebarDispatch action) {
+  try {
+    return aven::window &&
+           aven::window->UpdatePinnedSidebar(owner, rows, count, targets,
+                                             target_count, context, action);
+  } catch (const winrt::hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
 }
 
 extern "C" __declspec(dllexport) void AvenUpdateSpacePicker(

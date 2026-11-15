@@ -20,6 +20,7 @@
 #include "../chromium/inline_tab_rename_bridge.h"
 #include "../chromium/ordinary_tab_reorder_bridge.h"
 #include "../chromium/pinned_return_bridge.h"
+#include "../chromium/pinned_sidebar_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "SpaceEditor.h"
 
@@ -32,6 +33,7 @@ class SidebarSpaces {
   using OpenNewTab = std::function<void()>;
   using ModalVisibility = std::function<void(bool)>;
   using OpenSpaceEditor = std::function<void(const Button&)>;
+  using PinnedAction = std::function<void(PinnedSidebarAction, uint64_t)>;
 
   SidebarSpaces(const SidebarStyle& style,
                 Send send,
@@ -57,11 +59,7 @@ class SidebarSpaces {
     essentials_.ColumnSpacing(8);
     essentials_.RowSpacing(8);
     content_.Children().Append(essentials_);
-    heading_.Height(28);
-    heading_.HorizontalAlignment(HorizontalAlignment::Stretch);
-    heading_.HorizontalContentAlignment(HorizontalAlignment::Left);
-    heading_.Margin({0, 14, 0, 0});
-    heading_.Foreground(style_.secondary());
+    StyleHeading(heading_);
     heading_.Click([this](auto&&, auto&&) {
       send_(WorkspaceCommand::kTogglePins, "", L"");
     });
@@ -311,6 +309,7 @@ class SidebarSpaces {
   }
 
   bool active() const { return active_; }
+  bool pinned() const { return !!pinned_action_; }
   void SetLeft(bool left) {
     if (left_ != left) {
       left_ = left;
@@ -337,10 +336,25 @@ class SidebarSpaces {
     }
   }
 
-  void Update(std::span<const SidebarRowDisplay> display) {
+  void Update(std::span<const SidebarRowDisplay> display,
+              std::span<const PinnedSidebarTarget> targets = {},
+              PinnedAction pinned_action = {},
+              HWND pinned_owner = nullptr) {
+    const bool mode_changed = pinned() != !!pinned_action;
+    pinned_action_ = std::move(pinned_action);
+    if (mode_changed && !pinned()) {
+      content_.Children().SetAt(1, heading_);
+      pinned_heading_ = nullptr;
+      pinned_heading_id_.clear();
+    }
     active_ = !display.empty();
     viewport_.Visibility(active_ ? Visibility::Visible : Visibility::Collapsed);
     footer_.Visibility(active_ ? Visibility::Visible : Visibility::Collapsed);
+    const auto ticket = [targets](std::string_view id) -> uint64_t {
+      const auto target = std::ranges::find_if(
+          targets, [id](const auto& row) { return id == row.id; });
+      return target == targets.end() ? 0 : target->ticket;
+    };
     std::vector<Row> next;
     next.reserve(display.size());
     for (const auto& row : display) {
@@ -354,36 +368,83 @@ class SidebarSpaces {
                                          row.pinned,
                                          row.can_add_to_split,
                                          row.split_id ? row.split_id : "",
-                                         {}});
+                                         {},
+                                         ticket(row.id)});
       for (size_t index = 0; index < row.split_pane_count; ++index) {
         const auto& pane = row.split_panes[index];
-        copy.panes.push_back({pane.id, pane.title, pane.selected});
+        copy.panes.push_back(
+            {pane.id, pane.title, pane.selected, ticket(pane.id)});
       }
     }
-    if (next == last_)
+    if (!mode_changed && next == last_)
       return;
     CancelDrag();
     if (!std::ranges::equal(last_, next, SameReorderRows)) {
       CancelInlineTabRename();
       ++reorder_revision_;
     }
-    split_command_.Visibility(SelectedSplitTab(next).empty()
+    split_command_.Visibility(pinned() || SelectedSplitTab(next).empty()
                                   ? Visibility::Collapsed
                                   : Visibility::Visible);
-    if (std::ranges::equal(last_, next, SameStructure)) {
+    if (!mode_changed && std::ranges::equal(last_, next, SameStructure)) {
       last_ = std::move(next);
       for (size_t i = 0; i < last_.size(); ++i)
         Refresh(last_[i], controls_[i]);
       return;
     }
     EndDrag();
+    std::string focused_folder;
+    Button focused_folder_button{nullptr};
+    const auto old_space =
+        std::ranges::find(last_, SidebarRowKind::kSpace, &Row::kind);
+    const auto new_space =
+        std::ranges::find(next, SidebarRowKind::kSpace, &Row::kind);
+    if (pinned() && !mode_changed && old_space != last_.end() &&
+        new_space != next.end() && old_space->id == new_space->id &&
+        pinned_owner && GetForegroundWindow() == pinned_owner &&
+        viewport_.XamlRoot()) {
+      const auto focus =
+          Input::FocusManager::GetFocusedElement(viewport_.XamlRoot());
+      for (size_t i = 0; i < last_.size(); ++i) {
+        if (last_[i].kind == SidebarRowKind::kFolder && controls_[i].button &&
+            controls_[i].button == focus) {
+          const auto row = std::ranges::find(next, last_[i].id, &Row::id);
+          if (row != next.end() && row->kind == SidebarRowKind::kFolder &&
+              row->title == last_[i].title) {
+            focused_folder = row->id;
+            focused_folder_button = controls_[i].button;
+          }
+          break;
+        }
+      }
+    }
+    const auto rows = rows_.Children();
+    uint32_t position = 0;
+    if (focused_folder_button &&
+        rows.IndexOf(focused_folder_button, position)) {
+      // The focused disclosure remains mounted while its siblings change.
+      while (rows.Size() > position + 1)
+        rows.RemoveAtEnd();
+      for (uint32_t i = 0; i < position; ++i)
+        rows.RemoveAt(0);
+    } else {
+      rows.Clear();
+      focused_folder_button = nullptr;
+    }
+    uint32_t before_folder = 0;
+    bool insert_before_folder = !!focused_folder_button;
+    const auto append_row = [&](const UIElement& row) {
+      if (insert_before_folder)
+        rows.InsertAt(before_folder++, row);
+      else
+        rows.Append(row);
+    };
     last_ = std::move(next);
     controls_.clear();
     controls_.resize(last_.size());
     essentials_.Children().Clear();
     essentials_.ColumnDefinitions().Clear();
     essentials_.RowDefinitions().Clear();
-    rows_.Children().Clear();
     space_list_.Children().Clear();
     const size_t essential_count =
         std::ranges::count(last_, SidebarRowKind::kEssential, &Row::kind);
@@ -401,8 +462,9 @@ class SidebarSpaces {
         case SidebarRowKind::kProfile:
           break;
         case SidebarRowKind::kSpace: {
-          control.button = SpaceButton(row);
-          space_list_.Children().Append(control.button);
+          control.button = pinned() ? PinnedHeading(row.id) : SpaceButton(row);
+          if (!pinned())
+            space_list_.Children().Append(control.button);
           break;
         }
         case SidebarRowKind::kEssential: {
@@ -421,7 +483,7 @@ class SidebarSpaces {
           line.Height(0.5);
           line.Margin({8, 5, 8, 5});
           line.Background(style_.divider());
-          rows_.Children().Append(line);
+          append_row(line);
           break;
         }
         case SidebarRowKind::kNewTab: {
@@ -432,20 +494,25 @@ class SidebarSpaces {
           button.HorizontalContentAlignment(HorizontalAlignment::Left);
           button.Content(Label(L"\uE710", L"New Tab"));
           button.Click([this](auto&&, auto&&) { new_tab_(); });
-          rows_.Children().Append(button);
+          append_row(button);
           break;
         }
         case SidebarRowKind::kFolder:
-          control.button = FolderButton(row);
-          rows_.Children().Append(control.button);
+          if (focused_folder_button && row.id == focused_folder) {
+            control.button = focused_folder_button;
+            insert_before_folder = false;
+          } else {
+            control.button = FolderButton(row);
+            append_row(control.button);
+          }
           break;
         case SidebarRowKind::kPin:
         case SidebarRowKind::kFolderTab:
         case SidebarRowKind::kRegular:
-          rows_.Children().Append(TabRow(row, control));
+          append_row(TabRow(row, control));
           break;
         case SidebarRowKind::kSplit:
-          rows_.Children().Append(SplitRow(row, control));
+          append_row(SplitRow(row, control));
           break;
       }
       Refresh(row, control);
@@ -459,6 +526,7 @@ class SidebarSpaces {
     std::string id;
     std::wstring title;
     bool selected;
+    uint64_t ticket;
     bool operator==(const Pane&) const = default;
   };
 
@@ -470,6 +538,7 @@ class SidebarSpaces {
     bool can_add_to_split;
     std::string split_id;
     std::vector<Pane> panes;
+    uint64_t ticket;
     bool operator==(const Row&) const = default;
   };
 
@@ -479,6 +548,7 @@ class SidebarSpaces {
     Button close{nullptr};
     Button pin_return{nullptr};
     std::vector<Button> pane_buttons;
+    std::vector<Button> pane_closes;
   };
 
   struct InlineRename {
@@ -662,9 +732,36 @@ class SidebarSpaces {
            left.pinned == right.pinned &&
            left.can_add_to_split == right.can_add_to_split &&
            left.split_id == right.split_id &&
-           std::ranges::equal(left.panes, right.panes, {}, &Pane::id,
-                              &Pane::id) &&
+           std::ranges::equal(left.panes, right.panes,
+                              [](const Pane& a, const Pane& b) {
+                                return a.id == b.id && a.ticket == b.ticket;
+                              }) &&
+           (left.ticket == right.ticket ||
+            left.kind == SidebarRowKind::kSpace ||
+            left.kind == SidebarRowKind::kFolder) &&
            (left.kind != SidebarRowKind::kFolder || left.title == right.title);
+  }
+
+  void StyleHeading(const Button& heading) const {
+    heading.Height(28);
+    heading.HorizontalAlignment(HorizontalAlignment::Stretch);
+    heading.HorizontalContentAlignment(HorizontalAlignment::Left);
+    heading.Margin({0, 14, 0, 0});
+    heading.Foreground(style_.secondary());
+  }
+
+  Button PinnedHeading(const std::string& id) {
+    if (pinned_heading_ && pinned_heading_id_ == id)
+      return pinned_heading_;
+    pinned_heading_id_ = id;
+    pinned_heading_ = style_.MakeButton(L"Space");
+    StyleHeading(pinned_heading_);
+    pinned_heading_.Click([this, id](const auto& sender, auto&&) {
+      InvokePinnedRow(sender.template as<Button>(), id,
+                      PinnedSidebarAction::kTogglePins);
+    });
+    content_.Children().SetAt(1, pinned_heading_);
+    return pinned_heading_;
   }
 
   Grid RowRoot(std::string_view id) const {
@@ -953,7 +1050,16 @@ class SidebarSpaces {
       for (size_t index = 0; index < row.panes.size(); ++index) {
         const auto& pane = row.panes[index];
         const auto& button = control.pane_buttons[index];
-        const auto label = hstring(L"Split pane " + pane.title);
+        auto text = L"Split pane " + pane.title;
+        if (pinned()) {
+          text += L", pane " + std::to_wstring(index + 1) + L" of " +
+                  std::to_wstring(row.panes.size());
+          button.IsEnabled(pane.ticket != 0);
+          const auto& close = control.pane_closes[index];
+          close.IsEnabled(pane.ticket != 0);
+          Name(close, hstring(L"Close " + text));
+        }
+        const auto label = hstring(text);
         Name(button, label);
         ToolTipService::SetToolTip(button, box_value(label));
         button.Content(Label(L"\uE7C4", pane.title));
@@ -966,22 +1072,36 @@ class SidebarSpaces {
     if (!control.button)
       return;
     const auto& button = control.button;
+    if (pinned()) {
+      button.IsEnabled(row.ticket != 0);
+      if (control.close)
+        control.close.IsEnabled(row.ticket != 0);
+    }
     switch (row.kind) {
       case SidebarRowKind::kSpace:
         Name(button, hstring(L"Space " + row.title));
         button.Content(SpaceIcon(row.icon, style_.secondary(), 13));
         button.Background(row.selected ? style_.result() : style_.clear());
         if (row.selected) {
-          heading_.Content(Label(L"", row.title, row.icon));
-          Name(heading_, hstring(row.title));
+          const auto& heading = pinned() ? pinned_heading_ : heading_;
+          heading.Content(Label(
+              L"", row.title, row.icon, true,
+              pinned() ? (row.collapsed ? L"\uE76C" : L"\uE70D") : nullptr));
+          Name(heading, hstring(row.title));
           Automation::AutomationProperties::SetHelpText(
-              heading_,
+              heading,
               row.collapsed ? L"Show pinned tabs" : L"Hide pinned tabs");
+          if (pinned()) {
+            Automation::AutomationProperties::SetItemStatus(
+                heading, row.collapsed ? L"Collapsed" : L"Expanded");
+            return;
+          }
         }
         break;
       case SidebarRowKind::kFolder:
-        button.Content(
-            Label(row.collapsed ? L"\uE8B7" : L"\uE838", row.title, row.icon));
+        button.Content(Label(
+            row.collapsed ? L"\uE8B7" : L"\uE838", row.title, row.icon, true,
+            pinned() ? (row.collapsed ? L"\uE76C" : L"\uE70D") : nullptr));
         Automation::AutomationProperties::SetItemStatus(
             button, row.collapsed ? L"Collapsed" : L"Expanded");
         return;
@@ -1026,7 +1146,8 @@ class SidebarSpaces {
   FrameworkElement Label(const wchar_t* glyph,
                          const std::wstring& title,
                          const std::wstring& custom = L"",
-                         bool show_icon = true) const {
+                         bool show_icon = true,
+                         const wchar_t* disclosure = nullptr) const {
     Grid label;
     ColumnDefinition icon_column;
     icon_column.Width({27, GridUnitType::Pixel});
@@ -1053,6 +1174,16 @@ class SidebarSpaces {
     text.TextTrimming(TextTrimming::CharacterEllipsis);
     Grid::SetColumn(text, 1);
     label.Children().Append(text);
+    if (disclosure) {
+      ColumnDefinition trailing;
+      trailing.Width({24, GridUnitType::Pixel});
+      label.ColumnDefinitions().Append(trailing);
+      auto indicator = Glyph(disclosure, 10);
+      indicator.Foreground(style_.secondary());
+      indicator.HorizontalAlignment(HorizontalAlignment::Center);
+      Grid::SetColumn(indicator, 2);
+      label.Children().Append(indicator);
+    }
     return label;
   }
 
@@ -1070,9 +1201,14 @@ class SidebarSpaces {
     button.Height(37);
     button.HorizontalAlignment(HorizontalAlignment::Stretch);
     button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
-    button.Click([this, id = row.id](auto&&, auto&&) {
-      send_(WorkspaceCommand::kToggleFolder, id.c_str(), L"");
-    });
+    button.Click(
+        [this, id = row.id, pinned_row = pinned()](const auto& sender, auto&&) {
+          if (pinned_row)
+            InvokePinnedRow(sender.template as<Button>(), id,
+                            PinnedSidebarAction::kToggleFolder);
+          else
+            send_(WorkspaceCommand::kToggleFolder, id.c_str(), L"");
+        });
     return button;
   }
 
@@ -1083,6 +1219,13 @@ class SidebarSpaces {
     button.HorizontalAlignment(HorizontalAlignment::Stretch);
     button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
     button.CornerRadius(Radius(appearance::kTabRowCornerRadius));
+    if (pinned()) {
+      button.Click([this, id = row.id](const auto& sender, auto&&) {
+        InvokePinnedRow(sender.template as<Button>(), id,
+                        PinnedSidebarAction::kSelect);
+      });
+      return button;
+    }
     button.Click([this, id = row.id](auto&&, auto&&) {
       if (Renaming(id) ||
           (drag_ && drag_->id == id && (drag_->started || drag_->canceled)) ||
@@ -1213,12 +1356,35 @@ class SidebarSpaces {
     group.Background(style_.row_hover());
     group.CornerRadius(Radius(appearance::kTabRowCornerRadius));
     Name(group, L"Split View");
+    if (pinned()) {
+      group.ColumnSpacing(4);
+      group.Padding({4, 4, 4, 4});
+    }
     for (const auto& pane : row.panes) {
       const auto index = static_cast<int>(control.pane_buttons.size());
       group.ColumnDefinitions().Append(ColumnDefinition());
       auto button = style_.MakeButton(L"Split pane");
       button.HorizontalAlignment(HorizontalAlignment::Stretch);
       button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+      if (pinned()) {
+        button.Click([this, id = pane.id](const auto& sender, auto&&) {
+          InvokePinnedRow(sender.template as<Button>(), id,
+                          PinnedSidebarAction::kSelect);
+        });
+        Grid tile;
+        tile.ColumnDefinitions().Append(ColumnDefinition());
+        tile.ColumnDefinitions().Append(ColumnDefinition());
+        tile.ColumnDefinitions().GetAt(1).Width({28, GridUnitType::Pixel});
+        Grid::SetColumnSpan(button, 2);
+        button.Padding({4, 0, 28, 0});
+        tile.Children().Append(button);
+        control.pane_closes.push_back(
+            AddCloseButton(tile, pane.title, pane.id));
+        Grid::SetColumn(tile, index);
+        group.Children().Append(tile);
+        control.pane_buttons.push_back(button);
+        continue;
+      }
       button.Click([this, id = pane.id](auto&&, auto&&) {
         send_(WorkspaceCommand::kSelectTab, id.c_str(), L"");
       });
@@ -1254,18 +1420,20 @@ class SidebarSpaces {
     control.root = root;
     root.ColumnDefinitions().Append(ColumnDefinition());
     ColumnDefinition trailing;
-    trailing.Width({34, GridUnitType::Pixel});
+    const bool close_available =
+        !pinned() || row.kind == SidebarRowKind::kRegular;
+    trailing.Width({close_available ? 34.0 : 0.0, GridUnitType::Pixel});
     root.ColumnDefinitions().Append(trailing);
     root.Height(appearance::kTabRowHeight);
     if (row.kind == SidebarRowKind::kFolderTab)
       root.Margin({16, 0, 0, 0});
     auto button = TabButton(row);
     control.button = button;
-    button.Padding({10, 0, 34, 0});
+    button.Padding({10, 0, close_available ? 34.0 : 10.0, 0});
     Grid::SetColumnSpan(button, 2);
     root.Children().Append(button);
-    if (row.kind == SidebarRowKind::kPin ||
-        row.kind == SidebarRowKind::kFolderTab) {
+    if (!pinned() && (row.kind == SidebarRowKind::kPin ||
+                      row.kind == SidebarRowKind::kFolderTab)) {
       auto pin_return = style_.MakeButton(L"Back to pinned URL", true);
       control.pin_return = pin_return;
       pin_return.Content(Glyph(L"\uE72B", 15));
@@ -1283,15 +1451,26 @@ class SidebarSpaces {
       });
       root.Children().Append(pin_return);
     }
-    auto close = style_.MakeButton(hstring(L"Close " + row.title), true);
-    control.close = close;
+    if (close_available)
+      control.close = AddCloseButton(root, row.title, row.id);
+    return root;
+  }
+
+  Button AddCloseButton(const Grid& root,
+                        const std::wstring& title,
+                        const std::string& id) {
+    auto close = style_.MakeButton(hstring(L"Close " + title), true);
     close.Content(Glyph(L"\uE711", 11));
     close.Width(24);
     close.Height(24);
     close.VerticalAlignment(VerticalAlignment::Center);
     close.HorizontalAlignment(HorizontalAlignment::Center);
-    close.Click([this, id = row.id](auto&&, auto&&) {
-      send_(WorkspaceCommand::kCloseTab, id.c_str(), L"");
+    close.Click([this, id, pinned_row = pinned()](const auto& sender, auto&&) {
+      if (pinned_row)
+        InvokePinnedRow(sender.template as<Button>(), id,
+                        PinnedSidebarAction::kClose);
+      else
+        send_(WorkspaceCommand::kCloseTab, id.c_str(), L"");
     });
     close.Opacity(0);
     Grid::SetColumn(close, 1);
@@ -1314,7 +1493,31 @@ class SidebarSpaces {
       if (auto close = weak.get())
         close.Opacity(0);
     });
-    return root;
+    return close;
+  }
+
+  void InvokePinnedRow(const Button& button,
+                       std::string_view id,
+                       PinnedSidebarAction action) {
+    if (!pinned() || !button.IsEnabled())
+      return;
+    const bool close = action == PinnedSidebarAction::kClose;
+    for (size_t i = 0; i < last_.size(); ++i) {
+      const auto& row = last_[i];
+      const auto& control = controls_[i];
+      if (row.id == id && button == (close ? control.close : control.button)) {
+        pinned_action_(action, row.ticket);
+        return;
+      }
+      for (size_t pane = 0; pane < row.panes.size(); ++pane) {
+        if (row.panes[pane].id == id &&
+            button == (close ? control.pane_closes[pane]
+                             : control.pane_buttons[pane])) {
+          pinned_action_(action, row.panes[pane].ticket);
+          return;
+        }
+      }
+    }
   }
 
   void AskName(const wchar_t* title,
@@ -1405,6 +1608,7 @@ class SidebarSpaces {
 
   const SidebarStyle& style_;
   Send send_;
+  PinnedAction pinned_action_;
   OpenNewTab new_tab_;
   std::function<void()> open_settings_;
   std::function<void()> open_archive_;
@@ -1456,6 +1660,8 @@ class SidebarSpaces {
   std::string pending_split_tab_;
   TextBlock status_;
   Button heading_ = style_.MakeButton(L"Space");
+  Button pinned_heading_{nullptr};
+  std::string pinned_heading_id_;
   std::vector<Row> last_;
   std::vector<RowControls> controls_;
   std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);

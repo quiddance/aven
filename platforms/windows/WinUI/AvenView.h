@@ -45,6 +45,8 @@ class AvenView {
         spaces_(
             background_.style(),
             [this](auto command, auto id, auto value) {
+              if (!callbacks_.workspace_action)
+                return;
               if (command == WorkspaceCommand::kSelectSpace)
                 downloads_.Close();
               if (command == WorkspaceCommand::kAddTabToSplit && !*id &&
@@ -889,8 +891,9 @@ class AvenView {
                        size_t group_count,
                        void* context,
                        SplitTabAction action) {
-    tabs_.UpdateSplits(tabs, count, groups, group_count, context, action);
-    if (!menu_workspace_) {
+    if (!spaces_.pinned())
+      tabs_.UpdateSplits(tabs, count, groups, group_count, context, action);
+    if (!menu_workspace_ && !spaces_.pinned()) {
       title_bar_.tabs.clear();
       for (const auto& tab : std::span(tabs, count)) {
         if (action && tab.id) {
@@ -901,6 +904,61 @@ class AvenView {
         }
       }
     }
+  }
+
+  void UpdatePinnedSidebar(std::span<const SidebarRowDisplay> rows,
+                           std::span<const PinnedSidebarTarget> targets,
+                           void* context,
+                           PinnedSidebarDispatch dispatch) {
+    SidebarSpaces::PinnedAction send;
+    const bool was_pinned = spaces_.pinned();
+    if (dispatch) {
+      send = [this, context, dispatch](PinnedSidebarAction action,
+                                       uint64_t ticket) {
+        if (ticket && native_ && GetForegroundWindow() == native_ &&
+            IsWindowEnabled(native_) && BrowsingFocusAvailable(true)) {
+          dispatch(context, action, ticket);
+        }
+      };
+      title_bar_.tabs.clear();
+      const auto add_tab = [&](const char* id, const wchar_t* title,
+                               bool selected) {
+        const auto target =
+            std::ranges::find_if(targets, [id](const auto& candidate) {
+              return std::string_view(id) == candidate.id;
+            });
+        if (target != targets.end() && target->ticket) {
+          title_bar_.tabs.push_back(
+              {title, selected, [send, ticket = target->ticket] {
+                 send(PinnedSidebarAction::kSelect, ticket);
+               }});
+        }
+      };
+      for (const auto& row : rows) {
+        switch (row.kind) {
+          case SidebarRowKind::kEssential:
+          case SidebarRowKind::kPin:
+          case SidebarRowKind::kFolderTab:
+          case SidebarRowKind::kRegular:
+            add_tab(row.id, row.title, row.selected);
+            break;
+          case SidebarRowKind::kSplit:
+            for (size_t i = 0; i < row.split_pane_count; ++i) {
+              const auto& pane = row.split_panes[i];
+              add_tab(pane.id, pane.title, pane.selected);
+            }
+            break;
+          default:
+            break;
+        }
+      }
+    } else if (was_pinned) {
+      title_bar_.tabs.clear();
+    }
+    spaces_.Update(rows, targets, std::move(send), native_);
+    add_.Visibility(rows.empty() ? Visibility::Visible : Visibility::Collapsed);
+    tabs_.Root().Visibility(rows.empty() ? Visibility::Visible
+                                         : Visibility::Collapsed);
   }
 
   void UpdateSpacePicker(const SidebarRowDisplay* rows,
@@ -1177,8 +1235,12 @@ class AvenView {
   }
 
   bool PageFocusAvailable(bool allow_tooltips) const {
+    return has_page_ && BrowsingFocusAvailable(allow_tooltips);
+  }
+
+  bool BrowsingFocusAvailable(bool allow_tooltips) const {
     const auto root = root_.XamlRoot();
-    if (!root || !has_page_ || !CanShowRecentTabs() || recent_tabs_.open() ||
+    if (!root || !CanShowRecentTabs() || recent_tabs_.open() ||
         library_.open() || page_actions_.open()) {
       return false;
     }
