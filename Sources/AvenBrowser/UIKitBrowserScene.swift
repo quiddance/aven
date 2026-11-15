@@ -98,14 +98,16 @@
             if layoutDirection == .rightToLeft { return side == .left ? .right : .left }
             return side
         }
-        private var showsPresentation: Bool {
-            compactSidebar || command != nil || library != nil || workspacePanel != nil || article != nil
+        private var showsPresentation: Bool { compactSidebar || showsBrowserPanel }
+        private var showsBrowserPanel: Bool {
+            command != nil || library != nil || workspacePanel != nil || article != nil
                 || migrationPresented || store.dialog != nil || store.pendingWorkspaceChange != nil
+                || store.workspaceChangeMessage != nil
                 || store.error != nil || connectionDetails || exportingPage
                 || store.selectedPage?.mediaPermission != nil || store.auxiliary != nil || glancesPresented
         }
-        private var canAskToOpenPrivateLink: Bool {
-            scenePhase == .active && !showsPresentation
+        private var privateIncomingPrompt: WebKitWorkspace.PrivateIncomingLink? {
+            scenePhase == .active && !showsPresentation ? store.privateIncomingLink : nil
         }
 
         private var pageHost: String? { ScrollChromePolicy.displayHost(for: store.selectedTab?.url) }
@@ -141,7 +143,7 @@
                 }
                 .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel == nil))
                 .background {
-                    if canAskToOpenPrivateLink, let request = store.privateIncomingLink {
+                    if let request = privateIncomingPrompt {
                         Color.clear.alert(
                             "Open Link in Private Browsing?",
                             isPresented: Binding(
@@ -289,6 +291,7 @@
 
         private var browserChrome: some View {
             browserViewport
+                .background { browserKeyboardActions }
                 .preferredColorScheme(store.isPrivate ? .dark : activeTheme.appearance.colorScheme)
                 .tint(.spaceAccent(gradient: activeTheme.gradient, tint: activeTint, scheme: systemScheme))
                 .onChange(of: isCompact) { _, compact in
@@ -395,8 +398,6 @@
                             expand: { setBottomChrome(true) }
                         ) {
                             toolbar
-                        } shortcuts: {
-                            browserKeyboardActions
                         }
                     }
                 }
@@ -490,11 +491,9 @@
         private var pageActions: some View {
             Menu {
                 Button("New Tab", systemImage: "plus") { present(.new) }
-                    .keyboardShortcut("t")
                     .accessibilityIdentifier("page-actions-new-tab")
                 if let page = store.selectedPage {
                     Button("Find in Page", systemImage: "magnifyingglass", action: findInSelectedPage)
-                        .keyboardShortcut("f")
                     Button("Reader", systemImage: "doc.plaintext", action: read)
                         .disabled(page.committedURL == nil || page.view.isLoading)
                     documentActions(page)
@@ -506,13 +505,14 @@
                 }
                 if store.canSplit { Button("Add Split", systemImage: "rectangle.split.2x1") { present(.split) } }
                 if let selected = store.selectedTab {
-                    Button("Close Tab", systemImage: "xmark") { store.close(selected.id) }.keyboardShortcut("w")
+                    Button("Close Tab", systemImage: "xmark") { store.close(selected.id) }
                 }
+                Button("Reopen Last Closed Tab", systemImage: "arrow.uturn.backward", action: reopenLastClosedTab)
+                    .disabled(lastClosedTab == nil)
                 if !store.isPrivate {
-                    Button("History", systemImage: "clock") { showLibrary(.history) }.keyboardShortcut("y")
+                    Button("History", systemImage: "clock") { showLibrary(.history) }
                     Button("New Document", systemImage: "doc.badge.plus", action: store.openNewDocument)
                     Button("Settings", systemImage: "gearshape") { showLibrary(.settings) }
-                        .keyboardShortcut(",")
                         .accessibilityIdentifier("browser-settings")
                     Button("Search Settings", systemImage: "magnifyingglass") { showLibrary(.searchSettings) }
                     glanceActions
@@ -533,7 +533,7 @@
         @ViewBuilder private var glanceActions: some View {
             Button("New Glance", systemImage: "rectangle.on.rectangle") {
                 afterClosingSidebar { store.openAuxiliary(mode: .glance) }
-            }.keyboardShortcut("n", modifiers: [.command, .option])
+            }
             Button("Glances", systemImage: "rectangle.stack") {
                 afterClosingSidebar { glancesPresented = true }
             }
@@ -601,21 +601,70 @@
             store.selectedPage === page && page.pageActionRevision == revision && page.pageActionURL == url
         }
 
-        @ViewBuilder private var browserKeyboardActions: some View {
-            Button("Edit Address") { present(.edit) }.keyboardShortcut("l")
-            Button("New Tab") { present(.new) }.keyboardShortcut("t")
-            if !store.isPrivate {
-                Button("History") { showLibrary(.history) }.keyboardShortcut("y")
-                Button("Settings") { showLibrary(.settings) }.keyboardShortcut(",")
-                Button("New Glance") { store.openAuxiliary(mode: .glance) }
-                    .keyboardShortcut("n", modifiers: [.command, .option])
+        private var lastClosedTab: ArchivedTab? {
+            store.workspace.archivedTabs?.last(where: { WebKitPage.supports($0.tab.url) })
+        }
+
+        private func reopenLastClosedTab() {
+            guard let lastClosedTab else { return }
+            do {
+                if try !store.restoreArchivedTab(lastClosedTab.id) { store.error = "Aven couldn’t reopen this tab." }
+            } catch {
+                store.error = "Aven couldn’t save the restored tab. The archive was kept."
             }
-            if store.selectedPage != nil {
-                Button("Find in Page", action: findInSelectedPage).keyboardShortcut("f")
+        }
+
+        private func canPerformBrowserCommand(_ command: BrowserCommand) -> Bool {
+            guard scenePhase == .active, !showsBrowserPanel, privateIncomingPrompt == nil,
+                !compactSidebar || command == .sidebar
+            else {
+                return false
             }
-            if let selected = store.selectedTab {
-                Button("Close Tab") { store.close(selected.id) }.keyboardShortcut("w")
+            return switch command {
+            case .newTab, .openLocation, .sidebar: true
+            case .closeTab: store.selectedTab != nil
+            case .reopenTab: lastClosedTab != nil
+            case .back: store.pageState.canGoBack
+            case .forward: store.pageState.canGoForward
+            case .reload: store.pageState.exists && store.allowsNetworkNavigation
+            case .stop: store.pageState.exists && store.pageState.loading
+            case .find: store.selectedPage?.view.findInteraction != nil
+            case .settings, .history, .glance: !store.isPrivate
+            default: false
             }
+        }
+
+        private func performBrowserCommand(_ command: BrowserCommand) {
+            guard canPerformBrowserCommand(command) else { return }
+            switch command {
+            case .newTab: present(.new)
+            case .openLocation: present(.edit)
+            case .closeTab: if let id = store.selectedTab?.id { store.close(id) }
+            case .reopenTab: reopenLastClosedTab()
+            case .back: store.selectedPage?.view.goBack()
+            case .forward: store.selectedPage?.view.goForward()
+            case .reload: store.selectedPage?.view.reload()
+            case .stop: store.selectedPage?.view.stopLoading()
+            case .find: findInSelectedPage()
+            case .sidebar:
+                if isCompact { setCompactSidebar(!compactSidebar) } else { sidebarVisible.toggle() }
+            case .settings: showLibrary(.settings)
+            case .history: showLibrary(.history)
+            case .glance: store.openAuxiliary(mode: .glance)
+            default: break
+            }
+        }
+
+        private var browserKeyboardActions: some View {
+            ForEach(MobileBrowserShortcut.all.filter { canPerformBrowserCommand($0.command) }) { shortcut in
+                if let key = shortcut.binding.key.first {
+                    Button(shortcut.command.title) { performBrowserCommand(shortcut.command) }
+                        .keyboardShortcut(KeyEquivalent(key), modifiers: shortcut.eventModifiers)
+                }
+            }
+            .frame(width: 0, height: 0)
+            .clipped()
+            .accessibilityHidden(true)
         }
 
         private func findInSelectedPage() {
@@ -893,18 +942,12 @@
                             ? { expanded in
                                 if expanded || !showsPresentation { setBottomChrome(expanded) }
                             } : nil,
-                        browserCommand: !showsPresentation && scenePhase == .active && store.selectedPage === page
-                            ? { command in
-                                guard !showsPresentation, scenePhase == .active, store.selectedPage === page else {
-                                    return
-                                }
-                                switch command {
-                                case .find: findInSelectedPage()
-                                case .openLocation: present(.edit)
-                                case .newTab: present(.new)
-                                default: break
-                                }
-                            } : nil,
+                        browserCommands: !showsPresentation && store.selectedPage === page
+                            ? Set(MobileBrowserShortcut.all.map(\.command).filter(canPerformBrowserCommand)) : [],
+                        browserCommand: { command in
+                            guard store.selectedPage === page else { return }
+                            performBrowserCommand(command)
+                        },
                         select: { if store.space.selectedTabID != id { store.selectTab(id) } }
                     )
                     .id(ObjectIdentifier(page.view))
@@ -983,6 +1026,7 @@
         let view: WKWebView
         let hidesAccessibility: Bool
         let chromeVisibility: ((Bool) -> Void)?
+        var browserCommands: Set<BrowserCommand> = []
         var browserCommand: ((BrowserCommand) -> Void)? = nil
         let select: () -> Void
 
@@ -999,8 +1043,9 @@
             coordinator.browserCommand = browserCommand
             host.hideAccessibility(hidesAccessibility)
             if let browser = host.page as? WebKitBrowserView {
-                if browserCommand != nil, browser.superview === host {
-                    browser.bindBrowserCommands(to: coordinator) { [weak coordinator, weak host] command in
+                if !browserCommands.isEmpty, browserCommand != nil, browser.superview === host {
+                    browser.bindBrowserCommands(to: coordinator, available: browserCommands) {
+                        [weak coordinator, weak host] command in
                         guard let host, host.page.superview === host else { return }
                         coordinator?.browserCommand?(command)
                     }
@@ -1104,4 +1149,16 @@
             ) -> Bool { true }
         }
     }
+    private extension MobileBrowserShortcut {
+        var eventModifiers: EventModifiers {
+            let flags = UIKeyModifierFlags(rawValue: Int(binding.modifiers))
+            var modifiers: EventModifiers = []
+            if flags.contains(.command) { modifiers.insert(.command) }
+            if flags.contains(.shift) { modifiers.insert(.shift) }
+            if flags.contains(.alternate) { modifiers.insert(.option) }
+            if flags.contains(.control) { modifiers.insert(.control) }
+            return modifiers
+        }
+    }
+
 #endif

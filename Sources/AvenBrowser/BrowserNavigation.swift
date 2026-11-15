@@ -111,7 +111,6 @@ package struct BrowserAddress<Actions: View>: View {
             .accessibilityLabel("Address bar")
             .accessibilityHint(insecure ? "Connection is not secure" : "")
             #if os(iOS)
-                .keyboardShortcut("l")
                 .accessibilityIdentifier("browser-address")
                 .accessibilityValue(address ?? "")
             #endif

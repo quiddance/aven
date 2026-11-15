@@ -1,5 +1,6 @@
 #if os(iOS)
     import AvenCore
+    import AvenWebKit
     import SwiftUI
 
     enum SettingsError: LocalizedError {
@@ -50,6 +51,10 @@
                         Label("Privacy", systemImage: "hand.raised")
                     }
                     .accessibilityIdentifier("settings-privacy")
+                    NavigationLink(value: SettingsSection.shortcuts) {
+                        Label("Keyboard Shortcuts", systemImage: "keyboard")
+                    }
+                    .accessibilityIdentifier("settings-shortcuts")
                 }
                 .navigationTitle("Settings")
                 .navigationBarTitleDisplayMode(.inline)
@@ -67,6 +72,8 @@
                     case .privacy:
                         MobilePrivacySettings(store: store)
                             .toolbar { closeButton }
+                    case .shortcuts:
+                        MobileShortcutSettings().toolbar { closeButton }
                     default: EmptyView()
                     }
                 }
@@ -77,6 +84,18 @@
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Done", action: close).keyboardShortcut(.cancelAction)
             }
+        }
+    }
+
+    private struct MobileShortcutSettings: View {
+        var body: some View {
+            List(MobileBrowserShortcut.all) { shortcut in
+                LabeledContent(shortcut.command.title) {
+                    Text(shortcut.keys).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Keyboard Shortcuts")
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
 

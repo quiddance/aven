@@ -46,14 +46,13 @@ package struct ScrollChromePolicy {
     import SwiftUI
     import WebKit
 
-    struct CompactBottomChrome<Controls: View, Shortcuts: View>: View {
+    struct CompactBottomChrome<Controls: View>: View {
         @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
         let expanded: Bool
         let host: String?
         let insecure: Bool
         let expand: () -> Void
         @ViewBuilder let controls: () -> Controls
-        @ViewBuilder let shortcuts: () -> Shortcuts
 
         var body: some View {
             Group {
@@ -89,12 +88,6 @@ package struct ScrollChromePolicy {
                     .accessibilityValue(Text(verbatim: host))
                     .accessibilityHint(insecure ? "Connection is not secure" : "")
                     .accessibilityIdentifier("collapsed-browser-address")
-                    .background {
-                        shortcuts()
-                            .frame(width: 0, height: 0)
-                            .clipped()
-                            .accessibilityHidden(true)
-                    }
                 }
             }
             .padding(.horizontal, expanded ? 0 : 12)
