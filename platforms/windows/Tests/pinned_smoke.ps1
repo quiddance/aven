@@ -4,7 +4,8 @@ param(
     [string]$OutputRoot = (Join-Path $PSScriptRoot '..\..\..\.local\windows-e2e'),
     [switch]$SelfTest,
     [ValidateSet('ARM64', 'x64')][string]$Architecture = 'ARM64',
-    [switch]$BeforeUnloadPageOrigin
+    [switch]$BeforeUnloadPageOrigin,
+    [switch]$PinnedSidebar
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +28,7 @@ $report = [ordered]@{
     unload_prompts = [Collections.Generic.List[object]]::new()
     checks = [Collections.Generic.List[string]]::new()
 }
+if ($PinnedSidebar) { $report.pinned_sidebar_requested = $true }
 $browser = $fixture = $window = $null
 $browserModules = @('chrome.dll', 'AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')
 
@@ -81,6 +83,7 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location("pinned_fixture", sys.argv[1])
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
+sidebar_enabled = len(sys.argv) > 4 and sys.argv[4] == "sidebar"
 
 class ReportingFixture(fixture.Fixture):
     def do_GET(self):
@@ -93,6 +96,10 @@ class ReportingFixture(fixture.Fixture):
                 "loads": self.server.loads,
                 "events": self.server.events,
             }).encode())
+        elif sidebar_enabled and self.path == "/sidebar-root-pin":
+            self.server.requests.append(self.path)
+            self.respond("<!doctype html><title>Sidebar Root Page</title>"
+                         "<input aria-label='Sidebar Root field' autofocus>")
         else:
             super().do_GET()
 
@@ -121,6 +128,22 @@ with ExitStack() as stack:
         stack.callback(personal.shutdown)
         personal_origin = fixture.origin_for(personal)
     spaces = fixture.seed_workspace(root / "browser", origin, personal_origin=personal_origin)
+    if sidebar_enabled:
+        work = spaces["work"]
+        folder = fixture.fixture_id()
+        work["folders"] = [{"id": folder, "name": "Sidebar Reading Folder", "collapsed": False}]
+        work["pinsCollapsed"] = False
+        draft = work["tabs"][0]
+        draft.update(pinned=True, pinnedURL=draft["url"], pinnedTitle="Sidebar Draft Pin", folderID=folder)
+        for title, route, essential in (("Sidebar Essential", "/sidebar-essential", True),
+                                        ("Sidebar Root Pin", "/sidebar-root-pin", False)):
+            url = origin + route
+            work["tabs"].append({"id": fixture.fixture_id(), "url": url, "title": title,
+                                 "pinned": True, "pinnedURL": url, "pinnedTitle": title, "essential": essential})
+        snapshot = root / "browser" / "Default" / "Workspace.json"
+        saved = json.loads(snapshot.read_text(encoding="utf-8"))
+        saved["spaces"] = list(spaces.values())
+        snapshot.write_text(json.dumps(saved), encoding="utf-8")
     ready = root / "ready.tmp"
     ready.write_text(json.dumps({"origin": origin, "spaces": spaces}), encoding="utf-8")
     ready.replace(root / "ready.json")
@@ -707,7 +730,192 @@ public static class AvenPinnedInput {
         }))
     }
 
-    function Saved-Workspace { Get-Content -LiteralPath $workspace -Raw | ConvertFrom-Json }
+    function Saved-Workspace {
+        # Swift may atomically replace the snapshot while this read is open.
+        $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $stream = [IO.File]::Open($workspace, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+        try {
+            $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::Default, $true)
+            try { $content = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        } finally { $stream.Dispose() }
+        $content | ConvertFrom-Json
+    }
+
+    function Wait-PinnedSidebarState([string]$Selected, [bool]$PinsCollapsed, [bool]$FolderCollapsed) {
+        $seedWork = $script:seed.spaces.work
+        Wait-For "saved Work selection $Selected and sidebar disclosure $PinsCollapsed/$FolderCollapsed" {
+            $saved = Saved-Workspace
+            $space = $saved.spaces | Where-Object { $_.id -ceq $seedWork.id }
+            $folder = $space.folders | Where-Object { $_.id -ceq $seedWork.folders[0].id }
+            if ($saved.selectedSpaceID -ceq $seedWork.id -and $space.selectedTabID -ceq $Selected -and
+                $folder -and $folder.collapsed -eq $FolderCollapsed -and $space.pinsCollapsed -eq $PinsCollapsed) {
+                $space
+            }
+        }
+    }
+
+    function Sidebar-Button([string]$Name) {
+        $item = Find-Named $script:window $Name ([Windows.Automation.ControlType]::Button)
+        if ($item -and !$item.Current.IsOffscreen -and $item.Current.ProcessId -eq $script:browser.Id) { $item }
+    }
+
+    function Press-SidebarButton([IntPtr]$Owner, [string]$Name) {
+        $button = Wait-For $Name { Sidebar-Button $Name }
+        $identity = $button.GetRuntimeId() -join ','
+        $button.SetFocus()
+        $focus = Wait-For "owned WinUI focus on $Name" {
+            $observed = Read-TabFocus $Owner
+            if ($observed.surface -ceq 'chrome' -and $observed.runtime_id -ceq $identity) { $observed }
+        }
+        [AvenPinnedInput]::PressEnter($Owner, $script:browser.Id, [IntPtr]$focus.focus_hwnd)
+        $focus
+    }
+
+    function Wait-SidebarDisclosure([IntPtr]$Owner, $From, [string]$Status) {
+        Wait-For "$($From.name) to remain focused when $Status" {
+            $item = Sidebar-Button $From.name
+            $focus = Read-TabFocus $Owner
+            if ($item -and $item.Current.ItemStatus -ceq $Status -and $focus.surface -ceq 'chrome' -and
+                $focus.focus_hwnd -eq $From.focus_hwnd -and $focus.runtime_id -ceq $From.runtime_id) { $focus }
+        }
+    }
+
+    function Read-SidebarPage([IntPtr]$Owner, [string]$Name) {
+        $field = UIA-Item $Name ([Windows.Automation.ControlType]::Edit)
+        $bounds = $field.Current.BoundingRectangle
+        if ($bounds.IsEmpty -or $bounds.Width -lt 4 -or $bounds.Height -lt 4) {
+            throw "Missing visible page field bounds for $Name."
+        }
+        $viewport = [AvenPinnedInput]::PageHit($Owner, $script:browser.Id,
+            [int]($bounds.Left + $bounds.Width / 2), [int]($bounds.Top + $bounds.Height / 2))
+        if ($viewport -eq [IntPtr]::Zero) { throw "$Name is outside the owned Chromium viewport." }
+        [pscustomobject]@{
+            value = Field-Value $field
+            runtime_id = $field.GetRuntimeId() -join ','
+            viewport_hwnd = $viewport.ToInt64()
+        }
+    }
+
+    function Wait-SidebarPageFocus([IntPtr]$Owner, [string]$Name) {
+        Wait-For "Chromium keyboard focus on $Name" {
+            $focus = Read-TabFocus $Owner
+            if ($focus.surface -ceq 'page' -and $focus.name -ceq $Name) { $focus }
+        }
+    }
+
+    function Assert-SidebarWorkPage([IntPtr]$Owner, $Expected, [string]$Token, [string[]]$Requests) {
+        $observed = Read-SidebarPage $Owner 'Work Draft field'
+        $state = Fixture-State
+        $navigation = @($state.requests | Where-Object { $_ -cne '/favicon.ico' })
+        if ($observed.viewport_hwnd -ne $Expected.viewport_hwnd -or $observed.runtime_id -cne $Expected.runtime_id -or
+            $observed.value -cne $Expected.value -or $state.loads.work[-1] -cne $Token -or
+            $state.events -ccontains "/event/retired/work/$Token/" -or
+            ($navigation -join ',') -cne ($Requests -join ',')) {
+            throw 'Sidebar disclosure changed the Work document, draft, viewport, or navigation requests.'
+        }
+        $observed
+    }
+
+    function Verify-PinnedSidebar {
+        $owner = [IntPtr]$script:window.Current.NativeWindowHandle
+        $seedWork = $script:seed.spaces.work
+        $draft = $seedWork.tabs[0].id
+        $root = ($seedWork.tabs | Where-Object { $_.pinnedTitle -ceq 'Sidebar Root Pin' }).id
+        $token = $report.work_pointer.document
+        $report.pinned_sidebar = [ordered]@{ space_id = $seedWork.id; folder_id = $seedWork.folders[0].id
+            draft_id = $draft; root_id = $root; original_document = $token }
+        $null = Wait-PinnedSidebarState $draft $false $false
+        $names = @('Essential Sidebar Essential', 'Work Draft', 'Sidebar Root Pin', 'Sidebar Reading Folder',
+            'Sidebar Draft Pin, selected', 'New Tab')
+        $report.pinned_sidebar.expanded_order = @(foreach ($name in $names) {
+            $item = Wait-For $name { Sidebar-Button $name }
+            [pscustomobject]@{ name = $name; top = $item.Current.BoundingRectangle.Top; status = $item.Current.ItemStatus }
+        })
+        $rows = $report.pinned_sidebar.expanded_order
+        if (($rows | Sort-Object top).name -join ',' -cne ($names -join ',') -or
+            $rows[1].status -cne 'Expanded' -or $rows[3].status -cne 'Expanded' -or $rows[4].status -cne 'Selected') {
+            throw 'The expanded sidebar did not expose the expected row order, selection and disclosure states.'
+        }
+
+        $before = Fixture-State
+        $null = Press-SidebarButton $owner 'Sidebar Root Pin'
+        $null = Wait-PinnedSidebarState $root $false $false
+        $report.pinned_sidebar.root_focus = Wait-SidebarPageFocus $owner 'Sidebar Root field'
+        if ((Sidebar-Button 'Sidebar Root Pin, selected').Current.ItemStatus -cne 'Selected') {
+            throw 'The selected root pin was not exposed by UI Automation.'
+        }
+        $null = Press-SidebarButton $owner 'Sidebar Draft Pin'
+        $null = Wait-PinnedSidebarState $draft $false $false
+        $report.pinned_sidebar.work_focus = Wait-SidebarPageFocus $owner 'Work Draft field'
+        $page = Read-SidebarPage $owner 'Work Draft field'
+        $after = Fixture-State
+        $requests = @($after.requests | Where-Object { $_ -cne '/favicon.ico' })
+        $expectedRequests = @($before.requests | Where-Object { $_ -cne '/favicon.ico' }) + '/sidebar-root-pin'
+        if ($page.viewport_hwnd -ne $report.work_pointer.viewport_hwnd -or $page.value -cne 'newer draft' -or
+            $report.pinned_sidebar.work_focus.runtime_id -cne $page.runtime_id -or
+            $report.pinned_sidebar.work_focus.native_child_hwnd -ne $page.viewport_hwnd -or
+            ($after.loads.work -join ',') -cne $token -or ($requests -join ',') -cne ($expectedRequests -join ',') -or
+            $after.events -ccontains "/event/retired/work/$token/" -or
+            (Sidebar-Button 'Sidebar Draft Pin, selected').Current.ItemStatus -cne 'Selected') {
+            throw 'Native pin selection did not return to the original selected Work draft after one root request.'
+        }
+        $report.pinned_sidebar.requests_before_disclosure = $requests
+        $report.pinned_sidebar.work_before_disclosure = $page
+
+        $folder = Press-SidebarButton $owner 'Sidebar Reading Folder'
+        $null = Wait-PinnedSidebarState $draft $false $true
+        $report.pinned_sidebar.folder_focus = Wait-SidebarDisclosure $owner $folder 'Collapsed'
+        if ((Sidebar-Button 'Sidebar Draft Pin, selected') -or (Sidebar-Button 'Sidebar Draft Pin') -or
+            !(Sidebar-Button 'Sidebar Root Pin')) {
+            throw 'Folder disclosure did not hide only its selected leaf.'
+        }
+        $report.pinned_sidebar.work_after_folder = Assert-SidebarWorkPage $owner $page $token $requests
+
+        $heading = Press-SidebarButton $owner 'Work Draft'
+        $null = Wait-PinnedSidebarState $draft $true $true
+        $report.pinned_sidebar.heading_focus = Wait-SidebarDisclosure $owner $heading 'Collapsed'
+        if ((Sidebar-Button 'Sidebar Root Pin') -or (Sidebar-Button 'Sidebar Reading Folder') -or
+            (Sidebar-Button 'Sidebar Draft Pin, selected') -or (Sidebar-Button 'Sidebar Draft Pin') -or
+            !(Sidebar-Button 'Essential Sidebar Essential') -or
+            !(Sidebar-Button 'New Tab')) { throw 'Space disclosure did not hide pins while leaving Essentials and New Tab visible.' }
+        $report.pinned_sidebar.work_after_heading = Assert-SidebarWorkPage $owner $page $token $requests
+        $report.checks.Add('Native pin selection and both disclosures preserved the Work draft, and collapse retained native focus.')
+    }
+
+    function Verify-RestoredPinnedSidebar {
+        $owner = [IntPtr]$script:window.Current.NativeWindowHandle
+        $draft = $script:seed.spaces.work.selectedTabID
+        $original = $report.pinned_sidebar.original_document
+        $null = Wait-PinnedSidebarState $draft $true $true
+        $state = Wait-For 'a newly rendered Work document with the saved Work marker' {
+            $state = Fixture-State
+            $tokens = @($state.loads.work)
+            if ($tokens.Count -eq 2 -and $tokens[0] -ceq $original -and $tokens[1] -cne $original -and
+                $state.events -ccontains "/event/storage/work/$($tokens[1])/Work|Work") { $state }
+        }
+        $page = Read-SidebarPage $owner 'Work Draft field'
+        $heading = Wait-For 'restored collapsed Work heading' {
+            $item = Sidebar-Button 'Work Draft'
+            if ($item -and $item.Current.ItemStatus -ceq 'Collapsed') { $item }
+        }
+        if ((Sidebar-Button 'Sidebar Root Pin') -or (Sidebar-Button 'Sidebar Reading Folder') -or
+            (Sidebar-Button 'Sidebar Draft Pin, selected') -or (Sidebar-Button 'Sidebar Draft Pin') -or
+            !(Sidebar-Button 'Essential Sidebar Essential') -or
+            !(Sidebar-Button 'New Tab')) { throw 'The relaunched sidebar did not restore its hidden pin rows.' }
+        $report.pinned_sidebar.restored_heading = $heading.Current.ItemStatus
+        $report.pinned_sidebar.restored_document = $state.loads.work[-1]
+        $requests = @($state.requests | Where-Object { $_ -cne '/favicon.ico' })
+        $focus = Press-SidebarButton $owner 'Work Draft'
+        $null = Wait-PinnedSidebarState $draft $false $true
+        $report.pinned_sidebar.reopened_heading_focus = Wait-SidebarDisclosure $owner $focus 'Expanded'
+        if (!(Sidebar-Button 'Sidebar Root Pin') -or !(Sidebar-Button 'New Tab') -or
+            (Sidebar-Button 'Sidebar Reading Folder').Current.ItemStatus -cne 'Collapsed' -or
+            (Sidebar-Button 'Sidebar Draft Pin, selected') -or (Sidebar-Button 'Sidebar Draft Pin')) {
+            throw 'Reopening Work did not restore the folder still collapsed.'
+        }
+        $report.pinned_sidebar.restored_page = Assert-SidebarWorkPage $owner $page $state.loads.work[-1] $requests
+        $report.checks.Add('Relaunch restored both saved disclosure states, and reopening Work kept the folder collapsed and current page live.')
+    }
 
     function Show-Space([string]$Key, [int]$Ordinal, [string]$CurrentField) {
         # The pinned Chromium page handles this shortcut independently of the Island.
@@ -770,6 +978,7 @@ public static class AvenPinnedInput {
     $pythonPath = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
     $origins = if ($BeforeUnloadPageOrigin) { 'distinct' } else { 'same' }
     $fixtureArgs = @('"' + $fixtureHost + '"', '"' + $fixtureModule + '"', '"' + $temp + '"', $origins)
+    if ($PinnedSidebar) { $fixtureArgs += 'sidebar' }
     $fixture = Start-Process -FilePath $pythonPath -ArgumentList $fixtureArgs -WorkingDirectory $temp -PassThru
     $script:seed = Wait-For 'loopback fixture to generate the private Workspace' {
         if ($fixture.HasExited) { throw "Fixture process exited ($($fixture.ExitCode))." }
@@ -823,6 +1032,21 @@ public static class AvenPinnedInput {
         if (@($state.requests).Count -ne 3 -or @($state.loads.personal).Count -ne 1) {
             throw 'The live fixture report did not record the three test requests.'
         }
+        if ($PinnedSidebar) {
+            $space = (Saved-Workspace).spaces | Where-Object { $_.id -ceq $script:seed.spaces.work.id }
+            $draft, $essential, $root = $space.tabs
+            if (@($space.tabs).Count -ne 3 -or $space.selectedTabID -cne $draft.id -or
+                @($space.folders).Count -ne 1 -or $space.pinsCollapsed -or $space.folders[0].collapsed -or
+                $draft.folderID -cne $space.folders[0].id -or !$essential.essential -or
+                $root.essential -or $root.folderID -or ($space.tabs | Where-Object { !$_.pinned -or $_.url -cne $_.pinnedURL })) {
+                throw 'The optional sidebar seed did not preserve Work selection and the three saved pin placements.'
+            }
+            $rootPage = Invoke-WebRequest -UseBasicParsing -Uri $root.url -TimeoutSec 2
+            if (!$rootPage.Content.Contains("aria-label='Sidebar Root field' autofocus") -or
+                (@((Fixture-State).requests) -join ',') -cne (@($state.requests) + '/sidebar-root-pin' -join ',')) {
+                throw 'The optional root pin did not serve and report one distinct request.'
+            }
+        }
         Write-Output 'Windows loopback helper, Workspace seed, and request reporting passed without launching Chromium.'
         return
     }
@@ -871,6 +1095,7 @@ public static class AvenPinnedInput {
     Show-Space personal 1 $shared
     Show-Space work 2 $personal
     Edit $work 'newer draft'
+    if ($PinnedSidebar) { Verify-PinnedSidebar }
     $report.processes = @(Process-Roles)
     $before = [IO.File]::ReadAllText($workspace)
     $pages = Fixture-State
@@ -930,6 +1155,7 @@ public static class AvenPinnedInput {
         }
     }
     if ($saved.selectedSpaceID -ne $script:seed.spaces.work.id) { throw 'Work selection was not restored.' }
+    if ($PinnedSidebar) { Verify-RestoredPinnedSidebar }
     Show-Space personal 1 $work
     Marker personal Personal
     $local = $script:seed.origin.Replace('127.0.0.1', 'localhost')
