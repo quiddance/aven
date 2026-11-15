@@ -1251,17 +1251,23 @@
             return true
         }
 
-        func pinToggleTarget(for id: UUID) -> WorkspacePlacement? {
-            guard !isPrivate, let location = workspace.tabLocation(id) else { return nil }
-            let owner = workspace.spaces[location.space]
-            guard owner.split(containing: id) == nil else { return nil }
-            let target = WorkspacePlacement(space: owner.id, placement: owner.tabs[location.tab].pinned ? .tabs : .pins)
-            return canPlace(id, at: target) ? target : nil
-        }
-
         func togglePin(_ id: UUID) {
-            guard let target = pinToggleTarget(for: id) else { return }
-            placeTab(id, at: target)
+            guard !isPrivate, let location = workspace.tabLocation(id) else { return }
+            let owner = workspace.spaces[location.space]
+            let placement: AvenCore.TabPlacement = owner.tabs[location.tab].pinned ? .tabs : .pins
+            guard owner.split(containing: id) != nil else {
+                placeTab(id, at: .init(space: owner.id, placement: placement))
+                return
+            }
+            // Keep the split's backing row in place while applying the normal pin metadata.
+            let next = owner.tabs.dropFirst(location.tab + 1).first?.id
+            let request = TabTransfer(
+                tabID: id, destinationID: owner.id, placement: placement, before: next, activate: false)
+            let hasLivePage = pages[id] != nil
+            guard case .ready(let plan) = request.decide(in: workspace, isPrivate: isPrivate, hasLivePage: hasLivePage),
+                let updated = plan.applying(to: workspace, replacementID: id, hasLivePage: hasLivePage)
+            else { return }
+            _ = commitWorkspaceChange(updated, retiring: [])
         }
 
         func canPlace(_ id: UUID, at target: WorkspacePlacement) -> Bool {

@@ -190,12 +190,23 @@ final class MobileBrowserMenuUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Keyboard focus fixture"].exists)
         XCTAssertEqual(note.value as? String, "intact")
         openBrowserMenu()
-        XCTAssertFalse(pin.isEnabled, "A split pane can't be moved out by pinning.")
+        XCTAssertTrue(pin.isEnabled)
         revealMenu(in: app)
         note.tap()
         openBrowserMenu()
         XCTAssertTrue(unpin.waitForExistence(timeout: 3))
-        XCTAssertFalse(unpin.isEnabled, "The pinned anchor can't be moved out of its split.")
+        XCTAssertTrue(unpin.isEnabled)
+        unpin.tap()
+        XCTAssertTrue(heading.exists)
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].exists)
+        XCTAssertEqual(note.value as? String, "intact")
+        openBrowserMenu()
+        XCTAssertTrue(pin.isEnabled)
+        pin.tap()
+        XCTAssertTrue(heading.exists)
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].exists)
+        openBrowserMenu()
+        XCTAssertTrue(unpin.isEnabled)
         XCTAssertTrue(unsplit.isEnabled)
         XCTAssertFalse(item("Close Split View").exists)
         unsplit.tap()
@@ -209,6 +220,99 @@ final class MobileBrowserMenuUITests: XCTestCase {
         XCTAssertFalse(app.webViews.staticTexts["Second page"].exists)
         openBrowserMenu()
         XCTAssertFalse(unsplit.isEnabled)
+    }
+
+    @MainActor
+    func testBrowserMenuPinsASelectedPaneAfterSaveRefusalWithoutMovingItsSplit() throws {
+        guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("Requires the native iPadOS 26 menu bar.")
+        }
+        continueAfterFailure = false
+        var workspace = Workspace()
+        var preferences = BrowserPreferences()
+        preferences.contentBlocking.blockAds = false
+        preferences.contentBlocking.blockTrackers = false
+        preferences.showFullURL = true
+        workspace.preferences = preferences
+        func tab(_ path: String, _ title: String) throws -> AvenTab {
+            AvenTab(url: try XCTUnwrap(URL(string: "http://127.0.0.1:8769/" + path)), title: title)
+        }
+        let anchor = try tab("keyboard-focus.html", "Keyboard fixture")
+        let middle = try tab("second.html", "Second page")
+        let third = try tab("scroll-chrome.html", "Scroll fixture")
+        var sentinel = try tab("first.html", "Later sidebar tab")
+        sentinel.customTitle = sentinel.title
+        let members = [anchor.id, middle.id, third.id]
+        workspace.spaces[0].tabs = [anchor, middle, third, sentinel]
+        workspace.spaces[0].selectedTabID = anchor.id
+        workspace.spaces[0].splits = [AvenSplit(tabIDs: members, layout: .columns, anchor: anchor.id)]
+        let app = XCUIApplication()
+        let testID = UUID().uuidString
+        print("AVEN_SPLIT_PIN_WORKSPACE \(testID)")
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = testID
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
+        app.launchEnvironment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] = "once"
+        app.launch()
+        let firstHeading = app.webViews.staticTexts["Keyboard focus fixture"]
+        let secondHeading = app.webViews.staticTexts["Second page"]
+        let thirdHeading = app.webViews.staticTexts["Scroll fixture"]
+        XCTAssertTrue(firstHeading.waitForExistence(timeout: 12))
+        XCTAssertTrue(secondHeading.waitForExistence(timeout: 8))
+        XCTAssertTrue(thirdHeading.waitForExistence(timeout: 8))
+
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        revealMenu(in: app)
+        try XCTSkipUnless(
+            system.buttons["File"].firstMatch.waitForExistence(timeout: 3),
+            "Run on an iPad with Windowed Apps or Stage Manager and the browser filling the display."
+        )
+        let browser = system.buttons["Browser"]
+        func item(_ title: String) -> XCUIElement {
+            system.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        }
+        let newTab = item("New Tab…")
+        func openBrowserMenu() {
+            for _ in 0..<2 where !newTab.exists {
+                if !browser.exists { revealMenu(in: app) }
+                if newTab.exists { break }
+                browser.tap()
+                if newTab.waitForExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(newTab.exists)
+        }
+
+        let note = app.webViews.textFields["Second pane note"].firstMatch
+        note.tap()
+        if !app.buttons["sidebar-split-pane-\(middle.id.uuidString)"].isSelected { note.tap() }
+        note.typeText("middle live")
+        let row = app.images["Drag Split View"]
+        let later = app.buttons["Later sidebar tab"]
+        let selected = app.buttons["sidebar-split-pane-\(middle.id.uuidString)"]
+        let frames = [firstHeading.frame, secondHeading.frame, thirdHeading.frame]
+        func assertLiveSplit() {
+            XCTAssertTrue(selected.isSelected)
+            XCTAssertEqual(app.buttons["browser-address"].value as? String, middle.url.absoluteString)
+            XCTAssertEqual([firstHeading.frame, secondHeading.frame, thirdHeading.frame], frames)
+            XCTAssertEqual(note.value as? String, "middle live")
+            XCTAssertLessThan(row.frame.midY, later.frame.midY)
+        }
+        assertLiveSplit()
+        let pin = item("Pin Tab")
+        openBrowserMenu()
+        XCTAssertTrue(pin.isEnabled)
+        pin.tap()
+        let failure = app.alerts["Couldn’t Save Workspace Changes"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        failure.buttons["OK"].tap()
+        assertLiveSplit()
+
+        openBrowserMenu()
+        XCTAssertTrue(pin.isEnabled, "The declined write leaves the original unpinned state.")
+        pin.tap()
+        assertLiveSplit()
+        openBrowserMenu()
+        XCTAssertTrue(item("Unpin Tab").isEnabled)
+        XCTAssertTrue(item("Unsplit Pane").isEnabled)
     }
 
     @MainActor

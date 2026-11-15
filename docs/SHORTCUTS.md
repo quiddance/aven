@@ -42,7 +42,7 @@ The recent switcher freezes its ordering while held. Release the controlling mod
 
 ## iPhone and iPad workspace shortcuts
 
-Command-D pins or unpins the selected standalone tab in regular browsing. Control-Shift-Equals opens Add Split when the current browsing workspace has room for another pane. Control-Shift-Minus separates the selected pane into its own tab and selects the first remaining pane. These actions are available through the iPadOS Browser menu and can be rebound in Settings → Keyboard Shortcuts.
+Command-D pins or unpins the selected tab in regular browsing. A selected split pane stays in its split. Page Actions offers Pin Tab or Unpin Tab for the selected split pane. Control-Shift-Equals opens Add Split when the current browsing workspace has room for another pane. Control-Shift-Minus separates the selected pane into its own tab and selects the first remaining pane. These actions are available through the iPadOS Browser menu and can be rebound in Settings → Keyboard Shortcuts.
 
 ## iPhone and iPad Recent Tabs
 

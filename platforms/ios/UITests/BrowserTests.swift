@@ -81,6 +81,72 @@ final class BrowserTests: XCTestCase {
     }
 
     @MainActor
+    func testPageActionsPinsAndUnpinsTheSelectedLiveSplitPane() throws {
+        continueAfterFailure = false
+        var workspace = Workspace()
+        var preferences = BrowserPreferences()
+        preferences.contentBlocking.blockAds = false
+        preferences.contentBlocking.blockTrackers = false
+        preferences.showFullURL = true
+        workspace.preferences = preferences
+        let firstURL = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/first.html"))
+        let secondURL = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/second.html"))
+        let left = AvenTab(url: firstURL, title: "First page")
+        let right = AvenTab(url: secondURL, title: "Second page")
+        workspace.spaces[0].tabs = [left, right]
+        workspace.spaces[0].selectedTabID = right.id
+        workspace.spaces[0].splits = [
+            AvenSplit(tabIDs: [left.id, right.id], layout: .stacked, anchor: left.id)
+        ]
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
+        app.launch()
+
+        let first = app.webViews.staticTexts["First page"]
+        let second = app.webViews.staticTexts["Second page"]
+        let note = app.webViews.textFields["Second pane note"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        note.tap()
+        note.typeText("Keep in this pane")
+        func assertLiveSplit() {
+            XCTAssertTrue(first.exists)
+            XCTAssertTrue(second.exists)
+            XCTAssertEqual(note.value as? String, "Keep in this pane")
+            XCTAssertEqual(app.buttons["browser-address"].value as? String, secondURL.absoluteString)
+        }
+
+        let actions = app.buttons["Page Actions"]
+        let pin = app.buttons["page-actions-pin-tab"]
+        actions.tap()
+        XCTAssertTrue(pin.waitForExistence(timeout: 5))
+        XCTAssertEqual(pin.label, "Pin Tab")
+        pin.tap()
+        assertLiveSplit()
+
+        actions.tap()
+        XCTAssertTrue(pin.waitForExistence(timeout: 5))
+        XCTAssertEqual(pin.label, "Unpin Tab")
+        pin.tap()
+        assertLiveSplit()
+
+        actions.tap()
+        XCTAssertTrue(pin.waitForExistence(timeout: 5))
+        XCTAssertEqual(pin.label, "Pin Tab")
+        app.buttons["Private Browsing"].tap()
+        open("first.html", in: app)
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        actions.tap()
+        open("second.html", in: app, from: app.buttons["Add Split"])
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertTrue(first.exists)
+        actions.tap()
+        XCTAssertTrue(app.buttons["Exit Private Browsing"].exists)
+        XCTAssertFalse(pin.exists)
+    }
+
+    @MainActor
     func testOverlayDrawerPreservesTheLivePage() throws {
         try verifyDrawer("overlay")
     }

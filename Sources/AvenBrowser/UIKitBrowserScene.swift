@@ -590,6 +590,10 @@
             ) { EmptyView() }
         }
 
+        private var pinActionTitle: String {
+            store.selectedTab?.pinned == true ? "Unpin Tab" : "Pin Tab"
+        }
+
         private var pageActions: some View {
             Menu {
                 Button("New Tab", systemImage: "plus") { present(.new) }
@@ -609,6 +613,13 @@
                 }
                 if store.canSplit { Button("Add Split", systemImage: "rectangle.split.2x1") { present(.split) } }
                 if let selected = store.selectedTab {
+                    if store.space.activeSplit != nil, !store.isPrivate {
+                        Button(pinActionTitle, systemImage: selected.pinned ? "pin.slash" : "pin") {
+                            performBrowserCommand(.pinTab)
+                        }
+                        .accessibilityIdentifier("page-actions-pin-tab")
+                        .disabled(!canPerformBrowserCommand(.pinTab))
+                    }
                     Button(selected.pinned ? "Reset Pin" : "Close Tab", systemImage: "xmark") {
                         store.close(selected.id)
                     }
@@ -760,7 +771,7 @@
             return switch command {
             case .newTab, .openLocation, .sidebar, .downloads: true
             case .closeTab: store.selectedTab != nil
-            case .pinTab: store.selectedTab.flatMap { store.pinToggleTarget(for: $0.id) } != nil
+            case .pinTab: store.selectedTab != nil
             case .addSplit: store.canSplit
             case .closeSplit: store.space.activeSplit != nil
             case .recentTab, .previousRecentTab: store.workspace.spaces.contains { !$0.tabs.isEmpty }
@@ -834,10 +845,9 @@
         private var browserMenuContext: MobileBrowserMenuContext? {
             guard MobileBrowserMenu.isAvailable else { return nil }
             let shortcuts = store.browserShortcuts.filter(\.appearsInBrowserMenu)
-            let pinTitle = store.selectedTab?.pinned == true ? "Unpin Tab" : "Pin Tab"
             return MobileBrowserMenuContext(
                 shortcuts: shortcuts, available: Set(shortcuts.map(\.command).filter(canPerformBrowserCommand)),
-                pinTitle: pinTitle, perform: performBrowserCommand)
+                pinTitle: pinActionTitle, perform: performBrowserCommand)
         }
 
         private var activeBrowserShortcuts: [MobileBrowserShortcut] {
