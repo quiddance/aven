@@ -125,6 +125,18 @@ The reviewers independently scored the workspace and Page Media changes against 
 
 Both integrated mobile builds and all 323 Swift tests passed. The integrated Page Media cases passed on both iOS 17.0 and iPadOS 26.5. The same product also passed the native save transaction and narrow opacity tests on iPadOS 26.5. The signed Mac Chromium distribution passed all 95 checks at `0c757ba`. The later WebKit changes ran in the macOS Swift suite. Physical Magic Keyboard and VoiceOver, native focus traversal, durable history, credentials, extensions, multiwindow, and the broader mobile media and Picture in Picture workflows remain open. [App targets](../Package.swift) · [Workspace cases](../platforms/ios/UITests/WorkspaceParityTests.swift) · [Media cases](../platforms/ios/UITests/MobileMediaUITests.swift)
 
+### Whole-app review of `d821bad`
+
+Three reviewers independently rescored the same product after the docked iPad split sidebar fix. All referenced product and maintained test sources match the tested candidate. The scope remains the full Mac inventory.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Total /10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.57 | 1.89 | 1.76 | 1.88 | 9.10 |
+| UI | 3.58 | 1.83 | 1.77 | 1.80 | 8.98 |
+| Verification | 3.70 | 1.90 | 1.85 | 1.80 | 9.25 |
+
+Both final mobile builds passed. The exact integrated product repeated the native split case on iPadOS 17.0 and 26.5, verifying the current row controls and original pane’s live form, cookie and Back path after Unsplit and regroup. Compact split regroup, continuity of both panes, spoken focus and physical pointer remain open. The remaining full-app gaps also include iPad web-to-chrome traversal and Escape from Find, signed mobile handoff, durable history, migration, extensions, broader media and multiwindow. [Native split case](../platforms/ios/UITests/WorkspaceParityTests.swift) · [Acceptance ledger](apple-workspace-acceptance.md)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
