@@ -8,13 +8,15 @@ param(
     [switch]$PinnedSidebar,
     [switch]$PinnedReturn,
     [switch]$PinnedSidebarPreferences,
-    [switch]$TestRendererSidebarShortcut
+    [switch]$TestRendererSidebarShortcut,
+    [switch]$TestSidebarPointer
 )
 
 $ErrorActionPreference = 'Stop'
 if ($PinnedSidebar -and $PinnedReturn) { throw 'Run the sidebar disclosure and pinned Return checks separately.' }
 if ($PinnedSidebarPreferences -and ($PinnedSidebar -or $PinnedReturn)) { throw 'Run sidebar preferences in a separate invocation.' }
 if ($TestRendererSidebarShortcut -and !$PinnedSidebarPreferences) { throw 'The renderer shortcut check requires -PinnedSidebarPreferences.' }
+if ($TestSidebarPointer -and !$PinnedSidebarPreferences) { throw 'The sidebar pointer check requires -PinnedSidebarPreferences.' }
 $fixtureModule = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\linux\Tests\pinned_smoke.py')).ProviderPath
 if (!$SelfTest) {
     $run = Join-Path $OutputRoot ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff') + '-pinned')
@@ -38,6 +40,7 @@ if ($PinnedSidebar) { $report.pinned_sidebar_requested = $true }
 if ($PinnedReturn) { $report.pinned_return_requested = $true }
 if ($PinnedSidebarPreferences) { $report.pinned_sidebar_preferences_requested = $true }
 if ($TestRendererSidebarShortcut) { $report.renderer_sidebar_shortcut_requested = $true }
+if ($TestSidebarPointer) { $report.sidebar_pointer_requested = $true }
 $browser = $fixture = $window = $null
 $browserModules = @('chrome.dll', 'AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')
 
@@ -97,6 +100,7 @@ sidebar_enabled = "sidebar" in sys.argv[4:]
 return_enabled = "return" in sys.argv[4:]
 preferences_enabled = "sidebar-preferences" in sys.argv[4:]
 shortcut_enabled = "renderer-sidebar-shortcut" in sys.argv[4:]
+pointer_enabled = "sidebar-pointer" in sys.argv[4:]
 home_path = "/pinned-return-home"
 release_path = "/release-pinned-return"
 
@@ -166,6 +170,21 @@ addEventListener('keydown', event => {
   if (event.isTrusted && event.ctrlKey && event.code === 'KeyS') record('sidebar-ctrl-s');
 });
 </script>""", 1)
+            if pointer_enabled:
+                page = page.replace("</script>", """
+const edgeProbe = document.createElement('button');
+edgeProbe.type = 'button';
+edgeProbe.textContent = 'Work pointer routing probe';
+edgeProbe.style.cssText = 'position:fixed;right:48px;top:65%;width:96px;height:40px';
+document.body.appendChild(edgeProbe);
+edgeProbe.addEventListener('click', event => {
+  const mouse = event.isTrusted && event.pointerType === 'mouse' && event.button === 0 && event.detail === 1;
+  record('sidebar-probe', (mouse ? 'trusted-mouse|' : 'other|') + event.clientX + ',' + event.clientY);
+});
+const recordSidebarSize = () => record('sidebar-size', innerWidth + 'x' + innerHeight);
+recordSidebarSize();
+addEventListener('resize', recordSidebarSize);
+</script>""", 1)
         super().respond(page)
 
 root = Path(sys.argv[2])
@@ -218,6 +237,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class AvenPinnedInput {
+    private static bool sidebarDragHeld;
     [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool IsWow64Process2(IntPtr process, out ushort processMachine, out ushort nativeMachine);
@@ -324,6 +344,12 @@ public static class AvenPinnedInput {
     public static void PressControlS(IntPtr owner, int pid, IntPtr focus) {
         PressKey(owner, pid, focus, 0x53, 0xA2);
     }
+    public static void PressControlL(IntPtr owner, int pid, IntPtr focus) {
+        PressKey(owner, pid, focus, 0x4C, 0xA2);
+    }
+    public static void PressEscape(IntPtr owner, int pid, IntPtr focus) {
+        PressKey(owner, pid, focus, 0x1B, 0);
+    }
     private static void PressKey(IntPtr owner, int pid, IntPtr focus, ushort key, ushort modifier) {
         foreach (int held in new int[] { key, 0x10, 0x11, 0x12, 0x5B, 0x5C }) {
             if ((GetAsyncKeyState(held) & 0x8000) != 0)
@@ -354,6 +380,14 @@ public static class AvenPinnedInput {
         }, IntPtr.Zero);
         return children.ToArray();
     }
+    private static IntPtr OwnedHit(IntPtr owner, int pid, int x, int y, bool allowPopup) {
+        IntPtr foreground = GetForegroundWindow();
+        if (Owner(owner) != pid || !IsWindowEnabled(foreground) ||
+            (foreground != owner && (!allowPopup || Owner(foreground) != pid || GetAncestor(foreground, 3) != owner)))
+            return IntPtr.Zero;
+        IntPtr target = WindowFromPhysicalPoint(new Point(x, y));
+        return Owner(target) == pid && GetAncestor(target, 3) == owner ? target : IntPtr.Zero;
+    }
     public static IntPtr PageHit(IntPtr owner, int pid, int x, int y) {
         if (GetForegroundWindow() != owner || Owner(owner) != pid || !IsWindowEnabled(owner))
             return IntPtr.Zero;
@@ -361,6 +395,11 @@ public static class AvenPinnedInput {
         IntPtr child = DirectChild(owner, target);
         return child != IntPtr.Zero && Owner(target) == pid && Owner(child) == pid &&
             ClassName(child).StartsWith("Chrome_", StringComparison.Ordinal) ? child : IntPtr.Zero;
+    }
+    public static IntPtr IslandHit(IntPtr owner, int pid, int x, int y) {
+        IntPtr child = DirectChild(owner, OwnedHit(owner, pid, x, y, false));
+        return child != IntPtr.Zero && Owner(child) == pid && ClassName(child) == "Microsoft.UI.Content.DesktopChildSiteBridge"
+            ? child : IntPtr.Zero;
     }
     public static Rectangle ViewportBounds(IntPtr owner, int pid, IntPtr viewport) {
         IntPtr savedDpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -402,16 +441,38 @@ public static class AvenPinnedInput {
     private static NativeInput Mouse(uint flags) {
         return new NativeInput { Type = 0, Data = new InputData { Mouse = new MouseInput { Flags = flags } } };
     }
-    public static void ClickPage(IntPtr owner, int pid, IntPtr viewport, int x, int y) {
+    private static void RequireIdleMouse() {
         foreach (int key in new int[] { 1, 2, 4, 0x10, 0x11, 0x12, 0x5B, 0x5C }) {
             if ((GetAsyncKeyState(key) & 0x8000) != 0)
                 throw new InvalidOperationException("A mouse button or modifier is already held.");
         }
+    }
+    private static void MovePointer(IntPtr owner, int pid, int x, int y, bool allowPopup) {
         Point cursor;
-        if (viewport == IntPtr.Zero || PageHit(owner, pid, x, y) != viewport || !SetPhysicalCursorPos(x, y) ||
+        if (OwnedHit(owner, pid, x, y, allowPopup) == IntPtr.Zero || !SetPhysicalCursorPos(x, y) ||
             !GetPhysicalCursorPos(out cursor) || cursor.X != x || cursor.Y != y ||
-            PageHit(owner, pid, x, y) != viewport)
-            throw new InvalidOperationException("The exact Chromium page lost the pointer target before input.");
+            OwnedHit(owner, pid, x, y, allowPopup) == IntPtr.Zero)
+            throw new InvalidOperationException("The exact pinned window does not own the pointer target.");
+    }
+    public static void MoveOwnedPointer(IntPtr owner, int pid, int x, int y, bool allowPopup) {
+        RequireIdleMouse();
+        MovePointer(owner, pid, x, y, allowPopup);
+    }
+    public static void ClickPage(IntPtr owner, int pid, IntPtr viewport, int x, int y) {
+        ClickOwned(owner, pid, viewport, x, y, false);
+    }
+    public static void ClickIsland(IntPtr owner, int pid, IntPtr island, int x, int y) {
+        ClickOwned(owner, pid, island, x, y, true);
+    }
+    private static void ClickOwned(IntPtr owner, int pid, IntPtr surface, int x, int y, bool island) {
+        RequireIdleMouse();
+        Func<IntPtr> hit = () => island ? IslandHit(owner, pid, x, y) : PageHit(owner, pid, x, y);
+        Point cursor;
+        if (surface == IntPtr.Zero || hit() != surface || !SetPhysicalCursorPos(x, y) ||
+            !GetPhysicalCursorPos(out cursor) || cursor.X != x || cursor.Y != y || hit() != surface) {
+            throw new InvalidOperationException(island ? "The exact WinUI sidebar lost the click target before input."
+                : "The exact Chromium page lost the pointer target before input.");
+        }
         var events = new[] { Mouse(2), Mouse(4) };
         int size = Marshal.SizeOf(typeof(NativeInput));
         uint sent = SendInput((uint)events.Length, events, size);
@@ -420,6 +481,29 @@ public static class AvenPinnedInput {
             if (sent == 1) SendInput(1, new[] { Mouse(4) }, size);
             throw new InvalidOperationException("Incomplete native mouse input: " + sent + " events, error " + error);
         }
+    }
+    public static void BeginSidebarDrag(IntPtr owner, int pid, IntPtr island, int x, int y) {
+        RequireIdleMouse();
+        Point cursor;
+        if (sidebarDragHeld || island == IntPtr.Zero || IslandHit(owner, pid, x, y) != island || !GetPhysicalCursorPos(out cursor) ||
+            cursor.X != x || cursor.Y != y)
+            throw new InvalidOperationException("The exact WinUI divider lost its pointer target before press.");
+        sidebarDragHeld = SendInput(1, new[] { Mouse(2) }, Marshal.SizeOf(typeof(NativeInput))) == 1;
+        if (!sidebarDragHeld)
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+    public static void ReleaseSidebarDrag() {
+        if (!sidebarDragHeld) return;
+        var release = new[] { Mouse(4) };
+        int size = Marshal.SizeOf(typeof(NativeInput));
+        if (SendInput(1, release, size) != 1 && SendInput(1, release, size) != 1)
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        sidebarDragHeld = false;
+    }
+    public static void MoveSidebarDrag(IntPtr owner, int pid, int x, int y) {
+        if (!sidebarDragHeld || (GetAsyncKeyState(1) & 0x8000) == 0)
+            throw new InvalidOperationException("The fixture's divider drag lost its held button.");
+        MovePointer(owner, pid, x, y, false);
     }
 }
 '@
@@ -915,6 +999,20 @@ public static class AvenPinnedInput {
         $observed
     }
 
+    function Read-OwnedKeyboardFocus([IntPtr]$Owner) {
+        $pidOfBrowser = $script:browser.Id
+        $foreground = [AvenPinnedInput]::GetForegroundWindow()
+        $native = [AvenPinnedInput]::FocusedWindow($foreground)
+        $uia = [Windows.Automation.AutomationElement]::FocusedElement
+        if ([AvenPinnedInput]::Owner($foreground) -eq $pidOfBrowser -and
+            [AvenPinnedInput]::GetAncestor($foreground, 3) -eq $Owner -and
+            [AvenPinnedInput]::Owner($native) -eq $pidOfBrowser -and
+            [AvenPinnedInput]::GetAncestor($native, 3) -eq $Owner -and
+            $uia -and !$uia.Current.IsOffscreen -and $uia.Current.HasKeyboardFocus) {
+            [pscustomobject]@{ foreground = $foreground.ToInt64(); focus = $native.ToInt64(); element = $uia }
+        }
+    }
+
     function Press-SidebarDockLeft([IntPtr]$Owner) {
         $pidOfBrowser = $script:browser.Id
         $menuType = [Windows.Automation.ControlType]::MenuItem
@@ -923,20 +1021,11 @@ public static class AvenPinnedInput {
         if ($item.Current.ProcessId -ne $pidOfBrowser) { throw 'The dock menu belongs to another process.' }
         $item.SetFocus()
         $focus = Wait-For 'owned Move Sidebar Left menu focus' {
-            $foreground = [AvenPinnedInput]::GetForegroundWindow()
-            $native = [AvenPinnedInput]::FocusedWindow($foreground)
-            $uia = [Windows.Automation.AutomationElement]::FocusedElement
-            if ([AvenPinnedInput]::Owner($foreground) -eq $pidOfBrowser -and
-                [AvenPinnedInput]::GetAncestor($foreground, 3) -eq $Owner -and
-                [AvenPinnedInput]::Owner($native) -eq $pidOfBrowser -and
-                [AvenPinnedInput]::GetAncestor($native, 3) -eq $Owner -and
-                $uia -and !$uia.Current.IsOffscreen -and $uia.Current.HasKeyboardFocus -and
-                ($uia.GetRuntimeId() -join ',') -ceq $identity) {
-                [pscustomobject]@{ foreground = $foreground.ToInt64(); focus = $native.ToInt64(); menu_id = $identity }
-            }
+            $observed = Read-OwnedKeyboardFocus $Owner
+            if ($observed -and ($observed.element.GetRuntimeId() -join ',') -ceq $identity) { $observed }
         }
         [AvenPinnedInput]::PressEnter([IntPtr]$focus.foreground, $pidOfBrowser, [IntPtr]$focus.focus)
-        $focus
+        [pscustomobject]@{ foreground = $focus.foreground; focus = $focus.focus; menu_id = $identity }
     }
 
     function Wait-SidebarPreferences([IntPtr]$Owner, $Page, [bool]$Visible, [string]$Side, $HiddenBounds) {
@@ -964,6 +1053,198 @@ public static class AvenPinnedInput {
             [pscustomobject]@{ visible = $Visible; position = $Side; bounds = $bounds
                 workspace_sha256 = (Saved-Workspace -Digest); selected_tab = $space.selectedTabID }
         }
+    }
+
+    function Work-PointerEvidence($State, [string]$Token, [string]$EventName) {
+        $prefix = "/event/$EventName/work/$Token/"
+        $State.events | Where-Object { $_.StartsWith($prefix, [StringComparison]::Ordinal) } |
+            ForEach-Object { $_.Substring($prefix.Length) }
+    }
+
+    function Test-InertSidebarPoint([int]$X, [int]$Y) {
+        $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+        $element = [Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($X, $Y))
+        while ($element -and $element.Current.ProcessId -eq $script:browser.Id) {
+            $type = $element.Current.ControlType.ProgrammaticName
+            if ($type -notin @('ControlType.Pane', 'ControlType.Group', 'ControlType.Custom')) { return $false }
+            if ($element.Current.Name -ceq 'Sidebar') { return $true }
+            $element = $walker.GetParent($element)
+        }
+        $false
+    }
+
+    function Verify-SidebarReveal([IntPtr]$Owner, $Page, $Hidden, [string]$Token, [string[]]$Requests) {
+        $pidOfBrowser = $script:browser.Id
+        $viewport = [IntPtr]$Page.viewport_hwnd
+        $bounds = $Hidden.bounds
+        $dpi = [AvenPinnedInput]::GetDpiForWindow($Owner)
+        if (!$dpi -or [AvenPinnedInput]::GetDpiForWindow($viewport) -ne $dpi) { throw 'The owned Work window and viewport must agree on DPI.' }
+        $probe = UIA-Item 'Work pointer routing probe' ([Windows.Automation.ControlType]::Button)
+        $probeBounds = $probe.Current.BoundingRectangle
+        $x = [int]($probeBounds.Left + $probeBounds.Width / 2)
+        $y = [int]($probeBounds.Top + $probeBounds.Height / 2)
+        $hot = $bounds.Right - [int][Math]::Ceiling(3 * $dpi / 96)
+        $away = $bounds.Left + [int]($bounds.Width / 3)
+        if (!$bounds.Contains($x, $y) -or $x -ge $hot -or $x -le $away) { throw 'The Work probe is not inside the expected right-side viewport band.' }
+        $picker = 'Switch Space. Current Space: Work Draft'
+        $field = 'Work Draft field'
+        $focusWork = {
+            (UIA-Item $field ([Windows.Automation.ControlType]::Edit)).SetFocus()
+            $focus = Wait-SidebarPageFocus $Owner $field
+            if ($focus.runtime_id -cne $Page.runtime_id -or $focus.native_child_hwnd -ne $Page.viewport_hwnd) {
+                throw 'The original Work field lost its renderer focus identity.'
+            }
+            $focus
+        }
+        $reveal = {
+            [AvenPinnedInput]::MoveOwnedPointer($Owner, $pidOfBrowser, $hot, $y, $false)
+            Wait-For 'right sidebar owning the covered point' {
+                $island = [AvenPinnedInput]::IslandHit($Owner, $pidOfBrowser, $x, $y)
+                if ($island -ne [IntPtr]::Zero -and (Sidebar-Button $picker) -and
+                    [AvenPinnedInput]::PageHit($Owner, $pidOfBrowser, $x, $y) -eq [IntPtr]::Zero -and
+                    [AvenPinnedInput]::PageHit($Owner, $pidOfBrowser, $away, $y) -eq $viewport) { $island }
+            }
+        }
+        $assertHidden = {
+            Wait-For 'the original Work viewport hit after hiding the overlay' {
+                !(Sidebar-Button $picker) -and [AvenPinnedInput]::PageHit($Owner, $pidOfBrowser, $x, $y) -eq $viewport
+            } | Out-Null
+            $null = Assert-SidebarWorkPage $Owner $Page $Token $Requests
+        }
+        [AvenPinnedInput]::ClickPage($Owner, $pidOfBrowser, $viewport, $x, $y)
+        $before = Wait-For 'one trusted Work probe click and its viewport size' {
+            $state = Fixture-State
+            if ((Work-PointerEvidence $state $Token 'sidebar-probe') -and (Work-PointerEvidence $state $Token 'sidebar-size')) { $state }
+        }
+        $click = @(Work-PointerEvidence $before $Token 'sidebar-probe')
+        if ($click.Count -ne 1 -or $click[0] -cnotmatch '^trusted-mouse\|\d+,\d+$') { throw 'The exposed Work probe did not receive one trusted primary click.' }
+        $sizes = @(Work-PointerEvidence $before $Token 'sidebar-size')
+        $originalFocus = & $focusWork
+        $island = & $reveal
+        $revealedBounds = [AvenPinnedInput]::ViewportBounds($Owner, $pidOfBrowser, $viewport)
+        $revealFocus = Read-TabFocus $Owner
+        if (!$revealedBounds.Equals($bounds) -or (Saved-Workspace -Digest) -cne $Hidden.workspace_sha256 -or
+            $revealFocus.runtime_id -cne $originalFocus.runtime_id -or
+            $revealFocus.native_child_hwnd -ne $Page.viewport_hwnd -or !(Sidebar-Button 'Show Sidebar')) {
+            throw 'Passive right reveal changed the original Work focus, geometry, or saved visibility cue.'
+        }
+        $null = Assert-SidebarWorkPage $Owner $Page $Token $Requests
+        $coveredClick = Test-InertSidebarPoint $x $y
+        if ($coveredClick) { [AvenPinnedInput]::ClickIsland($Owner, $pidOfBrowser, $island, $x, $y) }
+        Start-Sleep -Milliseconds 300
+        $during = @(Work-PointerEvidence (Fixture-State) $Token 'sidebar-probe')
+        if (($during -join ',') -cne $click[0] -or [AvenPinnedInput]::IslandHit($Owner, $pidOfBrowser, $x, $y) -ne $island) {
+            throw 'The owned WinUI reveal did not intercept the covered Work point.'
+        }
+        [AvenPinnedInput]::MoveOwnedPointer($Owner, $pidOfBrowser, $away, $y, $false)
+        & $assertHidden
+        [AvenPinnedInput]::ClickPage($Owner, $pidOfBrowser, $viewport, $x, $y)
+        $after = Wait-For 'the same Work point receiving its second native click' {
+            $events = @(Work-PointerEvidence (Fixture-State) $Token 'sidebar-probe')
+            if ($events.Count -ge 2) { $events }
+        }
+        $restoredBounds = [AvenPinnedInput]::ViewportBounds($Owner, $pidOfBrowser, $viewport)
+        if (($after -join ',') -cne (($click + $click) -join ',') -or !$restoredBounds.Equals($bounds) -or
+            ((Work-PointerEvidence (Fixture-State) $Token 'sidebar-size') -join ',') -cne ($sizes -join ',') -or
+            (Saved-Workspace -Digest) -cne $Hidden.workspace_sha256) {
+            throw 'Transient right reveal reflowed or saved the Work page, or duplicated its probe click.'
+        }
+
+        $null = & $focusWork
+        $null = & $reveal
+        $pageFocus = Read-TabFocus $Owner
+        if ($pageFocus.runtime_id -cne $Page.runtime_id -or $pageFocus.native_child_hwnd -ne $Page.viewport_hwnd) {
+            throw 'Ctrl+L was not armed on the original revealed Work page.'
+        }
+        [AvenPinnedInput]::PressControlL($Owner, $pidOfBrowser, [IntPtr]$pageFocus.focus_hwnd)
+        $command = Wait-For 'the owned WinUI Command Bar field after reveal' {
+            $focus = Read-OwnedKeyboardFocus $Owner
+            if ($focus -and $focus.element.Current.ProcessId -eq $pidOfBrowser -and
+                $focus.element.Current.Name -ceq 'Search or Enter URL' -and
+                $focus.element.Current.ControlType -eq [Windows.Automation.ControlType]::Edit) { $focus }
+        }
+        [AvenPinnedInput]::MoveOwnedPointer($Owner, $pidOfBrowser, $away, $y, $true)
+        $commandId = $command.element.GetRuntimeId() -join ','
+        $current = Read-OwnedKeyboardFocus $Owner
+        if (!$current -or ($current.element.GetRuntimeId() -join ',') -cne $commandId -or $current.focus -ne $command.focus) {
+            throw 'Escape lost the exact owned Command Bar field.'
+        }
+        [AvenPinnedInput]::PressEscape([IntPtr]$current.foreground, $pidOfBrowser, [IntPtr]$current.focus)
+        $returned = Wait-SidebarPageFocus $Owner $field
+        & $assertHidden
+        if ($returned.runtime_id -cne $Page.runtime_id -or $returned.native_child_hwnd -ne $Page.viewport_hwnd -or
+            (Saved-Workspace -Digest) -cne $Hidden.workspace_sha256 -or
+            ((Work-PointerEvidence (Fixture-State) $Token 'sidebar-probe') -join ',') -cne ($after -join ',')) {
+            throw 'Command Bar dismissal failed to restore the original Work focus and page route.'
+        }
+        $report.sidebar_pointer = [ordered]@{
+            dpi = $dpi; viewport_hwnd = $Page.viewport_hwnd; point = @($x, $y); corridor = @($hot, $y)
+            before = $bounds; revealed = $revealedBounds; after = $restoredBounds; island_hwnd = $island.ToInt64()
+            covered_click_sent = $coveredClick; click_counts = @(1, $during.Count, $after.Count)
+            work_events = $after; dom_viewport_sizes = $sizes
+            command_focus_hwnd = $command.focus; restored_focus = $returned; workspace_sha256 = $Hidden.workspace_sha256
+        }
+    }
+
+    function Verify-SidebarDivider([IntPtr]$Owner, $Page, $Shown, [string]$Token, [string[]]$Requests) {
+        $pidOfBrowser = $script:browser.Id
+        $viewport = [IntPtr]$Page.viewport_hwnd
+        $dpi = [AvenPinnedInput]::GetDpiForWindow($Owner)
+        $bounds = $Shown.bounds
+        $delta = [int][Math]::Round(36 * $dpi / 96)
+        if ($bounds.Width -lt 2 * $delta + [int](160 * $dpi / 96)) { throw 'The owned fixture window lacks space for the measured divider drag.' }
+        $divider = Wait-For 'the owned sidebar resize divider' {
+            $item = $script:window.FindFirst([Windows.Automation.TreeScope]::Descendants,
+                (Property ([Windows.Automation.AutomationElement]::NameProperty) 'Sidebar resize divider'))
+            if ($item -and !$item.Current.IsOffscreen -and $item.Current.ProcessId -eq $pidOfBrowser) { $item }
+        }
+        $grip = $divider.Current.BoundingRectangle
+        $x = [int]($grip.Left + $grip.Width / 2)
+        $y = [int]($bounds.Top + $bounds.Height / 2)
+        $target = $x - $delta
+        if ($grip.IsEmpty -or $y -lt $grip.Top -or $y -ge $grip.Bottom -or !$bounds.Contains($target, $y)) {
+            throw 'The named WinUI divider has no safe physical drag target on the right.'
+        }
+        $hiddenSizes = $report.sidebar_pointer.dom_viewport_sizes
+        if ($hiddenSizes[-1] -cnotmatch '^(\d+)x(\d+)$') { throw 'Missing live Work viewport size before docking.' }
+        $hiddenWidth = [int]$Matches[1]
+        $domHeight = [int]$Matches[2]
+        $dockedWidth = $hiddenWidth - ($report.sidebar_pointer.before.Right - $bounds.Right) * 96 / $dpi
+        $before = @(Wait-For 'fresh Work DOM bounds after showing the right dock' {
+            $sizes = @(Work-PointerEvidence (Fixture-State) $Token 'sidebar-size')
+            if ($sizes.Count -gt $hiddenSizes.Count -and $sizes[-1] -cmatch '^(\d+)x(\d+)$' -and
+                [Math]::Abs([int]$Matches[1] - $dockedWidth) -le 3 -and [int]$Matches[2] -eq $domHeight) { $sizes }
+        })
+        $domWidth = [int]($before[-1].Split('x')[0])
+        [AvenPinnedInput]::MoveOwnedPointer($Owner, $pidOfBrowser, $x, $y, $false)
+        $island = [AvenPinnedInput]::IslandHit($Owner, $pidOfBrowser, $x, $y)
+        Start-Sleep -Milliseconds 100
+        try {
+            [AvenPinnedInput]::BeginSidebarDrag($Owner, $pidOfBrowser, $island, $x, $y)
+            Start-Sleep -Milliseconds 100
+            [AvenPinnedInput]::MoveSidebarDrag($Owner, $pidOfBrowser, $target, $y)
+            $changed = Wait-For 'right divider resizing the same Chromium viewport while held' {
+                $candidate = [AvenPinnedInput]::ViewportBounds($Owner, $pidOfBrowser, $viewport)
+                if ([Math]::Abs($bounds.Right - $candidate.Right - $delta) -le 3 -and
+                    $candidate.Left -eq $bounds.Left -and $candidate.Top -eq $bounds.Top -and $candidate.Bottom -eq $bounds.Bottom) { $candidate }
+            }
+        } finally { [AvenPinnedInput]::ReleaseSidebarDrag() }
+        $live = Wait-For 'the same Work document observing the new divider width' {
+            $sizes = @(Work-PointerEvidence (Fixture-State) $Token 'sidebar-size')
+            if ($sizes.Count -gt $before.Count -and $sizes[-1] -cmatch '^(\d+)x(\d+)$' -and
+                [Math]::Abs($domWidth - [int]$Matches[1] - 36) -le 3 -and [int]$Matches[2] -eq $domHeight) { $sizes }
+        }
+        $settled = [AvenPinnedInput]::ViewportBounds($Owner, $pidOfBrowser, $viewport)
+        $null = Assert-SidebarWorkPage $Owner $Page $Token $Requests
+        if (!$settled.Equals($changed) -or (Saved-Workspace -Digest) -cne $Shown.workspace_sha256 -or
+            ((Work-PointerEvidence (Fixture-State) $Token 'sidebar-probe') -join ',') -cne ($report.sidebar_pointer.work_events -join ',')) {
+            throw 'Divider drag changed the saved preferences or sent unintended input to Work.'
+        }
+        $report.sidebar_pointer.divider = [ordered]@{
+            start = @($x, $y); end = @($target, $y); delta_px = $delta; before = $bounds; held = $changed
+            after = $settled; dom_sizes_before = $before; dom_sizes_after = $live; workspace_sha256 = $Shown.workspace_sha256
+        }
+        $report.checks.Add('Right sidebar reveal intercepted the Work probe without reflow. The docked divider resized the same live viewport without saving width.')
     }
 
     function Verify-RendererSidebarShortcut([IntPtr]$Owner, $HiddenBounds, [string]$Token, [string[]]$Requests) {
@@ -1014,10 +1295,12 @@ public static class AvenPinnedInput {
             initial_hidden = $hidden; initial_requests = $requests }
         $report.pinned_sidebar_preferences = $witness
 
+        if ($TestSidebarPointer) { Verify-SidebarReveal $owner $page $hidden $token $requests }
         $witness.show_activation = Press-SidebarButton $owner 'Show Sidebar' -UseSpace
         $witness.shown_right = Wait-SidebarPreferences $owner $page $true 'right' $hidden.bounds
         $witness.show_focus = Wait-SidebarPageFocus $owner $field
         $null = Assert-SidebarWorkPage $owner $page $token $requests
+        if ($TestSidebarPointer) { Verify-SidebarDivider $owner $page $witness.shown_right $token $requests }
 
         $witness.dock_menu_anchor = Press-SidebarButton $owner 'Hide Sidebar' -OpenMenu
         $witness.dock_menu_selection = Press-SidebarDockLeft $owner
@@ -1381,6 +1664,7 @@ public static class AvenPinnedInput {
     if ($PinnedReturn) { $fixtureArgs += 'return' }
     if ($PinnedSidebarPreferences) { $fixtureArgs += 'sidebar-preferences' }
     if ($TestRendererSidebarShortcut) { $fixtureArgs += 'renderer-sidebar-shortcut' }
+    if ($TestSidebarPointer) { $fixtureArgs += 'sidebar-pointer' }
     $fixture = Start-Process -FilePath $pythonPath -ArgumentList $fixtureArgs -WorkingDirectory $temp -PassThru
     $script:seed = Wait-For 'loopback fixture to generate the private Workspace' {
         if ($fixture.HasExited) { throw "Fixture process exited ($($fixture.ExitCode))." }
@@ -1432,6 +1716,11 @@ public static class AvenPinnedInput {
             if ($PinnedSidebarPreferences -and
                 $page.Content.Contains("record('sidebar-ctrl-s')") -ne ($TestRendererSidebarShortcut -and $key -ceq 'work')) {
                 throw "Unexpected renderer shortcut reporting on $key."
+            }
+            if ($TestSidebarPointer -and
+                ($page.Content.Contains("record('sidebar-probe',") -ne ($key -ceq 'work') -or
+                 $page.Content.Contains("record('sidebar-size',") -ne ($key -ceq 'work'))) {
+                throw "Unexpected owned sidebar pointer reporting on $key."
             }
         }
         $state = Fixture-State
