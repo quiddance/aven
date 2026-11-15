@@ -1,6 +1,8 @@
 #ifndef AVEN_WINDOWS_CHROMIUM_PAGE_ACTIONS_BRIDGE_H_
 #define AVEN_WINDOWS_CHROMIUM_PAGE_ACTIONS_BRIDGE_H_
 
+#include <windows.h>
+
 namespace aven {
 
 enum class PageAction {
@@ -37,6 +39,9 @@ inline constexpr char kGetPageActionsApiSymbol[] = "AvenGetPageActionsApi1";
 using SetPageActionDevTools = void (*)(bool available);
 inline constexpr char kSetPageActionDevToolsSymbol[] =
     "AvenSetPageActionDevTools1";
+
+using CanRestorePageFocus = bool (*)(HWND owner);
+inline constexpr char kCanRestorePageFocusSymbol[] = "AvenCanRestorePageFocus1";
 
 }  // namespace aven
 

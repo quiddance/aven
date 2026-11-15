@@ -160,7 +160,8 @@ class BrowserShell : public CefClient,
                const aven::RegularChildIslandApi* regular_child_island,
                aven::BindShowTabInWindow bind_show_tab_in_window,
                const aven::PageActionsApi* page_actions_api,
-               aven::SetPageActionDevTools set_page_action_devtools)
+               aven::SetPageActionDevTools set_page_action_devtools,
+               aven::CanRestorePageFocus can_restore_page_focus)
       : ui_(ui),
         workspace_(std::move(workspace)),
         data_root_(std::move(profile_root)),
@@ -181,7 +182,8 @@ class BrowserShell : public CefClient,
         regular_child_island_(regular_child_island),
         bind_show_tab_in_window_(bind_show_tab_in_window),
         page_actions_api_(page_actions_api),
-        set_page_action_devtools_(set_page_action_devtools) {}
+        set_page_action_devtools_(set_page_action_devtools),
+        can_restore_page_focus_(can_restore_page_focus) {}
 #else
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
 #endif
@@ -1324,6 +1326,84 @@ class BrowserShell : public CefClient,
 #endif
   };
 
+#if defined(AVEN_CORE_BRIDGE)
+  struct DevToolsFocusTicket {
+    HWND owner;
+    int source_browser;
+    uint64_t generation;
+    uint64_t document_generation;
+    std::string tab, profile, frame, url;
+  };
+
+  class DevToolsClient final : public CefClient, public CefLifeSpanHandler {
+   public:
+    DevToolsClient(CefRefPtr<BrowserShell> shell, DevToolsFocusTicket ticket)
+        : shell_(std::move(shell)), ticket_(std::move(ticket)) {}
+
+    CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
+
+    void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
+      if (browser->IsPopup() &&
+          browser->GetHost()->GetOpenerIdentifier() == ticket_.source_browser) {
+        inspector_ = browser->GetIdentifier();
+      }
+    }
+
+    void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+      if (browser->GetIdentifier() != inspector_)
+        return;
+      inspector_ = 0;
+      const auto hwnd = browser->GetHost()->GetWindowHandle();
+      const auto window = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+      if (!window || !IsWindow(window)) {
+        PostRestore(window);
+        return;
+      }
+      DWORD process = 0;
+      if (window == ticket_.owner ||
+          GetWindowThreadProcessId(window, &process) != GetCurrentThreadId() ||
+          process != GetCurrentProcessId()) {
+        return;
+      }
+      AddRef();
+      if (!SetWindowSubclass(window, NativeRetirement, 1,
+                             reinterpret_cast<DWORD_PTR>(this))) {
+        Release();
+      }
+    }
+
+   private:
+    static LRESULT CALLBACK NativeRetirement(HWND window,
+                                             UINT message,
+                                             WPARAM wparam,
+                                             LPARAM lparam,
+                                             UINT_PTR id,
+                                             DWORD_PTR data) {
+      if (message != WM_NCDESTROY)
+        return DefSubclassProc(window, message, wparam, lparam);
+
+      CefRefPtr<DevToolsClient> client(reinterpret_cast<DevToolsClient*>(data));
+      const bool removed = RemoveWindowSubclass(window, NativeRetirement, id);
+      const auto result = DefSubclassProc(window, message, wparam, lparam);
+      if (removed)
+        client->PostRestore(window);
+      client->Release();
+      return result;
+    }
+
+    void PostRestore(HWND window) {
+      CefPostTask(TID_UI, base::BindOnce(&BrowserShell::RestoreDevToolsFocus,
+                                         shell_, std::move(ticket_), window));
+    }
+
+    CefRefPtr<BrowserShell> shell_;
+    DevToolsFocusTicket ticket_;
+    int inspector_ = 0;
+
+    IMPLEMENT_REFCOUNTING(DevToolsClient);
+  };
+#endif
+
   CefRefPtr<CefBrowser> Current() const {
 #if defined(AVEN_CORE_BRIDGE)
     if (!window_close_browser_) {
@@ -2247,6 +2327,60 @@ class BrowserShell : public CefClient,
       return;
     }
     Run(Action::kDevTools, 0);
+  }
+
+  void ShowDevTools(CefRefPtr<CefBrowser> browser) {
+    const auto host = browser->GetHost();
+    if (host->HasDevTools()) {
+      host->ShowDevTools({}, this, {}, {});
+      return;
+    }
+    const auto generation = ++devtools_generation_;
+    const auto* tab = Find(browser);
+    if (!can_restore_page_focus_ || GetForegroundWindow() != window_ ||
+        !PageFacts(browser, tab) || !CanOpenPageDevTools(browser, *tab)) {
+      host->ShowDevTools({}, this, {}, {});
+      return;
+    }
+    DevToolsFocusTicket ticket{window_,
+                               browser->GetIdentifier(),
+                               generation,
+                               tab->document_generation,
+                               tab->identity.tab,
+                               tab->identity.profile,
+                               tab->document_frame,
+                               tab->document_url};
+    host->ShowDevTools({}, new DevToolsClient(this, std::move(ticket)), {}, {});
+  }
+
+  void RestoreDevToolsFocus(const DevToolsFocusTicket& ticket, HWND inspector) {
+    if (!ticket.owner || ticket.owner != window_ ||
+        GetForegroundWindow() != ticket.owner ||
+        ticket.generation != devtools_generation_ ||
+        (inspector && IsWindow(inspector)) || !IsWindowEnabled(ticket.owner) ||
+        close_pending_) {
+      return;
+    }
+    const auto browser = Current();
+    const auto* tab = browser ? Find(browser) : nullptr;
+    if (!tab || browser->GetIdentifier() != ticket.source_browser ||
+        tab->identity.tab != ticket.tab ||
+        tab->identity.profile != ticket.profile ||
+        tab->document_generation != ticket.document_generation ||
+        tab->document_frame != ticket.frame ||
+        tab->document_url != ticket.url || tab->close_requested ||
+        tab->source_input_suspended || !PageFacts(browser, tab) ||
+        !CanOpenPageDevTools(browser, *tab)) {
+      return;
+    }
+    const auto host = browser->GetHost();
+    const auto page = host->GetWindowHandle();
+    if (!host->HasDevTools() && page && GetParent(page) == ticket.owner &&
+        IsWindowVisible(page) && IsWindowEnabled(page) &&
+        can_restore_page_focus_(ticket.owner) &&
+        GetForegroundWindow() == ticket.owner) {
+      host->SetFocus(true);
+    }
   }
 
   void RunPageAction(aven::PageAction action) {
@@ -3962,8 +4096,13 @@ class BrowserShell : public CefClient,
           browser->Reload();
         break;
       case Action::kDevTools:
-        if (browser)
+        if (browser) {
+#if defined(AVEN_CORE_BRIDGE)
+          ShowDevTools(browser);
+#else
           browser->GetHost()->ShowDevTools({}, this, {}, {});
+#endif
+        }
         break;
       case Action::kDismiss:
         store_.DismissCommandBar();
@@ -4051,6 +4190,8 @@ class BrowserShell : public CefClient,
   const aven::BindShowTabInWindow bind_show_tab_in_window_;
   const aven::PageActionsApi* page_actions_api_;
   const aven::SetPageActionDevTools set_page_action_devtools_;
+  const aven::CanRestorePageFocus can_restore_page_focus_;
+  uint64_t devtools_generation_ = 0;
   int page_actions_browser_ = 0;
   uint64_t page_actions_generation_ = 0;
   CefRefPtr<aven::windows::RegularChild> regular_child_;
@@ -4241,7 +4382,9 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
           GetProcAddress(winui, aven::kBindShowTabInWindowSymbol)),
       get_page_actions ? get_page_actions() : nullptr,
       reinterpret_cast<aven::SetPageActionDevTools>(
-          GetProcAddress(winui, aven::kSetPageActionDevToolsSymbol)));
+          GetProcAddress(winui, aven::kSetPageActionDevToolsSymbol)),
+      reinterpret_cast<aven::CanRestorePageFocus>(
+          GetProcAddress(winui, aven::kCanRestorePageFocusSymbol)));
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif

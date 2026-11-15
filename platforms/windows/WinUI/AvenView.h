@@ -5,6 +5,7 @@
 #include <chrono>
 
 #include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Windows.System.h>
 
 #include "../../desktop/prototype/aven_store.h"
@@ -388,6 +389,16 @@ class AvenView {
   }
 
   bool PageActionsOpen() const { return page_actions_.open(); }
+
+  bool CanRestorePageFocus() const {
+    if (!has_page_ || !CanShowRecentTabs() || recent_tabs_.open() ||
+        library_.open() || page_actions_.open()) {
+      return false;
+    }
+    const auto root = root_.XamlRoot();
+    return root &&
+           Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root).Size() == 0;
+  }
   void ClosePageActions() { page_actions_.Close(); }
 
   void BindRegularChild(void* context, void (*open)(void*)) {

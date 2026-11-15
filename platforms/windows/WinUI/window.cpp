@@ -698,6 +698,11 @@ class AvenWindow {
 
   bool PageActionsOpen() const { return view_ && view_->PageActionsOpen(); }
 
+  bool CanRestorePageFocus(HWND owner) const {
+    return owner && owner == hwnd_ && Windowed() && view_ &&
+           !settings_.open() && !unload_dialog_ && view_->CanRestorePageFocus();
+  }
+
   void ClosePageActions() {
     if (view_)
       view_->ClosePageActions();
@@ -1962,6 +1967,14 @@ extern "C" __declspec(dllexport) void AvenSetPageActionDevTools1(
     bool available) {
   if (aven::window)
     aven::window->SetPageActionDevTools(available);
+}
+
+extern "C" __declspec(dllexport) bool AvenCanRestorePageFocus1(HWND owner) {
+  try {
+    return aven::window && aven::window->CanRestorePageFocus(owner);
+  } catch (const winrt::hresult_error&) {
+    return false;
+  }
 }
 
 extern "C" __declspec(dllexport) const aven::GlanceApi* AvenGetGlanceApi1() {

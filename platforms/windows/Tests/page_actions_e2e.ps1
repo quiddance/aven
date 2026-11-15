@@ -65,7 +65,7 @@ public sealed class PageActionsFixture : IDisposable {
                     bool document = path == "/actions";
                     if (document) System.Threading.Interlocked.Increment(ref requests);
                     var body = "<!doctype html><title>Page Actions fixture</title><style>body{font:24px system-ui;padding:55px;background:#eef1f7;}input{font:inherit}.marker{position:fixed;left:40px;bottom:30px;width:55px;height:55px;background:#286ba1}</style><h1>Page Actions fixture</h1><label>Draft <input aria-label='Page Actions draft'></label><div class=marker></div>" +
-                        "<script>function report(){fetch('/state/viewport?'+innerWidth+'%7C'+devicePixelRatio)} report();addEventListener('resize',report);addEventListener('click',e=>{if(e.isTrusted&&e.pointerType==='mouse'&&e.button===0&&e.detail>0)fetch('/page-click',{cache:'no-store'});});</script>";
+                        "<script>function report(){fetch('/state/viewport?'+innerWidth+'%7C'+devicePixelRatio)} report();addEventListener('resize',report);addEventListener('click',e=>{if(e.isTrusted&&e.pointerType==='mouse'&&e.button===0&&e.detail>0)fetch('/page-click',{cache:'no-store'});});document.querySelector('input').addEventListener('keydown',e=>{if(e.isTrusted&&e.key.length===1)fetch('/state/draft-key?'+encodeURIComponent(e.key),{cache:'no-store'});});</script>";
                     var output = document ? Encoding.UTF8.GetBytes(body) : new byte[0];
                     var header = Encoding.ASCII.GetBytes("HTTP/1.1 " + (output.Length > 0 ? "200 OK" : "204 No Content") + "\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " + output.Length + "\r\n\r\n");
                     stream.Write(header, 0, header.Length); stream.Write(output, 0, output.Length);
@@ -366,13 +366,43 @@ public static class PageActionsNative {
     }
     function Assert-ToolReturn {
         Wait-Result 'the Aven tool closed and the main browser resumed' {
-            (Owns-Foreground $main) -and (Chromium $main) -eq $mainPage -and
+            [PageActionsNative]::GetForegroundWindow() -eq $main -and (Chromium $main) -eq $mainPage -and
                 !(Element $main 'Zoom In') -and [PageActionsNative]::IsWindowVisible($mainPage)
         } | Out-Null
         $field = Wait-Result 'the original live Chromium draft' { Element $mainPage 'Page Actions draft' }
         if ((Value $field) -cne 'draft survives page zoom' -or $fixture.DocumentRequests -ne 1) {
             throw 'The Page Action changed the original draft or reloaded the document.'
         }
+    }
+    function DevTools-Window {
+        Wait-Result 'a separate live Chromium DevTools window' {
+            $hwnd = [PageActionsNative]::GetForegroundWindow()
+            if ($hwnd -ne $main -and (OwnsProcess $hwnd) -and
+                [PageActionsNative]::IsWindowVisible($hwnd) -and
+                [PageActionsNative]::Title($hwnd) -ceq "DevTools - $inspectedPage" -and
+                ((Element $hwnd 'Elements') -or (Element $hwnd 'Console'))) { $hwnd }
+        }
+    }
+    function Close-DevToolsAndVerifyInput([IntPtr]$Tools,[string]$Key) {
+        Close-Owned $Tools
+        Wait-Result 'the exact DevTools window is gone' { ![PageActionsNative]::IsWindow($Tools) } | Out-Null
+        Assert-ToolReturn
+        Wait-Result 'renderer focus returns without test intervention' {
+            [PageActionsNative]::GetForegroundWindow() -eq $main -and (Browser-Focus $main $mainPage)
+        } | Out-Null
+        Send-OwnedKeys $main $Key
+        Wait-Result 'trusted native key reached the same live draft' {
+            $fixture.Data('/state/draft-key') -ceq $Key -and
+                (Value $draft) -ceq ('draft survives page zoom' + $Key) -and
+                $fixture.DocumentRequests -eq 1
+        } | Out-Null
+        if ([PageActionsNative]::GetForegroundWindow() -ne $main -or !(Browser-Focus $main $mainPage)) {
+            throw 'The original draft lost native focus after typing.'
+        }
+        Send-OwnedKeys $main '{BACKSPACE}'
+        Wait-Result 'original draft text after removing the test key' {
+            (Value $draft) -ceq 'draft survives page zoom'
+        } | Out-Null
     }
 
     $main = Wait-Result 'main native window' { Find-Window 'Aven' }
@@ -438,27 +468,32 @@ public static class PageActionsNative {
     } | Out-Null
     $report.checks.Add('Escape closed Page Actions and returned native keyboard focus to the original Chromium page.')
     if ($TestDevTools) {
+        if ([PageActionsNative]::GetForegroundWindow() -ne $main -or !(Browser-Focus $main $mainPage)) {
+            throw 'The exact regular Chromium page lost focus before the tool test.'
+        }
+        $draft.SetFocus()
+        Wait-Result 'draft selected before opening Developer Tools' {
+            $draft.Current.HasKeyboardFocus -and (Browser-Focus $main $mainPage)
+        } | Out-Null
+        Send-OwnedKeys $main '{END}'
         Open-PageActions | Out-Null
         if (Element $main 'Print' -Invokable) { throw 'The unverified Print action is visible.' }
         Invoke-Owned $main 'Developer Tools'
         $inspectedPage = ([uri]$url).Authority + ([uri]$url).AbsolutePath
-        $tools = Wait-Result 'a separate live Chromium DevTools window' {
-            $hwnd = [PageActionsNative]::GetForegroundWindow()
-            if ($hwnd -ne $main -and (OwnsProcess $hwnd) -and
-                [PageActionsNative]::IsWindowVisible($hwnd) -and
-                [PageActionsNative]::Title($hwnd) -ceq "DevTools - $inspectedPage" -and
-                ((Element $hwnd 'Elements') -or (Element $hwnd 'Console'))) { $hwnd }
-        }
+        $tools = DevTools-Window
         $report.devtools = @{ hwnd=$tools.ToInt64(); class=[PageActionsNative]::ClassName($tools)
             title=[PageActionsNative]::Title($tools); closed=$false }
         Capture $tools 'chromium-devtools' -DevTools
-        Close-Owned $tools
-        Wait-Result 'the exact DevTools window is gone' { ![PageActionsNative]::IsWindowVisible($tools) } | Out-Null
+        Close-DevToolsAndVerifyInput $tools 'z'
         $report.devtools.closed = $true
-        Assert-ToolReturn
-        $report.devtools.browser_focus_after_close = Browser-Focus $main $mainPage
+        $report.devtools.trusted_page_key = $fixture.Data('/state/draft-key')
         Capture $main 'page-actions-after-devtools' 0x286ba1
-        $report.checks.Add('Developer Tools opened the real Chromium inspector and closing it retained the original page and draft.')
+        $report.checks.Add('The Page Actions inspector closed and the original renderer received a trusted native key in its retained draft without another document request.')
+        Send-OwnedKeys $main '{F12}'
+        $tools = DevTools-Window
+        Close-DevToolsAndVerifyInput $tools 'j'
+        $report.devtools.trusted_f12_page_key = $fixture.Data('/state/draft-key')
+        $report.checks.Add('F12 reused the same Chromium inspector route and normal close returned native keyboard input to the original draft.')
     }
     $dpi = [PageActionsNative]::GetDpiForWindow($main)
     $frame = [PageActionsNative]::Frame($main)
@@ -513,6 +548,24 @@ public static class PageActionsNative {
         }
         Wait-Result 'child fixture foreground' { Owns-Foreground $other } | Out-Null
         Activate-Owned $other $main
+        if ($TestDevTools) {
+            Open-PageActions | Out-Null
+            Invoke-Owned $main 'Developer Tools'
+            $tools = DevTools-Window
+            Activate-Owned $tools $other
+            Close-Owned $tools
+            Wait-Result 'background inspector retires with the child still active' {
+                ![PageActionsNative]::IsWindow($tools) -and
+                    [PageActionsNative]::GetForegroundWindow() -eq $other
+            } | Out-Null
+            if ((Chromium $main) -ne $mainPage -or
+                (Value $draft) -cne 'draft survives page zoom' -or $fixture.DocumentRequests -ne 1) {
+                throw 'Closing a background inspector changed the original live page.'
+            }
+            $report.devtools.background_close_kept_child_foreground = $true
+            $report.checks.Add('Closing the background inspector left the other Aven window in foreground and preserved the original draft.')
+            Activate-Owned $other $main
+        }
         Open-PageActions -Keyboard | Out-Null
         Activate-Owned $main $other
         Wait-Result 'activation away dismisses Page Actions' {
