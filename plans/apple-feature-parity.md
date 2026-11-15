@@ -161,6 +161,19 @@ Three reviewers independently assessed the same product against the Mac inventor
 
 All 327 Swift tests, the unsigned mobile build and the simulator build passed. Earlier signed runs reached 83 checks before the second-origin media control missed its native click. The preceding product passed all 95 as a comparison. With the corrected readiness check in `c3243ac`, the signed candidate passed all 95 using Chromium 158.0.8127.18, including native approval on the first origin and denial on the second. A diagnostic run also passed. The cause of the earlier missed clicks is unconfirmed. The UI reviewer estimated Magic Keyboard at 6.9/10. Physical keyboard and trackpad, Full Keyboard Access, spoken focus, signed mobile handoff, product multiwindow, durable Back and Forward and other uncovered Mac workflows remain open. [Workspace and keyboard action ledger](apple-workspace-acceptance.md) · [Mac smoke runner](../tools/smoke.py)
 
+
+### Whole-app review of `19bd30e`
+
+Three reviewers independently scored the same product. The mobile app keeps its live workspace when the browser view is replaced and resumes deferred setup links once navigation is ready. Compact iPad verification exercised Essentials reordering, dropping a loose pin into the intended folder and reordering a folder child with Accessibility XXXL and both Reduce Motion settings. The signed Mac workflow deleted the selected Space through its native menu, protected the last Space and reopened the survivor after relaunch.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Total /10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.67 | 1.95 | 1.86 | 1.94 | 9.42 |
+| UI | 3.71 | 1.95 | 1.90 | 1.91 | 9.47 |
+| Verification | 3.75 | 1.97 | 1.93 | 1.85 | 9.50 |
+
+The integrated unsigned device and simulator test builds passed. Two first-run and blocker recovery cases passed on iOS 17.0. All three standard setup cases passed on iPadOS 17.0 with the same setup recovery source. Two native diagnostic root-replacement cases also passed. The optional private foreground probe stopped at the same missing fixture field on baseline and candidate before injecting an incoming link. Mac product source is unchanged from the signed 95-check run. The Mac Space-deletion helper timed out during teardown after its assertions passed. A separate seed-free process verified the survivor. The UI reviewer estimated shipped Magic Keyboard readiness at 6.9/10. Production multiwindow, durable history, signed mobile handoff, physical keyboard and trackpad, Full Keyboard Access, and spoken focus remain open. [Workspace and keyboard action ledger](apple-workspace-acceptance.md) · [Native setup cases](../platforms/ios/UITests/MobileOnboardingUITests.swift)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
