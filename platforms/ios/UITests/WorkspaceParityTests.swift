@@ -292,7 +292,7 @@ final class WorkspaceParityTests: XCTestCase {
     func testSpaceProfileChangePreservesExplicitLiveTabAndReopensOnlyInheritedTab() throws {
         var seed = Workspace()
         let original = seed.profiles[0].id
-        let separate = AvenProfile(name: "Destination Container")
+        let separate = AvenProfile(name: "Reassigned Container")
         seed.profiles.append(separate)
         seed.spaces.append(AvenSpace(name: "Original Space", profileID: original))
 
@@ -301,7 +301,7 @@ final class WorkspaceParityTests: XCTestCase {
         bound.profileID = original
         seed.spaces[0].tabs = [inherited, bound]
         seed.spaces[0].selectedTabID = inherited.id
-        let app = launch(seed)
+        let app = launch(seed, failFirstSettingsSave: true)
         let inheritedDocument = openLiveNote("Inherited", text: "Discard only on approval", in: app)
         showSidebar(app)
         tap("Bound Start", in: app)
@@ -326,16 +326,25 @@ final class WorkspaceParityTests: XCTestCase {
         verifyLiveNote("Inherited", original: inheritedDocument, text: "Discard only on approval", in: app)
 
         requestReassignment().buttons["Change Profile"].tap()
+        dismissWorkspaceSaveFailure(app)
         XCTAssertTrue(app.buttons["Space Personal"].isSelected)
         let inheritedRow = app.buttons.matching(identifier: "Inherited Note")
         XCTAssertTrue(waitUntil { inheritedRow.count == 1 && inheritedRow.firstMatch.isSelected })
         closeDrawer(app)
-        let note = app.webViews.textFields["Live note"]
-        XCTAssertTrue(note.waitForExistence(timeout: 8))
-        XCTAssertNotEqual(note.value as? String, "Discard only on approval")
-        XCTAssertTrue(app.webViews.staticTexts["Fresh profile"].waitForExistence(timeout: 8))
-        XCTAssertNotEqual(livePageMarker(app).label, inheritedDocument)
-        XCTAssertFalse(app.buttons["Back"].isEnabled)
+        verifyLiveNote("Inherited", original: inheritedDocument, text: "Discard only on approval", in: app)
+        showSidebar(app)
+        tap("Bound Note", in: app)
+        closeDrawer(app)
+        verifyLiveNote("Bound", original: boundDocument, text: "Keep my bound input", in: app)
+        showSidebar(app)
+        tap("Inherited Note", in: app)
+        closeDrawer(app)
+
+        requestReassignment().buttons["Change Profile"].tap()
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        XCTAssertTrue(waitUntil { inheritedRow.count == 1 && inheritedRow.firstMatch.isSelected })
+        closeDrawer(app)
+        verifyReopenedInFreshProfile("Inherited", replacing: inheritedDocument, in: app)
 
         showSidebar(app)
         tap("Bound Note", in: app)
@@ -344,6 +353,18 @@ final class WorkspaceParityTests: XCTestCase {
         tap("Back", in: app)
         XCTAssertTrue(app.webViews.staticTexts["Bound Start"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["Forward"].isEnabled)
+        tap("Forward", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Bound Note"].waitForExistence(timeout: 8))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Bound Note"].waitForExistence(timeout: 30))
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        XCTAssertTrue(app.buttons["Bound Note"].isSelected)
+        tap("Inherited Note", in: app)
+        closeDrawer(app)
+        XCTAssertTrue(app.webViews.staticTexts["Inherited Note"].waitForExistence(timeout: 8))
     }
 
     @MainActor
@@ -994,6 +1015,77 @@ final class WorkspaceParityTests: XCTestCase {
         XCTAssertTrue(personal.isSelected)
         tap("Space Settings", in: app)
         XCTAssertFalse(app.buttons["Delete Space"].isEnabled)
+    }
+
+    @MainActor
+    func testSpaceDeletionSaveFailureKeepsBothLivePagesAndRetryPersists() throws {
+        var seed = Workspace()
+        let original = seed.profiles[0].id
+        let survivorProfile = AvenProfile(name: "Survivor Container")
+        var bound = try transferTab("Survivor", stage: "start")
+        bound.profileID = original
+        seed.profiles.append(survivorProfile)
+        seed.spaces[0].profileID = survivorProfile.id
+        seed.spaces[0].tabs = [bound]
+        seed.spaces[0].selectedTabID = bound.id
+        var retiring = AvenSpace(name: "Retire Draft", profileID: original)
+        let doomed = try transferTab("Retire", stage: "write")
+        retiring.tabs = [doomed]
+        retiring.selectedTabID = doomed.id
+        seed.spaces.append(retiring)
+        seed.selectedSpaceID = retiring.id
+        var prefs = BrowserPreferences()
+        prefs.defaultLinkSpaceID = retiring.id
+        prefs.trafficRules = [TrafficRule(pattern: "/retiring", spaceID: retiring.id)]
+        seed.preferences = prefs
+        let app = launch(seed, failFirstSettingsSave: true)
+        let retiringText = "Keep this until deletion saves"
+        let retiringDocument = openLiveNote("Retire", text: retiringText, in: app)
+        showSidebar(app)
+        tap("Space Personal", in: app)
+        closeDrawer(app)
+        let survivorText = "Keep my surviving bound note"
+        let survivorDocument = openLiveNote("Survivor", text: survivorText, in: app)
+        showSidebar(app)
+        tap("Space Retire Draft", in: app)
+        closeDrawer(app)
+
+        func approveDeletion() {
+            showSidebar(app)
+            tap("Space Settings", in: app)
+            tap("Delete Space", in: app)
+            let confirmation = app.alerts["Delete “Retire Draft”?"]
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+            confirmation.buttons["Delete Space"].tap()
+        }
+
+        approveDeletion()
+        dismissWorkspaceSaveFailure(app)
+        XCTAssertTrue(app.buttons["Space Retire Draft"].isSelected)
+        XCTAssertTrue(app.buttons["Retire Note"].isSelected)
+        closeDrawer(app)
+        verifyLiveNote("Retire", original: retiringDocument, text: retiringText, in: app)
+        showSidebar(app)
+        tap("Space Personal", in: app)
+        closeDrawer(app)
+        verifyLiveNote("Survivor", original: survivorDocument, text: survivorText, in: app)
+        showSidebar(app)
+        tap("Space Retire Draft", in: app)
+        closeDrawer(app)
+
+        approveDeletion()
+        XCTAssertTrue(app.buttons["Space Retire Draft"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        closeDrawer(app)
+        verifyLiveNote("Survivor", original: survivorDocument, text: survivorText, in: app)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Survivor Note"].waitForExistence(timeout: 30))
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        XCTAssertTrue(app.buttons["Survivor Note"].isSelected)
+        XCTAssertFalse(app.buttons["Space Retire Draft"].exists)
+        XCTAssertFalse(app.buttons["Retire Note"].exists)
     }
 
     @MainActor
