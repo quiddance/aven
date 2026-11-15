@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
@@ -28,11 +29,12 @@ def fixture_id():
     return str(uuid.uuid4()).upper()
 
 
-def seed_workspace(data, origin):
+def seed_workspace(data, origin, *, personal_origin=None):
     profile_ids = {name: fixture_id() for name in ("Personal", "Work")}
     spaces = {}
     for key, (title, profile) in PAGES.items():
-        tab = {"id": fixture_id(), "url": f"{origin}/{key}", "title": title, "pinned": False}
+        page_origin = (personal_origin or origin) if key == "personal" else origin
+        tab = {"id": fixture_id(), "url": f"{page_origin}/{key}", "title": title, "pinned": False}
         spaces[key] = {
             "id": fixture_id(),
             "name": title,
@@ -127,11 +129,14 @@ report();
         pass
 
 
-def fixture_server():
+def fixture_server(shared=None):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
-    server.requests = []
-    server.loads = {key: [] for key in PAGES}
-    server.events = []
+    if shared is None:
+        server.requests = []
+        server.loads = {key: [] for key in PAGES}
+        server.events = []
+    else:
+        server.requests, server.loads, server.events = shared.requests, shared.loads, shared.events
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -140,29 +145,43 @@ def origin_for(server):
     return f"http://127.0.0.1:{server.server_port}"
 
 
-def self_test(output):
+@contextmanager
+def page_fixtures(distinct_origins):
+    with ExitStack() as stack:
+        server = stack.enter_context(fixture_server())
+        stack.callback(server.shutdown)
+        personal_origin = None
+        if distinct_origins:
+            personal = stack.enter_context(fixture_server(server))
+            stack.callback(personal.shutdown)
+            personal_origin = origin_for(personal)
+        yield server, personal_origin
+
+
+def self_test(output, distinct_origins=False):
     arguments = (b"/tmp/aven/chrome", b"--type=renderer", b"--user-data-dir=/tmp/aven-fixture")
     assert process_arguments(b"\0".join(arguments) + b"\0") == arguments
     assert process_arguments(b" ".join(arguments) + b"\0") == arguments
-    with tempfile.TemporaryDirectory(prefix="aven-pinned-seed-") as root, fixture_server() as server:
-        try:
-            data = Path(root)
-            origin = origin_for(server)
-            spaces = seed_workspace(data, origin)
-            path = data / "Default" / "Workspace.json"
-            workspace = json.loads(path.read_text(encoding="utf-8"))
-            assert workspace["spaces"] == list(spaces.values())
-            assert workspace["websiteProfiles"]["localhost"] == spaces["work"]["profileID"]
-            assert spaces["work"]["profileID"] == spaces["shared"]["profileID"] != spaces["personal"]["profileID"]
-            for key, space in spaces.items():
-                with urlopen(space["tabs"][0]["url"], timeout=3) as response:
-                    assert PAGES[key][0].encode() in response.read()
-            assert all(len(loads) == 1 for loads in server.loads.values())
-            if output:
-                with output.open("xb") as stream:
-                    stream.write(path.read_bytes())
-        finally:
-            server.shutdown()
+    with tempfile.TemporaryDirectory(prefix="aven-pinned-seed-") as root, page_fixtures(distinct_origins) as fixtures:
+        server, personal_origin = fixtures
+        data = Path(root)
+        origin = origin_for(server)
+        spaces = seed_workspace(data, origin, personal_origin=personal_origin)
+        path = data / "Default" / "Workspace.json"
+        workspace = json.loads(path.read_text(encoding="utf-8"))
+        assert workspace["spaces"] == list(spaces.values())
+        assert workspace["websiteProfiles"]["localhost"] == spaces["work"]["profileID"]
+        assert spaces["work"]["profileID"] == spaces["shared"]["profileID"] != spaces["personal"]["profileID"]
+        if distinct_origins:
+            assert personal_origin != origin
+            assert spaces["personal"]["tabs"][0]["url"] == f"{personal_origin}/personal"
+        for key, space in spaces.items():
+            with urlopen(space["tabs"][0]["url"], timeout=3) as response:
+                assert PAGES[key][0].encode() in response.read()
+        assert all(len(loads) == 1 for loads in server.loads.values())
+        if output:
+            with output.open("xb") as stream:
+                stream.write(path.read_bytes())
     print("Pinned fixture seed and loopback pages passed; Chromium was not launched.")
 
 
@@ -316,7 +335,7 @@ def browser_driver():
                 "the selected Space to commit",
             )
 
-        def prompt(self, label, capture=None, keyboard=False):
+        def prompt(self, label, capture=None, keyboard=False, *, page_origin=None):
             observed = set()
 
             def find_button(name=label):
@@ -343,6 +362,19 @@ def browser_driver():
                 match = find_button(name)
                 return match and self.field_focused(match[1])
 
+            def matching_page():
+                match = find_button()
+                if not match:
+                    return None
+                labels = [
+                    name
+                    for item in nodes(match[0])
+                    if (name := item.get_name())
+                    and name.startswith("Page: ")
+                    and item.get_state_set().contains(Atspi.StateType.SHOWING)
+                ]
+                return labels[0] if labels == [f"Page: {page_origin}"] else None
+
             def dismissed(dialog):
                 try:
                     return not dialog.get_state_set().contains(Atspi.StateType.ACTIVE)
@@ -354,6 +386,9 @@ def browser_driver():
                 self.wait(
                     lambda: focused("Cancel"),
                     "Cancel to receive initial native unload focus",
+                )
+                page_label = (
+                    self.wait(matching_page, f"the owned dialog's Page: {page_origin}") if page_origin else None
                 )
                 if capture:
                     self.capture(capture)
@@ -372,6 +407,7 @@ def browser_driver():
                 self.wait(lambda: dismissed(dialog), f"the owned '{label}' dialog to deactivate")
             except RuntimeError as error:
                 raise RuntimeError(f"{error}. Active fixture window titles: {sorted(observed)!r}") from error
+            return page_label
 
         def process_roles(self):
             unit_cgroup = self.property("ControlGroup")
@@ -438,7 +474,7 @@ def browser_driver():
     return Atspi, PinnedDriver
 
 
-def exercise(driver, server, spaces, report):
+def exercise(driver, server, spaces, report, *, page_origins=None):
     def show(key, ordinal):
         driver.select_space(ordinal, spaces[key]["id"])
         driver.present(PAGES[key][0], "document web")
@@ -449,6 +485,12 @@ def exercise(driver, server, spaces, report):
 
     def marker(key, value):
         driver.wait(lambda: event("storage", key, f"{value}|{value}") in server.events, f"{key} storage {value}")
+
+    def prompt(key, action, capture, *, keyboard=False):
+        page_origin = page_origins[key] if page_origins else None
+        page_label = driver.prompt(action, capture=capture, keyboard=keyboard, page_origin=page_origin)
+        if page_origin:
+            report.setdefault("prompt_page_labels", []).append(page_label)
 
     driver.launch()
     personal = PAGES["personal"][0]
@@ -486,9 +528,9 @@ def exercise(driver, server, spaces, report):
     driver.wait(lambda: event("check", "work") in server.events, "the newer page's unload check")
     if event("check", "personal") in server.events:
         raise RuntimeError("The older page requested approval before the newer page was approved.")
-    driver.prompt("Leave", capture="unload-visible")
+    prompt("work", "Leave", "unload-visible")
     driver.wait(lambda: event("check", "personal") in server.events, "the older page's unload check")
-    driver.prompt("Cancel", capture="unload-background", keyboard=True)
+    prompt("personal", "Cancel", "unload-background", keyboard=True)
     driver.wait_for_active_window()
     if driver.workspace_path().read_bytes() != before:
         raise RuntimeError("A late veto changed the saved Workspace.")
@@ -502,11 +544,12 @@ def exercise(driver, server, spaces, report):
         raise RuntimeError("Space switching or a veto reloaded an existing page.")
     report["window_close"] = ["late-veto-retained-two-drafts"]
 
-    approval_counts = {event("check", key): server.events.count(event("check", key)) for key in ("work", "personal")}
+    approval_counts = {key: server.events.count(event("check", key)) for key in ("work", "personal")}
     driver.request_close()
-    for index, (check, count) in enumerate(approval_counts.items(), start=1):
+    for index, (key, count) in enumerate(approval_counts.items(), start=1):
+        check = event("check", key)
         driver.wait(lambda check=check, count=count: server.events.count(check) > count, f"{check} unload retry")
-        driver.prompt("Leave", capture=f"unload-retry-{index}", keyboard=True)
+        prompt(key, "Leave", f"unload-retry-{index}", keyboard=True)
     driver.wait_for_clean_exit(report["processes"])
     report["window_close"].append("approved-browser-and-renderers-retired")
     driver.stop()
@@ -556,14 +599,23 @@ def main():
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--seed-output", type=Path, help="Optional self-test snapshot for the local Swift ABI fixture")
+    parser.add_argument(
+        "--beforeunload-page-origin",
+        action="store_true",
+        help="Serve Work and Personal from distinct origins and verify each native prompt's Page label.",
+    )
     options = parser.parse_args()
     if options.self_test:
-        self_test(options.seed_output)
+        self_test(options.seed_output, options.beforeunload_page_origin)
         return
     if not options.executable or not options.output:
         parser.error("executable and output are required for guest mode")
     options.output.mkdir(parents=True, exist_ok=True)
-    report = {"status": "unavailable", "executable": str(options.executable)}
+    report = {
+        "status": "unavailable",
+        "executable": str(options.executable),
+        "case": "beforeunload-page-origin" if options.beforeunload_page_origin else "same-origin",
+    }
     try:
         executable = options.executable.resolve(strict=True)
         check_session(executable)
@@ -571,19 +623,20 @@ def main():
         atspi.init()
         with (
             tempfile.TemporaryDirectory(prefix="aven-pinned-smoke-") as root,
-            fixture_server() as server,
+            page_fixtures(options.beforeunload_page_origin) as fixtures,
             (options.output / "browser.log").open("xb") as log,
         ):
+            server, personal_origin = fixtures
             data = Path(root)
-            spaces = seed_workspace(data, origin_for(server))
+            spaces = seed_workspace(data, origin_for(server), personal_origin=personal_origin)
             driver = driver_type(executable, data, origin_for(server), log, server.requests)
+            page_origins = {"work": origin_for(server), "personal": personal_origin} if personal_origin else None
             try:
-                report["checks"] = exercise(driver, server, spaces, report)
+                report["checks"] = exercise(driver, server, spaces, report, page_origins=page_origins)
             finally:
                 try:
                     driver.stop()
                 finally:
-                    server.shutdown()
                     report["requests"] = server.requests
                     report["events"] = server.events
         report["status"] = "passed"

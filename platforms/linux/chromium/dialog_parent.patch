@@ -34,20 +34,25 @@
 
  #include "build/build_config.h"
  #include "chrome/browser/ui/blocked_content/popunder_preventer.h"
-@@ -18,6 +19,12 @@
+@@ -18,6 +19,17 @@
  #include "ui/gfx/native_ui_types.h"
  #include "ui/views/widget/widget.h"
 
 +#if BUILDFLAG(IS_LINUX)
 +#include "base/functional/callback.h"
 +#include "base/no_destructor.h"
++#include "base/strings/utf_string_conversions.h"
++#include "content/public/browser/render_frame_host.h"
 +#include "ui/base/mojom/dialog_button.mojom.h"
++#include "ui/views/controls/message_box_view.h"
++#include "url/origin.h"
++#include "url/url_constants.h"
 +#endif
 +
  #if BUILDFLAG(IS_OZONE)
  #include "ui/base/ui_base_features.h"
  #include "ui/ozone/public/ozone_platform.h"
-@@ -28,6 +35,13 @@
+@@ -28,6 +40,13 @@
  #endif
 
  namespace {
@@ -61,7 +66,33 @@
 
  bool UseEventBlocker() {
  #if BUILDFLAG(IS_OZONE)
-@@ -102,13 +116,29 @@
+@@ -53,6 +72,25 @@
+   ChromeJavaScriptAppModalDialogViews& operator=(
+       const ChromeJavaScriptAppModalDialogViews&) = delete;
+   ~ChromeJavaScriptAppModalDialogViews() override = default;
++
++#if BUILDFLAG(IS_LINUX)
++  void SetPageOrigin(content::WebContents& page) {
++    auto* frame = page.GetPrimaryMainFrame();
++    if (!frame || !frame->IsActive() || !frame->IsRenderFrameLive() ||
++        frame->IsErrorDocument()) {
++      return;
++    }
++    const auto& origin = frame->GetLastCommittedOrigin();
++    if (origin.opaque() ||
++        (origin.scheme() != url::kHttpScheme &&
++         origin.scheme() != url::kHttpsScheme)) {
++      return;
++    }
++    auto* message_box = static_cast<views::MessageBoxView*>(GetContentsView());
++    message_box->SetMessageLabel(controller()->message_text() + u"\nPage: " +
++                                 base::UTF8ToUTF16(origin.Serialize()));
++  }
++#endif
+
+   // JavaScriptAppModalDialogViews:
+   void ShowAppModalDialog() override {
+@@ -102,13 +140,30 @@
 
  javascript_dialogs::AppModalDialogView* CreateViewsJavaScriptDialog(
      std::unique_ptr<javascript_dialogs::AppModalDialogController> controller) {
@@ -69,7 +100,8 @@
 +  const bool before_unload = controller->is_before_unload_dialog();
 +#endif
    content::WebContents* web_contents = controller->web_contents();
-   javascript_dialogs::AppModalDialogViewViews* dialog =
+-  javascript_dialogs::AppModalDialogViewViews* dialog =
++  auto* dialog =
        new ChromeJavaScriptAppModalDialogViews(std::move(controller));
    web_contents->GetDelegate()->ActivateContents(web_contents);
    gfx::NativeWindow parent_window = web_contents->GetTopLevelNativeWindow();
@@ -79,6 +111,7 @@
 +    if (auto* owner_window = resolve_parent.Run(web_contents)) {
 +      dialog->SetDefaultButton(
 +          static_cast<int>(ui::mojom::DialogButton::kCancel));
++      dialog->SetPageOrigin(*web_contents);
 +      if (!parent_window || !parent_window->GetRootWindow() ||
 +          !parent_window->IsVisible()) {
 +        parent_window = owner_window;
@@ -92,7 +125,7 @@
      // When we are part of a WebContents that isn't actually being displayed
      // on the screen, we can't actually attach to it.
      parent_window = nullptr;
-@@ -122,6 +152,13 @@
+@@ -122,6 +177,13 @@
 
  }  // namespace
 
