@@ -210,6 +210,35 @@ final class DesktopWorkspace {
         try closeRegularTab(in: session.primaryWindowID, tab: tab, removePin: true)
     }
 
+    fileprivate func reorderOrdinaryTab(_ tab: UUID, beside anchor: UUID, after: Bool, in spaceID: UUID) throws {
+        try mutate { workspace in
+            guard tab != anchor, spaceID == workspace.selectedSpaceID, let space = workspace.spaceIndex(spaceID),
+                let source = closeRoute(for: tab, in: workspace), source.space == spaceID, !source.pinned,
+                source.split == nil, let target = closeRoute(for: anchor, in: workspace), target.space == spaceID,
+                !target.pinned, target.split == nil
+            else { throw WorkspaceStatus.invalid }
+            guard !hasCloseConflict(tab, route: source), !hasCloseConflict(anchor, route: target)
+            else { throw WorkspaceStatus.busy }
+            let rows = workspace.spaces[space].sidebarTabRows
+            guard let moving = rows.firstIndex(where: { $0.id == tab }), rows[moving].pendingWebNavigation != true,
+                let destination = rows.firstIndex(where: { $0.id == anchor }),
+                rows[destination].pendingWebNavigation != true
+            else { throw WorkspaceStatus.invalid }
+            let before = after ? rows.dropFirst(destination + 1).first { $0.id != tab }?.id : anchor
+            guard before != rows.dropFirst(moving + 1).first?.id else { return }
+            let request = TabTransfer(
+                tabID: tab, destinationID: spaceID, placement: .tabs, before: before, activate: false)
+            guard case .ready(let plan) = request.decide(in: workspace, isPrivate: false, hasLivePage: true),
+                !plan.replacesIdentity,
+                var updated = plan.applying(to: workspace, replacementID: tab, hasLivePage: true),
+                let moved = updated.tabLocation(tab)
+            else { throw WorkspaceStatus.invalid }
+            // A pure reorder preserves legacy metadata that a placement change clears.
+            updated.spaces[moved.space].tabs[moved.tab] = rows[moving]
+            workspace = updated
+        }
+    }
+
     private func closeRoute(for id: UUID, in workspace: Workspace) -> CloseRoute? {
         guard let location = workspace.tabLocation(id) else { return nil }
         let space = workspace.spaces[location.space]
@@ -819,6 +848,27 @@ func desktopNavigationProfile(
 func argumentText(_ input: UnsafePointer<CChar>?) -> String? {
     if let input { return String(validatingCString: input) }
     return ""
+}
+
+@c(aven_core_workspace_reorder_ordinary_tab)
+public func reorderDesktopOrdinaryTab(
+    _ handle: UnsafeMutableRawPointer?, _ space: UnsafePointer<CChar>?, _ tab: UnsafePointer<CChar>?,
+    _ anchor: UnsafePointer<CChar>?, _ after: Int32, _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
+    let result: WorkspaceStatus
+    do {
+        guard let handle, let space = argumentText(space).flatMap(UUID.init(uuidString:)),
+            let tab = argumentText(tab).flatMap(UUID.init(uuidString:)),
+            let anchor = argumentText(anchor).flatMap(UUID.init(uuidString:)), after == 0 || after == 1
+        else { throw WorkspaceStatus.invalid }
+        let workspace = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+        try workspace.reorderOrdinaryTab(tab, beside: anchor, after: after == 1, in: space)
+        result = .ok
+    } catch let failure {
+        result = failure as? WorkspaceStatus ?? .ioError
+    }
+    outcome(result, status: nil, error: error)
+    return result.rawValue
 }
 
 @c(aven_core_workspace_apply)

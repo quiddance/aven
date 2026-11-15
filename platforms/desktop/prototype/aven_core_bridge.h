@@ -188,6 +188,20 @@ int32_t aven_core_workspace_close_unloaded_pin(
     const char* tab_id,
     char** error);
 
+// Optional reorder in the primary Workspace. Both tab IDs must identify
+// standalone ordinary rows in the expected active Space. Pass 0 for before or
+// 1 for after. The host confirms current row, profile and native page
+// ownership. Equivalent moves do not save. Call on the Workspace's owning UI
+// thread. Returns AvenCoreWorkspaceStatus. Free any error with
+// aven_core_dispose_string.
+int32_t aven_core_workspace_reorder_ordinary_tab(
+    AvenCoreWorkspaceHandle workspace,
+    const char* expected_space_id,
+    const char* tab_id,
+    const char* anchor_id,
+    int32_t after,
+    char** error);
+
 // Visit regular Workspace rules in ascending canonical-host order. Borrowed
 // strings are valid only in the callback. The callback must not mutate or
 // release the Workspace. Profile UUIDs match the existing profile rows.

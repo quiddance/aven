@@ -1469,6 +1469,207 @@ void CheckArchive(const std::filesystem::path& root) {
         "Restored identities, Space selection and disabled rows must reload");
 }
 
+void CheckOrdinaryTabReorder(const std::filesystem::path& root) {
+  constexpr char kSpace[] = "AB000000-0000-0000-0000-000000000003";
+  constexpr char kOtherSpace[] = "AB000000-0000-0000-0000-000000000004";
+  constexpr char kWork[] = "AB000000-0000-0000-0000-000000000002";
+  constexpr char kA[] = "AB000000-0000-0000-0000-000000000005";
+  constexpr char kPin[] = "AB000000-0000-0000-0000-000000000006";
+  constexpr char kB[] = "AB000000-0000-0000-0000-000000000007";
+  constexpr char kC[] = "AB000000-0000-0000-0000-000000000008";
+  constexpr char kSplitAnchor[] = "AB000000-0000-0000-0000-000000000009";
+  constexpr char kSplitMember[] = "AB000000-0000-0000-0000-00000000000A";
+  constexpr char kEssential[] = "AB000000-0000-0000-0000-00000000000B";
+  constexpr char kStale[] = "AB000000-0000-0000-0000-00000000000D";
+  constexpr char kPage[] = "AB000000-0000-0000-0000-00000000000E";
+  constexpr char kForeignTab[] = "AB000000-0000-0000-0000-00000000000F";
+  constexpr char kLast[] = "AB000000-0000-0000-0000-000000000010";
+  const auto path = root / "ordinary-tab-reorder.json";
+  std::ofstream(path) << R"json({
+    "version":1,
+    "profiles":[
+      {"id":"AB000000-0000-0000-0000-000000000001","name":"Personal"},
+      {"id":"AB000000-0000-0000-0000-000000000002","name":"Work"}],
+    "spaces":[
+      {"id":"AB000000-0000-0000-0000-000000000003","name":"Personal","symbol":"house.fill",
+       "profileID":"AB000000-0000-0000-0000-000000000001",
+       "selectedTabID":"AB000000-0000-0000-0000-000000000005",
+       "tabs":[
+         {"id":"AB000000-0000-0000-0000-000000000005","url":"https://example.org/a","title":"A",
+          "pinned":false,"essential":false,"pinnedTitle":"Legacy saved title",
+          "profileID":"AB000000-0000-0000-0000-000000000002"},
+         {"id":"AB000000-0000-0000-0000-000000000006","url":"https://example.org/pin","title":"Pin","pinned":true},
+         {"id":"AB000000-0000-0000-0000-000000000007","url":"https://example.org/b","title":"B","pinned":false},
+         {"id":"AB000000-0000-0000-0000-000000000008","url":"https://example.org/c","title":"C","pinned":false,
+          "profileID":"AB000000-0000-0000-0000-000000000002"},
+         {"id":"AB000000-0000-0000-0000-000000000009","url":"https://example.org/left","title":"Left","pinned":false},
+         {"id":"AB000000-0000-0000-0000-00000000000A","url":"https://example.org/right","title":"Right","pinned":false},
+         {"id":"AB000000-0000-0000-0000-00000000000B","url":"https://example.org/star","title":"Star","pinned":true,"essential":true},
+         {"id":"AB000000-0000-0000-0000-000000000010","url":"https://example.org/last","title":"Last","pinned":false}],
+       "splits":[{"id":"AB000000-0000-0000-0000-00000000000C","layout":"sideBySide",
+         "anchor":"AB000000-0000-0000-0000-000000000009",
+         "tabIDs":["AB000000-0000-0000-0000-000000000009","AB000000-0000-0000-0000-00000000000A"]}]},
+      {"id":"AB000000-0000-0000-0000-000000000004","name":"Work","symbol":"briefcase.fill",
+       "profileID":"AB000000-0000-0000-0000-000000000002","tabs":[
+         {"id":"AB000000-0000-0000-0000-00000000000F","url":"https://example.org/work","title":"Work","pinned":false}]}],
+    "selectedSpaceID":"AB000000-0000-0000-0000-000000000003"
+  })json";
+
+  using Owner = std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  const auto raw = path.u8string();
+  const auto open = [&] {
+    return Owner(
+        aven_core_workspace_open(reinterpret_cast<const char*>(raw.c_str()),
+                                 nullptr, nullptr),
+        aven_core_workspace_close);
+  };
+  auto owner = open();
+  Check(owner != nullptr, "Ordinary reorder Workspace did not open");
+  const auto reorder = [&](const char* space, const char* tab,
+                           const char* anchor, int32_t after,
+                           int32_t expected) {
+    char* message = nullptr;
+    const auto status = aven_core_workspace_reorder_ordinary_tab(
+        owner.get(), space, tab, anchor, after, &message);
+    const String error(message, aven_core_dispose_string);
+    Check(status == expected && bool(error) == (expected != AVEN_WORKSPACE_OK),
+          "Unexpected reorder status or error ownership");
+  };
+  const auto check_rows = [&](const std::vector<std::string>& expected) {
+    struct Projection {
+      std::vector<std::string> order;
+      std::string space, selected, profile;
+    } projection;
+    aven_core_workspace_visit(owner.get(), &projection,
+                              [](void* context, int32_t kind, const char* id,
+                                 const char*, const char* profile, const char*,
+                                 const char*, const char*, uint32_t flags) {
+                                auto& result =
+                                    *static_cast<Projection*>(context);
+                                if (kind == AVEN_WORKSPACE_REGULAR)
+                                  result.order.emplace_back(id);
+                                if (flags & AVEN_WORKSPACE_SELECTED) {
+                                  if (kind == AVEN_WORKSPACE_SPACE)
+                                    result.space = id;
+                                  if (kind == AVEN_WORKSPACE_TAB) {
+                                    result.selected = id;
+                                    result.profile = profile;
+                                  }
+                                }
+                              });
+    Check(projection.order == expected && projection.space == kSpace &&
+              projection.selected == kA && projection.profile == kWork,
+          "Reorder must preserve selection, profile, and projected row IDs");
+  };
+  const std::vector<std::string> initial{kA, kB, kC, kSplitAnchor, kLast};
+  const std::vector<std::string> moved{kB, kC, kA, kSplitAnchor, kLast};
+  check_rows(initial);
+  const auto original = Read(path);
+  reorder(kOtherSpace, kA, kB, 0, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, kForeignTab, kB, 0, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, kA, kForeignTab, 1, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, kStale, kB, 0, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, kA, kStale, 1, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, nullptr, kB, 0, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, kA, "bad", 1, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, kA, kA, 0, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, kA, kB, 2, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, kPin, kB, 0, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, kA, kEssential, 1, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, kA, kSplitAnchor, 1, AVEN_WORKSPACE_INVALID);
+  reorder(kSpace, kSplitMember, kB, 0, AVEN_WORKSPACE_INVALID);
+  Check(Read(path) == original, "Invalid drops must not change saved bytes");
+
+  Child child(aven_core_regular_window_open(owner.get(), nullptr),
+              aven_core_regular_window_close);
+  Check(child && aven_core_regular_window_select(child.get(),
+                                                 AVEN_WORKSPACE_SELECT_TAB, kB,
+                                                 nullptr) == AVEN_WORKSPACE_OK,
+        "Expected independent child selection");
+  const auto child_selected = Read(path);
+  int32_t lease_status = AVEN_WORKSPACE_INVALID;
+  const String lease(aven_core_regular_window_begin_tab_close(
+                         child.get(), kB, kPage, &lease_status, nullptr),
+                     aven_core_dispose_string);
+  Check(lease && lease_status == AVEN_WORKSPACE_OK,
+        "Expected child close lease");
+  reorder(kSpace, kB, kC, 1, AVEN_WORKSPACE_BUSY);
+  reorder(kSpace, kC, kB, 0, AVEN_WORKSPACE_BUSY);
+  Check(aven_core_regular_window_finish_tab_close(
+            child.get(), kB, kPage, lease.get(), false, nullptr) ==
+                AVEN_WORKSPACE_OK &&
+            Read(path) == child_selected,
+        "Rejected drops must preserve saved bytes and the child's lease");
+
+  std::unique_ptr<void, decltype(&aven_core_command_close)> command(
+      aven_core_command_open(owner.get(), true), aven_core_command_close);
+  Check(command != nullptr, "Expected a command session before reordering");
+  aven_core_command_set_query(command.get(), "");
+  struct CommandRow {
+    std::string id;
+    size_t index = 0;
+    std::optional<size_t> matching;
+  } shown{kC};
+  aven_core_command_visit(
+      command.get(), &shown,
+      [](void* context, int32_t kind, const char* id, const char*, const char*,
+         const char*, int32_t, int32_t enabled) {
+        auto& row = *static_cast<CommandRow*>(context);
+        if (kind == AVEN_COMMAND_OPEN_TAB && enabled && row.id == id)
+          row.matching = row.index;
+        ++row.index;
+      });
+  Check(shown.matching.has_value(), "Expected an eligible shown command row");
+  const auto check_command = [&] {
+    int32_t kind = AVEN_COMMAND_NONE;
+    const String result(
+        aven_core_command_submit(command.get(), *shown.matching, false, &kind),
+        aven_core_dispose_string);
+    Check(result && shown.id == result.get() && kind == AVEN_COMMAND_SELECT_TAB,
+          "Unchanged Workspace order must preserve the shown command row");
+  };
+
+  const auto backup = root / "ordinary-tab-reorder-before-save.json";
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  reorder(kSpace, kA, kB, 0, AVEN_WORKSPACE_OK);
+  reorder(kSpace, kB, kA, 1, AVEN_WORKSPACE_OK);
+  reorder(kSpace, kA, kC, 1, AVEN_WORKSPACE_INVALID);
+  check_rows(initial);
+  check_command();
+  Check(Read(backup) == child_selected,
+        "Equivalent and denied moves must leave the saved bytes unchanged");
+  command.reset();
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+
+  reorder(kSpace, kA, kC, 1, AVEN_WORKSPACE_OK);
+  check_rows(moved);
+  char* child_space = nullptr;
+  char* child_tab = nullptr;
+  const auto child_status =
+      aven_core_regular_window_selection(child.get(), &child_space, &child_tab);
+  const String other_space(child_space, aven_core_dispose_string);
+  const String other_tab(child_tab, aven_core_dispose_string);
+  Check(child_status == AVEN_WORKSPACE_OK && other_space && other_tab &&
+            std::string_view(other_space.get()) == kSpace &&
+            std::string_view(other_tab.get()) == kB &&
+            Read(path).find("Legacy saved title") != std::string::npos,
+        "Committed order must preserve child selection and moved metadata");
+  child.reset();
+  owner.reset();
+  owner = open();
+  Check(owner != nullptr, "Reordered Workspace did not reopen");
+  check_rows(moved);
+  reorder(kSpace, kA, kLast, 1, AVEN_WORKSPACE_OK);
+  check_rows({kB, kC, kSplitAnchor, kLast, kA});
+  reorder(kSpace, kA, kB, 0, AVEN_WORKSPACE_OK);
+  check_rows(initial);
+}
+
 void CheckPrimaryWindowPlacement(const std::filesystem::path& root) {
   const auto path = root / "primary-placement.json";
   std::string error;
@@ -3174,6 +3375,7 @@ int main(int argc, char** argv) {
   CheckBrowserPreferences(root);
   CheckArchive(root);
   CheckPrimaryWindowPlacement(root);
+  CheckOrdinaryTabReorder(root);
   CheckRegularWindowSelection(root);
   CheckRegularWindowNavigation(root);
   CheckRegularWindowTabClose(root);
