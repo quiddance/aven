@@ -1,3 +1,4 @@
+import AvenCore
 import XCTest
 
 final class BrowserTests: XCTestCase {
@@ -51,12 +52,18 @@ final class BrowserTests: XCTestCase {
     }
 
     @MainActor
-    func testTouchingWebContentSelectsTheSplitPane() {
+    func testTouchingWebContentSelectsTheSplitPane() throws {
+        var workspace = Workspace()
+        var preferences = BrowserPreferences()
+        preferences.showFullURL = true
+        workspace.preferences = preferences
+
         let app = XCUIApplication()
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
         app.launch()
         open("second.html", in: app)
-        let field = app.webViews.textFields["Second pane note"]
+        let field = app.webViews.textFields["Second pane note"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         app.buttons["Page Actions"].tap()
         open("first.html", in: app, from: app.buttons["Add Split"])
