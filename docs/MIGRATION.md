@@ -28,6 +28,8 @@ History retains the dates available in the export and skips duplicate URL and ti
 
 On iPhone and iPad, use **Page Actions → Workspace Data → Import History** in regular browsing. Files accepts the history JSON and database copies listed above. The destination starts at the current Space's profile. Preview shows eligible destinations and skipped source entries before you confirm. WebKit's History keeps the latest visit per sanitized URL from the past 90 days. The result includes existing destinations skipped because their saved visit was equally recent or newer. Mobile previews retain up to 32 MiB of normalized destination addresses and titles. Aven shows the file size error before import if the preview exceeds that limit. Imports use the user-selected file and the chosen profile's local History store.
 
+On iPhone and iPad, **Page Actions → Workspace Data → Import Cookies** opens Files for compatible JSON and a copied Firefox or Zen cookie database. Name a new profile and confirm after reviewing the counts. Aven accepts representable cookies with explicit SameSite Lax or Strict. Existing profile cookies stay in their own stores. Private Browsing, encrypted browser stores, and importing directly into an existing mobile profile are outside the mobile workflow.
+
 Payment methods, addresses and other autofill entries, extensions, passkeys, browser-specific settings, live tabs outside portable bookmark exports, and site storage other than compatible cookies are outside this flow. Aven also leaves encrypted cookie databases and Keychain items in the source browser.
 
 ## Restore an Aven backup

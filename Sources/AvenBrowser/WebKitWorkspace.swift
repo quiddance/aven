@@ -73,7 +73,9 @@
         private var canSave = true
         private let stateURL: URL
         private let history: WebKitHistory
-        private var historyImportActivity = ProfileImportActivity()
+        private var profileImportActivity = ProfileImportActivity()
+        private var cookieImportRunning = false
+        private var reservedCookieProfiles = Set<UUID>()
         private let contentBlocker = WebKitContentBlocker()
         private var blockingTask: Task<Void, Never>?
         private var activeContentRules: [WKContentRuleList] = []
@@ -132,6 +134,12 @@
                 presentOnboarding()
             }
             refreshBlocking(restoringWorkspace: true)
+            if canSave, let pending = try? pendingCookieProfileMarkers(), !pending.isEmpty {
+                Task { [weak self] in
+                    guard let self else { return }
+                    for file in pending { await clearPendingCookieProfile(file) }
+                }
+            }
         }
 
         var canPresentOnboarding: Bool { canSave && !isPrivate && !onboardingInProgress }
@@ -368,10 +376,114 @@
         }
 
         func importHistory(_ source: WebKitHistory.HistoryImport, profile: UUID) async throws -> ProfileImportSummary {
-            try historyImportActivity.begin(
+            try profileImportActivity.begin(
                 profile, in: workspace, privateSession: isPrivate, compatibleEngine: canSave)
-            defer { historyImportActivity.finish(profile) }
+            defer { profileImportActivity.finish(profile) }
             return try await history.importHistory(source, profile: profile)
+        }
+
+        private var pendingCookieProfiles: URL {
+            stateURL.deletingLastPathComponent().appendingPathComponent("Pending Cookie Profiles", isDirectory: true)
+        }
+
+        private func pendingCookieProfileMarkers() throws -> [URL] {
+            do {
+                return try FileManager.default.contentsOfDirectory(
+                    at: pendingCookieProfiles, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+            } catch let error as CocoaError where [.fileReadNoSuchFile, .fileNoSuchFile].contains(error.code) {
+                return []
+            }
+        }
+
+        private func pendingCookieProfileIDs() throws -> Set<UUID> {
+            try Set(pendingCookieProfileMarkers().compactMap { UUID(uuidString: $0.lastPathComponent) })
+        }
+
+        func importCookies(_ source: WebKitCookieImport, profileName: String) async throws -> ProfileImportSummary {
+            guard !isPrivate, canSave else { throw WorkspaceMigrationError.unavailableWorkspace }
+            guard !cookieImportRunning else { throw ProfileDataImportError.alreadyImporting }
+            cookieImportRunning = true
+            defer { cookieImportRunning = false }
+            var pending = workspace
+            guard let profile = pending.addProfile(name: profileName, icon: nil, isPrivate: isPrivate) else {
+                throw SettingsError.invalidProfile
+            }
+            try profileImportActivity.begin(
+                profile.id, in: pending, privateSession: isPrivate, compatibleEngine: canSave)
+            defer { profileImportActivity.finish(profile.id) }
+            reservedCookieProfiles.insert(profile.id)
+            defer { reservedCookieProfiles.remove(profile.id) }
+            let registered = await WKWebsiteDataStore.allDataStoreIdentifiers
+            guard !isPrivate, canSave, !registered.contains(profile.id) else {
+                throw WorkspaceMigrationError.unavailableWorkspace
+            }
+            try FileManager.default.createDirectory(at: pendingCookieProfiles, withIntermediateDirectories: true)
+            let file = pendingCookieProfiles.appendingPathComponent(profile.id.uuidString)
+            try writeCookieMarker(.staged, to: file)
+            do {
+                let result = try await source.stage(in: WKWebsiteDataStore(forIdentifier: profile.id))
+                if result.imported == 0 {
+                    reservedCookieProfiles.remove(profile.id)
+                    await clearPendingCookieProfile(file)
+                    return result
+                }
+                guard !isPrivate, canSave else { throw WorkspaceMigrationError.unavailableWorkspace }
+                var updated = workspace
+                updated.profiles.append(profile)
+                try updated.validate()
+                try writeCookieMarker(.publishing, to: file)
+                do {
+                    try saveSettings(updated)
+                } catch {
+                    if let saved = try? WorkspaceSnapshot.decode(Data(contentsOf: stateURL)).workspace,
+                        !saved.profiles.contains(where: { $0.id == profile.id })
+                    {
+                        try? writeCookieMarker(.staged, to: file)
+                    }
+                    throw error
+                }
+                try? FileManager.default.removeItem(at: file)
+                return result
+            } catch {
+                reservedCookieProfiles.remove(profile.id)
+                await clearPendingCookieProfile(file)
+                throw error
+            }
+        }
+
+        private func writeCookieMarker(_ marker: WorkspaceFileMigration.CookieProfileMarker, to file: URL) throws {
+            try Data(marker.rawValue.utf8).write(to: file, options: .atomic)
+        }
+
+        private func clearPendingCookieProfile(_ file: URL) async {
+            guard let id = UUID(uuidString: file.lastPathComponent),
+                let data = try? WorkspaceFile.readLocal(file, maximumSize: 16),
+                let marker = WorkspaceFileMigration.CookieProfileMarker(
+                    rawValue: String(decoding: data, as: UTF8.self)),
+                reservedCookieProfiles.insert(id).inserted
+            else { return }
+            defer { reservedCookieProfiles.remove(id) }
+            let exists = (await WKWebsiteDataStore.allDataStoreIdentifiers).contains(id)
+            guard let regular = isPrivate ? regularWorkspace : workspace, canSave else { return }
+            if regular.profiles.contains(where: { $0.id == id }) {
+                try? FileManager.default.removeItem(at: file)
+                return
+            }
+            guard marker.permitsDiscard(id, in: regular) else { return }
+            if !exists {
+                try? FileManager.default.removeItem(at: file)
+                return
+            }
+            do {
+                try await WKWebsiteDataStore.remove(forIdentifier: id)
+                try? FileManager.default.removeItem(at: file)
+            } catch {
+                // A store can remain registered while the network process holds it. Clear its staged data now.
+                let latest = isPrivate ? regularWorkspace : workspace
+                guard canSave, marker.permitsDiscard(id, in: latest)
+                else { return }
+                await WebKitCookieImport.clearStagedCookies(in: WKWebsiteDataStore(forIdentifier: id))
+            }
         }
 
         func openHistory(_ match: HistoryMatch, profile: UUID) {
@@ -517,7 +629,9 @@
 
         func removeProfile(_ id: UUID) throws {
             var updated = workspace
-            guard updated.removeProfile(id, isImporting: historyImportActivity.contains(id)) else {
+            guard !(try pendingCookieProfileIDs()).contains(id),
+                updated.removeProfile(id, isImporting: profileImportActivity.contains(id))
+            else {
                 throw SettingsError.profileInUse
             }
             try saveSettings(updated)
@@ -1820,7 +1934,15 @@
 
         func applyWorkspaceMigration(_ change: WorkspaceFileMigration.Change) throws -> WorkspaceFileMigration.Outcome {
             guard !isPrivate else { throw WorkspaceMigrationError.unavailableWorkspace }
-            let update = try WorkspaceFileMigration.apply(change, current: workspace, file: stateURL, canSave: canSave)
+            let pending: Set<UUID>
+            if case .restore = change {
+                pending = try pendingCookieProfileIDs()
+            } else {
+                pending = []
+            }
+            let update = try WorkspaceFileMigration.apply(
+                change, current: workspace, file: stateURL, canSave: canSave,
+                reservedProfiles: reservedCookieProfiles, pendingCookieProfiles: pending)
             if case .restored = update.outcome {
                 retireAuxiliaryPages()
                 discardRetainedGlances(Array(retainedGlances.keys))

@@ -49,6 +49,13 @@ aven_data="$(xcrun simctl get_app_container "$device" dev.aven.browser data)" &&
 python3 platforms/ios/UITests/Fixtures/history/prepare.py "$aven_data/Documents/Aven History Import Fixtures"
 ```
 
+For `MobileCookieImportUITests`, put its synthetic documents in the installed app’s Files-visible directory. Run the separate loopback fixture in another terminal before starting the tests.
+
+```sh
+python3 platforms/ios/UITests/Fixtures/cookie-import/fixture.py "$aven_data/Documents/Aven Cookie Import Fixtures"
+python3 platforms/ios/UITests/Fixtures/cookie-import/fixture.py --serve
+```
+
 In a Debug build the default compact drawer overlays the page. To compare the variant that shifts the full viewport, set `AVEN_COMPACT_SIDEBAR=push` in the Xcode launch environment. Use `overlay` to return to the default. The focused `BrowserTests/testOverlayDrawerPreservesTheLivePage` and `BrowserTests/testPushDrawerPreservesTheLivePage` tests attach screenshots of the same fixture and verify restored form state and history.
 
 Use a compact simulator width to exercise the drawer and bottom controls. An iPad simulator opened at regular width instead exercises the docked sidebar.

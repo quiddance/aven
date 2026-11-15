@@ -49,6 +49,17 @@ package enum WorkspaceFile {
             }
             return try coordinateRead(url) { try WebKitHistory.HistoryImport(database: $0, now: now) }
         }
+
+        static func cookies(_ url: URL, now: Date) throws -> WebKitCookieImport {
+            let source: BrowserCookieImport
+            if url.pathExtension.lowercased() == "json" {
+                let data = try read(url, maximumSize: BrowserCookieImport.maximumJSONSize)
+                source = try BrowserCookieImport(json: data, now: now)
+            } else {
+                source = try coordinateRead(url) { try BrowserCookieImport(database: $0, now: now) }
+            }
+            return WebKitCookieImport(source, now: now)
+        }
     #endif
 
     package static func bookmarks(_ data: Data, fileExtension: String) throws -> BookmarkImport {

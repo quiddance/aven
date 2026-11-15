@@ -83,6 +83,68 @@ final class WorkspaceFileMigrationTests: XCTestCase {
         XCTAssertNoThrow(try Workspace.load(from: file))
     }
 
+    func testRestoreRejectsOnlyTheReservedCookieProfileBeforeWriting() throws {
+        let file = try workspaceFile()
+        let current = Workspace()
+        try current.save(to: file)
+        let original = try Data(contentsOf: file)
+        let candidate = Workspace()
+        let reserved = try XCTUnwrap(candidate.profiles.first?.id)
+        XCTAssertThrowsError(
+            try WorkspaceFileMigration.apply(
+                .restore(candidate), current: current, file: file, canSave: true, reservedProfiles: [reserved]))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertTrue(WorkspaceFileMigration.recoveryFiles(for: file).isEmpty)
+        let allowed = try WorkspaceFileMigration.apply(
+            .restore(candidate), current: current, file: file, canSave: true, reservedProfiles: [UUID()])
+        XCTAssertEqual(allowed.workspace.profiles.map(\.id), [reserved])
+    }
+
+    func testRestoreProtectsQueuedUnpublishedAndUnresolvedPublishedCookieProfiles() throws {
+        let file = try workspaceFile()
+        let current = Workspace()
+        let published = try XCTUnwrap(current.profiles.first)
+        try current.save(to: file)
+        let original = try Data(contentsOf: file)
+        let first = AvenProfile(name: "First staged profile")
+        let second = AvenProfile(name: "Queued staged profile")
+        var candidate = Workspace()
+        candidate.profiles.append(second)
+        XCTAssertThrowsError(
+            try WorkspaceFileMigration.apply(
+                .restore(candidate), current: current, file: file, canSave: true,
+                reservedProfiles: [first.id], pendingCookieProfiles: [first.id, second.id]))
+        let unrelated = Workspace()
+        XCTAssertThrowsError(
+            try WorkspaceFileMigration.apply(
+                .restore(unrelated), current: current, file: file, canSave: true,
+                pendingCookieProfiles: [published.id, first.id, second.id]))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertTrue(WorkspaceFileMigration.recoveryFiles(for: file).isEmpty)
+        let keepsPublished = try WorkspaceFileMigration.apply(
+            .restore(current), current: current, file: file, canSave: true,
+            pendingCookieProfiles: [published.id, first.id, second.id])
+        XCTAssertEqual(keepsPublished.workspace.profiles.map(\.id), [published.id])
+        let allowsUnrelated = try WorkspaceFileMigration.apply(
+            .restore(unrelated), current: current, file: file, canSave: true,
+            pendingCookieProfiles: [first.id, second.id])
+        XCTAssertEqual(allowsUnrelated.workspace.profiles.map(\.id), unrelated.profiles.map(\.id))
+    }
+
+    func testAmbiguousPublishingMarkerCannotDiscardAfterAnUnrelatedRestore() throws {
+        let file = try workspaceFile()
+        let orphan = UUID()
+        let marker = WorkspaceFileMigration.CookieProfileMarker.publishing
+        XCTAssertFalse(marker.permitsDiscard(orphan, in: nil))
+        try Data("Unreadable workspace".utf8).write(to: file)
+        let unrelated = Workspace()
+        _ = try WorkspaceFileMigration.apply(
+            .restore(unrelated), current: Workspace(), file: file, canSave: false, pendingCookieProfiles: [orphan])
+        let reopened = try Workspace.load(from: file)
+        XCTAssertFalse(marker.permitsDiscard(orphan, in: reopened))
+        XCTAssertTrue(WorkspaceFileMigration.CookieProfileMarker.staged.permitsDiscard(orphan, in: reopened))
+    }
+
     func testBookmarksAreScopedToDestinationAndDeduplicated() throws {
         let file = try workspaceFile()
         var current = Workspace()

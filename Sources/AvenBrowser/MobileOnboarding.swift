@@ -47,7 +47,8 @@
                 .sheet(isPresented: $importsPresented) {
                     UIKitWorkspaceMigration(
                         workspace: store.workspace, recoveryFiles: store.recoveryWorkspaceFiles,
-                        commit: store.applyWorkspaceMigration, importHistory: store.importHistory)
+                        commit: store.applyWorkspaceMigration, importHistory: store.importHistory,
+                        importCookies: store.importCookies)
                 }
             }
             .interactiveDismissDisabled()

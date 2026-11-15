@@ -11,6 +11,7 @@
         let recoveryFiles: [URL]
         let commit: (WorkspaceFileMigration.Change) throws -> WorkspaceFileMigration.Outcome
         let importHistory: (WebKitHistory.HistoryImport, UUID) async throws -> ProfileImportSummary
+        let importCookies: (WebKitCookieImport, String) async throws -> ProfileImportSummary
 
         @Environment(\.dismiss) private var dismiss
         @State private var kind: ImportKind?
@@ -21,6 +22,7 @@
         @State private var outcome: String?
         @State private var selectedSpace: UUID?
         @State private var selectedProfile: UUID?
+        @State private var cookieProfileName = ""
         @State private var picking = false
         @State private var exporting = false
         @State private var export: WorkspaceBackupDocument?
@@ -28,13 +30,19 @@
         @AccessibilityFocusState private var statusFocused: Bool
 
         private enum Work {
-            case reading, importing
+            case reading, importingHistory, importingCookies
 
-            var title: String { self == .reading ? "Reading File…" : "Importing History…" }
+            var title: String {
+                switch self {
+                case .reading: "Reading File…"
+                case .importingHistory: "Importing History…"
+                case .importingCookies: "Importing Cookies…"
+                }
+            }
         }
 
         private enum ImportKind {
-            case backup, bookmarks, history
+            case backup, bookmarks, history, cookies
 
             var contentTypes: [UTType] {
                 switch self {
@@ -42,7 +50,7 @@
                 case .bookmarks:
                     [.html, .plainText, .json, .propertyList]
                         + ["md", "markdown"].compactMap { UTType(filenameExtension: $0) }
-                case .history: [.data]
+                case .history, .cookies: [.data]
                 }
             }
         }
@@ -51,6 +59,7 @@
             case backup(Workspace)
             case bookmarks(BookmarkImport)
             case history(WebKitHistory.HistoryImport)
+            case cookies(WebKitCookieImport)
 
             static func read(_ file: URL, kind: ImportKind) throws -> Self {
                 switch kind {
@@ -61,6 +70,8 @@
                     return .bookmarks(try WorkspaceFile.bookmarks(file))
                 case .history:
                     return .history(try WorkspaceFile.history(file, now: Date()))
+                case .cookies:
+                    return .cookies(try WorkspaceFile.cookies(file, now: Date()))
                 }
             }
         }
@@ -124,6 +135,8 @@
                 Button("Import Bookmarks", systemImage: "bookmark") { pick(.bookmarks) }
                 Button("Import History", systemImage: "clock") { pick(.history) }
                     .accessibilityIdentifier("choose-history-file")
+                Button("Import Cookies", systemImage: "network") { pick(.cookies) }
+                    .accessibilityIdentifier("choose-cookie-file")
             } header: {
                 Text("Workspace Data")
             } footer: {
@@ -181,12 +194,20 @@
                             .accessibilityIdentifier("import-preview-confirm")
                     }
                 case .history(let history):
-                    if work == .importing {
-                        ProgressView(Work.importing.title)
+                    if work == .importingHistory {
+                        ProgressView(Work.importingHistory.title)
                     } else {
                         Button("Import History") { applyHistory(history) }
                             .disabled(history.count == 0 || historyDestination == nil)
                             .accessibilityIdentifier("import-history-confirm")
+                    }
+                case .cookies(let cookies):
+                    if work == .importingCookies {
+                        ProgressView(Work.importingCookies.title)
+                    } else {
+                        Button("Import into New Profile") { applyCookies(cookies) }
+                            .disabled(cookies.count == 0 || BrowserEditorInput.name(cookieProfileName).isEmpty)
+                            .accessibilityIdentifier("import-cookies-confirm")
                     }
                 }
             }
@@ -280,7 +301,27 @@
                         Text("Choose an available destination profile.").foregroundStyle(.secondary)
                     }
                 }
+            case .cookies(let cookies):
+                Section("Cookie Import Preview") {
+                    chosenFilename
+                    TextField("New Profile Name", text: $cookieProfileName)
+                        .disabled(work != nil)
+                        .accessibilityIdentifier("cookie-profile-name")
+                    cookieCount("Cookies ready", cookies.count, id: "cookie-import-ready")
+                    cookieCount("Unsupported or expired entries", cookies.unsupported, id: "cookie-import-unsupported")
+                    cookieCount("Duplicate entries", cookies.duplicates, id: "cookie-import-duplicates")
+                    Text("Cookies can carry sign-ins. Import files you trust into a new profile.")
+                        .foregroundStyle(.secondary)
+                }
             }
+        }
+
+        private func cookieCount(_ label: String, _ value: Int, id: String) -> some View {
+            LabeledContent(label, value: value.formatted())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+                .accessibilityValue(value.formatted())
+                .accessibilityIdentifier(id)
         }
 
         @ViewBuilder
@@ -325,7 +366,7 @@
 
         private func applyHistory(_ history: WebKitHistory.HistoryImport) {
             guard work == nil, let profile = historyDestination, history.count > 0 else { return }
-            work = .importing
+            work = .importingHistory
             Task {
                 defer { work = nil }
                 do {
@@ -338,6 +379,27 @@
                         showOutcome("1 destination imported. \(skipped)")
                     } else {
                         showOutcome("\(summary.imported) destinations imported. \(skipped)")
+                    }
+                } catch {
+                    showFailure(error)
+                }
+            }
+        }
+
+        private func applyCookies(_ cookies: WebKitCookieImport) {
+            let name = BrowserEditorInput.name(cookieProfileName)
+            guard work == nil, !name.isEmpty, cookies.count > 0 else { return }
+            work = .importingCookies
+            Task {
+                defer { work = nil }
+                do {
+                    let summary = try await importCookies(cookies, name)
+                    preview = nil
+                    if summary.imported == 0 {
+                        showOutcome("No cookies imported. \(summary.skipped) skipped.")
+                    } else {
+                        let count = summary.imported == 1 ? "1 cookie" : "\(summary.imported) cookies"
+                        showOutcome("\(count) imported into \(name). \(summary.skipped) skipped.")
                     }
                 } catch {
                     showFailure(error)
@@ -391,6 +453,7 @@
             filename = nil
             selectedSpace = nil
             selectedProfile = nil
+            cookieProfileName = ""
         }
 
         private func showFailure(_ error: Error) {

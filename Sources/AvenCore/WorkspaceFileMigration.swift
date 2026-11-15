@@ -11,11 +11,30 @@ package enum WorkspaceFileMigration {
         case bookmarks(BookmarkImport.Summary)
     }
 
+    package enum CookieProfileMarker: String {
+        case staged, publishing
+
+        package func permitsDiscard(_ id: UUID, in workspace: Workspace?) -> Bool {
+            guard self == .staged, let workspace else { return false }
+            return !workspace.profiles.contains { $0.id == id }
+        }
+    }
+
     package static func apply(
-        _ change: Change, current: Workspace, file: URL, canSave: Bool
+        _ change: Change, current: Workspace, file: URL, canSave: Bool,
+        reservedProfiles: Set<UUID> = [], pendingCookieProfiles: Set<UUID> = []
     ) throws -> (workspace: Workspace, outcome: Outcome) {
         switch change {
         case .restore(let backup):
+            let currentProfiles = Set(current.profiles.map(\.id))
+            let restoredProfiles = Set(backup.profiles.map(\.id))
+            let unpublished = pendingCookieProfiles.subtracting(currentProfiles)
+            let published = pendingCookieProfiles.intersection(currentProfiles)
+            guard restoredProfiles.isDisjoint(with: reservedProfiles.union(unpublished)),
+                published.isSubset(of: restoredProfiles)
+            else {
+                throw WorkspaceMigrationError.unavailableWorkspace
+            }
             var restored = try WorkspaceRestorePolicy.prepare(backup)
             WorkspaceRestorePolicy.preserveStyleConsent(
                 canSave && current.preferences?.automaticSiteStyleUpdates == true, in: &restored)
