@@ -1294,10 +1294,10 @@ public sealed class AvenTestDesktop : IDisposable {
         function Reorder-Row([string]$Name) {
             Wait-For "ordinary sidebar row $Name" { Find-Named $window $Name $button }
         }
-        function Reorder-Point([string]$Name, [double]$X = 0.38, [double]$Y = 0.5) {
+        function Reorder-Point([string]$Name) {
             $bounds = (Reorder-Row $Name).Current.BoundingRectangle
             if ($bounds.IsEmpty) { throw "Reorder row $Name has no painted geometry." }
-            @([int]($bounds.Left + $bounds.Width * $X), [int]($bounds.Top + $bounds.Height * $Y))
+            @([int]($bounds.Left + $bounds.Width * 0.38), [int]($bounds.Top + $bounds.Height / 2))
         }
         function Assert-ReorderPointer([int[]]$Point) {
             if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -or
@@ -1321,7 +1321,12 @@ public sealed class AvenTestDesktop : IDisposable {
         }
         function Reorder-Drag([string]$Source, [string]$Anchor, [bool]$After, [scriptblock]$Held = {}) {
             $from = Reorder-Point $Source
-            $to = Reorder-Point $Anchor 0.62 $(if ($After) { 0.75 } else { 0.25 })
+            $sourceBounds = (Reorder-Row $Source).Current.BoundingRectangle
+            $targetBounds = (Reorder-Row $Anchor).Current.BoundingRectangle
+            $top = $targetBounds.Top
+            if ($top -gt $sourceBounds.Top) { $top -= $reorderPitch }
+            $to = @([int]($targetBounds.Left + $targetBounds.Width * 0.62),
+                [int]($top + $targetBounds.Height * $(if ($After) { 0.75 } else { 0.25 })))
             Assert-ReorderPointer $from
             Assert-ReorderPointer $to
             Move-ReorderPointer $from
@@ -1335,7 +1340,10 @@ public sealed class AvenTestDesktop : IDisposable {
                     Move-ReorderPointer $point
                     Start-Sleep -Milliseconds 40
                 }
-                & $Held
+                & $Held $to $top $targetBounds
+                if (([AvenTestDesktop]::CursorLocation() -join ',') -cne ($to -join ',')) {
+                    throw 'The physical release point differs from the held destination.'
+                }
                 Assert-ReorderPointer $to
             } finally { [AvenTestDesktop]::ReleasePointer() }
         }
@@ -1353,6 +1361,15 @@ public sealed class AvenTestDesktop : IDisposable {
                 $top = $row.Current.BoundingRectangle.Top
             }
             $true
+        }
+        function Reorder-Delta($Before, $After, [int]$X, [int]$Y, [int]$Radius = 0) {
+            $peak = 0
+            foreach ($ySample in ($Y - $Radius)..($Y + $Radius)) {
+                $a = $Before.GetPixel($X, $ySample)
+                $b = $After.GetPixel($X, $ySample)
+                $peak = [Math]::Max($peak, [Math]::Abs([int]$a.R - $b.R))
+            }
+            $peak
         }
         function Choose-ReorderMove([string]$Row, [string]$Direction, [string[]]$Expected) {
             (Reorder-Row $Row).SetFocus()
@@ -1416,6 +1433,10 @@ public sealed class AvenTestDesktop : IDisposable {
         if (!(Saved-Reorder $initialOrder)) { throw 'Unexpected initial order or selection.' }
         $startBytes = [IO.File]::ReadAllText($workspacePath)
         $anchorBounds = (Reorder-Row 'Reorder first').Current.BoundingRectangle
+        $reorderPitch = [int]((Reorder-Row 'Reorder draft, selected').Current.BoundingRectangle.Top - $anchorBounds.Top)
+        $expectedPitch = [int]([AvenTestDesktop]::GetDpiForWindow($hwnd) * 40 / 96)
+        if ($reorderPitch -ne $expectedPitch) { throw 'The native rows do not have a consistent 40-DIP pitch.' }
+        $report.reorder_pitch_px = $reorderPitch
         $ownerBounds = $window.Current.BoundingRectangle
         $exposedSource = [Windows.Automation.AndCondition]::new(
             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Reorder last'),
@@ -1426,8 +1447,8 @@ public sealed class AvenTestDesktop : IDisposable {
         Reorder-Drag 'Reorder last' 'Reorder first' $false {
             if (![AvenTestDesktop]::LeftPointerDown() -or
                 [IO.File]::ReadAllText($workspacePath) -cne $startBytes -or
-                !(Live-ReorderOrder @('Reorder first', 'Reorder draft, selected', 'Reorder last')) -or
-                $window.FindAll($descendants, $exposedSource).Count -ne $sourceCount) {
+                !(Live-ReorderOrder @('Reorder first', 'Reorder draft, selected')) -or
+                $window.FindAll($descendants, $exposedSource).Count -gt $sourceCount) {
                 throw 'The held preview changed the stored or projected order or exposed a duplicate control.'
             }
             Save-Capture 'reorder-held'
@@ -1437,12 +1458,7 @@ public sealed class AvenTestDesktop : IDisposable {
         try {
             $cueX = [int]($anchorBounds.Left - $ownerBounds.Left + 40)
             $cueY = [int]($anchorBounds.Top - $ownerBounds.Top)
-            $delta = 0
-            foreach ($y in ($cueY - 3)..($cueY + 3)) {
-                $a = $before.GetPixel($cueX, $y)
-                $b = $held.GetPixel($cueX, $y)
-                $delta = [Math]::Max($delta, [Math]::Abs([int]$a.R - $b.R))
-            }
+            $delta = Reorder-Delta $before $held $cueX $cueY 3
             $report.insertion_pixel_delta = $delta
             if ($delta -lt 50) { throw 'The held screenshot has no visible before-insertion rule at the target edge.' }
         } finally { $before.Dispose(); $held.Dispose() }
@@ -1452,10 +1468,12 @@ public sealed class AvenTestDesktop : IDisposable {
         $report.checks.Add('A held physical drag showed an insertion cue without a Workspace write. Releasing before the target reordered the sidebar and preserved selection.')
 
         $reorderedBytes = [IO.File]::ReadAllText($workspacePath)
+        $originalTop = (Reorder-Row 'Reorder draft, selected').Current.BoundingRectangle.Top
         Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true { Reorder-Key '{ESC}' }
         Reorder-Drag 'Reorder last' 'Reorder pin' $false
         Reorder-Drag 'Reorder last' 'Reorder first' $false
-        if ([IO.File]::ReadAllText($workspacePath) -cne $reorderedBytes -or !(Saved-Reorder $afterDrag)) {
+        if ([IO.File]::ReadAllText($workspacePath) -cne $reorderedBytes -or !(Saved-Reorder $afterDrag) -or
+            (Reorder-Row 'Reorder draft, selected').Current.BoundingRectangle.Top -ne $originalTop) {
             throw 'An Escape, pinned target or equivalent drop affected the durable order.'
         }
         $report.checks.Add('Physical Escape, an invalid pinned destination and an equivalent drop preserved the Workspace bytes.')
@@ -1470,9 +1488,42 @@ public sealed class AvenTestDesktop : IDisposable {
                 throw 'A failed save changed the saved or projected order.'
             }
         } finally { $denyReplace.Dispose() }
-        Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true
+        $motionAnchor = (Reorder-Row 'Reorder draft, selected').Current.BoundingRectangle
+        Save-Capture 'reorder-vacancy-before'
+        Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true {
+            param([int[]]$Release, [double]$Top, $Anchor)
+            $upperHalf = @($Release[0], [int]($Top + $Anchor.Height / 4))
+            Move-ReorderPointer $upperHalf
+            Save-Capture 'reorder-vacancy-upper'
+            Move-ReorderPointer $Release
+            Save-Capture 'reorder-vacancy-lower'
+            if (![AvenTestDesktop]::LeftPointerDown() -or [IO.File]::ReadAllText($workspacePath) -cne $reorderedBytes) {
+                throw 'Changing the held insertion cue changed the durable Workspace.'
+            }
+        }
         Wait-For 'successful after-drop retry' { Saved-Reorder $afterRetry } | Out-Null
         $report.checks.Add('A rejected save left the native order and previous durable bytes intact. Repeating the after-drop saved successfully.')
+
+        $beforeMotion = [Drawing.Bitmap]::new((Join-Path $run 'reorder-vacancy-before.png'))
+        $upper = [Drawing.Bitmap]::new((Join-Path $run 'reorder-vacancy-upper.png'))
+        $lower = [Drawing.Bitmap]::new((Join-Path $run 'reorder-vacancy-lower.png'))
+        try {
+            $left = [int]($motionAnchor.Left - $ownerBounds.Left + 40)
+            $top = [int]($motionAnchor.Top - $ownerBounds.Top - $reorderPitch)
+            $bottom = $top + [int]$motionAnchor.Height
+            $center = [int](($top + $bottom) / 2)
+            $upperCue = Reorder-Delta $upper $lower $left $top 3
+            $lowerCue = Reorder-Delta $upper $lower $left $bottom 3
+            $newRow = Reorder-Delta $beforeMotion $lower $left $center
+            $oldRow = Reorder-Delta $beforeMotion $lower $left ($center + $reorderPitch)
+            $rowJitter = Reorder-Delta $upper $lower $left $center
+            $report.reorder_motion_pixels = @{ upper_cue = $upperCue; lower_cue = $lowerCue;
+                new_row = $newRow; old_row = $oldRow; same_row = $rowJitter }
+            if ($upperCue -lt 50 -or $lowerCue -lt 50 -or $newRow -lt 15 -or $oldRow -lt 15 -or $rowJitter -gt 4) {
+                throw 'The held captures did not show a one-pitch source vacancy with two independent cue positions.'
+            }
+        } finally { $beforeMotion.Dispose(); $upper.Dispose(); $lower.Dispose() }
+        $report.checks.Add('Following row paint closed the source slot by one measured pitch. Both cue edges used that settled layout and release at the pictured physical point committed the displayed destination.')
 
         Choose-ReorderMove 'Reorder last' 'Move Up' $afterUp
         Choose-ReorderMove 'Reorder first' 'Move Down' $afterDrag

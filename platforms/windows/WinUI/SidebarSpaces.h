@@ -2,6 +2,7 @@
 #define AVEN_WINDOWS_WINUI_SIDEBAR_SPACES_H_
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <iterator>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
+#include <winrt/Windows.UI.ViewManagement.h>
 
 #include "../chromium/ordinary_tab_reorder_bridge.h"
 #include "../chromium/ui_bridge.h"
@@ -227,6 +229,7 @@ class SidebarSpaces {
       drag_clip_.Rect({0, 0, size.Width, size.Height});
       CancelDrag();
     });
+    viewport_.ActualThemeChanged([this](auto&&, auto&&) { CancelDrag(); });
     scroll_.ViewChanged([this](auto&&, auto&&) { CancelDrag(); });
     using namespace Input;
     viewport_.AddHandler(
@@ -288,6 +291,7 @@ class SidebarSpaces {
   void ShowStatus(const wchar_t* message) {
     if (status_.Text() == message)
       return;
+    CancelDrag();
     status_.Text(message);
     status_.Visibility(*message ? Visibility::Visible : Visibility::Collapsed);
     if (*message) {
@@ -324,10 +328,9 @@ class SidebarSpaces {
     }
     if (next == last_)
       return;
-    if (!std::ranges::equal(last_, next, SameReorderRows)) {
+    CancelDrag();
+    if (!std::ranges::equal(last_, next, SameReorderRows))
       ++reorder_revision_;
-      CancelDrag();
-    }
     split_command_.Visibility(SelectedSplitTab(next).empty()
                                   ? Visibility::Collapsed
                                   : Visibility::Visible);
@@ -449,6 +452,8 @@ class SidebarSpaces {
     uint64_t generation, serial;
     bool started = false;
     bool canceled = false;
+    size_t first_shifted_row = 0;
+    std::vector<Windows::Foundation::Rect> targets;
   };
 
   struct MoveIntent {
@@ -490,6 +495,37 @@ class SidebarSpaces {
     return row.TransformToVisual(viewport_).TransformBounds(
         {0, 0, static_cast<float>(row.ActualWidth()),
          static_cast<float>(row.ActualHeight())});
+  }
+
+  void LiftRow(size_t source) {
+    auto& drag = *drag_;
+    drag.targets.resize(last_.size());
+    drag.first_shifted_row = source + 1;
+    float pitch = 0;
+    for (size_t i = 0; i < last_.size(); ++i) {
+      if (i == source || !controls_[i].root)
+        continue;
+      auto frame = RowBounds(controls_[i].root);
+      if (i > source) {
+        if (pitch == 0)
+          pitch = frame.Y - drag.bounds.Y;
+        frame.Y -= pitch;
+      }
+      if (Ordinary(last_[i]))
+        drag.targets[i] = frame;
+    }
+    controls_[source].root.Opacity(0);
+    Vector3Transition transition{nullptr};
+    if (Windows::UI::ViewManagement::UISettings().AnimationsEnabled()) {
+      transition = Vector3Transition();
+      transition.Duration(std::chrono::milliseconds(140));
+    }
+    for (size_t i = drag.first_shifted_row; i < controls_.size(); ++i) {
+      if (const auto& row = controls_[i].root) {
+        row.TranslationTransition(transition);
+        row.Translation({0, -pitch, 0});
+      }
+    }
   }
 
   std::optional<MoveIntent> MakeMove(const Row& source,
@@ -610,15 +646,13 @@ class SidebarSpaces {
         point.Y >= viewport_.ActualHeight()) {
       return nullptr;
     }
-    for (size_t i = 0; i < last_.size(); ++i) {
-      const auto& row = last_[i];
-      if (!Ordinary(row) || row.id == drag_->id)
-        continue;
-      const auto frame = RowBounds(controls_[i].root);
+    // The pointer and cue use the settled positions throughout the transition.
+    for (size_t i = 0; i < drag_->targets.size(); ++i) {
+      const auto& frame = drag_->targets[i];
       if (point.X >= frame.X && point.X < frame.X + frame.Width &&
           point.Y >= frame.Y - 1.5 && point.Y < frame.Y + frame.Height + 1.5) {
         bounds = frame;
-        return &row;
+        return &last_[i];
       }
     }
     return nullptr;
@@ -646,7 +680,7 @@ class SidebarSpaces {
         return;
       }
       drag_->started = true;
-      RowRoot(drag_->id).Opacity(0.35);
+      LiftRow(source - last_.begin());
       preview_.Background(SolidColorBrush(drag_surface_()));
       const auto label = Label(L"\uE774", source->title, source->icon);
       Automation::AutomationProperties::SetAccessibilityView(
@@ -702,6 +736,15 @@ class SidebarSpaces {
 
   void HideDrag() {
     if (drag_->started) {
+      if (!drag_->targets.empty()) {
+        for (size_t i = drag_->first_shifted_row; i < controls_.size(); ++i) {
+          if (const auto& row = controls_[i].root) {
+            row.TranslationTransition(nullptr);
+            row.Translation({0, 0, 0});
+          }
+        }
+        drag_->targets.clear();
+      }
       if (const auto row = RowRoot(drag_->id))
         row.Opacity(1);
       drag_overlay_.Visibility(Visibility::Collapsed);
@@ -927,6 +970,7 @@ class SidebarSpaces {
 
   Grid SplitRow(const Row& row, RowControls& control) {
     Grid group;
+    control.root = group;
     group.Height(appearance::kTabRowHeight);
     group.ColumnSpacing(3);
     group.Background(style_.row_hover());
