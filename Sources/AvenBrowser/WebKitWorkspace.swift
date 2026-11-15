@@ -370,7 +370,11 @@
         }
 
         func exportSpace(_ id: UUID, to target: UUID) {
-            if !isPrivate, workspace.exportSpace(id, toSpace: target) { selectSpace(target) }
+            guard !isPrivate else { return }
+            var updated = workspace
+            guard updated.exportSpace(id, toSpace: target) else { return }
+            updated.selectedSpaceID = target
+            if commitWorkspaceChange(updated, retiring: []) { dismissDialog() }
         }
 
         private struct OpenDocument: Equatable {

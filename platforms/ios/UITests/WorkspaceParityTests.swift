@@ -1783,6 +1783,89 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testSpaceExportSaveFailureKeepsBothLivePagesAndRetryCopiesOnce() throws {
+        var workspace = Workspace()
+        let live = try transferTab("Source", stage: "write")
+        let savedPin = try transferTab("SavedPin", stage: "start")
+        var pin = try transferTab("CurrentPin", stage: "note")
+        pin.pinned = true
+        pin.pinnedURL = savedPin.url
+        pin.customTitle = "Source Pin"
+        workspace.spaces[0].tabs = [live, pin]
+        workspace.spaces[0].selectedTabID = live.id
+        let existing = try transferTab("Existing", stage: "write")
+        var destination = AvenSpace(name: "Exports", profileID: workspace.spaces[0].profileID)
+        destination.tabs = [existing]
+        destination.selectedTabID = existing.id
+        workspace.spaces.append(destination)
+        try workspace.validate()
+        let app = launch(workspace, failFirstSettingsSave: true)
+        let sourceText = "Keep original source form"
+        let targetText = "Keep existing destination form"
+        let sourceDocument = openLiveNote("Source", text: sourceText, in: app)
+        let sourceSpace = app.buttons["Space Personal"]
+        let targetSpace = app.buttons["Space Exports"]
+        let folders = app.buttons.matching(identifier: "Folder Personal")
+
+        func switchSpace(_ name: String) {
+            showSidebar(app)
+            tap(name, in: app)
+            closeDrawer(app)
+        }
+        func export() {
+            showSidebar(app)
+            tap("Space Settings", in: app)
+            tap("Export into Folder", in: app)
+            tap("Exports", in: app)
+        }
+
+        switchSpace("Space Exports")
+        let targetDocument = openLiveNote("Existing", text: targetText, in: app)
+        switchSpace("Space Personal")
+        export()
+        dismissWorkspaceSaveFailure(app)
+        XCTAssertTrue(sourceSpace.isSelected)
+        closeDrawer(app)
+        verifyLiveNote("Source", original: sourceDocument, text: sourceText, in: app)
+        switchSpace("Space Exports")
+        verifyLiveNote("Existing", original: targetDocument, text: targetText, in: app)
+        showSidebar(app)
+        XCTAssertEqual(folders.count, 0)
+        switchSpace("Space Personal")
+
+        export()
+        XCTAssertTrue(waitUntil { targetSpace.isSelected })
+        XCTAssertTrue(folders.firstMatch.waitForExistence(timeout: 8))
+        XCTAssertEqual(folders.count, 1)
+        closeDrawer(app)
+        verifyLiveNote("Existing", original: targetDocument, text: targetText, in: app)
+        switchSpace("Space Personal")
+        verifyLiveNote("Source", original: sourceDocument, text: sourceText, in: app)
+        switchSpace("Space Exports")
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_FAIL_SETTINGS_SAVE")
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Existing Note"].waitForExistence(timeout: 10))
+        showSidebar(app)
+        XCTAssertTrue(targetSpace.isSelected)
+        XCTAssertEqual(folders.count, 1)
+        XCTAssertTrue(app.buttons["Existing Note"].exists)
+        let copiedPin = app.buttons["Source Pin"]
+        if !copiedPin.isHittable { tap("Folder Personal", in: app) }
+        XCTAssertEqual(app.buttons.matching(identifier: "Source Pin").count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "Source Note").count, 1)
+        copiedPin.tap()
+        XCTAssertTrue(app.webViews.staticTexts["SavedPin Start"].waitForExistence(timeout: 8))
+        showSidebar(app)
+        tap("Source Note", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Source Note"].waitForExistence(timeout: 8))
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Existing Note"].exists)
+    }
+
+    @MainActor
     func testSpaceDeletionSaveFailureKeepsBothLivePagesAndRetryPersists() throws {
         var seed = Workspace()
         let original = seed.profiles[0].id
