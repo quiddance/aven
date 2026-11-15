@@ -116,6 +116,10 @@ package final class WebKitDriver: BrowserDriver {
 
     package func discardAllArchivedInteractions() { archivedInteractions.removeAllObjects() }
 
+    package func reidentifyPage(_ id: UUID, as replacement: UUID) {
+        pages[replacement] = pages.removeValue(forKey: id)
+    }
+
     package func closePage(_ id: UUID) {
         discardArchivedInteraction(id)
         pages.removeValue(forKey: id)?.close()

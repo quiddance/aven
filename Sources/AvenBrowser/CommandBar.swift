@@ -12,10 +12,12 @@ package struct CommandBar: View {
         package let addingSplit: Bool
         package let providers: [SearchProvider]
         package let archive: [ArchivedTab]
+        let liveGlanceArchiveIDs: Set<UUID>
 
         package init(
             space: AvenSpace, profile: UUID, selectedTab: AvenTab?, visibleTabIDs: [UUID], isPrivate: Bool,
-            editingCurrent: Bool, addingSplit: Bool, providers: [SearchProvider], archive: [ArchivedTab]
+            editingCurrent: Bool, addingSplit: Bool, providers: [SearchProvider], archive: [ArchivedTab],
+            liveGlanceArchiveIDs: Set<UUID> = []
         ) {
             self.space = space
             self.profile = profile
@@ -26,6 +28,7 @@ package struct CommandBar: View {
             self.addingSplit = addingSplit
             self.providers = providers
             self.archive = archive
+            self.liveGlanceArchiveIDs = liveGlanceArchiveIDs
         }
     }
 
@@ -35,6 +38,7 @@ package struct CommandBar: View {
     let history: (String, UUID) async throws -> [HistoryMatch]
     let consume: (CommandBarSession.Submission) -> String?
     let dismiss: () -> Void
+    let restoreGlance: ((UUID, Bool) -> String?)?
     let makeIcon: (CommandBarResult, String, String) -> AnyView
     let makeBadge: (SearchProvider, @escaping () -> Void) -> AnyView
 
@@ -43,6 +47,7 @@ package struct CommandBar: View {
         suggestionURL: @escaping (String, UUID) -> URL? = { _, _ in nil },
         history: @escaping (String, UUID) async throws -> [HistoryMatch] = { _, _ in [] },
         consume: @escaping (CommandBarSession.Submission) -> String?, dismiss: @escaping () -> Void,
+        restoreGlance: ((UUID, Bool) -> String?)? = nil,
         icon: @escaping (CommandBarResult, String, String) -> AnyView = { _, fallback, _ in
             AnyView(Image(systemName: fallback))
         },
@@ -58,6 +63,7 @@ package struct CommandBar: View {
         self.history = history
         self.consume = consume
         self.dismiss = dismiss
+        self.restoreGlance = restoreGlance
         makeIcon = icon
         makeBadge = badge
     }
@@ -369,7 +375,17 @@ package struct CommandBar: View {
 
     #endif
 
+    private func liveGlanceArchiveID(for tab: AvenTab) -> UUID? {
+        context.archive.first { $0.tab.id == tab.id && context.liveGlanceArchiveIDs.contains($0.id) }?.id
+    }
+
     private func submit(_ item: CommandBarResult) {
+        #if os(iOS)
+            if case .closed(let tab) = item, let id = liveGlanceArchiveID(for: tab), let restoreGlance {
+                validation = restoreGlance(id, context.addingSplit)
+                return
+            }
+        #endif
         let canNavigate: Bool
         if case .navigation = item {
             canNavigate = action.available && hasQuery
@@ -417,7 +433,8 @@ package struct CommandBar: View {
             .accessibilityIdentifier("command-history-result")
         case .closed(let tab):
             result(
-                item, title: tab.displayTitle, detail: Self.displayAddress(tab.url), subtitle: "Closed Tab",
+                item, title: tab.displayTitle, detail: Self.displayAddress(tab.url),
+                subtitle: liveGlanceArchiveID(for: tab) == nil ? "Closed Tab" : "Restore Glance",
                 symbol: "clock", index: index
             ) { submit(item) }
         case .suggestion(let text):

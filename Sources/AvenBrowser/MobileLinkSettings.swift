@@ -10,7 +10,7 @@
         var body: some View {
             Form {
                 Section("Glance") {
-                    Picker("Archive inactive saved Glances", selection: pref(\.glanceArchiveHours)) {
+                    Picker("Archive inactive Glances", selection: pref(\.glanceArchiveHours)) {
                         Text("Never").tag(0)
                         Text("1 hour").tag(1)
                         Text("6 hours").tag(6)

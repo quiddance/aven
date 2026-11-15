@@ -252,7 +252,8 @@
                             isPrivate: store.isPrivate,
                             editingCurrent: item == .edit, addingSplit: item == .split,
                             providers: store.commandProviders(editingCurrent: item == .edit),
-                            archive: store.isPrivate ? [] : store.workspace.archivedTabs ?? []),
+                            archive: store.isPrivate ? [] : store.workspace.archivedTabs ?? [],
+                            liveGlanceArchiveIDs: store.retainedGlanceArchiveIDs),
                         resolve: { store.resolve($0, editingCurrent: item == .edit) },
                         suggestionURL: { store.suggestionURL($0, profile: $1) },
                         history: { try await store.historyMatches($0, profile: $1, limit: 20) },
@@ -274,6 +275,17 @@
                         },
                         dismiss: {
                             command = nil; store.error = nil
+                        },
+                        restoreGlance: { id, split in
+                            do {
+                                guard try store.restoreArchivedTab(id, addingSplit: split) else {
+                                    return "Aven couldn’t reopen this tab."
+                                }
+                                command = nil
+                                return nil
+                            } catch {
+                                return error.localizedDescription
+                            }
                         })
                 }
                 .sheet(item: $library, content: libraryView)
@@ -442,7 +454,9 @@
             while !Task.isCancelled {
                 if !showsPresentation && drag.session == nil {
                     store.archiveInactiveTabs()
-                    store.archiveInactiveGlances()
+                    await store.archiveInactiveGlances {
+                        !Task.isCancelled && scenePhase == .active && !showsPresentation && drag.session == nil
+                    }
                 }
                 do { try await Task.sleep(for: .seconds(60)) } catch { break }
             }
@@ -632,7 +646,7 @@
             do {
                 if try !store.restoreArchivedTab(lastClosedTab.id) { store.error = "Aven couldn’t reopen this tab." }
             } catch {
-                store.error = "Aven couldn’t save the restored tab. The archive was kept."
+                store.error = error.localizedDescription
             }
         }
 

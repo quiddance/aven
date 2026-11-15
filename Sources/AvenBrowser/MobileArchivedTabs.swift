@@ -45,10 +45,7 @@
                 Button("Cancel", role: .cancel) {}
                 Button("Clear Archive", role: .destructive, action: clear)
             } message: {
-                Text(
-                    store.isPrivate
-                        ? "This removes closed tabs from this private session. Open tabs and downloads will stay."
-                        : "This removes archived tabs from every profile. Open tabs, pins and downloads will stay.")
+                Text(clearMessage)
             }
             .alert(
                 "Archived Tabs",
@@ -58,6 +55,17 @@
             } message: {
                 Text(problem ?? "")
             }
+        }
+
+        private var clearMessage: String {
+            if store.isPrivate {
+                return "This removes closed tabs from this private session. Open tabs and downloads will stay."
+            }
+            if store.hasRetainedGlances() {
+                return
+                    "This removes archived tabs from every profile. Live archived Glances will close, and unsaved changes may be lost. Open tabs, pins and downloads will stay."
+            }
+            return "This removes archived tabs from every profile. Open tabs, pins and downloads will stay."
         }
 
         private func archiveRow(_ record: ArchivedTab) -> some View {
@@ -101,7 +109,7 @@
             do {
                 if try store.restoreArchivedTab(id) { dismiss() } else { problem = "Aven couldn’t reopen this tab." }
             } catch {
-                problem = "Aven couldn’t save the restored tab. The archive was kept."
+                problem = error.localizedDescription
             }
         }
 

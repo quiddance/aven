@@ -25,6 +25,19 @@
             let apply: () -> Void
         }
 
+        enum ArchiveRestoreError: LocalizedError {
+            case profileChanged, saveFailed
+
+            var errorDescription: String? {
+                switch self {
+                case .profileChanged:
+                    "This live Glance still uses its original profile. Restore the previous website profile assignment to reopen it without losing the page."
+                case .saveFailed:
+                    "Aven couldn’t save the restored tab. The archive was kept."
+                }
+            }
+        }
+
         struct PrivateIncomingLink: Identifiable {
             let id = UUID()
             let url: URL
@@ -50,6 +63,7 @@
         private var pages: [UUID: WebKitPage] = [:]
         private var auxiliaryPages: [UUID: MobileAuxiliarySession] = [:]
         private var regularAuxiliaryPages: [UUID: MobileAuxiliarySession] = [:]
+        private var retainedGlances: [UUID: MobileAuxiliarySession] = [:]
         private var auxiliaryOpening: UUID?
         private var regularPages: [UUID: WebKitPage] = [:]
         private var canSave = true
@@ -461,6 +475,19 @@
             updated.clearArchivedTabs(profile: profile)
             if isPrivate { workspace = updated } else { try saveSettings(updated) }
             driver.discardArchivedInteractions(removedIDs)
+            if !isPrivate { discardRetainedGlances(removedIDs) }
+        }
+
+        var retainedGlanceArchiveIDs: Set<UUID> { isPrivate ? [] : Set(retainedGlances.keys) }
+
+        func hasRetainedGlances(profile: UUID? = nil) -> Bool {
+            !isPrivate && retainedGlances.values.contains { profile == nil || $0.page.profile == profile }
+        }
+
+        private func discardRetainedGlances(_ archiveIDs: [UUID]) {
+            for archiveID in archiveIDs {
+                if let session = retainedGlances.removeValue(forKey: archiveID) { driver.closePage(session.id) }
+            }
         }
 
         func openNewDocument() {
@@ -682,13 +709,50 @@
             if !session.kind.isQuickView, workspace.saveGlance(session.record) { save() }
         }
 
-        func archiveInactiveGlances(now: Date = Date()) {
-            guard !isPrivate else { return }
+        func archiveInactiveGlances(now: Date = Date(), while canArchive: () -> Bool) async {
+            guard !isPrivate, canSave else { return }
             let hours = (workspace.preferences ?? BrowserPreferences()).glanceArchiveHours
-            let inactive = availableGlances.filter {
-                $0.id != auxiliary?.id && auxiliaryPages[$0.id] == nil && $0.isInactive(now: now, hours: hours)
+            let inactive = availableGlances.filter { $0.isInactive(now: now, hours: hours) }
+            let originalDriver = driver
+            for record in inactive {
+                guard canArchive(), !isPrivate, driver === originalDriver, auxiliary == nil, auxiliaryOpening == nil
+                else { return }
+                guard (workspace.preferences ?? BrowserPreferences()).glanceArchiveHours == hours else { return }
+                guard workspace.glances?.contains(record) == true else { continue }
+                guard let session = auxiliaryPages[record.id] else {
+                    closeAuxiliary(record.id)
+                    continue
+                }
+                let page = session.page
+                guard session.dialog == nil, page.mediaPermission == nil, page.pageActionURL == record.url else {
+                    continue
+                }
+                let revision = page.pageActionRevision
+                let playback = await page.view.requestMediaPlaybackState()
+                guard canArchive(), !isPrivate, driver === originalDriver, auxiliary == nil, auxiliaryOpening == nil
+                else { return }
+                guard auxiliaryPages[record.id] === session, workspace.glances?.contains(record) == true,
+                    (workspace.preferences ?? BrowserPreferences()).glanceArchiveHours == hours,
+                    page.pageActionRevision == revision, page.pageActionURL == record.url,
+                    session.dialog == nil, page.mediaPermission == nil,
+                    page.view.cameraCaptureState == .none, page.view.microphoneCaptureState == .none,
+                    page.view.fullscreenState == .notInFullscreen, playback == .none || playback == .paused
+                else { continue }
+                archiveLiveGlance(session)
             }
-            for record in inactive { closeAuxiliary(record.id) }
+        }
+
+        private func archiveLiveGlance(_ session: MobileAuxiliarySession) {
+            var updated = workspace
+            guard updated.removeGlance(session.id, archive: true), let archived = updated.archivedTabs?.last else {
+                return
+            }
+            do { try saveSettings(updated) } catch { return }
+            auxiliaryPages.removeValue(forKey: session.id)
+            retainedGlances[archived.id] = session
+            // Keep the current document in place until the archive is restored or explicitly cleared.
+            session.page.route = { _, _ in true }
+            session.page.view.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         }
 
         func parentGlance(for session: MobileAuxiliarySession) -> MobileAuxiliarySession? {
@@ -1129,17 +1193,50 @@
             driver.archiveInteraction(from: id, as: archived.id, at: archived.tab.url)
         }
 
-        func restoreArchivedTab(_ archiveID: UUID) throws -> Bool {
+        func restoreArchivedTab(_ archiveID: UUID, addingSplit: Bool = false) throws -> Bool {
             var updated = workspace
-            guard let archived = updated.archivedTabs?.first(where: { $0.id == archiveID }),
-                WebKitPage.supports(archived.tab.url),
-                let target = updated.restorationSpace(for: archived)
+            guard var archived = updated.archivedTabs?.first(where: { $0.id == archiveID }),
+                WebKitPage.supports(archived.tab.url)
+            else { return false }
+            let retained = isPrivate ? nil : retainedGlances[archiveID]
+            let live = retained.flatMap { $0.page.failure == nil ? $0 : nil }
+            if let live {
+                guard let url = live.page.pageActionURL, NavigationInput.isAllowed(url) else { return false }
+                archived.tab.url = url
+            }
+            if addingSplit { archived.tab.profileID = archived.profileID }
+            guard
+                let target = (addingSplit ? workspace.selectedSpaceID : updated.restorationSpace(for: archived))
                     ?? updated.addSpace(name: "Restored Tabs", profileID: archived.profileID, isPrivate: isPrivate),
                 let id = updated.restoreArchivedTab(archived, to: target),
                 updated.selectTab(id, visitedAt: Date())
             else { return false }
-            if isPrivate { workspace = updated } else { try saveSettings(updated) }
-            driver.prepareArchivedInteraction(archiveID, for: id)
+            if addingSplit {
+                let members = space.visibleTabIDs + [id]
+                guard canSplit,
+                    updated.spaces[spaceIndex].applySplit(
+                        members, layout: .automatic(tileCount: members.count), focus: id, beside: nil)
+                else { return false }
+            }
+            if let live {
+                guard let wanted = updated.createdPage(for: id, isPrivate: false), wanted.profile == live.page.profile
+                else { throw ArchiveRestoreError.profileChanged }
+                updated.acceptPageBinding(wanted)
+            }
+            do {
+                if isPrivate { workspace = updated } else { try saveSettings(updated) }
+            } catch {
+                throw ArchiveRestoreError.saveFailed
+            }
+            if let live {
+                retainedGlances.removeValue(forKey: archiveID)
+                driver.reidentifyPage(live.id, as: id)
+                installTabPage(live.page, id: id)
+                live.page.view.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+            } else {
+                if !isPrivate { discardRetainedGlances([archiveID]) }
+                driver.prepareArchivedInteraction(archiveID, for: id)
+            }
             dismissDialog()
             prepareVisiblePages()
             return true
@@ -1621,6 +1718,7 @@
             let update = try WorkspaceFileMigration.apply(change, current: workspace, file: stateURL, canSave: canSave)
             if case .restored = update.outcome {
                 retireAuxiliaryPages()
+                discardRetainedGlances(Array(retainedGlances.keys))
                 driver.discardAllArchivedInteractions()
                 for id in Array(pages.keys) { retire(id) }
                 pendingWorkspaceChange = nil

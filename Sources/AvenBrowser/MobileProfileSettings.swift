@@ -95,7 +95,13 @@
                 Button(change.action, role: .destructive) { perform(change) }
                 Button("Cancel", role: .cancel) { pending = nil }
             } message: { change in
-                Text(change.message)
+                if case .clearArchive(let profile) = change, store.hasRetainedGlances(profile: profile.id) {
+                    Text(
+                        "This removes the profile’s archived tabs. Live archived Glances will close, and unsaved changes may be lost. Open tabs and browsing history are kept."
+                    )
+                } else {
+                    Text(change.message)
+                }
             }
             .modifier(MobileSettingsErrorAlert(problem: $problem))
         }
