@@ -576,6 +576,51 @@ final class SpaceAppearanceUITests: XCTestCase {
     }
 
     @MainActor
+    func testNarrowIPadGrainThumbDoesNotResizeWindow() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Use an iPad window.")
+        guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }
+        try XCTSkipUnless(
+            UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory,
+            "Choose an accessibility text size before running this check.")
+        let app = try launch(dockRequired: false)
+        resizeThemeIPad(app)
+        let original = keepLiveNote("Saffron", app: app)
+        openSpaceEditor(app, space: "Saffron")
+        press("Theme", in: app)
+        let editor = app.scrollViews["space-editor-content"]
+        let grain = editor.sliders["Grain"]
+        for _ in 0..<3 where !editor.frame.contains(grain.frame) { editor.swipeUp(velocity: .slow) }
+        XCTAssertTrue(grain.isHittable)
+        XCTAssertEqual(grain.value as? String, "100%")
+        let track = grain.frame
+        let window = app.windows.firstMatch
+        let before = window.frame
+        func onTrack(_ x: CGFloat) -> XCUICoordinate {
+            window.coordinate(
+                withNormalizedOffset: CGVector(
+                    dx: (x - before.minX) / before.width, dy: (track.midY - before.minY) / before.height))
+        }
+        capture("Narrow iPad Grain thumb before dragging", app: app)
+        onTrack(track.maxX - 18).press(
+            forDuration: 0.15, thenDragTo: onTrack(track.minX + track.width * 0.32),
+            withVelocity: .slow, thenHoldForDuration: 0.1)
+        let changed = try XCTUnwrap(grain.value as? String)
+        let after = window.frame
+        print("AVEN_NARROW_GRAIN changed=\(changed) track=\(track) before=\(before) after=\(after)")
+        capture("Narrow iPad Grain after dragging the maximum thumb", app: app)
+        XCTAssertEqual(before, after)
+        XCTAssertNotEqual(changed, "100%")
+
+        press("Save", in: app)
+        verifyThemeLiveNote("Saffron", marker: original, app: app)
+        openSpaceEditor(app, space: "Saffron")
+        press("Theme", in: app)
+        for _ in 0..<3 where !editor.frame.contains(grain.frame) { editor.swipeUp(velocity: .slow) }
+        XCTAssertEqual(grain.value as? String, changed)
+        press("Cancel", in: app)
+    }
+
+    @MainActor
     func testGrainKeepsFullWidthAndReadoutAtMaximum() throws {
         let app = try launch(dockRequired: false)
         openSpaceEditor(app, space: "Saffron")

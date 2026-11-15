@@ -85,7 +85,18 @@
         let cancel: () -> Void
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.horizontalSizeClass) private var sizeClass
         @State private var section: Section = .identity
+
+        private var scrollBottomClearance: CGFloat {
+            if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad,
+                sizeClass == .compact, section == .theme
+            {
+                // The window resize grip overlaps the lower trailing corner of a compact sheet.
+                return 40
+            }
+            return 0
+        }
 
         private var emoji: Binding<String> {
             Binding(
@@ -128,6 +139,7 @@
                     .scrollBounceBehavior(.basedOnSize)
                     .accessibilityIdentifier("space-editor-content")
                     .padding(.horizontal)
+                    .padding(.bottom, scrollBottomClearance)
                 }
                 .navigationTitle("Edit Space").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
