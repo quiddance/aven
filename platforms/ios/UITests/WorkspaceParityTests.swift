@@ -2599,6 +2599,57 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectedTabCanBeRevealedBeyondCollapsedFolders() throws {
+        var seed = Workspace()
+        let live = try transferTab("Carry", stage: "write")
+        seed.spaces[0].tabs = [live]
+        seed.spaces[0].selectedTabID = live.id
+        seed.spaces[0].folders = (1...30).map { index in
+            var folder = AvenFolder(name: "Shelf \(index)")
+            folder.collapsed = true
+            return folder
+        }
+        let app = launch(seed)
+        XCTAssertTrue(app.webViews.staticTexts["Carry Start"].waitForExistence(timeout: 12))
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launch()
+
+        let draft = "Preserve the selected row's live form"
+        let document = openLiveNote("Carry", text: draft, in: app)
+        let hideKeyboard = app.buttons["Hide keyboard"].firstMatch
+        let done = app.toolbars.buttons["Done"].firstMatch
+        if hideKeyboard.isHittable {
+            hideKeyboard.tap()
+        } else if app.keyboards.firstMatch.exists, done.isHittable {
+            done.tap()
+        }
+        showSidebar(app)
+        let firstFolder = app.buttons["Folder Shelf 1"]
+        let lastFolder = app.buttons["Folder Shelf 30"]
+        let selected = app.buttons["Carry Note"]
+        XCTAssertTrue(firstFolder.isHittable)
+        XCTAssertEqual(firstFolder.value as? String, "Collapsed")
+        XCTAssertFalse(lastFolder.isHittable)
+        XCTAssertFalse(selected.isHittable)
+
+        let reveal = app.buttons["Scroll to Selected Tab"]
+        guard reveal.waitForExistence(timeout: 5) else {
+            XCTFail("A selected tab beyond the collapsed folders should have a reveal action.")
+            return
+        }
+        let list = app.scrollViews.containing(.button, identifier: "Folder Shelf 1").firstMatch
+        XCTAssertTrue(list.exists)
+        XCTAssertGreaterThan(reveal.frame.midY, list.frame.midY)
+        reveal.tap()
+        XCTAssertTrue(waitUntil { selected.isHittable && selected.isSelected })
+        XCTAssertTrue(reveal.waitForNonExistence(timeout: 5))
+
+        closeDrawer(app)
+        verifyLiveNote("Carry", original: document, text: draft, in: app)
+    }
+
+    @MainActor
     func testSelectedTabRevealAndDraggingScrollsLongSidebar() throws {
         var seed = fixtureWorkspace(tabCount: 32)
         seed.spaces[0].selectedTabID = seed.spaces[0].tabs[31].id

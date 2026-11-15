@@ -72,10 +72,10 @@
                 .overlayPreferenceValue(TouchSelectedTabBounds.Preference.self) { anchors in
                     if drag.session == nil, let selected {
                         GeometryReader { viewport in
-                            let order = space.sidebarTabIDs
+                            let order = essentials.map(TabStackItem.tab) + rows.items
                             let direction = selectedTabEdge(
-                                selected, order: order, viewportHeight: viewport.size.height,
-                                frame: { id in anchors[id].map { viewport[$0] } })
+                                .tab(selected), order: order, viewportHeight: viewport.size.height,
+                                frame: { item in anchors[item].map { viewport[$0] } })
                             if let direction {
                                 revealButton(direction) {
                                     if keyboardTab != nil { finishKeyboardFocus() }
@@ -99,16 +99,18 @@
         }
 
         private func selectedTabEdge(
-            _ id: UUID, order: [UUID], viewportHeight: CGFloat, frame: (UUID) -> CGRect?
+            _ item: TabStackItem, order: [TabStackItem], viewportHeight: CGFloat,
+            frame: (TabStackItem) -> CGRect?
         ) -> VerticalEdge? {
-            guard viewportHeight > 0, let index = order.firstIndex(of: id) else { return nil }
-            if let row = frame(id) {
+            guard viewportHeight > 0, let index = order.firstIndex(of: item) else { return nil }
+            if let row = frame(item) {
                 if row.maxY <= 0 { return .top }
                 if row.minY >= viewportHeight { return .bottom }
                 return nil
             }
-            func visible(_ id: UUID) -> Bool {
-                frame(id).map { $0.maxY > 0 && $0.minY < viewportHeight } ?? false
+            // A lazy target has no frame yet. Any visible row can establish which edge leads to it.
+            func visible(_ item: TabStackItem) -> Bool {
+                frame(item).map { $0.maxY > 0 && $0.minY < viewportHeight } ?? false
             }
             let precedingVisible = order.prefix(index).contains(where: visible)
             let followingVisible = order.dropFirst(index + 1).contains(where: visible)
@@ -220,7 +222,12 @@
             BrowserSidebarRows(rows.pins.filter { $0 != .pinsEnd }) { item in
                 switch item {
                 case .folder(let id):
-                    if let folder = space.folders.first(where: { $0.id == id }) { folderRow(folder) }
+                    if let folder = space.folders.first(where: { $0.id == id }) {
+                        folderRow(folder)
+                            .anchorPreference(key: TouchSelectedTabBounds.Preference.self, value: .bounds) {
+                                selected == nil ? [:] : [item: $0]
+                            }
+                    }
                 case .tab(let id):
                     if let tab = tab(id) {
                         tabRow(tab).padding(.leading, tab.folderID == nil ? 0 : 16)
@@ -649,9 +656,9 @@
 
     private struct TouchSelectedTabBounds: ViewModifier {
         struct Preference: PreferenceKey {
-            static let defaultValue: [UUID: Anchor<CGRect>] = [:]
+            static let defaultValue: [TabStackItem: Anchor<CGRect>] = [:]
 
-            static func reduce(value: inout [UUID: Anchor<CGRect>], nextValue: () -> [UUID: Anchor<CGRect>]) {
+            static func reduce(value: inout Value, nextValue: () -> Value) {
                 value.merge(nextValue(), uniquingKeysWith: { first, _ in first })
             }
         }
@@ -662,7 +669,7 @@
         func body(content: Content) -> some View {
             content
                 .id(id)
-                .anchorPreference(key: Preference.self, value: .bounds) { target == nil ? [:] : [id: $0] }
+                .anchorPreference(key: Preference.self, value: .bounds) { target == nil ? [:] : [.tab(id): $0] }
         }
     }
 
