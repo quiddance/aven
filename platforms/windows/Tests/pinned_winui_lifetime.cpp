@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../chromium/pinned_browser_bridge.h"
+#include "../chromium/pinned_return_bridge.h"
 #include "../chromium/pinned_sidebar_bridge.h"
 #include "../chromium/space_picker_bridge.h"
 #include "../chromium/ui_bridge.h"
@@ -32,6 +33,7 @@ using aven::PreTranslatePinnedBrowserMessage;
 using aven::PrimaryIslandApi;
 using aven::UiApi;
 using aven::UiCallbacks;
+using aven::UpdatePinnedReturn;
 using aven::UpdatePinnedSidebar;
 
 constexpr int kSentinel = 37;
@@ -59,6 +61,9 @@ struct Owner {
   bool closed_after_native = false;
   uint64_t sidebar_ticket = 0;
   PinnedSidebarAction sidebar_action{};
+  unsigned pin_returns = 0;
+  std::string returned_pin;
+  uint64_t return_ticket = 0;
 };
 
 struct Fixture {
@@ -69,6 +74,7 @@ struct Fixture {
   FocusEmptyPageControl focus_empty;
   const PinnedTabFocusApi* tab_focus;
   UpdatePinnedSidebar sidebar;
+  UpdatePinnedReturn pin_return;
   DWORD main_thread;
   int entries = 0;
   bool chromium_returning = false;
@@ -203,9 +209,20 @@ bool OwnerHasKeyboard(const Owner& owner) {
   return belongs(foreground) && belongs(focus);
 }
 
-bool SendOwnedKey(const Owner& owner, WORD key) {
+bool SendOwnedKey(const Owner& owner, WORD key, WORD modifier = 0) {
   if (!OwnerHasKeyboard(owner))
     return false;
+  if (modifier) {
+    if (GetAsyncKeyState(modifier) & 0x8000)
+      return false;
+    INPUT events[4]{};
+    for (auto& event : events)
+      event.type = INPUT_KEYBOARD;
+    events[0].ki.wVk = events[3].ki.wVk = modifier;
+    events[1].ki.wVk = events[2].ki.wVk = key;
+    events[2].ki.dwFlags = events[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    return SendInput(4, events, sizeof(INPUT)) == 4;
+  }
   INPUT events[2]{};
   events[0].type = events[1].type = INPUT_KEYBOARD;
   events[0].ki.wVk = events[1].ki.wVk = key;
@@ -627,6 +644,117 @@ bool QuerySidebar(const Fixture& test,
   return match.found;
 }
 
+bool VerifyPinnedSidebarReturns(const Fixture& test, Owner& owner) {
+  const auto dispatch = [](void* context, const char* id, uint64_t ticket) {
+    auto& state = *static_cast<Owner*>(context);
+    ++state.pin_returns;
+    state.returned_pin = id;
+    state.return_ticket = ticket;
+  };
+  const auto offer = [&](const char* id, uint64_t ticket) {
+    const aven::PinnedReturnDisplay entry{id, ticket};
+    test.pin_return(owner.window, id ? &entry : nullptr, id ? 1 : 0, &owner,
+                    dispatch);
+  };
+  const auto query = [&](const wchar_t* name, SidebarQuery operation) {
+    return QuerySidebar(test, owner, name, operation);
+  };
+  constexpr auto arrow = L"Back to pinned URL";
+  constexpr auto menu_item = L"Return to Pinned URL";
+  const auto menu = [&](const wchar_t* name) {
+    return query(name, SidebarQuery::kFocus) &&
+           SendOwnedKey(owner, VK_F10, VK_LSHIFT) &&
+           PumpUntil(
+               [&] { return query(menu_item, SidebarQuery::kFocusMenuItem); },
+               2000, &test, &owner);
+  };
+  const auto received = [&](unsigned count, const char* id, uint64_t ticket) {
+    return PumpUntil([&] { return owner.pin_returns >= count; }, 3500, &test,
+                     &owner) &&
+           owner.pin_returns == count && owner.returned_pin == id &&
+           owner.return_ticket == ticket;
+  };
+  Owner foreign;
+  constexpr aven::PinnedReturnDisplay foreign_offer{"pin", 500};
+  test.pin_return(owner.window, &foreign_offer, 1, &foreign, dispatch);
+  if (!query(arrow, SidebarQuery::kMissing)) {
+    std::puts("pinned_return=foreign_offer_visible");
+    return false;
+  }
+  offer("pin", 501);
+  if (!query(arrow, SidebarQuery::kFocus) || !SendOwnedKey(owner, VK_SPACE) ||
+      !received(1, "pin", 501)) {
+    std::puts("pinned_return=leading_dispatch_failed");
+    return false;
+  }
+  const auto pause = [&](ULONGLONG milliseconds) {
+    const auto deadline = GetTickCount64() + milliseconds;
+    return PumpUntil([&] { return GetTickCount64() >= deadline; },
+                     milliseconds + 750, &test, &owner);
+  };
+  std::vector<int> original_arrow, fresh_arrow, original_row, fresh_row;
+  const auto identity = [&](const wchar_t* name, std::vector<int>& output) {
+    return QuerySidebar(test, owner, name, SidebarQuery::kIdentity, nullptr,
+                        &output);
+  };
+  INPUT held{};
+  held.type = INPUT_KEYBOARD;
+  held.ki.wVk = VK_SPACE;
+  if (!identity(L"Root Pin", original_row) ||
+      !identity(arrow, original_arrow) || !query(arrow, SidebarQuery::kFocus) ||
+      !OwnerHasKeyboard(owner) || (GetAsyncKeyState(VK_SPACE) & 0x8000) ||
+      SendInput(1, &held, sizeof(INPUT)) != 1) {
+    std::puts("pinned_return=stale_leading_input_failed");
+    return false;
+  }
+  const auto sidebar_ticket = owner.sidebar_ticket;
+  const bool down = pause(100) && (GetAsyncKeyState(VK_SPACE) & 0x8000) &&
+                    query(arrow, SidebarQuery::kFocused);
+  if (down)
+    offer("pin", 502);
+  held.ki.dwFlags = KEYEVENTF_KEYUP;
+  const bool released = SendInput(1, &held, sizeof(INPUT)) == 1;
+  if (!down || !released || !pause(150) || owner.pin_returns != 1 ||
+      owner.sidebar_ticket != sidebar_ticket ||
+      !query(L"Root Pin", SidebarQuery::kFocused) ||
+      !identity(L"Root Pin", fresh_row) || fresh_row != original_row ||
+      !identity(arrow, fresh_arrow) || fresh_arrow == original_arrow) {
+    std::puts("pinned_return=stale_leading_or_focus_failed");
+    return false;
+  }
+  if (!menu(L"Root Pin")) {
+    std::puts("pinned_return=stale_menu_open_failed");
+    return false;
+  }
+  offer("pin", 503);
+  if (!query(menu_item, SidebarQuery::kFocusMenuItem) ||
+      !SendOwnedKey(owner, VK_RETURN) ||
+      !PumpUntil([&] { return query(menu_item, SidebarQuery::kMissing); }, 2500,
+                 &test, &owner)) {
+    std::puts("pinned_return=stale_menu_input_failed");
+    return false;
+  }
+  if (!pause(150) || owner.pin_returns != 1) {
+    std::puts("pinned_return=stale_dispatch");
+    return false;
+  }
+  offer("folder-pin", 504);
+  if (!menu(L"Folder Document") || !SendOwnedKey(owner, VK_RETURN) ||
+      !received(2, "folder-pin", 504)) {
+    std::puts("pinned_return=folder_menu_dispatch_failed");
+    return false;
+  }
+  offer(nullptr, 0);
+  if (!query(arrow, SidebarQuery::kMissing)) {
+    std::puts("pinned_return=withdrawn_offer_visible");
+    return false;
+  }
+  std::puts(
+      "pinned_return=pass leading=1 menu=1 stale_leading=1 stale_menu=1 "
+      "same_row_focus=1 foreign=1 clear=1");
+  return true;
+}
+
 bool VerifyPinnedSidebar(const Fixture& test, Owner& owner) {
   using enum aven::SidebarRowKind;
   using enum PinnedSidebarAction;
@@ -762,6 +890,8 @@ bool VerifyPinnedSidebar(const Fixture& test, Owner& owner) {
     return false;
   }
   std::puts("pinned_sidebar_folder_identity_focus=pass");
+  if (test.pin_return && !VerifyPinnedSidebarReturns(test, owner))
+    return false;
   if (!test.sidebar(owner.window, nullptr, 0, nullptr, 0, &owner, nullptr) ||
       !query(L"Legacy Flat Tab, selected", SidebarQuery::kPresent) ||
       !query(L"Saved Space", SidebarQuery::kMissing) ||
@@ -911,7 +1041,10 @@ int RunOwnedBrowserLoop(void* scope) {
 
 int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  if (argc != 2 && !(argc == 3 && !wcscmp(argv[2], L"--sidebar")))
+  const bool check_return = argc == 3 && !wcscmp(argv[2], L"--sidebar-return");
+  const bool check_sidebar =
+      check_return || (argc == 3 && !wcscmp(argv[2], L"--sidebar"));
+  if (argc != 2 && !check_sidebar)
     return 11;
   const HMODULE library =
       LoadLibraryExW(argv[1], nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -934,6 +1067,8 @@ int wmain(int argc, wchar_t** argv) {
       GetProcAddress(library, aven::kFocusEmptyPageControlSymbol));
   const auto sidebar = reinterpret_cast<UpdatePinnedSidebar>(
       GetProcAddress(library, aven::kUpdatePinnedSidebarSymbol));
+  const auto pin_return = reinterpret_cast<UpdatePinnedReturn>(
+      GetProcAddress(library, aven::kUpdatePinnedReturnSymbol));
   if (!ui || !ui->update || !ui->command_bar || !api || !island || !api->run ||
       !api->open_primary || !api->cancel_primary_open || !api->retire_primary ||
       !island->present_pages || !pretranslate || !focus_empty ||
@@ -949,7 +1084,7 @@ int wmain(int argc, wchar_t** argv) {
     FreeLibrary(library);
     return 23;
   }
-  if (argc == 3 && !sidebar) {
+  if ((check_sidebar && !sidebar) || (check_return && !pin_return)) {
     FreeLibrary(library);
     return 27;
   }
@@ -959,7 +1094,8 @@ int wmain(int argc, wchar_t** argv) {
                pretranslate,
                focus_empty,
                tab_focus,
-               argc == 3 ? sidebar : nullptr,
+               check_sidebar ? sidebar : nullptr,
+               check_return ? pin_return : nullptr,
                GetCurrentThreadId()};
   int result = -1;
   const bool returned = api->run(RunOwnedBrowserLoop, &test, &result);

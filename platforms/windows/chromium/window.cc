@@ -15,6 +15,7 @@
 #include "aven_desktop/appearance.h"
 #include "aven_desktop/page_actions_bridge.h"
 #include "aven_desktop/pinned_browser_bridge.h"
+#include "aven_desktop/pinned_return_bridge.h"
 #include "aven_desktop/pinned_sidebar_bridge.h"
 #include "aven_desktop/space_picker_bridge.h"
 #include "base/base_paths.h"
@@ -188,6 +189,11 @@ class WindowsWindow final : public Desktop {
       update_pinned_sidebar_ = reinterpret_cast<UpdatePinnedSidebar>(
           base::GetFunctionPointerFromNativeLibrary(
               library, kUpdatePinnedSidebarSymbol));
+      if (update_pinned_sidebar_) {
+        update_pinned_return_ = reinterpret_cast<UpdatePinnedReturn>(
+            base::GetFunctionPointerFromNativeLibrary(
+                library, kUpdatePinnedReturnSymbol));
+      }
     }
     refresh_command_results_ = reinterpret_cast<RefreshCommandResults>(
         base::GetFunctionPointerFromNativeLibrary(
@@ -496,6 +502,8 @@ class WindowsWindow final : public Desktop {
     std::vector<base::WeakPtr<content::WebContents>> group;
     bool collapsed = false;
     uint64_t ticket = 0;
+    std::optional<SidebarPinReturn> pin_return = std::nullopt;
+    uint64_t return_ticket = 0;
 
     bool Matches(const PinnedTarget& other) const {
       return action == other.action && kind == other.kind &&
@@ -542,41 +550,43 @@ class WindowsWindow final : public Desktop {
     PinnedProjection projection{sidebar.space_id, {}, {}};
     auto& targets = projection.targets;
     bool unique = true;
-    const auto tab = [&](SidebarRowKind kind, std::string id,
-                         std::u16string title, const std::u16string& icon,
-                         base::WeakPtr<content::WebContents> page,
-                         bool elsewhere, std::string placement = {},
-                         const SplitGroup* split = nullptr) {
-      if (page && title.empty()) {
-        title = page->GetTitle();
-        if (title.empty())
-          title = base::UTF8ToUTF16(page->GetVisibleURL().host());
-      }
-      if (title.empty())
-        title = u"New Tab";
-      if (elsewhere)
-        title += u" · In another window";
-      if (page) {
-        auto [target, inserted] =
-            targets.emplace(id, PinnedTarget{PinnedSidebarAction::kSelect,
-                                             kind,
-                                             std::move(placement),
-                                             page,
-                                             {}});
-        unique &= inserted && !id.empty();
-        if (split) {
-          for (auto member : split->pages)
-            target->second.group.push_back(member->GetWeakPtr());
-        }
-      }
-      return PinnedRow{kind,
-                       std::move(id),
-                       base::UTF16ToWide(title),
-                       base::UTF16ToWide(icon),
-                       page && page.get() == active(),
-                       false,
-                       {}};
-    };
+    const auto tab =
+        [&](SidebarRowKind kind, std::string id, std::u16string title,
+            const std::u16string& icon,
+            base::WeakPtr<content::WebContents> page, bool elsewhere,
+            std::string placement = {}, const SplitGroup* split = nullptr,
+            const std::optional<SidebarPinReturn>& pin_return = std::nullopt) {
+          if (page && title.empty()) {
+            title = page->GetTitle();
+            if (title.empty())
+              title = base::UTF8ToUTF16(page->GetVisibleURL().host());
+          }
+          if (title.empty())
+            title = u"New Tab";
+          if (elsewhere)
+            title += u" · In another window";
+          if (page) {
+            auto [target, inserted] =
+                targets.emplace(id, PinnedTarget{PinnedSidebarAction::kSelect,
+                                                 kind,
+                                                 std::move(placement),
+                                                 page,
+                                                 {}});
+            unique &= inserted && !id.empty();
+            target->second.pin_return = pin_return;
+            if (split) {
+              for (auto member : split->pages)
+                target->second.group.push_back(member->GetWeakPtr());
+            }
+          }
+          return PinnedRow{kind,
+                           std::move(id),
+                           base::UTF16ToWide(title),
+                           base::UTF16ToWide(icon),
+                           page && page.get() == active(),
+                           false,
+                           {}};
+        };
     for (const auto& row : sidebar.essentials) {
       projection.rows.push_back(tab(SidebarRowKind::kEssential, row.id,
                                     row.title, row.icon, row.page,
@@ -667,7 +677,8 @@ class WindowsWindow final : public Desktop {
             return std::nullopt;
           projection.rows.push_back(tab(
               kind, row.id, row.title, row.icon, row.page, row.in_other_window,
-              row.kind == Kind::kFolderTab ? folder_id : std::string()));
+              row.kind == Kind::kFolderTab ? folder_id : std::string(), nullptr,
+              row.IsPin() ? row.pin_return : std::nullopt));
           break;
         }
       }
@@ -684,15 +695,31 @@ class WindowsWindow final : public Desktop {
     auto projection = ProjectPinnedSidebar(groups, complete_splits);
     if (projection) {
       std::vector<PinnedSidebarTarget> targets;
+      bool returns_changed = false;
       for (auto& [id, target] : projection->targets) {
         const auto old = pinned_sidebar_.targets.find(id);
-        target.ticket = projection->space == pinned_sidebar_.space &&
-                                old != pinned_sidebar_.targets.end() &&
-                                target.Matches(old->second)
-                            ? old->second.ticket
-                            : ++pinned_sidebar_ticket_;
+        const bool same_row = projection->space == pinned_sidebar_.space &&
+                              old != pinned_sidebar_.targets.end() &&
+                              target.Matches(old->second);
+        target.ticket =
+            same_row ? old->second.ticket : ++pinned_sidebar_ticket_;
+        if (update_pinned_return_ && target.pin_return) {
+          if (same_row && target.pin_return == old->second.pin_return)
+            target.return_ticket = old->second.return_ticket;
+          if (!target.return_ticket) {
+            target.return_ticket = ++pinned_return_ticket_;
+            returns_changed = true;
+          }
+        }
         targets.push_back({id.c_str(), target.ticket});
       }
+      returns_changed |=
+          std::ranges::any_of(pinned_sidebar_.targets, [&](const auto& old) {
+            const auto target = projection->targets.find(old.first);
+            return old.second.return_ticket &&
+                   (target == projection->targets.end() ||
+                    !target->second.return_ticket);
+          });
       std::vector<SidebarRowDisplay> rows;
       std::vector<std::vector<SplitPaneDisplay>> panes;
       panes.reserve(groups.size());
@@ -730,19 +757,72 @@ class WindowsWindow final : public Desktop {
               })) {
         pinned_sidebar_.space = std::move(projection->space);
         pinned_sidebar_.targets = std::move(projection->targets);
+        if (returns_changed)
+          PublishPinnedReturns();
         return;
       }
     }
     if (projection || !pinned_sidebar_.space.empty()) {
       pinned_sidebar_ = {};
+      if (update_pinned_return_)
+        PublishPinnedReturns();
       update_pinned_sidebar_(host_, nullptr, 0, nullptr, 0, this, nullptr);
     }
   }
 
+  void PublishPinnedReturns() {
+    std::vector<PinnedReturnDisplay> returns;
+    for (const auto& [id, target] : pinned_sidebar_.targets) {
+      if (target.return_ticket)
+        returns.push_back({id.c_str(), target.return_ticket});
+    }
+    update_pinned_return_(
+        host_, returns.data(), returns.size(), this,
+        [](void* context, const char* id, uint64_t ticket) {
+          if (!id || !ticket)
+            return;
+          auto* host = static_cast<WindowsWindow*>(context);
+          base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+              FROM_HERE, base::BindOnce(&WindowsWindow::RunPinnedReturn,
+                                        host->weak_factory_.GetWeakPtr(),
+                                        std::string(id), ticket));
+        });
+  }
+
+  bool CanRunPinnedSidebarAction() const {
+    return IsPrimaryOwner(host_) && GetForegroundWindow() == host_ &&
+           IsWindowEnabled(host_) && CanTraversePageFocus() && !command_open_ &&
+           !primary_ready_ && !pinned_close_queued_ && !pinned_retire_failed_;
+  }
+
+  void RunPinnedReturn(const std::string& id, uint64_t ticket) {
+    if (!CanRunPinnedSidebarAction())
+      return;
+    const auto old = pinned_sidebar_.targets.find(id);
+    if (old == pinned_sidebar_.targets.end() || !old->second.pin_return ||
+        old->second.return_ticket != ticket) {
+      return;
+    }
+    bool complete_splits = false;
+    const auto groups = GetSplitGroups(&complete_splits);
+    const auto current = ProjectPinnedSidebar(groups, complete_splits);
+    if (!current || current->space != pinned_sidebar_.space)
+      return;
+    const auto target = current->targets.find(id);
+    if (target == current->targets.end() ||
+        !target->second.Matches(old->second) ||
+        target->second.pin_return != old->second.pin_return) {
+      return;
+    }
+    const auto& row = target->second;
+    const auto kind = row.kind == SidebarRowKind::kFolderTab
+                          ? SidebarEntry::Kind::kFolderTab
+                          : SidebarEntry::Kind::kPin;
+    ReturnToSidebarPin(current->space, row.page, kind, *row.pin_return);
+  }
+
   void RunPinnedSidebarAction(PinnedSidebarAction action, uint64_t ticket) {
-    if (!ticket || !IsPrimaryOwner(host_) || GetForegroundWindow() != host_ ||
-        !IsWindowEnabled(host_) || !CanTraversePageFocus() || command_open_ ||
-        primary_ready_ || pinned_close_queued_ || pinned_retire_failed_) {
+    if (!ticket || !CanRunPinnedSidebarAction()) {
       return;
     }
     const auto old = std::ranges::find_if(
@@ -1399,8 +1479,10 @@ class WindowsWindow final : public Desktop {
   RefreshCommandResults refresh_command_results_ = nullptr;
   UpdateSplitTabs update_split_tabs_ = nullptr;
   UpdatePinnedSidebar update_pinned_sidebar_ = nullptr;
+  UpdatePinnedReturn update_pinned_return_ = nullptr;
   PinnedProjection pinned_sidebar_;
   uint64_t pinned_sidebar_ticket_ = 0;
+  uint64_t pinned_return_ticket_ = 0;
   UpdateSpacePicker update_space_picker_ = nullptr;
   FocusEmptyPageControl focus_empty_page_ = nullptr;
   CanUsePageHistory can_use_page_history_ = nullptr;

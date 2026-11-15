@@ -1059,8 +1059,13 @@ class AvenWindow {
                            std::span<const PinnedReturnDisplay> rows,
                            void* context,
                            RequestPinnedReturn request) {
-    if (view_ && owner == hwnd_)
-      view_->UpdatePinnedReturns(owner, rows, context, request);
+    if (!view_ || owner != hwnd_)
+      return;
+    if (pinned_browser_owner_ && (!OwnsPinnedTabFocus(context, owner) ||
+                                  !primary_ready_ || primary_close_queued_)) {
+      return;
+    }
+    view_->UpdatePinnedReturns(owner, rows, context, request);
   }
 
   bool FinishSpaceEdit(HWND owner) {

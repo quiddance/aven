@@ -228,7 +228,7 @@ class SidebarSpaces {
     request_pinned_return_ = request;
     can_invoke_pinned_return_ = std::move(can_invoke);
     for (size_t index = 0; index < last_.size(); ++index) {
-      if (controls_[index].pin_return)
+      if (IsReturnPin(last_[index]))
         Refresh(last_[index], controls_[index]);
     }
   }
@@ -547,6 +547,7 @@ class SidebarSpaces {
     Button button{nullptr};
     Button close{nullptr};
     Button pin_return{nullptr};
+    uint64_t return_ticket = 0;
     std::vector<Button> pane_buttons;
     std::vector<Button> pane_closes;
   };
@@ -608,7 +609,7 @@ class SidebarSpaces {
     const auto row = std::ranges::find(last_, id, &Row::id);
     if (row == last_.end() || !CanRenameInline(*row))
       return;
-    const auto& control = controls_[row - last_.begin()];
+    auto& control = controls_[row - last_.begin()];
     if (control.button != button || !control.root.XamlRoot())
       return;
     const auto token = inline_rename_callbacks_.begin(
@@ -711,7 +712,7 @@ class SidebarSpaces {
       ShowStatus(L"");
     const auto row = std::ranges::find(last_, edit.id, &Row::id);
     if (row != last_.end()) {
-      const auto& control = controls_[row - last_.begin()];
+      auto& control = controls_[row - last_.begin()];
       if (control.button == edit.button) {
         Refresh(*row, control);
         if (restore_focus && result != InlineTabRenameResult::kStale &&
@@ -1045,7 +1046,12 @@ class SidebarSpaces {
     drag_.reset();
   }
 
-  void Refresh(const Row& row, const RowControls& control) {
+  static bool IsReturnPin(const Row& row) {
+    return row.kind == SidebarRowKind::kPin ||
+           row.kind == SidebarRowKind::kFolderTab;
+  }
+
+  void Refresh(const Row& row, RowControls& control) {
     if (row.kind == SidebarRowKind::kSplit) {
       for (size_t index = 0; index < row.panes.size(); ++index) {
         const auto& pane = row.panes[index];
@@ -1126,11 +1132,15 @@ class SidebarSpaces {
       default:
         Name(button,
              hstring(row.selected ? row.title + L", selected" : row.title));
-        const bool pin_return = control.pin_return &&
-                                PinnedReturnToken(row.id) && !Renaming(row.id);
+        const auto return_ticket = IsReturnPin(row) && !Renaming(row.id)
+                                       ? PinnedReturnToken(row.id)
+                                       : 0;
+        if (pinned() && IsReturnPin(row))
+          UpdatePinnedReturnControl(row.id, control, return_ticket);
+        const bool pin_return = control.pin_return && return_ticket;
         button.Content(Label(L"\uE774", Renaming(row.id) ? L"" : row.title,
                              row.icon, !pin_return));
-        if (control.pin_return) {
+        if (!pinned() && control.pin_return) {
           control.pin_return.Visibility(pin_return ? Visibility::Visible
                                                    : Visibility::Collapsed);
         }
@@ -1271,35 +1281,8 @@ class SidebarSpaces {
       append(L"Add to Essentials", WorkspaceCommand::kMakeEssential);
     else
       append(L"Move to Pins", WorkspaceCommand::kPinTab);
-    if (row.kind == SidebarRowKind::kPin ||
-        row.kind == SidebarRowKind::kFolderTab) {
-      MenuFlyoutItem pin_return;
-      pin_return.Text(L"Return to Pinned URL");
-      const auto token = std::make_shared<uint64_t>(0);
-      const auto chosen = std::make_shared<bool>(false);
-      const auto lifetime = std::weak_ptr<int>(lifetime_);
-      menu.Opening([this, id = row.id, item = make_weak(pin_return), token,
-                    chosen, lifetime](auto&&, auto&&) {
-        if (lifetime.expired())
-          return;
-        *chosen = false;
-        *token = Renaming(id) ? 0 : PinnedReturnToken(id);
-        if (const auto entry = item.get()) {
-          entry.Visibility(*token ? Visibility::Visible
-                                  : Visibility::Collapsed);
-        }
-      });
-      pin_return.Click([chosen](auto&&, auto&&) { *chosen = true; });
-      menu.Closed([this, id = row.id, token, chosen, lifetime](auto&&, auto&&) {
-        if (lifetime.expired() || !std::exchange(*chosen, false))
-          return;
-        viewport_.DispatcherQueue().TryEnqueue(
-            [this, id, expected = *token, lifetime] {
-              if (!lifetime.expired())
-                InvokePinnedReturn(id, expected);
-            });
-      });
-      menu.Items().Append(pin_return);
+    if (IsReturnPin(row)) {
+      AddPinnedReturnItem(menu, row.id, button);
     }
     for (const auto& folder : last_) {
       if (folder.kind == SidebarRowKind::kFolder)
@@ -1432,24 +1415,10 @@ class SidebarSpaces {
     button.Padding({10, 0, close_available ? 34.0 : 10.0, 0});
     Grid::SetColumnSpan(button, 2);
     root.Children().Append(button);
-    if (!pinned() && (row.kind == SidebarRowKind::kPin ||
-                      row.kind == SidebarRowKind::kFolderTab)) {
-      auto pin_return = style_.MakeButton(L"Back to pinned URL", true);
-      control.pin_return = pin_return;
-      pin_return.Content(Glyph(L"\uE72B", 15));
-      pin_return.Width(30);
-      pin_return.Height(30);
-      pin_return.Margin({3, 0, 0, 0});
-      pin_return.HorizontalAlignment(HorizontalAlignment::Left);
-      pin_return.VerticalAlignment(VerticalAlignment::Center);
-      pin_return.Visibility(Visibility::Collapsed);
-      Name(pin_return, L"Back to pinned URL");
-      ToolTipService::SetToolTip(pin_return,
-                                 box_value(hstring(L"Back to pinned URL")));
-      pin_return.Click([this, id = row.id](auto&&, auto&&) {
-        InvokePinnedReturn(id, PinnedReturnToken(id));
-      });
-      root.Children().Append(pin_return);
+    if (!pinned() && IsReturnPin(row)) {
+      control.pin_return = MakePinnedReturnButton(row.id, 0);
+      control.pin_return.Visibility(Visibility::Collapsed);
+      root.Children().Append(control.pin_return);
     }
     if (close_available)
       control.close = AddCloseButton(root, row.title, row.id);
@@ -1613,6 +1582,114 @@ class SidebarSpaces {
   std::function<void()> open_settings_;
   std::function<void()> open_archive_;
   std::function<bool(const char*)> can_show_tab_in_window_;
+
+  bool IsCurrentPinnedReturnControl(std::string_view id,
+                                    const Button& button,
+                                    bool leading) const {
+    if (!pinned() || !button || !button.IsEnabled() ||
+        button.Visibility() != Visibility::Visible) {
+      return false;
+    }
+    const auto row = std::ranges::find(last_, id, &Row::id);
+    if (row == last_.end())
+      return false;
+    const auto& control = controls_[row - last_.begin()];
+    return control.pin_return &&
+           button == (leading ? control.pin_return : control.button);
+  }
+
+  Button MakePinnedReturnButton(const std::string& id, uint64_t return_ticket) {
+    auto button = style_.MakeButton(L"Back to pinned URL", true);
+    button.Content(Glyph(L"\uE72B", 15));
+    button.Width(30);
+    button.Height(30);
+    button.Margin({3, 0, 0, 0});
+    button.HorizontalAlignment(HorizontalAlignment::Left);
+    button.VerticalAlignment(VerticalAlignment::Center);
+    Name(button, L"Back to pinned URL");
+    ToolTipService::SetToolTip(button,
+                               box_value(hstring(L"Back to pinned URL")));
+    if (return_ticket) {
+      button.Click([this, id, return_ticket](const auto& sender, auto&&) {
+        if (IsCurrentPinnedReturnControl(id, sender.template as<Button>(),
+                                         true)) {
+          InvokePinnedReturn(id, return_ticket);
+        }
+      });
+    } else {
+      button.Click([this, id](auto&&, auto&&) {
+        InvokePinnedReturn(id, PinnedReturnToken(id));
+      });
+    }
+    return button;
+  }
+
+  void UpdatePinnedReturnControl(const std::string& id,
+                                 RowControls& control,
+                                 uint64_t return_ticket) {
+    if (control.return_ticket == return_ticket)
+      return;
+    control.return_ticket = return_ticket;
+    const auto& button = control.button;
+    const auto children = control.root.Children();
+    if (control.pin_return) {
+      if (control.pin_return.FocusState() != FocusState::Unfocused &&
+          can_invoke_pinned_return_ && can_invoke_pinned_return_()) {
+        button.Focus(FocusState::Programmatic);
+      }
+      uint32_t index = 0;
+      if (children.IndexOf(control.pin_return, index))
+        children.RemoveAt(index);
+      control.pin_return = nullptr;
+    }
+    if (return_ticket) {
+      control.pin_return = MakePinnedReturnButton(id, return_ticket);
+      children.Append(control.pin_return);
+      if (!button.ContextFlyout()) {
+        MenuFlyout menu;
+        AddPinnedReturnItem(menu, id, button);
+        button.ContextFlyout(menu);
+      }
+    } else {
+      button.ContextFlyout(nullptr);
+    }
+  }
+
+  void AddPinnedReturnItem(const MenuFlyout& menu,
+                           const std::string& id,
+                           const Button& button) {
+    MenuFlyoutItem pin_return;
+    pin_return.Text(L"Return to Pinned URL");
+    const auto token = std::make_shared<uint64_t>(0);
+    const auto chosen = std::make_shared<bool>(false);
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    const auto current = [this, id, button = make_weak(button),
+                          rich_row = pinned()] {
+      return !rich_row || IsCurrentPinnedReturnControl(id, button.get(), false);
+    };
+    menu.Opening([this, id, item = make_weak(pin_return), token, chosen,
+                  lifetime, current](auto&&, auto&&) {
+      if (lifetime.expired())
+        return;
+      *chosen = false;
+      *token = current() && !Renaming(id) ? PinnedReturnToken(id) : 0;
+      if (const auto entry = item.get()) {
+        entry.Visibility(*token ? Visibility::Visible : Visibility::Collapsed);
+      }
+    });
+    pin_return.Click([chosen](auto&&, auto&&) { *chosen = true; });
+    menu.Closed([this, id, token, chosen, lifetime, current](auto&&, auto&&) {
+      if (lifetime.expired() || !std::exchange(*chosen, false))
+        return;
+      viewport_.DispatcherQueue().TryEnqueue(
+          [this, id, expected = *token, lifetime, current] {
+            if (!lifetime.expired() && current())
+              InvokePinnedReturn(id, expected);
+          });
+    });
+    menu.Items().Append(pin_return);
+  }
+
   uint64_t PinnedReturnToken(std::string_view id) const {
     const auto row = std::ranges::find_if(
         pinned_returns_, [&](const auto& row) { return row.first == id; });
