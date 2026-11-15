@@ -933,7 +933,8 @@ class Desktop::SwiftWorkspace {
                                    const std::string& value = {},
                                    const std::string& argument = {},
                                    const RegularWindow* window = nullptr,
-                                   const std::string& profile = {}) {
+                                   const std::string& profile = {},
+                                   std::u16string* save_error = nullptr) {
     if (id.contains('\0') || value.contains('\0') || argument.contains('\0'))
       return std::nullopt;
     int32_t status = AVEN_WORKSPACE_INVALID;
@@ -948,7 +949,12 @@ class Desktop::SwiftWorkspace {
     const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
     if (status == AVEN_WORKSPACE_OK)
       return result ? result.get() : "";
-    WarnSaveFailure(error.get());
+    if (save_error) {
+      *save_error = error ? base::UTF8ToUTF16(error.get())
+                          : u"Could not save the workspace.";
+    } else {
+      WarnSaveFailure(error.get());
+    }
     return std::nullopt;
   }
 
@@ -2744,6 +2750,63 @@ std::u16string Desktop::ReorderOrdinarySidebarTab(
     NotifyOtherWindowOfWorkspaceChange();
   }
   return error;
+}
+
+bool Desktop::CanChangeSidebarPin(content::WebContents* page) const {
+  if (IsRegularChild() || !page || page->GetDelegate() != this ||
+      switching_space_ || retiring_profile_page_ || !CanSwitchSpace() ||
+      !InActiveSpace(page)) {
+    return false;
+  }
+  const auto* state = TabState::Get(page);
+  auto& controller = page->GetController();
+  return state && !state->unpresented_placeholder &&
+         !state->pending_web_navigation && !state->close_committed &&
+         !state->save_error && !page->IsLoading() &&
+         controller.GetLastCommittedEntry() && !controller.NeedsReload() &&
+         !controller.GetPendingEntry() &&
+         IsPageURL(page->GetLastCommittedURL()) &&
+         page->GetPrimaryMainFrame()->IsRenderFrameLive();
+}
+
+std::optional<std::u16string> Desktop::ChangeSidebarPin(
+    const std::string& space_id,
+    base::WeakPtr<content::WebContents> page,
+    SidebarEntry::Kind expected_kind) {
+  using Kind = SidebarEntry::Kind;
+  if (space_id.empty() || space_id != active_space_id_ ||
+      !CanChangeSidebarPin(page.get()) ||
+      (expected_kind != Kind::kTab && expected_kind != Kind::kPin &&
+       expected_kind != Kind::kFolderTab)) {
+    return std::nullopt;
+  }
+  const auto& id = TabState::Get(page.get())->id;
+  const auto sidebar = swift_workspace_->Sidebar(nullptr);
+  if (sidebar.space_id != space_id ||
+      std::ranges::none_of(sidebar.entries, [&](const auto& entry) {
+        return entry.kind == expected_kind && entry.id == id;
+      })) {
+    return std::nullopt;
+  }
+  bool complete = false;
+  const auto groups = swift_workspace_->SplitGroups(complete);
+  if (!complete || std::ranges::any_of(groups, [&](const auto& group) {
+        return std::ranges::contains(group.panes, id);
+      })) {
+    return std::nullopt;
+  }
+
+  const bool pin = expected_kind == Kind::kTab;
+  std::u16string error;
+  if (!swift_workspace_->Apply(
+          pin ? AVEN_WORKSPACE_PIN_TAB : AVEN_WORKSPACE_UNPIN_TAB, id, {}, {},
+          nullptr, {}, &error)) {
+    return (pin ? u"Could not pin the tab. " : u"Could not remove the pin. ") +
+           error;
+  }
+  Update();
+  NotifyOtherWindowOfWorkspaceChange();
+  return std::u16string();
 }
 
 void Desktop::CloseSidebarPage(base::WeakPtr<content::WebContents> page) {

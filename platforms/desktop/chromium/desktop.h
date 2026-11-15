@@ -184,6 +184,12 @@ class Desktop : public content::WebContentsDelegate {
       base::WeakPtr<content::WebContents> page,
       base::WeakPtr<content::WebContents> anchor,
       bool after);
+  bool CanChangeSidebarPin(content::WebContents* page) const;
+  // A missing result means the original row is no longer eligible.
+  std::optional<std::u16string> ChangeSidebarPin(
+      const std::string& space_id,
+      base::WeakPtr<content::WebContents> page,
+      SidebarEntry::Kind expected_kind);
   std::vector<SpaceDisplay> Spaces() const;
   std::optional<SidebarPreferences> GetSidebarPreferences() const;
   bool SetSidebarVisible(bool visible);

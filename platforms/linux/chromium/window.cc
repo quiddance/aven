@@ -140,6 +140,8 @@ enum AppMenuItem {
   kMenuMoveTabUp,
   kMenuMoveTabDown,
   kMenuShowTabInNewWindow,
+  kMenuPinTab,
+  kMenuRemovePin,
   kFirstMenuDestination,
 };
 
@@ -565,6 +567,7 @@ class Surface final : public views::View,
     raw_ptr<SidebarTabButton> select;
     raw_ptr<views::MdTextButton> close;
     std::optional<SidebarPinAction> pin_action = std::nullopt;
+    std::optional<SidebarEntry::Kind> pin_placement = std::nullopt;
     std::string pin_action_space = {};
   };
   struct SidebarRow {
@@ -585,6 +588,15 @@ class Surface final : public views::View,
     gfx::Point position;
     gfx::Rect preview_bounds;
   };
+  struct TabPinMenuTarget {
+    base::WeakPtr<content::WebContents> page;
+    content::WeakDocumentPtr document;
+    int entry_id;
+    std::string space_id;
+    SidebarEntry::Kind kind;
+    unsigned menu_generation;
+    bool focus_row;
+  };
   const SidebarRow* ReorderRow(content::WebContents* page) const;
   const SidebarRow* ReorderRowForView(const views::View* view) const;
   bool CanInteractWithReorder() const;
@@ -603,6 +615,8 @@ class Surface final : public views::View,
                         base::WeakPtr<content::WebContents> source,
                         TabDrop target,
                         bool focus_row);
+  void CommitTabPin(TabPinMenuTarget target);
+  void SetSidebarStatus(const std::u16string& status);
 
   const raw_ref<LinuxWindow> window_;
   raw_ptr<views::View> browsing_;
@@ -623,12 +637,16 @@ class Surface final : public views::View,
   raw_ptr<views::View> tab_reorder_layer_;
   raw_ptr<views::View> tab_reorder_line_;
   raw_ptr<views::Label> tab_reorder_preview_;
-  raw_ptr<views::Label> tab_reorder_status_;
+  raw_ptr<views::Label> sidebar_status_;
+  std::string sidebar_space_;
   std::string tab_reorder_space_;
   std::optional<TabReorderDrag> tab_reorder_drag_;
   base::WeakPtr<content::WebContents> tab_reorder_menu_source_;
   std::string tab_reorder_menu_space_;
   std::optional<PageActionTarget> tab_window_menu_target_;
+  std::optional<TabPinMenuTarget> tab_pin_menu_target_;
+  views::ViewTracker tab_pin_previous_focus_;
+  unsigned tab_context_menu_generation_ = 0;
   ui::SimpleMenuModel tab_reorder_menu_{this};
   std::unique_ptr<views::MenuRunner> tab_reorder_menu_runner_;
   raw_ptr<EssentialsGrid> essentials_;
@@ -1298,11 +1316,10 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   rows_ = scroll_->SetContents(std::make_unique<views::View>());
   rows_->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical, gfx::Insets(), 2));
-  tab_reorder_status_ =
-      sidebar_->AddChildView(std::make_unique<views::Label>());
-  tab_reorder_status_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  tab_reorder_status_->SetMultiLine(true);
-  tab_reorder_status_->SetVisible(false);
+  sidebar_status_ = sidebar_->AddChildView(std::make_unique<views::Label>());
+  sidebar_status_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  sidebar_status_->SetMultiLine(true);
+  sidebar_status_->SetVisible(false);
   essentials_ = rows_->AddChildView(std::make_unique<EssentialsGrid>());
   essentials_->GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
   essentials_->GetViewAccessibility().SetName(u"Essentials");
@@ -1689,6 +1706,15 @@ void Surface::ExecuteCommand(int command_id, int event_flags) {
     }
     return;
   }
+  if (command_id == kMenuPinTab || command_id == kMenuRemovePin) {
+    if (IsCommandIdEnabled(command_id)) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&Surface::CommitTabPin, weak_factory_.GetWeakPtr(),
+                         *tab_pin_menu_target_));
+    }
+    return;
+  }
   base::RepeatingClosure action;
   if (command_id == kMenuNewTab) {
     action = base::BindRepeating(&Desktop::Run, base::Unretained(&*window_),
@@ -1724,6 +1750,12 @@ bool Surface::IsCommandIdEnabled(int command_id) const {
   if (command_id == kMenuShowTabInNewWindow)
     return tab_window_menu_target_ &&
            window_->CanShowTabInNewWindow(tab_window_menu_target_->page.get());
+  if (command_id == kMenuPinTab || command_id == kMenuRemovePin) {
+    return tab_pin_menu_target_ &&
+           ((command_id == kMenuPinTab) ==
+            (tab_pin_menu_target_->kind == SidebarEntry::Kind::kTab)) &&
+           window_->CanChangeSidebarPin(tab_pin_menu_target_->page.get());
+  }
   return (command_id != kMenuMoveTabUp && command_id != kMenuMoveTabDown) ||
          NeighborForReorder(tab_reorder_menu_source_.get(),
                             command_id == kMenuMoveTabDown)
@@ -1898,6 +1930,13 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
   auto* focused = focus ? focus->GetFocusedView() : nullptr;
   const bool restore_sidebar_focus = focused && rows_->Contains(focused);
   const auto sidebar = window_->Sidebar();
+  if (sidebar_space_ != sidebar.space_id) {
+    sidebar_space_ = sidebar.space_id;
+    ++tab_context_menu_generation_;
+    tab_pin_menu_target_.reset();
+    tab_pin_previous_focus_.SetView(nullptr);
+    sidebar_status_->SetVisible(false);
+  }
   UpdateEssentials(sidebar.essentials);
   using Kind = SidebarEntry::Kind;
   const bool child = window_->IsRegularChild();
@@ -1924,7 +1963,7 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
   if (tab_reorder_space_ != reorder_space) {
     CancelTabReorder();
     tab_reorder_space_ = reorder_space;
-    tab_reorder_status_->SetVisible(false);
+    sidebar_status_->SetVisible(false);
   }
   auto existing = std::move(tab_rows_);
   auto existing_folders = std::move(folder_rows_);
@@ -1990,8 +2029,12 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
       segment.select->SetReorderAvailable(reorder);
       const bool show_in_window =
           ordinary && window_->CanShowTabInNewWindow(page);
+      segment.pin_placement =
+          ordinary || pin ? std::optional(entry->kind) : std::nullopt;
+      const bool change_pin =
+          segment.pin_placement && window_->CanChangeSidebarPin(page);
       segment.select->set_context_menu_controller(
-          reorder || show_in_window ? this : nullptr);
+          reorder || show_in_window || change_pin ? this : nullptr);
       auto title =
           pin && !entry->title.empty() ? entry->title : page->GetTitle();
       if (title.empty())
@@ -2316,13 +2359,20 @@ void Surface::ShowContextMenuForViewImpl(
       !window_->CanShowTabInNewWindow(target->page.get())) {
     target.reset();
   }
-  if (!reorder && !target)
+  auto* page = row->anchor.get();
+  const auto pin_placement = row->segments.front().pin_placement;
+  const bool can_change_pin =
+      pin_placement && window_->CanChangeSidebarPin(page);
+  if (!reorder && !target && !can_change_pin)
     return;
 
   CancelTabReorder();
+  ++tab_context_menu_generation_;
   tab_reorder_menu_source_ = row->anchor;
   tab_reorder_menu_space_ = tab_reorder_space_;
   tab_window_menu_target_ = std::move(target);
+  tab_pin_menu_target_.reset();
+  tab_pin_previous_focus_.SetView(nullptr);
   tab_reorder_menu_runner_.reset();
   tab_reorder_menu_.Clear();
   if (reorder) {
@@ -2331,6 +2381,24 @@ void Surface::ShowContextMenuForViewImpl(
   }
   if (tab_window_menu_target_) {
     tab_reorder_menu_.AddItem(kMenuShowTabInNewWindow, u"Show in New Window");
+  }
+  if (can_change_pin) {
+    auto* focused = GetFocusManager()->GetFocusedView();
+    tab_pin_previous_focus_.SetView(focused);
+    tab_pin_menu_target_ = TabPinMenuTarget{
+        row->anchor,
+        page->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
+        page->GetController().GetLastCommittedEntry()->GetUniqueID(),
+        sidebar_space_,
+        *pin_placement,
+        tab_context_menu_generation_,
+        source_type == ui::mojom::MenuSourceType::kKeyboard ||
+            focused == source};
+    const bool pin = *pin_placement == SidebarEntry::Kind::kTab;
+    if (reorder || tab_window_menu_target_)
+      tab_reorder_menu_.AddSeparator(ui::NORMAL_SEPARATOR);
+    tab_reorder_menu_.AddItem(pin ? kMenuPinTab : kMenuRemovePin,
+                              pin ? u"Pin" : u"Remove Pin");
   }
   tab_reorder_menu_runner_ = std::make_unique<views::MenuRunner>(
       &tab_reorder_menu_, views::MenuRunner::CONTEXT_MENU);
@@ -2349,15 +2417,59 @@ void Surface::CommitTabReorder(const std::string& space_id,
   }
   const auto error = window_->ReorderOrdinarySidebarTab(
       space_id, source, target.anchor, target.after);
-  tab_reorder_status_->SetText(error);
-  tab_reorder_status_->SetVisible(!error.empty());
-  if (!error.empty())
-    tab_reorder_status_->GetViewAccessibility().AnnouncePolitely(error);
-  InvalidateLayout();
+  SetSidebarStatus(error);
   if (focus_row) {
     if (const auto* row = ReorderRow(source.get()))
       row->segments.front().select->RequestFocus();
   }
+}
+
+void Surface::CommitTabPin(TabPinMenuTarget target) {
+  auto* widget = GetWidget();
+  if (target.menu_generation != tab_context_menu_generation_ || !widget ||
+      !widget->IsActive() || !store_.sidebar_visible() || HasModalOverlay() ||
+      (app_menu_runner_ && app_menu_runner_->IsRunning()) ||
+      !tab_reorder_menu_runner_ || tab_reorder_menu_runner_->IsRunning() ||
+      !window_->CanChangeSidebarPin(target.page.get()) ||
+      target.document.AsRenderFrameHostIfValid() !=
+          target.page->GetPrimaryMainFrame() ||
+      target.page->GetController().GetLastCommittedEntry()->GetUniqueID() !=
+          target.entry_id) {
+    return;
+  }
+  const auto result =
+      window_->ChangeSidebarPin(target.space_id, target.page, target.kind);
+  if (!result || !widget->IsActive())
+    return;
+  SetSidebarStatus(*result);
+
+  if (target.focus_row) {
+    const auto row = std::ranges::find_if(tab_rows_, [&](const auto& entry) {
+      return entry.anchor.get() == target.page.get();
+    });
+    if (row != tab_rows_.end()) {
+      row->segments.front().select->RequestFocus();
+      return;
+    }
+    if (pins_header_->IsDrawn()) {
+      pins_header_->RequestFocus();
+      return;
+    }
+  }
+  if (auto* previous = tab_pin_previous_focus_.view();
+      previous && previous->IsDrawn() && previous->GetEnabled()) {
+    previous->RequestFocus();
+  } else {
+    RestoreBrowsingFocus();
+  }
+}
+
+void Surface::SetSidebarStatus(const std::u16string& status) {
+  sidebar_status_->SetText(status);
+  sidebar_status_->SetVisible(!status.empty());
+  if (!status.empty())
+    sidebar_status_->GetViewAccessibility().AnnouncePolitely(status);
+  InvalidateLayout();
 }
 
 void Surface::UpdateSidebarPaint(bool theme_changed) {
@@ -2682,11 +2794,11 @@ void Surface::Layout(PassKey) {
                                 body_height - footer_height, edit_width,
                                 appearance::kTabRowHeight);
   const int status_height =
-      tab_reorder_status_->GetVisible()
-          ? tab_reorder_status_->GetHeightForWidth(controls) + 6
+      sidebar_status_->GetVisible()
+          ? sidebar_status_->GetHeightForWidth(controls) + 6
           : 0;
-  tab_reorder_status_->SetBounds(6, body_height - footer_height - status_height,
-                                 controls, status_height);
+  sidebar_status_->SetBounds(6, body_height - footer_height - status_height,
+                             controls, status_height);
   scroll_->SetBounds(
       6, top, controls,
       std::max(0, body_height - top - 12 - footer_height - status_height));
