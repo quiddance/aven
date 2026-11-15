@@ -1175,16 +1175,13 @@ final class EngineSmoke {
             return true
         }
         store.toggleSidebar()
-        guard
-            await waitFor({
-                let full = bounds()
-                return abs(full.minX - root.bounds.minX) < 1 && abs(full.maxX - root.bounds.maxX) < 1
-                    && abs(full.minY - root.bounds.minY) < 1 && abs(full.maxY - root.bounds.maxY) < 1
-            })
-        else {
-            finish(error: "Collapsed sidebar did not leave an edge-to-edge page"); return
+        guard await waitFor({ bounds().equalTo(root.bounds) }) else {
+            finish(
+                error:
+                    "Collapsed sidebar did not leave an edge-to-edge page: pageBounds=\(bounds()), expected=\(root.bounds)")
+            return
         }
-        let full = bounds()
+        let full = root.bounds
         guard await checkControls(visible: false) else { return }
         for position in [SidebarPosition.left, .right] {
             store.setSidebarPosition(position)
