@@ -384,6 +384,20 @@ The device and simulator builds and 334 Swift tests passed. Signed Mac smoke sti
 
 A follow-up on the same app passed native targeted HTTP delivery during first-run setup. Setup still covered the browser after delivery and the destination opened in Glance only after Skip Setup. The existing separate two-link ordering test also passed. The native test checks that setup stays active after delivery, since XCTest can reopen the app and advance it from the invitation to the first setup step. Signed default-browser delivery from another app remains open. [Native onboarding tests](../platforms/ios/UITests/MobileOnboardingUITests.swift)
 
+### Whole-app review of `88ede78`
+
+Three independent reviewers evaluated the same app on 15 November 2026. The scores estimate the reviewed inventory. The UI reviewer rated Magic Keyboard readiness 8.8/10.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Raw /10 | Gated /10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.95 | 1.99 | 1.99 | 1.99 | 9.92 | 9.50 |
+| UI | 3.97 | 1.99 | 1.99 | 1.99 | 9.94 | 9.50 |
+| Verification | 3.98 | 1.99 | 1.99 | 1.97 | 9.93 | 9.50 |
+
+The full hardened Website Styles workflow passed on iPhone and iPad before the final iOS-only consent-copy and name-validation update. The final parser rejected both malformed-name fixtures. The native confirmation replay was still running at review time. The iOS 17 Settings fallback, both mobile builds, 336 Swift tests and a fresh signed Mac run with all 95 Chromium checks also passed. General extension actions, media and developer workflows, navigation across live and saved history, signed mobile links and permissions, actual system Password AutoFill, ordinary WebKit-to-browser Tab and physical input and accessibility still keep the gate below the required score. [Website Styles scope](../docs/SITE_FEATURES.md#site-permissions-and-extensions) · [Keyboard acceptance](apple-workspace-acceptance.md#ipad-keyboard-and-trackpad)
+
+The exact committed app then passed the eight malformed or oversized folder checks through Files on iPadOS 26.5. All eight were rejected before installation consent. These included the overlapping URL pattern, multiline and bidirectional package names, duplicate entries, and the three expansion limits. The exact app binary was installed and matched on the configured iPhone and iPad simulators. [Native malformed-folder case](../platforms/ios/UITests/MobileExtensionUITests.swift)
+
 ### WebKit extension capability and Files prototype
 
 On iPadOS 26.5 a public WebKit extension probe injected a script only at the granted HTTP host in the configured regular profile. The same test left the other host, regular profile and private view unchanged. Removing the grant and unloading the extension blocked fresh documents, while a timer already running in its open document continued from 1 to 15. A separate same-document stylesheet probe applied CSS after a grant and removed that style after revocation or unload. Fresh-page stylesheet timing remains unverified.
