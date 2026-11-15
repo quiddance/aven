@@ -215,6 +215,19 @@ Three reviewers independently assessed the same shipping product against the Mac
 
 Both final mobile builds passed. The integrated iOS 17.0 phone repeated first-run link delivery. The integrated compact iPadOS 26.5 repeated toolbar and exact-caret return. The preceding atomic-open build also passed compact folder refusal and retry and iPhone drawer reattachment. The shared changes passed 330 Swift tests and all 95 signed Mac Chromium 158.0.8127.18 checks. Magic Keyboard readiness remained 7.3/10. Production native session routing, primary-window discard, page handoff between hosts, durable Back and Forward, physical keyboard and accessibility, and signed mobile workflows remain open. [Workspace and keyboard ledger](apple-workspace-acceptance.md) · [Selection model tests](../Tests/AvenCoreTests/BrowserSessionTests.swift)
 
+
+### Whole-app review of `66a63a9`
+
+Three reviewers assessed the same product. The compact iPad folder editor kept the unsaved name and emoji visible after a real failed write, while the original folder and its selected live child stayed intact. Cancel and reopening showed the original fields. Retrying saved both edits through a seed-free relaunch. Separate native split tests preserved two live forms, identities, cookies, and Back and Forward through split reorder, Unsplit and Add Split on iOS 17.0 and 26.5. A current iPhone private grip moved a tab within its private workspace and left a former regular Space target inactive. The first private test confused the drawer’s accessibility container with a new alert. The repeat compared pre- and post-drag alert state and retained the original regular page and form.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Raw /10 | Gated /10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.74 | 1.98 | 1.91 | 1.97 | 9.60 | 9.50 |
+| UI | 3.76 | 1.98 | 1.94 | 1.97 | 9.65 | 9.50 |
+| Verification | 3.82 | 1.98 | 1.96 | 1.89 | 9.65 | 9.50 |
+
+Both integrated mobile builds passed. The exact floor iPhone repeated ordered first-run link delivery. The final compact iPad replay passed the folder edit refusal, Cancel, reopen, retry and relaunch with the original live page preserved. The shared changes passed 331 Swift tests and all 95 signed Mac Chromium 158.0.8127.18 checks. Native warm link delivery to an explicitly chosen child and primary-window close with a live surviving page each passed on iPadOS 17.0 and 26.5 in separate trials. The floor native witness also rejected overlapping reactivation of the released primary while the survivor owned its original page. Those results provide no shipping multiwindow credit. Production still needs combined session lifecycle, cold and signed ingress, window-scoped Glance and presentation, and floor owner activation. Magic Keyboard remains 7.3/10. Hardware keyboard and accessibility, signed device workflows, and durable Back and Forward remain open. [Workspace and keyboard ledger](apple-workspace-acceptance.md) · [Model tests](../Tests/AvenCoreTests/BrowserSessionTests.swift)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
