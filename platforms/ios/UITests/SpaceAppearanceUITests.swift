@@ -3,6 +3,291 @@ import XCTest
 
 final class SpaceAppearanceUITests: XCTestCase {
     @MainActor
+    func testCompactGradientGesturesPreviewAndPersistOnlyTheirSpace() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Use the compact iPhone editor.")
+        let app = try launch(dockRequired: false)
+        print("AVEN_THEME_WORKSPACE \(app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] ?? "?")")
+        print("AVEN_THEME_TYPE \(UIApplication.shared.preferredContentSizeCategory.rawValue)")
+        let saffron = keepLiveNote("Saffron", app: app)
+        showThemeDrawer(app)
+        space("Lagoon", in: app).tap()
+        press("Close Sidebar", in: app)
+        let lagoon = keepLiveNote("Lagoon", app: app)
+        showThemeDrawer(app)
+        space("Saffron", in: app).tap()
+        press("Close Sidebar", in: app)
+        verifyThemeLiveNote("Saffron", marker: saffron, app: app)
+
+        openInactiveLagoonEditor(app)
+        let name = app.textFields["space-editor-name"]
+        XCTAssertEqual(name.value as? String, "Lagoon")
+        press("Star", in: app)
+        press("Theme", in: app)
+        let draft = moveCompactGradientHandles(app)
+        let editor = app.scrollViews["space-editor-content"]
+        let opacity = editor.sliders["Opacity"]
+        let grain = editor.sliders["Grain"]
+        for _ in 0..<3 where !grain.isHittable { editor.swipeUp(velocity: .slow) }
+        XCTAssertTrue(grain.isHittable)
+        XCTAssertTrue(opacity.isHittable)
+        let previousOpacity = opacity.value as? String
+        let previousGrain = grain.value as? String
+        opacity.adjust(toNormalizedSliderPosition: 0.39)
+        grain.adjust(toNormalizedSliderPosition: 0.28)
+        let savedOpacity = try XCTUnwrap(opacity.value as? String)
+        let savedGrain = try XCTUnwrap(grain.value as? String)
+        XCTAssertNotEqual(savedOpacity, previousOpacity)
+        XCTAssertNotEqual(savedGrain, previousGrain)
+        if UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory {
+            XCTAssertGreaterThan(grain.frame.width, editor.frame.width - 10)
+        }
+        capture("compact-theme-sliders-adjusted", app: app)
+        print("AVEN_THEME_DRAFT handles=\(draft) opacity=\(savedOpacity) grain=\(savedGrain)")
+        showWheel(app)
+        capture("compact-theme-edited-preview", app: app)
+        XCTAssertTrue(app.buttons["Save"].isHittable)
+        press("Save", in: app)
+        XCTAssertTrue(app.navigationBars["Manage Spaces"].waitForExistence(timeout: 8))
+        press("Done", in: app)
+        verifyThemeLiveNote("Saffron", marker: saffron, app: app)
+        showThemeDrawer(app)
+        space("Lagoon", in: app).tap()
+        press("Close Sidebar", in: app)
+        verifyThemeLiveNote("Lagoon", marker: lagoon, app: app)
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Lagoon Note"].waitForExistence(timeout: 10))
+        openSpaceEditor(app, space: "Lagoon")
+        XCTAssertTrue(app.buttons["Star"].isSelected)
+        press("Theme", in: app)
+        XCTAssertEqual(gradientHandles(app).compactMap { $0.value as? String }, draft)
+        for _ in 0..<3 where !grain.isHittable { editor.swipeUp(velocity: .slow) }
+        XCTAssertEqual(opacity.value as? String, savedOpacity)
+        XCTAssertEqual(grain.value as? String, savedGrain)
+        press("Cancel", in: app)
+        showThemeDrawer(app)
+        space("Saffron", in: app).tap()
+        press("Close Sidebar", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Saffron Note"].waitForExistence(timeout: 10))
+        openSpaceEditor(app, space: "Saffron")
+        XCTAssertFalse(app.buttons["Star"].isSelected)
+        press("Theme", in: app)
+        XCTAssertTrue(app.buttons["Light"].isSelected)
+        XCTAssertFalse(app.buttons["Gradient"].isSelected)
+        for _ in 0..<3 where !grain.isHittable { editor.swipeUp(velocity: .slow) }
+        XCTAssertEqual(opacity.value as? String, "0%")
+        XCTAssertEqual(grain.value as? String, "100%")
+        press("Cancel", in: app)
+    }
+
+    @MainActor
+    func testAccessibilityGradientHandlesRemainReachableInNarrowIPadWindow() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Use an iPad window.")
+        guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }
+        let app = try launch(dockRequired: false)
+        try XCTSkipUnless(
+            UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory,
+            "Choose an accessibility text size before running this check.")
+        resizeThemeIPad(app)
+        print("AVEN_THEME_WORKSPACE \(app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] ?? "?")")
+        print("AVEN_THEME_TYPE \(UIApplication.shared.preferredContentSizeCategory.rawValue)")
+        XCTAssertTrue(app.webViews.staticTexts["Saffron Note"].waitForExistence(timeout: 10))
+        let saffron = pageInstance(in: app)
+
+        openInactiveLagoonEditor(app)
+        press("Theme", in: app)
+        let draft = moveCompactGradientHandles(app)
+        press("Save", in: app)
+        XCTAssertTrue(app.navigationBars["Manage Spaces"].waitForExistence(timeout: 8))
+        press("Done", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Saffron Note"].waitForExistence(timeout: 10))
+        XCTAssertEqual(pageInstance(in: app), saffron)
+        openSpaceEditor(app, space: "Saffron")
+        press("Theme", in: app)
+        XCTAssertTrue(app.buttons["Light"].isSelected)
+        XCTAssertFalse(app.buttons["Gradient"].isSelected)
+        press("Cancel", in: app)
+
+        showThemeDrawer(app)
+        space("Lagoon", in: app).tap()
+        press("Close Sidebar", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Lagoon Note"].waitForExistence(timeout: 10))
+        openSpaceEditor(app, space: "Lagoon")
+        press("Theme", in: app)
+        XCTAssertEqual(gradientHandles(app).compactMap { $0.value as? String }, draft)
+        press("Cancel", in: app)
+    }
+
+    @MainActor
+    private func resizeThemeIPad(_ app: XCUIApplication) {
+        let address = app.buttons["browser-address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        let window = app.windows.firstMatch
+        let before = window.frame
+        if address.frame.midY < before.midY {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 1 - 12 / before.width, dy: 1 - 12 / before.height))
+                .press(
+                    forDuration: 0.3,
+                    thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.70)),
+                    withVelocity: .slow, thenHoldForDuration: 0.5)
+        }
+        XCTAssertLessThan(window.frame.width, 500)
+        XCTAssertGreaterThan(address.frame.midY, window.frame.midY)
+    }
+
+    @MainActor
+    private func showThemeDrawer(_ app: XCUIApplication) {
+        if !app.buttons["Close Sidebar"].isHittable { press("Sidebar", in: app) }
+        XCTAssertTrue(app.buttons["Close Sidebar"].isHittable)
+    }
+
+    @MainActor
+    private func keepLiveNote(_ name: String, app: XCUIApplication) -> String {
+        let page = app.webViews.staticTexts["\(name) Note"]
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        let marker = pageInstance(in: app)
+        XCTAssertTrue(marker.hasPrefix("Page instance "))
+        let note = app.webViews.textFields["Live note"]
+        note.tap()
+        note.typeText("\(name) live note")
+        page.tap()
+        return marker
+    }
+
+    @MainActor
+    private func verifyThemeLiveNote(_ name: String, marker: String, app: XCUIApplication) {
+        XCTAssertTrue(app.webViews.staticTexts["\(name) Note"].waitForExistence(timeout: 10))
+        XCTAssertEqual(pageInstance(in: app), marker)
+        XCTAssertEqual(app.webViews.textFields["Live note"].value as? String, "\(name) live note")
+    }
+
+    @MainActor
+    private func openInactiveLagoonEditor(_ app: XCUIApplication) {
+        showThemeDrawer(app)
+        XCTAssertTrue(space("Saffron", in: app).isSelected)
+        press("Space Settings", in: app)
+        press("Manage Spaces", in: app)
+        XCTAssertTrue(app.navigationBars["Manage Spaces"].waitForExistence(timeout: 8))
+        let columns = app.scrollViews.containing(.other, identifier: "Lagoon Space").firstMatch
+        let edit = app.buttons["Edit Lagoon"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        for _ in 0..<3 where !columns.frame.contains(midpoint(of: edit)) {
+            columns.swipeLeft(velocity: .slow)
+        }
+        XCTAssertTrue(columns.frame.contains(midpoint(of: edit)))
+        edit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.navigationBars["Edit Space"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    private func midpoint(of element: XCUIElement) -> CGPoint {
+        let frame = element.frame
+        return CGPoint(x: frame.midX, y: frame.midY)
+    }
+
+    @MainActor
+    private func moveCompactGradientHandles(_ app: XCUIApplication) -> [String] {
+        let editor = app.scrollViews["space-editor-content"]
+        let preset = app.buttons["Dusk, 2-color gradient"]
+        for _ in 0..<3 where !preset.isHittable { editor.swipeUp(velocity: .slow) }
+        XCTAssertTrue(preset.isHittable)
+        preset.tap()
+        XCTAssertTrue(preset.isSelected)
+        showWheel(app)
+        let handles = gradientHandles(app)
+        XCTAssertFalse(handles[2].exists)
+        let original = handles.prefix(2).compactMap { $0.value as? String }
+        XCTAssertEqual(original.count, 2)
+        let primaryFrame = handles[0].frame
+        let otherFrame = handles[1].frame
+        let center = CGPoint(x: (primaryFrame.midX + otherFrame.midX) / 2, y: (primaryFrame.midY + otherFrame.midY) / 2)
+        capture("compact-theme-pair-before-drag", app: app)
+        dragThemeHandle(handles[0], center: center, angle: .pi / 3, radiusScale: 1.25, app: app)
+        let movedPair = handles.prefix(2).compactMap { $0.value as? String }
+        XCTAssertNotEqual(movedPair[0], original[0])
+        XCTAssertNotEqual(movedPair[1], original[1])
+        dragThemeHandle(handles[1], center: center, angle: .pi / 12, app: app)
+        XCTAssertEqual(handles.prefix(2).compactMap { $0.value as? String }, movedPair)
+        capture("compact-theme-pair-after-drag", app: app)
+
+        let primaryBeforeAdd = midpoint(of: handles[0])
+        let add = app.buttons["Add Color"]
+        let viewport = editor.frame.insetBy(dx: 5, dy: 28)
+        for _ in 0..<3 where !viewport.contains(midpoint(of: add)) {
+            let direction = midpoint(of: add).y > viewport.midY ? -1.0 : 1.0
+            editor.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5))
+                .press(
+                    forDuration: 0.1,
+                    thenDragTo: editor.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5 + direction * 0.18)),
+                    withVelocity: .slow, thenHoldForDuration: 0.4)
+        }
+        XCTAssertTrue(viewport.contains(midpoint(of: add)))
+        capture("compact-theme-palette-controls-reached", app: app)
+        add.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(handles[2].waitForExistence(timeout: 6))
+        XCTAssertFalse(add.isEnabled)
+        if UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory {
+            editor.swipeDown(velocity: .slow)
+            let gradientButton = app.buttons["Gradient"]
+            for handle in handles { XCTAssertFalse(gradientButton.frame.intersects(handle.frame)) }
+        }
+        showWheel(app)
+        let primaryAfterAdd = midpoint(of: handles[0])
+        let currentCenter = CGPoint(
+            x: center.x + primaryAfterAdd.x - primaryBeforeAdd.x, y: center.y + primaryAfterAdd.y - primaryBeforeAdd.y)
+        let movedFirst = handles.compactMap { $0.value as? String }
+        dragThemeHandle(handles[1], center: currentCenter, angle: .pi / 9, app: app)
+        let movedSecond = handles.compactMap { $0.value as? String }
+        XCTAssertEqual(movedSecond[0], movedFirst[0])
+        XCTAssertNotEqual(movedSecond[1], movedFirst[1])
+        XCTAssertNotEqual(movedSecond[2], movedFirst[2])
+        dragThemeHandle(handles[2], center: currentCenter, angle: .pi / 12, app: app)
+        let movedThird = handles.compactMap { $0.value as? String }
+        XCTAssertEqual(movedThird[0], movedSecond[0])
+        XCTAssertNotEqual(movedThird[1], movedSecond[1])
+        XCTAssertNotEqual(movedThird[2], movedSecond[2])
+        capture("compact-theme-trio-after-drag", app: app)
+        return movedThird
+    }
+
+    @MainActor
+    private func showWheel(_ app: XCUIApplication) {
+        let editor = app.scrollViews["space-editor-content"]
+        let primary = gradientHandles(app)[0]
+        for _ in 0..<3 where !primary.isHittable { editor.swipeDown(velocity: .slow) }
+        XCTAssertTrue(primary.isHittable)
+    }
+
+    @MainActor
+    private func gradientHandles(_ app: XCUIApplication) -> [XCUIElement] {
+        ["Primary Color", "Complementary Color", "Bottom Color"].map { name in
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+        }
+    }
+
+    @MainActor
+    private func dragThemeHandle(
+        _ handle: XCUIElement, center: CGPoint, angle: CGFloat, radiusScale: CGFloat = 1, app: XCUIApplication
+    ) {
+        XCTAssertTrue(handle.isHittable)
+        let x = (handle.frame.midX - center.x) * radiusScale
+        let y = (handle.frame.midY - center.y) * radiusScale
+        let point = CGPoint(
+            x: center.x + x * cos(angle) - y * sin(angle),
+            y: center.y + x * sin(angle) + y * cos(angle))
+        let window = app.windows.firstMatch
+        let frame = window.frame
+        XCTAssertTrue(frame.insetBy(dx: 3, dy: 3).contains(point))
+        let target = window.coordinate(
+            withNormalizedOffset: CGVector(
+                dx: (point.x - frame.minX) / frame.width, dy: (point.y - frame.minY) / frame.height))
+        handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.12)
+    }
+
+    @MainActor
     func testLightAndDarkChromeWithSystemReduceTransparency() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "This visual check exercises the iPad dock.")
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
