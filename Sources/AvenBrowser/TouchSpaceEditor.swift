@@ -78,6 +78,7 @@
         private enum Section: String, CaseIterable { case identity = "Identity", theme = "Theme" }
 
         @Binding var draft: SpaceEditorDraft
+        let automaticScheme: ColorScheme?
         let defaultOpacity: Double
         let defaultGrain: Double
         let save: () -> Void
@@ -99,6 +100,7 @@
         }
 
         var body: some View {
+            let draftScheme = draft.theme.appearance.colorScheme ?? automaticScheme
             NavigationStack {
                 VStack(spacing: 12) {
                     Picker(
@@ -137,11 +139,11 @@
                     }
                 }
             }
-            .preferredColorScheme(draft.theme.appearance.colorScheme)
+            .preferredColorScheme(draftScheme)
             .tint(
                 .spaceAccent(
                     gradient: draft.theme.gradient, tint: draft.tint,
-                    scheme: draft.theme.appearance.colorScheme ?? colorScheme))
+                    scheme: draftScheme ?? colorScheme))
         }
 
         private var identity: some View {

@@ -25,6 +25,7 @@
         @State private var migrationPresented = false
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @Environment(\.colorScheme) private var systemScheme
+        @State private var windowSceneScheme: ColorScheme?
         @State private var workspacePanel: WorkspacePanel?
         @State private var spaceDraft = SpaceEditorDraft()
         @State private var drag = TouchTabDrag()
@@ -298,11 +299,21 @@
         }
 
         private var browserChrome: some View {
-            browserViewport
+            let browserScheme: ColorScheme? = store.isPrivate ? .dark : activeTheme.appearance.colorScheme
+            return
+                browserViewport
                 .background { browserKeyboardActions }
+                .background {
+                    BrowserWindowAppearance(systemScheme: $windowSceneScheme, browserScheme: browserScheme)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 .focusedSceneValue(\.mobileBrowserMenu, browserMenuContext)
-                .preferredColorScheme(store.isPrivate ? .dark : activeTheme.appearance.colorScheme)
-                .tint(.spaceAccent(gradient: activeTheme.gradient, tint: activeTint, scheme: systemScheme))
+                .tint(
+                    .spaceAccent(
+                        gradient: activeTheme.gradient, tint: activeTint,
+                        scheme: browserScheme ?? windowSceneScheme ?? systemScheme)
+                )
                 .onChange(of: isCompact) { _, compact in
                     if !compact { compactSidebar = false }
                     setBottomChrome(true)
@@ -901,7 +912,7 @@
                     close: { workspacePanel = nil })
             case .editSpace(let id):
                 TouchSpaceEditor(
-                    draft: $spaceDraft,
+                    draft: $spaceDraft, automaticScheme: windowSceneScheme,
                     defaultOpacity: store.workspace.backgroundOpacity ?? Workspace.defaultBackgroundOpacity,
                     defaultGrain: store.workspace.preferences?.grain ?? 0,
                     save: {
@@ -1206,4 +1217,60 @@
         }
     }
 
+    private struct BrowserWindowAppearance: UIViewRepresentable {
+        @Binding var systemScheme: ColorScheme?
+        let browserScheme: ColorScheme?
+
+        func makeUIView(context: Context) -> Observer { Observer() }
+
+        func updateUIView(_ view: Observer, context: Context) {
+            view.systemScheme = $systemScheme
+            view.setBrowserStyle(UIUserInterfaceStyle(browserScheme))
+        }
+
+        final class Observer: UIView {
+            var systemScheme: Binding<ColorScheme?>?
+            private var browserStyle: UIUserInterfaceStyle = .unspecified
+            private weak var scene: UIWindowScene?
+            private var observation: (any UITraitChangeRegistration)?
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                applyBrowserStyle()
+                let nextScene = window?.windowScene
+                guard scene !== nextScene else { return }
+                if let observation { scene?.unregisterForTraitChanges(observation) }
+                scene = nextScene
+                // The browser window can override its appearance while the scene follows the device.
+                observation = nextScene?.registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+                    [weak self] (_: UIWindowScene, _) in
+                    self?.updateScheme()
+                }
+                updateScheme()
+            }
+
+            func setBrowserStyle(_ style: UIUserInterfaceStyle) {
+                guard browserStyle != style else { return }
+                browserStyle = style
+                applyBrowserStyle()
+            }
+
+            private func applyBrowserStyle() {
+                Task { @MainActor [weak self] in
+                    guard let self, let window, window.overrideUserInterfaceStyle != browserStyle else { return }
+                    window.overrideUserInterfaceStyle = browserStyle
+                }
+            }
+
+            private func updateScheme() {
+                Task { @MainActor [weak self] in
+                    guard let self, let systemScheme, let scene,
+                        let current = ColorScheme(scene.traitCollection.userInterfaceStyle),
+                        systemScheme.wrappedValue != current
+                    else { return }
+                    systemScheme.wrappedValue = current
+                }
+            }
+        }
+    }
 #endif
