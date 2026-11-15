@@ -434,6 +434,18 @@ The same selected-row fix passed on a disposable 11-inch iPad Air (M4) on iPadOS
 
 The same device passed the reveal at Accessibility XXXL in a 375 × 615-point window. A preparatory run stopped in system Settings before opening Aven because the Multitasking & Gestures row was outside the current sidebar viewport. The passing run used the Windowed Apps mode already set through Settings. The original Large text size was restored. [Native reveal workflow](../platforms/ios/UITests/WorkspaceParityTests.swift)
 
+### Whole-app review of `814fc22`
+
+The three independent reviewers evaluated the committed iPad keyboard folder flow on 15 November 2026. The UI reviewer rated shipping Magic Keyboard readiness 9.0/10. The raw scores estimate the reviewed inventory.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Raw /10 | Gated /10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.98 | 1.99 | 1.99 | 1.99 | 9.95 | 9.50 |
+| UI | 3.99 | 1.99 | 1.99 | 1.99 | 9.96 | 9.50 |
+| Verification | 3.99 | 1.99 | 1.99 | 1.99 | 9.96 | 9.50 |
+
+The current product was installed and byte-matched on the configured iPhone and iPad simulators. The iPad folder case passed in the combined build. On the same iPad, isolated offscreen-keyboard replays passed with both the combined build and baseline after they used the same live loopback fixture. The initial combined far-row miss remains recorded. Both mobile builds and 336 Swift tests passed. The unchanged signed Mac app freshly passed all 95 Chromium checks, and a separate recording verified its ordinary Space transitions in both directions. The extension popup remains a standalone prototype. Ordinary WebKit-to-browser Tab, reliable Find Escape, resizing while editing, physical keyboard and trackpad, Full Keyboard Access and spoken VoiceOver, signed-device delivery and permissions, actual Password AutoFill and remaining media, extension and developer outcomes keep the gate at 9.50. [Keyboard tests](../platforms/ios/UITests/MobileToolbarKeyboardUITests.swift) · [Workspace acceptance](apple-workspace-acceptance.md)
+
 ### WebKit extension capability and Files prototype
 
 On iPadOS 26.5 a public WebKit extension probe injected a script only at the granted HTTP host in the configured regular profile. The same test left the other host, regular profile and private view unchanged. Removing the grant and unloading the extension blocked fresh documents, while a timer already running in its open document continued from 1 to 15. A separate same-document stylesheet probe applied CSS after a grant and removed that style after revocation or unload. Fresh-page stylesheet timing remains unverified.
