@@ -168,6 +168,12 @@ class Desktop : public content::WebContentsDelegate {
   bool Submit(const GURL& url, bool new_tab);
   void Select(size_t index);
   void SelectSidebarPage(base::WeakPtr<content::WebContents> page);
+  bool CanReorderOrdinarySidebarTab(content::WebContents* page) const;
+  std::u16string ReorderOrdinarySidebarTab(
+      const std::string& space_id,
+      base::WeakPtr<content::WebContents> page,
+      base::WeakPtr<content::WebContents> anchor,
+      bool after);
   std::vector<SpaceDisplay> Spaces() const;
   std::optional<SidebarPreferences> GetSidebarPreferences() const;
   bool SetSidebarVisible(bool visible);

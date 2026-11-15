@@ -274,6 +274,8 @@ class Desktop::SwiftWorkspace {
                                                 "aven_core_workspace_close");
     close_unloaded_pin_ = Symbol<&aven_core_workspace_close_unloaded_pin>(
         library, "aven_core_workspace_close_unloaded_pin");
+    reorder_ordinary_tab_ = Symbol<&aven_core_workspace_reorder_ordinary_tab>(
+        library, "aven_core_workspace_reorder_ordinary_tab");
     dispose_ =
         Symbol<&aven_core_dispose_string>(library, "aven_core_dispose_string");
     visit_workspace_ = Symbol<&aven_core_workspace_visit>(
@@ -648,6 +650,23 @@ class Desktop::SwiftWorkspace {
     return sidebar;
   }
 
+  bool SupportsOrdinaryTabReorder() const { return reorder_ordinary_tab_; }
+
+  std::u16string ReorderOrdinaryTab(const std::string& space_id,
+                                    const std::string& tab_id,
+                                    const std::string& anchor_id,
+                                    bool after) {
+    char* message = nullptr;
+    const auto status =
+        reorder_ordinary_tab_(workspace_, space_id.c_str(), tab_id.c_str(),
+                              anchor_id.c_str(), after, &message);
+    const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
+    if (status == AVEN_WORKSPACE_OK)
+      return {};
+    return error ? base::UTF8ToUTF16(error.get())
+                 : u"Could not reorder the tab.";
+  }
+
   std::pair<std::string, bool> ResolveSpaceShortcut(int kind,
                                                     int ordinal) const {
     if (!resolve_shortcut_)
@@ -820,6 +839,8 @@ class Desktop::SwiftWorkspace {
 
   decltype(&aven_core_workspace_close) close_ = nullptr;
   decltype(&aven_core_workspace_close_unloaded_pin) close_unloaded_pin_ =
+      nullptr;
+  decltype(&aven_core_workspace_reorder_ordinary_tab) reorder_ordinary_tab_ =
       nullptr;
   decltype(&aven_core_dispose_string) dispose_ = nullptr;
   decltype(&aven_core_workspace_visit) visit_workspace_ = nullptr;
@@ -2113,6 +2134,35 @@ void Desktop::Select(size_t index) {
 void Desktop::SelectSidebarPage(base::WeakPtr<content::WebContents> page) {
   if (page && !closing_ && SelectPage(page.get()))
     FocusActive();
+}
+
+bool Desktop::CanReorderOrdinarySidebarTab(content::WebContents* page) const {
+  if (!page || page->GetDelegate() != this || switching_space_ ||
+      retiring_profile_page_ || !CanSwitchSpace() ||
+      !swift_workspace_->SupportsOrdinaryTabReorder()) {
+    return false;
+  }
+  const auto* state = TabState::Get(page);
+  return state && state->space_id == active_space_id_ &&
+         !state->pending_web_navigation && !state->close_committed;
+}
+
+std::u16string Desktop::ReorderOrdinarySidebarTab(
+    const std::string& space_id,
+    base::WeakPtr<content::WebContents> page,
+    base::WeakPtr<content::WebContents> anchor,
+    bool after) {
+  if (space_id.empty() || space_id != active_space_id_ ||
+      page.get() == anchor.get() || !CanReorderOrdinarySidebarTab(page.get()) ||
+      !CanReorderOrdinarySidebarTab(anchor.get())) {
+    return u"The tabs are no longer available for this move.";
+  }
+  auto error = swift_workspace_->ReorderOrdinaryTab(
+      space_id, TabState::Get(page.get())->id, TabState::Get(anchor.get())->id,
+      after);
+  if (error.empty())
+    Update();
+  return error;
 }
 
 void Desktop::CloseSidebarPage(base::WeakPtr<content::WebContents> page) {

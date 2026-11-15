@@ -73,6 +73,7 @@
 #include "ui/views/animation/ink_drop_host.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
+#include "ui/views/context_menu_controller.h"
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/button/menu_button.h"
@@ -133,6 +134,8 @@ enum AppMenuItem {
   kMenuCloseWindow,
   kMenuSpaces,
   kMenuTabs,
+  kMenuMoveTabUp,
+  kMenuMoveTabDown,
   kFirstMenuDestination,
 };
 
@@ -330,6 +333,31 @@ BEGIN_METADATA(Scrim)
 END_METADATA
 
 class LinuxWindow;
+class Surface;
+
+class SidebarTabButton final : public views::MdTextButton {
+  METADATA_HEADER(SidebarTabButton, views::MdTextButton)
+
+ public:
+  SidebarTabButton(Surface& owner, PressedCallback select);
+  void SetReorderAvailable(bool available);
+  bool reorder_available() const { return reorder_available_; }
+
+ private:
+  bool OnMousePressed(const ui::MouseEvent& event) override;
+  bool OnMouseDragged(const ui::MouseEvent& event) override;
+  void OnMouseReleased(const ui::MouseEvent& event) override;
+  void OnMouseCaptureLost() override;
+  gfx::Point PositionInSurface(const ui::MouseEvent& event) const;
+
+  const base::WeakPtr<Surface> owner_;
+  std::optional<gfx::Point> pressed_;
+  bool dragging_ = false;
+  bool reorder_available_ = false;
+};
+
+BEGIN_METADATA(SidebarTabButton)
+END_METADATA
 
 class SidebarDivider final : public views::View {
   METADATA_HEADER(SidebarDivider, views::View)
@@ -415,6 +443,7 @@ END_METADATA
 class Surface final : public views::View,
                       public views::TextfieldController,
                       public ui::SimpleMenuModel::Delegate,
+                      public views::ContextMenuController,
                       private content::WebContentsObserver {
   METADATA_HEADER(Surface, views::View)
 
@@ -435,7 +464,8 @@ class Surface final : public views::View,
   void HideFind();
   void UpdateFindCount(int total, int ordinal, bool final);
   bool HandlePlatformShortcut(int key, bool shift);
-  void CancelSidebarDrag() { divider_->CancelDrag(); }
+  void CancelSidebarDrag();
+  bool CancelTabReorder();
   void TrackSidebarPointer(std::optional<gfx::Point> position,
                            bool real_movement);
   void StopSidebarTracking();
@@ -453,6 +483,7 @@ class Surface final : public views::View,
   bool HandleKeyEvent(views::Textfield*, const ui::KeyEvent&) override;
 
  private:
+  friend class SidebarTabButton;
   void Submit(std::optional<size_t> row, bool provider_only);
   void RefreshCommandRows();
   void UpdatePanes(const SplitGroup* split);
@@ -503,6 +534,7 @@ class Surface final : public views::View,
   void ShowAppMenu(const ui::Event& event);
   void OnAppMenuClosed();
   void ExecuteCommand(int command_id, int event_flags) override;
+  bool IsCommandIdEnabled(int command_id) const override;
   bool IsCommandIdChecked(int command_id) const override;
   bool GetAcceleratorForCommandId(int command_id,
                                   ui::Accelerator* accelerator) const override;
@@ -514,7 +546,7 @@ class Surface final : public views::View,
 
   struct TabRow {
     base::WeakPtr<content::WebContents> page;
-    raw_ptr<views::MdTextButton> select;
+    raw_ptr<SidebarTabButton> select;
     raw_ptr<views::MdTextButton> close;
     std::optional<SidebarPinAction> pin_action = std::nullopt;
     std::string pin_action_space = {};
@@ -525,6 +557,36 @@ class Surface final : public views::View,
     std::vector<TabRow> segments;
     bool folder_tab = false;
   };
+  struct TabDrop {
+    base::WeakPtr<content::WebContents> anchor;
+    bool after;
+    gfx::Rect bounds = {};
+  };
+  struct TabReorderDrag {
+    base::WeakPtr<content::WebContents> source;
+    std::string space_id;
+    gfx::Point start;
+    gfx::Point position;
+    gfx::Rect preview_bounds;
+  };
+  const SidebarRow* ReorderRow(content::WebContents* page) const;
+  const SidebarRow* ReorderRowForView(const views::View* view) const;
+  bool CanInteractWithReorder() const;
+  void BeginTabReorder(const SidebarTabButton& source, gfx::Point start);
+  void TrackTabReorder(gfx::Point point);
+  void DropTabReorder(gfx::Point point);
+  std::optional<TabDrop> ResolveTabDrop(gfx::Point point) const;
+  void LayoutTabReorder();
+  void ShowContextMenuForViewImpl(
+      views::View* source,
+      const gfx::Point& point,
+      ui::mojom::MenuSourceType source_type) override;
+  std::optional<TabDrop> NeighborForReorder(content::WebContents* source,
+                                            bool after) const;
+  void CommitTabReorder(const std::string& space_id,
+                        base::WeakPtr<content::WebContents> source,
+                        TabDrop target,
+                        bool focus_row);
 
   const raw_ref<LinuxWindow> window_;
   raw_ptr<views::View> browsing_;
@@ -542,6 +604,16 @@ class Surface final : public views::View,
   raw_ptr<views::MdTextButton> reload_;
   raw_ptr<views::ScrollView> scroll_;
   raw_ptr<views::View> rows_;
+  raw_ptr<views::View> tab_reorder_layer_;
+  raw_ptr<views::View> tab_reorder_line_;
+  raw_ptr<views::Label> tab_reorder_preview_;
+  raw_ptr<views::Label> tab_reorder_status_;
+  std::string tab_reorder_space_;
+  std::optional<TabReorderDrag> tab_reorder_drag_;
+  base::WeakPtr<content::WebContents> tab_reorder_menu_source_;
+  std::string tab_reorder_menu_space_;
+  ui::SimpleMenuModel tab_reorder_menu_{this};
+  std::unique_ptr<views::MenuRunner> tab_reorder_menu_runner_;
   raw_ptr<EssentialsGrid> essentials_;
   std::vector<base::WeakPtr<content::WebContents>> essential_pages_;
   raw_ptr<views::MdTextButton> pins_header_;
@@ -614,6 +686,73 @@ class Surface final : public views::View,
 BEGIN_METADATA(Surface)
 END_METADATA
 
+SidebarTabButton::SidebarTabButton(Surface& owner, PressedCallback select)
+    : views::MdTextButton(std::move(select), u"New Tab"),
+      owner_(owner.weak_factory_.GetWeakPtr()) {}
+
+void SidebarTabButton::SetReorderAvailable(bool available) {
+  if (available == reorder_available_)
+    return;
+  reorder_available_ = available;
+  set_context_menu_controller(available ? owner_.get() : nullptr);
+  if (!available)
+    pressed_.reset();
+}
+
+gfx::Point SidebarTabButton::PositionInSurface(
+    const ui::MouseEvent& event) const {
+  auto point = event.location();
+  ConvertPointToTarget(this, owner_.get(), &point);
+  return point;
+}
+
+bool SidebarTabButton::OnMousePressed(const ui::MouseEvent& event) {
+  const bool handled = views::MdTextButton::OnMousePressed(event);
+  if (handled && owner_ && reorder_available_ &&
+      event.IsOnlyLeftMouseButton() && owner_->CanInteractWithReorder()) {
+    pressed_ = PositionInSurface(event);
+  }
+  return handled;
+}
+
+bool SidebarTabButton::OnMouseDragged(const ui::MouseEvent& event) {
+  if (!owner_)
+    return views::MdTextButton::OnMouseDragged(event);
+  if (!dragging_ && pressed_) {
+    const auto point = PositionInSurface(event);
+    if (ExceededDragThreshold(point - *pressed_)) {
+      dragging_ = true;
+      views::MdTextButton::OnMouseCaptureLost();
+      owner_->BeginTabReorder(*this, *pressed_);
+    }
+  }
+  if (!dragging_)
+    return views::MdTextButton::OnMouseDragged(event);
+  owner_->TrackTabReorder(PositionInSurface(event));
+  return true;
+}
+
+void SidebarTabButton::OnMouseReleased(const ui::MouseEvent& event) {
+  if (dragging_) {
+    if (event.changed_button_flags() & ui::EF_LEFT_MOUSE_BUTTON) {
+      dragging_ = false;
+      pressed_.reset();
+      if (owner_)
+        owner_->DropTabReorder(PositionInSurface(event));
+    }
+    return;
+  }
+  pressed_.reset();
+  views::MdTextButton::OnMouseReleased(event);
+}
+
+void SidebarTabButton::OnMouseCaptureLost() {
+  if (std::exchange(dragging_, false) && owner_)
+    owner_->CancelTabReorder();
+  pressed_.reset();
+  views::MdTextButton::OnMouseCaptureLost();
+}
+
 class SidebarTargeter final : public aura::WindowTargeter {
  public:
   explicit SidebarTargeter(const Surface& surface) : surface_(surface) {}
@@ -680,8 +819,8 @@ class LinuxWindow final : public Desktop,
     if (!static_cast<ui::EventTarget*>(native)->GetEventTargeter()) {
       sidebar_targeter_ = std::make_unique<aura::ScopedWindowTargeter>(
           native, std::make_unique<SidebarTargeter>(*surface_));
-      native->AddPreTargetHandler(this);
     }
+    native->AddPreTargetHandler(this);
     surface_->UpdateSpaceBackdrop();
     widget_->Show();
     SetChromeBeforeUnloadParentResolver(base::BindRepeating(
@@ -804,8 +943,10 @@ class LinuxWindow final : public Desktop,
   }
 
   bool PrepareSpaceSwitch() override {
-    if (surface_)
+    if (surface_) {
+      surface_->CancelSidebarDrag();
       surface_->DismissPageActions(false);
+    }
     return !surface_ || surface_->CloseSpaceEditor(true);
   }
 
@@ -824,10 +965,9 @@ class LinuxWindow final : public Desktop,
   }
 
   void OnWidgetDestroying(views::Widget* widget) override {
-    if (sidebar_targeter_) {
-      widget->GetNativeWindow()->RemovePreTargetHandler(this);
-      sidebar_targeter_.reset();
-    }
+    widget->GetNativeWindow()->RemovePreTargetHandler(this);
+    sidebar_targeter_.reset();
+    surface_->CancelSidebarDrag();
     surface_->StopSidebarTracking();
     widget->RemoveObserver(this);
     EndCommandBar();
@@ -862,7 +1002,7 @@ class LinuxWindow final : public Desktop,
   }
 
   void OnMouseEvent(ui::MouseEvent* event) override {
-    if (!surface_)
+    if (!surface_ || !sidebar_targeter_)
       return;
     if (event->type() == ui::EventType::kMouseExited) {
       // The same Aura exit also precedes a move between child windows.
@@ -885,6 +1025,14 @@ class LinuxWindow final : public Desktop,
          event->type() == ui::EventType::kMouseEntered) &&
         !(event->flags() & ui::EF_IS_SYNTHESIZED);
     surface_->TrackSidebarPointer(point, real_movement);
+  }
+
+  void OnKeyEvent(ui::KeyEvent* event) override {
+    if (surface_ && event->type() == ui::EventType::kKeyPressed &&
+        event->key_code() == ui::VKEY_ESCAPE && surface_->CancelTabReorder()) {
+      event->SetHandled();
+      event->StopPropagation();
+    }
   }
 
   raw_ptr<Profile> profile_;
@@ -1021,6 +1169,11 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   rows_ = scroll_->SetContents(std::make_unique<views::View>());
   rows_->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical, gfx::Insets(), 2));
+  tab_reorder_status_ =
+      sidebar_->AddChildView(std::make_unique<views::Label>());
+  tab_reorder_status_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  tab_reorder_status_->SetMultiLine(true);
+  tab_reorder_status_->SetVisible(false);
   essentials_ = rows_->AddChildView(std::make_unique<EssentialsGrid>());
   essentials_->GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
   essentials_->GetViewAccessibility().SetName(u"Essentials");
@@ -1125,6 +1278,30 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   }
   find_bar_->SetVisible(false);
   browsing_->ReorderChildView(sidebar_, browsing_->children().size() - 1);
+
+  tab_reorder_layer_ = AddChildView(std::make_unique<views::View>());
+  tab_reorder_layer_->SetPaintToLayer();
+  tab_reorder_layer_->layer()->SetFillsBoundsOpaquely(false);
+  tab_reorder_layer_->layer()->SetMasksToBounds(true);
+  tab_reorder_layer_->GetViewAccessibility().SetIsIgnored(true);
+  tab_reorder_layer_->GetViewAccessibility().SetIsLeaf(true);
+  tab_reorder_layer_->SetCanProcessEventsWithinSubtree(false);
+  tab_reorder_layer_->SetVisible(false);
+  tab_reorder_preview_ =
+      tab_reorder_layer_->AddChildView(std::make_unique<views::Label>());
+  tab_reorder_preview_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  tab_reorder_preview_->SetElideBehavior(gfx::ELIDE_TAIL);
+  tab_reorder_preview_->SetBorder(
+      views::CreateEmptyBorder(gfx::Insets::VH(0, 8)));
+  tab_reorder_preview_->SetSubpixelRenderingEnabled(false);
+  tab_reorder_preview_->SetAutoColorReadabilityEnabled(false);
+  tab_reorder_preview_->SetEnabledColor(ui::kColorSysOnTonalContainer);
+  tab_reorder_preview_->SetBackground(views::CreateRoundedRectBackground(
+      ui::kColorSysTonalContainer, appearance::kTabRowCornerRadius));
+  tab_reorder_line_ =
+      tab_reorder_layer_->AddChildView(std::make_unique<views::View>());
+  tab_reorder_line_->SetBackground(
+      views::CreateSolidBackground(ui::kColorSysPrimary));
 
   // Keep these layered siblings above browsing_'s embedded Aura WebView.
   scrim_ = AddChildView(std::make_unique<Scrim>(
@@ -1279,6 +1456,7 @@ void Surface::ShowAppMenu(const ui::Event& event) {
   if (HasModalOverlay() || (app_menu_runner_ && app_menu_runner_->IsRunning()))
     return;
 
+  CancelTabReorder();
   app_menu_runner_.reset();
   app_menu_model_.Clear();
   menu_spaces_.Clear();
@@ -1351,6 +1529,18 @@ void Surface::OnAppMenuClosed() {
 }
 
 void Surface::ExecuteCommand(int command_id, int event_flags) {
+  if (command_id == kMenuMoveTabUp || command_id == kMenuMoveTabDown) {
+    auto target = NeighborForReorder(tab_reorder_menu_source_.get(),
+                                     command_id == kMenuMoveTabDown);
+    if (target) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&Surface::CommitTabReorder, weak_factory_.GetWeakPtr(),
+                         tab_reorder_menu_space_, tab_reorder_menu_source_,
+                         *target, true));
+    }
+    return;
+  }
   base::RepeatingClosure action;
   if (command_id == kMenuNewTab) {
     action = base::BindRepeating(&Desktop::Run, base::Unretained(&*window_),
@@ -1375,6 +1565,13 @@ void Surface::ExecuteCommand(int command_id, int event_flags) {
             },
             weak_factory_.GetWeakPtr(), std::move(action)));
   }
+}
+
+bool Surface::IsCommandIdEnabled(int command_id) const {
+  return (command_id != kMenuMoveTabUp && command_id != kMenuMoveTabDown) ||
+         NeighborForReorder(tab_reorder_menu_source_.get(),
+                            command_id == kMenuMoveTabDown)
+             .has_value();
 }
 
 bool Surface::IsCommandIdChecked(int command_id) const {
@@ -1557,6 +1754,12 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
           return row.kind == Kind::kTab && row.page.get() == group.anchor;
         });
       });
+  const auto reorder_space = ordered ? sidebar.space_id : std::string();
+  if (tab_reorder_space_ != reorder_space) {
+    CancelTabReorder();
+    tab_reorder_space_ = reorder_space;
+    tab_reorder_status_->SetVisible(false);
+  }
   auto existing = std::move(tab_rows_);
   auto existing_folders = std::move(folder_rows_);
   tab_rows_.clear();
@@ -1595,6 +1798,9 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
       auto* page = pages[index].get();
       const bool pin =
           !group && entry && (entry->kind == Kind::kPin || folder_tab);
+      segment.select->SetReorderAvailable(
+          !group && entry && entry->kind == Kind::kTab &&
+          window_->CanReorderOrdinarySidebarTab(page));
       auto title =
           pin && !entry->title.empty() ? entry->title : page->GetTitle();
       if (title.empty())
@@ -1716,6 +1922,8 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
     auto retired = rows_->RemoveChildViewT(folder.get());
     folder = nullptr;
   }
+  if (tab_reorder_drag_ && !ReorderRow(tab_reorder_drag_->source.get()))
+    CancelTabReorder();
   UpdateSidebarPaint();
   if (restore_sidebar_focus && !focus->GetFocusedView()) {
     if (page_)
@@ -1724,6 +1932,193 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
       address_->RequestFocus();
     else
       empty_->RequestFocus();
+  }
+}
+
+void Surface::CancelSidebarDrag() {
+  divider_->CancelDrag();
+  CancelTabReorder();
+}
+
+const Surface::SidebarRow* Surface::ReorderRow(
+    content::WebContents* page) const {
+  if (!window_->CanReorderOrdinarySidebarTab(page))
+    return nullptr;
+  const auto row =
+      std::ranges::find_if(tab_rows_, [page](const SidebarRow& row) {
+        return row.anchor.get() == page &&
+               row.segments.front().select->reorder_available();
+      });
+  return row == tab_rows_.end() ? nullptr : &*row;
+}
+
+const Surface::SidebarRow* Surface::ReorderRowForView(
+    const views::View* view) const {
+  const auto row =
+      std::ranges::find_if(tab_rows_, [view](const SidebarRow& row) {
+        return row.segments.front().select.get() == view;
+      });
+  return row == tab_rows_.end() ? nullptr : ReorderRow(row->anchor.get());
+}
+
+bool Surface::CanInteractWithReorder() const {
+  return GetWidget() && GetWidget()->IsActive() && store_.sidebar_visible() &&
+         !HasModalOverlay() && !tab_reorder_space_.empty() &&
+         (!app_menu_runner_ || !app_menu_runner_->IsRunning());
+}
+
+void Surface::BeginTabReorder(const SidebarTabButton& source,
+                              gfx::Point start) {
+  if (!CanInteractWithReorder())
+    return;
+  const auto* row = ReorderRowForView(&source);
+  if (!row)
+    return;
+  tab_reorder_drag_ = TabReorderDrag{
+      row->anchor, tab_reorder_space_, start, start,
+      ConvertRectToTarget(&source, this, source.GetLocalBounds())};
+  tab_reorder_preview_->SetText(source.GetText());
+}
+
+void Surface::TrackTabReorder(gfx::Point point) {
+  if (!tab_reorder_drag_)
+    return;
+  if (!CanInteractWithReorder() ||
+      !ReorderRow(tab_reorder_drag_->source.get())) {
+    CancelTabReorder();
+    return;
+  }
+  tab_reorder_drag_->position = point;
+  LayoutTabReorder();
+}
+
+std::optional<Surface::TabDrop> Surface::ResolveTabDrop(
+    gfx::Point point) const {
+  if (!CanInteractWithReorder() || !tab_reorder_drag_ ||
+      !ConvertRectToTarget(rows_, this, scroll_->GetVisibleRect())
+           .Contains(point)) {
+    return std::nullopt;
+  }
+  for (const auto& row : tab_rows_) {
+    if (row.anchor.get() == tab_reorder_drag_->source.get() ||
+        !row.segments.front().select->reorder_available() ||
+        !window_->CanReorderOrdinarySidebarTab(row.anchor.get())) {
+      continue;
+    }
+    const auto bounds =
+        ConvertRectToTarget(row.row, this, row.row->GetLocalBounds());
+    if (bounds.Contains(point))
+      return TabDrop{row.anchor, point.y() >= bounds.CenterPoint().y(), bounds};
+  }
+  return std::nullopt;
+}
+
+void Surface::LayoutTabReorder() {
+  if (!tab_reorder_drag_)
+    return;
+  const auto& drag = *tab_reorder_drag_;
+  const auto viewport =
+      ConvertRectToTarget(rows_, this, scroll_->GetVisibleRect());
+  tab_reorder_layer_->SetBoundsRect(viewport);
+  const bool inside = viewport.Contains(drag.position);
+  tab_reorder_layer_->SetVisible(inside);
+  if (!inside)
+    return;
+  auto preview = drag.preview_bounds;
+  preview.Offset(drag.position - drag.start);
+  preview.AdjustToFit(viewport);
+  preview.Offset(-viewport.OffsetFromOrigin());
+  tab_reorder_preview_->SetBoundsRect(preview);
+  const auto target = ResolveTabDrop(drag.position);
+  tab_reorder_line_->SetVisible(target.has_value());
+  if (target) {
+    const auto& rect = target->bounds;
+    tab_reorder_line_->SetBounds(
+        rect.x() - viewport.x(),
+        (target->after ? rect.bottom() : rect.y()) - viewport.y() - 1,
+        rect.width(), 2);
+  }
+}
+
+bool Surface::CancelTabReorder() {
+  if (!tab_reorder_drag_)
+    return false;
+  tab_reorder_drag_.reset();
+  tab_reorder_layer_->SetVisible(false);
+  return true;
+}
+
+void Surface::DropTabReorder(gfx::Point point) {
+  const auto target = ResolveTabDrop(point);
+  auto drag = std::exchange(tab_reorder_drag_, std::nullopt);
+  tab_reorder_layer_->SetVisible(false);
+  if (drag && target) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&Surface::CommitTabReorder, weak_factory_.GetWeakPtr(),
+                       std::move(drag->space_id), drag->source, *target,
+                       false));
+  }
+}
+
+std::optional<Surface::TabDrop> Surface::NeighborForReorder(
+    content::WebContents* source,
+    bool after) const {
+  const auto* row = ReorderRow(source);
+  if (!row)
+    return std::nullopt;
+  const auto index = row - tab_rows_.data() + (after ? 1 : -1);
+  if (index < 0 || static_cast<size_t>(index) >= tab_rows_.size())
+    return std::nullopt;
+  const auto* target = ReorderRow(tab_rows_[index].anchor.get());
+  if (!target)
+    return std::nullopt;
+  return TabDrop{target->anchor, after};
+}
+
+void Surface::ShowContextMenuForViewImpl(
+    views::View* source,
+    const gfx::Point& point,
+    ui::mojom::MenuSourceType source_type) {
+  if (!CanInteractWithReorder() ||
+      (tab_reorder_menu_runner_ && tab_reorder_menu_runner_->IsRunning())) {
+    return;
+  }
+  const auto* row = ReorderRowForView(source);
+  if (!row)
+    return;
+  CancelTabReorder();
+  tab_reorder_menu_source_ = row->anchor;
+  tab_reorder_menu_space_ = tab_reorder_space_;
+  tab_reorder_menu_runner_.reset();
+  tab_reorder_menu_.Clear();
+  tab_reorder_menu_.AddItem(kMenuMoveTabUp, u"Move Up");
+  tab_reorder_menu_.AddItem(kMenuMoveTabDown, u"Move Down");
+  tab_reorder_menu_runner_ = std::make_unique<views::MenuRunner>(
+      &tab_reorder_menu_, views::MenuRunner::CONTEXT_MENU);
+  tab_reorder_menu_runner_->RunMenuAt(
+      GetWidget(), nullptr, gfx::Rect(point, gfx::Size(1, 1)),
+      views::MenuAnchorPosition::kTopLeft, source_type);
+}
+
+void Surface::CommitTabReorder(const std::string& space_id,
+                               base::WeakPtr<content::WebContents> source,
+                               TabDrop target,
+                               bool focus_row) {
+  if (!CanInteractWithReorder() || space_id != tab_reorder_space_ ||
+      !ReorderRow(source.get()) || !ReorderRow(target.anchor.get())) {
+    return;
+  }
+  const auto error = window_->ReorderOrdinarySidebarTab(
+      space_id, source, target.anchor, target.after);
+  tab_reorder_status_->SetText(error);
+  tab_reorder_status_->SetVisible(!error.empty());
+  if (!error.empty())
+    tab_reorder_status_->GetViewAccessibility().AnnouncePolitely(error);
+  InvalidateLayout();
+  if (focus_row) {
+    if (const auto* row = ReorderRow(source.get()))
+      row->segments.front().select->RequestFocus();
   }
 }
 
@@ -1916,10 +2311,10 @@ Surface::SidebarRow Surface::CreateSidebarRow(
       segment_layout->set_cross_axis_alignment(
           views::BoxLayout::CrossAxisAlignment::kStretch);
     }
-    auto* select = parent->AddChildView(std::make_unique<views::MdTextButton>(
+    auto* select = parent->AddChildView(std::make_unique<SidebarTabButton>(
+        *this,
         base::BindRepeating(&Desktop::SelectSidebarPage,
-                            base::Unretained(&*window_), page->GetWeakPtr()),
-        u"New Tab"));
+                            base::Unretained(&*window_), page->GetWeakPtr())));
     select->SetHorizontalAlignment(gfx::ALIGN_LEFT);
     select->SetElideBehavior(gfx::ELIDE_TAIL);
     select->SetCornerRadius(group ? 7 : appearance::kTabRowCornerRadius);
@@ -2043,8 +2438,15 @@ void Surface::Layout(PassKey) {
   edit_space_button_->SetBounds(6 + controls - edit_width,
                                 body_height - footer_height, edit_width,
                                 appearance::kTabRowHeight);
-  scroll_->SetBounds(6, top, controls,
-                     std::max(0, body_height - top - 12 - footer_height));
+  const int status_height =
+      tab_reorder_status_->GetVisible()
+          ? tab_reorder_status_->GetHeightForWidth(controls) + 6
+          : 0;
+  tab_reorder_status_->SetBounds(6, body_height - footer_height - status_height,
+                                 controls, status_height);
+  scroll_->SetBounds(
+      6, top, controls,
+      std::max(0, body_height - top - 12 - footer_height - status_height));
   const gfx::Rect board(page_start, kTitleHeight, page_width, body_height);
   const auto frames = split_layout_ ? SplitFrames(board, *split_layout_)
                                     : std::vector<gfx::Rect>{board};
@@ -2122,6 +2524,7 @@ void Surface::Layout(PassKey) {
                              std::max(0, panel_width - 16),
                              std::max(0, result_height - 16));
   LayoutSuperclass<views::View>(this);
+  LayoutTabReorder();
   if (ranked_command_ && command_selection_ &&
       *command_selection_ < command_buttons_.size())
     command_buttons_[*command_selection_]->ScrollViewToVisible();
@@ -2812,6 +3215,11 @@ void Surface::RefreshCommandRows() {
 }
 
 bool Surface::AcceleratorPressed(const ui::Accelerator& accelerator) {
+  if (tab_reorder_drag_) {
+    CancelTabReorder();
+    if (accelerator.key_code() == ui::VKEY_ESCAPE)
+      return true;
+  }
   if (page_action_target_) {
     if (accelerator.key_code() == ui::VKEY_F12) {
       OpenInspector();
