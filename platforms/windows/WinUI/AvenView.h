@@ -517,6 +517,16 @@ class AvenView {
 
   void SetDownloadLibraryAvailable(bool available) {
     downloads_.SetLibraryAvailable(available);
+    library_.SetDownloadsAvailable(available);
+  }
+
+  void BindLibraryRail(void* context, LibrarySectionCallback action) {
+    library_.BindRail(context, action);
+  }
+
+  void SelectLibrarySection(LibrarySection section, const wchar_t* query) {
+    library_.SelectSection(section, query);
+    LayoutPage();
   }
 
   void BindReopenArchive(void* context,

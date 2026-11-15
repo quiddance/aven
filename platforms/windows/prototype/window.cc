@@ -150,6 +150,7 @@ class BrowserApartment {
 struct PendingArchive {
   std::string id, profile, source, space;
   bool library;
+  uint64_t presentation = 0;
 };
 #endif
 
@@ -350,6 +351,12 @@ class BrowserShell : public CefClient,
         static_cast<BrowserShell*>(context)->RunArchive(action, value);
       });
     }
+    if (window_ && library_rail_api_) {
+      library_rail_api_->bind(
+          this, [](void* context, aven::LibrarySection section) {
+            static_cast<BrowserShell*>(context)->SelectLibrarySection(section);
+          });
+    }
     if (window_ && archive_api_ && reopen_archive_api_) {
       reopen_archive_api_->bind(
           this,
@@ -413,6 +420,13 @@ class BrowserShell : public CefClient,
     update_download_library_reveal_ = reveal;
     update_download_library_grouped_ = grouped;
   }
+
+  void SetLibraryRailApi(const aven::LibraryRailApi* api) {
+    if (archive_api_ && download_library_api_ && api && api->bind &&
+        api->select && api->close) {
+      library_rail_api_ = api;
+    }
+  }
 #endif
 
   void StartBrowsing() {
@@ -434,7 +448,7 @@ class BrowserShell : public CefClient,
       shell->pumping_ = false;
 #if defined(AVEN_CORE_BRIDGE)
       shell->ObserveRecentModifiers();
-      shell->UpdateDownloadLibrary();
+      shell->UpdateLibrary();
       if (shell->pending_archive_ && !shell->pending_archive_->library &&
           !shell->ArchiveRestoreCurrent(*shell->pending_archive_))
         shell->CancelDirectArchiveRestore();
@@ -2333,6 +2347,8 @@ class BrowserShell : public CefClient,
               *pending, L"Could not open this profile's browser storage.");
         } else if (!pending->library) {
           CancelDirectArchiveRestore();
+        } else if (library_rail_api_) {
+          ShowArchive();
         }
         return;
       }
@@ -2909,11 +2925,20 @@ class BrowserShell : public CefClient,
     if (!archive_api_ || !window_ || !initialized_)
       return;
     switch (action) {
-      case aven::ArchiveAction::kOpen:
+      case aven::ArchiveAction::kOpen: {
         if (window_close_browser_ || pending_unload_browser_ || LibraryOpen() ||
             !quick_view_.id.empty() || recent_tabs_ ||
             store_.command_bar_presented()) {
           return;
+        }
+        if (library_rail_api_) {
+          if (!OwnsRecentForeground())
+            return;
+          auto source = CaptureLibrarySource();
+          if (!source)
+            return;
+          library_source_ = std::move(source);
+          archive_presentation_ = ++download_library_serial_;
         }
         pending_recent_selection_.reset();
         CancelDirectArchiveRestore();
@@ -2921,23 +2946,25 @@ class BrowserShell : public CefClient,
         archive_open_ = true;
         SetSourceInputEnabled(false);
         if (!archive_api_->open()) {
-          archive_open_ = false;
+          LeaveArchive();
+          library_source_.reset();
           SetSourceInputEnabled(true);
           return;
         }
         DismissFind(false);
         ShowArchive();
         break;
+      }
       case aven::ArchiveAction::kClose:
-        if (archive_open_ && !window_close_browser_) {
-          CloseArchive();
-          if (OwnsRecentForeground())
-            FocusPage();
-        }
+        if (archive_open_ && !window_close_browser_)
+          CloseLibrary(true);
         break;
       case aven::ArchiveAction::kSearch:
-        if (archive_open_) {
-          archive_query_ = CefString(text).ToString();
+        if (archive_open_ && (!library_rail_api_ || LibrarySourceCurrent())) {
+          auto query = CefString(text).ToString();
+          if (query == archive_query_)
+            return;
+          archive_query_ = std::move(query);
           ShowArchive(pending_archive_ ? L"Opening the original profile…"
                                        : L"");
         }
@@ -2950,20 +2977,22 @@ class BrowserShell : public CefClient,
                           {},
                           selected_workspace_tab_,
                           {},
-                          true});
+                          true,
+                          archive_presentation_});
         }
         break;
     }
   }
 
-  void CloseArchive() {
+  void LeaveArchive() {
     pending_archive_.reset();
     archive_open_ = false;
-    SetSourceInputEnabled(true);
-    archive_api_->close();
+    archive_query_.clear();
+    archive_presentation_ = 0;
+    archive_refresh_pending_ = false;
   }
 
-  struct DownloadLibrarySource {
+  struct LibrarySource {
     HWND owner, renderer;
     int browser;
     uint64_t document;
@@ -2976,7 +3005,6 @@ class BrowserShell : public CefClient,
       uint64_t token;
     };
 
-    DownloadLibrarySource source;
     uint64_t presentation;
     std::string search;
     std::optional<aven::windows::DownloadHistoryQuery> request;
@@ -2999,7 +3027,22 @@ class BrowserShell : public CefClient,
            !download_profile_.empty();
   }
 
-  bool SameDownloadLibrarySource(const DownloadLibrarySource& source) {
+  std::optional<LibrarySource> CaptureLibrarySource() {
+    const auto current = Current();
+    const auto* tab = current ? Find(current) : nullptr;
+    const auto renderer =
+        current ? current->GetHost()->GetWindowHandle() : nullptr;
+    if (current && (!tab || !renderer || GetParent(renderer) != window_))
+      return std::nullopt;
+    return LibrarySource{window_,
+                         renderer,
+                         current ? current->GetIdentifier() : 0,
+                         tab ? tab->document_generation : 0,
+                         selected_workspace_tab_,
+                         download_profile_};
+  }
+
+  bool SameLibrarySource(const LibrarySource& source) {
     if (!window_ || source.owner != window_ ||
         source.profile != download_profile_ ||
         source.tab != selected_workspace_tab_) {
@@ -3015,13 +3058,58 @@ class BrowserShell : public CefClient,
            GetParent(source.renderer) == window_;
   }
 
+  bool LibrarySourceCurrent() {
+    return library_source_ && SameLibrarySource(*library_source_);
+  }
+
+  void SelectLibrarySection(aven::LibrarySection section) {
+    if (!library_rail_api_ || !LibraryOpen() || !LibrarySourceCurrent() ||
+        GetForegroundWindow() != window_ || primary_parked_ || close_pending_ ||
+        window_close_browser_ || pending_unload_browser_ ||
+        archive_preparing_page_ || archive_staged_browser_ ||
+        archive_waiting_to_quit_) {
+      return;
+    }
+    auto query = std::wstring();
+    switch (section) {
+      case aven::LibrarySection::kDownloads:
+        if (!archive_open_ || !download_library_ready_ ||
+            library_source_->profile.empty()) {
+          return;
+        }
+        LeaveArchive();
+        download_library_ = DownloadLibraryState{++download_library_serial_,
+                                                 library_download_search_};
+        query = CefString(library_download_search_).ToWString();
+        break;
+      case aven::LibrarySection::kArchive:
+        if (!download_library_)
+          return;
+        library_download_search_ = std::move(download_library_->search);
+        LeaveDownloads();
+        archive_open_ = true;
+        archive_presentation_ = ++download_library_serial_;
+        break;
+      default:
+        return;
+    }
+    library_rail_api_->select(section, query.c_str());
+    if (!LibrarySourceCurrent() || GetForegroundWindow() != window_) {
+      CloseLibrary(false);
+    } else if (download_library_) {
+      RequestDownloadHistory();
+    } else {
+      ShowArchive();
+    }
+  }
+
   bool CanRevealDownload() {
     return (update_download_library_grouped_ ||
             update_download_library_reveal_) &&
            download_library_ && window_ && GetForegroundWindow() == window_ &&
            !primary_parked_ && !window_close_browser_ &&
            !pending_unload_browser_ && !download_library_->request &&
-           SameDownloadLibrarySource(download_library_->source);
+           LibrarySourceCurrent();
   }
 
   bool RevealDownload(const wchar_t* value) {
@@ -3039,7 +3127,7 @@ class BrowserShell : public CefClient,
     using Row = DownloadLibraryState::Row;
     const auto row = std::ranges::find(library.rows, token, &Row::token);
     if (row == library.rows.end() ||
-        !download_repository_->ReadReveal({token, library.source.profile,
+        !download_repository_->ReadReveal({token, library_source_->profile,
                                            row->download.guid,
                                            row->download.name})) {
       return false;
@@ -3053,34 +3141,22 @@ class BrowserShell : public CefClient,
                           const wchar_t* value) {
     switch (action) {
       case aven::DownloadLibraryAction::kPrepare: {
-        download_library_source_.reset();
+        prepared_download_source_.reset();
         if (!CanOpenDownloadLibrary())
           return false;
-        const auto current = Current();
-        const auto* tab = current ? Find(current) : nullptr;
-        const auto renderer =
-            current ? current->GetHost()->GetWindowHandle() : nullptr;
-        if (current && (!tab || !renderer || GetParent(renderer) != window_))
-          return false;
-        download_library_source_ =
-            DownloadLibrarySource{window_,
-                                  renderer,
-                                  current ? current->GetIdentifier() : 0,
-                                  tab ? tab->document_generation : 0,
-                                  selected_workspace_tab_,
-                                  download_profile_};
-        return true;
+        prepared_download_source_ = CaptureLibrarySource();
+        return prepared_download_source_.has_value();
       }
       case aven::DownloadLibraryAction::kOpen: {
-        auto source = std::exchange(download_library_source_, std::nullopt);
-        if (!source || !CanOpenDownloadLibrary() ||
-            !SameDownloadLibrarySource(*source))
+        auto source = std::exchange(prepared_download_source_, std::nullopt);
+        if (!source || !CanOpenDownloadLibrary() || !SameLibrarySource(*source))
           return false;
-        download_library_ = DownloadLibraryState{std::move(*source),
-                                                 ++download_library_serial_};
+        library_source_ = std::move(source);
+        download_library_ = DownloadLibraryState{++download_library_serial_};
         SetSourceInputEnabled(false);
         if (!download_library_api_->open()) {
           download_library_.reset();
+          library_source_.reset();
           SetSourceInputEnabled(true);
           return false;
         }
@@ -3090,14 +3166,14 @@ class BrowserShell : public CefClient,
       }
       case aven::DownloadLibraryAction::kClose:
         if (download_library_)
-          CloseDownloadLibrary(true);
+          CloseLibrary(true);
         return true;
       case aven::DownloadLibraryAction::kReveal:
         return RevealDownload(value);
       case aven::DownloadLibraryAction::kSearch:
       case aven::DownloadLibraryAction::kMore:
         if (!download_library_ || !OwnsRecentForeground() ||
-            !SameDownloadLibrarySource(download_library_->source)) {
+            !LibrarySourceCurrent()) {
           return false;
         }
         if (action == aven::DownloadLibraryAction::kSearch) {
@@ -3128,7 +3204,7 @@ class BrowserShell : public CefClient,
     }
     aven::windows::DownloadHistoryQuery query{
         library.presentation, ++download_library_serial_,
-        library.source.profile, library.search, library.next};
+        library_source_->profile, library.search, library.next};
     if (download_repository_->ReadHistory(query)) {
       library.request = std::move(query);
       ShowDownloadLibrary(L"Loading downloads…");
@@ -3137,7 +3213,20 @@ class BrowserShell : public CefClient,
     }
   }
 
-  void UpdateDownloadLibrary() {
+  void UpdateLibrary() {
+    if (library_source_ && !LibrarySourceCurrent()) {
+      CloseLibrary(false);
+    }
+    if (library_source_ && GetForegroundWindow() && !OwnsRecentForeground()) {
+      if (download_library_) {
+        CloseLibrary(false);
+      } else if (pending_archive_ && pending_archive_->library) {
+        pending_archive_.reset();
+        archive_refresh_pending_ = true;
+      }
+    }
+    if (archive_refresh_pending_ && GetForegroundWindow() == window_)
+      ShowArchive();
     if (!window_ || !download_library_api_ || !download_repository_)
       return;
     if (!download_library_ready_ && download_repository_->HistoryAvailable()) {
@@ -3146,11 +3235,6 @@ class BrowserShell : public CefClient,
     }
     if (!download_library_)
       return;
-    if (!SameDownloadLibrarySource(download_library_->source) ||
-        (GetForegroundWindow() && !OwnsRecentForeground())) {
-      CloseDownloadLibrary(false);
-      return;
-    }
     if (!OwnsRecentForeground())
       return;
     UpdateDownloadReveal();
@@ -3183,7 +3267,7 @@ class BrowserShell : public CefClient,
     if (!result || download_library_->reveal != result->token)
       return;
     if (!CanRevealDownload()) {
-      CloseDownloadLibrary(false);
+      CloseLibrary(false);
       return;
     }
     auto& library = *download_library_;
@@ -3253,21 +3337,50 @@ class BrowserShell : public CefClient,
     }
   }
 
-  void CloseDownloadLibrary(bool restore_focus) {
-    const auto library = std::exchange(download_library_, std::nullopt);
+  void LeaveDownloads() {
+    download_library_.reset();
     download_repository_->CancelHistory();
     download_repository_->CancelReveal();
-    const bool restore = restore_focus && GetForegroundWindow() == window_ &&
-                         SameDownloadLibrarySource(library->source);
+  }
+
+  void CloseLibrary(bool restore_focus) {
+    const bool downloads = download_library_.has_value();
+    if (!downloads && !archive_open_)
+      return;
+    const auto source = std::exchange(library_source_, std::nullopt);
+    const bool restore = restore_focus && source &&
+                         GetForegroundWindow() == window_ &&
+                         SameLibrarySource(*source);
+    if (downloads)
+      LeaveDownloads();
+    else
+      LeaveArchive();
+    library_download_search_.clear();
     SetSourceInputEnabled(true);
-    download_library_api_->close(restore && !library->source.browser);
-    if (restore && library->source.browser)
+    if (library_rail_api_)
+      library_rail_api_->close(restore && !source->browser);
+    else if (downloads)
+      download_library_api_->close(restore && !source->browser);
+    else
+      archive_api_->close();
+    if ((restore && source->browser) ||
+        (!source && restore_focus && OwnsRecentForeground())) {
       FocusPage();
+    }
   }
 
   void ShowArchive(const wchar_t* message = L"") {
     if (!archive_open_)
       return;
+    if (library_rail_api_) {
+      if (!LibrarySourceCurrent())
+        return;
+      if (!OwnsRecentForeground()) {
+        archive_refresh_pending_ = true;
+        return;
+      }
+    }
+    archive_refresh_pending_ = false;
     const auto rows = workspace_.archive_rows(archive_query_);
     struct Text {
       std::wstring id, title, origin, date;
@@ -3320,14 +3433,17 @@ class BrowserShell : public CefClient,
                     false});
   }
 
-  bool ArchiveRestoreCurrent(const PendingArchive& request) const {
+  bool ArchiveRestoreCurrent(const PendingArchive& request) {
     if (!window_ || close_pending_ || pending_unload_browser_ ||
         window_close_browser_ || archive_waiting_to_quit_ ||
         request.source != selected_workspace_tab_)
       return false;
-    return request.library ? archive_open_
-                           : CanReopenArchive() &&
-                                 request.space == SelectedArchiveSourceSpace();
+    if (request.library) {
+      return archive_open_ && request.presentation == archive_presentation_ &&
+             (!library_rail_api_ ||
+              (LibrarySourceCurrent() && GetForegroundWindow() == window_));
+    }
+    return CanReopenArchive() && request.space == SelectedArchiveSourceSpace();
   }
 
   void ReportArchiveRestore(const PendingArchive& request,
@@ -3397,7 +3513,8 @@ class BrowserShell : public CefClient,
     const auto confirmed = workspace_.PrepareArchiveRestore(request.id);
     const auto result =
         confirmed && confirmed.url == plan.url &&
-                confirmed.profile_id == *actual
+                confirmed.profile_id == *actual &&
+                ArchiveRestoreCurrent(request)
             ? workspace_.RestoreArchivedTab(request.id, *actual)
             : aven::desktop::WorkspaceResult{
                   {}, {}, aven::desktop::WorkspaceStatus::kInvalid};
@@ -3417,7 +3534,7 @@ class BrowserShell : public CefClient,
     RestoreSelection(false);
     frame->LoadURL(url);
     if (request.library) {
-      CloseArchive();
+      CloseLibrary(false);
     } else {
       CancelDirectArchiveRestore();
     }
@@ -4575,7 +4692,7 @@ class BrowserShell : public CefClient,
     if (download_library_) {
       if (action != Action::kCloseWindow)
         return;
-      CloseDownloadLibrary(false);
+      CloseLibrary(false);
     }
     if (archive_open_) {
       if (action != Action::kCloseWindow)
@@ -4737,9 +4854,13 @@ class BrowserShell : public CefClient,
   const aven::DownloadLibraryApi* download_library_api_ = nullptr;
   aven::UpdateDownloadLibraryReveal update_download_library_reveal_ = nullptr;
   aven::UpdateDownloadLibraryGrouped update_download_library_grouped_ = nullptr;
-  std::optional<DownloadLibrarySource> download_library_source_;
+  const aven::LibraryRailApi* library_rail_api_ = nullptr;
+  std::optional<LibrarySource> prepared_download_source_;
+  std::optional<LibrarySource> library_source_;
+  std::string library_download_search_;
   std::optional<DownloadLibraryState> download_library_;
   uint64_t download_library_serial_ = 0;
+  uint64_t archive_presentation_ = 0;
   bool download_library_ready_ = false;
   std::map<DownloadKey, NativeDownload> downloads_;
   std::string download_profile_;
@@ -4792,6 +4913,7 @@ class BrowserShell : public CefClient,
   std::optional<PendingArchive> pending_archive_;
   std::string archive_query_;
   bool archive_open_ = false;
+  bool archive_refresh_pending_ = false;
   bool archive_preparing_page_ = false;
   bool archive_waiting_to_quit_ = false;
   int archive_staged_browser_ = 0;
@@ -5022,6 +5144,10 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
               winui, aven::kUpdateDownloadLibraryGroupedSymbol)));
     }
   }
+  const auto get_library_rail = reinterpret_cast<aven::GetLibraryRailApi>(
+      GetProcAddress(winui, aven::kGetLibraryRailApiSymbol));
+  if (get_library_rail)
+    shell->SetLibraryRailApi(get_library_rail());
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif

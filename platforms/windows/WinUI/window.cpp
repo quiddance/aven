@@ -625,6 +625,21 @@ class AvenWindow {
       view_->SetDownloadLibraryAvailable(available);
   }
 
+  void BindLibraryRail(void* context, LibrarySectionCallback action) {
+    if (view_)
+      view_->BindLibraryRail(context, action);
+  }
+
+  void SelectLibrarySection(LibrarySection section, const wchar_t* query) {
+    if (view_)
+      view_->SelectLibrarySection(section, query);
+  }
+
+  void CloseLibrary(bool focus_empty) {
+    if (view_)
+      view_->CloseLibrary(focus_empty);
+  }
+
   bool OpenDownloadLibrary() {
     return Windowed() && hwnd_ && view_ && !settings_.open() &&
            view_->OpenDownloadLibrary();
@@ -2194,6 +2209,21 @@ const DownloadLibraryApi download_library_api = {
     },
 };
 
+const LibraryRailApi library_rail_api = {
+    [](void* context, LibrarySectionCallback action) {
+      if (window)
+        window->BindLibraryRail(context, action);
+    },
+    [](LibrarySection section, const wchar_t* query) {
+      if (window)
+        window->SelectLibrarySection(section, query);
+    },
+    [](bool focus_empty) {
+      if (window)
+        window->CloseLibrary(focus_empty);
+    },
+};
+
 const ReopenArchiveApi reopen_archive_api = {
     [](void* context, void (*reopen)(void*), bool (*available)(void*)) {
       if (window && launch)
@@ -2342,6 +2372,11 @@ extern "C" __declspec(dllexport) const aven::ArchiveApi* AvenGetArchiveApi() {
 extern "C" __declspec(dllexport) const aven::DownloadLibraryApi*
 AvenGetDownloadLibraryApi1() {
   return &aven::download_library_api;
+}
+
+extern "C" __declspec(dllexport) const aven::LibraryRailApi*
+AvenGetLibraryRailApi1() {
+  return &aven::library_rail_api;
 }
 
 extern "C" __declspec(dllexport) void AvenUpdateDownloadLibraryReveal1(

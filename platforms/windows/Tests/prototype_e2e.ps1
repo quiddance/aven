@@ -16,6 +16,8 @@ param(
     [switch]$TestDownloadLibrary,
     [switch]$TestDownloadLibraryReveal,
     [switch]$TestDownloadLibraryGrouping,
+    [switch]$TestLibraryRail,
+    [switch]$TestSingleLibrarySection,
     [switch]$TestAbsentDownloadRepository,
     [switch]$SplitOnly,
     [switch]$OverlayMotionOnly,
@@ -74,6 +76,8 @@ $report = [ordered]@{
     download_library_enabled = $TestDownloadLibrary.IsPresent
     download_library_reveal_enabled = $TestDownloadLibraryReveal.IsPresent
     download_library_grouping_enabled = $TestDownloadLibraryGrouping.IsPresent
+    library_rail_enabled = $TestLibraryRail.IsPresent
+    single_library_section_expected = $TestSingleLibrarySection.IsPresent
     absent_download_repository = $TestAbsentDownloadRepository.IsPresent
     split_enabled = $SplitOnly.IsPresent
     overlay_motion_diagnostic = $OverlayMotionOnly.IsPresent
@@ -124,6 +128,7 @@ public sealed class AvenTestDesktop : IDisposable {
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, IntPtr value);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumWindow callback, IntPtr value);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
@@ -444,6 +449,19 @@ public sealed class AvenTestDesktop : IDisposable {
             return true;
         }, IntPtr.Zero);
         return children.ToArray();
+    }
+
+    public static IntPtr VisibleChromiumRoot(IntPtr parent) {
+        foreach (var child in VisibleChromiumChildren(parent)) {
+            for (var root = child; root != IntPtr.Zero && root != parent; root = GetParent(root))
+                if (GetParent(root) == parent) return root;
+        }
+        return IntPtr.Zero;
+    }
+
+    public static bool MountedChromiumRoot(IntPtr parent, IntPtr child, bool suspended) {
+        return child != IntPtr.Zero && GetParent(child) == parent &&
+            IsWindowEnabled(child) == !suspended && (!suspended || !IsWindowVisible(child));
     }
 
     public static string[] ChromiumGeometry(IntPtr parent) {
@@ -1160,6 +1178,9 @@ public sealed class AvenTestDesktop : IDisposable {
     if ($TestDownloadLibraryGrouping -and (!$TestDownloadLibrary -or $TestDownloadLibraryReveal)) {
         throw 'Downloads grouping requires TestDownloadLibrary and runs independently of the full Explorer fixture.'
     }
+    if ($TestLibraryRail -and !$TestDownloadLibraryReveal) {
+        throw 'Library rail continuity requires the real Downloads and Explorer fixture.'
+    }
     if ($DownloadCaptureProbe) {
         if (!$DownloadsOnly) { throw 'The repository probe requires DownloadsOnly.' }
         $DownloadCaptureProbe = (Resolve-Path -LiteralPath $DownloadCaptureProbe).Path
@@ -1182,6 +1203,21 @@ public sealed class AvenTestDesktop : IDisposable {
                    selectedTabID = $workTab
                    tabs = @(@{ id = $workTab; url = "$origin$workPage"; title = 'First fixture'; pinned = $false }) })
             selectedSpaceID = $personalSpace
+        }
+        if ($TestLibraryRail) {
+            $archiveRecord = 'D1000000-0000-0000-0000-000000000007'
+            $archivedTab = 'D1000000-0000-0000-0000-000000000008'
+            $blockedArchive = 'D1000000-0000-0000-0000-000000000009'
+            $archivePath = '/archive-seed?archivemark=work'
+            $seed.sidebarPosition = 'right'
+            $seed.websiteProfiles = @{ localhost = $work }
+            $seed.archivedTabs = @(
+                @{ id = $archiveRecord; closedAt = 12; spaceID = $workSpace; profileID = $work
+                   tab = @{ id = $archivedTab; url = "$origin$archivePath"; title = 'Archived Work fixture'; pinned = $false } },
+                @{ id = $blockedArchive; closedAt = 23; spaceID = $personalSpace; profileID = $personal
+                   tab = @{ id = 'D1000000-0000-0000-0000-00000000000A'; url = "http://localhost:$($fixture.Port)/archive-denied"
+                            title = 'Unavailable fixture'; pinned = $false } }
+            )
         }
         New-Item -ItemType Directory -Path $profile | Out-Null
         [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
@@ -1943,6 +1979,17 @@ public sealed class AvenTestDesktop : IDisposable {
         if ($sourceRequests -ne 1) { throw 'Expected exactly one original page request.' }
         $before = [IO.File]::ReadAllText($path)
         $search = Open-Archive
+        if ($TestAbsentDownloadRepository -or $TestSingleLibrarySection) {
+            $section = Find-AvenElement 'Archived Tabs' $button
+            if (!$section -or $section.Current.ItemStatus -cne 'Selected' -or
+                (Find-AvenElement 'Downloads' $button)) {
+                throw 'The Archive showed a second section in single-section mode.'
+            }
+            if ($TestAbsentDownloadRepository -and (Test-Path -LiteralPath (Join-Path $profile 'DownloadIndex'))) {
+                throw 'The absent download repository created a durable index.'
+            }
+            $report.checks.Add('Archive remained functional as the only Library section.')
+        }
         if (!$ArchiveAutomationOnly) {
             Wait-For 'Archive search takes keyboard focus' {
                 $search.Current.HasKeyboardFocus
@@ -3690,6 +3737,46 @@ public sealed class AvenTestDesktop : IDisposable {
                     throw 'The original Chromium page remained visible or exposed to accessibility.'
                 }
             }
+            function Wait-LibrarySection([string]$Name) {
+                $other = if ($Name -eq 'Downloads') { 'Archived Tabs' } else { 'Downloads' }
+                Wait-For "$Name rail selection and exact search focus" {
+                    $edit = [Windows.Automation.ControlType]::Edit
+                    $button = [Windows.Automation.ControlType]::Button
+                    $selected = Find-AvenElement $Name $button
+                    $unselected = Find-AvenElement $other $button
+                    $search = Find-AvenElement "Search $Name" $edit
+                    if ($selected -and $unselected -and $search -and $search.Current.HasKeyboardFocus -and
+                        $selected.Current.ItemStatus -ceq 'Selected' -and $unselected.Current.ItemStatus -cne 'Selected' -and
+                        !(Find-AvenElement "Search $other" $edit)) { $search }
+                }
+            }
+            function Switch-LibrarySection([string]$Name, [IntPtr]$Renderer, [bool]$Pointer = $false) {
+                $control = Wait-For "$Name rail button" {
+                    Find-AvenElement $Name ([Windows.Automation.ControlType]::Button)
+                }
+                if ($control.Current.ItemStatus -ceq 'Selected' -or ![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) {
+                    throw 'A real rail switch requires an inactive button in the exact foreground Library.'
+                }
+                if ($Pointer) {
+                    Click-Element $control
+                } else {
+                    $from = if ($Name -eq 'Downloads') { 'Archived Tabs' } else { 'Downloads' }
+                    $source = Find-AvenElement "Search $from" ([Windows.Automation.ControlType]::Edit)
+                    if (!$source) { throw 'The source section left before the keyboard rail action.' }
+                    $source.SetFocus()
+                    for ($step = 0; $step -lt 6 -and !$control.Current.HasKeyboardFocus; ++$step) {
+                        Press '+{TAB}'
+                    }
+                    if (!$control.Current.HasKeyboardFocus) { throw "Tab navigation did not reach the $Name rail button." }
+                    Press '{ENTER}'
+                }
+                $search = Wait-LibrarySection $Name
+                Assert-DownloadsLibraryHidesPage
+                if (![AvenTestDesktop]::MountedChromiumRoot($hwnd, $Renderer, $true)) {
+                    throw 'The original Chromium window was no longer mounted, hidden and disabled.'
+                }
+                $search
+            }
             function Move-DownloadsLibraryPointer($Control) {
                 $bounds = $Control.Current.BoundingRectangle
                 $x = [int]($bounds.X + $bounds.Width / 2)
@@ -3736,6 +3823,9 @@ public sealed class AvenTestDesktop : IDisposable {
                     $section = Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::Button)
                     if ($section -and $section.Current.ItemStatus -ceq 'Selected') { $section }
                 }
+                if ($TestSingleLibrarySection -and (Find-AvenElement 'Archived Tabs' ([Windows.Automation.ControlType]::Button))) {
+                    throw 'Downloads showed an Archive button in single-section mode.'
+                }
                 Move-DownloadsLibraryPointer $rail
                 Wait-For 'native tooltip with the full Downloads name' {
                     Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::ToolTip)
@@ -3759,6 +3849,118 @@ public sealed class AvenTestDesktop : IDisposable {
                 Assert-DownloadsLibraryReturn $personalRenderer 'draft before switching' '/downloads' $personalRequests
                 $report.download_library_personal_document_requests = $personalRequests
                 $report.checks.Add('Keyboard entry focused the Library search. Empty and matching queries hid live Chromium and Escape returned to the same draft without another request.')
+                if ($TestLibraryRail) {
+                    $personalRoot = [AvenTestDesktop]::VisibleChromiumRoot($hwnd)
+                    Open-FooterMenu
+                    Invoke-MenuItem 'Archived Tabs'
+                    $archiveSearch = Wait-LibrarySection 'Archived Tabs'
+                    $archiveButton = Find-AvenElement 'Archived Tabs' ([Windows.Automation.ControlType]::Button)
+                    $downloadsButton = Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::Button)
+                    if (!$personalRoot -or $downloadsButton.Current.BoundingRectangle.Top -ge $archiveButton.Current.BoundingRectangle.Top -or
+                        $archiveButton.Current.BoundingRectangle.Left -gt ($window.Current.BoundingRectangle.Left + $window.Current.BoundingRectangle.Width / 2)) {
+                        throw 'The Archive entry did not present the ordered left rail with the sidebar docked right.'
+                    }
+                    Assert-DownloadsLibraryHidesPage
+                    $archiveSearch.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('archivemark=work')
+                    Wait-For 'Archive URL query across regular profiles' {
+                        (Find-AvenElement 'Restore Archived Work fixture') -and !(Find-AvenElement 'Restore Unavailable fixture')
+                    } | Out-Null
+                    Move-DownloadsLibraryPointer $archiveButton
+                    Wait-For 'untruncated Archived Tabs tooltip' {
+                        Find-AvenElement 'Archived Tabs' ([Windows.Automation.ControlType]::ToolTip)
+                    } | Out-Null
+                    Save-Capture 'library-rail-archive'
+                    $downloadsSearch = Switch-LibrarySection 'Downloads' $personalRoot $true
+                    $value = $downloadsSearch.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+                    if ($value.Current.Value -ne '') { throw 'A new Library visit reused the earlier Downloads search.' }
+                    $value.SetValue('cafe')
+                    Wait-For 'Personal match on the shared rail' {
+                        (Find-AvenElement $name) -and !(Find-AvenElement 'Restore Archived Work fixture')
+                    } | Out-Null
+                    $archiveSearch = Switch-LibrarySection 'Archived Tabs' $personalRoot
+                    Wait-For 'fresh Archive search on section return' {
+                        $archiveSearch.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq '' -and
+                            (Find-AvenElement 'Restore Unavailable fixture') -and !(Find-AvenElement $name)
+                    } | Out-Null
+                    $downloadsSearch = Switch-LibrarySection 'Downloads' $personalRoot
+                    Wait-For 'Downloads search restored within the same Library visit' {
+                        $downloadsSearch.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'cafe' -and
+                            (Find-AvenElement $name) -and !(Find-AvenElement 'Restore Archived Work fixture')
+                    } | Out-Null
+                    Save-Capture 'library-rail-downloads'
+                    Invoke-AvenButton 'Back to Browser'
+                    Assert-DownloadsLibraryReturn $personalRenderer 'draft before switching' '/downloads' $personalRequests
+                    $report.checks.Add('Pointer and keyboard rail switching retained the suspended Chromium window, focused the selected search and preserved only the Downloads query within the same visit.')
+
+                    Open-FooterMenu
+                    Invoke-MenuItem 'Archived Tabs'
+                    $archiveSearch = Wait-LibrarySection 'Archived Tabs'
+                    $archiveValue = $archiveSearch.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+                    $archiveValue.SetValue('archivemark=work')
+                    Wait-For 'Archive search before foreground test' { !(Find-AvenElement 'Restore Unavailable fixture') } | Out-Null
+                    $oldRow = Find-AvenElement 'Restore Archived Work fixture' ([Windows.Automation.ControlType]::Button)
+                    if (!$oldRow -or !$oldRow.Current.IsEnabled) { throw 'No live Archive row to witness foreground changes.' }
+                    $oldRestore = $oldRow.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+                    $witness = [Windows.Forms.Form]::new()
+                    try {
+                        $witness.Text = 'Aven Library foreground witness'
+                        $witness.Size = [Drawing.Size]::new(340, 120)
+                        $witness.TopMost = $true
+                        $witness.Show()
+                        [Windows.Forms.Application]::DoEvents()
+                        $foreign = $witness.Handle
+                        [AvenTestDesktop]::FocusWindow($foreign, $PID) | Out-Null
+                        if (![AvenTestDesktop]::OwnsExactForeground($foreign, $PID)) {
+                            $bounds = [AvenTestDesktop]::WindowFrame($foreign)
+                            if ($bounds.Count -eq 4) {
+                                $x = [int]($bounds[0] + $bounds[2] / 2)
+                                $y = [int]($bounds[1] + $bounds[3] / 2)
+                                if ([AvenTestDesktop]::OwnsPointerTarget($x, $y, $PID)) {
+                                    Move-Pointer $x $y
+                                    [AvenTestDesktop]::Click()
+                                }
+                            }
+                        }
+                        Wait-For 'exact external foreground HWND' {
+                            [AvenTestDesktop]::OwnsExactForeground($foreign, $PID)
+                        } | Out-Null
+                        Start-Sleep -Milliseconds 400
+                        $after = Read-Workspace
+                        $state = @{
+                            foreign_focus_retained = [AvenTestDesktop]::OwnsExactForeground($foreign, $PID)
+                            archive_visible = [bool](Find-AvenElement 'Search Archived Tabs')
+                            chromium_suspended = [AvenTestDesktop]::MountedChromiumRoot($hwnd, $personalRoot, $true)
+                        }
+                        $report.library_rail_foreground_witness = $state
+                        if (![AvenTestDesktop]::OwnsExactForeground($foreign, $PID) -or
+                            !$state.archive_visible -or !$state.chromium_suspended -or
+                            $archiveValue.Current.Value -cne 'archivemark=work' -or $after.selectedSpaceID -cne $personalSpace -or
+                            @($after.archivedTabs | Where-Object id -ceq $archiveRecord).Count -ne 1 -or
+                            $fixture.RequestCount($archivePath) -ne 0 -or $fixture.RequestCount('/downloads') -ne $personalRequests) {
+                            throw 'Passive deactivation changed Archive visibility, foreground, archive state or the live page.'
+                        }
+                    } finally {
+                        $witness.Dispose()
+                    }
+                    Focus-AvenWindow $window | Out-Null
+                    if (!(Find-AvenElement 'Search Archived Tabs') -or $archiveValue.Current.Value -cne 'archivemark=work') {
+                        throw 'Reactivation lost the original Archive section or query.'
+                    }
+                    $archiveSearch.SetFocus()
+                    Press '{ESC}'
+                    Assert-DownloadsLibraryReturn $personalRenderer 'draft before switching' '/downloads' $personalRequests
+                    $staleInvoke = 'returned'
+                    try { $oldRestore.Invoke() }
+                    catch [Windows.Automation.ElementNotAvailableException] { $staleInvoke = 'retired' }
+                    catch [InvalidOperationException] { $staleInvoke = 'unavailable' }
+                    Start-Sleep -Milliseconds 400
+                    $state.retired_row_invoke = $staleInvoke
+                    if ($fixture.RequestCount($archivePath) -ne 0 -or
+                        @((Read-Workspace).archivedTabs | Where-Object id -ceq $archiveRecord).Count -ne 1) {
+                        throw 'An obsolete Archive row restored the tab after Library closed.'
+                    }
+                    $report.checks.Add('Archive stayed open with its search while the external window retained foreground. Escape restored the original page, and a retired row could not restore the archived tab.')
+                }
             }
 
             Invoke-Button 'Space Work'
@@ -3774,6 +3976,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 Press 'work draft during capture'
                 Wait-StorageMarker '/download-draft' 'work draft during capture'
                 $workRenderer = @([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ','
+                $workRoot = [AvenTestDesktop]::VisibleChromiumRoot($hwnd)
                 $workRequests = $fixture.RequestCount($workPage)
             }
             $locked = Join-Path $profile 'test-writer-ready'
@@ -3811,9 +4014,17 @@ public sealed class AvenTestDesktop : IDisposable {
                     $search = Open-DownloadsLibrary
                     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('stale term')
                     if (!(Find-AvenElement $loading)) { throw 'The SQLite writer did not delay the first presentation query.' }
-                    Press '{ESC}'
-                    Wait-For 'first delayed Library dismissed' { !(Find-AvenElement $downloadSearchName) } | Out-Null
-                    $search = Open-DownloadsLibrary
+                    if ($TestLibraryRail) {
+                        Switch-LibrarySection 'Archived Tabs' $workRoot | Out-Null
+                        $search = Switch-LibrarySection 'Downloads' $workRoot
+                        if ($search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'stale term') {
+                            throw 'Section switching changed the saved search text.'
+                        }
+                    } else {
+                        Press '{ESC}'
+                        Wait-For 'first delayed Library dismissed' { !(Find-AvenElement $downloadSearchName) } | Out-Null
+                        $search = Open-DownloadsLibrary
+                    }
                     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('work cafe')
                     if ($writer.HasExited -or !(Find-AvenElement $loading) -or (Find-AvenElement 'No Matches')) {
                         throw 'The current Library query did not wait behind the writer.'
@@ -3848,7 +4059,8 @@ public sealed class AvenTestDesktop : IDisposable {
                 Invoke-AvenButton 'Back to Browser'
                 Assert-DownloadsLibraryReturn $workRenderer 'work draft during capture' $workPage $workRequests
                 $report.download_library_work_document_requests = $workRequests
-                $report.checks.Add('A real database delay left the old Work query pending when the Library closed and reopened. The newest result alone appeared, and Back restored the same Work renderer and draft.')
+                $change = if ($TestLibraryRail) { 'switched sections' } else { 'closed and reopened' }
+                $report.checks.Add("A real database delay left the old Work query pending when the Library $change. The newest result alone appeared, and Back restored the same Work renderer and draft.")
             } else {
                 Press '{ESC}'
             }
@@ -3869,11 +4081,16 @@ public sealed class AvenTestDesktop : IDisposable {
             }
             $process = Start-WorkspaceBrowser @()
             $window = Wait-BrowserWindow $process 'Aven window after durable capture'
-            $hwnd = [IntPtr]$window.Current.NativeWindowHandle
+            $hwnd = Focus-AvenWindow $window
             Wait-For 'relaunched Work page and exact native ownership before close' {
-                [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -and
-                    (Read-Workspace).selectedSpaceID -ceq $workSpace -and
-                    (Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit))
+                $ready = @{
+                    exact_foreground = [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)
+                    work_selected = (Read-Workspace).selectedSpaceID -ceq $workSpace
+                    visible_chromium = [AvenTestDesktop]::VisibleChromiumRoot($hwnd) -ne [IntPtr]::Zero
+                    draft_accessible = [bool](Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit))
+                }
+                $report.download_library_relaunch = $ready
+                $ready.exact_foreground -and $ready.work_selected -and $ready.visible_chromium -and $ready.draft_accessible
             } | Out-Null
             $workRows = @(Capture-Rows $work)
             $expectedWorkCount = if ($TestDownloadLibraryGrouping) { 43 } else { 1 }
@@ -4101,6 +4318,15 @@ public sealed class AvenTestDesktop : IDisposable {
                         (Find-AvenElement 'First fixture, selected' ([Windows.Automation.ControlType]::Button)) -and
                             !(Find-PageElement 'Download queued fixture' ([Windows.Automation.ControlType]::Hyperlink))
                     } | Out-Null
+                    if ($TestLibraryRail) {
+                        $revealRoot = [AvenTestDesktop]::VisibleChromiumRoot($hwnd)
+                        $revealOriginal = @([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ','
+                        $revealOriginalRequests = $fixture.RequestCount($workPage)
+                        $revealField = Wait-For 'original Work draft for the delayed rail reveal' {
+                            Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+                        }
+                        $revealDraft = $revealField.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+                    }
                     Open-DownloadsLibrary | Out-Null
                     Wait-For 'original owned Work row before releasing the transfer' { Find-AvenElement $workName } | Out-Null
                     $report.download_library_gated_original_work_row = $true
@@ -4123,12 +4349,16 @@ public sealed class AvenTestDesktop : IDisposable {
                     Invoke-ExplorerAction $workName
                     $checking = 'Checking download' + [char]0x2026
                     Wait-For 'queued reveal status while the worker is occupied' { Find-AvenElement $checking } | Out-Null
-                    Press '{ESC}'
-                    Wait-For 'closed Library during the queued reveal' { !(Find-AvenElement $downloadSearchName) } | Out-Null
-                    Invoke-Button 'Space Personal'
-                    Wait-For 'Personal selection while old Work reveal is cancelled' {
-                        (Read-Workspace).selectedSpaceID -ceq $personalSpace
-                    } | Out-Null
+                    if ($TestLibraryRail) {
+                        Switch-LibrarySection 'Archived Tabs' $revealRoot $true | Out-Null
+                    } else {
+                        Press '{ESC}'
+                        Wait-For 'closed Library during the queued reveal' { !(Find-AvenElement $downloadSearchName) } | Out-Null
+                        Invoke-Button 'Space Personal'
+                        Wait-For 'Personal selection while old Work reveal is cancelled' {
+                            (Read-Workspace).selectedSpaceID -ceq $personalSpace
+                        } | Out-Null
+                    }
                 } finally {
                     $fixture.FinishRevealDownload()
                     [IO.File]::WriteAllText($release, 'release')
@@ -4137,11 +4367,22 @@ public sealed class AvenTestDesktop : IDisposable {
                 if ($writer.ExitCode -ne 0) { throw 'The exact delayed reveal writer exited unexpectedly.' }
                 Wait-For 'durable completion after replacement of the Work presentation' { @(Capture-Rows $work).Count -eq 2 } | Out-Null
                 if ((Fixture-Explorer $workPath) -or ![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) {
-                    throw 'An old Work request selected a file after switching to Personal.'
+                    throw 'The cancelled Work request selected a file or changed foreground.'
                 }
-                $report.checks.Add('A genuine capture-worker delay and a profile switch cancelled the queued Explorer action without changing foreground.')
-
-                Invoke-Button 'Space Work'
+                if ($TestLibraryRail) {
+                    Wait-LibrarySection 'Archived Tabs' | Out-Null
+                    if (Find-AvenElement $checking) { throw 'The departed Downloads status appeared in the Archive.' }
+                    Switch-LibrarySection 'Downloads' $revealRoot | Out-Null
+                    Wait-For 'fresh Work Downloads after the cancelled Explorer request' {
+                        (Find-AvenElement $workName) -and (Find-AvenElement 'reveal-queued.txt') -and !(Find-AvenElement $checking)
+                    } | Out-Null
+                    Press '{ESC}'
+                    Assert-DownloadsLibraryReturn $revealOriginal $revealDraft $workPage $revealOriginalRequests
+                    $report.checks.Add('The occupied worker completed after a rail switch without opening Explorer or leaving a stale Downloads status. Escape restored the original Work page.')
+                } else {
+                    $report.checks.Add('A genuine capture-worker delay and a profile switch cancelled the queued Explorer action without changing foreground.')
+                    Invoke-Button 'Space Work'
+                }
                 Wait-For 'Work page after the abandoned reveal' {
                     (Read-Workspace).selectedSpaceID -ceq $workSpace -and
                         (Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit))
@@ -4199,6 +4440,8 @@ public sealed class AvenTestDesktop : IDisposable {
                 Press '{ESC}'
                 Invoke-Button 'Space Personal'
                 Wait-For 'Personal page for missing-file check' { (Read-Workspace).selectedSpaceID -ceq $personalSpace } | Out-Null
+                $restoreSource = [AvenTestDesktop]::VisibleChromiumRoot($hwnd)
+                $restoreSourceRequests = $fixture.RequestCount('/downloads')
                 Open-DownloadsLibrary | Out-Null
                 [IO.File]::Move($personalPath, "$personalPath.original")
                 Invoke-ExplorerAction $name
@@ -4208,7 +4451,44 @@ public sealed class AvenTestDesktop : IDisposable {
                     [IO.File]::ReadAllText("$personalPath.original") -cne "Aven downloads fixture`n") {
                     throw 'Revalidation changed other rows or the original file bytes.'
                 }
-                Press '{ESC}'
+                if ($TestLibraryRail) {
+                    Switch-LibrarySection 'Archived Tabs' $restoreSource | Out-Null
+                    $blocked = Find-AvenElement 'Restore Unavailable fixture' ([Windows.Automation.ControlType]::Button)
+                    if (!$blocked -or $blocked.Current.IsEnabled) { throw 'The blocked Archive entry became eligible after switching.' }
+                    $restore = Wait-For 'native Archive restore row' {
+                        Find-AvenElement 'Restore Archived Work fixture' ([Windows.Automation.ControlType]::Button)
+                    }
+                    $restore.SetFocus()
+                    Wait-For 'focused Archive restore button' { $restore.Current.HasKeyboardFocus } | Out-Null
+                    Press '{ENTER}'
+                    $restoredWorkspace = Wait-For 'exact saved-profile Archive restore after rail switching' {
+                        $snapshot = Read-Workspace
+                        $restoreState = @{
+                            library_closed = !(Find-AvenElement 'Search Archived Tabs')
+                            work_selected = $snapshot.selectedSpaceID -ceq $workSpace
+                            target_requests = $fixture.RequestCount($archivePath)
+                            chromium_focused = [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+                            foreground_owned = [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)
+                            focus_handles = @([AvenTestDesktop]::FocusHandles($hwnd))
+                        }
+                        $report.library_rail_archive_restore = $restoreState
+                        if ($restoreState.library_closed -and $restoreState.work_selected -and $restoreState.target_requests -eq 1 -and
+                            $restoreState.chromium_focused -and $restoreState.foreground_owned) { $snapshot }
+                    }
+                    $space = $restoredWorkspace.spaces | Where-Object id -ceq $workSpace
+                    $restored = $space.tabs | Where-Object id -ceq $space.selectedTabID
+                    if (!$restored -or $restored.id -ceq $archivedTab -or $restored.url -cne "$origin$archivePath" -or
+                        $space.profileID -cne $work -or @($restoredWorkspace.archivedTabs | Where-Object id -ceq $archiveRecord).Count -or
+                        @($restoredWorkspace.archivedTabs | Where-Object id -ceq $blockedArchive).Count -ne 1 -or
+                        $fixture.RequestCount('/archive-denied') -ne 0 -or $fixture.RequestCount('/downloads') -ne $restoreSourceRequests -or
+                        ![AvenTestDesktop]::MountedChromiumRoot($hwnd, $restoreSource, $false)) {
+                        throw 'The Archive rail restore lost the exact profile, consumed the wrong row, or replaced the original Personal page.'
+                    }
+                    Save-Capture 'library-rail-archived-tab-restored'
+                    $report.checks.Add('Explicit restoration after a rail switch opened the saved Work profile once, consumed only that archived row, and left the Personal renderer mounted.')
+                } else {
+                    Press '{ESC}'
+                }
                 Request-WindowClose
                 Wait-ForExit 'the native Explorer reveal run'
                 $report.checks.Add('The native Library rejected an equal-byte replacement and a missing file, preserving the exact unaffected row and the original file bytes.')

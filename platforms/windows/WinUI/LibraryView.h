@@ -31,25 +31,23 @@ class LibraryView {
     Grid rail;
     rail.Background(style_.address());
     rail.Padding({8, 8, 8, 8});
-    section_ = style_.MakeButton(L"Archived Tabs");
-    section_.VerticalAlignment(VerticalAlignment::Center);
-    section_.HorizontalAlignment(HorizontalAlignment::Stretch);
-    section_.Height(74);
-    section_.Background(style_.selected());
-    section_.CornerRadius(Radius(12));
-    Automation::AutomationProperties::SetItemStatus(section_, L"Selected");
-    StackPanel icon;
-    icon.Spacing(7);
-    section_glyph_ = Glyph(L"\uE7B8", 22);
-    icon.Children().Append(section_glyph_);
-    section_caption_ = Label(L"Archived Tabs", 10, false);
-    section_caption_.TextWrapping(TextWrapping::Wrap);
-    section_caption_.TextAlignment(TextAlignment::Center);
-    icon.Children().Append(section_caption_);
-    section_.Content(icon);
-    section_.Click(
-        [this](auto&&, auto&&) { search_.Focus(FocusState::Programmatic); });
-    rail.Children().Append(section_);
+    StackPanel sections;
+    sections.Spacing(14);
+    downloads_section_ =
+        MakeSection(LibrarySection::kDownloads, L"Downloads", L"\uE896");
+    archive_section_ =
+        MakeSection(LibrarySection::kArchive, L"Archived Tabs", L"\uE7B8");
+    sections.Children().Append(downloads_section_);
+    sections.Children().Append(archive_section_);
+    ScrollViewer rail_scroll;
+    rail_scroll.Content(sections);
+    rail_scroll.Margin({0, 0, 0, 40});
+    rail_scroll.VerticalAlignment(VerticalAlignment::Center);
+    rail_scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+    rail_scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Hidden);
+    rail_scroll.IsTabStop(false);
+    rail.Children().Append(rail_scroll);
+    UpdateRail();
     auto back = style_.MakeButton(L"Back to Browser", true);
     back.Width(32);
     back.Height(32);
@@ -72,6 +70,8 @@ class LibraryView {
     search_.PlaceholderText(L"Search Archived Tabs…");
     Name(search_, L"Search Archived Tabs");
     search_.TextChanged([this](auto&&, auto&&) {
+      if (setting_section_)
+        return;
       if (downloads_open())
         SendDownload(DownloadLibraryAction::kSearch, search_.Text().c_str());
       else if (open())
@@ -140,29 +140,30 @@ class LibraryView {
     download_action_ = action;
   }
 
+  void BindRail(void* context, LibrarySectionCallback action) {
+    rail_context_ = context;
+    rail_action_ = action;
+    UpdateRail();
+  }
+
+  void SetDownloadsAvailable(bool available) {
+    downloads_available_ = available;
+    UpdateRail();
+  }
+
   void Open(bool downloads = false) {
-    downloads_ = downloads;
-    const auto section = downloads ? L"Downloads" : L"Archived Tabs";
-    const auto search =
-        downloads ? L"Search Downloads" : L"Search Archived Tabs";
-    Name(section_, section);
-    ToolTipService::SetToolTip(section_, box_value(section));
-    section_.Padding(downloads ? Thickness{4, 0, 4, 0}
-                               : Thickness{10, 0, 10, 0});
-    section_caption_.TextWrapping(downloads ? TextWrapping::NoWrap
-                                            : TextWrapping::Wrap);
-    section_caption_.Text(section);
-    section_glyph_.Glyph(downloads ? L"\uE896" : L"\uE7B8");
-    Name(search_, search);
-    search_.PlaceholderText(std::wstring(search) + L"…");
-    Name(list_, downloads ? L"Download results" : L"Archived tab results");
-    SetStatus(L"");
-    search_.Text(L"");
+    ApplySection(downloads, L"");
     root_.Visibility(Visibility::Visible);
     search_.Focus(FocusState::Programmatic);
   }
 
+  void SelectSection(LibrarySection section, const wchar_t* query) {
+    ApplySection(section == LibrarySection::kDownloads, query);
+    search_.Focus(FocusState::Programmatic);
+  }
+
   void Close() {
+    ++archive_rows_revision_;
     root_.Visibility(Visibility::Collapsed);
     rows_.Children().Clear();
   }
@@ -183,6 +184,7 @@ class LibraryView {
               bool restoring) {
     if (!open() || downloads_)
       return;
+    const auto revision = ++archive_rows_revision_;
     SetStatus(message);
     const auto focused =
         Microsoft::UI::Xaml::Input::FocusManager::GetFocusedElement(
@@ -247,8 +249,9 @@ class LibraryView {
       Grid::SetColumn(restore, 2);
       item.Children().Append(restore);
       button.Content(item);
-      button.Click([this, id = hstring(row.id)](auto&&, auto&&) {
-        Send(ArchiveAction::kRestore, id.c_str());
+      button.Click([this, id = hstring(row.id), revision](auto&&, auto&&) {
+        if (open() && !downloads_ && revision == archive_rows_revision_)
+          Send(ArchiveAction::kRestore, id.c_str());
       });
       rows_.Children().Append(button);
       if (row.enabled && !restoring && focused_id == row.id)
@@ -338,6 +341,67 @@ class LibraryView {
   }
 
  private:
+  Button MakeSection(LibrarySection section,
+                     const wchar_t* name,
+                     const wchar_t* symbol) {
+    const bool downloads = section == LibrarySection::kDownloads;
+    auto button = style_.MakeButton(name);
+    button.HorizontalAlignment(HorizontalAlignment::Stretch);
+    button.Height(74);
+    button.CornerRadius(Radius(12));
+    button.Padding(downloads ? Thickness{4, 0, 4, 0} : Thickness{10, 0, 10, 0});
+    StackPanel icon;
+    icon.Spacing(7);
+    icon.Children().Append(Glyph(symbol, 22));
+    auto caption = Label(name, 10, false);
+    caption.TextWrapping(downloads ? TextWrapping::NoWrap : TextWrapping::Wrap);
+    caption.TextAlignment(TextAlignment::Center);
+    icon.Children().Append(caption);
+    button.Content(icon);
+    button.Click([this, section, downloads](auto&&, auto&&) {
+      if (!open())
+        return;
+      if (downloads == downloads_)
+        search_.Focus(FocusState::Programmatic);
+      else if (rail_action_)
+        rail_action_(rail_context_, section);
+    });
+    return button;
+  }
+
+  void UpdateRail() {
+    downloads_section_.Visibility(
+        downloads_ || (rail_action_ && download_action_ && downloads_available_)
+            ? Visibility::Visible
+            : Visibility::Collapsed);
+    archive_section_.Visibility(!downloads_ || (rail_action_ && action_)
+                                    ? Visibility::Visible
+                                    : Visibility::Collapsed);
+    downloads_section_.Background(downloads_ ? style_.selected() : clear_);
+    archive_section_.Background(downloads_ ? clear_ : style_.selected());
+    Automation::AutomationProperties::SetItemStatus(
+        downloads_section_, downloads_ ? L"Selected" : L"");
+    Automation::AutomationProperties::SetItemStatus(
+        archive_section_, downloads_ ? L"" : L"Selected");
+  }
+
+  void ApplySection(bool downloads, const wchar_t* query) {
+    setting_section_ = true;
+    ++archive_rows_revision_;
+    downloads_ = downloads;
+    UpdateRail();
+    rows_.Children().Clear();
+    list_.ChangeView(nullptr, 0.0, nullptr, true);
+    SetStatus(L"");
+    const auto search =
+        downloads ? L"Search Downloads" : L"Search Archived Tabs";
+    Name(search_, search);
+    search_.PlaceholderText(std::wstring(search) + L"…");
+    Name(list_, downloads ? L"Download results" : L"Archived tab results");
+    search_.Text(query);
+    setting_section_ = false;
+  }
+
   static std::vector<hstring> DownloadDayHeadings(const double* started,
                                                   size_t count) {
     if (!started || !count)
@@ -416,9 +480,8 @@ class LibraryView {
   const SidebarStyle& style_;
   Grid root_;
   ColumnDefinition rail_column_, archive_column_;
-  Button section_{nullptr}, more_{nullptr};
-  FontIcon section_glyph_{nullptr};
-  TextBlock section_caption_{nullptr};
+  Button downloads_section_{nullptr}, archive_section_{nullptr}, more_{nullptr};
+  SolidColorBrush clear_ = Brush(Windows::UI::Color{}, 0);
   TextBox search_;
   ScrollViewer list_;
   TextBlock status_;
@@ -427,7 +490,12 @@ class LibraryView {
   ArchiveActionCallback action_ = nullptr;
   void* download_context_ = nullptr;
   DownloadLibraryCallback download_action_ = nullptr;
+  void* rail_context_ = nullptr;
+  LibrarySectionCallback rail_action_ = nullptr;
+  uint64_t archive_rows_revision_ = 0;
   bool downloads_ = false;
+  bool downloads_available_ = false;
+  bool setting_section_ = false;
 };
 
 }  // namespace aven::winui

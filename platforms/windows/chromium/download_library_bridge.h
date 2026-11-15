@@ -56,6 +56,19 @@ using UpdateDownloadLibraryGrouped = void (*)(const CompletedDownloadDisplay*,
 inline constexpr char kUpdateDownloadLibraryGroupedSymbol[] =
     "AvenUpdateDownloadLibraryGrouped1";
 
+enum class LibrarySection { kDownloads, kArchive };
+using LibrarySectionCallback = void (*)(void*, LibrarySection);
+
+struct LibraryRailApi {
+  void (*bind)(void*, LibrarySectionCallback);
+  // Only called synchronously from a bound, open Library's section action.
+  // The query string is borrowed for the call.
+  void (*select)(LibrarySection, const wchar_t* query);
+  void (*close)(bool focus_empty);
+};
+using GetLibraryRailApi = const LibraryRailApi* (*)();
+inline constexpr char kGetLibraryRailApiSymbol[] = "AvenGetLibraryRailApi1";
+
 }  // namespace aven
 
 #endif  // AVEN_WINDOWS_CHROMIUM_DOWNLOAD_LIBRARY_BRIDGE_H_
