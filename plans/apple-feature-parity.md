@@ -101,6 +101,18 @@ The council independently assessed the same committed app after Safari Web Inspe
 
 Durable Back and Forward without form resubmission, credentials, existing-profile import, multiwindow, extensions, in-app development and capture, and mobile media and Picture in Picture remain open. The keyboard ledger still requires web-to-chrome traversal and Escape from Find. Physical accessory input, real device accessibility, signed mobile handoff and media permissions remain unverified.
 
+### Whole-app review of `cdf99d0`
+
+On 15 November 2026 the three reviewers independently scored the product after the iOS 17 folder fix, native iPad shortcut discovery and close, and the two Archive form-replay fixes. The reviewers scored against the same Mac inventory. Their estimates include the verified native candidate changes and the integrated checks available at review. The UI reviewer estimated Magic Keyboard parity separately at 6.1/10.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Total /10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.48 | 1.85 | 1.71 | 1.81 | 8.85 |
+| UI | 3.47 | 1.78 | 1.70 | 1.71 | 8.66 |
+| Verification | 3.55 | 1.85 | 1.80 | 1.80 | 9.00 |
+
+The exact integrated build passed both mobile builds, 323 Mac Swift tests, five iPadOS 26.5 native Help and File menu cases, and the two routed archive cases on each of iOS 17.0 and 26.5. The form fixture saw one request on each runtime. The exact signed Mac build passed all 95 Chromium 158.0.8127.18 checks. The compact iPad shortcut reference also passed with the same product source. Physical Magic Keyboard and trackpad, Full Keyboard Access, web-to-sidebar focus, Find Escape, VoiceOver, and signed mobile handoff remain open. Durable history, credentials, extensions, media and Picture in Picture, capture and multiwindow also remain open. [Native menu cases](../platforms/ios/UITests/MobileBrowserMenuUITests.swift) · [Archive cases](../platforms/ios/UITests/MobileArchiveUITests.swift) · [Keyboard acceptance](apple-workspace-acceptance.md#ipad-keyboard-and-trackpad) · [Mac smoke runner](../tools/smoke.py)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
@@ -319,6 +331,8 @@ Native Find now resumes typing at the caret after Done when the original eligibl
 On 15 November 2026, a docked iPadOS 26.5 XCTest trial delivered Command-A to the native Find field and replaced the query. Escape left both Find and a separate address editor control open. Command-G and Shift-Command-G left the result unchanged in this trial, while tapping Next and Previous moved from match 1 to 2 and back. A separate Simulator host trial verified Capture Keyboard was enabled on the intended iPad, but its live web input received neither Command-A nor the following digit. Capture Keyboard returned to Off. These trials leave Escape and physical Magic Keyboard delivery open. [Keyboard action ledger](apple-workspace-acceptance.md#ipad-keyboard-and-trackpad) · [Native Find cases](../platforms/ios/UITests/MobileFindEditorUITests.swift)
 
 The native Help menu on iPadOS 26 opens the same Keyboard Shortcuts screen as Settings. On an 11-inch iPad Pro with iPadOS 26.5, the menu showed the effective disabled New Tab binding in that screen, restored the default and returned to the same live WebKit form. Help stayed disabled in Private Browsing. Page Actions also opens the list directly in regular browsing. Exact `3e7a5d7` repeated both routes on a 13-inch iPad Pro on iPadOS 26.5. The Page Actions workflow and its private eligibility also passed on the 12.9-inch iPad Pro and iPhone 15 Pro on iPadOS and iOS 17.0. Both mobile builds and all 95 signed Mac checks passed. Command-hold discovery and physical input stay open. [Native menu cases](../platforms/ios/UITests/MobileBrowserMenuUITests.swift) · [Page Actions case](../platforms/ios/UITests/MobileSettingsUITests.swift) · [Mac smoke runner](../tools/smoke.py)
+
+On iPadOS 26.5 an 11-inch iPad Air Windowed Apps Simulator launched Aven at 375 × 615 points with the address control at the bottom. Page Actions opened Keyboard Shortcuts and showed the saved mobile New Tab binding despite a different Mac override. Done returned to the original page with its focused web field, unsaved form, cookie, and Back state. The test app used exact `cdf99d0` product code with a scratch test harness only. [Page Actions case](../platforms/ios/UITests/MobileSettingsUITests.swift) · [Native resize test](../platforms/ios/UITests/MobileEdgesTests.swift)
 
 A scratch probe on docked iPadOS 17.0 and 26.5 used public UIKit focus groups on the WebKit view and two existing sidebar rows. The native editor received a printable key, and Tab moved between WebKit fields and then cleared HTML focus while preserving both form values. The keyboard route exposed no `UIFocusSystem` for the mounted eligible row or its key window on either simulator. In a separate control the stock Recent Tabs sheet highlighted the intended tab but remained open after XCTest sent Return. These simulator runs leave native focus-group traversal and activation open. The paired physical iPad was unavailable. [Apple native focus guidance](https://developer.apple.com/videos/play/wwdc2021/10260/) · [Keyboard action ledger](apple-workspace-acceptance.md#ipad-keyboard-and-trackpad)
 
