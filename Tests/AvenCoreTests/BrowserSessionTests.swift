@@ -97,6 +97,50 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(restored.spaces[0].tabs.first { $0.id == second }?.lastVisitedAt, secondaryVisit)
     }
 
+    func testExternalWindowDestinationFollowsRulesBeforeItsCurrentSpace() throws {
+        var workspace = Workspace()
+        let profile = workspace.profiles[0].id
+        let primary = workspace.selectedSpaceID
+        let receiver = AvenSpace(name: "Receiver", profileID: profile)
+        let destination = AvenSpace(name: "Destination", profileID: profile)
+        workspace.spaces += [receiver, destination]
+        let url = try XCTUnwrap(URL(string: "https://example.test/destination"))
+        var preferences = BrowserPreferences()
+        preferences.externalLinksInGlance = false
+        workspace.preferences = preferences
+
+        guard
+            case .space(let scoped) = workspace.externalDestination(
+                for: url, glanceChord: false, currentSpace: receiver.id)
+        else { return XCTFail("Expected the receiver Space") }
+        XCTAssertEqual(scoped, receiver.id)
+        guard case .space(let unscoped) = workspace.externalDestination(for: url, glanceChord: false)
+        else { return XCTFail("Expected the original default Space") }
+        XCTAssertEqual(unscoped, primary)
+
+        preferences.defaultLinkSpaceID = destination.id
+        workspace.preferences = preferences
+        guard
+            case .space(let configured) = workspace.externalDestination(
+                for: url, glanceChord: false, currentSpace: receiver.id)
+        else { return XCTFail("Expected the configured default Space") }
+        XCTAssertEqual(configured, destination.id)
+
+        preferences.externalLinksInGlance = true
+        workspace.preferences = preferences
+        guard case .glance = workspace.externalDestination(for: url, glanceChord: false, currentSpace: receiver.id)
+        else { return XCTFail("Expected the user’s external Glance preference") }
+
+        preferences.trafficRules = [TrafficRule(pattern: "/destination", spaceID: destination.id)]
+        workspace.preferences = preferences
+        guard
+            case .space(let routed) = workspace.externalDestination(
+                for: url, glanceChord: false, currentSpace: receiver.id)
+        else { return XCTFail("Expected a matching Traffic Control rule to take precedence") }
+        XCTAssertEqual(routed, destination.id)
+        XCTAssertEqual(workspace.selectedSpaceID, primary)
+    }
+
     func testIndependentWindowReconcilesLiveSplitReplacementCloseAndMove() throws {
         var workspace = Workspace()
         let originalURL = try XCTUnwrap(URL(string: "https://example.test/original"))

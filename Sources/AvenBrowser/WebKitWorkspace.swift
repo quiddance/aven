@@ -38,6 +38,10 @@
             }
         }
 
+        enum RegularWindowExternalOpenResult: Equatable {
+            case opened, navigationPaused, saveFailed, glanceUnavailable, unavailable
+        }
+
         struct PrivateIncomingLink: Identifiable {
             let id = UUID()
             let url: URL
@@ -90,6 +94,7 @@
         private(set) var driver = WebKitDriver()
         let primaryWindowID = UUID()
         private var primarySelection: RegularWindowSelection
+        private var primaryWindowRegistered = true
         private var secondarySelections: [UUID: RegularWindowSelection] = [:]
         private var regularWorkspace: Workspace?
         private var regularDriver: WebKitDriver?
@@ -231,20 +236,36 @@
 
         func registerRegularWindow(_ window: UUID) -> Bool {
             guard !isPrivate, !onboardingInProgress, canSave else { return false }
-            if window == primaryWindowID || secondarySelections[window] != nil { return true }
+            if window == primaryWindowID {
+                if !primaryWindowRegistered {
+                    guard conflictingWindow(for: space.visibleTabIDs, outside: window) == nil else { return false }
+                    objectWillChange.send()
+                    primaryWindowRegistered = true
+                    prepareVisiblePages()
+                }
+                return true
+            }
+            if secondarySelections[window] != nil { return true }
             objectWillChange.send()
             secondarySelections[window] = RegularWindowSelection(workspace: workspace, keepSelection: false)
             return true
         }
 
         func unregisterRegularWindow(_ window: UUID) {
-            guard secondarySelections[window] != nil else { return }
-            objectWillChange.send()
-            secondarySelections.removeValue(forKey: window)
+            if window == primaryWindowID {
+                guard primaryWindowRegistered else { return }
+                objectWillChange.send()
+                primaryWindowRegistered = false
+            } else {
+                guard secondarySelections[window] != nil else { return }
+                objectWillChange.send()
+                secondarySelections.removeValue(forKey: window)
+            }
         }
 
         private var regularWindowIDs: [UUID] {
-            [primaryWindowID] + secondarySelections.keys.sorted { $0.uuidString < $1.uuidString }
+            (primaryWindowRegistered ? [primaryWindowID] : [])
+                + secondarySelections.keys.sorted { $0.uuidString < $1.uuidString }
         }
 
         private var allowsUnscopedPagePresentation: Bool {
@@ -255,13 +276,13 @@
         }
 
         func workspace(in window: UUID) -> Workspace? {
-            if window == primaryWindowID { return workspace }
+            if window == primaryWindowID { return primaryWindowRegistered ? workspace : nil }
             guard !isPrivate else { return nil }
             return secondarySelections[window]?.applying(to: workspace)
         }
 
         func space(in window: UUID) -> AvenSpace? {
-            if window == primaryWindowID { return space }
+            if window == primaryWindowID { return primaryWindowRegistered ? space : nil }
             guard !isPrivate else { return nil }
             return secondarySelections[window]?.activeSpace(in: workspace)
         }
@@ -319,7 +340,7 @@
         ) {
             guard !secondarySelections.isEmpty else { return }
             let primary = RegularWindowSelection(workspace: updated)
-            var occupied = Set(primary.activeSpace(in: updated)?.visibleTabIDs ?? [])
+            var occupied = Set(primaryWindowRegistered ? primary.activeSpace(in: updated)?.visibleTabIDs ?? [] : [])
             for id in regularWindowIDs {
                 guard var selection = secondarySelections[id] else { continue }
                 selection.reconcile(from: previous, in: updated, replacing: replacing, retiring: retiring)
@@ -1073,6 +1094,23 @@
             }
         }
 
+        func openExternal(_ url: URL, in window: UUID) -> RegularWindowExternalOpenResult {
+            guard !isPrivate, !onboardingInProgress, let active = space(in: window),
+                WebsiteProfile.host(of: url) != nil, url.user == nil, url.password == nil
+            else { return .unavailable }
+            guard
+                case .space(let target) = workspace.externalDestination(
+                    for: url, glanceChord: false, currentSpace: active.id)
+            else { return .glanceUnavailable }
+            guard allowsNetworkNavigation else { return .navigationPaused }
+            guard let index = workspace.spaceIndex(target) else { return .unavailable }
+            do {
+                return try openRegularTab(url, in: window, at: index) ? .opened : .unavailable
+            } catch {
+                return .saveFailed
+            }
+        }
+
         func resolvePrivateIncomingLink(_ request: PrivateIncomingLink, open: Bool) {
             guard isPrivate, privateIncomingLink?.id == request.id else { return }
             privateIncomingLink = nil
@@ -1503,13 +1541,21 @@
                 openTab(url, inheriting: profile)
                 return true
             }
-            guard var selection = secondarySelections[window] else { return false }
+            return (try? openRegularTab(url, in: window, at: index, inheriting: profile)) ?? false
+        }
+
+        private func openRegularTab(
+            _ url: URL, in window: UUID, at index: Int, inheriting profile: UUID? = nil
+        ) throws -> Bool {
+            guard var selection = window == primaryWindowID ? primarySelection : secondarySelections[window]
+            else { return false }
             let binding = workspace.websiteProfile(for: url, isPrivate: false) ?? profile
             var updated = workspace
             let id = updated.appendNavigationTab(url, profileID: binding, inSpace: index)
             guard selection.selectTab(id, in: &updated, visitedAt: Date()) else { return false }
-            do { try writeSettings(updated) } catch { return false }
-            secondarySelections[window] = selection
+            if window == primaryWindowID { updated = selection.applying(to: updated) }
+            try writeSettings(updated)
+            if window != primaryWindowID { secondarySelections[window] = selection }
             workspace = updated
             prepareVisiblePages()
             return true

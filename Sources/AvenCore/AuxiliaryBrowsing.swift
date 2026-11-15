@@ -66,12 +66,15 @@ extension BrowserPreferences {
 }
 
 extension Workspace {
-    package func externalDestination(for url: URL, glanceChord: Bool) -> AuxiliaryBrowsing.ExternalDestination {
+    package func externalDestination(
+        for url: URL, glanceChord: Bool, currentSpace: UUID? = nil
+    ) -> AuxiliaryBrowsing.ExternalDestination {
         if let target = trafficSpace(for: url) { return .space(target.id) }
         let preferences = self.preferences ?? BrowserPreferences()
         if preferences.externalLinksInGlance || (preferences.glanceModifierClick && glanceChord) { return .glance }
         let configured = preferences.defaultLinkSpaceID.flatMap(spaceIndex).map { spaces[$0].id }
-        return .space(configured ?? selectedSpaceID)
+        let current = currentSpace.flatMap(spaceIndex).map { spaces[$0].id }
+        return .space(configured ?? current ?? selectedSpaceID)
     }
 
     package func auxiliaryOpen(
