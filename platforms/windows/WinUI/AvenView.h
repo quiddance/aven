@@ -436,6 +436,15 @@ class AvenView {
     spaces_.BindShowTabInWindow(std::move(can_show));
   }
 
+  void BindInlineTabRename(HWND owner, InlineTabRenameCallbacks callbacks) {
+    spaces_.BindInlineTabRename(callbacks, [this, owner] {
+      return GetForegroundWindow() == owner && IsWindowEnabled(owner) &&
+             (store_.sidebar_visible() || store_.sidebar_revealed()) &&
+             CanShowRecentTabs() && !recent_tabs_.open() && !library_.open() &&
+             !page_actions_.open();
+    });
+  }
+
   void BindOrdinaryTabReorder(HWND owner,
                               OrdinaryTabReorderCallbacks callbacks) {
     spaces_.BindOrdinaryTabReorder(
@@ -644,6 +653,7 @@ class AvenView {
     spaces_.CancelDrag();
     title_bar_.Dismiss();
     if (left_owner) {
+      spaces_.CancelInlineTabRename();
       page_actions_.Close();
       space_editor_.Deactivate();
     } else {
@@ -957,6 +967,7 @@ class AvenView {
   void SetUnloadPromptPresented(bool presented) {
     if (presented) {
       spaces_.CancelDrag();
+      spaces_.CancelInlineTabRename();
       page_actions_.Close();
       if (space_editor_.autosave())
         space_editor_.Deactivate();
@@ -1006,6 +1017,11 @@ class AvenView {
       }
       return;
     }
+    if (spaces_.InlineTabRenameActive()) {
+      pending_reveal_ = {};
+      pointer_inside_ = true;
+      return;
+    }
     const double corridor = store_.sidebar_revealed() ? SidebarWidth() : 8;
     ScheduleReveal(edge >= -24 && edge < corridor && y >= title_height_ &&
                    y < height_ + 8);
@@ -1024,6 +1040,8 @@ class AvenView {
     caption_inset_ = caption_inset;
     const bool left = LeftSidebar();
     const bool shown = store_.sidebar_visible() || store_.sidebar_revealed();
+    if (!shown)
+      spaces_.CancelInlineTabRename();
     const double sidebar_width = SidebarWidth();
     sidebar_.Width(sidebar_width);
     sidebar_.Padding(
@@ -1114,8 +1132,10 @@ class AvenView {
   }
 
   void SetBrowsingInputBlocked(bool blocked) {
-    if (blocked)
+    if (blocked) {
       spaces_.CancelDrag();
+      spaces_.CancelInlineTabRename();
+    }
     browsing_.IsHitTestVisible(!blocked);
     if (regular_child_)
       empty_search_.IsEnabled(!blocked);

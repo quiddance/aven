@@ -1,5 +1,6 @@
 #include "../chromium/ui_bridge.h"
 #include "../chromium/download_library_bridge.h"
+#include "../chromium/inline_tab_rename_bridge.h"
 #include "../chromium/space_picker_bridge.h"
 #include "../chromium/regular_child_bridge.h"
 #include "../chromium/page_actions_bridge.h"
@@ -925,6 +926,13 @@ class AvenWindow {
     if (owner && owner == hwnd_ && IsPrimaryIsland() && view_ &&
         callbacks.generation && callbacks.move) {
       view_->BindOrdinaryTabReorder(owner, callbacks);
+    }
+  }
+
+  void BindInlineTabRename(HWND owner, InlineTabRenameCallbacks callbacks) {
+    if (owner && owner == hwnd_ && IsPrimaryIsland() && view_ &&
+        callbacks.begin && callbacks.finish) {
+      view_->BindInlineTabRename(owner, callbacks);
     }
   }
 
@@ -2348,6 +2356,13 @@ extern "C" __declspec(dllexport) void AvenBindOrdinaryTabReorder1(
     aven::OrdinaryTabReorderCallbacks callbacks) {
   if (aven::window && aven::launch)
     aven::window->BindOrdinaryTabReorder(owner, callbacks);
+}
+
+extern "C" __declspec(dllexport) void AvenBindInlineTabRename1(
+    HWND owner,
+    aven::InlineTabRenameCallbacks callbacks) {
+  if (aven::window && aven::launch)
+    aven::window->BindInlineTabRename(owner, callbacks);
 }
 
 extern "C" __declspec(dllexport) const aven::PageActionsApi*

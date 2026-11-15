@@ -26,6 +26,8 @@ param(
     [switch]$SpaceEditorAutosaveOnly,
     [switch]$PrimaryPlacementOnly,
     [switch]$KeyboardFocusOnly,
+    [switch]$InlineTabRenameOnly,
+    [switch]$ExpectLegacyTabRename,
     [switch]$OrdinaryReorderOnly,
     [switch]$TestRightDarkReorder,
     [switch]$QuickViewOnly,
@@ -66,6 +68,8 @@ $report = [ordered]@{
     space_autosave_enabled = $SpaceEditorAutosaveOnly.IsPresent
     primary_placement_enabled = $PrimaryPlacementOnly.IsPresent
     keyboard_focus_enabled = $KeyboardFocusOnly.IsPresent
+    inline_tab_rename_enabled = $InlineTabRenameOnly.IsPresent
+    legacy_tab_rename_expected = $ExpectLegacyTabRename.IsPresent
     ordinary_reorder_enabled = $OrdinaryReorderOnly.IsPresent
     right_dark_reorder_enabled = $OrdinaryReorderOnly.IsPresent -and $TestRightDarkReorder.IsPresent
     profiles_enabled = $TestProfiles.IsPresent -or $ProfilesOnly.IsPresent
@@ -197,6 +201,7 @@ public sealed class AvenTestDesktop : IDisposable {
     private readonly ConcurrentDictionary<string, int> requests = new ConcurrentDictionary<string, int>();
     private readonly ConcurrentDictionary<string, string> markers = new ConcurrentDictionary<string, string>();
     private readonly ManualResetEventSlim revealDownload = new ManualResetEventSlim(false);
+    private volatile bool advanceRenameDocument;
 
     public AvenTestDesktop() {
         listener.Start();
@@ -207,6 +212,7 @@ public sealed class AvenTestDesktop : IDisposable {
     public int RequestCount(string path) { int count; return requests.TryGetValue(path, out count) ? count : 0; }
     public void FinishRevealDownload() { revealDownload.Set(); }
     public void ClearStorageMarkers() { markers.Clear(); }
+    public void AdvanceRenameDocument() { advanceRenameDocument = true; }
     public string StorageMarker(string tag) { string value; return markers.TryGetValue(tag, out value) ? value : null; }
 
     public static void Click() {
@@ -514,6 +520,12 @@ public sealed class AvenTestDesktop : IDisposable {
                         if (parts.Length < 2) continue;
                         string path = parts[1];
                         requests.AddOrUpdate(path, 1, (key, count) => count + 1);
+                        if (path == "/rename-control") {
+                            string signal = advanceRenameDocument ? "next" : "wait";
+                            byte[] decision = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 4\r\n\r\n" + signal);
+                            stream.Write(decision, 0, decision.Length);
+                            continue;
+                        }
                         if (path.StartsWith("/profile-state/", StringComparison.Ordinal)) {
                             string[] values = path.Split('/');
                             if (values.Length == 4) markers[values[2]] = Uri.UnescapeDataString(values[3]);
@@ -557,6 +569,8 @@ public sealed class AvenTestDesktop : IDisposable {
                         if (path == "/archive-reopen-menu") title = "Menu archive fixture";
                         if (path == "/reorder-draft") title = "Reorder draft";
                         if (path == "/reorder-first") title = "Reorder first";
+                        if (path == "/rename-source") title = "Rename source";
+                        if (path == "/rename-next") title = "Next rename document";
                         if (path == "/downloads-reveal-background") title = "Queued download fixture";
                         if (fourth) title = "Fourth fixture";
                         if (protectedPage) title = "Unsaved fixture";
@@ -570,6 +584,12 @@ public sealed class AvenTestDesktop : IDisposable {
                             html += "<script>document.querySelector('input').oninput = (event) => {" +
                                 "if (event.isTrusted) fetch('/profile-state/reorder-draft/' + encodeURIComponent(event.target.value));" +
                                 "};</script>";
+                        }
+                        if (path == "/rename-source") {
+                            html += "<script>const draft = document.querySelector('input');" +
+                                "draft.oninput = e => { if (e.isTrusted) fetch('/profile-state/rename-draft/' + encodeURIComponent(draft.value)); };" +
+                                "async function poll() { const result = await fetch('/rename-control');" +
+                                "if (await result.text() === 'next') location.assign('/rename-next'); else setTimeout(poll, 180); } poll();</script>";
                         }
                         if (path == "/glance-source") {
                             html += "<script>localStorage.setItem('glance-marker','same-profile');</script>";
@@ -1241,6 +1261,29 @@ public sealed class AvenTestDesktop : IDisposable {
         [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
+    } elseif ($InlineTabRenameOnly) {
+        $renameProfile = 'C5000000-0000-0000-0000-000000000001'
+        $renameSpace = 'C5000000-0000-0000-0000-000000000002'
+        $renameSource = 'C5000000-0000-0000-0000-000000000003'
+        $renameRoot = 'C5000000-0000-0000-0000-000000000004'
+        $renameFolder = 'C5000000-0000-0000-0000-000000000005'
+        $renameFolderTab = 'C5000000-0000-0000-0000-000000000006'
+        $seed = @{
+            version = 1
+            profiles = @(@{ id = $renameProfile; name = 'Personal' })
+            spaces = @(@{ id = $renameSpace; name = 'Personal'; symbol = 'house.fill'; profileID = $renameProfile
+                          selectedTabID = $renameSource
+                          folders = @(@{ id = $renameFolder; name = 'Rename folder'; collapsed = $false })
+                          tabs = @(
+                            @{ id = $renameRoot; url = "$origin/rename-root"; title = 'Rename root pin'; pinned = $true },
+                            @{ id = $renameFolderTab; url = "$origin/rename-folder"; title = 'Rename folder pin'; pinned = $true; folderID = $renameFolder },
+                            @{ id = $renameSource; url = "$origin/rename-source"; title = 'Rename source'; pinned = $false }) })
+            selectedSpaceID = $renameSpace
+        }
+        New-Item -ItemType Directory -Path $profile | Out-Null
+        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+            [Text.UTF8Encoding]::new($false))
+        $process = Start-WorkspaceBrowser @()
     } elseif ($OrdinaryReorderOnly) {
         $reorderProfile = 'C4000000-0000-0000-0000-000000000001'
         $reorderSpace = 'C4000000-0000-0000-0000-000000000002'
@@ -1376,15 +1419,197 @@ public sealed class AvenTestDesktop : IDisposable {
     } else { Wait-BrowserWindow $process 'Aven window' }
     $hwnd = if ($WebsiteProfileSettingsOnly -or ($SettingsOnly -and $SettingsAutomationOnly) -or ($ArchiveOnly -and $ArchiveAutomationOnly)) {
         [IntPtr]$window.Current.NativeWindowHandle
-    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly -or $PrimaryPlacementOnly -or $KeyboardFocusOnly -or $OrdinaryReorderOnly -or $DownloadCaptureProbe -or $TestAbsentDownloadRepository) {
+    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly -or $PrimaryPlacementOnly -or $KeyboardFocusOnly -or $InlineTabRenameOnly -or $OrdinaryReorderOnly -or $DownloadCaptureProbe -or $TestAbsentDownloadRepository) {
         $handle = [IntPtr]$window.Current.NativeWindowHandle
         Wait-For 'natural foreground ownership by the exact disposable Aven window' {
             [AvenTestDesktop]::OwnsExactForeground($handle, $process.Id)
         } | Out-Null
         $handle
     } else { Focus-AvenWindow $window }
-    $firstTitle = if ($PrimaryPlacementOnly) { 'Unsaved fixture, selected' } elseif ($OrdinaryReorderOnly) { 'Reorder first, selected' } else { 'First fixture, selected' }
+    $firstTitle = if ($PrimaryPlacementOnly) { 'Unsaved fixture, selected' } elseif ($OrdinaryReorderOnly) { 'Reorder first, selected' } elseif ($InlineTabRenameOnly) { 'Rename source, selected' } else { 'First fixture, selected' }
     Wait-For 'first selected tab' { Find-Named $window $firstTitle } | Out-Null
+    if ($InlineTabRenameOnly) {
+        $workspacePath = Join-Path $profile 'Workspace.json'
+        $button = [Windows.Automation.ControlType]::Button
+        $edit = [Windows.Automation.ControlType]::Edit
+        $valuePattern = [Windows.Automation.ValuePattern]::Pattern
+        $renameMenu = 'Rename' + [char]0x2026
+        $saveError = 'Could not rename this tab. Press Enter to retry.'
+        function Rename-Key([string]$Keys) {
+            if (![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id)) {
+                throw 'The exact browser no longer owns native keyboard input.'
+            }
+            [Windows.Forms.SendKeys]::SendWait($Keys)
+        }
+        function Rename-Editor([string]$Title, [switch]$Pointer) {
+            $rowName = $Title
+            if ($Title -in @('Rename source','New ordinary title')) { $rowName += ', selected' }
+            $row = Wait-For "sidebar row $rowName" { Find-Named $window $rowName $button }
+            $bounds = $row.Current.BoundingRectangle
+            if ($Pointer) {
+                Open-TabMenu $rowName
+            } else {
+                $row.SetFocus()
+                Wait-For 'the exact sidebar row focused' { $row.Current.HasKeyboardFocus } | Out-Null
+                Rename-Key '+{F10}'
+            }
+            Invoke-MenuItem $renameMenu
+            $renameInput = Wait-For "focused Rename $Title inline field" {
+                $field = Find-Named $window "Rename $Title" $edit
+                if ($field -and $field.Current.HasKeyboardFocus -and
+                    [AvenTestDesktop]::OwnsExactForeground($hwnd,$process.Id)) { $field }
+            }
+            $frame = $renameInput.Current.BoundingRectangle
+            if ($frame.Top -lt $bounds.Top -or $frame.Bottom -gt $bounds.Bottom -or
+                $frame.Left -lt $bounds.Left -or $frame.Right -gt $bounds.Right -or
+                $renameInput.GetCurrentPattern($valuePattern).Current.Value -cne $Title -or
+                (Find-Named $window 'Name' $edit)) {
+                throw 'The native editor did not replace the title within its original row.'
+            }
+            $renameInput
+        }
+        function Rename-Text($InputField, [string]$Text) {
+            if (!$InputField.Current.HasKeyboardFocus) { throw 'The rename input does not own focus.' }
+            Rename-Key '^a'
+            if ($Text) { Rename-Key $Text } else { Rename-Key '{BACKSPACE}' }
+            Wait-For 'physical text in the named WinUI editor' {
+                $InputField.GetCurrentPattern($valuePattern).Current.Value -ceq $Text
+            } | Out-Null
+        }
+        function Renamed-Tab([string]$Id) {
+            $saved = Read-Workspace
+            $saved.spaces | Where-Object id -CEQ $renameSpace |
+                ForEach-Object { $_.tabs | Where-Object id -CEQ $Id }
+        }
+        if ($ExpectLegacyTabRename) {
+            Open-TabMenu $firstTitle
+            Invoke-MenuItem ('Rename Tab' + [char]0x2026)
+            $legacy = Wait-For 'legacy rename dialog Name field' { Find-Named $window 'Name' $edit }
+            if ($legacy.GetCurrentPattern($valuePattern).Current.Value -cne 'Rename source') {
+                throw 'The legacy rename input lost its original title.'
+            }
+            Invoke-Button 'Cancel'
+            Wait-For 'the legacy dialog closed' { !(Find-Named $window 'Name' $edit) } | Out-Null
+            $report.checks.Add('The mixed host and UI kept the legacy Rename Tab dialog and original title.')
+        } else {
+            $pageDraft = Wait-For 'the accessible live Chromium draft' { Find-PageElement 'Draft' $edit }
+            $pageDraft.SetFocus()
+            Wait-For 'native Chromium focus' { [AvenTestDesktop]::ChromiumHasFocus($hwnd) } | Out-Null
+            Rename-Key 'retained rename draft'
+            Wait-StorageMarker '/rename-draft' 'retained rename draft'
+            $renderer = [AvenTestDesktop]::VisibleChromiumRoot($hwnd)
+            if ($renderer -eq [IntPtr]::Zero) { throw 'No exact live Chromium renderer.' }
+
+            $renameInput = Rename-Editor 'Rename source'
+            Rename-Text $renameInput '  New ordinary title  '
+            Save-Capture 'tab-rename-inline'
+            $before = (Get-FileHash -LiteralPath $workspacePath).Hash
+            $denyReplace = [IO.File]::Open($workspacePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            try {
+                Rename-Key '{ENTER}'
+                Wait-For 'accessible save failure and same focused draft' {
+                    (Find-Named $window $saveError) -and $renameInput.Current.HasKeyboardFocus -and
+                        $renameInput.GetCurrentPattern($valuePattern).Current.Value -ceq '  New ordinary title  '
+                } | Out-Null
+                if ((Get-FileHash -LiteralPath $workspacePath).Hash -cne $before -or
+                    (Renamed-Tab $renameSource).customTitle -or
+                    [AvenTestDesktop]::VisibleChromiumRoot($hwnd) -ne $renderer) {
+                    throw 'The refused write changed saved title, Workspace bytes or renderer.'
+                }
+                Save-Capture 'tab-rename-save-refused'
+            } finally { $denyReplace.Dispose() }
+            Rename-Key '{ENTER}'
+            Wait-For 'Enter retry saved and refocused the exact row' {
+                $row = Find-Named $window 'New ordinary title, selected' $button
+                $row -and $row.Current.HasKeyboardFocus -and !(Find-Named $window $saveError) -and
+                    (Renamed-Tab $renameSource).customTitleURL -ceq "$origin/rename-source"
+            } | Out-Null
+            $report.checks.Add('Shift+F10 opened the focused in-row editor. Native Enter refused a locked save, kept the exact draft and bytes, then retried and restored focus to the renamed row.')
+
+            $before = (Get-FileHash -LiteralPath $workspacePath).Hash
+            foreach ($attempt in @(@{ text='Canceled new name'; key='{ESC}' },
+                                   @{ text='   '; key='{ENTER}' },
+                                   @{ text='  New ordinary title '; key='{ENTER}' })) {
+                $renameInput = Rename-Editor 'New ordinary title'
+                Rename-Text $renameInput $attempt.text
+                Rename-Key $attempt.key
+                Wait-For 'no-op editor closed and row refocused' {
+                    $row = Find-Named $window 'New ordinary title, selected' $button
+                    $row -and $row.Current.HasKeyboardFocus -and !(Find-Named $window 'Rename New ordinary title' $edit)
+                } | Out-Null
+                if ((Get-FileHash -LiteralPath $workspacePath).Hash -cne $before) { throw 'A canceled or equivalent rename wrote the Workspace.' }
+            }
+            $report.checks.Add('Native Escape, blank Enter and unchanged trimmed Enter restored the row and preserved exact Workspace bytes.')
+
+            $renameInput = Rename-Editor 'Rename root pin' -Pointer
+            Rename-Text $renameInput 'New root pin'
+            Rename-Key '{TAB}'
+            Wait-For 'same-owner blur applied the exact root pin and kept destination focus' {
+                $row = Find-Named $window 'New root pin' $button
+                $focus = [Windows.Automation.AutomationElement]::FocusedElement
+                $row -and !$row.Current.HasKeyboardFocus -and $focus -and $focus.Current.ProcessId -eq $process.Id -and
+                    !(Find-Named $window 'Rename Rename root pin' $edit) -and (Renamed-Tab $renameRoot).customTitle -ceq 'New root pin'
+            } | Out-Null
+            $renameInput = Rename-Editor 'Rename folder pin'
+            Rename-Text $renameInput 'New folder pin'
+            Rename-Key '{ENTER}'
+            Wait-For 'same exact folder pin renamed' { (Renamed-Tab $renameFolderTab).customTitle -ceq 'New folder pin' } | Out-Null
+            $folderTab = Renamed-Tab $renameFolderTab
+            $projection = Read-Workspace
+            if ($folderTab.folderID -cne $renameFolder -or $folderTab.customTitleURL -or (Renamed-Tab $renameRoot).customTitleURL -or
+                $projection.selectedSpaceID -cne $renameSpace -or $projection.spaces[0].selectedTabID -cne $renameSource -or
+                (Renamed-Tab $renameSource).customTitle -cne 'New ordinary title' -or
+                (Find-PageElement 'Draft' $edit).GetCurrentPattern($valuePattern).Current.Value -cne 'retained rename draft' -or
+                [AvenTestDesktop]::VisibleChromiumRoot($hwnd) -ne $renderer -or $fixture.RequestCount('/rename-source') -ne 1 -or
+                $fixture.RequestCount('/rename-root') -ne 0 -or $fixture.RequestCount('/rename-folder') -ne 0) {
+                throw 'The name scope, pin placement, live draft, renderer or selected tab changed.'
+            }
+            $report.checks.Add('Right-click and native Tab committed the root pin on same-owner blur without stealing focus. The folder rename kept its placement. Both pins are URL-independent and the original Chromium draft, renderer and selection survived with one request.')
+
+            $renameInput = Rename-Editor 'New ordinary title'
+            Rename-Text $renameInput 'Do not save foreign draft'
+            $before = (Get-FileHash -LiteralPath $workspacePath).Hash
+            $witness = [Windows.Forms.Form]::new()
+            try {
+                $witness.Text = 'Aven tab rename foreground witness'
+                $witness.Size = [Drawing.Size]::new(340,120)
+                $witness.TopMost = $true
+                $witness.Show()
+                [Windows.Forms.Application]::DoEvents()
+                [AvenTestDesktop]::FocusWindow($witness.Handle,$PID) | Out-Null
+                Wait-For 'foreign focus and retired rename field' {
+                    [AvenTestDesktop]::OwnsExactForeground($witness.Handle,$PID) -and !(Find-Named $window 'Rename New ordinary title' $edit)
+                } | Out-Null
+                if ((Get-FileHash -LiteralPath $workspacePath).Hash -cne $before) { throw 'Background blur saved a draft.' }
+            } finally { $witness.Dispose() }
+            Focus-AvenWindow $window | Out-Null
+            $report.checks.Add('An independent foreground window retired the edit, preserved exact saved bytes and retained foreground.')
+
+            $renameInput = Rename-Editor 'New ordinary title'
+            Rename-Text $renameInput 'Do not rename next document'
+            $fixture.AdvanceRenameDocument()
+            Wait-For 'the next document in the same selected CEF tab' {
+                $fixture.RequestCount('/rename-next') -eq 1 -and (Renamed-Tab $renameSource).url -ceq "$origin/rename-next" -and
+                    (Find-PageElement 'Next rename document' ([Windows.Automation.ControlType]::Document))
+            } | Out-Null
+            if ((Find-Named $window 'Rename New ordinary title' $edit) -and $renameInput.Current.HasKeyboardFocus) { Rename-Key '{ENTER}' }
+            Wait-For 'stale editor removed and replacement title displayed' {
+                !(Find-Named $window 'Rename New ordinary title' $edit) -and
+                    (Find-Named $window 'Next rename document, selected' $button)
+            } | Out-Null
+            $saved = Renamed-Tab $renameSource
+            if ($saved.customTitle -cne 'New ordinary title' -or $saved.customTitleURL -cne "$origin/rename-source" -or
+                (Read-Workspace).spaces[0].selectedTabID -cne $renameSource -or $fixture.RequestCount('/rename-source') -ne 1) {
+                throw 'The stale editor renamed a replacement document or changed selection.'
+            }
+            $report.checks.Add('Actual Chromium navigation within the same selected row retired the old edit. The new document title did not inherit the ordinary URL-scoped alias.')
+        }
+        Request-WindowClose
+        Wait-ForExit 'the native rename fixture'
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
     if ($OrdinaryReorderOnly) {
         $workspacePath = Join-Path $profile 'Workspace.json'
         $button = [Windows.Automation.ControlType]::Button

@@ -17,6 +17,7 @@
 #include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
+#include "../chromium/inline_tab_rename_bridge.h"
 #include "../chromium/ordinary_tab_reorder_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "SpaceEditor.h"
@@ -202,6 +203,19 @@ class SidebarSpaces {
     can_show_tab_in_window_ = std::move(can_show);
   }
 
+  void BindInlineTabRename(InlineTabRenameCallbacks callbacks,
+                           std::function<bool()> can_edit) {
+    inline_rename_callbacks_ = callbacks;
+    can_inline_rename_ = std::move(can_edit);
+  }
+
+  void CancelInlineTabRename() {
+    if (inline_rename_)
+      FinishInlineRename(inline_rename_->token, false, false);
+  }
+
+  bool InlineTabRenameActive() const { return inline_rename_.has_value(); }
+
   void BindOrdinaryTabReorder(OrdinaryTabReorderCallbacks callbacks,
                               std::function<bool()> can_move,
                               std::function<Windows::UI::Color()> surface) {
@@ -282,6 +296,7 @@ class SidebarSpaces {
     if (left_ != left) {
       left_ = left;
       CancelDrag();
+      CancelInlineTabRename();
     }
     Grid::SetColumn(create_, left ? 2 : 0);
     if (downloads_)
@@ -329,8 +344,10 @@ class SidebarSpaces {
     if (next == last_)
       return;
     CancelDrag();
-    if (!std::ranges::equal(last_, next, SameReorderRows))
+    if (!std::ranges::equal(last_, next, SameReorderRows)) {
+      CancelInlineTabRename();
       ++reorder_revision_;
+    }
     split_command_.Visibility(SelectedSplitTab(next).empty()
                                   ? Visibility::Collapsed
                                   : Visibility::Visible);
@@ -444,6 +461,20 @@ class SidebarSpaces {
     std::vector<Button> pane_buttons;
   };
 
+  struct InlineRename {
+    std::string id;
+    uint64_t token;
+    Grid root;
+    Button button;
+    Button close;
+    TextBox input;
+    bool composing = false;
+    bool finishing = false;
+  };
+
+  static constexpr wchar_t kInlineRenameSaveError[] =
+      L"Could not rename this tab. Press Enter to retry.";
+
   struct Drag {
     std::string id;
     uint32_t pointer;
@@ -469,6 +500,136 @@ class SidebarSpaces {
   static bool Ordinary(const Row& row) {
     return row.kind == SidebarRowKind::kRegular && !row.pinned &&
            row.split_id.empty() && !row.profile_id.empty();
+  }
+
+  static bool CanRenameInline(const Row& row) {
+    return row.kind == SidebarRowKind::kRegular ||
+           row.kind == SidebarRowKind::kPin ||
+           row.kind == SidebarRowKind::kFolderTab;
+  }
+
+  bool Renaming(std::string_view id) const {
+    return inline_rename_ && inline_rename_->id == id;
+  }
+
+  void BeginInlineRename(const std::string& id, const Button& button) {
+    if (!can_inline_rename_() || name_dialog_ || inline_rename_)
+      return;
+    const auto row = std::ranges::find(last_, id, &Row::id);
+    if (row == last_.end() || !CanRenameInline(*row))
+      return;
+    const auto& control = controls_[row - last_.begin()];
+    if (control.button != button || !control.root.XamlRoot())
+      return;
+    const auto token = inline_rename_callbacks_.begin(
+        inline_rename_callbacks_.context, id.c_str(), row->title.c_str());
+    if (!token)
+      return;
+    CancelDrag();
+    EndDrag();
+    TextBox input;
+    Name(input, hstring(L"Rename " + row->title));
+    input.Text(row->title);
+    input.FontSize(13);
+    input.MinWidth(0);
+    input.MinHeight(0);
+    input.Margin({37, 3, 1, 3});
+    input.Padding({0, 2, 3, 2});
+    input.VerticalContentAlignment(VerticalAlignment::Center);
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    input.Loaded([this, lifetime, token](auto&&, auto&&) {
+      if (!lifetime.expired() && inline_rename_ &&
+          inline_rename_->token == token) {
+        if (!can_inline_rename_() ||
+            !inline_rename_->input.Focus(FocusState::Programmatic)) {
+          FinishInlineRename(token, false, false);
+        }
+      }
+    });
+    input.TextCompositionStarted([this, lifetime, token](auto&&, auto&&) {
+      if (!lifetime.expired() && inline_rename_ &&
+          inline_rename_->token == token)
+        inline_rename_->composing = true;
+    });
+    input.TextCompositionEnded([this, lifetime, token](auto&&, auto&&) {
+      if (!lifetime.expired() && inline_rename_ &&
+          inline_rename_->token == token)
+        inline_rename_->composing = false;
+    });
+    input.PreviewKeyDown([this, lifetime, token](auto&&, const auto& args) {
+      if (lifetime.expired() || !inline_rename_ ||
+          inline_rename_->token != token || inline_rename_->composing) {
+        return;
+      }
+      using Windows::System::VirtualKey;
+      if (args.Key() == VirtualKey::Enter || args.Key() == VirtualKey::Escape) {
+        args.Handled(true);
+        FinishInlineRename(token, args.Key() == VirtualKey::Enter, true);
+      }
+    });
+    input.LostFocus([this, lifetime, token](auto&&, auto&&) {
+      if (lifetime.expired() || !inline_rename_ ||
+          inline_rename_->token != token || inline_rename_->finishing) {
+        return;
+      }
+      // The queued turn sees the destination after native focus settles.
+      viewport_.DispatcherQueue().TryEnqueue([this, lifetime, token] {
+        if (!lifetime.expired() && inline_rename_ &&
+            inline_rename_->token == token &&
+            inline_rename_->input.FocusState() == FocusState::Unfocused) {
+          FinishInlineRename(token, !inline_rename_->composing, false);
+        }
+      });
+    });
+    inline_rename_.emplace(
+        InlineRename{id, token, control.root, button, control.close, input});
+    Automation::AutomationProperties::SetAccessibilityView(
+        button, Automation::Peers::AccessibilityView::Raw);
+    button.IsTabStop(false);
+    button.IsHitTestVisible(false);
+    control.close.Visibility(Visibility::Collapsed);
+    Refresh(*row, control);
+    control.root.Children().Append(input);
+  }
+
+  void FinishInlineRename(uint64_t token, bool commit, bool restore_focus) {
+    if (!inline_rename_ || inline_rename_->token != token ||
+        inline_rename_->finishing) {
+      return;
+    }
+    inline_rename_->finishing = true;
+    const auto draft = inline_rename_->input.Text();
+    const auto result = inline_rename_callbacks_.finish(
+        inline_rename_callbacks_.context, token,
+        commit && can_inline_rename_() ? draft.c_str() : nullptr);
+    if (result == InlineTabRenameResult::kRetry) {
+      inline_rename_->finishing = false;
+      ShowStatus(kInlineRenameSaveError);
+      return;
+    }
+    const auto edit = std::exchange(inline_rename_, std::nullopt).value();
+    uint32_t index;
+    if (edit.root.Children().IndexOf(edit.input, index))
+      edit.root.Children().RemoveAt(index);
+    Automation::AutomationProperties::SetAccessibilityView(
+        edit.button, Automation::Peers::AccessibilityView::Content);
+    edit.button.IsTabStop(true);
+    edit.button.IsHitTestVisible(true);
+    edit.close.Opacity(0);
+    edit.close.Visibility(Visibility::Visible);
+    if (status_.Text() == kInlineRenameSaveError)
+      ShowStatus(L"");
+    const auto row = std::ranges::find(last_, edit.id, &Row::id);
+    if (row != last_.end()) {
+      const auto& control = controls_[row - last_.begin()];
+      if (control.button == edit.button) {
+        Refresh(*row, control);
+        if (restore_focus && result != InlineTabRenameResult::kStale &&
+            can_inline_rename_()) {
+          edit.button.Focus(FocusState::Programmatic);
+        }
+      }
+    }
   }
 
   static bool SameReorderRows(const Row& left, const Row& right) {
@@ -825,7 +986,8 @@ class SidebarSpaces {
       default:
         Name(button,
              hstring(row.selected ? row.title + L", selected" : row.title));
-        button.Content(Label(L"\uE774", row.title, row.icon));
+        button.Content(
+            Label(L"\uE774", Renaming(row.id) ? L"" : row.title, row.icon));
         button.Background(row.selected ? style_.selected() : style_.clear());
         if (control.close)
           Name(control.close, hstring(L"Close " + row.title));
@@ -893,7 +1055,8 @@ class SidebarSpaces {
     button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
     button.CornerRadius(Radius(appearance::kTabRowCornerRadius));
     button.Click([this, id = row.id](auto&&, auto&&) {
-      if ((drag_ && drag_->id == id && (drag_->started || drag_->canceled)) ||
+      if (Renaming(id) ||
+          (drag_ && drag_->id == id && (drag_->started || drag_->canceled)) ||
           suppressed_click_ == id) {
         return;
       }
@@ -945,12 +1108,29 @@ class SidebarSpaces {
                std::wstring(folder.id.begin(), folder.id.end()));
     }
     MenuFlyoutItem rename;
-    rename.Text(L"Rename Tab…");
-    rename.Click([this, id = row.id](auto&&, auto&&) {
-      const auto row = std::ranges::find(last_, id, &Row::id);
-      if (row != last_.end())
-        AskName(L"Rename Tab", WorkspaceCommand::kRenameTab, id, row->title);
-    });
+    if (inline_rename_callbacks_.begin && CanRenameInline(row)) {
+      rename.Text(L"Rename…");
+      const auto chosen = std::make_shared<bool>(false);
+      rename.Click([chosen](auto&&, auto&&) { *chosen = true; });
+      menu.Closed([this, id = row.id, chosen, button = make_weak(button),
+                   lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+        if (lifetime.expired() || !std::exchange(*chosen, false))
+          return;
+        viewport_.DispatcherQueue().TryEnqueue([this, id, button, lifetime] {
+          if (!lifetime.expired()) {
+            if (const auto row_button = button.get())
+              BeginInlineRename(id, row_button);
+          }
+        });
+      });
+    } else {
+      rename.Text(L"Rename Tab…");
+      rename.Click([this, id = row.id](auto&&, auto&&) {
+        const auto row = std::ranges::find(last_, id, &Row::id);
+        if (row != last_.end())
+          AskName(L"Rename Tab", WorkspaceCommand::kRenameTab, id, row->title);
+      });
+    }
     menu.Items().Append(rename);
     if (reorder_.move && Ordinary(row)) {
       using namespace Input;
@@ -1153,6 +1333,9 @@ class SidebarSpaces {
   std::function<void()> open_settings_;
   std::function<void()> open_archive_;
   std::function<bool(const char*)> can_show_tab_in_window_;
+  InlineTabRenameCallbacks inline_rename_callbacks_{};
+  std::function<bool()> can_inline_rename_;
+  std::optional<InlineRename> inline_rename_;
   OrdinaryTabReorderCallbacks reorder_{};
   std::function<bool()> can_reorder_;
   std::function<Windows::UI::Color()> drag_surface_;

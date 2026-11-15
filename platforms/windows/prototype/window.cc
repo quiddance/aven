@@ -45,6 +45,7 @@
 #include "download_path.h"
 #include "download_repository.h"
 #include "../chromium/download_library_bridge.h"
+#include "../chromium/inline_tab_rename_bridge.h"
 #include "../chromium/ordinary_tab_reorder_bridge.h"
 #include "../chromium/page_actions_bridge.h"
 #include "../chromium/primary_placement_bridge.h"
@@ -195,7 +196,8 @@ class BrowserShell : public CefClient,
       const aven::SpaceEditorAutosaveApi* space_editor,
       decltype(&aven_core_space_editor_name) space_editor_name,
       aven::BindOrdinaryTabReorder bind_reorder,
-      decltype(&aven_core_workspace_reorder_ordinary_tab) reorder_ordinary_tab)
+      decltype(&aven_core_workspace_reorder_ordinary_tab) reorder_ordinary_tab,
+      aven::BindInlineTabRename bind_inline_rename)
       : ui_(ui),
         workspace_(std::move(workspace)),
         data_root_(std::move(profile_root)),
@@ -223,7 +225,8 @@ class BrowserShell : public CefClient,
         space_editor_(space_editor),
         space_editor_name_(space_editor_name),
         bind_reorder_(bind_reorder),
-        reorder_ordinary_tab_(reorder_ordinary_tab) {}
+        reorder_ordinary_tab_(reorder_ordinary_tab),
+        bind_inline_rename_(bind_inline_rename) {}
 #else
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
 #endif
@@ -246,6 +249,9 @@ class BrowserShell : public CefClient,
         },
         [](void* ctx) {
           auto& self = *static_cast<BrowserShell*>(ctx);
+#if defined(AVEN_CORE_BRIDGE)
+          self.inline_tab_rename_.reset();
+#endif
           self.window_ = nullptr;
           self.StopPump();
         },
@@ -407,6 +413,19 @@ class BrowserShell : public CefClient,
            [](void* context, const aven::OrdinaryTabReorder& move) {
              return static_cast<BrowserShell*>(context)->ReorderOrdinaryTab(
                  move);
+           }});
+    }
+    if (window_ && primary_island_ && bind_inline_rename_) {
+      bind_inline_rename_(
+          window_,
+          {this,
+           [](void* context, const char* tab, const wchar_t* displayed_title) {
+             return static_cast<BrowserShell*>(context)->BeginInlineTabRename(
+                 tab, displayed_title);
+           },
+           [](void* context, uint64_t token, const wchar_t* title) {
+             return static_cast<BrowserShell*>(context)->FinishInlineTabRename(
+                 token, title);
            }});
     }
 #endif
@@ -1343,6 +1362,7 @@ class BrowserShell : public CefClient,
       return;
 #if defined(AVEN_CORE_BRIDGE)
     ++tab_lifecycle_;
+    InvalidateInlineTabRename(tab->identity.tab);
     if (find_browser_ && browser->IsSame(find_browser_))
       DismissFind(false);
     const int closed_browser_id = browser->GetIdentifier();
@@ -2416,6 +2436,7 @@ class BrowserShell : public CefClient,
   }
 
   void InvalidatePageActions(Tab& tab) {
+    InvalidateInlineTabRename(tab.identity.tab);
     ++tab.document_generation;
     tab.document_frame.clear();
     tab.document_url.clear();
@@ -3825,6 +3846,134 @@ class BrowserShell : public CefClient,
          gradient.second_hue, gradient.third_hue});
   }
 
+  struct InlineTabRenameTarget {
+    HWND owner;
+    std::string space, selected_tab, id, profile, container, url;
+    WorkspaceRowKind kind;
+    bool pinned;
+    int browser = 0;
+    HWND renderer = nullptr;
+    uint64_t document = 0;
+    std::string frame;
+
+    bool operator==(const InlineTabRenameTarget&) const = default;
+  };
+
+  void InvalidateInlineTabRename(std::string_view tab) {
+    if (inline_tab_rename_ && (inline_tab_rename_->id == tab ||
+                               inline_tab_rename_->selected_tab == tab)) {
+      inline_tab_rename_.reset();
+    }
+  }
+
+  std::optional<InlineTabRenameTarget> CaptureInlineTabRename(
+      std::string_view id,
+      std::optional<std::string_view> displayed_title) {
+    if (!initialized_ || !window_ || GetForegroundWindow() != window_ ||
+        !IsWindowEnabled(window_) || close_pending_ || window_close_browser_ ||
+        pending_unload_browser_ || primary_parked_ || LibraryOpen() ||
+        pending_archive_ || recent_tabs_ || !quick_view_.id.empty() ||
+        store_.command_bar_presented() || page_actions_browser_ || id.empty() ||
+        id == opening_identity_.tab ||
+        (regular_child_ && regular_child_->OwnsTab(id))) {
+      return std::nullopt;
+    }
+    const auto rows = workspace_.rows();
+    const auto space = std::ranges::find_if(rows, [](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSpace && row.selected();
+    });
+    const auto sidebar = std::ranges::find_if(rows, [&](const auto& row) {
+      return row.id == id && (row.kind == WorkspaceRowKind::kRegular ||
+                              row.kind == WorkspaceRowKind::kPin ||
+                              row.kind == WorkspaceRowKind::kFolderTab);
+    });
+    const auto saved = std::ranges::find_if(rows, [&](const auto& row) {
+      return row.id == id && row.kind == WorkspaceRowKind::kTab;
+    });
+    if (space == rows.end() || sidebar == rows.end() || saved == rows.end() ||
+        saved->container_id != space->id || saved->profile_id.empty() ||
+        saved->profile_id != sidebar->profile_id ||
+        saved->url != sidebar->url ||
+        (displayed_title && sidebar->title != *displayed_title)) {
+      return std::nullopt;
+    }
+    const auto groups = workspace_.split_groups();
+    if (std::ranges::any_of(groups, [&](const auto& group) {
+          return std::ranges::find(group.pane_ids, id) != group.pane_ids.end();
+        })) {
+      return std::nullopt;
+    }
+    InlineTabRenameTarget target{window_,
+                                 space->id,
+                                 selected_workspace_tab_,
+                                 saved->id,
+                                 saved->profile_id,
+                                 sidebar->container_id,
+                                 saved->url,
+                                 sidebar->kind,
+                                 !!(saved->flags & WorkspaceRow::kPinned)};
+    const auto live = std::ranges::find_if(
+        tabs_, [&](const auto& tab) { return tab.identity.tab == id; });
+    if (live == tabs_.end())
+      return target;
+    const auto& browser = live->browser;
+    if (!browser || !browser->IsValid() || browser->IsLoading() ||
+        live->close_requested || live->source_input_suspended ||
+        !live->document_loaded || live->identity.profile != target.profile ||
+        BorrowedBrowserOwner(browser)) {
+      return std::nullopt;
+    }
+    const auto host = browser->GetHost();
+    const auto frame = browser->GetMainFrame();
+    const auto renderer = host->GetWindowHandle();
+    if (!frame || !renderer || GetParent(renderer) != window_ ||
+        host->IsReadyToBeClosed() || live->document_url != saved->url ||
+        frame->GetURL().ToString() != live->document_url ||
+        frame->GetIdentifier().ToString() != live->document_frame ||
+        profiles_.ProfileFor(host->GetRequestContext()) != target.profile) {
+      return std::nullopt;
+    }
+    target.browser = browser->GetIdentifier();
+    target.renderer = renderer;
+    target.document = live->document_generation;
+    target.frame = live->document_frame;
+    return target;
+  }
+
+  uint64_t BeginInlineTabRename(const char* id,
+                                const wchar_t* displayed_title) {
+    if (!id || !displayed_title)
+      return 0;
+    inline_tab_rename_ =
+        CaptureInlineTabRename(id, CefString(displayed_title).ToString());
+    return inline_tab_rename_ ? ++inline_tab_rename_token_ : 0;
+  }
+
+  aven::InlineTabRenameResult FinishInlineTabRename(uint64_t token,
+                                                    const wchar_t* title) {
+    using Result = aven::InlineTabRenameResult;
+    if (!inline_tab_rename_ || inline_tab_rename_token_ != token)
+      return Result::kStale;
+    if (!title) {
+      inline_tab_rename_.reset();
+      return Result::kDone;
+    }
+    const auto current =
+        CaptureInlineTabRename(inline_tab_rename_->id, std::nullopt);
+    if (!current || *current != *inline_tab_rename_) {
+      inline_tab_rename_.reset();
+      return Result::kStale;
+    }
+    const auto result = workspace_.Apply(
+        WorkspaceAction::kRenameTab, current->id, CefString(title).ToString());
+    if (!result && result.status != aven::desktop::WorkspaceStatus::kInvalid)
+      return Result::kRetry;
+    inline_tab_rename_.reset();
+    if (result)
+      UpdateWorkspace();
+    return Result::kDone;
+  }
+
   bool ReorderOrdinaryTab(const aven::OrdinaryTabReorder& move) {
     if (!initialized_ || !window_ || GetForegroundWindow() != window_ ||
         close_pending_ || window_close_browser_ || pending_unload_browser_ ||
@@ -4893,6 +5042,9 @@ class BrowserShell : public CefClient,
   const aven::BindOrdinaryTabReorder bind_reorder_;
   const decltype(&aven_core_workspace_reorder_ordinary_tab)
       reorder_ordinary_tab_;
+  const aven::BindInlineTabRename bind_inline_rename_;
+  std::optional<InlineTabRenameTarget> inline_tab_rename_;
+  uint64_t inline_tab_rename_token_ = 0;
   uint64_t tab_lifecycle_ = 1;
   bool space_editor_autosave_ = false;
   uint64_t devtools_generation_ = 0;
@@ -5131,7 +5283,9 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
                  decltype(&aven_core_workspace_reorder_ordinary_tab)>(
                  GetProcAddress(core,
                                 "aven_core_workspace_reorder_ordinary_tab"))
-           : nullptr);
+           : nullptr,
+      reinterpret_cast<aven::BindInlineTabRename>(
+          GetProcAddress(winui, aven::kBindInlineTabRenameSymbol)));
   if (get_download_library) {
     const auto* library = get_download_library();
     if (library && library->bind && library->available && library->open &&
