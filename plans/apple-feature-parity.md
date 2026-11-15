@@ -202,6 +202,19 @@ Both integrated mobile builds passed. The final iOS 17.0 phone passed drawer rea
 
 Follow-up native promotion checks kept the same product code. iPadOS 17.0 promoted a live Glance into the main browser with its typed draft and Back and Forward. iPadOS 26.5 promoted a Quick View after confirming its original source remained live. Each case passed. The Quick View automation encountered repeated system idle waits. The earlier council scoring did not count either follow-up. [Native auxiliary browsing cases](../platforms/ios/UITests/AuxiliaryBrowsingUITests.swift)
 
+
+### Whole-app review of `b3a2bb3`
+
+Three reviewers independently assessed the same shipping product against the Mac inventory. Compact native evidence covers named Space creation, folder renaming and disclosure, cross-profile Cancel and refused-save retry, Automatic and fixed appearance, and recorded folder and Essentials motion with and without Reduce Motion. A signed Mac run reopened an inactive Space with its original name after typing whitespace. The separate owner diagnostics verified scoped new-tab and cross-profile address writes, refusal and retry, shared tabs, and saved primary selection. These owner diagnostics used real WebKit views in one native scene. The successful iPadOS 26.5 two-window trial used an earlier owner snapshot and earned no shipping multiwindow credit.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Raw /10 | Gated /10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.73 | 1.97 | 1.91 | 1.97 | 9.58 | 9.50 |
+| UI | 3.75 | 1.97 | 1.94 | 1.96 | 9.62 | 9.50 |
+| Verification | 3.80 | 1.98 | 1.95 | 1.88 | 9.61 | 9.50 |
+
+Both final mobile builds passed. The integrated iOS 17.0 phone repeated first-run link delivery. The integrated compact iPadOS 26.5 repeated toolbar and exact-caret return. The preceding atomic-open build also passed compact folder refusal and retry and iPhone drawer reattachment. The shared changes passed 330 Swift tests and all 95 signed Mac Chromium 158.0.8127.18 checks. Magic Keyboard readiness remained 7.3/10. Production native session routing, primary-window discard, page handoff between hosts, durable Back and Forward, physical keyboard and accessibility, and signed mobile workflows remain open. [Workspace and keyboard ledger](apple-workspace-acceptance.md) · [Selection model tests](../Tests/AvenCoreTests/BrowserSessionTests.swift)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
