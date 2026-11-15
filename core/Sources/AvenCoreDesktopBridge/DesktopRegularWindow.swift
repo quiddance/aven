@@ -1,6 +1,51 @@
 import AvenCore
 import Foundation
 
+@c(aven_core_workspace_get_primary_window_placement)
+public func getDesktopPrimaryWindowPlacement(
+    _ handle: UnsafeMutableRawPointer?, _ x: UnsafeMutablePointer<Double>?, _ y: UnsafeMutablePointer<Double>?,
+    _ width: UnsafeMutablePointer<Double>?, _ height: UnsafeMutablePointer<Double>?
+) -> Int32 {
+    guard let handle, let x, let y, let width, let height,
+        let workspace = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue().snapshot
+    else { return WorkspaceStatus.invalid.rawValue }
+    guard workspace.preferences?.restoreSession != false, let placement = workspace.primaryWindowPlacement
+    else { return WorkspaceStatus.unsupported.rawValue }
+    guard placement.isUsableDesktopPlacement else { return WorkspaceStatus.invalid.rawValue }
+    x.pointee = placement.x
+    y.pointee = placement.y
+    width.pointee = placement.width
+    height.pointee = placement.height
+    return WorkspaceStatus.ok.rawValue
+}
+
+@c(aven_core_workspace_set_primary_window_placement)
+public func setDesktopPrimaryWindowPlacement(
+    _ handle: UnsafeMutableRawPointer?, _ x: Double, _ y: Double, _ width: Double, _ height: Double,
+    _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
+    let placement = WindowPlacement(x: x, y: y, width: width, height: height)
+    let result: WorkspaceStatus
+    do {
+        guard let handle, placement.isUsableDesktopPlacement else { throw WorkspaceStatus.invalid }
+        let workspace = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+        try workspace.savePrimaryWindowPlacement(placement)
+        result = .ok
+    } catch let failure {
+        result = failure as? WorkspaceStatus ?? .ioError
+    }
+    outcome(result, status: nil, error: error)
+    return result.rawValue
+}
+
+private extension WindowPlacement {
+    var isUsableDesktopPlacement: Bool {
+        let right = x + width
+        let bottom = y + height
+        return x.isFinite && y.isFinite && right.isFinite && bottom.isFinite && right > x && bottom > y
+    }
+}
+
 final class DesktopRegularWindow {
     private(set) weak var owner: DesktopWorkspace?
     let id: UUID

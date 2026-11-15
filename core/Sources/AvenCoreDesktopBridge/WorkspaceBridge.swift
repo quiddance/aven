@@ -101,6 +101,16 @@ final class DesktopWorkspace {
 
     var snapshot: Workspace? { session.snapshot(in: session.primaryWindowID) }
 
+    func savePrimaryWindowPlacement(_ placement: WindowPlacement) throws {
+        guard !visiting, var workspace = snapshot else { throw WorkspaceStatus.invalid }
+        guard workspace.preferences?.restoreSession != false else { throw WorkspaceStatus.unsupported }
+        guard workspace.primaryWindowPlacement != placement else { return }
+        workspace.primaryWindowPlacement = placement
+        // Geometry does not invalidate displayed command results or navigation leases.
+        guard try session.updateWorkspace(workspace, in: session.primaryWindowID, persist: file.save)
+        else { throw WorkspaceStatus.invalid }
+    }
+
     func beginGlance(from child: DesktopRegularWindow?, profile: UUID, page: UUID) -> UUID? {
         let window = child?.id ?? session.primaryWindowID
         guard !visiting, child == nil || child?.owner === self, !auxiliaryPages.contains(page),

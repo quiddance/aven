@@ -2,11 +2,26 @@
 #include "../workspace.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <limits>
+
+extern "C" int32_t aven_core_workspace_get_primary_window_placement(
+    AvenCoreWorkspaceHandle,
+    double*,
+    double*,
+    double*,
+    double*);
+extern "C" int32_t aven_core_workspace_set_primary_window_placement(
+    AvenCoreWorkspaceHandle,
+    double,
+    double,
+    double,
+    double,
+    char**);
 
 namespace {
 
@@ -1452,6 +1467,170 @@ void CheckArchive(const std::filesystem::path& root) {
             Find(*workspace, WorkspaceRowKind::kTab, restored.id) &&
             Find(*workspace, WorkspaceRowKind::kSpace, work_space)->selected(),
         "Restored identities, Space selection and disabled rows must reload");
+}
+
+void CheckPrimaryWindowPlacement(const std::filesystem::path& root) {
+  const auto path = root / "primary-placement.json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Placement Workspace did not open");
+  const auto space = Find(*workspace, WorkspaceRowKind::kSpace);
+  Check(space && space->selected(), "Placement Workspace lacks a Space");
+  const auto target = Change(*workspace, WorkspaceAction::kAddTab, {},
+                             "https://example.org/target", "Layout target");
+  const auto selected = Change(*workspace, WorkspaceAction::kAddTab, {},
+                               "https://example.org/current", "Current");
+  const auto original = Read(path);
+  workspace.reset();
+
+  using WorkspaceHandle =
+      std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  const auto open = [](const std::filesystem::path& path) {
+    const auto encoded = path.u8string();
+    return WorkspaceHandle(
+        aven_core_workspace_open(reinterpret_cast<const char*>(encoded.c_str()),
+                                 nullptr, nullptr),
+        aven_core_workspace_close);
+  };
+  using Placement = std::array<double, 4>;
+  constexpr Placement untouched{-1, -2, -3, -4};
+  const auto read = [&](void* owner, int32_t expected) {
+    Placement values = untouched;
+    Check(
+        aven_core_workspace_get_primary_window_placement(
+            owner, &values[0], &values[1], &values[2], &values[3]) == expected,
+        "Unexpected saved placement status");
+    return values;
+  };
+  const auto save = [](void* owner, Placement values, int32_t expected) {
+    char* message = nullptr;
+    const auto status = aven_core_workspace_set_primary_window_placement(
+        owner, values[0], values[1], values[2], values[3], &message);
+    const bool received_error = message != nullptr;
+    aven_core_dispose_string(message);
+    Check(
+        status == expected && received_error == (expected != AVEN_WORKSPACE_OK),
+        "Unexpected placement save status or error ownership");
+  };
+  auto owner = open(path);
+  Check(owner && read(owner.get(), AVEN_WORKSPACE_UNSUPPORTED) == untouched &&
+            read(nullptr, AVEN_WORKSPACE_INVALID) == untouched &&
+            Read(path) == original,
+        "Missing placement must leave the outputs and Workspace untouched");
+
+  const std::unique_ptr<void, decltype(&aven_core_command_close)> command(
+      aven_core_command_open(owner.get(), true), aven_core_command_close);
+  Check(command != nullptr, "Expected a scoped command session");
+  aven_core_command_set_query(command.get(), "");
+  std::string shown_tab;
+  aven_core_command_visit(
+      command.get(), &shown_tab,
+      [](void* context, int32_t kind, const char* id, const char*, const char*,
+         const char*, int32_t, int32_t) {
+        if (kind == AVEN_COMMAND_OPEN_TAB)
+          *static_cast<std::string*>(context) = id;
+      });
+  Check(shown_tab == target, "Expected the original ranked open-tab row");
+  const auto check_command = [&] {
+    int32_t submission = AVEN_COMMAND_NONE;
+    const std::unique_ptr<char, decltype(&aven_core_dispose_string)> result(
+        aven_core_command_submit(command.get(), 0, false, &submission),
+        aven_core_dispose_string);
+    Check(result && submission == AVEN_COMMAND_SELECT_TAB &&
+              result.get() == target,
+          "Placement must preserve the shown command row and context");
+  };
+
+  const Placement first{-128.5, 40.25, 900, 720};
+  const Placement second{110, 72, 970, 740};
+  const double infinity = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double largest = std::numeric_limits<double>::max();
+  for (const auto& invalid :
+       {Placement{nan, 0, 800, 800}, Placement{0, 0, 800, infinity},
+        Placement{0, 0, 800, 0}, Placement{0, 0, -1, 800},
+        Placement{largest, 0, largest, 800}, Placement{largest, 0, 800, 800}}) {
+    save(owner.get(), invalid, AVEN_WORKSPACE_INVALID);
+  }
+  Check(Read(path) == original &&
+            read(owner.get(), AVEN_WORKSPACE_UNSUPPORTED) == untouched,
+        "Unusable placement must not write or replace in-memory state");
+
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  Child child(aven_core_regular_window_open(owner.get(), nullptr),
+              aven_core_regular_window_close);
+  Check(child != nullptr, "Expected a child to own a pending close check");
+  constexpr char page[] = "D2000000-0000-0000-0000-000000000001";
+  int32_t lease_status = AVEN_WORKSPACE_INVALID;
+  const std::unique_ptr<char, decltype(&aven_core_dispose_string)> lease(
+      aven_core_regular_window_begin_tab_close(child.get(), target.c_str(),
+                                               page, &lease_status, nullptr),
+      aven_core_dispose_string);
+  Check(lease && lease_status == AVEN_WORKSPACE_OK, "Expected a tab lease");
+  save(owner.get(), first, AVEN_WORKSPACE_OK);
+  Check(read(owner.get(), AVEN_WORKSPACE_OK) == first,
+        "An absent restore preference must allow a normal placement save");
+  Check(aven_core_regular_window_finish_tab_close(child.get(), target.c_str(),
+                                                  page, lease.get(), false,
+                                                  nullptr) == AVEN_WORKSPACE_OK,
+        "Geometry saves must preserve an existing page lease");
+  child.reset();
+  check_command();
+
+  const auto saved = Read(path);
+  Check(saved.find("\"primaryWindowFrame\"") != std::string::npos &&
+            saved.find("\"regularWindowStates\"") == std::string::npos &&
+            saved.find("\"primaryWindowHidden\"") == std::string::npos &&
+            saved.find("\"tabNavigation\"") == std::string::npos,
+        "Saving primary geometry must not create extra restore records");
+  const auto backup = root / "primary-placement-before-save.json";
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  save(owner.get(), first, AVEN_WORKSPACE_OK);
+  save(owner.get(), second, AVEN_WORKSPACE_INVALID);
+  check_command();
+  Check(
+      Read(backup) == saved && read(owner.get(), AVEN_WORKSPACE_OK) == first,
+      "Identical placement must skip storage and a failed save must roll back");
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+  save(owner.get(), second, AVEN_WORKSPACE_OK);
+  owner.reset();
+  owner = open(path);
+  Check(owner && read(owner.get(), AVEN_WORKSPACE_OK) == second,
+        "The retried placement must survive reopening the Workspace");
+  owner.reset();
+  workspace = Workspace::Open(path, error);
+  const auto reopened = workspace
+                            ? Find(*workspace, WorkspaceRowKind::kTab, selected)
+                            : std::nullopt;
+  Check(reopened && reopened->selected() &&
+            reopened->container_id == space->id &&
+            reopened->profile_id == space->profile_id,
+        "The selected tab, Space and profile must survive placement writes");
+
+  const auto disabled_path = root / "placement-restore-disabled.json";
+  const auto disabled =
+      std::string("{\"preferences\":{\"restoreSession\":false},") +
+      saved.substr(1);
+  std::ofstream(disabled_path) << disabled;
+  owner = open(disabled_path);
+  Check(owner && read(owner.get(), AVEN_WORKSPACE_UNSUPPORTED) == untouched,
+        "Disabled restore must keep the saved placement unavailable");
+  save(owner.get(), second, AVEN_WORKSPACE_UNSUPPORTED);
+  Check(Read(disabled_path) == disabled,
+        "Disabled restore must leave its saved placement bytes alone");
+
+  const auto invalid_path = root / "placement-restore-invalid.json";
+  const auto invalid = std::string("{\"primaryWindowFrame\":[[0,0],[0,800]],") +
+                       original.substr(1);
+  std::ofstream(invalid_path) << invalid;
+  owner = open(invalid_path);
+  Check(
+      owner && read(owner.get(), AVEN_WORKSPACE_INVALID) == untouched &&
+          Read(invalid_path) == invalid,
+      "An unusable saved placement must be ignored without altering the file");
 }
 
 void CheckRegularWindowSelection(const std::filesystem::path& root) {
@@ -2994,6 +3173,7 @@ int main(int argc, char** argv) {
   CheckRecentTabs(root);
   CheckBrowserPreferences(root);
   CheckArchive(root);
+  CheckPrimaryWindowPlacement(root);
   CheckRegularWindowSelection(root);
   CheckRegularWindowNavigation(root);
   CheckRegularWindowTabClose(root);
