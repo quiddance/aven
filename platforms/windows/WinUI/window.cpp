@@ -879,7 +879,8 @@ class AvenWindow {
 
   void ConfirmUnload(bool is_reload,
                      void* context,
-                     void (*resolved)(void*, bool)) {
+                     void (*resolved)(void*, bool),
+                     const wchar_t* page_origin = nullptr) {
     if (!view_ || !view_->Root().XamlRoot() || unload_dialog_) {
       resolved(context, false);
       return;
@@ -888,7 +889,22 @@ class AvenWindow {
     dialog.XamlRoot(view_->Root().XamlRoot());
     dialog.Title(
         box_value(is_reload ? L"Reload this page?" : L"Leave this page?"));
-    dialog.Content(box_value(L"Changes you made may not be saved."));
+    constexpr auto warning = L"Changes you made may not be saved.";
+    if (page_origin && *page_origin) {
+      StackPanel content;
+      content.Spacing(4);
+      TextBlock message;
+      message.Text(warning);
+      message.TextWrapping(TextWrapping::Wrap);
+      content.Children().Append(message);
+      TextBlock page;
+      page.Text(hstring(std::wstring(L"Page: ") + page_origin));
+      page.TextWrapping(TextWrapping::Wrap);
+      content.Children().Append(page);
+      dialog.Content(content);
+    } else {
+      dialog.Content(box_value(warning));
+    }
     dialog.PrimaryButtonText(is_reload ? L"Reload" : L"Leave");
     dialog.CloseButtonText(L"Stay");
     dialog.DefaultButton(ContentDialogButton::Close);
@@ -2522,6 +2538,19 @@ extern "C" __declspec(dllexport) bool AvenCanRestorePageFocus1(HWND owner) {
   } catch (const winrt::hresult_error&) {
     return false;
   }
+}
+
+extern "C" __declspec(dllexport) void AvenConfirmUnloadWithPage1(
+    HWND owner,
+    bool is_reload,
+    const wchar_t* page_origin,
+    void* context,
+    void (*resolved)(void*, bool)) {
+  if (!owner || !aven::window || aven::window->hwnd() != owner) {
+    resolved(context, false);
+    return;
+  }
+  aven::window->ConfirmUnload(is_reload, context, resolved, page_origin);
 }
 
 extern "C" __declspec(dllexport) bool AvenCanUsePageHistory1(HWND owner) {

@@ -28,6 +28,7 @@ param(
     [switch]$KeyboardFocusOnly,
     [switch]$HistoryShortcutsOnly,
     [switch]$PinnedReturnOnly,
+    [switch]$TestUnloadPageOrigin,
     [ValidateSet('Current','OldSwift','OldWinUI')][string]$PinnedReturnRuntime = 'Current',
     [switch]$InlineTabRenameOnly,
     [switch]$ExpectLegacyTabRename,
@@ -52,6 +53,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($TestUnloadPageOrigin -and (!$PinnedReturnOnly -or $PinnedReturnRuntime -ne 'Current')) {
+    throw '-TestUnloadPageOrigin requires -PinnedReturnOnly with the current components.'
+}
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $run = Join-Path $OutputRoot ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $run -Force | Out-Null
@@ -73,6 +77,7 @@ $report = [ordered]@{
     keyboard_focus_enabled = $KeyboardFocusOnly.IsPresent
     history_shortcuts_enabled = $HistoryShortcutsOnly.IsPresent
     pinned_return_enabled = $PinnedReturnOnly.IsPresent
+    unload_page_origin_enabled = $TestUnloadPageOrigin.IsPresent
     pinned_return_runtime = $PinnedReturnRuntime
     inline_tab_rename_enabled = $InlineTabRenameOnly.IsPresent
     legacy_tab_rename_expected = $ExpectLegacyTabRename.IsPresent
@@ -109,6 +114,7 @@ $report = [ordered]@{
 }
 $process = $null
 $fixture = $null
+$unloadDestinationFixture = $null
 $window = $null
 $exitCode = 1
 
@@ -550,6 +556,8 @@ public sealed class AvenTestDesktop : IDisposable {
                         if (parts.Length < 2) continue;
                         string path = parts[1];
                         requests.AddOrUpdate(path, 1, (key, count) => count + 1);
+                        if (path == "/pin-return-away?source-query=private") path = "/pin-return-away";
+                        if (path == "/pin-return-home?destination-query=private") path = "/pin-return-home";
                         if (path == "/pin-return-control") {
                             string signal = pinnedReturnNavigation;
                             byte[] decision = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 4\r\n\r\n" + signal);
@@ -1330,6 +1338,27 @@ public sealed class AvenTestDesktop : IDisposable {
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
     } elseif ($PinnedReturnOnly) {
+        $pinSourceRequest = '/pin-return-away'
+        $pinDestinationRequest = '/pin-return-home'
+        $pinDestinationServer = $fixture
+        $pinDestinationOrigin = $origin
+        $pinSourceURL = "$origin$pinSourceRequest"
+        $pinDestinationURL = "$origin$pinDestinationRequest"
+        if ($TestUnloadPageOrigin) {
+            $unloadDestinationFixture = [AvenTestDesktop]::new()
+            $port = $unloadDestinationFixture.Port
+            if ($port -lt 1024 -or $port -gt 65535 -or $port -eq $fixture.Port -or
+                $fixture.Port -lt 1024 -or $fixture.Port -gt 65535) {
+                throw 'Expected two different, bounded loopback ports.'
+            }
+            $pinDestinationServer = $unloadDestinationFixture
+            $pinDestinationOrigin = "http://127.0.0.1:$port"
+            $pinSourceRequest += '?source-query=private'
+            $pinDestinationRequest += '?destination-query=private'
+            $pinSourceURL = "$origin$pinSourceRequest#source-fragment"
+            $pinDestinationURL = "$pinDestinationOrigin$pinDestinationRequest#destination-fragment"
+            $report.unload_origins = @{source=$origin; destination=$pinDestinationOrigin}
+        }
         $returnProfile = 'C6000000-0000-0000-0000-000000000001'
         $returnSpace = 'C6000000-0000-0000-0000-000000000002'
         $returnTab = 'C6000000-0000-0000-0000-000000000003'
@@ -1347,8 +1376,8 @@ public sealed class AvenTestDesktop : IDisposable {
                           selectedTabID = $returnTab
                           folders = @(@{ id = $returnFolder; name = 'Return fixture folder'; collapsed = $false })
                           tabs = @(
-                            @{ id = $returnTab; url = "$origin/pin-return-away"; title = 'Return fixture pin'; pinned = $true
-                               pinnedURL = "$origin/pin-return-home"; pinnedTitle = 'Return fixture pin' },
+                            @{ id = $returnTab; url = $pinSourceURL; title = 'Return fixture pin'; pinned = $true
+                               pinnedURL = $pinDestinationURL; pinnedTitle = 'Return fixture pin' },
                             @{ id = $returnFolderTab; url = "$origin/pin-return-folder-away"; title = 'Folder live document'
                                pinned = $true; folderID = $returnFolder; pinnedTitle = 'Folder fixture pin'; pinnedURL = "$origin/pin-return-folder-home" },
                             @{ id = $returnCold; url = "$origin/pin-return-cold"; title = 'Unloaded fixture pin'; pinned = $true
@@ -1742,6 +1771,33 @@ public sealed class AvenTestDesktop : IDisposable {
             $control = Wait-For "native pinned prompt $Name" { Find-AvenElement $Name $button }
             $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         }
+        function Assert-PinPromptPage {
+            $text = [Windows.Automation.ControlType]::Text
+            $expected = "Page: $origin"
+            $dialog = Wait-For 'the owned native warning, source Page label and default Stay' {
+                if (![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id)) { return }
+                $stay = Find-AvenElement 'Stay' $button
+                if (!$stay -or !$stay.Current.HasKeyboardFocus) { return }
+                $root = $stay
+                for ($depth = 0; $root -and $depth -lt 10; ++$depth) {
+                    if ($root.Current.ProcessId -ne $process.Id) { return }
+                    if ((Find-Named $root $expected $text) -and
+                        (Find-Named $root 'Changes you made may not be saved.' $text) -and
+                        (Find-Named $root 'Leave' $button)) { return $root }
+                    $root = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($root)
+                }
+            }
+            $names = @($dialog.FindAll($descendants, [Windows.Automation.Condition]::TrueCondition) |
+                ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+            $page = @($names | Where-Object { $_.StartsWith('Page: ') })
+            $leaked = @($names | Where-Object {
+                $_.Contains($pinDestinationOrigin) -or $_ -match 'pin-return-(away|home)|source-(query|fragment)|destination-(query|fragment)'
+            })
+            if ($page.Count -ne 1 -or $page[0] -cne $expected -or $leaked.Count) {
+                throw 'The unload prompt exposed a path, query, fragment, destination, or duplicate Page label.'
+            }
+            $report.unload_page_label = $page[0]
+        }
         $menuItem = [Windows.Automation.ControlType]::MenuItem
         function Open-PinContext([string]$Name, [string]$Presence) {
             $row = Wait-For "native sidebar row $Name" { Find-Named $window $Name $button }
@@ -1771,7 +1827,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Wait-For 'real Chromium draft focus' { Find-FocusedPageField 'Pinned live draft' } | Out-Null
         Pin-Key 'retained pin draft'
         Wait-StorageMarker '/pin-return-draft' 'retained pin draft'
-        Wait-For 'away URL retained in the exact durable pin' { (Saved-PinnedReturnURL) -ceq "$origin/pin-return-away" } | Out-Null
+        Wait-For 'away URL retained in the exact durable pin' { (Saved-PinnedReturnURL) -ceq $pinSourceURL } | Out-Null
         $before = (Get-FileHash -LiteralPath $workspacePath).Hash
         if ($PinnedReturnRuntime -ne 'Current') {
             if (Leading-PinReturn) { throw 'An older runtime advertised the leading Return control.' }
@@ -1812,17 +1868,18 @@ public sealed class AvenTestDesktop : IDisposable {
         $stage = Wait-For 'Chromium navigation prompt or request' {
             $stay = Find-AvenElement 'Stay' $button
             if ($stay) { return 'native-unload-dialog' }
-            if ($fixture.RequestCount('/pin-return-home')) { return 'network-before-dialog' }
+            if ($pinDestinationServer.RequestCount($pinDestinationRequest)) { return 'network-before-dialog' }
         }
         $report.first_return = $stage
         $report.url_during_first_return = Saved-PinnedReturnURL
         $report.same_bytes_during_first_return = (Get-FileHash -LiteralPath $workspacePath).Hash -ceq $before
-        $report.requests_during_first_return = $fixture.RequestCount('/pin-return-home')
+        $report.requests_during_first_return = $pinDestinationServer.RequestCount($pinDestinationRequest)
         if ($stage -ne 'native-unload-dialog') { throw 'Pinned return sent a request without the page unload decision.' }
         Wait-For 'native beforeunload defaults to Stay' {
             $stay = Find-AvenElement 'Stay' $button
             $stay -and $stay.Current.HasKeyboardFocus
         } | Out-Null
+        if ($TestUnloadPageOrigin) { Assert-PinPromptPage }
         Save-Capture 'first-pinned-return'
         Pin-Key '{ENTER}'
         Wait-For 'native unload prompt dismissed' { !(Find-AvenElement 'Stay' $button) } | Out-Null
@@ -1831,23 +1888,41 @@ public sealed class AvenTestDesktop : IDisposable {
         $report.url_after_stay = Saved-PinnedReturnURL
         $report.renderer_survived_stay = [AvenTestDesktop]::VisibleChromiumRoot($hwnd) -eq $renderer
         if (!$report.same_bytes_during_first_return -or $report.requests_during_first_return -ne 0 -or
-            $report.retained_draft_after_stay -cne 'retained pin draft' -or $report.url_after_stay -cne "$origin/pin-return-away" -or
-            !$report.renderer_survived_stay -or (Get-FileHash -LiteralPath $workspacePath).Hash -cne $before) {
+            $report.retained_draft_after_stay -cne 'retained pin draft' -or $report.url_after_stay -cne $pinSourceURL -or
+            !$report.renderer_survived_stay -or (Get-FileHash -LiteralPath $workspacePath).Hash -cne $before -or
+            $pinDestinationServer.RequestCount($pinDestinationRequest)) {
             throw 'Pinned return mutated the saved document or live page on a genuine unload refusal.'
         }
         $report.checks.Add('Real page beforeunload canceled without request, workspace write or loss of the live draft and renderer.')
         Pin-Click (Wait-For 'leading Return restored after refusal' { Leading-PinReturn })
         Wait-For 'real native beforeunload approval' { Find-AvenElement 'Leave' $button } | Out-Null
+        if ($TestUnloadPageOrigin) { Assert-PinPromptPage }
         Choose-PinPrompt 'Leave'
         try {
-            Wait-For 'exact destination request while HTTP is held' { $fixture.RequestCount('/pin-return-home') -eq 1 } | Out-Null
-            if ((Saved-PinnedReturnURL) -cne "$origin/pin-return-away" -or (Get-FileHash -LiteralPath $workspacePath).Hash -cne $before -or
+            Wait-For 'exact destination request while HTTP is held' { $pinDestinationServer.RequestCount($pinDestinationRequest) -eq 1 } | Out-Null
+            if ((Saved-PinnedReturnURL) -cne $pinSourceURL -or (Get-FileHash -LiteralPath $workspacePath).Hash -cne $before -or
                 !(Find-PageElement 'Away pinned document' $doc)) { throw 'Held navigation changed before commit.' }
             Save-Capture 'pinned-return-held'
-        } finally { $fixture.ReleasePinnedReturn() }
+        } finally { $pinDestinationServer.ReleasePinnedReturn() }
         Wait-For 'original pinned page and exact committed Workspace URL' {
-            (Find-PageElement 'Original pinned document' $doc) -and (Saved-PinnedReturnURL) -ceq "$origin/pin-return-home"
+            (Find-PageElement 'Original pinned document' $doc) -and (Saved-PinnedReturnURL) -ceq $pinDestinationURL
         } | Out-Null
+        if ($TestUnloadPageOrigin) {
+            if ((Saved-ReturnTab).pinnedURL -cne $pinDestinationURL -or
+                [AvenTestDesktop]::VisibleChromiumRoot($hwnd) -ne $renderer -or
+                $pinDestinationServer.RequestCount($pinDestinationRequest) -ne 1 -or
+                $fixture.RequestCount($pinSourceRequest) -ne 1) {
+                throw 'The approved destination replaced the Chromium owner, altered the pin, or duplicated a request.'
+            }
+            $report.checks.Add('The owned native prompt named the committed source origin only, with Stay focused on both attempts.')
+            $report.checks.Add('The other-origin destination stayed private and served one held response after Leave, preserving the same browser until commit.')
+            Save-Capture 'pinned-return-committed'
+            Request-WindowClose
+            Wait-ForExit 'the unload Page origin run'
+            $report.status = 'passed'
+            $exitCode = 0
+            return
+        }
         Wait-StorageMarker '/pin-return-context' 'same-profile'
         if ([AvenTestDesktop]::VisibleChromiumRoot($hwnd) -ne $renderer -or
             $fixture.RequestCount('/pin-return-home') -ne 1 -or $fixture.RequestCount('/pin-return-away') -ne 1) {
@@ -6195,6 +6270,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $process.WaitForExit(3000) | Out-Null
     }
     if ($fixture) { $fixture.Dispose() }
+    if ($unloadDestinationFixture) { $unloadDestinationFixture.Dispose() }
     if (Test-Path -LiteralPath $profile) {
         Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue
     }

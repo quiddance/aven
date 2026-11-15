@@ -235,6 +235,14 @@ struct UiApi {
 using GetUiApi = const UiApi* (*)();
 inline constexpr char kGetUiApiSymbol[] = "AvenGetUiApi10";
 
+using ConfirmUnloadWithPage = void (*)(HWND owner,
+                                       bool is_reload,
+                                       const wchar_t* page_origin,
+                                       void* context,
+                                       void (*resolved)(void*, bool));
+inline constexpr char kConfirmUnloadWithPageSymbol[] =
+    "AvenConfirmUnloadWithPage1";
+
 // Opaque identifiers are scoped to AvenRunApplication's UI thread. A retired
 // identifier never selects a later window. Callers own callback contexts until
 // retire succeeds or the application run ends.

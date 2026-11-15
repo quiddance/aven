@@ -293,6 +293,10 @@ class BrowserShell : public CefClient,
     can_use_page_history_ = query;
   }
 
+  void SetConfirmUnloadWithPage(aven::ConfirmUnloadWithPage confirm) {
+    confirm_unload_with_page_ = confirm;
+  }
+
 #if defined(AVEN_CORE_BRIDGE)
   void SavePrimaryFrame(HWND owner, const RECT& frame) {
     if (!placement_ || owner != window_ || primary_parked_ ||
@@ -722,6 +726,7 @@ class BrowserShell : public CefClient,
       ++tab_lifecycle_;
       InvalidatePageActions(*tab);
       tab->committed_web_document = false;
+      tab->committed_web_frame.clear();
       UpdateWorkspace();
     }
   }
@@ -924,6 +929,9 @@ class BrowserShell : public CefClient,
         tab->committed_web_document =
             frame->GetURL() == url &&
             !aven::ValidateHttpURL(url.ToString()).empty();
+        tab->committed_web_frame = tab->committed_web_document
+                                       ? frame->GetIdentifier().ToString()
+                                       : std::string{};
         if (!tab->document_url.empty() &&
             tab->document_url != url.ToString()) {
           InvalidatePageActions(*tab);
@@ -1010,8 +1018,11 @@ class BrowserShell : public CefClient,
       return;
     }
     if (frame->IsMain()) {
-      if (auto* tab = Find(browser))
+      if (auto* tab = Find(browser)) {
         InvalidatePageActions(*tab);
+        if (error != ERR_ABORTED)
+          tab->committed_web_frame.clear();
+      }
     }
     if (const auto child = BorrowedBrowserOwner(browser)) {
       static_cast<CefLoadHandler*>(child.get())
@@ -1338,7 +1349,7 @@ class BrowserShell : public CefClient,
     if (!whole_window)
       request->document_generation = tab->document_generation;
 #endif
-    ui_.confirm_unload(is_reload, request, [](void* context, bool approved) {
+    const auto resolved = [](void* context, bool approved) {
       std::unique_ptr<UnloadRequest> request(
           static_cast<UnloadRequest*>(context));
       auto& shell = *request->shell;
@@ -1373,7 +1384,18 @@ class BrowserShell : public CefClient,
         shell.FocusPage();
 #endif
       }
-    });
+    };
+#if defined(AVEN_CORE_BRIDGE)
+    if (confirm_unload_with_page_) {
+      const auto origin = CommittedUnloadPageOrigin(*tab, request->parent);
+      if (!origin.empty()) {
+        confirm_unload_with_page_(request->parent, is_reload, origin.c_str(),
+                                  request, resolved);
+        return true;
+      }
+    }
+#endif
+    ui_.confirm_unload(is_reload, request, resolved);
     return true;
   }
 
@@ -1529,6 +1551,7 @@ class BrowserShell : public CefClient,
     bool source_input_suspended = false;
     uint64_t document_generation = 0;
     std::string document_frame, document_url;
+    std::string committed_web_frame;
     bool document_loaded = false;
     bool committed_web_document = false;
     bool close_requested = false;
@@ -1540,6 +1563,36 @@ class BrowserShell : public CefClient,
   };
 
 #if defined(AVEN_CORE_BRIDGE)
+  static std::wstring CommittedUnloadPageOrigin(const Tab& tab, HWND owner) {
+    if (!owner || !tab.committed_web_document ||
+        tab.committed_web_frame.empty() || !tab.browser ||
+        !tab.browser->IsValid()) {
+      return {};
+    }
+    const auto frame = tab.browser->GetMainFrame();
+    const auto host = tab.browser->GetHost();
+    const HWND page = host ? host->GetWindowHandle() : nullptr;
+    if (!frame || !frame->IsValid() || !frame->IsMain() || !page ||
+        !(GetWindowLongPtrW(page, GWL_STYLE) & WS_CHILD) ||
+        GetParent(page) != owner ||
+        frame->GetIdentifier().ToString() != tab.committed_web_frame ||
+        frame->GetURL() != tab.url) {
+      return {};
+    }
+    CefURLParts parts;
+    if (!CefParseURL(tab.url, parts) || !parts.host.length ||
+        parts.username.length || parts.password.length) {
+      return {};
+    }
+    const auto scheme = CefString(&parts.scheme).ToString();
+    if (scheme != "http" && scheme != "https")
+      return {};
+    auto origin = CefString(&parts.origin).ToWString();
+    if (origin.ends_with(L'/'))
+      origin.pop_back();
+    return origin;
+  }
+
   struct DevToolsFocusTicket {
     HWND owner;
     int source_browser;
@@ -5300,6 +5353,7 @@ class BrowserShell : public CefClient,
   aven::desktop::AvenStore store_;
   bool show_page_ = false;
   aven::CanUsePageHistory can_use_page_history_ = nullptr;
+  aven::ConfirmUnloadWithPage confirm_unload_with_page_ = nullptr;
 
   int window_close_browser_ = 0;
   int pending_unload_browser_ = 0;
@@ -5512,6 +5566,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
 #endif
   shell->SetPageHistoryGate(reinterpret_cast<aven::CanUsePageHistory>(
       GetProcAddress(winui, aven::kCanUsePageHistorySymbol)));
+  shell->SetConfirmUnloadWithPage(reinterpret_cast<aven::ConfirmUnloadWithPage>(
+      GetProcAddress(winui, aven::kConfirmUnloadWithPageSymbol)));
   struct Startup {
     BrowserShell* shell;
     const aven::UiApi& ui;
