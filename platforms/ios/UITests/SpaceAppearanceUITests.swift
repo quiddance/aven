@@ -271,6 +271,35 @@ final class SpaceAppearanceUITests: XCTestCase {
     }
 
     @MainActor
+    func testGrainKeepsFullWidthAndReadoutAtMaximum() throws {
+        let app = try launch(dockRequired: false)
+        openSpaceEditor(app, space: "Saffron")
+        press("Theme", in: app)
+        let editor = app.scrollViews["space-editor-content"]
+        let grain = editor.sliders["Grain"]
+        let dark = editor.buttons["Dark"]
+        let accessibilitySize = UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+        print("AVEN_GRAIN_SYSTEM_TYPE \(UIApplication.shared.preferredContentSizeCategory.rawValue)")
+
+        for darkMode in [false, true] {
+            if darkMode {
+                for _ in 0..<3 where !dark.isHittable { editor.swipeDown(velocity: .slow) }
+                XCTAssertTrue(dark.isHittable)
+                dark.tap()
+                XCTAssertTrue(dark.isSelected)
+            }
+            for _ in 0..<3 where !grain.isHittable { editor.swipeUp(velocity: .slow) }
+            XCTAssertTrue(grain.isHittable)
+            XCTAssertEqual(grain.value as? String, "100%")
+            if accessibilitySize {
+                XCTAssertGreaterThan(grain.frame.width, editor.frame.width - 10)
+            }
+            capture(darkMode ? "grain-dark-maximum" : "grain-light-maximum", app: app)
+        }
+        press("Cancel", in: app)
+    }
+
+    @MainActor
     private func assertExpandedDropHints(in app: XCUIApplication) {
         let essentialsHint = app.staticTexts["Drag tabs here for Essentials"]
         let pinHint = app.staticTexts["Drag tabs here to pin"]

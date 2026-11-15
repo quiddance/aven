@@ -47,6 +47,8 @@ On 15 November 2026, the regular-width 11-inch iPad Pro (M5) on iPadOS 26.5 veri
 
 An iPad Pro 13-inch (M5) on iPadOS 26.5 previewed the active Space’s draft name, symbol, Dark appearance and tint in the editor and visible dock. Cancel restored the saved Space, and Save retained its theme through relaunch. The browser kept its selected page, document and typed form during editing. A preceding build also tested an inactive Space from Manage Spaces. An iPhone 17e on iOS 26.5 completed the compact workflow with system Reduce Motion on, and a separate native Settings check returned the device to its original Off setting. The independent review scored the draft preview 9.7/10. Exact animation timing, automatic system appearance changes and physical VoiceOver remain open. [Space appearance tests](../platforms/ios/UITests/SpaceAppearanceUITests.swift)
 
+The regular iPad in standard Large and compact iPhone in Accessibility XL rendered the Grain value of 100% on one line in Light and Dark. Native accessibility returned the same value, and the compact slider used the full editing width. The iPhone system text size was restored. The Mac target built with its existing inline layout. The independent review scored this focused change 9.7/10. Maximum accessibility text size, other locales, and dragging to the slider endpoint remain separate checks. [Grain control](../Sources/AvenBrowser/SpaceThemeControls.swift) · [Appearance tests](../platforms/ios/UITests/SpaceAppearanceUITests.swift)
+
 ## Remaining workstreams
 
 | Workstream | Pending user-action coverage |

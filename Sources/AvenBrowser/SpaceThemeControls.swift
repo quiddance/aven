@@ -11,6 +11,7 @@ package struct SpaceThemeControls<Preview: View>: View {
         private let touchSize: CGFloat = 0
     #else
         private let touchSize: CGFloat = 44
+        @Environment(\.dynamicTypeSize) private var typeSize
     #endif
 
     package init(
@@ -158,11 +159,32 @@ package struct SpaceThemeControls<Preview: View>: View {
                     Slider(value: opacity, in: 0...1).accessibilityLabel("Opacity")
                 #endif
             }
-            HStack(spacing: 10) {
-                Text("Grain")
-                Slider(value: grain, in: 0...1).accessibilityLabel("Grain")
-                percentage(grain.wrappedValue).frame(width: 35, alignment: .trailing)
-            }
+            #if os(macOS)
+                HStack(spacing: 10) {
+                    Text("Grain")
+                    Slider(value: grain, in: 0...1).accessibilityLabel("Grain")
+                    percentage(grain.wrappedValue).frame(width: 35, alignment: .trailing)
+                }
+            #else
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("Grain")
+                            Spacer()
+                            percentage(grain.wrappedValue)
+                        }
+                        Slider(value: grain, in: 0...1).accessibilityLabel("Grain")
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        Text("Grain")
+                        Slider(value: grain, in: 0...1).accessibilityLabel("Grain")
+                        percentage(1).hidden().overlay(alignment: .trailing) {
+                            percentage(grain.wrappedValue)
+                        }
+                    }
+                }
+            #endif
         }
         #if os(macOS)
             .font(.system(size: 12, weight: .medium))
@@ -251,6 +273,9 @@ package struct SpaceThemeControls<Preview: View>: View {
     private func percentage(_ value: Double) -> some View {
         Text(value, format: .percent.precision(.fractionLength(0)))
             .monospacedDigit().foregroundStyle(.secondary).accessibilityHidden(true)
+            #if os(iOS)
+                .fixedSize()
+            #endif
     }
 }
 
