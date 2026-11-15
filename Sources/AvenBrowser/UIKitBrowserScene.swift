@@ -21,10 +21,7 @@
         @State private var mediaOpeningDocument: MobileMediaLibrary.OpeningDocument?
         @State private var downloadKeyboardDismissalBlocked = false
         @State private var glancesPresented = false
-        #if DEBUG
-            @State private var sentTestIncomingURL = false
-            @State private var sentTestPrivateIncomingLinks = 0
-        #endif
+        @State private var attachedOnboarding = false
         @State private var migrationPresented = false
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @Environment(\.colorScheme) private var systemScheme
@@ -188,6 +185,7 @@
                 ) {
                     MobileOnboarding(store: store)
                 }
+                .onAppear(perform: attachOnboarding)
                 .task(id: scenePhase) { await archiveInactiveTabs() }
                 .onDisappear { store.stopWebInspection() }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) {
@@ -195,6 +193,7 @@
                     store.stopWebInspection()
                 }
                 .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { openDeferredLinks() }
                     if phase != .active, let request = store.webInspectionRequest {
                         store.resolveWebInspection(request, allow: false)
                     }
@@ -304,6 +303,12 @@
             store.openExternal(url)
         }
 
+        private func attachOnboarding() {
+            guard !attachedOnboarding else { return }
+            attachedOnboarding = true
+            finishOnboarding()
+        }
+
         private func finishOnboarding() {
             store.onboardingDidDismiss()
             openDeferredLinks()
@@ -316,11 +321,11 @@
         #if DEBUG
             private func openTestIncomingURL() {
                 let environment = ProcessInfo.processInfo.environment
-                guard !sentTestIncomingURL,
+                guard !store.sentTestIncomingURL,
                     environment["AVEN_UI_TEST_WORKSPACE"].flatMap(UUID.init(uuidString:)) != nil,
                     let incoming = environment["AVEN_UI_TEST_INCOMING_URL"]
                 else { return }
-                sentTestIncomingURL = true
+                store.sentTestIncomingURL = true
                 for value in incoming.components(separatedBy: "\n") {
                     if let url = URL(string: value) { openIncomingURL(url) }
                 }
@@ -333,9 +338,9 @@
                     let incoming = environment["AVEN_UI_TEST_PRIVATE_INCOMING_URLS"]
                 else { return }
                 let links = incoming.components(separatedBy: "\n").compactMap(URL.init(string:))
-                guard links.indices.contains(sentTestPrivateIncomingLinks) else { return }
-                let link = links[sentTestPrivateIncomingLinks]
-                sentTestPrivateIncomingLinks += 1
+                guard links.indices.contains(store.sentTestPrivateIncomingLinks) else { return }
+                let link = links[store.sentTestPrivateIncomingLinks]
+                store.sentTestPrivateIncomingLinks += 1
                 openIncomingURL(link)
             }
         #endif

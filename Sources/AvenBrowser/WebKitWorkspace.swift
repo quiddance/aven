@@ -103,6 +103,8 @@
         private var tabsRestoringAfterBlocking: Set<UUID> = []
         private var pendingRoutedForms: [UUID: URL] = [:]
         #if DEBUG
+            var sentTestIncomingURL = false
+            var sentTestPrivateIncomingLinks = 0
             private var failNextSettingsSave =
                 ProcessInfo.processInfo.environment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] == "once"
             private var failContentBlocking =
@@ -196,7 +198,10 @@
             startup.deferExternalOpen(.init(url: url, modifiers: 0))
         }
 
-        func onboardingDidDismiss() { onboardingInProgress = false }
+        func onboardingDidDismiss() {
+            guard onboardingInProgress, !onboardingPresented else { return }
+            onboardingInProgress = false
+        }
 
         func takeDeferredExternalOpens() -> [BrowserStartup.ExternalOpen] {
             // Keep the queue while the browser exposes its normal content blocking retry.
