@@ -1952,6 +1952,110 @@ void CheckRegularWindowTabClose(const std::filesystem::path& root) {
         "persist");
 }
 
+void CheckPrimaryUnloadedPinClose(const std::filesystem::path& root) {
+  const auto path = root / "primary-unloaded-pin.json";
+  std::string error;
+  auto workspace = Workspace::Open(path, error);
+  Check(workspace.has_value(), "Primary pin Workspace did not open");
+  const auto space = Find(*workspace, WorkspaceRowKind::kSpace);
+  Check(space.has_value(), "Primary pin Workspace did not have a Space");
+  constexpr char saved_url[] = "https://example.org/primary-saved-pin?q=keep";
+  const auto pin = Change(*workspace, WorkspaceAction::kAddTab, {}, saved_url,
+                          "Primary saved pin");
+  const auto folder =
+      Change(*workspace, WorkspaceAction::kAddFolder, {}, "Saved pages");
+  Change(*workspace, WorkspaceAction::kMoveTabToFolder, pin, folder);
+  Change(*workspace, WorkspaceAction::kUpdateTab, pin,
+         "https://example.org/primary-away", "Away from pin");
+  const auto ordinary = Change(*workspace, WorkspaceAction::kAddTab, {},
+                               "https://example.org/primary-ordinary");
+  const auto split_pin = Change(*workspace, WorkspaceAction::kAddTab, {},
+                                "https://example.org/primary-split-pin");
+  Change(*workspace, WorkspaceAction::kPinTab, split_pin);
+  Change(*workspace, WorkspaceAction::kAddTabToSplit, split_pin, ordinary);
+  workspace.reset();
+
+  const auto encoded = path.u8string();
+  std::unique_ptr<void, decltype(&aven_core_workspace_close)> primary(
+      aven_core_workspace_open(reinterpret_cast<const char*>(encoded.c_str()),
+                               nullptr, nullptr),
+      aven_core_workspace_close);
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  Child child(aven_core_regular_window_open(primary.get(), nullptr),
+              aven_core_regular_window_close);
+  Check(primary && child, "Expected primary and child close handles");
+  const auto initial = Read(path);
+  const auto close = [&](const char* tab, int32_t expected) {
+    char* message = nullptr;
+    const auto status =
+        aven_core_workspace_close_unloaded_pin(primary.get(), tab, &message);
+    const bool received_error = message != nullptr;
+    aven_core_dispose_string(message);
+    Check(
+        status == expected && received_error == (expected != AVEN_WORKSPACE_OK),
+        "Unexpected primary unloaded pin close status");
+  };
+  constexpr char missing[] = "A3000000-0000-0000-0000-000000000003";
+  const char ill_formed_utf8[] = {static_cast<char>(0xFF), '\0'};
+  Check(aven_core_workspace_close_unloaded_pin(nullptr, pin.c_str(), nullptr) ==
+            AVEN_WORKSPACE_INVALID,
+        "A missing primary Workspace must be rejected");
+  for (const char* invalid :
+       {static_cast<const char*>(nullptr), "not-a-uuid", ill_formed_utf8,
+        missing, ordinary.c_str(), split_pin.c_str()}) {
+    close(invalid, AVEN_WORKSPACE_INVALID);
+  }
+  constexpr char page[] = "A3000000-0000-0000-0000-000000000004";
+  int32_t status = AVEN_WORKSPACE_INVALID;
+  const std::unique_ptr<char, decltype(&aven_core_dispose_string)> token(
+      aven_core_regular_window_begin_tab_close(child.get(), pin.c_str(), page,
+                                               &status, nullptr),
+      aven_core_dispose_string);
+  Check(token && status == AVEN_WORKSPACE_OK, "Expected a competing tab lease");
+  close(pin.c_str(), AVEN_WORKSPACE_BUSY);
+  Check(aven_core_regular_window_finish_tab_close(
+            child.get(), pin.c_str(), page, token.get(), false, nullptr) ==
+                AVEN_WORKSPACE_OK &&
+            Read(path) == initial,
+        "Rejected closes and a native veto must preserve the Workspace");
+
+  const auto backup = root / "primary-unloaded-pin-before-save.json";
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  close(pin.c_str(), AVEN_WORKSPACE_INVALID);
+  Check(Read(backup) == initial, "Failed save altered the existing Workspace");
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+  close(pin.c_str(), AVEN_WORKSPACE_OK);
+  const auto saved = Read(path);
+  close(pin.c_str(), AVEN_WORKSPACE_INVALID);
+  Check(Read(path) == saved, "Retry archived the same saved pin twice");
+
+  child.reset();
+  primary.reset();
+  workspace = Workspace::Open(path, error);
+  Check(workspace && !Find(*workspace, WorkspaceRowKind::kTab, pin) &&
+            Find(*workspace, WorkspaceRowKind::kFolder, folder) &&
+            workspace->split_groups().size() == 1,
+        "Closing the unloaded pin must retain its folder and unrelated split");
+  const auto archive = workspace->archive_rows();
+  Check(
+      archive.size() == 1 && archive.front().title == "Primary saved pin" &&
+          workspace->PrepareArchiveRestore(archive.front().id).url == saved_url,
+      "The one archived pin must carry its saved destination and title");
+  const auto restored =
+      workspace->RestoreArchivedTab(archive.front().id, space->profile_id);
+  const auto tab = Find(*workspace, WorkspaceRowKind::kRegular, restored.id);
+  Check(restored && tab && tab->id != pin && tab->url == saved_url &&
+            tab->title == "Primary saved pin" &&
+            !(tab->flags & WorkspaceRow::kPinned) &&
+            !Find(*workspace, WorkspaceRowKind::kFolderTab, tab->id) &&
+            !Find(*workspace, WorkspaceRowKind::kEssential, tab->id) &&
+            workspace->archive_rows().empty(),
+        "Reopening must consume the archive and restore an ordinary tab");
+}
+
 void CheckPrivateWindow(const std::filesystem::path& root) {
   const auto path = root / "private-source.json";
   constexpr char kPersonal[] = "11000000-0000-0000-0000-000000000001";
@@ -2893,6 +2997,7 @@ int main(int argc, char** argv) {
   CheckRegularWindowSelection(root);
   CheckRegularWindowNavigation(root);
   CheckRegularWindowTabClose(root);
+  CheckPrimaryUnloadedPinClose(root);
   CheckPrivateWindow(root);
   CheckWebsiteProfileSettings(root);
   CheckProfileReplacement(root);

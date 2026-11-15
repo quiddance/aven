@@ -179,6 +179,15 @@ AvenCoreWorkspaceHandle aven_core_workspace_open(const char* path,
                                                  char** error);
 void aven_core_workspace_close(AvenCoreWorkspaceHandle workspace);
 
+// Use only after confirming this standalone pin has no live page or pending
+// creation anywhere in the app. Archives its saved destination in the primary
+// Workspace. Returns AvenCoreWorkspaceStatus. Free any error with
+// aven_core_dispose_string.
+int32_t aven_core_workspace_close_unloaded_pin(
+    AvenCoreWorkspaceHandle workspace,
+    const char* tab_id,
+    char** error);
+
 // Visit regular Workspace rules in ascending canonical-host order. Borrowed
 // strings are valid only in the callback. The callback must not mutate or
 // release the Workspace. Profile UUIDs match the existing profile rows.

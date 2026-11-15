@@ -194,6 +194,12 @@ final class DesktopWorkspace {
         }
     }
 
+    fileprivate func closeUnloadedPin(_ tab: UUID) throws {
+        guard let workspace = snapshot, let route = closeRoute(for: tab, in: workspace), route.split == nil
+        else { throw WorkspaceStatus.invalid }
+        try closeRegularTab(in: session.primaryWindowID, tab: tab, removePin: true)
+    }
+
     private func closeRoute(for id: UUID, in workspace: Workspace) -> CloseRoute? {
         guard let location = workspace.tabLocation(id) else { return nil }
         let space = workspace.spaces[location.space]
@@ -742,6 +748,26 @@ public func openWorkspace(
 @c(aven_core_workspace_close)
 public func closeWorkspace(_ handle: UnsafeMutableRawPointer?) {
     if let handle { Unmanaged<DesktopWorkspace>.fromOpaque(handle).release() }
+}
+
+@c(aven_core_workspace_close_unloaded_pin)
+public func closeWorkspaceUnloadedPin(
+    _ handle: UnsafeMutableRawPointer?, _ tab: UnsafePointer<CChar>?,
+    _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
+    var status = WorkspaceStatus.invalid.rawValue
+    guard let handle, let tab, let id = String(validatingCString: tab).flatMap(UUID.init(uuidString:)) else {
+        outcome(.invalid, status: &status, error: error)
+        return status
+    }
+    let workspace = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+    do {
+        try workspace.closeUnloadedPin(id)
+        outcome(.ok, status: &status, error: error)
+    } catch let failure {
+        outcome(failure as? WorkspaceStatus ?? .ioError, status: &status, error: error)
+    }
+    return status
 }
 
 @c(aven_core_workspace_visit)
