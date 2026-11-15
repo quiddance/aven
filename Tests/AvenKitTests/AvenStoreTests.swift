@@ -1591,6 +1591,92 @@ final class AvenStoreTests: XCTestCase {
         XCTAssertEqual(saved.spaces.first { $0.id == source }, primaryBefore.spaces.first { $0.id == source })
     }
 
+    @MainActor
+    func testSpaceExportPersistsSynchronousSplitPageBindingsAcrossWindows() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let state = directory.appendingPathComponent("state.json")
+        var seed = Workspace()
+        let homeProfile = seed.spaces[0].profileID
+        let websiteProfile = AvenProfile(name: "Website")
+        seed.profiles.append(websiteProfile)
+        let source = seed.selectedSpaceID
+        let sourceTab = AvenTab(url: try XCTUnwrap(URL(string: "https://source.example/")), title: "Source")
+        seed.spaces[0].tabs = [sourceTab]
+        seed.spaces[0].selectedTabID = sourceTab.id
+        let pageURL = try XCTUnwrap(URL(string: "https://destination.example/current"))
+        let destinationTab = AvenTab(url: pageURL, title: "Destination")
+        let otherURL = try XCTUnwrap(URL(string: "https://destination.example/other"))
+        let otherTab = AvenTab(url: otherURL, title: "Other")
+        var destination = AvenSpace(name: "Destination", profileID: homeProfile)
+        destination.tabs = [destinationTab, otherTab]
+        destination.selectedTabID = destinationTab.id
+        let paneIDs = [destinationTab.id, otherTab.id]
+        destination.setSplit(paneIDs, layout: .sideBySide)
+        seed.spaces.append(destination)
+        seed.tabNavigation = [:]
+        for pane in destination.tabs {
+            seed.tabNavigation?[pane.id] = try XCTUnwrap(
+                .init(snapshot: [
+                    "urls": ["https://other.example/history", pane.url.absoluteString], "selectedIndex": 1,
+                ]))
+        }
+        try seed.save(to: state)
+
+        let engine = TestEngine()
+        let primary = AvenStore(engine: engine, stateURL: state)
+        defer { primary.shutdown() }
+        let group = RegularWindows(primary: primary)
+        let windowID = UUID()
+        let frame = CGRect(x: 80, y: 60, width: 900, height: 680)
+        let secondary = primary.makeRegularWindowStore(
+            restoring: primary.regularWindowState(id: windowID, frame: frame))
+        group.add(secondary)
+        group.activate(secondary)
+        group.windowLayout = { workspace in
+            ([secondary.regularWindowState(id: windowID, frame: frame, workspace: workspace(secondary))], nil, false)
+        }
+        XCTAssertTrue(primary.setWebsiteProfile(websiteProfile.id, for: pageURL.absoluteString))
+        let sourcePage = try XCTUnwrap(secondary.pages[sourceTab.id])
+        let before = try Workspace.load(from: state)
+        for id in paneIDs {
+            XCTAssertNil(primary.pages[id])
+            XCTAssertNotNil(before.tabNavigation?[id])
+        }
+
+        secondary.exportSpace(source, toSpace: destination.id)
+
+        XCTAssertEqual(primary.space.id, source)
+        XCTAssertEqual(secondary.space.id, destination.id)
+        XCTAssertEqual(secondary.selectedTab?.id, destinationTab.id)
+        XCTAssertEqual(secondary.visibleTabIDs, paneIDs)
+        XCTAssertEqual(
+            engine.createdProfiles,
+            [homeProfile.uuidString, websiteProfile.id.uuidString, websiteProfile.id.uuidString])
+        XCTAssertTrue(primary.pages[sourceTab.id] === sourcePage)
+        XCTAssertTrue(secondary.pages[sourceTab.id] === sourcePage)
+        XCTAssertTrue(engine.closed.isEmpty)
+        let saved = try Workspace.load(from: state)
+        XCTAssertEqual(saved.selectedSpaceID, source)
+        let savedWindow = try XCTUnwrap(saved.regularWindowStates?.first?.applying(to: saved))
+        XCTAssertEqual(savedWindow.selectedSpaceID, destination.id)
+        XCTAssertEqual(savedWindow.spaces.last?.selectedTabID, destinationTab.id)
+        XCTAssertEqual(savedWindow.spaces.last?.splitTabIDs, paneIDs)
+        XCTAssertEqual(savedWindow.spaces.last?.folders.count, 1)
+        for pane in destination.tabs {
+            let page = try XCTUnwrap(secondary.pages[pane.id] as? TestPage)
+            XCTAssertTrue(primary.pages[pane.id] === page)
+            XCTAssertEqual(page.url, pane.url)
+            XCTAssertNil(page.restoredNavigation)
+            XCTAssertEqual(primary.tab(pane.id)?.profileID, websiteProfile.id)
+            XCTAssertEqual(secondary.tab(pane.id)?.profileID, websiteProfile.id)
+            XCTAssertEqual(savedWindow.spaces.last?.tabs.first { $0.id == pane.id }?.profileID, websiteProfile.id)
+            XCTAssertNil(primary.workspace.tabNavigation?[pane.id])
+            XCTAssertNil(secondary.workspace.tabNavigation?[pane.id])
+            XCTAssertNil(saved.tabNavigation?[pane.id])
+        }
+    }
+
     func testDeletingSpacesHonorsUnloadAndKeepsProfilesAndTheLastSpace() async throws {
         try await MainActor.run {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

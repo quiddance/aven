@@ -37,6 +37,7 @@ public final class RegularWindows {
     private weak var focused: AvenStore?
     private var primaryVisible = true
     private var synchronizing = false
+    private var refreshingVisibility = false
     private var publishingPages = false
     public var windowLayout:
         (
@@ -143,18 +144,20 @@ public final class RegularWindows {
 
     func commitWorkspace(_ updated: Workspace, from source: AvenStore, prepare: () -> Void) throws {
         guard !synchronizing else { throw WorkspaceMigrationError.unavailableWorkspace }
-        synchronizing = true
-        defer { synchronizing = false }
+        do {
+            synchronizing = true
+            defer { synchronizing = false }
 
-        var persisted =
-            source === primary
-            ? updated : RegularWindowSelection(workspace: primary.workspace).applying(to: updated)
-        recordLayout(in: &persisted) { $0 === source ? updated : $0.workspace }
-        try primary.saveWorkspace(persisted)
+            var persisted =
+                source === primary
+                ? updated : RegularWindowSelection(workspace: primary.workspace).applying(to: updated)
+            recordLayout(in: &persisted) { $0 === source ? updated : $0.workspace }
+            try primary.saveWorkspace(persisted)
 
-        prepare()
-        source.workspace = source === primary ? persisted : updated
-        synchronizeWorkspace(from: source, primaryWorkspace: persisted)
+            prepare()
+            source.workspace = source === primary ? persisted : updated
+            synchronizeWorkspace(from: source, primaryWorkspace: persisted)
+        }
         refreshVisibility()
     }
 
@@ -182,6 +185,10 @@ public final class RegularWindows {
     public func saveLayout() { save(from: primary) }
 
     private func refreshVisibility() {
+        // Inline page completion can save while this pass is still opening visible panes.
+        guard !refreshingVisibility else { return }
+        refreshingVisibility = true
+        defer { refreshingVisibility = false }
         for store in allStores { store.refreshWindowPages(); store.objectWillChange.send() }
     }
 }

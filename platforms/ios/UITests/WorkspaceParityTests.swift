@@ -1268,6 +1268,103 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactIPadReordersALivePinAtLargestTextSize() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires an iPad window.")
+        guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }
+        try XCTSkipUnless(
+            UIApplication.shared.preferredContentSizeCategory == .accessibilityExtraExtraExtraLarge,
+            "Set the simulator system text size to Accessibility XXXL for this check.")
+
+        let redTitle = "Quarterly release briefing RED"
+        let blueTitle = "Quarterly release briefing BLUE"
+        var red = try transferTab("Red", stage: "start")
+        red.customTitle = redTitle
+        red.pinned = true
+        var blue = try transferTab("Blue", stage: "write")
+        blue.customTitle = blueTitle
+        blue.pinned = true
+        var seed = Workspace()
+        seed.spaces[0].tabs = [red, blue]
+        seed.spaces[0].selectedTabID = blue.id
+        let app = launch(seed)
+        resizeIPadWindow(app)
+        let window = app.windows.firstMatch
+        XCTAssertLessThan(window.frame.width, 500)
+        let text = "Keep the blue note"
+        let original = openLiveNote("Blue", text: text, in: app)
+        showSidebar(app)
+
+        let destination = app.buttons[redTitle]
+        let selected = app.buttons[blueTitle]
+        let grip = app.images["Drag \(blueTitle)"]
+        let list = app.scrollViews.firstMatch
+        let viewport = list.frame
+        let fraction = 0.30
+        func scrollList(by distance: CGFloat) {
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.5))
+            start.press(
+                forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        for _ in 0..<5 {
+            if !selected.exists {
+                scrollList(by: -85)
+            } else if !destination.exists {
+                scrollList(by: 85)
+            } else {
+                let dropY = destination.frame.minY + destination.frame.height * fraction
+                let gap = viewport.minY + 70 - dropY
+                if grip.isHittable, abs(gap) < 16 { break }
+                scrollList(by: min(max(gap, -90), 90))
+            }
+        }
+        XCTAssertTrue(destination.isHittable)
+        XCTAssertTrue(selected.isHittable)
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertTrue(grip.isHittable)
+        XCTAssertGreaterThanOrEqual(grip.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(grip.frame.height, 44)
+        XCTAssertGreaterThan(destination.frame.height, grip.frame.height * 2)
+        XCTAssertGreaterThan(selected.frame.height, grip.frame.height * 2)
+        let dropY = destination.frame.minY + destination.frame.height * fraction
+        XCTAssertGreaterThanOrEqual(dropY, viewport.minY + 50)
+        XCTAssertLessThanOrEqual(dropY, viewport.maxY - 50)
+        print(
+            "Largest text native pin drag: window \(window.frame), viewport \(viewport), grip \(grip.frame), drop y \(dropY)"
+        )
+        let before = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        before.name = "Compact largest-text pin titles and grip"
+        before.lifetime = .keepAlways
+        add(before)
+        dragWorkspaceRow(blueTitle, to: destination, y: fraction, in: app)
+        XCTAssertTrue(
+            waitUntil {
+                destination.exists && selected.exists && selected.frame.minY < destination.frame.minY
+            })
+        XCTAssertTrue(selected.isSelected)
+        let after = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        after.name = "Compact largest-text reordered pins"
+        after.lifetime = .keepAlways
+        add(after)
+        closeDrawer(app)
+        verifyLiveNote("Blue", original: original, text: text, in: app)
+        tap("Back", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Blue Start"].waitForExistence(timeout: 8))
+        tap("Forward", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Blue Note"].waitForExistence(timeout: 8))
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launch()
+        showSidebar(app)
+        if !destination.isHittable { scrollList(by: -75) }
+        XCTAssertTrue(selected.isHittable)
+        XCTAssertTrue(destination.isHittable)
+        XCTAssertLessThan(selected.frame.minY, destination.frame.minY)
+        XCTAssertTrue(selected.isSelected)
+    }
+
+    @MainActor
     func testPinGripSaveFailureKeepsLiveTabAndRetryPersists() throws {
         var seed = Workspace()
         var north = try transferTab("North", stage: "write")

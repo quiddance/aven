@@ -171,15 +171,24 @@ final class SpaceAppearanceUITests: XCTestCase {
         press("Space Settings", in: app)
         press("Manage Spaces", in: app)
         XCTAssertTrue(app.navigationBars["Manage Spaces"].waitForExistence(timeout: 8))
-        let columns = app.scrollViews.containing(.other, identifier: "Lagoon Space").firstMatch
-        let edit = app.buttons["Edit Lagoon"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 8))
-        for _ in 0..<3 where !columns.frame.contains(midpoint(of: edit)) {
-            columns.swipeLeft(velocity: .slow)
-        }
-        XCTAssertTrue(columns.frame.contains(midpoint(of: edit)))
-        edit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tapManagedSpaceEditor("Lagoon", in: app)
         XCTAssertTrue(app.navigationBars["Edit Space"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    private func tapManagedSpaceEditor(_ title: String, in app: XCUIApplication) {
+        let edit = app.buttons["Edit \(title)"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        let window = app.windows.firstMatch
+        if !window.frame.contains(midpoint(of: edit)) || !edit.isHittable {
+            let columns = app.scrollViews.containing(.other, identifier: "\(title) Space").firstMatch
+            XCTAssertTrue(columns.exists)
+            for _ in 0..<3 where !columns.frame.contains(midpoint(of: edit)) {
+                columns.swipeLeft(velocity: .slow)
+            }
+            XCTAssertTrue(columns.frame.contains(midpoint(of: edit)))
+        }
+        edit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     @MainActor
@@ -510,8 +519,23 @@ final class SpaceAppearanceUITests: XCTestCase {
 
     @MainActor
     func testKeyboardEntryAndSubmitKeepTheActiveSpaceWhileEditingAnother() throws {
+        try verifySpaceEditorKeyboard()
+    }
+
+    @MainActor
+    func testCompactIPadKeyboardEntryAndSubmitKeepTheActiveSpaceWhileEditingAnother() throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }
+        try verifySpaceEditorKeyboard(compact: true)
+    }
+
+    @MainActor
+    private func verifySpaceEditorKeyboard(compact: Bool = false) throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Use an iPad workspace.")
         let app = try launch(dockRequired: false)
+        if compact {
+            resizeThemeIPad(app)
+            print("AVEN_SPACE_KEYBOARD_WINDOW \(app.windows.firstMatch.frame)")
+        }
         XCTAssertTrue(app.webViews.staticTexts["Saffron Note"].waitForExistence(timeout: 10))
 
         let manager = app.navigationBars["Manage Spaces"]
@@ -530,7 +554,7 @@ final class SpaceAppearanceUITests: XCTestCase {
             if closeSidebar.isHittable { closeSidebar.tap() }
         }
         func edit(_ title: String) {
-            press("Edit \(title)", in: app)
+            tapManagedSpaceEditor(title, in: app)
             XCTAssertTrue(editor.waitForExistence(timeout: 7))
             XCTAssertEqual(name.value as? String, title)
         }
