@@ -1533,6 +1533,18 @@
             }
         }
 
+        func moveTab(_ id: UUID, by direction: Int, within origin: WorkspacePlacement) -> Bool {
+            guard let location = workspace.tabLocation(id) else { return false }
+            let space = workspace.spaces[location.space]
+            let tab = space.tabs[location.tab]
+            guard space.id == origin.space, WorkspacePlacement.section(for: tab, in: space) == origin.placement,
+                let target = WorkspacePlacement.reorder(tab, by: direction, in: space)
+            else { return false }
+            placeTab(id, at: target)
+            guard let moved = workspace.tabLocation(id) else { return false }
+            return moved.space == location.space && moved.tab != location.tab
+        }
+
         func placeTab(_ id: UUID, at target: WorkspacePlacement, activate: Bool = false) {
             guard target.isAvailable(for: id, in: workspace), let source = workspace.tabLocation(id) else { return }
             let sourceSpace = workspace.spaces[source.space]

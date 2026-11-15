@@ -425,6 +425,89 @@ final class SpaceAppearanceUITests: XCTestCase {
     }
 
     @MainActor
+    func testSpaceDraftRemainsIsolatedAfterBackgroundInterruption() throws {
+        let app = try launch(dockRequired: false)
+        let saffron = keepLiveNote("Saffron", app: app)
+        openSpaceEditor(app, space: "Saffron")
+        let name = app.textFields["space-editor-name"]
+        let editor = app.navigationBars["Edit Space"]
+        press("Star", in: app)
+        press("Theme", in: app)
+        press("Dark", in: app)
+        press("Identity", in: app)
+        name.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5)).tap()
+        name.typeText(" Unsaved")
+        XCTAssertEqual(name.value as? String, "Saffron Unsaved")
+        XCTAssertTrue(app.buttons["Star"].isSelected)
+
+        XCUIDevice.shared.press(.home)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let homeIcon = springboard.icons["Aven"].firstMatch
+        let leftBrowser = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                app.state == .runningBackground || app.state == .runningBackgroundSuspended || homeIcon.isHittable
+            }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [leftBrowser], timeout: 8), .completed)
+        app.activate()
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        XCTAssertEqual(name.value as? String, "Saffron Unsaved")
+        XCTAssertTrue(app.buttons["Star"].isSelected)
+        press("Theme", in: app)
+        XCTAssertTrue(app.buttons["Dark"].isSelected)
+        press("Cancel", in: app)
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+        verifyThemeLiveNote("Saffron", marker: saffron, app: app)
+
+        selectSpace("Lagoon", in: app)
+        let lagoon = keepLiveNote("Lagoon", app: app)
+        openSpaceEditor(app, space: "Lagoon")
+        XCTAssertEqual(name.value as? String, "Lagoon")
+        XCTAssertFalse(app.buttons["Star"].isSelected)
+        name.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5)).tap()
+        name.typeText(" Reference")
+        XCTAssertEqual(name.value as? String, "Lagoon Reference")
+        let emoji = app.textFields["Custom Emoji"]
+        emoji.tap()
+        emoji.typeText("🌿")
+        XCTAssertEqual(emoji.value as? String, "🌿")
+        press("Theme", in: app)
+        press("Light", in: app)
+        press("Save", in: app)
+        verifyThemeLiveNote("Lagoon", marker: lagoon, app: app)
+        selectSpace("Saffron", in: app)
+        verifyThemeLiveNote("Saffron", marker: saffron, app: app)
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Saffron Note"].waitForExistence(timeout: 10))
+        openSpaceEditor(app, space: "Saffron")
+        XCTAssertEqual(name.value as? String, "Saffron")
+        XCTAssertFalse(app.buttons["Star"].isSelected)
+        press("Theme", in: app)
+        XCTAssertTrue(app.buttons["Light"].isSelected)
+        press("Cancel", in: app)
+        selectSpace("Lagoon Reference", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Lagoon Note"].waitForExistence(timeout: 10))
+        openSpaceEditor(app, space: "Lagoon Reference")
+        XCTAssertEqual(name.value as? String, "Lagoon Reference")
+        XCTAssertEqual(emoji.value as? String, "🌿")
+        press("Theme", in: app)
+        XCTAssertTrue(app.buttons["Light"].isSelected)
+        press("Cancel", in: app)
+    }
+
+    @MainActor
+    private func selectSpace(_ name: String, in app: XCUIApplication) {
+        let space = space(name, in: app)
+        if !space.isHittable { press("Sidebar", in: app) }
+        XCTAssertTrue(space.waitForExistence(timeout: 8))
+        space.tap()
+        XCTAssertTrue(space.isSelected)
+        if app.buttons["Close Sidebar"].isHittable { press("Close Sidebar", in: app) }
+    }
+
+    @MainActor
     func testActiveSpaceDraftPreviewCancelAndRelaunch() throws {
         try verifyActiveSpaceDraft(previewsDock: true)
     }

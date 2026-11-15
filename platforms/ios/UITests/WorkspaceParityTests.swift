@@ -918,6 +918,49 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testConsecutiveFolderMenuMovesRespectBoundaryAndKeepLiveSelection() throws {
+        var seed = Workspace()
+        let folder = AvenFolder(name: "Research")
+        let pins = try ["Alpha", "Bravo", "Charlie"].map { name in
+            var tab = try transferTab(name, stage: "write")
+            tab.pinned = true
+            tab.folderID = folder.id
+            tab.customTitle = "\(name) Pin"
+            return tab
+        }
+        seed.spaces[0].folders = [folder]
+        seed.spaces[0].tabs = pins
+        seed.spaces[0].selectedTabID = pins[0].id
+        let app = launch(seed)
+        let draft = "Keep the selected folder tab live"
+        let document = openLiveNote("Alpha", text: draft, in: app)
+        showSidebar(app)
+        let selected = app.buttons["Alpha Pin"]
+        let bravo = app.buttons["Bravo Pin"]
+        let charlie = app.buttons["Charlie Pin"]
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertLessThan(selected.frame.midY, bravo.frame.midY)
+        XCTAssertLessThan(bravo.frame.midY, charlie.frame.midY)
+
+        for neighbor in [bravo, charlie] {
+            selected.press(forDuration: 0.9)
+            tap("Move Down", in: app)
+            XCTAssertTrue(waitUntil { neighbor.frame.midY < selected.frame.midY })
+            XCTAssertTrue(selected.isSelected)
+        }
+        XCTAssertLessThan(bravo.frame.midY, charlie.frame.midY)
+        selected.press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["Move Up"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Move Down"].exists)
+        tap("Move Up", in: app)
+        XCTAssertTrue(waitUntil { selected.frame.midY < charlie.frame.midY })
+        XCTAssertLessThan(bravo.frame.midY, selected.frame.midY)
+        XCTAssertTrue(selected.isSelected)
+        closeDrawer(app)
+        verifyLiveNote("Alpha", original: document, text: draft, in: app)
+    }
+
+    @MainActor
     func testNativeDragReordersFolderChildrenPinsAndSplitWithoutInvalidDropChangingWorkspace() throws {
         var seed = Workspace()
         let folder = AvenFolder(name: "Research")

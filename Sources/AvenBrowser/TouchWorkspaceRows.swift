@@ -401,11 +401,12 @@
             }
         }
 
-        private func tabMove(_ tab: AvenTab?, by direction: Int) -> (() -> Void)? {
+        private func tabMove(_ tab: AvenTab?, by direction: Int) -> (() -> Bool)? {
             guard let tab,
                 let target = WorkspacePlacement.reorder(tab, by: direction, in: space)
             else { return nil }
-            return { store.placeTab(tab.id, at: target) }
+            let origin = WorkspacePlacement(space: target.space, placement: target.placement)
+            return { [store, id = tab.id] in store.moveTab(id, by: direction, within: origin) }
         }
 
         private func dragGrip(_ id: UUID, title: String) -> some View {
@@ -541,11 +542,11 @@
         }
 
         @ViewBuilder private func reorderActions(_ tab: AvenTab) -> some View {
-            if let earlier = WorkspacePlacement.reorder(tab, by: -1, in: space) {
-                Button("Move Up", systemImage: "arrow.up") { store.placeTab(tab.id, at: earlier) }
+            if let earlier = tabMove(tab, by: -1) {
+                Button("Move Up", systemImage: "arrow.up") { _ = earlier() }
             }
-            if let later = WorkspacePlacement.reorder(tab, by: 1, in: space) {
-                Button("Move Down", systemImage: "arrow.down") { store.placeTab(tab.id, at: later) }
+            if let later = tabMove(tab, by: 1) {
+                Button("Move Down", systemImage: "arrow.down") { _ = later() }
             }
         }
 
@@ -575,8 +576,8 @@
         var selected = false
         var iconTab: AvenTab?
         let action: () -> Void
-        var moveUp: (() -> Void)?
-        var moveDown: (() -> Void)?
+        var moveUp: (() -> Bool)?
+        var moveDown: (() -> Bool)?
 
         final class Coordinator {
             var action: (() -> Void)?
@@ -611,14 +612,10 @@
             button.accessibilityTraits = selected ? [.button, .selected] : .button
             button.accessibilityCustomActions = [
                 moveUp.map { move in
-                    UIAccessibilityCustomAction(name: "Move Up") { _ in
-                        move(); return true
-                    }
+                    UIAccessibilityCustomAction(name: "Move Up") { _ in move() }
                 },
                 moveDown.map { move in
-                    UIAccessibilityCustomAction(name: "Move Down") { _ in
-                        move(); return true
-                    }
+                    UIAccessibilityCustomAction(name: "Move Down") { _ in move() }
                 },
             ].compactMap { $0 }
         }
