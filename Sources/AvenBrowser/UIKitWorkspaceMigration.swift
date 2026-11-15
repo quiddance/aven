@@ -60,8 +60,7 @@
                 case .bookmarks:
                     return .bookmarks(try WorkspaceFile.bookmarks(file))
                 case .history:
-                    let date = Date()
-                    return .history(try WebKitHistory.HistoryImport(WorkspaceFile.history(file, now: date), now: date))
+                    return .history(try WorkspaceFile.history(file, now: Date()))
                 }
             }
         }

@@ -53,6 +53,18 @@ Three independent reviewers scored the same committed app after mobile Recent Ta
 
 Durable history, migration, mobile equivalents for browser services, native focus traversal, physical keyboard and accessibility, and signed mobile verification remain open. The signed Mac retry and sampled workspace flows cover individual actions without closing those families.
 
+### Whole-app review of `17ecaea`
+
+Three reviewers independently assessed the same app snapshot after split-member pinning, mobile History import and the narrow gradient-controls fix. The workspace and keyboard ledger names individual actions. The rest of the inventory still needs a complete device-by-action denominator, so these scores remain estimates. Later importer resource safeguards do not contribute to this review.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Total /10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.10 | 1.70 | 1.49 | 1.61 | 7.90 |
+| UI | 3.00 | 1.55 | 1.50 | 1.30 | 7.35 |
+| Verification | 3.10 | 1.80 | 1.50 | 1.60 | 8.00 |
+
+Durable navigation, mobile credentials and cookies, extensions, developer and media controls, onboarding and multiple windows stay open. The tested iPad web-to-chrome Tab path and return to the previous web field after Find both failed. Physical keyboard, pointer, VoiceOver and signed iPhone and iPad permission and link checks remain required.
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
@@ -123,6 +135,8 @@ The signed Mac app built from `4c01da9` with the matching Chromium 158.0.8127.18
 
 A separately signed build from `4a604d7` used matching Chromium 158.0.8127.18 components under normal window management. Its first smoke run stopped after 45 checks at the exact geometry comparison for the hover sidebar. The page and expected rectangles differed by less than one point on every edge, and the page remained attached. A second invocation with the same signed artifact exited successfully and passed all 95 checks. [Mac smoke checks](../tools/smoke.py)
 
+A separately signed Mac build from `e36438b` stopped after 69 checks when the Picture in Picture fixture stayed at its ready title. The same artifact passed all 14 isolated Picture in Picture checks. A full rerun stopped after 45 checks at the prior fractional sidebar baseline. The next signed build at `99aedf2` waited for the collapsed page to equal the current full window before checking overlay geometry. It passed the sidebar and Picture in Picture sequences and completed 83 checks. It stopped because the smoke did not observe the expected denial button and localhost request after switching origins for fake media device capture. That assertion alone cannot distinguish a missing fixture action or prompt from an inherited grant. A comparison run of the previously passing `4a604d7` artifact stopped at its old fractional sidebar assertion before reaching the permission check. The current full signed Mac gate stays open. [Mac smoke runner](../tools/smoke.py) · [Native Mac checks](../Sources/AvenUI/EngineSmoke.swift)
+
 At Accessibility XXXL on docked iPadOS 17.0 and 26.5, the `8dbf903` test tapped within the named 44-point Page Actions control, opened and cancelled New Tab, and verified the same live page. Menu Move Down retained the selected tab and a native grip drag added a tab to Essentials. The iPadOS 17 outer accessibility element reported no XCTest hit point even though the actual touch succeeded. Both targeted accessibility audits reported two unnamed elements and no Dynamic Type findings. Both simulators returned to the original text size. VoiceOver remains unverified. [Large text test](../platforms/ios/UITests/SpaceAppearanceUITests.swift)
 
 The mobile Connection sheet in `f520880` stays tied to the selected page, document, origin and visible trust snapshot. The stock iPhone iOS 17 sheet changed its Website row after an authored page navigated to another host. The revised build dismissed the sheet and reported the new host on reopening. An in-page address change kept the sheet open. Both workflows passed on iPhone iOS 17 and docked iPadOS 26.5 using HTTP fixtures. [Connection tests](../platforms/ios/UITests/PageActionsTests.swift)
@@ -179,8 +193,11 @@ About Aven in `eb95c52` shows installed identity, version and build, WebKit, the
 | H2 | Import into a selected profile. Search and clear the imported visits, keep them through relaunch and leave a different profile unchanged. | Existing Chromium store behavior. Pending exact native replay. | Pass iOS 17 | Pass iPadOS 26.5 | Pending |
 | H3 | Import copied Firefox and extensionless Chromium history files using their source timestamp epochs. | Passed reader tests. Pending exact native replay. | Pass iOS 17 | Pass iPadOS 26.5 | Pending |
 | H4 | Repeat an import without duplicate visits. Reject malformed or expired inputs appropriately. The picker is unavailable in Private Browsing. | Passed scoped format and storage tests. Pending exact native replay. | Pass iOS 17 | Pass iPadOS 26.5 | Pending |
+| H5 | A large copied database can preview repeated destinations without storing every expanded row. A preview over its document limit gives a file error, leaves History unchanged and allows another file. | Existing reader tests pass. | Pass iOS 17 | Pass iPadOS 26.5 | Pending |
 
 All six native cases ran with synthetic documents on iPhone 15 Pro and docked 13-inch iPad Pro (M5). The same installed candidate gave exact two-ready and three-skipped Safari JSON counts, rejected an unsupported Safari schema and kept an expired Chrome JSON visit out. Manual selection of a copied Firefox and extensionless Chromium database verified both source epochs. Current Space supplies the initial profile, so a different profile must be selected explicitly. The mobile history store keeps the latest eligible visit per address for 90 days and applies its existing URL and title privacy rules. The full integrated Mac Swift suite passed 314 tests, including the existing Mac file/SQLite regression cases. The device build is unsigned. Cookies, passwords, direct cross-app stores and durable Back/Forward remain open. [Native History tests](../platforms/ios/UITests/MobileHistoryImportUITests.swift) · [Migration behavior](../docs/MIGRATION.md)
+
+The bounded import follow-up streams validated visits into the mobile preview before grouping by normalized address. A selected file with 12,000 long visits to one destination kept one eligible address and counted 11,999 skips. A copied SQLite file under 12 MiB expanded past the 32 MiB per-preview limit for retained URL and title content. Both iOS 17 and iPadOS 26.5 showed the size error before confirmation, allowed a new file, and kept destination History empty after cancellation. Native selection of ordinary copied Firefox and Chromium databases still passed. The shared Mac reader retains its existing ordering. [History tests](../platforms/ios/UITests/MobileHistoryImportUITests.swift) · [WebKit store tests](../Tests/AvenWebKitTests/WebKitHistoryTests.swift)
 
 ## iPad hardware keyboard and Magic Keyboard
 

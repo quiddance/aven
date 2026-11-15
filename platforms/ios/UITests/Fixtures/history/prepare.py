@@ -8,6 +8,8 @@ from pathlib import Path
 
 DAY = 86_400 * 1_000_000
 CHROMIUM_EPOCH = 11_644_473_600 * 1_000_000
+FIREFOX_SCHEMA = """CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url TEXT, title TEXT);
+    CREATE TABLE moz_historyvisits(place_id INTEGER, visit_date INTEGER, visit_type INTEGER);"""
 
 
 def write_db(file, sql, statements):
@@ -46,8 +48,7 @@ def write_fixtures(directory):
         (directory / name).write_text(json.dumps(document), encoding="utf-8")
     write_db(
         directory / "Aven Test Firefox History.sqlite",
-        """CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url TEXT, title TEXT);
-           CREATE TABLE moz_historyvisits(place_id INTEGER, visit_date INTEGER, visit_type INTEGER);""",
+        FIREFOX_SCHEMA,
         [
             ("INSERT INTO moz_places VALUES (1, ?, ?)", ("https://history.example.test/elm", "Copied Firefox Elm")),
             ("INSERT INTO moz_historyvisits VALUES (1, ?, 1)", (timestamp,)),
@@ -60,6 +61,31 @@ def write_fixtures(directory):
         [
             ("INSERT INTO urls VALUES (1, ?, ?, 0)", ("https://history.example.test/ash", "Copied Chromium Ash")),
             ("INSERT INTO visits VALUES (1, ?)", (timestamp + CHROMIUM_EPOCH,)),
+        ],
+    )
+    long_path = "é" * 2500
+    write_db(
+        directory / "Aven Test Repeated History.sqlite",
+        FIREFOX_SCHEMA,
+        [
+            ("INSERT INTO moz_places VALUES (1, ?, ?)", (f"https://history.example.test/{long_path}", "é" * 2048)),
+            (
+                """WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n < 12000)
+                   INSERT INTO moz_historyvisits SELECT 1, ?+n, 1 FROM rows""",
+                (timestamp,),
+            ),
+        ],
+    )
+    write_db(
+        directory / "Aven Test Expanded History.sqlite",
+        FIREFOX_SCHEMA,
+        [
+            (
+                """WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n < 2400)
+                   INSERT INTO moz_places SELECT n, 'https://history.example.test/' || n || '/' || ?, '' FROM rows""",
+                (long_path,),
+            ),
+            ("INSERT INTO moz_historyvisits SELECT id, ?, 1 FROM moz_places", (timestamp,)),
         ],
     )
 

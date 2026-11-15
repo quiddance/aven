@@ -1,10 +1,18 @@
-#if canImport(SQLite3)
+#if canImport(SQLite3) && canImport(ObjectiveC)
     import Foundation
     import SQLite3
 
     extension BrowserHistoryImport {
         package init(database file: URL, live: Bool = false, now: Date) throws {
             var read = [Visit?]()
+            try Self.readDatabase(file, live: live, newestFirst: true, now: now) { read.append($0) }
+            self.init(read)
+        }
+
+        package static func readDatabase(
+            _ file: URL, live: Bool = false, newestFirst: Bool = false, now: Date,
+            consume: (Visit?) throws -> Void
+        ) throws {
             let source = try ImportDatabase(file, live: live)
             let firefox = try source.hasTable("moz_historyvisits")
             let query =
@@ -13,21 +21,24 @@
                 SELECT p.url, p.title, v.visit_date FROM moz_historyvisits v
                 JOIN moz_places p ON p.id = v.place_id
                 WHERE v.visit_date > 0 AND v.visit_type IN (1, 2, 3, 5, 6, 9)
-                ORDER BY v.visit_date DESC LIMIT 100001
                 """
                 : """
                 SELECT u.url, u.title, v.visit_time FROM visits v
                 JOIN urls u ON u.id = v.url WHERE v.visit_time > 0 AND u.hidden = 0
-                ORDER BY v.visit_time DESC LIMIT 100001
                 """
-            try source.read(query) { row in
-                guard read.count < Self.maximumRows else { throw WorkspaceMigrationError.oversizedFile }
-                read.append(
-                    Visit(
-                        row.text(0) ?? "", title: row.text(1) ?? "", microseconds: row.integer(2),
-                        chromiumDatabase: !firefox, now: now))
+            // The mobile preview keeps the newest visit itself and can consume wide rows without sorting them.
+            let order = newestFirst ? " ORDER BY \(firefox ? "v.visit_date" : "v.visit_time") DESC" : ""
+            var count = 0
+            try source.read(query + order + " LIMIT \(Self.maximumRows + 1)") { row in
+                guard count < Self.maximumRows else { throw WorkspaceMigrationError.oversizedFile }
+                count += 1
+                try autoreleasepool {
+                    try consume(
+                        Visit(
+                            row.text(0) ?? "", title: row.text(1) ?? "", microseconds: row.integer(2),
+                            chromiumDatabase: !firefox, now: now))
+                }
             }
-            self.init(read)
         }
     }
 

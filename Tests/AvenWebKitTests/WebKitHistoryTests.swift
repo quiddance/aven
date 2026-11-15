@@ -1,9 +1,96 @@
 import AvenCore
 import AvenWebKit
 import Foundation
+import SQLite3
 import XCTest
 
 final class WebKitHistoryTests: XCTestCase {
+    func testCopiedHistoryStreamsRepeatedLongVisitsAndKeepsTheNewest() async throws {
+        let directory = try importFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let payload = String(repeating: "é", count: 2_500)
+        let title = String(repeating: "é", count: 2_048)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let file = try firefoxFixture(
+            in: directory,
+            inserts: """
+                INSERT INTO moz_places VALUES (1, 'https://example.test/\(payload)', '\(title)');
+                WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n < 12000)
+                  INSERT INTO moz_historyvisits SELECT 1, 1799999999000000+n, 1 FROM rows;
+                """)
+        let target = directory.appendingPathComponent("Destination")
+        let preview = try WebKitHistory.HistoryImport(database: file, now: now)
+        XCTAssertEqual(preview.count, 1)
+        XCTAssertEqual(preview.skipped, 11_999)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+
+        let history = WebKitHistory(directory: target, now: { now })
+        var workspace = Workspace()
+        let profile = AvenProfile(name: "Selected import profile")
+        workspace.profiles.append(profile)
+        XCTAssertTrue(workspace.removeProfile(profile.id, isImporting: false))
+        var activity = ProfileImportActivity()
+        XCTAssertThrowsError(
+            try activity.begin(profile.id, in: workspace, privateSession: false, compatibleEngine: true))
+        XCTAssertFalse(activity.contains(profile.id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+
+        let destination = try XCTUnwrap(workspace.profiles.first?.id)
+        let result = try await history.importHistory(preview, profile: destination)
+        XCTAssertEqual(result, ProfileImportSummary(imported: 1, skipped: 11_999))
+        let stored = try await history.matches("", profile: destination, limit: 2)
+        XCTAssertEqual(stored.map(\.title), [title])
+        let mostRecent = try XCTUnwrap(stored.first?.visitedAt.timeIntervalSince1970)
+        XCTAssertEqual(mostRecent, 1_799_999_999.012, accuracy: 0.000001)
+    }
+
+    func testCopiedHistoryRejectsExpandedUniqueDestinationsBeforeCreatingHistory() throws {
+        let directory = try importFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let payload = String(repeating: "é", count: 2_500)
+        let file = try firefoxFixture(
+            in: directory,
+            inserts: """
+                WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n < 2400)
+                  INSERT INTO moz_places SELECT n, 'https://example.test/' || n || '/\(payload)', '' FROM rows;
+                INSERT INTO moz_historyvisits SELECT id, 1799999999000000, 1 FROM moz_places;
+                """)
+        let fileSize = try XCTUnwrap(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        XCTAssertLessThan(fileSize, BrowserHistoryImport.maximumJSONSize)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertThrowsError(try WebKitHistory.HistoryImport(database: file, now: now)) { error in
+            XCTAssertEqual(error.localizedDescription, WorkspaceMigrationError.oversizedFile.localizedDescription)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [file.lastPathComponent])
+    }
+
+    private func importFixtureDirectory() throws -> URL {
+        let root =
+            ProcessInfo.processInfo.environment["AVEN_TEST_SCRATCH"].map { URL(fileURLWithPath: $0) }
+            ?? URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+        let directory = root.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        return directory
+    }
+
+    private func firefoxFixture(in directory: URL, inserts: String) throws -> URL {
+        let file = directory.appendingPathComponent("places.sqlite")
+        var sqlite: OpaquePointer?
+        let opened = sqlite3_open(file.path, &sqlite)
+        defer { sqlite3_close(sqlite) }
+        XCTAssertEqual(opened, SQLITE_OK)
+        let database = try XCTUnwrap(sqlite)
+        XCTAssertEqual(
+            sqlite3_exec(
+                database,
+                """
+                CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url TEXT, title TEXT);
+                CREATE TABLE moz_historyvisits(place_id INTEGER, visit_date INTEGER, visit_type INTEGER);
+                \(inserts)
+                """, nil, nil, nil), SQLITE_OK)
+        return file
+    }
+
     func testHistoryImportPreviewDeduplicatesAndCommitsOnlyRecentSanitizedDestinations() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -11,7 +98,7 @@ final class WebKitHistoryTests: XCTestCase {
         let other = UUID()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let history = WebKitHistory(directory: directory, now: { now })
-        let source = try BrowserHistoryImport(
+        let preview = try WebKitHistory.HistoryImport(
             json: Data(
                 """
                 {"Browser History":[
@@ -24,7 +111,6 @@ final class WebKitHistoryTests: XCTestCase {
                     {"url":"https://example.test/expired","title":"Expired", "time_usec":1700000000000000}
                 ]}
                 """.utf8), now: now)
-        let preview = WebKitHistory.HistoryImport(source, now: now)
         XCTAssertEqual(preview.count, 2)
         XCTAssertEqual(preview.skipped, 4)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))

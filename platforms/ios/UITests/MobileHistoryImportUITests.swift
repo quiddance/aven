@@ -93,6 +93,23 @@ final class MobileHistoryImportUITests: XCTestCase {
     }
 
     @MainActor
+    func testFilesHistoryImportRejectsExpandedDestinationsAndStillPreviewsRepeatedVisits() throws {
+        let app = try launch()
+        openWorkspaceData(app)
+        chooseFile("Aven Test Expanded History", in: app)
+        XCTAssertTrue(app.staticTexts["This file exceeds Aven’s import size limit."].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["import-history-confirm"].exists)
+
+        chooseFile("Aven Test Repeated History", in: app)
+        verifyCount("history-import-ready", 1, in: app)
+        verifyCount("history-import-skipped", 11_999, in: app)
+        tap(app.buttons["Cancel"])
+        tap(app.buttons["Done"])
+        openHistory(in: app)
+        XCTAssertTrue(app.staticTexts["No Browsing History"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
     private func launch() throws -> XCUIApplication {
         continueAfterFailure = false
         var workspace = Workspace()

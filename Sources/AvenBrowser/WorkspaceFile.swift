@@ -1,6 +1,9 @@
 import AvenCore
 import Foundation
 import libxml2
+#if os(iOS)
+    import AvenWebKit
+#endif
 
 package enum WorkspaceFile {
     package static func read(_ url: URL, maximumSize: Int) throws -> Data {
@@ -39,12 +42,12 @@ package enum WorkspaceFile {
     }
 
     #if os(iOS)
-        static func history(_ url: URL, now: Date) throws -> BrowserHistoryImport {
+        static func history(_ url: URL, now: Date) throws -> WebKitHistory.HistoryImport {
             if url.pathExtension.lowercased() == "json" {
                 let data = try read(url, maximumSize: BrowserHistoryImport.maximumJSONSize)
-                return try BrowserHistoryImport(json: data, now: now)
+                return try WebKitHistory.HistoryImport(json: data, now: now)
             }
-            return try coordinateRead(url) { try BrowserHistoryImport(database: $0, now: now) }
+            return try coordinateRead(url) { try WebKitHistory.HistoryImport(database: $0, now: now) }
         }
     #endif
 

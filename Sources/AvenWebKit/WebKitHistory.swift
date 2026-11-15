@@ -26,20 +26,43 @@ package actor WebKitHistory {
         package var count: Int { destinations.count }
         package let skipped: Int
 
-        package init(_ history: BrowserHistoryImport, now: Date) {
+        package init(json data: Data, now: Date) throws {
+            try self.init(now: now) { try BrowserHistoryImport.readJSON(data, now: now, consume: $0) }
+        }
+
+        package init(database file: URL, now: Date) throws {
+            try self.init(now: now) { try BrowserHistoryImport.readDatabase(file, now: now, consume: $0) }
+        }
+
+        private init(
+            now: Date, read: ((BrowserHistoryImport.Visit?) throws -> Void) throws -> Void
+        ) throws {
             let cutoff = now.timeIntervalSince1970 - WebKitHistory.retentionInterval
             var destinations = [String: Destination]()
-            for visit in history.visits {
-                guard visit.time >= cutoff, let url = URL(string: visit.url),
+            var rows = 0
+            var retainedBytes = 0
+            try read { visit in
+                rows += 1
+                guard let visit, visit.time >= cutoff, let url = URL(string: visit.url),
                     let destination = WebKitHistory.destination(for: url)
-                else { continue }
+                else { return }
                 let address = destination.url.absoluteString
-                if let existing = destinations[address], existing.time >= visit.time { continue }
-                destinations[address] = Destination(
-                    title: destination.hasSensitiveFields ? "" : visit.title, time: visit.time)
+                let existing = destinations[address]
+                if let existing, existing.time >= visit.time { return }
+                let title = destination.hasSensitiveFields ? "" : visit.title
+                if let existing {
+                    retainedBytes -= existing.title.utf8.count
+                } else {
+                    retainedBytes += address.utf8.count
+                }
+                retainedBytes += title.utf8.count
+                guard retainedBytes <= BrowserHistoryImport.maximumJSONSize else {
+                    throw WorkspaceMigrationError.oversizedFile
+                }
+                destinations[address] = Destination(title: title, time: visit.time)
             }
             self.destinations = destinations
-            skipped = history.count + history.skipped - destinations.count
+            skipped = rows - destinations.count
         }
     }
 
