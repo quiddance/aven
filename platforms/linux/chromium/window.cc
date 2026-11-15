@@ -60,6 +60,8 @@
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/animation_builder.h"
+#include "ui/views/animation/ink_drop.h"
+#include "ui/views/animation/ink_drop_host.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
 #include "ui/views/controls/button/md_text_button.h"
@@ -142,6 +144,37 @@ bool KeepNativeBackdrop(views::View* view) {
          (theme->forced_colors() != ui::ColorProviderKey::ForcedColors::kNone ||
           theme->preferred_contrast() ==
               ui::NativeTheme::PreferredContrast::kMore);
+}
+
+SkColor SidebarHighlight(const ui::ColorProvider& colors, double opacity) {
+  return SkColorSetA(colors.GetColor(ui::kColorSysOnSurface),
+                     static_cast<SkAlpha>(std::lround(opacity * 255)));
+}
+
+void SetSidebarForeground(views::MdTextButton* button, ui::ColorId foreground) {
+  button->SetEnabledTextColors(
+      KeepNativeBackdrop(button) ? std::nullopt
+                                 : std::optional<ui::ColorVariant>(foreground));
+}
+
+void ConfigureSidebarButton(views::MdTextButton* button,
+                            ui::ColorId foreground) {
+  button->SetStyle(ui::ButtonStyle::kText);
+  SetSidebarForeground(button, foreground);
+  views::InkDrop::Get(button)->SetBaseColorCallback(base::BindRepeating(
+      [](views::MdTextButton* view) -> SkColor {
+        const auto* colors = view->GetColorProvider();
+        if (!colors)
+          return SK_ColorTRANSPARENT;
+        if (KeepNativeBackdrop(view))
+          return colors->GetColor(ui::kColorSysStateHoverOnSubtle);
+        if (view->GetBgColorOverrideDeprecated().value_or(
+                SK_ColorTRANSPARENT) != SK_ColorTRANSPARENT) {
+          return SK_ColorTRANSPARENT;
+        }
+        return SidebarHighlight(*colors, appearance::kTabRowHoverOpacity);
+      },
+      base::Unretained(button)));
 }
 
 class SpaceBackground final : public views::Background {
@@ -365,6 +398,7 @@ class Surface final : public views::View,
   void UpdatePanes(const SplitGroup* split);
   void UpdateSidebar(const std::vector<SplitGroup>& groups,
                      bool complete_split_projection);
+  void UpdateSidebarPaint(bool theme_changed = false);
   void UpdateEssentials(const std::vector<EssentialTab>& essentials);
   void SetDisclosure(views::MdTextButton* button,
                      std::u16string title,
@@ -406,7 +440,6 @@ class Surface final : public views::View,
     raw_ptr<views::View> row;
     std::vector<TabRow> segments;
     bool folder_tab = false;
-    bool active_group = false;
   };
 
   const raw_ref<LinuxWindow> window_;
@@ -820,6 +853,7 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   new_tab_button_ = button(rows_, u"New Tab", command(Command::kNewTab));
   new_tab_button_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   new_tab_button_->SetPreferredSize(gfx::Size(1, appearance::kTabRowHeight));
+  ConfigureSidebarButton(new_tab_button_, ui::kColorSysOnSurface);
   space_picker_ = sidebar_->AddChildView(std::make_unique<views::Combobox>());
   space_picker_->SetTooltipTextAndAccessibleName(u"Switch Space");
   space_picker_->SetForegroundColorId(ui::kColorSysOnSurface);
@@ -988,6 +1022,7 @@ void Surface::OnThemeChanged() {
     app_menu_->SetImageModel(
         views::Button::STATE_NORMAL,
         MenuMark(colors->GetColor(ui::kColorSysOnSurface)));
+    UpdateSidebarPaint(/*theme_changed=*/true);
   }
 }
 
@@ -1296,13 +1331,6 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
     }
     auto& row = tab_rows_.back();
     rows_->ReorderChildView(row.row, position++);
-    const bool active_group = group && group->selected;
-    if (group && row.active_group != active_group) {
-      row.row->SetBackground(views::CreateRoundedRectBackground(
-          active_group ? ui::kColorSysSurfaceVariant : ui::kColorSysSurface,
-          appearance::kTabRowCornerRadius, 1));
-      row.active_group = active_group;
-    }
     for (size_t index = 0; index < row.segments.size(); ++index) {
       auto& segment = row.segments[index];
       auto* page = pages[index].get();
@@ -1323,8 +1351,6 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
           pin && !entry->icon.empty() ? entry->icon + u"  " + title : title;
       segment.select->SetText(label);
       segment.select->SetTooltipText(title);
-      segment.select->SetStyle(page == active ? ui::ButtonStyle::kTonal
-                                              : ui::ButtonStyle::kText);
       segment.select->GetViewAccessibility().SetName(name);
       segment.select->GetViewAccessibility().SetIsSelected(page == active);
       const auto close_name = u"Close " + name;
@@ -1402,6 +1428,7 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
     auto retired = rows_->RemoveChildViewT(folder.get());
     folder = nullptr;
   }
+  UpdateSidebarPaint();
   if (restore_sidebar_focus && !focus->GetFocusedView()) {
     if (page_)
       page_->RequestFocus();
@@ -1409,6 +1436,61 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
       address_->RequestFocus();
     else
       empty_->RequestFocus();
+  }
+}
+
+void Surface::UpdateSidebarPaint(bool theme_changed) {
+  const auto* colors = GetColorProvider();
+  if (!colors)
+    return;
+  const bool native_contrast = KeepNativeBackdrop(this);
+  const std::optional<SkColor> idle =
+      native_contrast ? std::nullopt : std::optional(SK_ColorTRANSPARENT);
+  const SkColor selected_fill =
+      SidebarHighlight(*colors, appearance::kTabRowSelectedOpacity);
+  const std::optional<SkColor> selected =
+      native_contrast ? std::nullopt : std::optional(selected_fill);
+  new_tab_button_->SetBgColorOverrideDeprecated(idle);
+  if (theme_changed)
+    SetSidebarForeground(new_tab_button_, ui::kColorSysOnSurface);
+  const auto* active = window_->active();
+  for (const auto& row : tab_rows_) {
+    bool selected_group = false;
+    for (const auto& segment : row.segments) {
+      const bool is_selected = active && segment.page.get() == active;
+      selected_group |= is_selected;
+      segment.select->SetStyle(native_contrast && is_selected
+                                   ? ui::ButtonStyle::kTonal
+                                   : ui::ButtonStyle::kText);
+      const bool was_idle =
+          segment.select->GetBgColorOverrideDeprecated().value_or(
+              SK_ColorTRANSPARENT) == SK_ColorTRANSPARENT;
+      segment.select->SetBgColorOverrideDeprecated(is_selected ? selected
+                                                               : idle);
+      if (is_selected && was_idle && !native_contrast) {
+        auto* ink_drop = views::InkDrop::Get(segment.select.get());
+        if (ink_drop->HasInkDrop())
+          ink_drop->GetInkDrop()->SetHovered(false);
+      }
+      segment.close->SetBgColorOverrideDeprecated(idle);
+      if (theme_changed) {
+        SetSidebarForeground(segment.select, ui::kColorSysOnSurface);
+        SetSidebarForeground(segment.close, ui::kColorSysOnSurfaceVariant);
+      }
+    }
+    if (row.segments.size() > 1) {
+      const ui::ColorVariant group_fill =
+          native_contrast
+              ? ui::ColorVariant(selected_group ? ui::kColorSysSurfaceVariant
+                                                : ui::kColorSysSurface)
+              : ui::ColorVariant(selected_group ? selected_fill
+                                                : SK_ColorTRANSPARENT);
+      const auto* background = row.row->GetBackground();
+      if (!background || background->color() != group_fill) {
+        row.row->SetBackground(views::CreateRoundedRectBackground(
+            group_fill, appearance::kTabRowCornerRadius, 1));
+      }
+    }
   }
 }
 
@@ -1552,14 +1634,17 @@ Surface::SidebarRow Surface::CreateSidebarRow(
     select->SetCornerRadius(group ? 7 : appearance::kTabRowCornerRadius);
     select->SetPreferredSize(gfx::Size(
         1, appearance::kTabRowHeight - (group ? 2 * kSegmentInset : 0)));
+    ConfigureSidebarButton(select, ui::kColorSysOnSurface);
     segment_layout->SetFlexForView(select, 1, false);
     auto* close = parent->AddChildView(std::make_unique<views::MdTextButton>(
         base::BindRepeating(&Desktop::CloseSidebarPage,
                             base::Unretained(&*window_), page->GetWeakPtr()),
         u"×"));
-    if (group)
+    if (group) {
+      close->SetCustomPadding(gfx::Insets());
       close->SetPreferredSize(gfx::Size(kSegmentCloseWidth, 1));
-    close->SetStyle(ui::ButtonStyle::kText);
+    }
+    ConfigureSidebarButton(close, ui::kColorSysOnSurfaceVariant);
     result.segments.push_back({page->GetWeakPtr(), select, close});
   }
   return result;
