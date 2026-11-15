@@ -1251,6 +1251,19 @@
             return true
         }
 
+        func pinToggleTarget(for id: UUID) -> WorkspacePlacement? {
+            guard !isPrivate, let location = workspace.tabLocation(id) else { return nil }
+            let owner = workspace.spaces[location.space]
+            guard owner.split(containing: id) == nil else { return nil }
+            let target = WorkspacePlacement(space: owner.id, placement: owner.tabs[location.tab].pinned ? .tabs : .pins)
+            return canPlace(id, at: target) ? target : nil
+        }
+
+        func togglePin(_ id: UUID) {
+            guard let target = pinToggleTarget(for: id) else { return }
+            placeTab(id, at: target)
+        }
+
         func canPlace(_ id: UUID, at target: WorkspacePlacement) -> Bool {
             guard target.isAvailable(for: id, in: workspace) else { return false }
             let request = TabTransfer(

@@ -760,6 +760,8 @@
             return switch command {
             case .newTab, .openLocation, .sidebar, .downloads: true
             case .closeTab: store.selectedTab != nil
+            case .pinTab: store.selectedTab.flatMap { store.pinToggleTarget(for: $0.id) } != nil
+            case .addSplit: store.canSplit
             case .recentTab, .previousRecentTab: store.workspace.spaces.contains { !$0.tabs.isEmpty }
             case .reopenTab: lastClosedTab != nil
             case .back: store.pageState.canGoBack
@@ -792,6 +794,8 @@
             case .newTab: present(.new)
             case .openLocation: present(.edit)
             case .closeTab: if let id = store.selectedTab?.id { store.close(id) }
+            case .pinTab: if let id = store.selectedTab?.id { store.togglePin(id) }
+            case .addSplit: present(.split)
             case .recentTab, .previousRecentTab:
                 recentTabs.advance(
                     in: store.workspace, selected: store.space.selectedTabID, backward: command == .previousRecentTab)
@@ -828,9 +832,10 @@
         private var browserMenuContext: MobileBrowserMenuContext? {
             guard MobileBrowserMenu.isAvailable else { return nil }
             let shortcuts = store.browserShortcuts.filter(\.appearsInBrowserMenu)
+            let pinTitle = store.selectedTab?.pinned == true ? "Unpin Tab" : "Pin Tab"
             return MobileBrowserMenuContext(
                 shortcuts: shortcuts, available: Set(shortcuts.map(\.command).filter(canPerformBrowserCommand)),
-                perform: performBrowserCommand)
+                pinTitle: pinTitle, perform: performBrowserCommand)
         }
 
         private var activeBrowserShortcuts: [MobileBrowserShortcut] {

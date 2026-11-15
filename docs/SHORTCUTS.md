@@ -40,6 +40,10 @@ Default macOS bindings. ⌘ is Command, ⌥ Option, ⌃ Control, and ⇧ Shift. 
 
 The recent switcher freezes its ordering while held. Release the controlling modifier to select, press Escape to cancel, or ⌃W to close its highlighted tab. It includes tabs across spaces. Sidebar order is Essentials, top-level pins, children of expanded folders, then regular tabs; collapsed children remain available in the recent switcher. Repeating ⌘T or ⌘L dismisses the open command bar. Enter/⇧Enter advances/reverses Find results and Escape closes Find. Normal editing shortcuts continue through the native responder chain in web pages and SwiftUI text fields.
 
+## iPhone and iPad workspace shortcuts
+
+Command-D pins or unpins the selected standalone tab in regular browsing. Control-Shift-Equals opens Add Split when the current browsing workspace has room for another pane. These actions are available through the iPadOS Browser menu and can be rebound in Settings → Keyboard Shortcuts.
+
 ## iPhone and iPad Recent Tabs
 
 Shift-Command-U opens Recent Tabs or advances the highlight. Option-Shift-Command-U moves backward. Return opens the highlighted tab and Escape cancels. Control-Tab and Control-Shift-Tab retain native focus navigation. Page Actions → Recent Tabs, the iPadOS Browser menu and Settings → Keyboard Shortcuts expose the switcher and its bindings. A saved custom shortcut retains ownership if it matches a new default. [Current mobile behavior](UI_BEHAVIOR.md#iphone-and-ipad)

@@ -7,6 +7,7 @@
     struct MobileBrowserMenuContext {
         let shortcuts: [MobileBrowserShortcut]
         let available: Set<BrowserCommand>
+        let pinTitle: String
         let perform: (BrowserCommand) -> Void
     }
 
@@ -29,7 +30,9 @@
                 CommandMenu("Browser") {
                     ForEach(context?.shortcuts ?? MobileBrowserShortcut.defaults.filter(\.appearsInBrowserMenu)) {
                         shortcut in
-                        Button(shortcut.menuTitle) { context?.perform(shortcut.command) }
+                        let title =
+                            shortcut.command == .pinTab ? context?.pinTitle ?? shortcut.menuTitle : shortcut.menuTitle
+                        Button(title) { context?.perform(shortcut.command) }
                             .keyboardShortcut(
                                 shortcut.defersToNativeKeyboard ? nil : shortcut.binding?.keyboardShortcut
                             )
@@ -53,7 +56,7 @@
             switch command {
             case .newTab, .openLocation, .reopenTab, .back, .forward, .reload, .stop,
                 .find, .sidebar, .history, .glance, .downloads, .zoomIn, .zoomOut, .resetZoom,
-                .recentTab, .previousRecentTab:
+                .recentTab, .previousRecentTab, .pinTab, .addSplit:
                 true
             default: false
             }

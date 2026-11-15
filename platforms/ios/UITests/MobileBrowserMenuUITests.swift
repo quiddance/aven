@@ -107,6 +107,95 @@ final class MobileBrowserMenuUITests: XCTestCase {
     }
 
     @MainActor
+    func testBrowserMenuPinsTheLiveTabAndOpensAddSplit() throws {
+        guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("Requires the native iPadOS 26 menu bar.")
+        }
+        continueAfterFailure = false
+        var workspace = Workspace()
+        var preferences = BrowserPreferences()
+        preferences.contentBlocking.blockAds = false
+        preferences.contentBlocking.blockTrackers = false
+        workspace.preferences = preferences
+        workspace.mobileShortcutOverrides = ["pinTab": ShortcutOverride(binding: nil)]
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
+        app.launch()
+        XCTAssertTrue(app.buttons["browser-address"].waitForExistence(timeout: 8))
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        revealMenu(in: app)
+        try XCTSkipUnless(
+            system.buttons["File"].firstMatch.waitForExistence(timeout: 3),
+            "Run on an iPad with Windowed Apps or Stage Manager and the browser filling the display."
+        )
+        let browser = system.buttons["Browser"]
+        XCTAssertTrue(browser.waitForExistence(timeout: 3))
+        func item(_ title: String) -> XCUIElement {
+            system.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        }
+        let newTab = item("New Tab…")
+        func openBrowserMenu() {
+            for _ in 0..<2 where !newTab.exists {
+                if !browser.exists { revealMenu(in: app) }
+                if newTab.exists { break }
+                browser.tap()
+                if newTab.waitForExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(newTab.exists)
+        }
+        openBrowserMenu()
+        let pin = item("Pin Tab")
+        let unpin = item("Unpin Tab")
+        let split = item("Add Split View")
+        XCTAssertTrue(pin.exists)
+        XCTAssertTrue(split.exists)
+        XCTAssertFalse(pin.isEnabled)
+        XCTAssertFalse(split.isEnabled)
+        newTab.tap()
+        let address = app.textFields["address-input"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.typeText("http://127.0.0.1:8769/keyboard-focus.html")
+        app.buttons["Submit Address"].tap()
+        let page = app.webViews.firstMatch
+        let heading = page.staticTexts["Keyboard focus fixture"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
+        let note = page.textFields.firstMatch
+        note.tap()
+        note.typeText("intact")
+        openBrowserMenu()
+        XCTAssertTrue(pin.waitForExistence(timeout: 3))
+        XCTAssertTrue(pin.isEnabled, "Disabling its key keeps the action available.")
+        pin.tap()
+        openBrowserMenu()
+        XCTAssertTrue(unpin.waitForExistence(timeout: 3))
+        XCTAssertTrue(unpin.isEnabled)
+        unpin.tap()
+        XCTAssertEqual(note.value as? String, "intact")
+
+        openBrowserMenu()
+        XCTAssertTrue(pin.waitForExistence(timeout: 3))
+        pin.tap()
+        openBrowserMenu()
+        XCTAssertTrue(split.waitForExistence(timeout: 3))
+        XCTAssertTrue(split.isEnabled)
+        split.tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.typeText("http://127.0.0.1:8769/second.html")
+        app.buttons["Submit Address"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Keyboard focus fixture"].exists)
+        XCTAssertEqual(note.value as? String, "intact")
+        openBrowserMenu()
+        XCTAssertFalse(pin.isEnabled, "A split pane can't be moved out by pinning.")
+        revealMenu(in: app)
+        note.tap()
+        openBrowserMenu()
+        XCTAssertTrue(unpin.waitForExistence(timeout: 3))
+        XCTAssertFalse(unpin.isEnabled, "The pinned anchor can't be moved out of its split.")
+    }
+
+    @MainActor
     private func revealMenu(in app: XCUIApplication) {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.001))
         let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))

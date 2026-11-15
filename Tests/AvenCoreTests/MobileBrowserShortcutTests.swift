@@ -57,6 +57,25 @@ final class MobileBrowserShortcutTests: XCTestCase {
         }
     }
 
+    func testPinAndSplitBindingsUseMacDefaultsAndCanBeCustomized() throws {
+        let pin = ShortcutBinding("d", modifiers: ShortcutBinding.command)
+        let split = ShortcutBinding("=", modifiers: ShortcutBinding.control | ShortcutBinding.shift)
+        XCTAssertEqual(effective(.pinTab, nil), pin)
+        XCTAssertEqual(effective(.addSplit, nil), split)
+        XCTAssertEqual(
+            MobileBrowserShortcut.resolve(nil).first { $0.command == .addSplit }?.keys, "Control + Shift + Equals")
+
+        let disabled = try MobileBrowserShortcut.updating(
+            nil, command: .pinTab, override: ShortcutOverride(binding: nil))
+        XCTAssertNil(effective(.pinTab, disabled))
+        let replacement = binding("e", .shiftCommand)
+        let changed = try MobileBrowserShortcut.updating(
+            disabled, command: .addSplit, override: ShortcutOverride(binding: replacement))
+        XCTAssertEqual(effective(.addSplit, changed), replacement)
+        XCTAssertEqual(
+            effective(.addSplit, try MobileBrowserShortcut.updating(changed, command: .addSplit, override: nil)), split)
+    }
+
     func testSettingsChangesPreserveUnknownMobileEntriesAndRestoreTheMobileDefault() throws {
         let future = ShortcutOverride(binding: binding("b", .optionShiftCommand))
         let retained = ["futureCommand": future]

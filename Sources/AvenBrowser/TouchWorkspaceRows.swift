@@ -457,7 +457,7 @@
                     Text("Essentials is full (\(AvenSpace.essentialsLimit) tabs)")
                 }
                 Button(tab.pinned ? "Unpin Tab" : "Pin Tab", systemImage: "pin") {
-                    store.placeTab(tab.id, at: .init(space: space.id, placement: tab.pinned ? .tabs : .pins))
+                    store.togglePin(tab.id)
                 }
                 if tab.pinned {
                     Menu("Edit Pinned Page", systemImage: "pin") {
