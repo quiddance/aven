@@ -44,6 +44,8 @@ The recent switcher freezes its ordering while held. Release the controlling mod
 
 Command-D pins or unpins the selected tab in regular browsing. A selected split pane stays in its split. Page Actions offers Pin Tab or Unpin Tab for the selected split pane. Control-Shift-Equals opens Add Split when the current browsing workspace has room for another pane. Control-Shift-Minus separates the selected pane into its own tab and selects the first remaining pane. These actions are available through the iPadOS Browser menu and can be rebound in Settings → Keyboard Shortcuts.
 
+Option-Shift-Command-K moves the selected tab up one position. Option-Shift-Command-J moves it down. The tab stays in its current sidebar section and a split moves as a group. The iPadOS 26 Browser menu shows **Move Tab Up** and **Move Tab Down** even when their keys are disabled. Earlier custom bindings keep their chords. Change or disable either move shortcut in Settings → Keyboard Shortcuts.
+
 ## iPhone and iPad Recent Tabs
 
 Shift-Command-U opens Recent Tabs or advances the highlight. Option-Shift-Command-U moves backward. Return opens the highlighted tab and Escape cancels. Control-Tab and Control-Shift-Tab retain native focus navigation. Page Actions → Recent Tabs, the iPadOS Browser menu and Settings → Keyboard Shortcuts expose the switcher and its bindings. A saved custom shortcut retains ownership if it matches a new default. [Current mobile behavior](UI_BEHAVIOR.md#iphone-and-ipad)
@@ -52,7 +54,7 @@ Shift-Command-U opens Recent Tabs or advances the highlight. Option-Shift-Comman
 
 AvenCore defines stable command IDs and validates overrides. The macOS client supplies its default bindings and aliases. `AvenStore.setShortcut(_:binding:)` changes one command; passing `nil` disables it. `resetShortcut(_:)` restores one default and `resetAllShortcuts()` restores all defaults. Invalid combinations and conflicts throw without changing saved state. A custom binding replaces all aliases for that action. Menus and shortcut tooltips observe changes immediately.
 
-Workspace JSON persists optional `shortcutOverrides`; an absent command inherits its defaults, while a present entry with no binding disables it. Older workspaces load unchanged. Invalid shortcut preferences cannot prevent valid tabs from loading. Known custom assignments take priority over new defaults after an upgrade; unknown action IDs are preserved and ignored. iPhone and iPad use an independent optional `mobileShortcutOverrides` field with the same encoding. Both fields travel in workspace backups. Each platform edits and resolves its own assignments.
+Workspace JSON persists optional `shortcutOverrides`; an absent command inherits its defaults, while a present entry with no binding disables it. Older workspaces load unchanged. Invalid shortcut preferences cannot prevent valid tabs from loading. Known custom assignments take priority over new defaults after an upgrade; unknown action IDs are preserved and ignored. iPhone and iPad use an independent optional `mobileShortcutOverrides` field with the same encoding. Both fields travel in workspace backups. Each platform edits and resolves its own assignments. The Mac preserves mobile-only command entries found in its assignments and leaves them inactive.
 
 Native Settings uses this customization API, and ⌘, opens Aven Settings. Bindable commands without a default key remain available for assignment. Unsupported browser features have no placeholder bindings. The Settings list supports search by category, action, or binding.
 

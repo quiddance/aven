@@ -3,6 +3,53 @@ import XCTest
 
 final class WorkspaceParityTests: XCTestCase {
     @MainActor
+    func testMoveSelectedTabWithKeyboardKeepsTypingAndStopsAtBoundary() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires an iPad.")
+        var seed = fixtureWorkspace(tabCount: 3)
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/keyboard-focus.html"))
+        let edited = AvenTab(url: url, title: "Keyboard fixture")
+        seed.spaces[0].tabs[1] = edited
+        seed.spaces[0].selectedTabID = edited.id
+        let app = launch(seed)
+        let page = app.webViews.firstMatch
+        let note = page.textFields.firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        showSidebar(app)
+        let editedRow = app.buttons["Keyboard fixture"]
+        let lastRow = app.buttons["Fixture 3"]
+        XCTAssertLessThan(editedRow.frame.midY, lastRow.frame.midY)
+        closeDrawer(app)
+        note.tap()
+        note.typeText("Replace this note")
+        for _ in 0..<3 where note.value as? String != "a" {
+            note.typeKey("a", modifierFlags: .command)
+            note.typeKey("a", modifierFlags: [])
+        }
+        try XCTSkipUnless(
+            note.value as? String == "a", "The simulator did not deliver the focused Command-A control.")
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+        let pageKey = page.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Page received ")).firstMatch
+        let lastPageKey = pageKey.exists ? pageKey.label : ""
+        note.typeKey("j", modifierFlags: [.option, .shift, .command])
+        app.typeKey("b", modifierFlags: [])
+        XCTAssertEqual(note.value as? String, "ab")
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+        showSidebar(app)
+        XCTAssertTrue(waitUntil { lastRow.frame.midY < editedRow.frame.midY })
+        XCTAssertTrue(editedRow.isSelected)
+        closeDrawer(app)
+        if !page.staticTexts["Page input focused"].exists { note.tap() }
+        note.typeKey("j", modifierFlags: [.option, .shift, .command])
+        XCTAssertTrue(waitUntil { pageKey.exists && pageKey.label != lastPageKey })
+        note.typeKey("k", modifierFlags: [.option, .shift, .command])
+        app.typeKey("c", modifierFlags: [])
+        XCTAssertEqual(note.value as? String, "abc")
+        showSidebar(app)
+        XCTAssertTrue(waitUntil { editedRow.frame.midY < lastRow.frame.midY })
+        XCTAssertTrue(editedRow.isSelected)
+    }
+
+    @MainActor
     func testSpaceEditorAndFolderPlacementPersist() throws {
         let app = launch()
         showSidebar(app)

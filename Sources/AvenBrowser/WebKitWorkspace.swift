@@ -1537,6 +1537,24 @@
             }
         }
 
+        func canMoveSelectedTab(by direction: Int) -> Bool { selectedTabMove(by: direction) != nil }
+
+        func moveSelectedTab(by direction: Int) {
+            guard let (id, origin, split) = selectedTabMove(by: direction) else { return }
+            _ = moveTab(id, by: direction, within: origin, split: split)
+        }
+
+        private func selectedTabMove(by direction: Int) -> (UUID, WorkspacePlacement, AvenSplit?)? {
+            guard let selectedTab else { return nil }
+            let split = space.activeSplit
+            let row = split.flatMap { tab($0.anchor) } ?? selectedTab
+            guard space.sidebarTabIDs.contains(row.id),
+                let target = WorkspacePlacement.reorder(row, by: direction, in: space),
+                target.isAvailable(for: row.id, in: workspace)
+            else { return nil }
+            return (selectedTab.id, WorkspacePlacement(space: target.space, placement: target.placement), split)
+        }
+
         func moveTab(_ id: UUID, by direction: Int, within origin: WorkspacePlacement, split originalSplit: AvenSplit?)
             -> Bool
         {

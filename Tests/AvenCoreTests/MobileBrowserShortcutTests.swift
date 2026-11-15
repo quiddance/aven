@@ -3,6 +3,26 @@ import Foundation
 import XCTest
 
 final class MobileBrowserShortcutTests: XCTestCase {
+    func testSidebarMoveDefaultsLeavePreviouslyAssignedMobileChordsInPlace() throws {
+        let up = binding("k", .optionShiftCommand)
+        let down = binding("j", .optionShiftCommand)
+        XCTAssertEqual(effective(.moveTabUp, nil), up)
+        XCTAssertEqual(effective(.moveTabDown, nil), down)
+        let prior = [
+            "nextTab": ShortcutOverride(binding: up),
+            "previousTab": ShortcutOverride(binding: down),
+        ]
+        XCTAssertEqual(effective(.nextTab, prior), up)
+        XCTAssertEqual(effective(.previousTab, prior), down)
+        XCTAssertNil(effective(.moveTabUp, prior))
+        XCTAssertNil(effective(.moveTabDown, prior))
+        let replacement = binding("e", .shiftCommand)
+        let changed = try MobileBrowserShortcut.updating(
+            prior, command: .moveTabUp, override: ShortcutOverride(binding: replacement))
+        XCTAssertEqual(effective(.moveTabUp, changed), replacement)
+        XCTAssertEqual(effective(.nextTab, changed), up)
+    }
+
     func testRecentTabDefaultsDeferToNativeKeyboardAndKeepExistingOwners() {
         let forward = binding("u", .shiftCommand)
         let backward = binding("u", .optionShiftCommand)

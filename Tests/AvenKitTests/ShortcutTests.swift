@@ -13,6 +13,37 @@ private func withShortcutStore(_ body: (AvenStore, URL) throws -> Void) throws {
 }
 
 final class ShortcutTests: XCTestCase {
+    func testMobileTabMovesDoNotClaimOrReplaceMacShortcuts() async throws {
+        try await MainActor.run {
+            try withShortcutStore { store, state in
+                let prior: [String: ShortcutOverride] = [
+                    "moveTabUp": .init(binding: ShortcutBinding("t")),
+                    "moveTabDown": .init(binding: ShortcutBinding("r")),
+                ]
+                store.workspace.shortcutOverrides = prior
+                XCTAssertEqual(store.shortcuts(for: .newTab), [ShortcutBinding("t")])
+                XCTAssertEqual(store.shortcuts(for: .reload).first, ShortcutBinding("r"))
+                for command in [BrowserCommand.moveTabUp, .moveTabDown] {
+                    XCTAssertTrue(command.bindings(overrides: prior).isEmpty)
+                    XCTAssertTrue(store.shortcuts(for: command).isEmpty)
+                    XCTAssertThrowsError(try store.setShortcut(command, binding: ShortcutBinding("e"))) {
+                        XCTAssertEqual($0 as? ShortcutError, .invalidBinding)
+                    }
+                    XCTAssertThrowsError(try store.resetShortcut(command)) {
+                        XCTAssertEqual($0 as? ShortcutError, .invalidBinding)
+                    }
+                }
+
+                try store.setShortcut(.newTab, binding: ShortcutBinding("t"))
+                let reloaded = AvenStore(engine: nil, stateURL: state)
+                for (name, override) in prior {
+                    XCTAssertEqual(reloaded.workspace.shortcutOverrides?[name], override)
+                }
+                XCTAssertEqual(reloaded.shortcuts(for: .newTab), [ShortcutBinding("t")])
+            }
+        }
+    }
+
     func testMobileRecentTabReturnIsUnavailableInMacShortcutSettings() async throws {
         try await MainActor.run {
             try withShortcutStore { store, _ in

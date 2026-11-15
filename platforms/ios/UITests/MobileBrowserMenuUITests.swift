@@ -3,6 +3,117 @@ import XCTest
 
 final class MobileBrowserMenuUITests: XCTestCase {
     @MainActor
+    func testNativeBrowserMoveReordersTheSelectedSplitAndPrivateRows() throws {
+        guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("Requires the native iPadOS 26 Browser menu.")
+        }
+        continueAfterFailure = false
+        var seed = Workspace()
+        let firstURL = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/first.html"))
+        let focusURL = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/keyboard-focus.html"))
+        let otherURL = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/second.html"))
+        let first = AvenTab(url: firstURL, title: "First page")
+        let focused = AvenTab(url: focusURL, title: "Keyboard fixture")
+        let other = AvenTab(url: otherURL, title: "Second page")
+        seed.spaces[0].tabs = [first, focused, other]
+        seed.spaces[0].selectedTabID = focused.id
+        seed.spaces[0].splits = [AvenSplit(tabIDs: [first.id, focused.id], layout: .sideBySide, anchor: first.id)]
+        seed.mobileShortcutOverrides = ["moveTabDown": ShortcutOverride(binding: nil)]
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(seed).base64EncodedString()
+        app.launch()
+
+        let note = app.webViews.containing(.staticText, identifier: "Keyboard focus fixture").firstMatch.textFields
+            .firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 12))
+        app.buttons["Page Actions"].tap()
+        app.buttons["Keyboard Shortcuts"].tap()
+        let shortcuts = app.navigationBars["Keyboard Shortcuts"]
+        XCTAssertTrue(shortcuts.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["shortcut-moveTabUp"].label.contains("Option + Shift + Command + K"))
+        XCTAssertTrue(app.buttons["shortcut-moveTabDown"].label.contains("Disabled"))
+        shortcuts.buttons["Done"].tap()
+        note.tap()
+        note.typeText("Retain the selected pane")
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let browser = system.buttons["Browser"].firstMatch
+        let window = app.windows.firstMatch
+        print("NATIVE MOVE WINDOW \(window.frame)")
+        func item(_ label: String) -> XCUIElement {
+            system.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+        }
+        func openBrowserMenu() {
+            let menuAnchor = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+            if !browser.isHittable {
+                let globalTop = menuAnchor.withOffset(CGVector(dx: 0, dy: 1 - window.frame.minY))
+                globalTop.press(
+                    forDuration: 0.02, thenDragTo: globalTop.withOffset(CGVector(dx: 0, dy: 110)),
+                    withVelocity: .fast, thenHoldForDuration: 0.1)
+            }
+            XCTAssertTrue(browser.waitForExistence(timeout: 5))
+            browser.tap()
+            XCTAssertTrue(item("Move Tab Up").waitForExistence(timeout: 5))
+        }
+        func showSidebar(_ row: XCUIElement) {
+            if !row.waitForExistence(timeout: 2) { app.buttons["Sidebar"].tap() }
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+        }
+        func closeDrawer() {
+            if app.buttons["Close Sidebar"].isHittable { app.buttons["Close Sidebar"].tap() }
+        }
+
+        openBrowserMenu()
+        XCTAssertFalse(item("Move Tab Up").isEnabled)
+        XCTAssertTrue(item("Move Tab Down").isEnabled)
+        item("Move Tab Down").tap()
+        XCTAssertEqual(note.value as? String, "Retain the selected pane")
+        app.typeKey("z", modifierFlags: [])
+        let liveText = "Retain the selected panez"
+        XCTAssertEqual(note.value as? String, liveText)
+        let chosen = app.buttons["sidebar-split-pane-\(focused.id.uuidString)"]
+        showSidebar(chosen)
+        let sibling = app.buttons["sidebar-split-pane-\(first.id.uuidString)"]
+        let adjacent = app.buttons["Second page"]
+        XCTAssertTrue(chosen.isSelected)
+        XCTAssertTrue(sibling.exists)
+        XCTAssertLessThan(adjacent.frame.midY, chosen.frame.midY)
+        closeDrawer()
+        openBrowserMenu()
+        XCTAssertTrue(item("Move Tab Up").isEnabled)
+        XCTAssertFalse(item("Move Tab Down").isEnabled)
+        item("Move Tab Up").tap()
+        XCTAssertEqual(note.value as? String, liveText)
+
+        app.buttons["Page Actions"].tap()
+        app.buttons["Private Browsing"].tap()
+        let editor = app.textFields["address-input"]
+        func openPrivatePage(_ url: URL, from action: XCUIElement, title: String) {
+            action.tap()
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            editor.typeText(url.absoluteString)
+            app.buttons["Submit Address"].tap()
+            XCTAssertTrue(app.webViews.staticTexts[title].waitForExistence(timeout: 8))
+        }
+        openPrivatePage(firstURL, from: app.buttons["browser-address"], title: "First page")
+        app.buttons["Page Actions"].tap()
+        openPrivatePage(otherURL, from: app.buttons["page-actions-new-tab"], title: "Second page")
+        openBrowserMenu()
+        XCTAssertTrue(item("Move Tab Up").isEnabled)
+        XCTAssertFalse(item("Move Tab Down").isEnabled)
+        item("Move Tab Up").tap()
+        let privateRow = app.buttons["Second page"]
+        showSidebar(privateRow)
+        XCTAssertTrue(privateRow.isSelected)
+        XCTAssertLessThan(privateRow.frame.midY, app.buttons["First page"].frame.midY)
+        closeDrawer()
+        app.buttons["Page Actions"].tap()
+        app.buttons["Exit Private Browsing"].tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        XCTAssertEqual(note.value as? String, liveText)
+    }
+
+    @MainActor
     func testNativeHelpOpensEffectiveKeyboardShortcuts() throws {
         guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else {
             throw XCTSkip("Requires the native iPadOS 26 menu bar.")

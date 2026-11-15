@@ -62,7 +62,7 @@
             switch command {
             case .newTab, .openLocation, .reopenTab, .back, .forward, .reload, .stop,
                 .find, .sidebar, .history, .glance, .downloads, .zoomIn, .zoomOut, .resetZoom,
-                .recentTab, .previousRecentTab, .pinTab, .addSplit, .closeSplit:
+                .recentTab, .previousRecentTab, .pinTab, .moveTabUp, .moveTabDown, .addSplit, .closeSplit:
                 true
             default: false
             }

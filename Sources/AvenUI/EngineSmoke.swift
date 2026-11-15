@@ -1380,7 +1380,9 @@ final class EngineSmoke {
         }
         guard let menu = NSApp.mainMenu else { finish(error: "Missing shortcut menu"); return false }
         for command in BrowserCommand.allCases
-        where !command.isContextualShortcut && !BrowserCommand.legacySpaceEditorCommands.contains(command) {
+        where !command.isContextualShortcut && !command.isMobileOnly
+            && !BrowserCommand.legacySpaceEditorCommands.contains(command)
+        {
             guard let item = flatten(menu).first(where: { $0.identifier?.rawValue == command.rawValue }),
                 item.keyEquivalent == (command.defaults.first?.key ?? ""),
                 item.keyEquivalentModifierMask == (command.defaults.first?.flags ?? [])

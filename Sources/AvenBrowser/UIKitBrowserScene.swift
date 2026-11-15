@@ -868,6 +868,8 @@
             case .newTab, .openLocation, .sidebar, .downloads: true
             case .closeTab: store.selectedTab != nil
             case .pinTab: store.selectedTab != nil
+            case .moveTabUp: store.canMoveSelectedTab(by: -1)
+            case .moveTabDown: store.canMoveSelectedTab(by: 1)
             case .addSplit: store.canSplit
             case .closeSplit: store.space.activeSplit != nil
             case .recentTab, .previousRecentTab: store.workspace.spaces.contains { !$0.tabs.isEmpty }
@@ -903,6 +905,8 @@
             case .openLocation: present(.edit)
             case .closeTab: if let id = store.selectedTab?.id { store.close(id) }
             case .pinTab: if let id = store.selectedTab?.id { store.togglePin(id) }
+            case .moveTabUp: store.moveSelectedTab(by: -1)
+            case .moveTabDown: store.moveSelectedTab(by: 1)
             case .addSplit: present(.split)
             case .closeSplit: store.unsplitSelectedPane()
             case .recentTab, .previousRecentTab:

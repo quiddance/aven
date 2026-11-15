@@ -96,7 +96,8 @@ extension BrowserCommand {
     }
 
     public func bindings(overrides: [String: ShortcutOverride]?) -> [ShortcutBinding] {
-        bindings(overrides: overrides, defaults: \.defaults)
+        guard !isMobileOnly else { return [] }
+        return bindings(overrides: overrides, defaults: \.defaults)
     }
 }
 
@@ -104,10 +105,15 @@ extension ShortcutCatalog {
     public static func validate(_ overrides: [String: ShortcutOverride]?, changing editedCommand: BrowserCommand? = nil)
         throws
     {
-        try validate(overrides, changing: editedCommand, defaults: \.defaults)
+        guard editedCommand?.isMobileOnly != true else { throw ShortcutError.invalidBinding }
+        try validate(macOverrides(overrides), changing: editedCommand, defaults: \.defaults)
     }
 
     public static func resolve(_ overrides: [String: ShortcutOverride]?) -> [BrowserCommand: [ShortcutBinding]] {
-        resolve(overrides, defaults: \.defaults)
+        resolve(macOverrides(overrides), defaults: \.defaults)
+    }
+
+    private static func macOverrides(_ overrides: [String: ShortcutOverride]?) -> [String: ShortcutOverride]? {
+        overrides?.filter { BrowserCommand(rawValue: $0.key)?.isMobileOnly != true }
     }
 }

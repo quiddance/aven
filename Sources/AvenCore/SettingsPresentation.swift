@@ -35,7 +35,7 @@ package enum ShortcutCategory: String, CaseIterable {
             self = .windows
         case .newTab, .closeTab, .reopenTab, .nextTab, .previousTab, .recentTab, .previousRecentTab,
             .closeRecentTab, .openRecentTab, .tab1, .tab2, .tab3, .tab4, .tab5, .tab6, .tab7, .tab8, .lastTab,
-            .pinTab, .resetPin, .replacePin, .newFolder, .duplicateTab, .muteTab, .clearTabs:
+            .pinTab, .resetPin, .replacePin, .newFolder, .duplicateTab, .muteTab, .clearTabs, .moveTabUp, .moveTabDown:
             self = .tabs
         case .newSpace, .newProfile, .editSpace, .spaceTheme, .spaceIcon, .resetSpacePins, .nextSpace,
             .previousSpace, .space1, .space2, .space3, .space4, .space5, .space6, .space7, .space8, .space9,
@@ -115,6 +115,7 @@ extension Workspace {
         _ query: String, bindings: [BrowserCommand: [ShortcutBinding]], display: (ShortcutBinding) -> String
     ) -> [BrowserCommand] {
         BrowserCommand.catalogCommands.filter { command in
+            guard !command.isMobileOnly else { return false }
             if BrowserCommand.legacySpaceEditorCommands.contains(command),
                 shortcutOverrides?[command.rawValue]?.binding == nil
             {
