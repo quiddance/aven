@@ -2,9 +2,14 @@
 #define AVEN_WINDOWS_WINUI_LIBRARY_VIEW_H_
 
 #include <algorithm>
+#include <array>
+#include <ctime>
 #include <string>
+#include <vector>
 
 #include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Windows.Globalization.DateTimeFormatting.h>
+#include <winrt/Windows.Globalization.h>
 #include <winrt/Windows.System.h>
 
 #include "../chromium/download_library_bridge.h"
@@ -257,7 +262,8 @@ class LibraryView {
                        size_t count,
                        const wchar_t* message,
                        bool more,
-                       const uint64_t* reveal_tokens = nullptr) {
+                       const uint64_t* reveal_tokens = nullptr,
+                       const double* started = nullptr) {
     if (!downloads_open())
       return;
     SetStatus(message);
@@ -267,10 +273,19 @@ class LibraryView {
             .try_as<Button>();
     const auto focused_token =
         focused ? unbox_value_or<hstring>(focused.Tag(), hstring()) : hstring();
+    const auto headings = DownloadDayHeadings(started, count);
     bool focus_restored = false;
     rows_.Children().Clear();
     for (size_t index = 0; index < count; ++index) {
       const auto& row = rows[index];
+      if (!headings.empty() && !headings[index].empty()) {
+        auto heading = Label(headings[index].c_str(), 12, true);
+        heading.FontWeight(Windows::UI::Text::FontWeight{600});
+        heading.Margin({10, 14, 0, 4});
+        Automation::AutomationProperties::SetHeadingLevel(
+            heading, Automation::Peers::AutomationHeadingLevel::Level2);
+        rows_.Children().Append(heading);
+      }
       Grid item;
       item.MinHeight(52);
       item.Padding({10, 7, 8, 7});
@@ -283,7 +298,7 @@ class LibraryView {
       text.Spacing(3);
       text.Children().Append(Label(row.name, 13, false));
       std::wstring detail = row.host;
-      if (*row.date) {
+      if (headings.empty() && *row.date) {
         if (!detail.empty())
           detail.append(L"  ·  ");
         detail.append(row.date);
@@ -323,6 +338,50 @@ class LibraryView {
   }
 
  private:
+  static std::vector<hstring> DownloadDayHeadings(const double* started,
+                                                  size_t count) {
+    if (!started || !count)
+      return {};
+    try {
+      Windows::Globalization::Calendar calendar;
+      const auto day = [&] {
+        return std::array{calendar.Era(), calendar.Year(), calendar.Month(),
+                          calendar.Day()};
+      };
+      const auto time_zone = calendar.GetTimeZone();
+      const auto today = day();
+      calendar.AddDays(-1);
+      const auto yesterday = day();
+      const Windows::Globalization::DateTimeFormatting::DateTimeFormatter
+          formatter(L"year.full month.abbreviated day");
+      std::vector<hstring> headings(count);
+      auto previous = today;
+      for (size_t index = 0; index < count; ++index) {
+        if (!(started[index] >= 0 && started[index] <= 253402300799.0))
+          return {};
+        const auto timestamp =
+            winrt::clock::from_time_t(static_cast<std::time_t>(started[index]));
+        calendar.SetDateTime(timestamp);
+        const auto current = day();
+        if (index && current == previous)
+          continue;
+        if (current == today)
+          headings[index] = L"Today";
+        else if (current == yesterday)
+          headings[index] = L"Yesterday";
+        else {
+          headings[index] = formatter.Format(timestamp, time_zone);
+          if (headings[index].empty())
+            return {};
+        }
+        previous = current;
+      }
+      return headings;
+    } catch (const hresult_error&) {
+      return {};
+    }
+  }
+
   TextBlock Label(const wchar_t* text, double size, bool secondary) const {
     TextBlock label;
     label.Text(text);

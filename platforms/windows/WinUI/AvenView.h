@@ -600,8 +600,10 @@ class AvenView {
                              size_t count,
                              const wchar_t* message,
                              bool more,
-                             const uint64_t* reveal_tokens = nullptr) {
-    library_.UpdateDownloads(rows, count, message, more, reveal_tokens);
+                             const uint64_t* reveal_tokens = nullptr,
+                             const double* started = nullptr) {
+    library_.UpdateDownloads(rows, count, message, more, reveal_tokens,
+                             started);
   }
 
   bool HasPage() const { return has_page_; }

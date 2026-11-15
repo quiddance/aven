@@ -15,6 +15,7 @@ param(
     [string]$DownloadCaptureProbe,
     [switch]$TestDownloadLibrary,
     [switch]$TestDownloadLibraryReveal,
+    [switch]$TestDownloadLibraryGrouping,
     [switch]$TestAbsentDownloadRepository,
     [switch]$SplitOnly,
     [switch]$OverlayMotionOnly,
@@ -72,6 +73,7 @@ $report = [ordered]@{
     durable_downloads_enabled = [bool]$DownloadCaptureProbe
     download_library_enabled = $TestDownloadLibrary.IsPresent
     download_library_reveal_enabled = $TestDownloadLibraryReveal.IsPresent
+    download_library_grouping_enabled = $TestDownloadLibraryGrouping.IsPresent
     absent_download_repository = $TestAbsentDownloadRepository.IsPresent
     split_enabled = $SplitOnly.IsPresent
     overlay_motion_diagnostic = $OverlayMotionOnly.IsPresent
@@ -1154,6 +1156,9 @@ public sealed class AvenTestDesktop : IDisposable {
     }
     if ($TestDownloadLibraryReveal -and !$TestDownloadLibrary) {
         throw 'Explorer selection requires TestDownloadLibrary.'
+    }
+    if ($TestDownloadLibraryGrouping -and (!$TestDownloadLibrary -or $TestDownloadLibraryReveal)) {
+        throw 'Downloads grouping requires TestDownloadLibrary and runs independently of the full Explorer fixture.'
     }
     if ($DownloadCaptureProbe) {
         if (!$DownloadsOnly) { throw 'The repository probe requires DownloadsOnly.' }
@@ -3850,6 +3855,18 @@ public sealed class AvenTestDesktop : IDisposable {
             Request-WindowClose
             Wait-ForExit 'the durable capture run'
 
+            if ($TestDownloadLibraryGrouping) {
+                $groupDate = [DateTime]::Now.Date
+                $yesterdayAt = [DateTimeOffset]::new($groupDate.AddDays(-1).AddHours(12))
+                $olderAt = [DateTimeOffset]::new($groupDate.AddDays(-8).AddHours(12))
+                & $DownloadCaptureProbe seed-groups $database $work ($yesterdayAt.ToUnixTimeSeconds()) ($olderAt.ToUnixTimeSeconds())
+                if ($LASTEXITCODE) { throw 'The native probe could not insert the disposable dated rows.' }
+                $report.download_library_group_fixture = @{
+                    work_rows_from_abi = 42
+                    yesterday_anchor = $yesterdayAt.ToString('o')
+                    older_timestamp = $olderAt.ToString('o')
+                }
+            }
             $process = Start-WorkspaceBrowser @()
             $window = Wait-BrowserWindow $process 'Aven window after durable capture'
             $hwnd = [IntPtr]$window.Current.NativeWindowHandle
@@ -3858,7 +3875,9 @@ public sealed class AvenTestDesktop : IDisposable {
                     (Read-Workspace).selectedSpaceID -ceq $workSpace -and
                     (Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit))
             } | Out-Null
-            if ((@(Capture-Rows $work) -join '') -cne $workLine -or
+            $workRows = @(Capture-Rows $work)
+            $expectedWorkCount = if ($TestDownloadLibraryGrouping) { 43 } else { 1 }
+            if ($workRows.Count -ne $expectedWorkCount -or !($workRows -ccontains $workLine) -or
                 (@(Capture-Rows $personal) -join '') -cne $personalLine) {
                 throw 'The exact committed completions did not survive process reopen.'
             }
@@ -3883,7 +3902,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 } | Out-Null
                 $report.checks.Add('The two real profile-scoped completions remained visible only in their own Library after relaunch.')
             }
-            if ($TestDownloadLibraryReveal) {
+            if ($TestDownloadLibraryReveal -or $TestDownloadLibraryGrouping) {
                 $shell = New-Object -ComObject Shell.Application
                 function Fixture-Explorer([string]$Path) {
                     $folder = Split-Path -Parent $Path
@@ -3926,6 +3945,139 @@ public sealed class AvenTestDesktop : IDisposable {
                     if ((Fixture-Explorer $Path) -or ![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) {
                         throw 'A refused request changed foreground or opened its fixture folder.'
                     }
+                }
+
+                if ($TestDownloadLibraryGrouping) {
+                    $headingProperty = [Windows.Automation.AutomationElement]::HeadingLevelProperty
+                    if (!$headingProperty) { throw 'The native fixture needs UI Automation heading support.' }
+                    function Read-DownloadProjection {
+                        $scroll = Find-AvenElement 'Download results'
+                        if (!$scroll) { return }
+                        foreach ($element in $scroll.FindAll($descendants, [Windows.Automation.Condition]::TrueCondition)) {
+                            $current = $element.Current
+                            if ($current.ControlType -eq [Windows.Automation.ControlType]::Button) {
+                                if ($current.Name -like 'Show * in File Explorer' -or $current.Name -ceq 'Load More Downloads') {
+                                    $current.Name
+                                }
+                            } elseif ($current.ControlType -eq [Windows.Automation.ControlType]::Text -and
+                                [string]$element.GetCurrentPropertyValue($headingProperty) -ceq 'Level2') {
+                                if ($current.IsKeyboardFocusable -or $current.HasKeyboardFocus) {
+                                    throw 'A date heading received keyboard focus.'
+                                }
+                                $current.Name
+                            }
+                        }
+                    }
+                    function Scroll-ToDownloadResultsEnd {
+                        $scroll = Wait-For 'scrollable download results' { Find-AvenElement 'Download results' }
+                        $pattern = $scroll.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+                        $pattern.SetScrollPercent(-1, 100)
+                    }
+
+                    Invoke-Button 'Space Work'
+                    $draft = Wait-For 'Work draft for grouped downloads' {
+                        if ((Read-Workspace).selectedSpaceID -ceq $workSpace) {
+                            Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit)
+                        }
+                    }
+                    $draft.SetFocus()
+                    Wait-For 'Chromium draft keyboard focus before grouping' { Find-FocusedPageField 'Draft' } | Out-Null
+                    Press 'grouped downloads draft'
+                    Wait-StorageMarker '/download-draft' 'grouped downloads draft'
+                    $renderer = @([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ','
+                    $requests = $fixture.RequestCount($workPage)
+                    $search = Open-DownloadsLibrary
+                    Assert-DownloadsLibraryHidesPage
+                    $searchValue = $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+                    $searchValue.SetValue('127.0.0.1')
+                    $firstPage = @('Today', "Show $workName in File Explorer", 'Yesterday') +
+                        @(41..3 | ForEach-Object { 'Show group-{0:00}.txt in File Explorer' -f $_ })
+                    Wait-For 'two nonfocusable date headings and 40 rows in exact accessibility order' {
+                        ((Read-DownloadProjection) -join '|') -ceq (($firstPage + 'Load More Downloads') -join '|')
+                    } | Out-Null
+                    $report.download_library_group_heading_level = 'Level2'
+                    Save-Capture 'download-library-date-groups-first-page'
+                    Scroll-ToDownloadResultsEnd
+                    $more = Wait-For 'visible Load More Downloads' {
+                        Find-AvenElement 'Load More Downloads' ([Windows.Automation.ControlType]::Button)
+                    }
+                    $more.SetFocus()
+                    Wait-For 'focused Load More Downloads' { $more.Current.HasKeyboardFocus } | Out-Null
+                    Press '{ENTER}'
+                    $allRows = $firstPage + @('Show group-02.txt in File Explorer', 'Show group-01.txt in File Explorer')
+                    Wait-For '42 exact rows without another yesterday heading or a third page' {
+                        ((Read-DownloadProjection) -join '|') -ceq ($allRows -join '|') -and $search.Current.HasKeyboardFocus
+                    } | Out-Null
+                    Scroll-ToDownloadResultsEnd
+                    Save-Capture 'download-library-date-groups-second-page'
+                    $report.download_library_group_first_page = @($firstPage + 'Load More Downloads')
+                    $report.download_library_group_final_page = @(Read-DownloadProjection)
+                    $report.checks.Add('The native list exposed two nonfocusable date headings in correct order. Load More crossed yesterday without repeating its heading and returned focus to search.')
+
+                    $target = Join-Path $profile 'Downloads\{D2000000-0000-0000-0000-000000000002}\group-02.txt'
+                    $targetIdentity = Fixture-Identity $target
+                    $exclusive = [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+                    try {
+                        Invoke-ExplorerAction 'group-02.txt'
+                        Assert-ExplorerRefused $target
+                        Wait-For 'the same paginated row action regained focus' {
+                            $action = Find-AvenElement 'Show group-02.txt in File Explorer' ([Windows.Automation.ControlType]::Button)
+                            $action -and $action.Current.HasKeyboardFocus
+                        } | Out-Null
+                    } finally { $exclusive.Dispose() }
+                    $viewsBefore = $shell.Windows()
+                    $oldShellHandles = @(for ($index = 0; $index -lt $viewsBefore.Count; ++$index) {
+                        $viewsBefore.Item($index).HWND
+                    })
+                    Invoke-ExplorerAction 'group-02.txt'
+                    $selection = Wait-For 'one exact paginated file selected in Explorer' {
+                        $view = Fixture-Explorer $target
+                        if ($view -and $view.selected_count -eq 1 -and $view.path -ceq $target) { $view }
+                    }
+                    if ((Fixture-Identity $selection.path) -cne $targetIdentity) {
+                        throw 'Explorer selected a different paginated file identity.'
+                    }
+                    $report.download_library_explorer_selected = @{ verified_identity = $true; count = $selection.selected_count }
+                    if ($selection.window.HWND -notin $oldShellHandles) { $selection.window.Quit() }
+                    Focus-AvenWindow $window | Out-Null
+                    if (Find-AvenElement $downloadSearchName) { Press '{ESC}' }
+                    Assert-DownloadsLibraryReturn $renderer 'grouped downloads draft' $workPage $requests
+                    $report.checks.Add('The paginated row refused a temporary share denial, retained its action focus, then selected exactly the same verified fixture file in native Explorer. The same Chromium draft resumed.')
+
+                    $calendarType = [Type]::GetType('Windows.Globalization.Calendar, Windows, ContentType=WindowsRuntime', $true)
+                    $formatterType = [Type]::GetType(
+                        'Windows.Globalization.DateTimeFormatting.DateTimeFormatter, Windows, ContentType=WindowsRuntime', $true)
+                    $calendar = [Activator]::CreateInstance($calendarType)
+                    $formatter = [Activator]::CreateInstance($formatterType, [object[]]@('year.full month.abbreviated day'))
+                    $olderHeading = $formatter.Format($olderAt, $calendar.GetTimeZone())
+                    $search = Open-DownloadsLibrary
+                    $searchValue = $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+                    $searchValue.SetValue('older-date.txt')
+                    Wait-For 'older localized date heading with one result' {
+                        ((Read-DownloadProjection) -join '|') -ceq "$olderHeading|Show older-date.txt in File Explorer"
+                    } | Out-Null
+                    Save-Capture 'download-library-date-groups-older'
+                    $report.download_library_group_older_heading = $olderHeading
+                    $searchValue.SetValue('absent-group')
+                    Wait-For 'no matches without stale date headings' {
+                        (Find-AvenElement 'No Matches') -and @(Read-DownloadProjection).Count -eq 0
+                    } | Out-Null
+                    $searchValue.SetValue('cafe')
+                    Wait-For 'Unicode filename match with its single date heading and search focus' {
+                        ((Read-DownloadProjection) -join '|') -ceq "Today|Show $workName in File Explorer" -and
+                            $search.Current.HasKeyboardFocus
+                    } | Out-Null
+                    Invoke-AvenButton 'Back to Browser'
+                    Assert-DownloadsLibraryReturn $renderer 'grouped downloads draft' $workPage $requests
+                    if ([DateTime]::Now.Date -ne $groupDate) {
+                        throw 'The grouping fixture crossed local midnight.'
+                    }
+                    $report.checks.Add('Localized older, empty and accent-insensitive searches rebuilt the date headings without stale rows or focus changes.')
+                    Request-WindowClose
+                    Wait-ForExit 'the native Downloads grouping run'
+                    $report.status = 'passed'
+                    $exitCode = 0
+                    exit 0
                 }
 
                 Invoke-Button 'Space Work'

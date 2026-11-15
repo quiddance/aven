@@ -45,6 +45,17 @@ using UpdateDownloadLibraryReveal = void (*)(const CompletedDownloadDisplay*,
 inline constexpr char kUpdateDownloadLibraryRevealSymbol[] =
     "AvenUpdateDownloadLibraryReveal1";
 
+// Optional grouping update. All three arrays share the same row order and
+// are borrowed for the call. Start times are Unix seconds.
+using UpdateDownloadLibraryGrouped = void (*)(const CompletedDownloadDisplay*,
+                                              const uint64_t*,
+                                              const double*,
+                                              size_t,
+                                              const wchar_t*,
+                                              bool);
+inline constexpr char kUpdateDownloadLibraryGroupedSymbol[] =
+    "AvenUpdateDownloadLibraryGrouped1";
+
 }  // namespace aven
 
 #endif  // AVEN_WINDOWS_CHROMIUM_DOWNLOAD_LIBRARY_BRIDGE_H_
