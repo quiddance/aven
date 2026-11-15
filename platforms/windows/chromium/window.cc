@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -18,6 +19,7 @@
 #include "aven_desktop/pinned_browser_bridge.h"
 #include "aven_desktop/pinned_return_bridge.h"
 #include "aven_desktop/pinned_sidebar_bridge.h"
+#include "aven_desktop/primary_placement_bridge.h"
 #include "aven_desktop/space_editor_bridge.h"
 #include "aven_desktop/space_picker_bridge.h"
 #include "base/auto_reset.h"
@@ -63,6 +65,21 @@ namespace {
 
 namespace appearance = desktop::appearance;
 constexpr int kSplitFrameInset = 6;
+
+std::optional<RECT> NativePrimaryFrame(const PrimaryWindowPlacement& frame) {
+  const double left = std::round(frame.x);
+  const double top = std::round(frame.y);
+  const double right = std::round(frame.x + frame.width);
+  const double bottom = std::round(frame.y + frame.height);
+  constexpr double minimum = std::numeric_limits<LONG>::lowest();
+  constexpr double maximum = std::numeric_limits<LONG>::max();
+  if (!(left >= minimum && top >= minimum && right <= maximum &&
+        bottom <= maximum && left < right && top < bottom)) {
+    return std::nullopt;
+  }
+  return RECT{static_cast<LONG>(left), static_cast<LONG>(top),
+              static_cast<LONG>(right), static_cast<LONG>(bottom)};
+}
 
 class PageBoard final : public views::View {
   METADATA_HEADER(PageBoard, views::View)
@@ -136,11 +153,7 @@ class WindowsWindow final : public Desktop {
       return;
     }
     primary_ready_ = std::move(ready);
-    if (!LoadUi() || !pinned_api_ ||
-        !pinned_api_->open_primary(
-            MakeCallbacks(), this, [](void* self, HWND owner) {
-              static_cast<WindowsWindow*>(self)->NativeOwnerReady(owner);
-            })) {
+    if (!LoadUi() || !pinned_api_ || !QueuePrimaryOwner()) {
       FailPrimaryShow();
       return;
     }
@@ -150,6 +163,26 @@ class WindowsWindow final : public Desktop {
   }
 
  private:
+  bool QueuePrimaryOwner() {
+    const auto opened = [](void* self, HWND owner) {
+      static_cast<WindowsWindow*>(self)->NativeOwnerReady(owner);
+    };
+    if (!open_primary_with_placement_)
+      return pinned_api_->open_primary(MakeCallbacks(), this, opened);
+
+    const auto saved = GetPrimaryWindowPlacement();
+    const auto frame = saved ? NativePrimaryFrame(*saved) : std::nullopt;
+    return open_primary_with_placement_(
+        MakeCallbacks(), this, opened, frame ? &*frame : nullptr,
+        [](void* self, HWND owner, RECT frame) {
+          auto* window = static_cast<WindowsWindow*>(self);
+          if (!window->pinned_close_queued_ && window->CanTraversePageFocus() &&
+              window->IsPrimaryPlacementOwner(owner)) {
+            window->SaveNativePrimaryFrame(frame);
+          }
+        });
+  }
+
   bool LoadUi() {
     base::FilePath directory;
     if (!base::PathService::Get(base::DIR_EXE, &directory))
@@ -189,6 +222,21 @@ class WindowsWindow final : public Desktop {
           !island_api_ || !island_api_->present_pages) {
         pinned_api_ = nullptr;
         return false;
+      }
+      if (SupportsPrimaryWindowPlacement()) {
+        const auto open_with_placement =
+            reinterpret_cast<OpenPinnedPrimaryWithPlacement>(
+                base::GetFunctionPointerFromNativeLibrary(
+                    library, kOpenPinnedPrimaryWithPlacementSymbol));
+        const auto get_placement = reinterpret_cast<GetPrimaryPlacementApi>(
+            base::GetFunctionPointerFromNativeLibrary(
+                library, kGetPrimaryPlacementApiSymbol));
+        const auto* placement =
+            open_with_placement && get_placement ? get_placement() : nullptr;
+        if (placement && placement->normal_frame) {
+          open_primary_with_placement_ = open_with_placement;
+          normal_primary_frame_ = placement->normal_frame;
+        }
       }
       update_pinned_sidebar_ = reinterpret_cast<UpdatePinnedSidebar>(
           base::GetFunctionPointerFromNativeLibrary(
@@ -311,6 +359,21 @@ class WindowsWindow final : public Desktop {
            process == GetCurrentProcessId() &&
            GetClassNameW(owner, name, static_cast<int>(std::size(name))) &&
            std::wstring_view(name) == L"AvenPrimaryIslandWindow";
+  }
+
+  bool IsPrimaryPlacementOwner(HWND owner) const {
+    return normal_primary_frame_ && !primary_ready_ && !pinned_retire_failed_ &&
+           renderer_ && !renderer_->IsClosed() && owner == host_ &&
+           IsPrimaryOwner(owner) && IsWindowVisible(owner);
+  }
+
+  void SaveNativePrimaryFrame(const RECT& frame) {
+    if (IsRectEmpty(&frame))
+      return;
+    SavePrimaryWindowPlacement({static_cast<double>(frame.left),
+                                static_cast<double>(frame.top),
+                                static_cast<double>(frame.right) - frame.left,
+                                static_cast<double>(frame.bottom) - frame.top});
   }
 
   void NativeOwnerReady(HWND owner) {
@@ -1162,6 +1225,9 @@ class WindowsWindow final : public Desktop {
     }
     if (std::exchange(pinned_close_queued_, true))
       return;
+    RECT frame{};
+    if (IsPrimaryPlacementOwner(host_) && normal_primary_frame_(host_, &frame))
+      SaveNativePrimaryFrame(frame);
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&WindowsWindow::RetirePinnedOwner,
                                   weak_factory_.GetWeakPtr()));
@@ -1722,6 +1788,8 @@ class WindowsWindow final : public Desktop {
   base::OnceClosure closed_;
   raw_ptr<const UiApi> api_ = nullptr;
   raw_ptr<const PinnedBrowserUiApi> pinned_api_ = nullptr;
+  OpenPinnedPrimaryWithPlacement open_primary_with_placement_ = nullptr;
+  decltype(PrimaryPlacementApi::normal_frame) normal_primary_frame_ = nullptr;
   raw_ptr<const PinnedTabFocusApi> pinned_tab_focus_ = nullptr;
   bool pinned_tab_focus_bound_ = false;
   raw_ptr<const PrimaryIslandApi> island_api_ = nullptr;

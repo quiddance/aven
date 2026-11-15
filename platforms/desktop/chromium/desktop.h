@@ -53,6 +53,13 @@ struct Destination {
   std::u16string label;
 };
 
+struct PrimaryWindowPlacement {
+  double x = 0;
+  double y = 0;
+  double width = 0;
+  double height = 0;
+};
+
 enum class CommandRowType {
   kProvider,
   kNavigation,
@@ -212,6 +219,9 @@ class Desktop : public content::WebContentsDelegate {
   std::optional<SidebarPreferences> GetSidebarPreferences() const;
   bool SetSidebarVisible(bool visible);
   bool SetSidebarOnRight(bool right);
+  bool SupportsPrimaryWindowPlacement() const;
+  std::optional<PrimaryWindowPlacement> GetPrimaryWindowPlacement() const;
+  void SavePrimaryWindowPlacement(const PrimaryWindowPlacement& placement);
   std::optional<gfx::Size> GetPrimaryWindowSize() const;
   void SavePrimaryWindowSize(const gfx::Size& size);
   std::optional<SpaceBackdropStyle> GetActiveSpaceBackdrop() const;

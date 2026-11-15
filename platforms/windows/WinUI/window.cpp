@@ -2027,6 +2027,8 @@ struct PinnedPrimaryOpen {
   UiCallbacks callbacks;
   void* context;
   PinnedBrowserUiApi::Opened opened;
+  std::optional<RECT> frame;
+  PrimaryPlacementApi::Moved moved;
 };
 
 static_assert(
@@ -2036,7 +2038,9 @@ thread_local std::shared_ptr<PinnedPrimaryOpen> pinned_primary_open;
 
 bool QueuePinnedPrimary(UiCallbacks callbacks,
                         void* context,
-                        PinnedBrowserUiApi::Opened opened) {
+                        PinnedBrowserUiApi::Opened opened,
+                        std::optional<RECT> frame,
+                        PrimaryPlacementApi::Moved moved) {
   if (!pinned_browser_application || !regular_window_application_active ||
       !opened || window || pinned_primary_open || !regular_windows.empty()) {
     return false;
@@ -2046,7 +2050,7 @@ bool QueuePinnedPrimary(UiCallbacks callbacks,
   if (!queue)
     return false;
   pinned_primary_open = std::make_shared<PinnedPrimaryOpen>(
-      PinnedPrimaryOpen{callbacks, context, opened});
+      PinnedPrimaryOpen{callbacks, context, opened, frame, moved});
   const std::weak_ptr<PinnedPrimaryOpen> ticket = pinned_primary_open;
   if (queue.TryEnqueue([ticket] {
         const auto request = ticket.lock();
@@ -2057,7 +2061,8 @@ bool QueuePinnedPrimary(UiCallbacks callbacks,
         try {
           window = std::make_unique<AvenWindow>(request->callbacks);
           window->UsePinnedBrowserLifetime();
-          owner = window->OpenBrowserIsland();
+          window->TrackPrimaryPlacement(request->context, request->moved);
+          owner = window->OpenBrowserIsland(nullptr, request->frame);
         } catch (const hresult_error& error) {
           OutputDebugStringW(error.message().c_str());
           if (window)
@@ -2944,7 +2949,11 @@ bool RunPinnedApplication(PinnedBrowserUiApi::RunChromium chromium,
 
 const PinnedBrowserUiApi pinned_browser_api = {
     RunPinnedApplication,
-    QueuePinnedPrimary,
+    [](UiCallbacks callbacks,
+       void* context,
+       PinnedBrowserUiApi::Opened opened) {
+      return QueuePinnedPrimary(callbacks, context, opened, {}, nullptr);
+    },
     [](void* context) {
       if (pinned_primary_open && pinned_primary_open->context == context)
         pinned_primary_open.reset();
@@ -2983,6 +2992,20 @@ AvenGetPinnedTabFocusApi1() {
 extern "C" __declspec(dllexport) const aven::PinnedBrowserUiApi*
 AvenGetPinnedBrowserUiApi1() {
   return &aven::pinned_browser_api;
+}
+
+extern "C" __declspec(dllexport) bool AvenOpenPinnedPrimaryWithPlacement1(
+    aven::UiCallbacks callbacks,
+    void* context,
+    aven::PrimaryIslandApi::Opened opened,
+    const RECT* frame,
+    aven::PrimaryPlacementApi::Moved moved) {
+  return context && callbacks.context == context && moved &&
+         aven::QueuePinnedPrimary(callbacks, context, opened,
+                                  frame && !IsRectEmpty(frame)
+                                      ? std::optional(*frame)
+                                      : std::nullopt,
+                                  moved);
 }
 
 extern "C" __declspec(dllexport) bool AvenPreTranslatePinnedBrowserMessage1(

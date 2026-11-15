@@ -778,23 +778,47 @@ class Desktop::SwiftWorkspace {
     const auto placement = ReadPrimaryPlacement();
     if (!placement)
       return std::nullopt;
-    return placement->size();
+    return PlacementSize(*placement);
   }
 
   void SavePrimaryWindowSize(const gfx::Size& size) {
-    if (!get_primary_placement_ || !set_primary_placement_ || size.IsEmpty())
+    if (!SupportsPrimaryWindowPlacement() || size.IsEmpty())
       return;
     const auto previous = ReadPrimaryPlacement();
-    if (previous && size == previous->size())
+    if (previous && size == PlacementSize(*previous))
+      return;
+    // Keep an existing origin even though the Linux compositor owns position.
+    SavePrimaryPlacement({previous ? previous->x : 0,
+                          previous ? previous->y : 0,
+                          static_cast<double>(size.width()),
+                          static_cast<double>(size.height())});
+  }
+
+  bool SupportsPrimaryWindowPlacement() const {
+    return get_primary_placement_ && set_primary_placement_;
+  }
+
+  std::optional<PrimaryWindowPlacement> ReadPrimaryPlacement() const {
+    PrimaryWindowPlacement placement;
+    if (!SupportsPrimaryWindowPlacement() ||
+        get_primary_placement_(workspace_, &placement.x, &placement.y,
+                               &placement.width,
+                               &placement.height) != AVEN_WORKSPACE_OK) {
+      return std::nullopt;
+    }
+    return placement;
+  }
+
+  void SavePrimaryPlacement(const PrimaryWindowPlacement& placement) {
+    if (!SupportsPrimaryWindowPlacement())
       return;
     char* message = nullptr;
-    // Keep an existing origin even though the Linux compositor owns position.
-    const auto status = set_primary_placement_(
-        workspace_, previous ? previous->x : 0, previous ? previous->y : 0,
-        size.width(), size.height(), &message);
+    const auto status =
+        set_primary_placement_(workspace_, placement.x, placement.y,
+                               placement.width, placement.height, &message);
     const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
     if (status != AVEN_WORKSPACE_OK && status != AVEN_WORKSPACE_UNSUPPORTED) {
-      LOG(WARNING) << "Could not save the Aven window size: "
+      LOG(WARNING) << "Could not save the Aven primary window placement: "
                    << (error ? error.get() : "unknown workspace error");
     }
   }
@@ -1050,26 +1074,9 @@ class Desktop::SwiftWorkspace {
                   : open_command_(workspace_, edit_current);
   }
 
-  struct PrimaryPlacement {
-    double x = 0;
-    double y = 0;
-    double width = 0;
-    double height = 0;
-
-    gfx::Size size() const {
-      return {base::ClampRound(width), base::ClampRound(height)};
-    }
-  };
-
-  std::optional<PrimaryPlacement> ReadPrimaryPlacement() const {
-    PrimaryPlacement placement;
-    if (!get_primary_placement_ || !set_primary_placement_ ||
-        get_primary_placement_(workspace_, &placement.x, &placement.y,
-                               &placement.width,
-                               &placement.height) != AVEN_WORKSPACE_OK) {
-      return std::nullopt;
-    }
-    return placement;
+  static gfx::Size PlacementSize(const PrimaryWindowPlacement& placement) {
+    return {base::ClampRound(placement.width),
+            base::ClampRound(placement.height)};
   }
 
   static void WarnSaveFailure(const char* error) {
@@ -2158,6 +2165,24 @@ bool Desktop::SetSidebarOnRight(bool right) {
                            ->Apply(AVEN_WORKSPACE_SET_SIDEBAR_POSITION, {},
                                    right ? "right" : "left")
                            .has_value());
+}
+
+bool Desktop::SupportsPrimaryWindowPlacement() const {
+  return swift_workspace_ && !IsRegularChild() &&
+         swift_workspace_->SupportsPrimaryWindowPlacement();
+}
+
+std::optional<PrimaryWindowPlacement> Desktop::GetPrimaryWindowPlacement()
+    const {
+  return swift_workspace_ && !IsRegularChild()
+             ? swift_workspace_->ReadPrimaryPlacement()
+             : std::nullopt;
+}
+
+void Desktop::SavePrimaryWindowPlacement(
+    const PrimaryWindowPlacement& placement) {
+  if (swift_workspace_ && !IsRegularChild())
+    swift_workspace_->SavePrimaryPlacement(placement);
 }
 
 std::optional<gfx::Size> Desktop::GetPrimaryWindowSize() const {

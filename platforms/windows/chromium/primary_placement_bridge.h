@@ -21,6 +21,10 @@ using GetPrimaryPlacementApi = const PrimaryPlacementApi* (*)();
 inline constexpr char kGetPrimaryPlacementApiSymbol[] =
     "AvenGetPrimaryPlacementApi1";
 
+using OpenPinnedPrimaryWithPlacement = decltype(PrimaryPlacementApi::open);
+inline constexpr char kOpenPinnedPrimaryWithPlacementSymbol[] =
+    "AvenOpenPinnedPrimaryWithPlacement1";
+
 }  // namespace aven
 
 #endif  // AVEN_WINDOWS_CHROMIUM_PRIMARY_PLACEMENT_BRIDGE_H_
