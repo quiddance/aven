@@ -23,6 +23,11 @@
                 default: false
                 }
             }
+
+            var isCreatingFolder: Bool {
+                if case .folder(_, nil) = self { return true }
+                return false
+            }
         }
 
         @ObservedObject var store: WebKitWorkspace
@@ -52,7 +57,12 @@
                                     .foregroundStyle(.secondary)
                             }
                         } else {
-                            TextField("Name", text: $name).focused($focused).accessibilityIdentifier("workspace-name")
+                            TextField("Name", text: $name)
+                                .focused($focused)
+                                .accessibilityIdentifier("workspace-name")
+                                .onSubmit {
+                                    if request.isCreatingFolder && !BrowserEditorInput.name(name).isEmpty { save() }
+                                }
                         }
                     }
                     switch request {
@@ -76,7 +86,11 @@
                 }
                 .navigationTitle(request.title).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: dismiss) }
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel", action: dismiss)
+                            .keyboardShortcut(
+                                request.isCreatingFolder && store.workspaceChangeNotice == nil ? .cancelAction : nil)
+                    }
                     ToolbarItem(placement: .confirmationAction) {
                         Button(request.isEditing ? "Save" : "Create", action: save)
                             .disabled(BrowserEditorInput.name(name).isEmpty)
@@ -108,7 +122,7 @@
                     guard store.editFolder(folder.id, name: name, icon: emoji.isEmpty ? "📁" : emoji, in: spaceID)
                     else { return }
                 } else {
-                    store.addFolder(name, in: spaceID)
+                    guard store.addFolder(name, in: spaceID) else { return }
                 }
             case .group(let moving, let pin):
                 store.groupTabs(moving, with: pin, name: name, finish: dismiss)

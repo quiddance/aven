@@ -919,6 +919,7 @@
             }
             return switch command {
             case .newTab, .openLocation, .sidebar, .downloads: true
+            case .newFolder: store.selectedPage?.view.findInteraction?.isFindNavigatorVisible != true
             case .focusBrowserToolbar:
                 UIDevice.current.userInterfaceIdiom == .pad && store.selectedPage != nil
                     && store.selectedPage?.view.findInteraction?.isFindNavigatorVisible != true
@@ -959,6 +960,7 @@
                 if canUseRecentTabShortcuts { recentTabs = RecentTabs() } else { library = nil }
             case .openRecentTab: selectRecentTab()
             case .newTab: present(.new)
+            case .newFolder: showWorkspacePanel(.form(.folder(store.space.id, nil)))
             case .openLocation: present(.edit)
             case .closeTab: if let id = store.selectedTab?.id { store.close(id) }
             case .pinTab: if let id = store.selectedTab?.id { store.togglePin(id) }

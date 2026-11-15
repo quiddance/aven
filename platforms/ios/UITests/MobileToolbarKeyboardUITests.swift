@@ -87,6 +87,80 @@ final class MobileToolbarKeyboardUITests: XCTestCase {
     }
 
     @MainActor
+    func testDeliveredReturnRestoresTheLiveCaret() throws {
+        continueAfterFailure = false
+        let app = try launch()
+        let page = app.webViews.firstMatch
+        let note = focusNote(in: app, page: page)
+        app.typeKey(.leftArrow, modifierFlags: [])
+        openToolbar(in: app, page: page)
+        app.typeKey(.leftArrow, modifierFlags: [])
+        // XCTest sends physical HID Return when given a line-feed scalar on iPad Simulator.
+        note.typeKey("\n", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["browser-toolbar-keyboard-focus"].waitForNonExistence(timeout: 5))
+        app.typeKey("7", modifierFlags: [])
+        XCTAssertEqual(note.value as? String, "befor7e")
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+    }
+
+    @MainActor
+    func testNativeBrowserMenuEntersToolbarOnFocusedPage() throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("Requires the native iPadOS 26 Browser menu.") }
+        continueAfterFailure = false
+        let app = try launch()
+        let page = app.webViews.firstMatch
+        let note = focusNote(in: app, page: page)
+        app.typeKey(.leftArrow, modifierFlags: [])
+
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let browser = system.buttons["Browser"].firstMatch
+        let window = app.windows.firstMatch
+        if !browser.isHittable {
+            let globalTop = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+                .withOffset(CGVector(dx: 0, dy: 1 - window.frame.minY))
+            globalTop.press(
+                forDuration: 0.02, thenDragTo: globalTop.withOffset(CGVector(dx: 0, dy: 110)),
+                withVelocity: .fast, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(browser.waitForExistence(timeout: 5))
+        browser.tap()
+        let focusToolbar = system.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Focus Browser Toolbar")
+        ).firstMatch
+        XCTAssertTrue(focusToolbar.waitForExistence(timeout: 5))
+        XCTAssertTrue(focusToolbar.isEnabled)
+        focusToolbar.tap()
+
+        let instruction = app.staticTexts["browser-toolbar-keyboard-focus"]
+        XCTAssertTrue(instruction.waitForExistence(timeout: 5))
+        app.typeKey(.leftArrow, modifierFlags: [])
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(instruction.waitForNonExistence(timeout: 5))
+        app.typeKey("7", modifierFlags: [])
+        XCTAssertEqual(note.value as? String, "befor7e")
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+    }
+
+    @MainActor
+    func testDockedToolbarSidebarActionResumesWebKeyboard() throws {
+        continueAfterFailure = false
+        let app = try launch()
+        let space = app.buttons["Space Personal"]
+        let page = app.webViews.firstMatch
+        let note = focusNote(in: app, page: page)
+        try XCTSkipUnless(space.isHittable, "Requires a docked iPad.")
+        app.typeKey(.leftArrow, modifierFlags: [])
+        openToolbar(in: app, page: page)
+        // The toolbar starts on Sidebar. Activate it without touching the screen.
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(space.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["browser-toolbar-keyboard-focus"].exists)
+        app.typeKey("7", modifierFlags: [])
+        XCTAssertEqual(note.value as? String, "befor7e")
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+    }
+
+    @MainActor
     private func verifyToolbar(in app: XCUIApplication, page: XCUIElement) {
         let note = focusNote(in: app, page: page)
         let instruction = app.staticTexts["browser-toolbar-keyboard-focus"]

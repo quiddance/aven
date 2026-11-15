@@ -3,6 +3,20 @@ import Foundation
 import XCTest
 
 final class MobileBrowserShortcutTests: XCTestCase {
+    func testNewFolderDefaultYieldsToAnExistingMobileBinding() throws {
+        let folder = binding("f", .optionShiftCommand)
+        XCTAssertEqual(effective(.newFolder, nil), folder)
+        let previous = [BrowserCommand.newTab.rawValue: ShortcutOverride(binding: folder)]
+        XCTAssertEqual(effective(.newTab, previous), folder)
+        XCTAssertNil(effective(.newFolder, previous))
+
+        let replacement = binding("f", .shiftCommand)
+        let changed = try MobileBrowserShortcut.updating(
+            previous, command: .newFolder, override: ShortcutOverride(binding: replacement))
+        XCTAssertEqual(effective(.newFolder, changed), replacement)
+        XCTAssertEqual(effective(.newTab, changed), folder)
+    }
+
     func testToolbarFocusDefaultPreservesPreviousMobileBindings() throws {
         let command = BrowserCommand.focusBrowserToolbar
         let toolbar = ShortcutBinding("e", modifiers: ShortcutBinding.option | ShortcutBinding.command)

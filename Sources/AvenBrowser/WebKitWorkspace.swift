@@ -1946,8 +1946,10 @@
             }
         }
 
-        func addFolder(_ name: String, in spaceID: UUID) {
-            if workspace.addFolder(name: name, inSpace: spaceID, isPrivate: isPrivate) { save() }
+        func addFolder(_ name: String, in spaceID: UUID) -> Bool {
+            var updated = workspace
+            guard updated.addFolder(name: name, inSpace: spaceID, isPrivate: isPrivate) else { return false }
+            return commitWorkspaceChange(updated, retiring: [])
         }
 
         func canGroupTabs(_ moving: UUID, with pin: UUID, in spaceID: UUID) -> Bool {

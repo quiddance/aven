@@ -46,6 +46,8 @@ Command-D pins or unpins the selected tab in regular browsing. A selected split 
 
 Option-Shift-Command-K moves the selected tab up one position. Option-Shift-Command-J moves it down. The tab stays in its current sidebar section and a split moves as a group. The iPadOS 26 Browser menu shows **Move Tab Up** and **Move Tab Down** even when their keys are disabled. Earlier custom bindings keep their chords. Change or disable either move shortcut in Settings → Keyboard Shortcuts.
 
+Option-Shift-Command-F opens **New Folder** in the active regular Space. Type the name and press Return to create the folder, or cancel the draft. Use the iPadOS 26 Browser menu or Settings → Keyboard Shortcuts to find the command. Settings can rebind or disable its key. The Mac continues to offer New Folder without a default key.
+
 ## iPad toolbar keyboard focus
 
 Option-Command-E focuses the visible browser toolbar from a live page. Left and Right move between available controls. Space or Return activates the current control. Choose Return to Page, press Escape, or press the same shortcut to exit. Find the command in Page Actions, the iPadOS 26 Browser menu, or Settings → Keyboard Shortcuts. [Current mobile behavior](UI_BEHAVIOR.md#iphone-and-ipad)
