@@ -72,48 +72,20 @@ package struct SpaceThemeControls<Preview: View>: View {
             }
             .labelsHidden().pickerStyle(.segmented)
 
-            GeometryReader { geometry in
-                GradientWheel(
-                    gradient: gradient, active: theme.gradient != nil, solidColor: Color(spaceHex: tint),
-                    size: geometry.size.width
-                ) { index, hue, saturation in
-                    var next = gradient
-                    next.moveColor(at: index, to: hue, saturation: saturation)
-                    if theme.gradient != nil {
-                        selectGradient(next)
-                    } else {
-                        lastGradient = next
-                        selectTint(
-                            Color(
-                                hue: next.hue, saturation: next.saturation, brightness: solidColor.brightness
-                            )
-                            .spaceHex)
+            #if os(macOS)
+                wheelWithOverlayControls
+            #else
+                if typeSize.isAccessibilitySize {
+                    wheel
+                    HStack {
+                        gradientButton
+                        Spacer(minLength: 4)
+                        colorCountButtons
                     }
+                } else {
+                    wheelWithOverlayControls
                 }
-            }
-            .aspectRatio(1, contentMode: .fit)
-            .background { preview }
-            .background(.primary.opacity(0.035), in: .rect(cornerRadius: 12))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.075)).allowsHitTesting(false)
-            }
-            .overlay(alignment: .bottomLeading) {
-                Button {
-                    selectGradient(lastGradient)
-                } label: {
-                    Text("Gradient").frame(minHeight: touchSize)
-                }
-                .buttonStyle(AvenButtonStyle())
-                .background(.primary.opacity(theme.gradient == nil ? 0 : 0.09), in: .rect(cornerRadius: 8))
-                .accessibilityAddTraits(theme.gradient == nil ? [] : .isSelected)
-                .padding(6)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                HStack(spacing: 2) {
-                    colorCountButton("minus", label: "Remove Color", change: -1)
-                    colorCountButton("plus", label: "Add Color", change: 1)
-                }.padding(6)
-            }
+            #endif
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Solid Colors").font(.caption).foregroundStyle(.secondary)
@@ -191,6 +163,58 @@ package struct SpaceThemeControls<Preview: View>: View {
         #else
             .font(.body)
         #endif
+    }
+
+    private var wheel: some View {
+        GeometryReader { geometry in
+            GradientWheel(
+                gradient: gradient, active: theme.gradient != nil, solidColor: Color(spaceHex: tint),
+                size: geometry.size.width
+            ) { index, hue, saturation in
+                var next = gradient
+                next.moveColor(at: index, to: hue, saturation: saturation)
+                if theme.gradient != nil {
+                    selectGradient(next)
+                } else {
+                    lastGradient = next
+                    selectTint(
+                        Color(
+                            hue: next.hue, saturation: next.saturation, brightness: solidColor.brightness
+                        )
+                        .spaceHex)
+                }
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .background { preview }
+        .background(.primary.opacity(0.035), in: .rect(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.075)).allowsHitTesting(false)
+        }
+    }
+
+    private var wheelWithOverlayControls: some View {
+        wheel
+            .overlay(alignment: .bottomLeading) { gradientButton.padding(6) }
+            .overlay(alignment: .bottomTrailing) { colorCountButtons.padding(6) }
+    }
+
+    private var gradientButton: some View {
+        Button {
+            selectGradient(lastGradient)
+        } label: {
+            Text("Gradient").frame(minHeight: touchSize)
+        }
+        .buttonStyle(AvenButtonStyle())
+        .background(.primary.opacity(theme.gradient == nil ? 0 : 0.09), in: .rect(cornerRadius: 8))
+        .accessibilityAddTraits(theme.gradient == nil ? [] : .isSelected)
+    }
+
+    private var colorCountButtons: some View {
+        HStack(spacing: 2) {
+            colorCountButton("minus", label: "Remove Color", change: -1)
+            colorCountButton("plus", label: "Add Color", change: 1)
+        }
     }
 
     private func selectGradient(_ gradient: SpaceGradient) {
