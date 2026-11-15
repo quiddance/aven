@@ -24,6 +24,7 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h"
+#include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -91,6 +92,10 @@ constexpr int kTitleResizeInset = 5;
 constexpr int kSidebarRevealEdge = 8;
 constexpr auto kSidebarRevealDelay = base::Milliseconds(100);
 constexpr auto kSidebarHideDelay = base::Milliseconds(220);
+constexpr int kEssentialColumns = 4;
+constexpr int kEssentialTileHeight = 52;
+constexpr int kEssentialGap = 8;
+constexpr int kEssentialIconSize = 24;
 constexpr int kFindWidth = 360;
 constexpr int kFindHeight = 44;
 constexpr int kFindInset = 12;
@@ -283,6 +288,41 @@ class SidebarDivider final : public views::View {
 BEGIN_METADATA(SidebarDivider)
 END_METADATA
 
+class EssentialsGrid final : public views::View {
+  METADATA_HEADER(EssentialsGrid, views::View)
+
+ public:
+  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override {
+    const int tiles = static_cast<int>(children().size());
+    if (tiles == 0)
+      return gfx::Size();
+    const int columns = std::min(kEssentialColumns, tiles);
+    const int rows = (tiles + columns - 1) / columns;
+    return gfx::Size(1,
+                     rows * kEssentialTileHeight + (rows - 1) * kEssentialGap);
+  }
+
+  void Layout(PassKey) override {
+    const int tiles = static_cast<int>(children().size());
+    if (tiles == 0)
+      return;
+    const int columns = std::min(kEssentialColumns, tiles);
+    const int available = std::max(0, width() - (columns - 1) * kEssentialGap);
+    for (int index = 0; index < tiles; ++index) {
+      const int column = index % columns;
+      const int start = available * column / columns;
+      const int end = available * (column + 1) / columns;
+      children()[index]->SetBounds(
+          start + column * kEssentialGap,
+          index / columns * (kEssentialTileHeight + kEssentialGap), end - start,
+          kEssentialTileHeight);
+    }
+  }
+};
+
+BEGIN_METADATA(EssentialsGrid)
+END_METADATA
+
 class Surface final : public views::View,
                       public views::TextfieldController,
                       public ui::SimpleMenuModel::Delegate {
@@ -322,6 +362,7 @@ class Surface final : public views::View,
   void RefreshCommandRows();
   void UpdatePanes(const SplitGroup* split);
   void UpdateSidebar(const std::vector<SplitGroup>& groups);
+  void UpdateEssentials(const std::vector<EssentialTab>& essentials);
   void OnPaneFocused(views::WebView* view);
   void ConfirmPaneFocus(base::WeakPtr<content::WebContents> page);
   void BlockPageEvents();
@@ -373,7 +414,8 @@ class Surface final : public views::View,
   raw_ptr<views::MdTextButton> reload_;
   raw_ptr<views::ScrollView> scroll_;
   raw_ptr<views::View> rows_;
-  raw_ptr<views::MdTextButton> add_;
+  raw_ptr<EssentialsGrid> essentials_;
+  std::vector<base::WeakPtr<content::WebContents>> essential_pages_;
   raw_ptr<views::Combobox> space_picker_;
   std::vector<SpaceDisplay> spaces_;
   std::optional<size_t> selected_space_;
@@ -746,7 +788,13 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   rows_ = scroll_->SetContents(std::make_unique<views::View>());
   rows_->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical, gfx::Insets(), 2));
-  add_ = button(sidebar_, u"New Tab", command(Command::kNewTab));
+  essentials_ = rows_->AddChildView(std::make_unique<EssentialsGrid>());
+  essentials_->GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
+  essentials_->GetViewAccessibility().SetName(u"Essentials");
+  essentials_->SetVisible(false);
+  auto* add = button(rows_, u"New Tab", command(Command::kNewTab));
+  add->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  add->SetPreferredSize(gfx::Size(1, appearance::kTabRowHeight));
   space_picker_ = sidebar_->AddChildView(std::make_unique<views::Combobox>());
   space_picker_->SetTooltipTextAndAccessibleName(u"Switch Space");
   space_picker_->SetForegroundColorId(ui::kColorSysOnSurface);
@@ -765,7 +813,6 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
           surface->PickSpace(*index);
       },
       base::Unretained(this)));
-  add_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   for (auto& pane : panes_) {
     pane.frame = browsing_->AddChildView(std::make_unique<views::View>());
     pane.frame->SetPaintToLayer();
@@ -1174,11 +1221,18 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups) {
   auto* focus = GetFocusManager();
   auto* focused = focus ? focus->GetFocusedView() : nullptr;
   const bool restore_sidebar_focus = focused && rows_->Contains(focused);
+  const auto essentials = window_->Essentials();
+  UpdateEssentials(essentials);
   auto existing = std::move(tab_rows_);
   tab_rows_.clear();
   tab_rows_.reserve(tabs.size());
   for (const auto& tab : tabs) {
     auto* anchor = tab.get();
+    if (std::ranges::any_of(essentials, [anchor](const auto& essential) {
+          return essential.page.get() == anchor;
+        })) {
+      continue;
+    }
     const auto found = member_groups.find(anchor);
     const auto* group = found == member_groups.end() ? nullptr : found->second;
     if (group && group->anchor != anchor)
@@ -1200,7 +1254,9 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups) {
       reuse->row = nullptr;
     }
     auto& row = tab_rows_.back();
-    rows_->ReorderChildView(row.row, tab_rows_.size() - 1);
+    // The Essentials group and New Tab precede the ordinary rows in the
+    // viewport.
+    rows_->ReorderChildView(row.row, tab_rows_.size() + 1);
     const bool active_group = group && group->selected;
     if (group && row.active_group != active_group) {
       row.row->SetBackground(views::CreateRoundedRectBackground(
@@ -1247,6 +1303,62 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups) {
       address_->RequestFocus();
     else
       empty_->RequestFocus();
+  }
+}
+
+void Surface::UpdateEssentials(const std::vector<EssentialTab>& essentials) {
+  if (!std::ranges::equal(essential_pages_, essentials,
+                          [](const auto& page, const auto& essential) {
+                            return page.get() == essential.page.get();
+                          })) {
+    essentials_->RemoveAllChildViews();
+    essential_pages_.clear();
+    for (const auto& essential : essentials) {
+      auto* tile = essentials_->AddChildView(
+          std::make_unique<views::MdTextButton>(base::BindRepeating(
+              &Desktop::SelectSidebarPage, base::Unretained(&*window_),
+              essential.page)));
+      tile->SetFocusBehavior(FocusBehavior::ALWAYS);
+      tile->SetCustomPadding(gfx::Insets());
+      tile->SetCornerRadius(12);
+      tile->SetStyle(ui::ButtonStyle::kText);
+      tile->SetEnabledTextColors(ui::kColorSysOnSurface);
+      tile->SetTextColor(views::Button::STATE_DISABLED,
+                         ui::kColorSysStateDisabled);
+      essential_pages_.push_back(essential.page);
+    }
+    essentials_->SetVisible(!essentials.empty());
+    essentials_->InvalidateLayout();
+  }
+  for (size_t index = 0; index < essentials.size(); ++index) {
+    const auto& essential = essentials[index];
+    auto* tile =
+        static_cast<views::MdTextButton*>(essentials_->children()[index].get());
+    const bool selected = essential.page.get() == window_->active();
+    const std::u16string title =
+        essential.title.empty() ? u"New Tab" : essential.title;
+    tile->SetBgColorIdOverride(selected ? ui::kColorSysTonalContainer
+                                        : ui::kColorSysSurfaceVariant);
+    if (tile->GetText() != essential.icon)
+      tile->SetText(essential.icon);
+    const bool has_globe =
+        tile->GetImageModel(views::Button::STATE_NORMAL).has_value();
+    if (essential.icon.empty() && !has_globe) {
+      tile->SetImageModel(views::Button::STATE_NORMAL,
+                          ui::ImageModel::FromVectorIcon(
+                              vector_icons::kGlobeIcon, ui::kColorSysOnSurface,
+                              kEssentialIconSize));
+      tile->SetImageModel(views::Button::STATE_DISABLED,
+                          ui::ImageModel::FromVectorIcon(
+                              vector_icons::kGlobeIcon,
+                              ui::kColorSysStateDisabled, kEssentialIconSize));
+    } else if (!essential.icon.empty() && has_globe) {
+      tile->SetImageModel(views::Button::STATE_NORMAL, std::nullopt);
+      tile->SetImageModel(views::Button::STATE_DISABLED, std::nullopt);
+    }
+    tile->SetTooltipText(title);
+    tile->GetViewAccessibility().SetName(title);
+    tile->GetViewAccessibility().SetIsSelected(selected);
   }
 }
 
@@ -1387,15 +1499,13 @@ void Surface::Layout(PassKey) {
   divider_->SetBounds(left ? sidebar_width : page_width, kTitleHeight,
                       appearance::kSidebarDividerWidth, body_height);
   const int controls = std::max(0, sidebar_width - 12);
-  constexpr int add_y = 8;
-  const int rows_y = add_y + appearance::kTabRowHeight;
-  add_->SetBounds(6, add_y, controls, appearance::kTabRowHeight);
+  constexpr int top = 8;
   const int footer_height =
       space_picker_->GetVisible() ? appearance::kTabRowHeight + 6 : 0;
   space_picker_->SetBounds(6, body_height - footer_height, controls,
                            appearance::kTabRowHeight);
-  scroll_->SetBounds(6, rows_y, controls,
-                     std::max(0, body_height - rows_y - 12 - footer_height));
+  scroll_->SetBounds(6, top, controls,
+                     std::max(0, body_height - top - 12 - footer_height));
   const gfx::Rect board(page_start, kTitleHeight, page_width, body_height);
   const auto frames = split_layout_ ? SplitFrames(board, *split_layout_)
                                     : std::vector<gfx::Rect>{board};

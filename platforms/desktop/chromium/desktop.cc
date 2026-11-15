@@ -485,6 +485,21 @@ class Desktop::SwiftWorkspace {
     return spaces;
   }
 
+  std::vector<EssentialTab> Essentials() const {
+    std::vector<EssentialTab> essentials;
+    visit_workspace_(
+        workspace_, &essentials,
+        [](void* context, int32_t kind, const char* id, const char*,
+           const char*, const char* title, const char*, const char* icon,
+           uint32_t) {
+          if (kind == AVEN_WORKSPACE_ESSENTIAL) {
+            static_cast<std::vector<EssentialTab>*>(context)->push_back(
+                {id, {}, base::UTF8ToUTF16(title), base::UTF8ToUTF16(icon)});
+          }
+        });
+    return essentials;
+  }
+
   std::pair<std::string, bool> ResolveSpaceShortcut(int kind,
                                                     int ordinal) const {
     if (!resolve_shortcut_)
@@ -1868,6 +1883,24 @@ bool Desktop::SelectPage(content::WebContents* page) {
     DismissFind(false);
   active_ = page;
   return true;
+}
+
+std::vector<EssentialTab> Desktop::Essentials() const {
+  if (!swift_workspace_)
+    return {};
+
+  auto essentials = swift_workspace_->Essentials();
+  const auto pages = tabs();
+  for (auto& essential : essentials) {
+    const auto match = std::ranges::find_if(pages, [&](auto page) {
+      return TabState::Get(page.get())->id == essential.id;
+    });
+    if (match != pages.end())
+      essential.page = (*match)->GetWeakPtr();
+  }
+  std::erase_if(essentials,
+                [](const auto& essential) { return !essential.page; });
+  return essentials;
 }
 
 std::optional<SplitGroup> Desktop::GetActiveSplit() const {

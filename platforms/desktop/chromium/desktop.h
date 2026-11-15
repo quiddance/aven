@@ -75,6 +75,13 @@ struct SplitGroup {
   std::vector<raw_ptr<content::WebContents>> pages;
 };
 
+struct EssentialTab {
+  std::string id;
+  base::WeakPtr<content::WebContents> page;
+  std::u16string title;
+  std::u16string icon;
+};
+
 enum class CommandSubmission { kNone, kProvider, kDismiss };
 
 struct SpaceDisplay {
@@ -130,6 +137,7 @@ class Desktop : public content::WebContentsDelegate {
   bool RequestClose();
   void FindText(std::u16string_view text, bool forward, bool next);
   bool DismissFind(bool focus_page);
+  std::vector<EssentialTab> Essentials() const;
   std::optional<SplitGroup> GetActiveSplit() const;
   std::vector<SplitGroup> GetSplitGroups() const;
   void SelectFocusedPane(content::WebContents* page);
