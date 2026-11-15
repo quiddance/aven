@@ -164,6 +164,66 @@ final class MobileArchiveUITests: XCTestCase {
         try await assertFormSubmissionIsNotRestored(.get)
     }
 
+    @MainActor
+    func testRoutedGETFormDoesNotReplayAfterRestoringATab() async throws {
+        try await assertRoutedNavigationArchive(form: true)
+    }
+
+    @MainActor
+    func testRoutedGETLinkKeepsBackAndForwardAfterRestoringATab() async throws {
+        try await assertRoutedNavigationArchive(form: false)
+    }
+
+    @MainActor private func assertRoutedNavigationArchive(form: Bool) async throws {
+        continueAfterFailure = false
+        let query = "run=\(UUID().uuidString)&entry=\(form ? "form" : "link")"
+        let start = try XCTUnwrap(URL(string: "http://127.0.0.1:8894/profile-source?\(query)"))
+        let counts = try XCTUnwrap(URL(string: "http://localhost:8894/submissions?\(query)"))
+        var workspace = Workspace()
+        let destinationProfile = AvenProfile(name: "Fixture Destination")
+        workspace.profiles.append(destinationProfile)
+        workspace.websiteProfiles = ["localhost": destinationProfile.id]
+        let tab = AvenTab(url: start, title: "Profile routing source")
+        workspace.spaces[0].tabs = [tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        let app = try launch(workspace)
+        let entry = form ? app.webViews.buttons["Submit to another profile"] : app.webViews.links["Follow routed link"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 40))
+        entry.tap()
+        let routeEntry = app.webViews.staticTexts["Routed profile entry"]
+        XCTAssertTrue(routeEntry.waitForExistence(timeout: 8))
+        let back = app.buttons["Back"]
+        XCTAssertFalse(back.isEnabled)
+        app.webViews.links["Continue in destination profile"].tap()
+        let destination = app.webViews.staticTexts["Routed saved destination"]
+        XCTAssertTrue(destination.waitForExistence(timeout: 8))
+        XCTAssertTrue(back.isEnabled)
+        let (before, _) = try await URLSession.shared.data(from: counts)
+        XCTAssertEqual(String(decoding: before, as: UTF8.self), "1")
+
+        choose("Close Tab", in: app)
+        openArchive(app)
+        app.buttons["Routed saved destination"].tap()
+        XCTAssertTrue(destination.waitForExistence(timeout: 8))
+        let exposesHistory = back.isEnabled
+        if exposesHistory {
+            back.tap()
+            XCTAssertTrue(routeEntry.waitForExistence(timeout: 8))
+        }
+        let (after, _) = try await URLSession.shared.data(from: counts)
+        if form {
+            XCTAssertEqual(String(decoding: after, as: UTF8.self), "1")
+            XCTAssertFalse(exposesHistory)
+            XCTAssertFalse(app.buttons["Forward"].isEnabled)
+        } else {
+            XCTAssertTrue(exposesHistory)
+            let forward = app.buttons["Forward"]
+            XCTAssertTrue(forward.isEnabled)
+            forward.tap()
+            XCTAssertTrue(destination.waitForExistence(timeout: 8))
+        }
+    }
+
     private enum FormSubmission { case get, post, redirectedPost }
 
     @MainActor private func assertFormSubmissionIsNotRestored(_ submission: FormSubmission) async throws {

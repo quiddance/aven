@@ -101,6 +101,7 @@
         private var blockingTask: Task<Void, Never>?
         private var activeContentRules: [WKContentRuleList] = []
         private var tabsRestoringAfterBlocking: Set<UUID> = []
+        private var pendingRoutedForms: [UUID: URL] = [:]
         #if DEBUG
             private var failNextSettingsSave =
                 ProcessInfo.processInfo.environment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] == "once"
@@ -1298,6 +1299,7 @@
             case .replace(let binding):
                 replacePage(id, url: url, profile: binding)
             case .load(let binding):
+                pendingRoutedForms[id] = nil
                 tabsRestoringAfterBlocking.remove(id)
                 driver.discardArchivedInteraction(id)
                 workspace.prepareNavigation(tab: id, url: url, binding: binding, updatesURL: true, visitedAt: Date())
@@ -1313,11 +1315,13 @@
             return true
         }
 
-        private func replacePage(_ id: UUID, url: URL, profile: UUID) {
+        private func replacePage(_ id: UUID, url: URL, profile: UUID, routedForm: Bool = false) {
             guard
-                workspace.replaceNavigationTab(id, url: url, profile: profile, webLink: false, visitedAt: Date()) != nil
+                let replacement = workspace.replaceNavigationTab(
+                    id, url: url, profile: profile, webLink: false, visitedAt: Date())
             else { return }
             retire(id)
+            if routedForm { pendingRoutedForms[replacement.id] = url }
             prepareVisiblePages()
             save()
         }
@@ -1876,6 +1880,10 @@
                 driver.createPage(id, profile: wanted.profile) { [self] page, failure in
                     guard let page else { error = failure; return }
                     workspace.acceptPageBinding(wanted)
+                    // The replacement starts with a URL-only load, so WebKit no longer reports the original form type.
+                    if pendingRoutedForms.removeValue(forKey: id) == wanted.tab.url {
+                        page.withholdArchivedInteraction()
+                    }
                     installTabPage(page, id: id)
                     let restoring = !isPrivate && tabsRestoringAfterBlocking.remove(id) != nil
                     let restored = driver.restoreArchivedInteraction(id, at: wanted.tab.url) { url in
@@ -1927,11 +1935,11 @@
                 guard let self, let page, pages[id] === page, space.visibleTabIDs.contains(id) else { return }
                 openTab(url, inheriting: page.profile)
             }
-            page.route = { [weak self, weak page] url, canReplay in
+            page.route = { [weak self, weak page] url, navigation in
                 guard let self, let page, let target = profileToRoute(url, from: page.profile, tab: id) else {
                     return false
                 }
-                if canReplay, pages[id] === page {
+                if navigation != .unsupported, pages[id] === page {
                     Task { @MainActor in
                         guard self.pages[id] === page,
                             self.allowsNetworkNavigation,
@@ -1939,7 +1947,7 @@
                         else {
                             return
                         }
-                        self.replacePage(id, url: url, profile: target)
+                        self.replacePage(id, url: url, profile: target, routedForm: navigation == .formGET)
                     }
                 } else if pages[id] === page {
                     error = "This navigation was stopped because the website belongs to another profile."
@@ -1985,6 +1993,7 @@
         }
 
         private func retire(_ id: UUID) {
+            pendingRoutedForms[id] = nil
             tabsRestoringAfterBlocking.remove(id)
             pages[id]?.requestedClose = nil
             pages[id]?.didChange = nil
@@ -2016,6 +2025,7 @@
                 retireAuxiliaryPages()
                 discardRetainedGlances(Array(retainedGlances.keys))
                 driver.discardAllArchivedInteractions()
+                pendingRoutedForms.removeAll()
                 for id in Array(pages.keys) { retire(id) }
                 pendingWorkspaceChange = nil
                 canSave = true

@@ -128,6 +128,10 @@ package final class WebKitDriver: BrowserDriver {
 
 @MainActor
 package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+    package enum RoutedNavigation: Equatable {
+        case ordinaryGET, formGET, unsupported
+    }
+
     private struct ArchivedNavigation {
         let id = UUID()
         let url: URL
@@ -150,7 +154,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     package var didChange: (() -> Void)?
     package var didFinishVisit: ((URL, String, Date) -> Void)?
     package var openTab: ((URL) -> Void)?
-    package var route: ((URL, Bool) -> Bool)?
+    package var route: ((URL, RoutedNavigation) -> Bool)?
     package var dialog: ((WebKitDialog) -> Void)?
     package var allowsNetworkNavigation = true {
         didSet {
@@ -361,7 +365,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                     return
                 }
             #endif
-            if route?(url, action.request.httpMethod == "GET") == true {
+            if route?(url, Self.routedNavigation(action.request, type: action.navigationType)) == true {
                 decisionHandler(.cancel)
             } else {
                 allowNavigation(action, decisionHandler: decisionHandler)
@@ -379,15 +383,23 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             if action.targetFrame?.isMainFrame == true { invalidateWebInspection() }
             // Opaque history can retain a request even after the page navigates away.
             if !Self.isEligibleForArchivedInteraction(action.request, type: action.navigationType) {
-                canArchiveInteraction = false
+                withholdArchivedInteraction()
             }
             decisionHandler(.allow)
         }
     }
 
+    package func withholdArchivedInteraction() { canArchiveInteraction = false }
+
     static func isEligibleForArchivedInteraction(_ request: URLRequest, type: WKNavigationType) -> Bool {
-        request.httpMethod == "GET" && request.httpBody == nil && request.httpBodyStream == nil
-            && type != .formSubmitted && type != .formResubmitted
+        routedNavigation(request, type: type) == .ordinaryGET
+    }
+
+    static func routedNavigation(_ request: URLRequest, type: WKNavigationType) -> RoutedNavigation {
+        guard request.httpMethod == "GET", request.httpBody == nil, request.httpBodyStream == nil else {
+            return .unsupported
+        }
+        return type == .formSubmitted || type == .formResubmitted ? .formGET : .ordinaryGET
     }
 
     #if os(iOS)
@@ -438,7 +450,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
-        if response.isForMainFrame, let url = response.response.url, route?(url, false) == true {
+        if response.isForMainFrame, let url = response.response.url, route?(url, .unsupported) == true {
             decisionHandler(.cancel)
         } else {
             let http = response.response as? HTTPURLResponse

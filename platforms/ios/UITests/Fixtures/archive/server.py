@@ -45,6 +45,24 @@ class ArchiveFixture(BaseHTTPRequestHandler):
             print(f"GET {request.path} {request.query} body-size=0", flush=True)
             link = f'<a href="/destination?{escape(request.query)}">Continue to saved destination</a>'
             self.reply(f"<title>Form submitted</title><h1>Form submitted</h1>{link}")
+        elif request.path == "/profile-source":
+            run = parse_qs(request.query).get("run", [""])[0]
+            endpoint = "http://localhost:8894/profile-entry"
+            self.reply(
+                "<title>Profile routing source</title>"
+                f'<form method="get" action="{endpoint}">'
+                f'<input type="hidden" name="run" value="{escape(run)}">'
+                '<input type="hidden" name="entry" value="form"><button>Submit to another profile</button></form>'
+                f'<a href="{endpoint}?run={escape(run)}&amp;entry=link">Follow routed link</a>'
+            )
+        elif request.path == "/profile-entry":
+            size = int(self.headers.get("Content-Length", "0"))
+            self.submissions[request.query] = self.submissions.get(request.query, 0) + 1
+            print(f"GET {request.path} {request.query} body-size={size} host={self.headers['Host']}", flush=True)
+            link = f'<a href="/profile-destination?{escape(request.query)}">Continue in destination profile</a>'
+            self.reply(f"<title>Routed profile entry</title><h1>Routed profile entry</h1>{link}")
+        elif request.path == "/profile-destination":
+            self.reply("<title>Routed saved destination</title><h1>Routed saved destination</h1>")
         elif request.path == "/destination":
             self.reply("<title>Saved destination</title><h1>Saved destination</h1>")
         elif request.path == "/submissions":

@@ -57,6 +57,13 @@ final class WebKitDriverTests: XCTestCase {
         var stream = get
         stream.httpBodyStream = InputStream(data: Data("fixture".utf8))
         XCTAssertFalse(WebKitPage.isEligibleForArchivedInteraction(stream, type: .other))
+
+        XCTAssertEqual(WebKitPage.routedNavigation(get, type: .linkActivated), .ordinaryGET)
+        XCTAssertEqual(WebKitPage.routedNavigation(get, type: .formSubmitted), .formGET)
+        XCTAssertEqual(WebKitPage.routedNavigation(get, type: .formResubmitted), .formGET)
+        XCTAssertEqual(WebKitPage.routedNavigation(post, type: .formSubmitted), .unsupported)
+        XCTAssertEqual(WebKitPage.routedNavigation(body, type: .other), .unsupported)
+        XCTAssertEqual(WebKitPage.routedNavigation(stream, type: .other), .unsupported)
     }
 
     func testMainFrameNavigationAndTerminationChangeDocumentRevision() throws {
