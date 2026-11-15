@@ -728,10 +728,14 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
                       base::Unretained(this)));
   close_->GetViewAccessibility().SetName(u"Close Window");
   close_->SetTooltipText(u"Close Window");
-  for (auto* icon : {toggle_sidebar_.get(), back_.get(), forward_.get(),
-                     reload_.get(), minimize_.get(), maximize_.get(),
-                     close_.get()}) {
+  for (auto* icon :
+       {toggle_sidebar_.get(), back_.get(), forward_.get(), reload_.get(),
+        minimize_.get(), maximize_.get(), close_.get()}) {
     icon->SetCustomPadding(gfx::Insets::VH(0, 2));
+    icon->SetBgColorOverrideDeprecated(SK_ColorTRANSPARENT);
+    icon->SetEnabledTextColors(ui::kColorSysOnSurface);
+    icon->SetTextColor(views::Button::STATE_DISABLED,
+                       ui::kColorSysStateDisabled);
   }
 
   scroll_ = sidebar_->AddChildView(std::make_unique<views::ScrollView>(
