@@ -1073,6 +1073,34 @@ class AvenWindow {
            view_->EnableSpaceEditorAutosave();
   }
 
+  bool BindPinnedSpaceEditor(HWND owner,
+                             void* context,
+                             CanEditPinnedSpace can_edit) {
+    if (!OwnsPinnedTabFocus(context, owner) || !view_ ||
+        callbacks_.workspace_action || !callbacks_.edit_space_style ||
+        (can_edit && (!primary_ready_ || primary_close_queued_))) {
+      return false;
+    }
+    if (can_edit) {
+      if (!EnableSpaceEditorAutosave(owner))
+        return false;
+      if (!sidebar_pointer_timer_)
+        sidebar_pointer_timer_ = SetTimer(owner, 1, 25, nullptr);
+      if (!sidebar_pointer_timer_)
+        return false;
+    }
+    if (can_edit) {
+      view_->BindPinnedSpaceEditor(context, can_edit, [this, owner] {
+        return hwnd_ == owner && primary_ready_ && !primary_close_queued_ &&
+               IsWindowEnabled(owner) &&
+               PrimaryOwnsActivation(GetForegroundWindow());
+      });
+    } else {
+      view_->BindPinnedSpaceEditor(context, nullptr, {});
+    }
+    return true;
+  }
+
   void BindOrdinaryTabReorder(HWND owner,
                               OrdinaryTabReorderCallbacks callbacks) {
     if (owner && owner == hwnd_ && IsPrimaryIsland() && view_ &&
@@ -1102,7 +1130,11 @@ class AvenWindow {
   }
 
   bool FinishSpaceEdit(HWND owner) {
-    return owner && owner == hwnd_ && view_ && view_->FinishSpaceEdit();
+    return owner && owner == hwnd_ && view_ &&
+           (!pinned_browser_owner_ ||
+            (primary_ready_ && GetWindowThreadProcessId(owner, nullptr) ==
+                                   GetCurrentThreadId())) &&
+           view_->FinishSpaceEdit();
   }
 
   void ClosePageActions() {
@@ -2641,6 +2673,19 @@ AvenGetSpaceEditorAutosave1() {
         }
       }};
   return &api;
+}
+
+extern "C" __declspec(dllexport) bool AvenBindPinnedSpaceEditor1(
+    HWND owner,
+    void* context,
+    aven::CanEditPinnedSpace can_edit) {
+  try {
+    return aven::window &&
+           aven::window->BindPinnedSpaceEditor(owner, context, can_edit);
+  } catch (const winrt::hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
 }
 
 extern "C" __declspec(dllexport) const aven::GlanceApi* AvenGetGlanceApi1() {

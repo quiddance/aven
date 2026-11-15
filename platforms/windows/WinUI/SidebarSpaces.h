@@ -41,6 +41,7 @@ class SidebarSpaces {
                 std::function<bool()> prepare_create_menu,
                 ModalVisibility modal_visibility,
                 OpenSpaceEditor edit_space,
+                bool legacy_edit_space,
                 Button downloads)
       : style_(style),
         send_(std::move(send)),
@@ -63,7 +64,7 @@ class SidebarSpaces {
     heading_.Click([this](auto&&, auto&&) {
       send_(WorkspaceCommand::kTogglePins, "", L"");
     });
-    if (edit_space_) {
+    if (edit_space_ && legacy_edit_space) {
       MenuFlyout menu;
       MenuFlyoutItem edit;
       edit.Text(L"Edit Space…");
@@ -310,6 +311,11 @@ class SidebarSpaces {
 
   bool active() const { return active_; }
   bool pinned() const { return !!pinned_action_; }
+
+  void BindPinnedSpaceEditor(std::function<bool(const std::string&)> can_edit) {
+    can_edit_pinned_space_ = std::move(can_edit);
+    UpdatePinnedSpaceEditorMenu();
+  }
   void SetLeft(bool left) {
     if (left_ != left) {
       left_ = left;
@@ -761,8 +767,48 @@ class SidebarSpaces {
       InvokePinnedRow(sender.template as<Button>(), id,
                       PinnedSidebarAction::kTogglePins);
     });
+    UpdatePinnedSpaceEditorMenu();
     content_.Children().SetAt(1, pinned_heading_);
     return pinned_heading_;
+  }
+
+  void UpdatePinnedSpaceEditorMenu() {
+    if (!pinned_heading_)
+      return;
+    if (!can_edit_pinned_space_ || !edit_space_) {
+      pinned_heading_.ContextFlyout(nullptr);
+      return;
+    }
+    MenuFlyout menu;
+    MenuFlyoutItem edit;
+    edit.Text(L"Edit Space…");
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    const auto id = pinned_heading_id_;
+    const auto heading = make_weak(pinned_heading_);
+    const auto current = [this, lifetime, id, heading] {
+      const auto anchor = heading.get();
+      return !lifetime.expired() && anchor && anchor == pinned_heading_ &&
+             pinned_heading_id_ == id && pinned() && can_edit_pinned_space_ &&
+             can_edit_pinned_space_(id);
+    };
+    const auto chosen = std::make_shared<bool>(false);
+    menu.Opening([current, item = make_weak(edit)](auto&&, auto&&) {
+      if (const auto control = item.get())
+        control.IsEnabled(current());
+    });
+    edit.Click([chosen](auto&&, auto&&) { *chosen = true; });
+    menu.Closed([this, lifetime, chosen, current, heading](auto&&, auto&&) {
+      if (lifetime.expired() || !std::exchange(*chosen, false))
+        return;
+      viewport_.DispatcherQueue().TryEnqueue([this, current, heading] {
+        if (current()) {
+          if (auto anchor = heading.get())
+            edit_space_(anchor);
+        }
+      });
+    });
+    menu.Items().Append(edit);
+    pinned_heading_.ContextFlyout(menu);
   }
 
   Grid RowRoot(std::string_view id) const {
@@ -1725,6 +1771,7 @@ class SidebarSpaces {
   bool archive_after_menu_ = false;
   ModalVisibility modal_visibility_;
   OpenSpaceEditor edit_space_;
+  std::function<bool(const std::string&)> can_edit_pinned_space_;
   ScrollViewer scroll_;
   Grid viewport_;
   Canvas drag_overlay_;

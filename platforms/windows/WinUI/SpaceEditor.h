@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
@@ -127,6 +128,25 @@ class SpaceEditor {
   bool presented() const { return open_; }
   bool autosave() const { return save_timer_ != nullptr; }
 
+  void SetPinnedOwner(HWND owner, std::function<bool()> owns_focus) {
+    if (!owner && pinned_owner_) {
+      StopTimer();
+      dirty_ = false;
+      save_failed_ = false;
+      Hide(false);
+    }
+    if (owner && pinned_owner_ != owner) {
+      received_inherited_opacity_ =
+          saved_ && !saved_->id.empty() && saved_->values.opacity < 0;
+    }
+    pinned_owner_ = owner;
+    owns_pinned_focus_ = std::move(owns_focus);
+  }
+
+  bool SavedSpaceMatches(std::string_view id) const {
+    return saved_ && id == saved_->id;
+  }
+
   bool EnableAutosave() {
     if (autosave())
       return true;
@@ -156,13 +176,20 @@ class SpaceEditor {
   }
 
   void UpdateSaved(const SpaceStyleDisplay& style) {
-    const bool switched = open_ && draft_.id != style.id;
+    const bool switched =
+        (open_ || (pinned_owner_ && dirty_)) && draft_.id != style.id;
     saved_ = Draft(style);
-    if (style.opacity < 0)
+    if (style.opacity < 0) {
       inherited_opacity_ = style.effective_opacity;
+      received_inherited_opacity_ = true;
+    }
     if (switched) {
       if (autosave()) {
         StopTimer();
+        if (pinned_owner_) {
+          dirty_ = false;
+          save_failed_ = false;
+        }
         Hide(false);
       } else {
         Close();
@@ -215,6 +242,26 @@ class SpaceEditor {
       ShowError(L"");
     Refresh(true);
     open_ = true;
+    open_lifetime_ = std::make_shared<int>(0);
+    const auto focus_name =
+        [field = make_weak(name_), open = std::weak_ptr<int>(open_lifetime_),
+         anchor = make_weak(anchor), owns_focus = owns_pinned_focus_] {
+          if (open.expired() || (owns_focus && !owns_focus())) {
+            return;
+          }
+          if (const auto name = field.get()) {
+            if (owns_focus) {
+              const auto origin = anchor.get();
+              if (!origin || !origin.XamlRoot() ||
+                  name.XamlRoot() != origin.XamlRoot()) {
+                return;
+              }
+              name.UpdateLayout();
+            }
+            if (name.Focus(FocusState::Programmatic))
+              name.SelectAll();
+          }
+        };
     if (retrying && ValidTint())
       preview_(draft_.Display());
     if (popup_ && scrim_.Open(!autosave())) {
@@ -225,6 +272,10 @@ class SpaceEditor {
           popup_.Child(panel_);
         }
         Place();
+        if (pinned_owner_) {
+          popup_opened_ = popup_.Opened(
+              auto_revoke, [focus_name](auto&&, auto&&) { focus_name(); });
+        }
         popup_.IsOpen(true);
         if (popup_.IsConstrainedToRootBounds())
           UseInline();
@@ -239,16 +290,9 @@ class SpaceEditor {
     }
     visibility_changed_(true, Floating());
     using Microsoft::UI::Dispatching::DispatcherQueuePriority;
-    open_lifetime_ = std::make_shared<int>(0);
-    panel_.DispatcherQueue().TryEnqueue(
-        DispatcherQueuePriority::Low,
-        [field = make_weak(name_), open = std::weak_ptr<int>(open_lifetime_)] {
-          if (open.expired())
-            return;
-          if (const auto name = field.get();
-              name && name.Focus(FocusState::Programmatic))
-            name.SelectAll();
-        });
+    if (!pinned_owner_ || !Floating())
+      panel_.DispatcherQueue().TryEnqueue(DispatcherQueuePriority::Low,
+                                          focus_name);
   }
 
   void Close(bool restore = true) {
@@ -282,6 +326,7 @@ class SpaceEditor {
       return;
     open_ = false;
     open_lifetime_.reset();
+    popup_opened_.revoke();
     composing_ = false;
     if (popup_ && popup_.IsOpen())
       popup_.IsOpen(false);
@@ -292,7 +337,7 @@ class SpaceEditor {
     if (saved_)
       preview_(saved_->Display());
     visibility_changed_(false, false);
-    if (restore_focus) {
+    if (restore_focus && (!owns_pinned_focus_ || owns_pinned_focus_())) {
       if (auto anchor = anchor_.get())
         anchor.Focus(FocusState::Programmatic);
     }
@@ -793,8 +838,11 @@ class SpaceEditor {
     const bool custom = checked && checked.Value();
     opacity_.IsEnabled(custom);
     draft_.values.opacity = custom ? opacity_.Value() / 100 : -1;
+    const double inherited = pinned_owner_ && !received_inherited_opacity_
+                                 ? saved_->values.effective_opacity
+                                 : inherited_opacity_;
     draft_.values.effective_opacity =
-        custom ? draft_.values.opacity : inherited_opacity_;
+        custom ? draft_.values.opacity : inherited;
     PreviewTheme();
   }
 
@@ -980,14 +1028,22 @@ class SpaceEditor {
     if (!saved)
       return false;
     dirty_ = false;
-    if (open_ && saved_ && saved_->id == draft_.id)
+    if (open_ && saved_ && saved_->id == draft_.id) {
+      if (pinned_owner_ && draft_.values.opacity < 0) {
+        draft_.values.effective_opacity = saved_->values.effective_opacity;
+        updating_ = true;
+        opacity_.Value(draft_.values.effective_opacity * 100);
+        updating_ = false;
+      }
       preview_(saved_->Display());
+    }
     return true;
   }
 
   bool Floating() const { return popup_ && scrim_.visible(); }
 
   void UseInline() {
+    popup_opened_.revoke();
     popup_.IsOpen(false);
     popup_.Child(nullptr);
     scrim_.Close();
@@ -1038,6 +1094,9 @@ class SpaceEditor {
       opacity_{nullptr};
   CheckBox custom_opacity_;
   weak_ref<Button> anchor_;
+  HWND pinned_owner_ = nullptr;
+  std::function<bool()> owns_pinned_focus_;
+  Popup::Opened_revoker popup_opened_;
   std::shared_ptr<int> open_lifetime_;
   std::shared_ptr<int> timer_lifetime_ = std::make_shared<int>(0);
   Microsoft::UI::Dispatching::DispatcherQueueTimer save_timer_{nullptr};
@@ -1048,6 +1107,7 @@ class SpaceEditor {
   hstring symbol_text_;
   double width_ = 0, height_ = 0, sidebar_ = 0;
   double inherited_opacity_ = appearance::kDefaultBackgroundOpacity;
+  bool received_inherited_opacity_ = false;
   bool left_ = true;
   bool open_ = false;
   bool dirty_ = false;

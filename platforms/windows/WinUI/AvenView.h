@@ -28,6 +28,8 @@
 #include "TabSidebar.h"
 #include "TitleBar.h"
 
+#include "../chromium/space_editor_bridge.h"
+
 namespace aven::winui {
 
 class AvenView {
@@ -81,6 +83,7 @@ class AvenView {
                 ? SidebarSpaces::OpenSpaceEditor(
                       [this](const Button& anchor) { OpenSpaceEditor(anchor); })
                 : SidebarSpaces::OpenSpaceEditor(),
+            callbacks.workspace_action != nullptr,
             callbacks.download_action ? downloads_.Control() : nullptr),
         space_editor_(
             background_.style(),
@@ -171,8 +174,10 @@ class AvenView {
       MenuFlyoutItem item;
       item.Text(label);
       item.Click([this, side](auto&&, auto&&) {
-        if (restoring_pinned_sidebar_)
+        if (restoring_pinned_sidebar_ ||
+            (pinned_space_editor_ && editing_presented_)) {
           return;
+        }
         if (callbacks_.workspace_action) {
           callbacks_.workspace_action(
               callbacks_.context, WorkspaceCommand::kSetSidebarPosition, "",
@@ -1054,6 +1059,22 @@ class AvenView {
     return callbacks_.edit_space_style && space_editor_.EnableAutosave();
   }
 
+  void BindPinnedSpaceEditor(void* context,
+                             CanEditPinnedSpace can_edit,
+                             std::function<bool()> owns_focus) {
+    pinned_space_editor_ = can_edit != nullptr;
+    space_editor_.SetPinnedOwner(pinned_space_editor_ ? native_ : nullptr,
+                                 std::move(owns_focus));
+    if (can_edit) {
+      spaces_.BindPinnedSpaceEditor([this, context, can_edit](const auto& id) {
+        return space_editor_.SavedSpaceMatches(id) &&
+               can_edit(context, native_, id.c_str());
+      });
+    } else {
+      spaces_.BindPinnedSpaceEditor({});
+    }
+  }
+
   bool FinishSpaceEdit() { return space_editor_.Finish(false); }
 
   bool SpaceAutosavePresented() const {
@@ -1106,7 +1127,8 @@ class AvenView {
 
   void ToggleSidebar() {
     if (library_.open() || command_bar_.presented() || quick_view_.open() ||
-        recent_tabs_.open() || restoring_pinned_sidebar_)
+        recent_tabs_.open() || restoring_pinned_sidebar_ ||
+        (pinned_space_editor_ && editing_presented_))
       return;
     if (pinned_sidebar_save_ &&
         !RequestPinnedSidebarPreference(PinnedSidebarPreference::kVisible,
@@ -1331,9 +1353,17 @@ class AvenView {
   }
 
   void OpenSpaceEditor(const Button& anchor) {
+    if (!callbacks_.workspace_action && !spaces_.pinned())
+      return;
     if (command_bar_.presented() || unload_prompt_presented_ ||
         naming_presented_ || quick_view_.open() || recent_tabs_.open())
       return;
+    if (spaces_.pinned() &&
+        (!pinned_space_editor_ || !native_ ||
+         GetForegroundWindow() != native_ || !IsWindowEnabled(native_) ||
+         !BrowsingFocusAvailable(true))) {
+      return;
+    }
     downloads_.Close();
     if (callbacks_.dismiss_find)
       callbacks_.dismiss_find(callbacks_.context);
@@ -1483,6 +1513,7 @@ class AvenView {
   const HWND native_;
   const bool pinned_sidebar_pointer_;
   bool regular_child_ = false;
+  bool pinned_space_editor_ = false;
   bool restoring_pinned_sidebar_ = false;
   void* pinned_sidebar_context_ = nullptr;
   SavePinnedSidebarPreference pinned_sidebar_save_ = nullptr;

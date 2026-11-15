@@ -18,6 +18,7 @@
 #include "aven_desktop/pinned_browser_bridge.h"
 #include "aven_desktop/pinned_return_bridge.h"
 #include "aven_desktop/pinned_sidebar_bridge.h"
+#include "aven_desktop/space_editor_bridge.h"
 #include "aven_desktop/space_picker_bridge.h"
 #include "base/auto_reset.h"
 #include "base/base_paths.h"
@@ -204,6 +205,17 @@ class WindowsWindow final : public Desktop {
         update_pinned_return_ = reinterpret_cast<UpdatePinnedReturn>(
             base::GetFunctionPointerFromNativeLibrary(
                 library, kUpdatePinnedReturnSymbol));
+        bind_pinned_space_editor_ = reinterpret_cast<BindPinnedSpaceEditor>(
+            base::GetFunctionPointerFromNativeLibrary(
+                library, kBindPinnedSpaceEditorSymbol));
+        const auto get_editor = reinterpret_cast<GetSpaceEditorAutosave>(
+            base::GetFunctionPointerFromNativeLibrary(
+                library, kGetSpaceEditorAutosaveSymbol));
+        const auto* editor = get_editor ? get_editor() : nullptr;
+        if (bind_pinned_space_editor_ && editor && editor->enable &&
+            editor->finish && api_->space_style) {
+          space_editor_ = editor;
+        }
       }
     }
     refresh_command_results_ = reinterpret_cast<RefreshCommandResults>(
@@ -264,6 +276,12 @@ class WindowsWindow final : public Desktop {
         auto* window = static_cast<WindowsWindow*>(context);
         window->sidebar_clip_left_ = left;
         window->sidebar_clip_right_ = right;
+      };
+    }
+    if (space_editor_) {
+      callbacks.edit_space_style = [](void* self,
+                                      const SpaceStyleDisplay& edit) {
+        return static_cast<WindowsWindow*>(self)->SavePinnedSpaceEdit(edit);
       };
     }
     if (CanRankCommands()) {
@@ -898,7 +916,8 @@ class WindowsWindow final : public Desktop {
         row.action == PinnedSidebarAction::kSelect && row.page &&
         (row.kind == SidebarRowKind::kRegular ||
          row.kind == SidebarRowKind::kSplit)) {
-      CloseSidebarPage(row.page);
+      if (FinishPinnedSpaceEdit())
+        CloseSidebarPage(row.page);
     } else if (action == row.action) {
       if (action == PinnedSidebarAction::kSelect && row.page)
         SelectSidebarPage(row.page);
@@ -952,8 +971,11 @@ class WindowsWindow final : public Desktop {
       return;
     if (action == Action::kSelect)
       SelectSidebarPage(tab->second);
-    else if (action == Action::kClose)
-      CloseSidebarPage(tab->second);
+    else if (action == Action::kClose) {
+      const auto page = tab->second;
+      if (FinishPinnedSpaceEdit())
+        CloseSidebarPage(page);
+    }
   }
 
   void UpdatePanes(const SplitGroup* split) {
@@ -1117,6 +1139,8 @@ class WindowsWindow final : public Desktop {
   }
 
   void OpenCommandBar(bool new_tab) override {
+    if (!FinishPinnedSpaceEdit())
+      return;
     command_open_ = true;
     new_tab_ = new_tab;
     last_command_query_.reset();
@@ -1169,6 +1193,12 @@ class WindowsWindow final : public Desktop {
     return host_ && GetForegroundWindow() == host_;
   }
 
+  bool PrepareSpaceSwitch() override { return FinishPinnedSpaceEdit(); }
+
+  bool HandlePlatformShortcut(int key, bool shift) override {
+    return key == ui::VKEY_W && !shift && !FinishPinnedSpaceEdit();
+  }
+
   void FocusEmptyPage() override {
     if (!CanFocusAfterSpaceSwitch())
       return;
@@ -1190,40 +1220,37 @@ class WindowsWindow final : public Desktop {
       return;
 
     const auto spaces = Spaces();
-    if (show_style) {
+    const auto editable =
+        show_style && space_editor_ ? GetActiveSpaceEdit() : std::nullopt;
+    if (editable) {
+      PublishSpaceStyle(editable->id, editable->name, editable->symbol,
+                        editable->backdrop, editable->opacity,
+                        editable->gradient_spread);
+      if (!pinned_space_editor_bound_) {
+        pinned_space_editor_bound_ = bind_pinned_space_editor_(
+            host_, this, [](void* context, HWND owner, const char* id) {
+              auto& window = *static_cast<WindowsWindow*>(context);
+              if (!id || !*id || owner != window.host_ ||
+                  !window.CanUsePinnedSpaceEditor() ||
+                  !IsWindowEnabled(owner)) {
+                return false;
+              }
+              const auto current = window.GetActiveSpaceEdit();
+              return current && current->id == id;
+            });
+      }
+    } else if (show_style) {
       const auto space =
           std::ranges::find(spaces, true, &SpaceDisplay::selected);
-      const auto name = space == spaces.end() ? std::wstring()
-                                              : base::UTF16ToWide(space->title);
-      const auto symbol = space == spaces.end()
-                              ? std::wstring()
-                              : base::UTF16ToWide(space->symbol);
-      const auto backdrop = GetActiveSpaceBackdrop();
-      const auto tint =
-          backdrop ? base::UTF8ToWide(backdrop->tint) : std::wstring();
-      SpaceStyleDisplay display{};
-      display.id = space == spaces.end() ? "" : space->id.c_str();
-      display.name = name.c_str();
-      display.symbol = symbol.c_str();
-      display.tint = tint.c_str();
-      display.appearance = SpaceAppearance::kAutomatic;
-      display.opacity = -1;
-      display.effective_opacity = appearance::kDefaultBackgroundOpacity;
-      if (backdrop) {
-        if (backdrop->dark) {
-          display.appearance = *backdrop->dark ? SpaceAppearance::kDark
-                                               : SpaceAppearance::kLight;
-        }
-        display.effective_opacity = backdrop->opacity;
-        if (const auto& gradient = backdrop->gradient) {
-          display.gradient_count = gradient->third ? 3 : 2;
-          display.hue = gradient->hues[0];
-          display.second_hue = gradient->hues[1];
-          display.third_hue = gradient->hues[2];
-          display.saturation = gradient->saturation;
-        }
-      }
-      api_->space_style(display);
+      PublishSpaceStyle(space == spaces.end() ? "" : space->id,
+                        space == spaces.end() ? u"" : space->title,
+                        space == spaces.end() ? u"" : space->symbol,
+                        GetActiveSpaceBackdrop().value_or(SpaceBackdropStyle{
+                            std::nullopt,
+                            {},
+                            appearance::kDefaultBackgroundOpacity,
+                            std::nullopt}),
+                        std::nullopt, 0);
     }
 
     if (!show_picker)
@@ -1251,6 +1278,81 @@ class WindowsWindow final : public Desktop {
                          });
   }
 
+  void PublishSpaceStyle(const std::string& id,
+                         std::u16string_view name,
+                         std::u16string_view symbol,
+                         const SpaceBackdropStyle& backdrop,
+                         std::optional<double> opacity,
+                         double spread) {
+    const auto wide_name = base::UTF16ToWide(name);
+    const auto wide_symbol = base::UTF16ToWide(symbol);
+    const auto tint = base::UTF8ToWide(backdrop.tint);
+    const auto flags = !backdrop.dark   ? SpaceAppearance::kAutomatic
+                       : *backdrop.dark ? SpaceAppearance::kDark
+                                        : SpaceAppearance::kLight;
+    SpaceStyleDisplay display{
+        id.c_str(), wide_name.c_str(),    wide_symbol.c_str(), tint.c_str(),
+        flags,      opacity.value_or(-1), backdrop.opacity};
+    if (const auto& gradient = backdrop.gradient) {
+      display.gradient_count = gradient->third ? 3 : 2;
+      display.hue = gradient->hues[0];
+      display.spread = spread;
+      display.saturation = gradient->saturation;
+      display.second_hue = gradient->hues[1];
+      display.third_hue = gradient->hues[2];
+    }
+    api_->space_style(display);
+  }
+
+  bool CanUsePinnedSpaceEditor() const {
+    return pinned_space_editor_bound_ && !primary_ready_ &&
+           !pinned_close_queued_ && !pinned_retire_failed_ &&
+           IsPrimaryOwner(host_) && renderer_ && !renderer_->IsClosed();
+  }
+
+  bool SavePinnedSpaceEdit(const SpaceStyleDisplay& edit) {
+    if (!CanUsePinnedSpaceEditor() || !edit.id || !edit.name || !edit.symbol ||
+        !edit.tint ||
+        (edit.gradient_count != 0 && edit.gradient_count != 2 &&
+         edit.gradient_count != 3) ||
+        (edit.appearance != SpaceAppearance::kAutomatic &&
+         edit.appearance != SpaceAppearance::kLight &&
+         edit.appearance != SpaceAppearance::kDark)) {
+      return false;
+    }
+    auto draft = GetActiveSpaceEdit();
+    if (!draft || draft->id != edit.id)
+      return false;
+    draft->name = base::WideToUTF16(edit.name);
+    draft->symbol = base::WideToUTF16(edit.symbol);
+    draft->backdrop.tint = base::WideToUTF8(edit.tint);
+    draft->backdrop.dark =
+        edit.appearance == SpaceAppearance::kAutomatic
+            ? std::nullopt
+            : std::optional(edit.appearance == SpaceAppearance::kDark);
+    draft->opacity =
+        edit.opacity == -1 ? std::nullopt : std::optional(edit.opacity);
+    draft->gradient_spread = edit.spread;
+    draft->backdrop.gradient.reset();
+    if (edit.gradient_count > 1) {
+      draft->backdrop.gradient = SpaceBackdropStyle::Gradient{
+          {edit.hue, edit.second_hue, edit.third_hue},
+          edit.saturation,
+          edit.gradient_count == 3};
+    }
+    if (!SaveActiveSpaceEdit(*draft).empty())
+      return false;
+    // WinUI's synchronous Flush reads the authoritative saved style next.
+    SpaceChanged();
+    Update();
+    return true;
+  }
+
+  bool FinishPinnedSpaceEdit() {
+    return !pinned_space_editor_bound_ ||
+           (CanUsePinnedSpaceEditor() && space_editor_->finish(host_));
+  }
+
   void SelectSpaceFromFooter(std::string id) {
     // Finish dismissing the menu before a locally loaded Space repaints it.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -1262,7 +1364,9 @@ class WindowsWindow final : public Desktop {
                        weak_factory_.GetWeakPtr(), std::move(id)));
   }
 
-  bool ShowFind(bool focus) override { return host_ && api_->show_find(focus); }
+  bool ShowFind(bool focus) override {
+    return host_ && FinishPinnedSpaceEdit() && api_->show_find(focus);
+  }
 
   void HideFind() override {
     if (host_)
@@ -1516,7 +1620,8 @@ class WindowsWindow final : public Desktop {
         Select(index);
         break;
       case Action::kClose:
-        CloseTab(index);
+        if (FinishPinnedSpaceEdit())
+          CloseTab(index);
         break;
       case Action::kBack:
         Run(Command::kBack);
@@ -1539,7 +1644,7 @@ class WindowsWindow final : public Desktop {
           active()->Focus();
         break;
       case Action::kCloseWindow:
-        if (RequestClose())
+        if (FinishPinnedSpaceEdit() && RequestClose())
           CloseWindow();
         break;
       case Action::kToggleSidebar:
@@ -1586,6 +1691,8 @@ class WindowsWindow final : public Desktop {
   }
 
   void ResetRenderer() {
+    if (std::exchange(pinned_space_editor_bound_, false) && host_)
+      bind_pinned_space_editor_(host_, this, nullptr);
     if (std::exchange(pinned_sidebar_preferences_bound_, false)) {
       configure_pinned_sidebar_preferences_(host_, this, false, false, nullptr);
     }
@@ -1641,6 +1748,9 @@ class WindowsWindow final : public Desktop {
   ConfigurePinnedSidebarPreferences configure_pinned_sidebar_preferences_ =
       nullptr;
   bool pinned_sidebar_preferences_bound_ = false;
+  raw_ptr<const SpaceEditorAutosaveApi> space_editor_ = nullptr;
+  BindPinnedSpaceEditor bind_pinned_space_editor_ = nullptr;
+  bool pinned_space_editor_bound_ = false;
   CancelPinnedSidebarReveal cancel_pinned_sidebar_reveal_ = nullptr;
   double sidebar_clip_left_ = 0;
   double sidebar_clip_right_ = 0;
