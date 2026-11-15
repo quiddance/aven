@@ -97,6 +97,58 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(restored.spaces[0].tabs.first { $0.id == second }?.lastVisitedAt, secondaryVisit)
     }
 
+    func testIndependentWindowReconcilesLiveSplitReplacementCloseAndMove() throws {
+        var workspace = Workspace()
+        let originalURL = try XCTUnwrap(URL(string: "https://example.test/original"))
+        let replacementURL = try XCTUnwrap(URL(string: "https://example.test/replacement"))
+        let profile = workspace.profiles[0].id
+        let primary = workspace.appendNavigationTab(originalURL, profileID: nil, inSpace: 0)
+        let selected = workspace.appendNavigationTab(originalURL, profileID: nil, inSpace: 0)
+        let companion = workspace.appendNavigationTab(originalURL, profileID: nil, inSpace: 0)
+        workspace.spaces[0].selectedTabID = primary
+        workspace.spaces[0].splits = [
+            AvenSplit(tabIDs: [selected, companion], layout: .sideBySide, anchor: selected)
+        ]
+        let other = AvenSpace(name: "Studio", profileID: profile)
+        workspace.spaces.append(other)
+        var secondary = RegularWindowSelection(workspace: workspace, keepSelection: false)
+        let now = Date()
+        XCTAssertTrue(secondary.selectTab(selected, in: &workspace, visitedAt: now))
+        XCTAssertEqual(secondary.activeSpace(in: workspace)?.visibleTabIDs, [selected, companion])
+
+        var previous = workspace
+        let replacement = try XCTUnwrap(
+            workspace.replaceNavigationTab(
+                selected, url: replacementURL, profile: profile, webLink: false, visitedAt: now))
+        secondary.reconcile(from: previous, in: workspace, replacing: [selected: replacement.id])
+        XCTAssertEqual(secondary.activeSpace(in: workspace)?.selectedTabID, replacement.id)
+        XCTAssertEqual(secondary.activeSpace(in: workspace)?.visibleTabIDs, [replacement.id, companion])
+        XCTAssertEqual(workspace.spaces[0].selectedTabID, primary)
+
+        previous = workspace
+        XCTAssertNotNil(workspace.finishClosing(replacement, selectNext: true))
+        secondary.reconcile(from: previous, in: workspace)
+        XCTAssertEqual(secondary.activeSpace(in: workspace)?.visibleTabIDs, [companion])
+
+        let request = TabTransfer(
+            tabID: companion, destinationID: other.id, placement: .tabs, before: nil, activate: false)
+        guard case .ready(let move) = request.decide(in: workspace, isPrivate: false, hasLivePage: true)
+        else { return XCTFail("Expected the same-profile tab to move live") }
+        previous = workspace
+        workspace = try XCTUnwrap(move.applying(to: workspace, replacementID: companion, hasLivePage: true))
+        secondary.reconcile(from: previous, in: workspace)
+        XCTAssertEqual(secondary.spaceID, other.id)
+        XCTAssertEqual(secondary.activeSpace(in: workspace)?.selectedTabID, companion)
+        XCTAssertEqual(workspace.spaces[0].selectedTabID, primary)
+
+        previous = workspace
+        workspace.deleteSpace(at: 1)
+        secondary.reconcile(from: previous, in: workspace)
+        XCTAssertEqual(secondary.spaceID, workspace.selectedSpaceID)
+        XCTAssertEqual(secondary.activeSpace(in: workspace)?.visibleTabIDs, [])
+        XCTAssertEqual(workspace.spaces[0].selectedTabID, primary)
+    }
+
     func testWindowHostPrefersFocusedEligibleWindowAndFallsBackToVisibleOwner() {
         let tab = UUID()
         let browsing = WindowPageVisibility(tabs: [tab], preview: nil, reader: nil, browsing: true)

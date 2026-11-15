@@ -96,6 +96,54 @@ package struct RegularWindowSelection {
         return id
     }
 
+    package func activeSpace(in workspace: Workspace) -> AvenSpace? {
+        guard let index = workspace.spaceIndex(spaceID) else { return nil }
+        var active = workspace.spaces[index]
+        active.selectedTabID = selectedTab(in: active)
+        return active
+    }
+
+    package mutating func clearTab(in space: UUID) {
+        tabs.removeValue(forKey: space)
+    }
+
+    package var selectedTabIDs: Set<UUID> { Set(tabs.values) }
+
+    package mutating func reconcile(
+        from previous: Workspace, in workspace: Workspace, replacing: [UUID: UUID] = [:],
+        retiring: Set<UUID> = []
+    ) {
+        var selections = [UUID: UUID]()
+        var movedActive: (space: UUID, tab: UUID)?
+        for (space, tab) in tabs {
+            if let candidate = replacing[tab] ?? (retiring.contains(tab) ? nil : tab),
+                let location = workspace.tabLocation(candidate)
+            {
+                let destination = workspace.spaces[location.space].id
+                if destination == space {
+                    selections[space] = candidate
+                } else if space == spaceID {
+                    movedActive = (destination, candidate)
+                }
+                continue
+            }
+            if let source = previous.spaceIndex(space), let index = workspace.spaceIndex(space),
+                let split = previous.spaces[source].split(containing: tab)
+            {
+                selections[space] = split.tabIDs.first { id in
+                    !retiring.contains(id) && workspace.spaces[index].tabs.contains { $0.id == id }
+                }
+            }
+        }
+        if let movedActive {
+            spaceID = movedActive.space
+            selections[spaceID] = movedActive.tab
+        } else if workspace.spaceIndex(spaceID) == nil {
+            spaceID = workspace.selectedSpaceID
+        }
+        tabs = selections
+    }
+
     package func applying(to workspace: Workspace) -> Workspace {
         var result = workspace
         if workspace.spaces.contains(where: { $0.id == spaceID }) { result.selectedSpaceID = spaceID }

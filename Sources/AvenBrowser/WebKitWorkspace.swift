@@ -56,6 +56,7 @@
                 // Existing workspace commands still write the sole regular window's persisted selection.
                 if regularWorkspace == nil {
                     primarySelection = RegularWindowSelection(workspace: workspace)
+                    reconcileRegularWindows(from: oldValue, in: workspace)
                 }
                 if let page = inspectedPage ?? webInspectionRequest?.page,
                     workspace.selectedSpaceID != oldValue.selectedSpaceID || selectedPage !== page
@@ -87,7 +88,9 @@
 
         private weak var inspectedPage: WebKitPage?
         private(set) var driver = WebKitDriver()
+        let primaryWindowID = UUID()
         private var primarySelection: RegularWindowSelection
+        private var secondarySelections: [UUID: RegularWindowSelection] = [:]
         private var regularWorkspace: Workspace?
         private var regularDriver: WebKitDriver?
         private var pages: [UUID: WebKitPage] = [:]
@@ -110,6 +113,11 @@
         #if DEBUG
             var sentTestIncomingURL = false
             var sentTestPrivateIncomingLinks = 0
+            private var isTestingRegularWindows = false
+
+            func beginRegularWindowTrial() {
+                isTestingRegularWindows = true
+            }
             private var failNextSettingsSave =
                 ProcessInfo.processInfo.environment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] == "once"
             private var failContentBlocking =
@@ -221,21 +229,119 @@
             return startup.finishOnboarding()
         }
 
+        func registerRegularWindow(_ window: UUID) -> Bool {
+            guard !isPrivate, !onboardingInProgress, canSave else { return false }
+            if window == primaryWindowID || secondarySelections[window] != nil { return true }
+            objectWillChange.send()
+            secondarySelections[window] = RegularWindowSelection(workspace: workspace, keepSelection: false)
+            return true
+        }
+
+        func unregisterRegularWindow(_ window: UUID) {
+            guard secondarySelections[window] != nil else { return }
+            objectWillChange.send()
+            secondarySelections.removeValue(forKey: window)
+        }
+
+        private var regularWindowIDs: [UUID] {
+            [primaryWindowID] + secondarySelections.keys.sorted { $0.uuidString < $1.uuidString }
+        }
+
+        private var allowsUnscopedPagePresentation: Bool {
+            #if DEBUG
+                if isTestingRegularWindows { return false }
+            #endif
+            return secondarySelections.isEmpty
+        }
+
+        func workspace(in window: UUID) -> Workspace? {
+            if window == primaryWindowID { return workspace }
+            guard !isPrivate else { return nil }
+            return secondarySelections[window]?.applying(to: workspace)
+        }
+
+        func space(in window: UUID) -> AvenSpace? {
+            if window == primaryWindowID { return space }
+            guard !isPrivate else { return nil }
+            return secondarySelections[window]?.activeSpace(in: workspace)
+        }
+
         var spaceIndex: Int {
             workspace.spaceIndex(isPrivate ? workspace.selectedSpaceID : primarySelection.spaceID) ?? 0
         }
 
         var space: AvenSpace {
-            var active = workspace.spaces[spaceIndex]
-            if !isPrivate { active.selectedTabID = primarySelection.selectedTab(in: active) }
-            return active
+            let active = workspace.spaces[spaceIndex]
+            return isPrivate ? active : primarySelection.activeSpace(in: workspace) ?? active
         }
-        var selectedPage: WebKitPage? { space.selectedTabID.flatMap { pages[$0] } }
-        var selectedTab: AvenTab? { space.tabs.first { $0.id == space.selectedTabID } }
+
+        var selectedPage: WebKitPage? { selectedPage(in: primaryWindowID) }
+        var selectedTab: AvenTab? { selectedTab(in: primaryWindowID) }
         var downloads: WebKitDownloads { driver.downloads }
         var canSplit: Bool { selectedTab != nil && space.visibleTabIDs.count < SplitLayout.limit }
 
+        func selectedTab(in window: UUID) -> AvenTab? {
+            guard let active = space(in: window) else { return nil }
+            return active.tabs.first { $0.id == active.selectedTabID }
+        }
+
+        func selectedPage(in window: UUID) -> WebKitPage? {
+            space(in: window)?.selectedTabID.flatMap { pages[$0] }
+        }
+
         func page(_ id: UUID) -> WebKitPage? { pages[id] }
+
+        func conflictingWindow(selectingTab id: UUID, in origin: UUID) -> UUID? {
+            guard space(in: origin) != nil, let location = workspace.tabLocation(id) else { return nil }
+            var target = workspace.spaces[location.space]
+            target.selectedTabID = id
+            return conflictingWindow(for: target.visibleTabIDs, outside: origin)
+        }
+
+        func conflictingWindow(selectingSpace id: UUID, in origin: UUID) -> UUID? {
+            guard space(in: origin) != nil, let index = workspace.spaceIndex(id) else { return nil }
+            var target = workspace.spaces[index]
+            if let selection = secondarySelections[origin] { target.selectedTabID = selection.selectedTab(in: target) }
+            return conflictingWindow(for: target.visibleTabIDs, outside: origin)
+        }
+
+        private func conflictingWindow(for tabs: [UUID], outside origin: UUID) -> UUID? {
+            let requested = Set(tabs)
+            return regularWindowIDs.first { id in
+                guard id != origin, let active = space(in: id) else { return false }
+                return !requested.isDisjoint(with: active.visibleTabIDs)
+            }
+        }
+
+        private func reconcileRegularWindows(
+            from previous: Workspace, in updated: Workspace, replacing: [UUID: UUID] = [:],
+            retiring: Set<UUID> = []
+        ) {
+            guard !secondarySelections.isEmpty else { return }
+            let primary = RegularWindowSelection(workspace: updated)
+            var occupied = Set(primary.activeSpace(in: updated)?.visibleTabIDs ?? [])
+            for id in regularWindowIDs {
+                guard var selection = secondarySelections[id] else { continue }
+                selection.reconcile(from: previous, in: updated, replacing: replacing, retiring: retiring)
+                if let active = selection.activeSpace(in: updated) {
+                    if occupied.isDisjoint(with: active.visibleTabIDs) {
+                        occupied.formUnion(active.visibleTabIDs)
+                    } else {
+                        selection.clearTab(in: active.id)
+                    }
+                }
+                secondarySelections[id] = selection
+            }
+        }
+
+        private func publishWorkspace(
+            _ updated: Workspace, replacing: [UUID: UUID] = [:], retiring: Set<UUID> = []
+        ) {
+            if !replacing.isEmpty || !retiring.isEmpty {
+                reconcileRegularWindows(from: workspace, in: updated, replacing: replacing, retiring: retiring)
+            }
+            workspace = updated
+        }
 
         func canInspectOnMac(_ page: WebKitPage) -> Bool { webInspectionURL(for: page) != nil }
 
@@ -280,32 +386,57 @@
         }
 
         func selectTab(_ id: UUID) {
-            if isPrivate {
-                guard workspace.selectTab(id, visitedAt: Date()) else { return }
-            } else {
-                var updated = workspace
-                var selection = primarySelection
-                guard selection.selectTab(id, in: &updated, visitedAt: Date()) else { return }
-                workspace = selection.applying(to: updated)
+            selectTab(id, in: primaryWindowID)
+        }
+
+        @discardableResult
+        func selectTab(_ id: UUID, in window: UUID) -> Bool {
+            guard space(in: window) != nil, conflictingWindow(selectingTab: id, in: window) == nil else {
+                return false
             }
-            dismissDialog()
+            var updated = workspace
+            if isPrivate {
+                guard window == primaryWindowID, updated.selectTab(id, visitedAt: Date()) else { return false }
+            } else {
+                guard var selection = window == primaryWindowID ? primarySelection : secondarySelections[window],
+                    selection.selectTab(id, in: &updated, visitedAt: Date())
+                else { return false }
+                if window == primaryWindowID {
+                    updated = selection.applying(to: updated)
+                } else {
+                    secondarySelections[window] = selection
+                }
+            }
+            workspace = updated
+            if window == primaryWindowID { dismissDialog() }
             prepareVisiblePages()
             save()
+            return true
         }
 
         func selectSpace(_ id: UUID) {
-            if isPrivate {
-                guard workspace.spaceIndex(id) != nil else { return }
+            selectSpace(id, in: primaryWindowID)
+        }
+
+        @discardableResult
+        func selectSpace(_ id: UUID, in window: UUID) -> Bool {
+            guard space(in: window) != nil, workspace.spaceIndex(id) != nil,
+                conflictingWindow(selectingSpace: id, in: window) == nil
+            else { return false }
+            if window == primaryWindowID {
                 dismissDialog()
                 workspace.selectedSpaceID = id
+                prepareVisiblePages()
+                save()
             } else {
-                var selection = primarySelection
-                guard selection.selectSpace(id, in: workspace) else { return }
-                dismissDialog()
-                workspace = selection.applying(to: workspace)
+                guard var selection = secondarySelections[window], selection.selectSpace(id, in: workspace) else {
+                    return false
+                }
+                objectWillChange.send()
+                secondarySelections[window] = selection
+                prepareVisiblePages()
             }
-            prepareVisiblePages()
-            save()
+            return true
         }
 
         func addSpace(_ name: String, profile: UUID) {
@@ -365,9 +496,10 @@
                     expireWorkspaceConfirmation()
                     return
                 }
-                let replaced = updated.changeSpaceProfile(at: index, to: profile).map(\.0)
-                for id in replaced { updated.tabNavigation?.removeValue(forKey: id) }
-                _ = commitWorkspaceChange(updated, retiring: replaced)
+                let replacements = Dictionary(uniqueKeysWithValues: updated.changeSpaceProfile(at: index, to: profile))
+                let retired = Array(replacements.keys)
+                for id in retired { updated.tabNavigation?.removeValue(forKey: id) }
+                _ = commitWorkspaceChange(updated, retiring: retired, replacing: replacements)
             }
             if documents.isEmpty {
                 apply()
@@ -448,23 +580,31 @@
             )
         }
 
-        var pageState: MenuPageState {
+        var pageState: MenuPageState { pageState(in: primaryWindowID) }
+
+        func pageState(in window: UUID) -> MenuPageState {
+            let page = selectedPage(in: window)
             var state = MenuPageState()
-            let ready = selectedPage?.isRestoringArchivedInteraction == false
+            let ready = page?.isRestoringArchivedInteraction == false
             state.exists = ready
-            state.canGoBack = ready && allowsNetworkNavigation && selectedPage?.view.canGoBack == true
-            state.canGoForward = ready && allowsNetworkNavigation && selectedPage?.view.canGoForward == true
-            state.loading = selectedPage?.view.isLoading == true
+            state.canGoBack = ready && allowsNetworkNavigation && page?.view.canGoBack == true
+            state.canGoForward = ready && allowsNetworkNavigation && page?.view.canGoForward == true
+            state.loading = page?.view.isLoading == true
             return state
         }
 
         func commandProfileID(editingCurrent: Bool) -> UUID {
-            guard editingCurrent, let selectedTab else { return space.profileID }
-            return selectedPage?.profile ?? workspace.profile(forTab: selectedTab.id) ?? space.profileID
+            commandProfileID(editingCurrent: editingCurrent, in: primaryWindowID) ?? space.profileID
         }
 
-        private func commandPreferences(editingCurrent: Bool) -> ProfilePreferences {
-            profilePreferences(commandProfileID(editingCurrent: editingCurrent))
+        func commandProfileID(editingCurrent: Bool, in window: UUID) -> UUID? {
+            guard let active = space(in: window) else { return nil }
+            guard editingCurrent, let id = active.selectedTabID else { return active.profileID }
+            return pages[id]?.profile ?? workspace.profile(forTab: id) ?? active.profileID
+        }
+
+        private func commandPreferences(editingCurrent: Bool, in window: UUID) -> ProfilePreferences? {
+            commandProfileID(editingCurrent: editingCurrent, in: window).map(profilePreferences)
         }
 
         func historyMatches(_ query: String, profile: UUID, limit: Int, offset: Int = 0) async throws -> [HistoryMatch]
@@ -795,11 +935,21 @@
         func archiveInactiveTabs(now: Date = Date()) {
             guard !isPrivate, canSave else { return }
             var updated = workspace
-            guard updated.archiveUnloadedTabs(now: now, loaded: Set(pages.keys)) else { return }
+            var protected = Set(pages.keys)
+            for selection in secondarySelections.values { protected.formUnion(selection.selectedTabIDs) }
+            guard updated.archiveUnloadedTabs(now: now, loaded: protected) else { return }
             try? saveSettings(updated)
         }
 
-        private func saveSettings(_ updated: Workspace, retiring ids: [UUID] = []) throws {
+        private func saveSettings(
+            _ updated: Workspace, retiring ids: [UUID] = [], replacing replacements: [UUID: UUID] = [:]
+        ) throws {
+            try writeSettings(updated)
+            for id in ids { retire(id) }
+            publishWorkspace(updated, replacing: replacements, retiring: Set(ids))
+        }
+
+        private func writeSettings(_ updated: Workspace) throws {
             guard !isPrivate, canSave else { throw SettingsError.unavailable }
             #if DEBUG
                 let environment = ProcessInfo.processInfo.environment
@@ -812,16 +962,16 @@
             #endif
             do {
                 try updated.save(to: stateURL, includeSessionHistory: false)
-                for id in ids { retire(id) }
-                workspace = updated
             } catch {
                 throw SettingsError.saveFailed
             }
         }
 
-        private func commitWorkspaceChange(_ updated: Workspace, retiring ids: [UUID]) -> Bool {
+        private func commitWorkspaceChange(
+            _ updated: Workspace, retiring ids: [UUID], replacing replacements: [UUID: UUID] = [:]
+        ) -> Bool {
             do {
-                try saveSettings(updated, retiring: ids)
+                try saveSettings(updated, retiring: ids, replacing: replacements)
             } catch {
                 workspaceChangeNotice = (
                     "Couldn’t Save Workspace Changes", "Your tabs and Spaces are still in place. Try again."
@@ -832,49 +982,63 @@
             return true
         }
 
-        func commandProviders(editingCurrent: Bool) -> [SearchProvider] {
-            commandPreferences(editingCurrent: editingCurrent).searchProviders
+        func commandProviders(editingCurrent: Bool, in window: UUID? = nil) -> [SearchProvider] {
+            commandPreferences(editingCurrent: editingCurrent, in: window ?? primaryWindowID)?.searchProviders ?? []
         }
 
-        func resolve(_ text: String, editingCurrent: Bool) -> NavigationInput? {
-            NavigationInput.resolve(
-                text, searchEngine: commandPreferences(editingCurrent: editingCurrent).searchEngine,
-                applicationForURL: { _ in nil })
+        func resolve(_ text: String, editingCurrent: Bool, in window: UUID? = nil) -> NavigationInput? {
+            guard let preferences = commandPreferences(editingCurrent: editingCurrent, in: window ?? primaryWindowID)
+            else { return nil }
+            return NavigationInput.resolve(
+                text, searchEngine: preferences.searchEngine, applicationForURL: { _ in nil })
         }
 
-        func submit(_ text: String, newTab: Bool, split: Bool) -> Bool {
-            switch resolve(text, editingCurrent: !newTab) {
+        func submit(_ text: String, newTab: Bool, split: Bool, in window: UUID? = nil) -> Bool {
+            let origin = window ?? primaryWindowID
+            guard space(in: origin) != nil else { return false }
+            switch resolve(text, editingCurrent: !newTab, in: origin) {
             case .page(let url), .search(let url):
-                return submitURL(url, newTab: newTab, split: split)
+                return submitURL(url, newTab: newTab, split: split, in: origin)
             case .application, nil:
-                error = "Enter a valid web address or search."
-                return false
+                return rejectLocation("Enter a valid web address or search.", in: origin)
             }
         }
 
-        func search(_ text: String, provider: SearchProvider?, newTab: Bool, split: Bool) -> Bool {
-            guard
-                let url = provider.map({ $0.url(for: text) })
-                    ?? commandPreferences(editingCurrent: !newTab).searchEngine.url(text)
+        func search(_ text: String, provider: SearchProvider?, newTab: Bool, split: Bool, in window: UUID? = nil)
+            -> Bool
+        {
+            let origin = window ?? primaryWindowID
+            guard let preferences = commandPreferences(editingCurrent: !newTab, in: origin),
+                let url = provider.map({ $0.url(for: text) }) ?? preferences.searchEngine.url(text)
             else { return false }
-            return submitURL(url, newTab: newTab, split: split)
+            return submitURL(url, newTab: newTab, split: split, in: origin)
         }
 
-        private func submitURL(_ url: URL, newTab: Bool, split: Bool) -> Bool {
+        private func submitURL(_ url: URL, newTab: Bool, split: Bool, in window: UUID) -> Bool {
+            guard let active = space(in: window),
+                !split || (window == primaryWindowID && allowsUnscopedPagePresentation)
+            else { return false }
             guard WebKitPage.supports(url) else {
-                error = "This address can’t open in WebKit."
-                return false
+                return rejectLocation("This address can’t open in WebKit.", in: window)
             }
-            if newTab || selectedTab == nil || split {
-                openTab(url, beside: split ? space.selectedTabID : nil)
-            } else if let id = space.selectedTabID {
-                guard navigate(id, to: url) else {
-                    error = blockingNavigationMessage
+            if newTab || active.selectedTabID == nil || split {
+                if window == primaryWindowID {
+                    openTab(url, beside: split ? active.selectedTabID : nil)
+                } else if !openTab(url, in: window) {
                     return false
                 }
+            } else if let id = active.selectedTabID {
+                guard navigate(id, to: url, in: window) else {
+                    return rejectLocation(blockingNavigationMessage, in: window)
+                }
             }
-            error = nil
+            if window == primaryWindowID { error = nil }
             return true
+        }
+
+        private func rejectLocation(_ message: String, in window: UUID) -> Bool {
+            if window == primaryWindowID { error = message }
+            return false
         }
 
         func addTabToSplit(_ id: UUID) {
@@ -1331,13 +1495,35 @@
         }
 
         @discardableResult
-        private func navigate(_ id: UUID, to url: URL) -> Bool {
+        func openTab(_ url: URL, in window: UUID, inheriting profile: UUID? = nil) -> Bool {
+            guard let active = space(in: window), let index = workspace.spaceIndex(active.id), WebKitPage.supports(url),
+                profile.map({ id in workspace.profiles.contains { $0.id == id } }) ?? true
+            else { return false }
+            if window == primaryWindowID {
+                openTab(url, inheriting: profile)
+                return true
+            }
+            guard var selection = secondarySelections[window] else { return false }
+            let binding = workspace.websiteProfile(for: url, isPrivate: false) ?? profile
+            var updated = workspace
+            let id = updated.appendNavigationTab(url, profileID: binding, inSpace: index)
+            guard selection.selectTab(id, in: &updated, visitedAt: Date()) else { return false }
+            do { try writeSettings(updated) } catch { return false }
+            secondarySelections[window] = selection
+            workspace = updated
+            prepareVisiblePages()
+            return true
+        }
+
+        @discardableResult
+        private func navigate(_ id: UUID, to url: URL, in window: UUID? = nil) -> Bool {
             let page = pages[id]
             guard page == nil || allowsNetworkNavigation else { return false }
             switch workspace.navigationAction(tab: id, to: url, originatingProfile: page?.profile, isPrivate: isPrivate)
             {
             case .replace(let binding):
-                replacePage(id, url: url, profile: binding)
+                let secondaryLocation = window.map { $0 != primaryWindowID } ?? false
+                return replacePage(id, url: url, profile: binding, saveBeforeRetiring: secondaryLocation)
             case .load(let binding):
                 pendingRoutedForms[id] = nil
                 tabsRestoringAfterBlocking.remove(id)
@@ -1355,15 +1541,24 @@
             return true
         }
 
-        private func replacePage(_ id: UUID, url: URL, profile: UUID, routedForm: Bool = false) {
+        @discardableResult
+        private func replacePage(
+            _ id: UUID, url: URL, profile: UUID, routedForm: Bool = false, saveBeforeRetiring: Bool = false
+        ) -> Bool {
+            var updated = workspace
             guard
-                let replacement = workspace.replaceNavigationTab(
+                let replacement = updated.replaceNavigationTab(
                     id, url: url, profile: profile, webLink: false, visitedAt: Date())
-            else { return }
+            else { return false }
+            if saveBeforeRetiring {
+                do { try writeSettings(updated) } catch { return false }
+            }
             retire(id)
             if routedForm { pendingRoutedForms[replacement.id] = url }
+            publishWorkspace(updated, replacing: [id: replacement.id])
             prepareVisiblePages()
-            save()
+            if !saveBeforeRetiring { save() }
+            return true
         }
 
         func assignWebsite(_ id: UUID, host: String, to profile: UUID) {
@@ -1398,10 +1593,10 @@
                 }
                 if changingProfile {
                     guard
-                        updated.replaceNavigationTab(id, url: url, profile: profile, webLink: false, visitedAt: Date())
-                            != nil
+                        let replacement = updated.replaceNavigationTab(
+                            id, url: url, profile: profile, webLink: false, visitedAt: Date())
                     else { return }
-                    _ = commitWorkspaceChange(updated, retiring: [id])
+                    _ = commitWorkspaceChange(updated, retiring: [id], replacing: [id: replacement.id])
                 } else {
                     updated.spaces[position.space].tabs[position.tab].profileID = profile
                     _ = commitWorkspaceChange(updated, retiring: [])
@@ -1659,16 +1854,17 @@
                 in: workspace, isPrivate: isPrivate, hasLivePage: page != nil, approvedSource: approvedSource)
             {
             case .ready(let plan):
-                guard
-                    var updated = plan.applying(
-                        to: workspace, replacementID: plan.replacesIdentity ? UUID() : id, hasLivePage: page != nil)
+                let replacement = plan.replacesIdentity ? UUID() : id
+                guard var updated = plan.applying(to: workspace, replacementID: replacement, hasLivePage: page != nil)
                 else { return }
                 if isPrivate {
                     workspace = updated
                     prepareVisiblePages()
+                } else if plan.replacesIdentity {
+                    updated.tabNavigation?.removeValue(forKey: id)
+                    _ = commitWorkspaceChange(updated, retiring: [id], replacing: [id: replacement])
                 } else {
-                    if plan.replacesIdentity { updated.tabNavigation?.removeValue(forKey: id) }
-                    _ = commitWorkspaceChange(updated, retiring: plan.replacesIdentity ? [id] : [])
+                    _ = commitWorkspaceChange(updated, retiring: [])
                 }
             case .needsUnload(let source):
                 guard let page, let tab = tab(id),
@@ -1761,6 +1957,7 @@
         {
             var updated = workspace
             let folder = grouping.addFolder(to: &updated)
+            var replacements = [UUID: UUID]()
             for id in [pin, moving] {
                 let request = TabTransfer(
                     tabID: id, destinationID: grouping.destinationID, placement: .folder(folder),
@@ -1769,16 +1966,17 @@
                 guard
                     case .ready(let plan) = request.decide(
                         in: updated, isPrivate: false, hasLivePage: hasPage,
-                        approvedSource: id == moving ? approvedSource : nil
-                    ),
-                    let next = plan.applying(
-                        to: updated, replacementID: plan.replacesIdentity ? UUID() : id, hasLivePage: hasPage
-                    )
+                        approvedSource: id == moving ? approvedSource : nil)
+                else { return false }
+                let replacement = plan.replacesIdentity ? UUID() : id
+                guard let next = plan.applying(to: updated, replacementID: replacement, hasLivePage: hasPage)
                 else { return false }
                 updated = next
+                if plan.replacesIdentity { replacements[id] = replacement }
             }
-            if grouping.replacesIdentity { updated.tabNavigation?.removeValue(forKey: moving) }
-            return commitWorkspaceChange(updated, retiring: grouping.replacesIdentity ? [moving] : [])
+            let retired = Array(replacements.keys)
+            for id in retired { updated.tabNavigation?.removeValue(forKey: id) }
+            return commitWorkspaceChange(updated, retiring: retired, replacing: replacements)
         }
 
         func toggleFolder(_ id: UUID, in spaceID: UUID) {
@@ -1930,6 +2128,7 @@
         }
 
         func togglePrivate() {
+            guard allowsUnscopedPagePresentation else { return }
             stopWebInspection()
             if isPrivate { retireAuxiliaryPages() } else { dismissAuxiliaryPresentation() }
             privateIncomingLink = nil
@@ -1981,10 +2180,12 @@
 
         private func prepareVisiblePages() {
             guard allowsNetworkNavigation else { return }
-            for (id, page) in pages where id != space.selectedTabID {
+            let visibleSpaces = regularWindowIDs.compactMap { space(in: $0) }
+            let focused = Set(visibleSpaces.compactMap(\.selectedTabID))
+            for (id, page) in pages where !focused.contains(id) {
                 page.answerMediaPermission(allowed: false)
             }
-            for id in space.visibleTabIDs where pages[id] == nil {
+            for id in visibleSpaces.flatMap(\.visibleTabIDs) where pages[id] == nil {
                 guard let wanted = workspace.createdPage(for: id, isPrivate: isPrivate) else { continue }
                 driver.createPage(id, profile: wanted.profile) { [self] page, failure in
                     guard let page else { error = failure; return }
@@ -2028,7 +2229,7 @@
                 }
             }
             page.requestedClose = { [weak self, weak page] in
-                guard let self, let page, pages[id] === page else { return }
+                guard let self, let page, pages[id] === page, allowsUnscopedPagePresentation else { return }
                 close(id, requestedByPage: true)
             }
             page.didChange = { [weak self, weak page] in
@@ -2041,17 +2242,21 @@
                 }
             }
             page.openTab = { [weak self, weak page] url in
-                guard let self, let page, pages[id] === page, space.visibleTabIDs.contains(id) else { return }
+                guard let self, let page, pages[id] === page, allowsUnscopedPagePresentation,
+                    space.visibleTabIDs.contains(id)
+                else { return }
                 openTab(url, inheriting: page.profile)
             }
             page.route = { [weak self, weak page] url, navigation in
                 guard let self, let page, let target = profileToRoute(url, from: page.profile, tab: id) else {
                     return false
                 }
+                guard allowsUnscopedPagePresentation else { return true }
                 if navigation != .unsupported, pages[id] === page {
                     Task { @MainActor in
                         guard self.pages[id] === page,
                             self.allowsNetworkNavigation,
+                            self.allowsUnscopedPagePresentation,
                             self.profileToRoute(url, from: page.profile, tab: id) == target
                         else {
                             return
@@ -2064,7 +2269,9 @@
                 return true
             }
             page.dialog = { [weak self, weak page] request in
-                guard let self, let page, pages[id] === page, space.selectedTabID == id, dialog == nil else {
+                guard let self, let page, pages[id] === page, allowsUnscopedPagePresentation,
+                    space.selectedTabID == id, dialog == nil
+                else {
                     request.finish(nil)
                     return
                 }
@@ -2072,21 +2279,27 @@
             }
             page.canPresentMediaPermission = { [weak self, weak page] in
                 guard let self, let page else { return false }
-                return selectedPage === page
+                return allowsUnscopedPagePresentation && selectedPage === page
             }
 
             page.linkPresentation = { [weak self, weak page] url, glance, shift, noModifiers in
-                guard let self, let page, pages[id] === page, space.visibleTabIDs.contains(id) else { return nil }
+                guard let self, let page, pages[id] === page, allowsUnscopedPagePresentation,
+                    space.visibleTabIDs.contains(id)
+                else { return nil }
                 let policy = (isPrivate ? regularWorkspace?.preferences : workspace.preferences) ?? BrowserPreferences()
                 return policy.linkPresentation(
                     url, openerPinned: tab(id)?.pinned == true, glanceChord: glance && !isPrivate,
                     shiftOnly: shift, noModifiers: noModifiers, fromContextMenu: false, opensNewPage: noModifiers)
             }
             page.linkPreview = { [weak self, weak page] url, mode in
-                guard let self, let page, pages[id] === page, space.visibleTabIDs.contains(id) else { return }
+                guard let self, let page, pages[id] === page, allowsUnscopedPagePresentation,
+                    space.visibleTabIDs.contains(id)
+                else { return }
                 openAuxiliary(url, mode: mode, profile: page.profile, source: id, webLink: true)
             }
-            page.allowsGlance = { [weak self] in self?.isPrivate == false }
+            page.allowsGlance = { [weak self] in
+                self?.allowsUnscopedPagePresentation == true && self?.isPrivate == false
+            }
         }
 
         private func acceptsHistory(from page: WebKitPage, tab: UUID) -> Bool {
@@ -2138,6 +2351,9 @@
                 for id in Array(pages.keys) { retire(id) }
                 pendingWorkspaceChange = nil
                 canSave = true
+                secondarySelections = secondarySelections.mapValues { _ in
+                    RegularWindowSelection(workspace: update.workspace, keepSelection: false)
+                }
             }
             workspace = update.workspace
             if case .restored = update.outcome { refreshBlocking(restoringWorkspace: true) }
