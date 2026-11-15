@@ -41,6 +41,7 @@
 #if defined(AVEN_CORE_BRIDGE)
 #include "cef_page_actions.h"
 #include "download_path.h"
+#include "download_repository.h"
 #include "../chromium/ordinary_tab_reorder_bridge.h"
 #include "../chromium/page_actions_bridge.h"
 #include "../chromium/primary_placement_bridge.h"
@@ -397,6 +398,8 @@ class BrowserShell : public CefClient,
     initialized_ = true;
 #if defined(AVEN_CORE_BRIDGE)
     profiles_.SetDefault(default_profile_id_);
+    download_repository_ =
+        aven::windows::DownloadRepositoryWorker::Start(data_root_);
 #endif
     // shortcut: poll the CEF loop for this preview, schedule its wakeups in the
     // integrated build.
@@ -446,6 +449,7 @@ class BrowserShell : public CefClient,
     initialized_ = false;
 #if defined(AVEN_CORE_BRIDGE)
     downloads_.clear();
+    download_repository_.reset();
     profiles_.Clear();
     recent_tabs_.reset();
     if (!quick_view_.id.empty()) {
@@ -510,8 +514,27 @@ class BrowserShell : public CefClient,
              target ? AVEN_DOWNLOAD_RUNNING : AVEN_DOWNLOAD_INTERRUPTED})) {
       return true;
     }
-    downloads_.emplace(*key,
-                       NativeDownload{id, browser->GetIdentifier(), nullptr});
+    NativeDownload transfer{id, browser->GetIdentifier(), nullptr};
+    if (target && download_repository_) {
+      CefURLParts url;
+      CefTime time;
+      const auto directory =
+          aven::windows::DownloadUtf8(target->parent_path().filename());
+      if (directory.size() == 38 && CefParseURL(source, url) &&
+          cef_time_from_basetime(item->GetStartTime(), &time)) {
+        transfer.context = browser->GetHost()->GetRequestContext();
+        transfer.completed =
+            aven::windows::CompletedDownload{key->first,
+                                             directory.substr(1, 36),
+                                             CefString(&url.origin).ToString(),
+                                             mime,
+                                             *target,
+                                             time.GetDoubleT(),
+                                             0,
+                                             -1};
+      }
+    }
+    downloads_.emplace(*key, std::move(transfer));
     UpdateDownloads(key->first);
     if (target)
       callback->Continue(target->wstring(), false);
@@ -540,6 +563,20 @@ class BrowserShell : public CefClient,
         reason == CEF_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED ||
         reason == CEF_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED;
     const bool running = state == AVEN_DOWNLOAD_RUNNING && !blocked;
+    if (!running && transfer.completed) {
+      auto completed = std::exchange(transfer.completed, std::nullopt);
+      const auto context = std::exchange(transfer.context, nullptr);
+      if (state == AVEN_DOWNLOAD_COMPLETE && !blocked && download_repository_ &&
+          !transfer.detached &&
+          browser->GetIdentifier() == transfer.browser_id && context &&
+          context->IsSame(browser->GetHost()->GetRequestContext()) &&
+          Find(browser) && !BorrowedBrowserOwner(browser) &&
+          item->GetFullPath().ToWString() == completed->path.native()) {
+        completed->received = item->GetReceivedBytes();
+        completed->total = item->GetTotalBytes();
+        download_repository_->Capture(std::move(*completed));
+      }
+    }
     if (download_records_.Update({transfer.id,
                                   key->first,
                                   {},
@@ -1278,6 +1315,8 @@ class BrowserShell : public CefClient,
       if (transfer.browser_id != closed_browser_id)
         continue;
       transfer.callback = nullptr;
+      transfer.completed.reset();
+      transfer.context = nullptr;
       transfer.detached = true;
     }
     UpdateDownloads(tab->identity.profile);
@@ -3425,6 +3464,8 @@ class BrowserShell : public CefClient,
     int browser_id;
     CefRefPtr<CefDownloadItemCallback> callback;
     bool detached = false;
+    CefRefPtr<CefRequestContext> context;
+    std::optional<aven::windows::CompletedDownload> completed;
   };
 
   std::optional<DownloadKey> DownloadIdentity(CefRefPtr<CefBrowser> browser,
@@ -4363,6 +4404,7 @@ class BrowserShell : public CefClient,
   std::filesystem::path data_root_;
   ProfileContexts profiles_;
   aven::desktop::Downloads download_records_;
+  std::unique_ptr<aven::windows::DownloadRepositoryWorker> download_repository_;
   std::map<DownloadKey, NativeDownload> downloads_;
   std::string download_profile_;
   uint64_t next_download_id_ = 0;

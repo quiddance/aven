@@ -12,6 +12,8 @@ param(
     [switch]$FindOnly,
     [switch]$ShortcutsOnly,
     [switch]$DownloadsOnly,
+    [string]$DownloadCaptureProbe,
+    [switch]$TestAbsentDownloadRepository,
     [switch]$SplitOnly,
     [switch]$OverlayMotionOnly,
     [switch]$SplitCommandOnly,
@@ -65,6 +67,8 @@ $report = [ordered]@{
     navigation_shortcuts_enabled = $TestNavigationShortcuts.IsPresent -or $ShortcutsOnly.IsPresent
     find_enabled = $FindOnly.IsPresent
     downloads_enabled = $DownloadsOnly.IsPresent
+    durable_downloads_enabled = [bool]$DownloadCaptureProbe
+    absent_download_repository = $TestAbsentDownloadRepository.IsPresent
     split_enabled = $SplitOnly.IsPresent
     overlay_motion_diagnostic = $OverlayMotionOnly.IsPresent
     split_command_enabled = $SplitCommandOnly.IsPresent
@@ -496,7 +500,7 @@ public sealed class AvenTestDesktop : IDisposable {
                             stream.Write(redirect, 0, redirect.Length);
                             continue;
                         }
-                        if (path == "/download-finished" || path == "/download-slow") {
+                        if (path == "/download-finished" || path == "/download-work" || path == "/download-slow") {
                             bool slow = path == "/download-slow";
                             byte[] payload = slow ? new byte[32768] : Encoding.UTF8.GetBytes("Aven downloads fixture\n");
                             int chunks = slow ? 384 : 1;
@@ -602,8 +606,9 @@ public sealed class AvenTestDesktop : IDisposable {
                                 "if (seed) { localStorage.setItem('fixture-marker', seed);" +
                                 "document.cookie = 'fixture-marker=' + seed + '; Max-Age=86400; Path=/'; }</script>";
                         }
-                        if (path == "/downloads") {
-                            html += "<p><a href='/download-finished'>Download fixture</a></p>" +
+                        if (path == "/downloads" || path == "/downloads-work") {
+                            string attachment = path == "/downloads" ? "/download-finished" : "/download-work";
+                            html += "<p><a href='" + attachment + "'>Download fixture</a></p>" +
                                 "<p><a href='/download-slow'>Download slow fixture</a></p>" +
                                 "<script>const draft = document.querySelector('input');" +
                                 "draft.addEventListener('input', () => fetch('/profile-state/download-draft/' + encodeURIComponent(draft.value)));" +
@@ -1128,7 +1133,32 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     $initialPath = if ($GlanceOnly) { '/glance-source' } elseif ($DownloadsOnly) { '/downloads' } elseif ($QuickViewOnly) { '/quick-source' } elseif ($KeyboardFocusOnly) { '/keyboard-focus' } elseif ($OverlayMotionOnly -or $SpaceEditorOnly) { '/overlay' } else { '/first' }
-    if ($GlanceOnly -and $GlanceWorkProfile) {
+    if ($DownloadCaptureProbe) {
+        if (!$DownloadsOnly) { throw 'The repository probe requires DownloadsOnly.' }
+        $DownloadCaptureProbe = (Resolve-Path -LiteralPath $DownloadCaptureProbe).Path
+        $personal = 'D1000000-0000-0000-0000-000000000001'
+        $work = 'D1000000-0000-0000-0000-000000000002'
+        $personalSpace = 'D1000000-0000-0000-0000-000000000003'
+        $workSpace = 'D1000000-0000-0000-0000-000000000004'
+        $personalTab = 'D1000000-0000-0000-0000-000000000005'
+        $workTab = 'D1000000-0000-0000-0000-000000000006'
+        $seed = @{
+            version = 1
+            profiles = @(@{ id = $personal; name = 'Personal' }, @{ id = $work; name = 'Work' })
+            spaces = @(
+                @{ id = $personalSpace; name = 'Personal'; symbol = 'house.fill'; profileID = $personal
+                   selectedTabID = $personalTab
+                   tabs = @(@{ id = $personalTab; url = "$origin/downloads"; title = 'First fixture'; pinned = $false }) },
+                @{ id = $workSpace; name = 'Work'; symbol = 'briefcase.fill'; profileID = $work
+                   selectedTabID = $workTab
+                   tabs = @(@{ id = $workTab; url = "$origin/downloads-work"; title = 'First fixture'; pinned = $false }) })
+            selectedSpaceID = $personalSpace
+        }
+        New-Item -ItemType Directory -Path $profile | Out-Null
+        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+            [Text.UTF8Encoding]::new($false))
+        $process = Start-WorkspaceBrowser @()
+    } elseif ($GlanceOnly -and $GlanceWorkProfile) {
         $personal = 'C1000000-0000-0000-0000-000000000001'
         $work = 'C1000000-0000-0000-0000-000000000002'
         $workSpace = 'C1000000-0000-0000-0000-000000000003'
@@ -1281,7 +1311,7 @@ public sealed class AvenTestDesktop : IDisposable {
     } else { Wait-BrowserWindow $process 'Aven window' }
     $hwnd = if ($WebsiteProfileSettingsOnly -or ($SettingsOnly -and $SettingsAutomationOnly) -or ($ArchiveOnly -and $ArchiveAutomationOnly)) {
         [IntPtr]$window.Current.NativeWindowHandle
-    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly -or $PrimaryPlacementOnly -or $KeyboardFocusOnly -or $OrdinaryReorderOnly) {
+    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly -or $PrimaryPlacementOnly -or $KeyboardFocusOnly -or $OrdinaryReorderOnly -or $DownloadCaptureProbe -or $TestAbsentDownloadRepository) {
         $handle = [IntPtr]$window.Current.NativeWindowHandle
         Wait-For 'natural foreground ownership by the exact disposable Aven window' {
             [AvenTestDesktop]::OwnsExactForeground($handle, $process.Id)
@@ -3583,8 +3613,136 @@ public sealed class AvenTestDesktop : IDisposable {
         $report.checks.Add('The WinUI actions paused, resumed and cancelled a real Chromium transfer, and Chromium never committed the cancelled destination.')
 
         Press '{ESC}'
+        if ($DownloadCaptureProbe) {
+            $database = Join-Path $profile 'DownloadIndex\AvenDownloads.sqlite'
+            function Capture-Rows([string]$ProfileID) {
+                $rows = & $DownloadCaptureProbe list $database $ProfileID
+                if ($LASTEXITCODE) { throw "Repository visitor returned $LASTEXITCODE." }
+                $rows
+            }
+            function Check-CompletedFile([string]$ProfileID, [string]$Path, [string]$Expected) {
+                $observed = (& $DownloadCaptureProbe check $database $ProfileID $Path) -join ''
+                if ($LASTEXITCODE -or $observed -cne $Expected) {
+                    throw "Completed file check returned $observed instead of $Expected."
+                }
+            }
+            $personalPath = $file.FullName
+            $personalGuid = $file.Directory.Name.Trim('{}').ToUpperInvariant()
+            $personalLine = "$personal $personalGuid 127.0.0.1 $($file.Length) 1"
+            Wait-For 'exact Personal completion in the private local repository' {
+                (Test-Path -LiteralPath $database) -and (@(Capture-Rows $personal) -join '') -ceq $personalLine
+            } | Out-Null
+            if (@(Capture-Rows $work).Count) { throw 'Personal completion leaked into Work.' }
+            Check-CompletedFile $personal $personalPath 'state=0 status=0 reveal=1'
+            $report.checks.Add('One real Personal completion was recorded under its original GUID, profile and native file identity.')
+
+            Invoke-Button 'Space Work'
+            Wait-For 'Work page and actual profile selection' {
+                (Read-Workspace).selectedSpaceID -ceq $workSpace -and $fixture.RequestCount('/downloads-work') -eq 1
+            } | Out-Null
+            $locked = Join-Path $profile 'test-writer-ready'
+            $release = Join-Path $profile 'test-writer-release'
+            $writer = Start-Process -FilePath $DownloadCaptureProbe -ArgumentList @('lock', ('"' + $database + '"'),
+                ('"' + $locked + '"'), ('"' + $release + '"')) -WindowStyle Hidden -PassThru
+            try {
+                Wait-For 'an exact SQLite writer lock in the fixture' { Test-Path -LiteralPath $locked } | Out-Null
+                Open-DownloadLink 'Download fixture' '/download-work'
+                $workFile = Wait-For 'a second Unicode attachment in a new private directory' {
+                    Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Filter $name -File -Recurse |
+                        Where-Object FullName -cne $personalPath
+                }
+                Click-Element (Wait-For 'Work Downloads footer control' {
+                    Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::Button)
+                })
+                Wait-For 'Chromium completed while SQLite writer holds its lock' { Find-AvenElement 'Completed' } | Out-Null
+                if ($writer.HasExited -or [IO.File]::ReadAllText($workFile.FullName) -cne "Aven downloads fixture`n") {
+                    throw 'The writer lock altered the live completion or file.'
+                }
+                Wait-For 'the repository worker holds the completed file while the database is locked' {
+                    try {
+                        $writable = [IO.File]::Open($workFile.FullName, [IO.FileMode]::Open,
+                            [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+                        $writable.Dispose()
+                        $false
+                    } catch {
+                        if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32) { throw }
+                        $true
+                    }
+                } | Out-Null
+                # The SQLite worker times out its first write at 2 seconds, then retries once.
+                Start-Sleep -Milliseconds 2250
+            } finally {
+                [IO.File]::WriteAllText($release, 'release')
+                if (!$writer.WaitForExit(3000)) { $writer.Kill() }
+            }
+            if ($writer.ExitCode -ne 0) { throw 'The fixture writer exited without releasing its lock.' }
+            $workPath = $workFile.FullName
+            $workGuid = $workFile.Directory.Name.Trim('{}').ToUpperInvariant()
+            $workLine = "$work $workGuid 127.0.0.1 $($workFile.Length) 1"
+            Wait-For 'one Work record with the original GUID after writer release' {
+                (@(Capture-Rows $work) -join '') -ceq $workLine
+            } | Out-Null
+            if ($personalGuid -ceq $workGuid -or (@(Capture-Rows $personal) -join '') -cne $personalLine) {
+                throw 'The retry modified the previous row or reused a profile destination.'
+            }
+            $report.checks.Add('A second regular profile retained its original completed file during a SQLite writer lock and recorded exactly one row after release.')
+            Press '{ESC}'
+            Request-WindowClose
+            Wait-ForExit 'the durable capture run'
+
+            $process = Start-WorkspaceBrowser @()
+            $window = Wait-BrowserWindow $process 'Aven window after durable capture'
+            $hwnd = [IntPtr]$window.Current.NativeWindowHandle
+            Wait-For 'relaunched Work page and exact native ownership before close' {
+                [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -and
+                    (Read-Workspace).selectedSpaceID -ceq $workSpace -and
+                    (Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit))
+            } | Out-Null
+            if ((@(Capture-Rows $work) -join '') -cne $workLine -or
+                (@(Capture-Rows $personal) -join '') -cne $personalLine) {
+                throw 'The exact committed completions did not survive process reopen.'
+            }
+            Request-WindowClose
+            Wait-ForExit 'the relaunched durable capture run'
+            $report.checks.Add('The same regular-profile rows survived a clean browser process reopen and shutdown.')
+
+            Check-CompletedFile $work $workPath 'state=0 status=0 reveal=1'
+            Check-CompletedFile $personal $workPath 'state=0 status=1 reveal=0'
+            $exclusive = [IO.File]::Open($workPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+            try { Check-CompletedFile $work $workPath 'state=3 status=0 reveal=0' } finally { $exclusive.Dispose() }
+            Check-CompletedFile $work $workPath 'state=0 status=0 reveal=1'
+            $directory = Split-Path -Parent $workPath
+            $original = "$directory-original"
+            [IO.Directory]::Move($directory, $original)
+            try {
+                New-Item -ItemType Junction -Path $directory -Target $original | Out-Null
+                try { Check-CompletedFile $work $workPath 'state=2 status=0 reveal=0' }
+                finally { [IO.Directory]::Delete($directory) }
+            } finally { [IO.Directory]::Move($original, $directory) }
+            Check-CompletedFile $work $workPath 'state=0 status=0 reveal=1'
+            [IO.File]::Move($workPath, "$workPath.original")
+            [IO.File]::Copy("$workPath.original", $workPath)
+            Check-CompletedFile $work $workPath 'state=0 status=0 reveal=0'
+            [IO.File]::Move($personalPath, "$personalPath.original")
+            Check-CompletedFile $personal $personalPath 'state=1 status=0 reveal=0'
+            if (@(Capture-Rows $work).Count -or @(Capture-Rows $personal).Count -or
+                [IO.File]::ReadAllText("$workPath.original") -cne "Aven downloads fixture`n" -or
+                [IO.File]::ReadAllText("$personalPath.original") -cne "Aven downloads fixture`n") {
+                throw 'File reconciliation lost the original bytes or accepted a stale path.'
+            }
+            $report.checks.Add('Native file validation denied a different profile, a temporary share denial, a junction, an equal-byte replacement and a missing file. The original bytes remained intact.')
+            $report.status = 'passed'
+            $exitCode = 0
+            exit 0
+        }
         Request-WindowClose
         Wait-ForExit 'the Downloads run'
+        if ($TestAbsentDownloadRepository) {
+            if (Test-Path -LiteralPath (Join-Path $profile 'DownloadIndex')) {
+                throw 'The absent addon created durable downloads state.'
+            }
+            $report.checks.Add('The exact executable retained the live Downloads workflow without an addon or a durable directory.')
+        }
         $report.status = 'passed'
         $exitCode = 0
         exit 0
@@ -4478,6 +4636,7 @@ public sealed class AvenTestDesktop : IDisposable {
     }
     if ($fixture -and $DownloadsOnly) {
         $report.download_finished_requests = $fixture.RequestCount('/download-finished')
+        $report.download_work_requests = $fixture.RequestCount('/download-work')
         $report.download_slow_requests = $fixture.RequestCount('/download-slow')
         $report.download_fixture_last_focus = $fixture.StorageMarker('download-focus')
         $report.download_files = @(Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Force -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
