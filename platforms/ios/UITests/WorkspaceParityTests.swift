@@ -749,7 +749,18 @@ final class WorkspaceParityTests: XCTestCase {
 
     @MainActor
     func testInvalidDropOverWebPageKeepsSelectionFormAndBack() throws {
-        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires a docked sidebar") }
+        try verifyInvalidDropOverWebPage()
+    }
+
+    @MainActor
+    func testCompactIPadInvalidDropOverWebPageKeepsSelectionFormAndBack() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires an iPad window.")
+        guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }
+        try verifyInvalidDropOverWebPage(resizeIPad: true)
+    }
+
+    @MainActor
+    private func verifyInvalidDropOverWebPage(resizeIPad: Bool = false) throws {
         var seed = Workspace()
         let anchor = try transferTab("Anchor", stage: "start")
         let live = try transferTab("Drag", stage: "write")
@@ -757,31 +768,74 @@ final class WorkspaceParityTests: XCTestCase {
         seed.spaces[0].selectedTabID = live.id
         let app = launch(seed)
         let text = "Keep this form after the drop"
+        if resizeIPad { resizeIPadWindow(app) }
         let instance = openLiveNote("Drag", text: text, in: app)
         showSidebar(app)
-        guard !app.buttons["Close Sidebar"].isHittable else { throw XCTSkip("Requires a regular-width window") }
+        let compact = app.buttons["Close Sidebar"].isHittable
+        if resizeIPad { XCTAssertTrue(compact) }
         let first = app.buttons["Anchor Start"]
         let selected = app.buttons["Drag Note"]
         let page = app.webViews.firstMatch
         XCTAssertTrue(first.isHittable)
         XCTAssertTrue(selected.isSelected)
         XCTAssertLessThan(first.frame.midY, selected.frame.midY)
-        XCTAssertGreaterThan(page.frame.minX, selected.frame.maxX)
-
-        dragWorkspaceRow("Drag Note", to: page, y: 0.65, in: app)
-        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
-        XCTAssertTrue(selected.isSelected)
-        XCTAssertLessThan(first.frame.midY, selected.frame.midY)
+        if compact {
+            let grip = app.images["Drag Drag Note"]
+            let window = app.windows.firstMatch
+            let exposedPage = CGVector(dx: 0.94, dy: 0.65)
+            XCTAssertTrue(grip.isHittable)
+            XCTAssertLessThan(grip.frame.maxX, window.frame.minX + window.frame.width * exposedPage.dx)
+            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screenshot.name = "Compact drawer before invalid drop, browser window \(window.frame)"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.8, thenDragTo: window.coordinate(withNormalizedOffset: exposedPage),
+                withVelocity: .slow, thenHoldForDuration: 0.5)
+        } else {
+            XCTAssertGreaterThan(page.frame.minX, selected.frame.maxX)
+            dragWorkspaceRow("Drag Note", to: page, y: 0.65, in: app)
+        }
+        closeDrawer(app)
         XCTAssertFalse(app.alerts.firstMatch.exists)
         verifyLiveNote("Drag", original: instance, text: text, in: app)
 
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertLessThan(first.frame.midY, selected.frame.midY)
         dragWorkspaceRow("Drag Note", to: first, y: 0.2, in: app)
         XCTAssertTrue(waitUntil { selected.frame.midY < first.frame.midY })
         XCTAssertTrue(selected.isSelected)
+        closeDrawer(app)
         verifyLiveNote("Drag", original: instance, text: text, in: app)
         tap("Back", in: app)
         XCTAssertTrue(page.staticTexts["Drag Start"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["Forward"].isEnabled)
+        tap("Forward", in: app)
+        XCTAssertTrue(page.staticTexts["Drag Note"].waitForExistence(timeout: 8))
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launch()
+        XCTAssertTrue(page.staticTexts["Drag Note"].waitForExistence(timeout: 8))
+        showSidebar(app)
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertLessThan(selected.frame.midY, first.frame.midY)
+    }
+
+    @MainActor
+    private func resizeIPadWindow(_ app: XCUIApplication) {
+        let address = app.buttons["browser-address"]
+        let before = app.frame
+        guard address.frame.midY < before.midY else { return }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 1 - 12 / before.width, dy: 1 - 12 / before.height))
+            .press(
+                forDuration: 0.3,
+                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.70)),
+                withVelocity: .slow, thenHoldForDuration: 0.5)
+        XCTAssertLessThan(app.frame.width, before.width - 150)
+        XCTAssertGreaterThan(address.frame.midY, app.frame.midY)
     }
 
     @MainActor
@@ -1383,7 +1437,21 @@ final class WorkspaceParityTests: XCTestCase {
 
     @MainActor
     func testSpaceManagerReordersAndDeletesSelectedSpace() {
+        verifySpaceManagerReordersAndDeletesSelectedSpace(in: launch())
+    }
+
+    @MainActor
+    func testCompactIPadSpaceManagerReordersAndDeletesSelectedSpace() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires an iPad window.")
+        guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }
         let app = launch()
+        XCTAssertTrue(app.buttons["browser-address"].waitForExistence(timeout: 8))
+        resizeIPadWindow(app)
+        verifySpaceManagerReordersAndDeletesSelectedSpace(in: app)
+    }
+
+    @MainActor
+    private func verifySpaceManagerReordersAndDeletesSelectedSpace(in app: XCUIApplication) {
         showSidebar(app)
         tap("Spaces", in: app)
         tap("New Space", in: app)
@@ -1391,12 +1459,22 @@ final class WorkspaceParityTests: XCTestCase {
         showSidebar(app)
         tap("Spaces", in: app)
         tap("Manage Spaces", in: app)
-        let move = app.buttons["Move Studio Left"]
-        XCTAssertTrue(move.waitForExistence(timeout: 5))
-        if !move.isHittable { app.swipeLeft() }
-        XCTAssertTrue(move.isEnabled)
-        move.tap()
-        XCTAssertTrue(waitUntil { !move.isEnabled })
+        let left = app.buttons["Move Studio Left"]
+        let right = app.buttons["Move Studio Right"]
+        let columns = app.scrollViews.containing(.other, identifier: "Studio Space").firstMatch
+        XCTAssertTrue(left.waitForExistence(timeout: 5))
+        XCTAssertTrue(columns.exists)
+        for _ in 0..<3 where !left.isHittable { columns.swipeLeft(velocity: .slow) }
+        XCTAssertFalse(right.isEnabled)
+        XCTAssertTrue(left.isEnabled)
+        left.tap()
+        XCTAssertTrue(waitUntil { !left.isEnabled })
+        for _ in 0..<3 where !right.isHittable { columns.swipeRight(velocity: .slow) }
+        right.tap()
+        XCTAssertTrue(waitUntil { !right.isEnabled })
+        for _ in 0..<3 where !left.isHittable { columns.swipeLeft(velocity: .slow) }
+        left.tap()
+        XCTAssertTrue(waitUntil { !left.isEnabled })
         tap("Done", in: app)
 
         showSidebar(app)
@@ -1487,21 +1565,25 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
-    func testPrivateDrawerOnlyOffersSessionLocalTabPlacement() throws {
+    func testPrivateSidebarOnlyOffersSessionLocalTabPlacement() throws {
         var seed = Workspace()
-        let regular = try transferTab("Regular", stage: "start")
+        let regular = try transferTab("Regular", stage: "write")
         seed.spaces[0].tabs = [regular]
         seed.spaces[0].selectedTabID = regular.id
         seed.spaces.append(AvenSpace(name: "Studio", profileID: seed.profiles[0].id))
         let app = launch(seed)
-        XCTAssertTrue(app.webViews.staticTexts["Regular Start"].waitForExistence(timeout: 30))
+        let text = "Keep this regular form outside Private Browsing"
+        let instance = openLiveNote("Regular", text: text, in: app)
         showSidebar(app)
         let close = app.buttons["Close Sidebar"]
-        guard close.exists else { throw XCTSkip("A compact sidebar is required") }
+        let compact = close.isHittable
         let pinHint = app.staticTexts["Drag tabs here to pin"]
         XCTAssertTrue(pinHint.isHittable)
         XCTAssertTrue(app.buttons["Space Settings"].isHittable)
         XCTAssertTrue(app.buttons["Spaces"].isHittable)
+        let studio = app.buttons["Space Studio"]
+        XCTAssertTrue(studio.isHittable)
+        let regularDestination = studio.frame
         closeDrawer(app)
 
         tap("Page Actions", in: app)
@@ -1509,14 +1591,16 @@ final class WorkspaceParityTests: XCTestCase {
         open("first.html", app: app)
         tap("Page Actions", in: app)
         open("second.html", app: app, from: app.buttons["page-actions-new-tab"])
-        tap("Sidebar", in: app)
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        if compact {
+            tap("Sidebar", in: app)
+            XCTAssertTrue(close.waitForExistence(timeout: 5))
+        }
         let first = app.buttons["First page"]
         let second = app.buttons["Second page"]
         XCTAssertTrue(first.isHittable)
         XCTAssertTrue(second.isSelected)
-        for title in ["Spaces", "Space Settings", "Space Personal", "Space Studio", "Regular Start"] {
-            XCTAssertFalse(app.buttons[title].exists, "Private drawer exposed \(title)")
+        for title in ["Spaces", "Space Settings", "Space Personal", "Space Studio", "Regular Note"] {
+            XCTAssertFalse(app.buttons[title].exists, "Private sidebar exposed \(title)")
         }
 
         XCTAssertLessThan(first.frame.midY, second.frame.midY)
@@ -1529,25 +1613,48 @@ final class WorkspaceParityTests: XCTestCase {
         ] {
             XCTAssertFalse(app.buttons[title].exists, "Private tab menu exposed \(title)")
         }
-        earlier.tap()
+        if compact {
+            earlier.tap()
+        } else {
+            let window = app.frame
+            let formerSpace = CGVector(
+                dx: (regularDestination.midX - window.minX) / window.width,
+                dy: (regularDestination.midY - window.minY) / window.height)
+            let grip = app.images["Drag Second page"]
+            app.webViews.staticTexts["Second page"].tap()
+            XCTAssertTrue(earlier.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(grip.isHittable)
+            grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.8, thenDragTo: app.coordinate(withNormalizedOffset: formerSpace),
+                withVelocity: .slow, thenHoldForDuration: 0.5)
+            XCTAssertTrue(second.isSelected)
+            XCTAssertLessThan(first.frame.midY, second.frame.midY)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            dragWorkspaceRow("Second page", to: first, y: 0.2, in: app)
+        }
         XCTAssertTrue(waitUntil { second.frame.midY < first.frame.midY })
         XCTAssertTrue(second.isSelected)
-        let privateDrawer = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        privateDrawer.name = "Private compact drawer after session-local reorder"
-        privateDrawer.lifetime = .keepAlways
-        add(privateDrawer)
+        let privateSidebar = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        privateSidebar.name = "Private sidebar after session-local reorder"
+        privateSidebar.lifetime = .keepAlways
+        add(privateSidebar)
         XCTAssertFalse(pinHint.exists, "Private Browsing offers a pin destination that cannot accept the tab")
         closeDrawer(app)
         XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 5))
 
         tap("Page Actions", in: app)
         tap("Exit Private Browsing", in: app)
-        XCTAssertTrue(app.webViews.staticTexts["Regular Start"].waitForExistence(timeout: 8))
+        verifyLiveNote("Regular", original: instance, text: text, in: app)
         showSidebar(app)
-        XCTAssertTrue(app.buttons["Regular Start"].isSelected)
+        XCTAssertTrue(app.buttons["Regular Note"].isSelected)
         XCTAssertFalse(first.exists)
         XCTAssertFalse(second.exists)
         XCTAssertTrue(pinHint.isHittable)
+        XCTAssertTrue(studio.isHittable)
+        studio.tap()
+        XCTAssertTrue(studio.isSelected)
+        XCTAssertFalse(first.exists)
+        XCTAssertFalse(second.exists)
     }
 
     @MainActor
@@ -1585,7 +1692,9 @@ final class WorkspaceParityTests: XCTestCase {
         XCTAssertFalse(personalLeft.isEnabled)
         XCTAssertTrue(app.buttons["Move Personal Right"].isEnabled)
         let removedRight = app.buttons["Move Retire Right"]
-        for _ in 0..<3 where !removedRight.isHittable { app.swipeLeft() }
+        let columns = app.scrollViews.containing(.other, identifier: "Retire Space").firstMatch
+        XCTAssertTrue(columns.exists)
+        for _ in 0..<3 where !removedRight.isHittable { columns.swipeLeft(velocity: .slow) }
         XCTAssertTrue(removedRight.waitForExistence(timeout: 5))
         XCTAssertFalse(removedRight.isEnabled)
         XCTAssertTrue(app.buttons["Move Retire Left"].isEnabled)
