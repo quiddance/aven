@@ -187,6 +187,21 @@ The three reviewers independently scored the explicit iPad toolbar keyboard mode
 
 Untouched-page entry and interior-caret return passed with zero skips on docked iPadOS 17.0, docked iPadOS 26.5, and the integrated compact iPadOS 26.5 build. Both mobile builds passed. The shared shortcut change passed all 328 Swift tests with the local SQLite and WebKit fixtures, and all 95 signed Mac smoke checks on Chromium 158.0.8127.18. The later cold-entry change is iPad-only. The UI reviewer scored Magic Keyboard readiness 7.3/10. The default shortcut trial stopped at its Command delivery control. Native menu entry, keyboard-only activation from the page, Return and Escape, standard Tab traversal into browser controls, Full Keyboard Access, spoken focus, and physical keyboard and trackpad remain open. Production multiwindow, durable Back and Forward and signed mobile handoff remain open. [Keyboard and workspace ledger](apple-workspace-acceptance.md) · [Native toolbar cases](../platforms/ios/UITests/MobileToolbarKeyboardUITests.swift) · [Shortcut reference](../docs/SHORTCUTS.md)
 
+
+### Whole-app review of `0810274`
+
+Three reviewers evaluated the same product. The regular mobile scene reads its selected Space, tab, and split pane through the app-owned primary selection. Its workspace format and sole writer stay the same. Independent projections passed model tests, and native browser-view replacement on iPadOS 17.0 and 26.5 preserved the selected Space, live form, cookie, and Back and Forward. Native host tests delayed a real WebKit snapshot and sent a retained shortcut from the prior host. Both stayed out of the new host. These tests exercised one native scene. A second regular scene still needs its own command and presentation context, link routing, and restoration before production can enable it.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Raw /10 | Gated /10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.72 | 1.97 | 1.89 | 1.96 | 9.54 | 9.50 |
+| UI | 3.74 | 1.97 | 1.93 | 1.95 | 9.59 | 9.50 |
+| Verification | 3.78 | 1.98 | 1.94 | 1.87 | 9.57 | 9.50 |
+
+Both integrated mobile builds passed. The final iOS 17.0 phone passed drawer reattachment and first-run link delivery. The integrated compact iPadOS 26.5 passed exact-caret toolbar return and folder refusal, retry, and relaunch. Its predecessor with the same selection and folder changes passed compact two-pane regroup with both forms. The hosted proofs, repeated drawer cycle, scrolling, and compact caret passed on iPadOS 26.5. On iPadOS 17.0 the first normal keyboard test missed a trailing Space, and an unchanged-binary rerun passed. The cause remains unconfirmed. All 329 Swift tests and all 95 signed Mac Chromium 158.0.8127.18 checks passed. Magic Keyboard readiness stayed at 7.3/10. Production multiwindow, durable Back and Forward, hardware keyboard and trackpad, Full Keyboard Access, spoken focus, and signed mobile handoff remain open. [Acceptance ledger](apple-workspace-acceptance.md) · [Mobile lifecycle tests](../platforms/ios/UITests/BrowserTests.swift) · [Selection model tests](../Tests/AvenCoreTests/BrowserSessionTests.swift)
+
+Follow-up native promotion checks kept the same product code. iPadOS 17.0 promoted a live Glance into the main browser with its typed draft and Back and Forward. iPadOS 26.5 promoted a Quick View after confirming its original source remained live. Each case passed. The Quick View automation encountered repeated system idle waits. The earlier council scoring did not count either follow-up. [Native auxiliary browsing cases](../platforms/ios/UITests/AuxiliaryBrowsingUITests.swift)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
