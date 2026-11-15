@@ -26,7 +26,7 @@ Simulators are identified by their guest iOS or iPadOS version. Forwarded keys, 
 | W5.1 | Create, rename, edit the icon and collapse or expand a folder. The icon and disclosure belong to the named folder. | Pending | Pass 26. On 17, the native case reached folder name, emoji and disclosure checks before its later removal assertion. | Pass 26 | Pending | Workspace folder and current parity receipts |
 | W5.2 | Move a pin in, within and out of a folder. Removing the folder keeps its children as pins through restart. | Pending | Pass 17 and 26 | Pass 26 | Pending | Workspace placement and folder search/relaunch cases |
 | W5.3 | Group a tab with a loose pin. Cancel keeps its original placement and leaves no empty folder. | Pending | Pass 26 | Pass 26 | Pending | Loose-pin grouping case |
-| W5.4 | Open an accessible search for children of a collapsed folder, show an empty result and select the matching child without unloading it. | Pending | Pass 17 and 26 | Pass 26 | Pass 26 | Native search, unchanged collapse state, and retained forms in both live pages |
+| W5.4 | Open an accessible search for children of a collapsed folder, show an empty result and select the matching child without unloading it. | Pending | Pass 17 and 26 | Pass 17 and 26 | Pass 26 | Native search, unchanged collapse state, and retained forms in both live pages. The updated test also drops a pin into the collapsed folder. |
 | W5.5 | Edit a pin’s saved address while retaining the current live page, form and Back. Invalid input and Cancel leave the saved address alone. | Pending | Pass 17 and 26 | Pass 17 and 26 | Pending | Pinned address checks |
 | W5.6 | Reset a loaded pin after confirmation. Cancel or failed save retains the live page. An unloaded pin can be archived. | Pending | Pass 17 and 26 | Pass 17 and 26 | Pending | Pin reset and removal lifecycle |
 | W5.7 | A website requesting close leaves its pin visible and unselected. | Pending | Pass 17 | Pass 17 and 26 | Pending | WebKit close callback |
@@ -53,7 +53,7 @@ Source cases and saved evidence descriptions are in the [workspace tests](../pla
 
 ## iPad keyboard and trackpad
 
-The Mac defaults and supported mobile bindings are described in [Aven keyboard shortcuts](../docs/SHORTCUTS.md). Physical accessory checks stay open until run on an actual iPad. WebKit first-responder, native sheet, and menu cases have separate evidence.
+The Mac defaults and supported mobile bindings are described in [Aven keyboard shortcuts](../docs/SHORTCUTS.md). Magic Keyboard is a required iPad input method. Run physical checks without touch at both regular and compact widths, with standard keyboard navigation first and Full Keyboard Access checked separately. Test the keyboard and trackpad together on a live page. WebKit first-responder, native sheet, and menu cases have separate simulator evidence. [Apple external keyboard shortcuts](https://support.apple.com/en-gb/guide/ipad/ipaddf61a0c2/ipados) · [Apple Full Keyboard Access](https://support.apple.com/guide/ipad/control-ipad-with-an-external-keyboard-ipad5f765d6f/ipados)
 
 | ID | Observable result | Docked iPad | Compact iPad | Physical iPad |
 | --- | --- | --- | --- | --- |
@@ -71,12 +71,16 @@ The Mac defaults and supported mobile bindings are described in [Aven keyboard s
 | K3.1 | Tab, Shift-Tab, native selection, undo and composition stay available in live HTML controls. | Pass 26. Pass 17 for Tab and Shift-Tab. | Pending | Pending |
 | K3.2 | Normal keyboard focus can leave a page and reach an eligible browser control without touch. | Fail for the tested Tab path on 26. A temporary native target received keys from another native field. No target received a key after the page’s last field. | Pending | Pending |
 | K3.3 | Full Keyboard Access navigates and activates toolbar, sidebar and sheet controls with visible focus. | Pending. Blue web ring observed without a confirmed key-delivery control. | Pending | Pending |
+| K3.4 | Selection, undo and composition work in the address editor, Find, and a workspace name field. Browser commands leave editing keys with the active field. | Partial on 26. Command-A replaced the native Find query. | Pending | Pending |
+| K3.5 | Opening or dismissing the compact sidebar, switching panes, and resizing keep focus visible on an eligible control or return it to the live page. | Pending | Pending | Pending |
 | K4.1 | Escape closes native Find and the next key reaches the previous live web field. | Fail 17 and 26. The original field remains unfocused. | Pending | Pending |
 | K4.1a | Done closes native Find. If the original eligible editor stays active in the same document, the next key reaches its original caret. Changed pages, editors or modals retain control. | Pass 17 and 26 for native Done and focus-change cases | Pending | Pending |
 | K4.2 | Escape closes an idle Downloads sheet and resumes same-field typing. Search and Quick Look keep their own keys. | Pass 17 for idle return and search. Pass 26 for Quick Look precedence. | Pending | Pending |
 | K4.3 | Escape and other commands respect active Media, sharing and browser alerts; dismiss and resume the right context. | Pass 26 for tested profile/private alert gating. Pending Media and Share. | Pending | Pending |
 | K5.1 | Manage a custom shortcut, close Settings and invoke it from a live page. Its old binding stops acting. | Pass 17. Native Settings persistence and collision verified on 26. | Pending | Pending |
 | K5.2 | Disabling a key keeps the native action. The native discovery display updates its glyph after customization. | Pass 26 for menu action with disabled key. Pending live glyph change. | Pending | Pending |
-| K6.1 | Use Magic Keyboard trackpad click, secondary click, scroll and drag with the same live browser session. | Pending | Pending | Pending |
+| K5.3 | Find Aven’s shortcuts through iPadOS discovery, including Command hold where provided and the native menu bar in windowed mode where available. The displayed bindings match Settings and work in their current context. | Pending | Pending | Pending |
+| K6.1 | Use the Magic Keyboard trackpad to click browser controls and website links, open the appropriate menu by secondary click, and scroll the live page. | Pending | Pending | Pending |
+| K6.2 | Use the trackpad to reorder a tab or drop it into a folder, then type into the same live page without having to reload it. | Pending | Pending | Pending |
 
 The [keyboard receipts](apple-feature-parity.md#ipad-hardware-keyboard-and-magic-keyboard), [native menu test](../platforms/ios/UITests/MobileBrowserMenuUITests.swift), [shortcut settings test](../platforms/ios/UITests/MobileSettingsUITests.swift) and [WebKit input fixture](../platforms/ios/UITests/Fixtures/keyboard-focus.html) describe the evidence and input delivery limits.

@@ -850,8 +850,11 @@ final class WorkspaceParityTests: XCTestCase {
         index.pinned = true
         index.folderID = folder.id
         index.customTitle = "Index Pin"
+        var loose = try transferTab("Loose", stage: "start")
+        loose.pinned = true
+        loose.customTitle = "Loose Pin"
         let source = try transferTab("Source", stage: "write")
-        workspace.spaces[0].tabs = [archive, index, source]
+        workspace.spaces[0].tabs = [archive, index, loose, source]
         workspace.spaces[0].folders = [folder]
         workspace.spaces[0].selectedTabID = archive.id
         let app = launch(workspace)
@@ -866,10 +869,23 @@ final class WorkspaceParityTests: XCTestCase {
 
         showSidebar(app)
         let folderRow = app.buttons["Folder Research"]
+        XCTAssertTrue(folderRow.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(folderRow.frame.height, 44)
+        let chevron = folderRow.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5))
+        let title = folderRow.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        XCTAssertEqual(folderRow.value as? String, "Expanded")
+        chevron.tap()
+        XCTAssertTrue(app.buttons["Archive Pin"].waitForNonExistence(timeout: 8))
+        XCTAssertEqual(folderRow.value as? String, "Collapsed")
+        title.tap()
+        XCTAssertTrue(app.buttons["Archive Pin"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Index Pin"].exists)
+        XCTAssertEqual(folderRow.value as? String, "Expanded")
         tap("Folder Research", in: app)
         XCTAssertTrue(app.buttons["Archive Pin"].waitForNonExistence(timeout: 8))
         XCTAssertEqual(folderRow.value as? String, "Collapsed")
-        folderRow.press(forDuration: 0.9)
+        title.press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["Edit Folder"].firstMatch.waitForExistence(timeout: 5))
         tap("Search Folder", in: app)
         let search = app.textFields["Search Research"]
         XCTAssertTrue(search.waitForExistence(timeout: 8))
@@ -877,9 +893,10 @@ final class WorkspaceParityTests: XCTestCase {
         search.typeText(noResults)
         XCTAssertTrue(app.staticTexts["No matching tabs"].waitForExistence(timeout: 8))
         search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: noResults.count) + "Archive")
-        let result = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Archive Pin")).firstMatch
+        let results = app.collectionViews.cells.buttons
+        let result = results.matching(NSPredicate(format: "label BEGINSWITH %@", "Archive Pin")).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 8))
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Index Pin")).firstMatch.exists)
+        XCTAssertFalse(results.matching(NSPredicate(format: "label BEGINSWITH %@", "Index Pin")).firstMatch.exists)
         result.tap()
         verifyLiveNote("Archive", original: archiveDocument, text: archivedText, in: app)
 
@@ -888,6 +905,16 @@ final class WorkspaceParityTests: XCTestCase {
         tap("Source Note", in: app)
         closeDrawer(app)
         verifyLiveNote("Source", original: sourceDocument, text: sourceText, in: app)
+
+        showSidebar(app)
+        let loosePin = app.buttons["Loose Pin"]
+        dragWorkspaceRow("Loose Pin", to: folderRow, y: 0.5, in: app)
+        XCTAssertTrue(loosePin.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(folderRow.value as? String, "Collapsed")
+        chevron.tap()
+        XCTAssertTrue(loosePin.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(loosePin.frame.minX, folderRow.frame.minX + 8)
+        XCTAssertEqual(folderRow.value as? String, "Expanded")
     }
 
     @MainActor

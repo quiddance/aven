@@ -244,24 +244,28 @@
         }
 
         private func folderRow(_ folder: AvenFolder) -> some View {
-            Button {
+            let title = "Folder \(folder.name)"
+            let state = folder.collapsed ? "Collapsed" : "Expanded"
+            let toggle = {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                     store.toggleFolder(folder.id, in: space.id)
                 }
-            } label: {
-                HStack(spacing: 10) {
-                    FolderIcon(icon: folder.icon, expanded: !folder.collapsed)
-                    Text(folder.name).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .rotationEffect(.degrees(folder.collapsed ? 0 : 90))
-                        .foregroundStyle(.secondary).accessibilityHidden(true)
-                }
-                .padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Folder \(folder.name)")
-            .accessibilityValue(folder.collapsed ? "Collapsed" : "Expanded")
+            return Group {
+                if #available(iOS 18, *) {
+                    Button(action: toggle) { folderLabel(folder) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(title)
+                        .accessibilityValue(state)
+                } else {
+                    ZStack {
+                        folderLabel(folder)
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
+                        LegacySidebarButton(title: title, value: state, action: toggle)
+                    }
+                }
+            }
             .contextMenu {
                 Button("Search Folder", systemImage: "magnifyingglass") { actions.searchFolder(folder, space.id) }
                 Button("Edit Folder", systemImage: "pencil") { actions.editFolder(folder, space.id) }
@@ -273,6 +277,18 @@
                 targetModifier { _, _ in
                     (.init(space: space.id, placement: .folder(folder.id)), nil)
                 })
+        }
+
+        private func folderLabel(_ folder: AvenFolder) -> some View {
+            HStack(spacing: 10) {
+                FolderIcon(icon: folder.icon, expanded: !folder.collapsed)
+                Text(folder.name).lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .rotationEffect(.degrees(folder.collapsed ? 0 : 90))
+                    .foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
         }
 
         private func tabRow(_ tab: AvenTab) -> some View {
@@ -294,9 +310,8 @@
                         tabSelectionLabel(tab)
                             .accessibilityHidden(true)
                             .allowsHitTesting(false)
-                        LegacyTabSelectionButton(
-                            tab: tab, selected: selected, displaysIcon: false,
-                            select: { actions.selectTab(tab.id) },
+                        LegacySidebarButton(
+                            title: tab.displayTitle, selected: selected, action: { actions.selectTab(tab.id) },
                             moveUp: tabMove(tab, by: -1), moveDown: tabMove(tab, by: 1)
                         )
                     }
@@ -342,9 +357,9 @@
                             if #available(iOS 18, *) {
                                 splitPane(tab, in: split)
                             } else {
-                                LegacyTabSelectionButton(
-                                    tab: tab, selected: space.selectedTabID == id, displaysIcon: true,
-                                    select: { actions.selectTab(id) },
+                                LegacySidebarButton(
+                                    title: tab.displayTitle, selected: space.selectedTabID == id, iconTab: tab,
+                                    action: { actions.selectTab(id) },
                                     moveUp: tabMove(self.tab(split.anchor), by: -1),
                                     moveDown: tabMove(self.tab(split.anchor), by: 1)
                                 )
@@ -554,16 +569,17 @@
         }
     }
 
-    private struct LegacyTabSelectionButton: UIViewRepresentable {
-        let tab: AvenTab
-        let selected: Bool
-        let displaysIcon: Bool
-        let select: () -> Void
-        let moveUp: (() -> Void)?
-        let moveDown: (() -> Void)?
+    private struct LegacySidebarButton: UIViewRepresentable {
+        let title: String
+        var value: String?
+        var selected = false
+        var iconTab: AvenTab?
+        let action: () -> Void
+        var moveUp: (() -> Void)?
+        var moveDown: (() -> Void)?
 
         final class Coordinator {
-            var select: (() -> Void)?
+            var action: (() -> Void)?
         }
 
         func makeCoordinator() -> Coordinator { Coordinator() }
@@ -571,15 +587,15 @@
         func makeUIView(context: Context) -> UIButton {
             let button = UIButton(type: .custom)
             let coordinator = context.coordinator
-            button.addAction(UIAction { [weak coordinator] _ in coordinator?.select?() }, for: .primaryActionTriggered)
+            button.addAction(UIAction { [weak coordinator] _ in coordinator?.action?() }, for: .primaryActionTriggered)
             button.layer.cornerRadius = 11
             button.isAccessibilityElement = true
             return button
         }
 
         func updateUIView(_ button: UIButton, context: Context) {
-            context.coordinator.select = select
-            if displaysIcon {
+            context.coordinator.action = action
+            if let tab = iconTab {
                 let favicon = tab.faviconData.flatMap { UIImage(data: $0) }?
                     .preparingThumbnail(of: CGSize(width: 24, height: 24))
                 let icon = favicon ?? UIImage(systemName: tab.pinned && !tab.isEssential ? "pin" : "globe")
@@ -590,7 +606,8 @@
                 button.accessibilityIdentifier = "sidebar-split-pane-\(tab.id.uuidString)"
                 button.backgroundColor = selected ? UIColor.label.withAlphaComponent(0.16) : .clear
             }
-            button.accessibilityLabel = tab.displayTitle
+            button.accessibilityLabel = title
+            button.accessibilityValue = value
             button.accessibilityTraits = selected ? [.button, .selected] : .button
             button.accessibilityCustomActions = [
                 moveUp.map { move in
