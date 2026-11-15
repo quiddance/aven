@@ -122,6 +122,7 @@ constexpr int kEssentialGap = 8;
 constexpr int kEssentialIconSize = 24;
 constexpr int kPinSectionHeaderHeight = 28;
 constexpr int kFolderTabIndent = 16;
+constexpr int kPinIconWidth = 30;
 constexpr int kFindWidth = 360;
 constexpr int kFindHeight = 44;
 constexpr int kFindInset = 12;
@@ -571,6 +572,7 @@ class Surface final : public views::View,
     base::WeakPtr<content::WebContents> page;
     raw_ptr<SidebarTabButton> select;
     raw_ptr<views::MdTextButton> close;
+    raw_ptr<views::MdTextButton> pin_return;
     std::optional<SidebarPinAction> pin_action = std::nullopt;
     std::optional<SidebarEntry::Kind> pin_placement = std::nullopt;
     std::string pin_action_space = {};
@@ -607,8 +609,18 @@ class Surface final : public views::View,
     TabMenuTarget target;
     raw_ptr<SidebarTabButton> select;
     raw_ptr<views::MdTextButton> close;
+    raw_ptr<views::MdTextButton> pin_return;
+    bool restore_pin_icon;
     raw_ptr<views::Textfield> field;
     std::u16string original_title;
+  };
+  struct TabPinReturnTarget {
+    base::WeakPtr<content::WebContents> page;
+    content::WeakDocumentPtr document;
+    std::string space_id;
+    SidebarEntry::Kind kind;
+    SidebarPinReturn action;
+    unsigned generation;
   };
   const SidebarRow* ReorderRow(content::WebContents* page) const;
   const SidebarRow* ReorderRowForView(const views::View* view) const;
@@ -629,6 +641,8 @@ class Surface final : public views::View,
                         TabDrop target,
                         bool focus_row);
   void CommitTabPin(TabMenuTarget target);
+  void QueueTabPinReturn(TabPinReturnTarget target);
+  void CommitTabPinReturn(TabPinReturnTarget target);
   bool MatchesTabRenameTarget(const TabMenuTarget& target) const;
   void BeginTabRename(TabMenuTarget target);
   void OnViewBlurred(views::View* view) override;
@@ -2094,8 +2108,34 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
         name += u", pane " + base::NumberToString16(index + 1) + u" of " +
                 base::NumberToString16(pages.size());
       }
-      const auto label =
-          pin && !entry->icon.empty() ? entry->icon + u"  " + title : title;
+      const bool editing =
+          tab_rename_ && tab_rename_->target.page.get() == page;
+      const bool show_pin_return =
+          pin && entry->pin_return.has_value() && !editing;
+      if (auto* pin_icon = segment.pin_return.get()) {
+        pin_icon->SetVisible(show_pin_return);
+        pin_icon->SetEnabled(show_pin_return);
+        pin_icon->GetViewAccessibility().SetIsIgnored(!show_pin_return);
+        if (show_pin_return) {
+          pin_icon->SetText(entry->icon.empty() ? u"↶" : entry->icon);
+          pin_icon->SetTooltipText(u"Back to pinned URL");
+          pin_icon->SetCallback(base::BindRepeating(
+              &Surface::QueueTabPinReturn, weak_factory_.GetWeakPtr(),
+              TabPinReturnTarget{
+                  segment.page,
+                  page->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
+                  sidebar.space_id, entry->kind, *entry->pin_return, 0}));
+          pin_icon->GetViewAccessibility().SetName(u"Back to pinned URL for " +
+                                                   name);
+        } else {
+          pin_icon->SetCallback(views::Button::PressedCallback());
+        }
+      }
+      auto label = title;
+      if (pin && entry->pin_away)
+        label = u"/  " + label;
+      if (pin && !show_pin_return && !entry->icon.empty())
+        label = entry->icon + u"  " + label;
       segment.select->SetText(label);
       segment.select->SetTooltipText(title);
       segment.select->GetViewAccessibility().SetName(name);
@@ -2524,6 +2564,38 @@ void Surface::SetSidebarStatus(const std::u16string& status) {
   InvalidateLayout();
 }
 
+void Surface::QueueTabPinReturn(TabPinReturnTarget target) {
+  target.generation = tab_context_menu_generation_;
+  // Loading can update the row and its leading button.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&Surface::CommitTabPinReturn,
+                                weak_factory_.GetWeakPtr(), std::move(target)));
+}
+
+void Surface::CommitTabPinReturn(TabPinReturnTarget target) {
+  auto* widget = GetWidget();
+  auto* page = target.page.get();
+  if (!widget || !widget->IsActive() || !sidebar_->IsDrawn() ||
+      HasModalOverlay() ||
+      (app_menu_runner_ && app_menu_runner_->IsRunning()) ||
+      (tab_reorder_menu_runner_ && tab_reorder_menu_runner_->IsRunning()) ||
+      target.generation != tab_context_menu_generation_ ||
+      target.space_id != sidebar_space_ || !page ||
+      target.document.AsRenderFrameHostIfValid() !=
+          page->GetPrimaryMainFrame()) {
+    return;
+  }
+  const auto row = std::ranges::find_if(tab_rows_, [&](const auto& row) {
+    const auto& segment = row.segments.front();
+    return row.anchor.get() == page && row.segments.size() == 1 &&
+           segment.pin_placement == target.kind && segment.pin_return &&
+           segment.pin_return->IsDrawn() && segment.pin_return->GetEnabled();
+  });
+  if (row != tab_rows_.end())
+    window_->ReturnToSidebarPin(target.space_id, target.page, target.kind,
+                                target.action);
+}
+
 bool Surface::MatchesTabRenameTarget(const TabMenuTarget& target) const {
   auto* page = target.page.get();
   return target.space_id == sidebar_space_ && target.rename_navigation_id &&
@@ -2562,12 +2634,18 @@ void Surface::BeginTabRename(TabMenuTarget target) {
   field->SetText(title);
   static_cast<views::BoxLayout*>(row->row->GetLayoutManager())
       ->SetFlexForView(field, 1);
-  tab_rename_ = TabRenameEdit{std::move(target), segment.select, segment.close,
-                              field, title};
+  tab_rename_ = TabRenameEdit{std::move(target),
+                              segment.select,
+                              segment.close,
+                              segment.pin_return,
+                              segment.pin_return->GetVisible(),
+                              field,
+                              title};
   tab_rename_observation_.Observe(field);
   field->RequestFocus();
   segment.select->SetVisible(false);
   segment.close->SetVisible(false);
+  segment.pin_return->SetVisible(false);
   SetSidebarStatus({});
 }
 
@@ -2610,6 +2688,7 @@ void Surface::DismissTabRename(bool focus_row) {
   tab_rename_observation_.Reset();
   edit->select->SetVisible(true);
   edit->close->SetVisible(true);
+  edit->pin_return->SetVisible(edit->restore_pin_icon);
   if (focus_row && edit->field->HasFocus())
     edit->select->RequestFocus();
   edit->field->parent()->RemoveChildViewT(edit->field.ExtractAsDangling());
@@ -2652,9 +2731,15 @@ void Surface::UpdateSidebarPaint(bool theme_changed) {
           ink_drop->GetInkDrop()->SetHovered(false);
       }
       segment.close->SetBgColorOverrideDeprecated(idle);
+      if (segment.pin_return) {
+        segment.pin_return->SetBgColorOverrideDeprecated(is_selected ? selected
+                                                                     : idle);
+      }
       if (theme_changed) {
         SetSidebarForeground(segment.select, ui::kColorSysOnSurface);
         SetSidebarForeground(segment.close, ui::kColorSysOnSurfaceVariant);
+        if (segment.pin_return)
+          SetSidebarForeground(segment.pin_return, ui::kColorSysOnSurface);
       }
     }
     if (row.segments.size() > 1) {
@@ -2809,6 +2894,17 @@ Surface::SidebarRow Surface::CreateSidebarRow(
       segment_layout->set_cross_axis_alignment(
           views::BoxLayout::CrossAxisAlignment::kStretch);
     }
+    views::MdTextButton* pin_return = nullptr;
+    if (!group) {
+      pin_return =
+          parent->AddChildView(std::make_unique<views::MdTextButton>());
+      pin_return->SetCustomPadding(gfx::Insets());
+      pin_return->SetPreferredSize(gfx::Size(kPinIconWidth, 1));
+      pin_return->SetCornerRadius(appearance::kTabRowCornerRadius);
+      pin_return->SetFocusBehavior(FocusBehavior::ALWAYS);
+      pin_return->SetVisible(false);
+      ConfigureSidebarButton(pin_return, ui::kColorSysOnSurface);
+    }
     auto* select = parent->AddChildView(std::make_unique<SidebarTabButton>(
         *this,
         base::BindRepeating(&Desktop::SelectSidebarPage,
@@ -2829,7 +2925,7 @@ Surface::SidebarRow Surface::CreateSidebarRow(
       close->SetPreferredSize(gfx::Size(kSegmentCloseWidth, 1));
     }
     ConfigureSidebarButton(close, ui::kColorSysOnSurfaceVariant);
-    result.segments.push_back({page->GetWeakPtr(), select, close});
+    result.segments.push_back({page->GetWeakPtr(), select, close, pin_return});
   }
   return result;
 }

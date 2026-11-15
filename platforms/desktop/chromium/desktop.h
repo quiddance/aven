@@ -87,6 +87,13 @@ struct EssentialTab {
 
 enum class SidebarPinAction { kReset, kCloseUnloaded };
 
+struct SidebarPinReturn {
+  GURL destination;
+  int64_t navigation_id;
+
+  bool operator==(const SidebarPinReturn&) const = default;
+};
+
 struct SidebarEntry {
   enum class Kind { kPin, kFolder, kFolderTab, kDivider, kNewTab, kTab };
 
@@ -101,12 +108,15 @@ struct SidebarEntry {
   bool collapsed = false;
   std::optional<SidebarPinAction> pin_action = std::nullopt;
   bool in_other_window = false;
+  std::optional<SidebarPinReturn> pin_return = std::nullopt;
+  bool pin_away = false;
 };
 
 struct SidebarDisplay {
   std::string space_id;
   std::u16string space_title;
   bool pins_collapsed = false;
+  bool supports_pin_return = false;
   std::vector<EssentialTab> essentials;
   std::vector<SidebarEntry> entries;
 };
@@ -215,6 +225,10 @@ class Desktop : public content::WebContentsDelegate {
   void RunSidebarPinAction(base::WeakPtr<content::WebContents> page,
                            const std::string& expected_space,
                            SidebarPinAction expected_action);
+  void ReturnToSidebarPin(const std::string& space_id,
+                          base::WeakPtr<content::WebContents> page,
+                          SidebarEntry::Kind kind,
+                          const SidebarPinReturn& expected);
   void Run(Command command);
   bool RequestClose();
   void FindText(std::u16string_view text, bool forward, bool next);

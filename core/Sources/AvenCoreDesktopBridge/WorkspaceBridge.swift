@@ -789,6 +789,23 @@ public func closeWorkspace(_ handle: UnsafeMutableRawPointer?) {
     if let handle { Unmanaged<DesktopWorkspace>.fromOpaque(handle).release() }
 }
 
+@c(aven_core_workspace_pinned_return_url)
+public func workspacePinnedReturnURL(
+    _ handle: UnsafeMutableRawPointer?, _ space: UnsafePointer<CChar>?, _ tab: UnsafePointer<CChar>?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let handle, let space, let spaceID = String(validatingCString: space).flatMap(UUID.init(uuidString:)),
+        let tab, let tabID = String(validatingCString: tab).flatMap(UUID.init(uuidString:)),
+        let workspace = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue().snapshot,
+        workspace.selectedSpaceID == spaceID, let position = workspace.tabLocation(tabID)
+    else { return nil }
+    let owner = workspace.spaces[position.space]
+    let pin = owner.tabs[position.tab]
+    guard owner.id == spaceID, !pin.isEssential, owner.split(containing: tabID) == nil,
+        pin.isAwayFromPinnedURL, let destination = pin.pinnedDestination, isDesktopPage(destination)
+    else { return nil }
+    return copyString(destination.absoluteString)
+}
+
 @c(aven_core_workspace_close_unloaded_pin)
 public func closeWorkspaceUnloadedPin(
     _ handle: UnsafeMutableRawPointer?, _ tab: UnsafePointer<CChar>?,

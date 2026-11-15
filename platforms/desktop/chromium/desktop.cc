@@ -385,6 +385,8 @@ class Desktop::SwiftWorkspace {
         Symbol<&aven_core_workspace_open>(library, "aven_core_workspace_open");
     close_ = Symbol<&aven_core_workspace_close>(library,
                                                 "aven_core_workspace_close");
+    pinned_return_url_ = Symbol<&aven_core_workspace_pinned_return_url>(
+        library, "aven_core_workspace_pinned_return_url");
     close_unloaded_pin_ = Symbol<&aven_core_workspace_close_unloaded_pin>(
         library, "aven_core_workspace_close_unloaded_pin");
     reorder_ordinary_tab_ = Symbol<&aven_core_workspace_reorder_ordinary_tab>(
@@ -569,6 +571,16 @@ class Desktop::SwiftWorkspace {
   }
 
   bool SupportsUnloadedPinClose() const { return close_unloaded_pin_; }
+
+  bool SupportsPinnedReturn() const { return pinned_return_url_; }
+
+  GURL PinnedReturnURL(const std::string& space, const std::string& tab) const {
+    if (!pinned_return_url_)
+      return {};
+    const std::unique_ptr<char, decltype(dispose_)> address(
+        pinned_return_url_(workspace_, space.c_str(), tab.c_str()), dispose_);
+    return address ? GURL(address.get()) : GURL();
+  }
 
   bool CloseUnloadedPin(const std::string& id) {
     CHECK(close_unloaded_pin_);
@@ -1085,6 +1097,7 @@ class Desktop::SwiftWorkspace {
       nullptr;
   decltype(&aven_core_dispose_string) dispose_ = nullptr;
   decltype(&aven_core_workspace_visit) visit_workspace_ = nullptr;
+  decltype(&aven_core_workspace_pinned_return_url) pinned_return_url_ = nullptr;
   decltype(&aven_core_regular_window_open) open_regular_ = nullptr;
   decltype(&aven_core_regular_window_close) close_regular_ = nullptr;
   decltype(&aven_core_regular_window_visit) visit_regular_ = nullptr;
@@ -2920,6 +2933,33 @@ void Desktop::PerformSidebarPinAction(base::WeakPtr<content::WebContents> page,
   NotifyOtherWindowOfWorkspaceChange();
 }
 
+void Desktop::ReturnToSidebarPin(const std::string& space_id,
+                                 base::WeakPtr<content::WebContents> page,
+                                 SidebarEntry::Kind kind,
+                                 const SidebarPinReturn& expected) {
+  if (space_id != active_space_id_ || !CanChangeSidebarPin(page.get()))
+    return;
+  const auto sidebar = Sidebar();
+  if (std::ranges::none_of(sidebar.entries,
+                           [&](const auto& row) {
+                             return row.page.get() == page.get() &&
+                                    row.kind == kind &&
+                                    row.pin_return == expected;
+                           }) ||
+      !SelectPage(page.get())) {
+    return;
+  }
+  FocusActive();
+  if (!page || page.get() != active_ || !CanChangeSidebarPin(page.get()) ||
+      TabState::Get(page.get())->navigation_id != expected.navigation_id ||
+      !CanNavigate(expected.destination, page.get())) {
+    return;
+  }
+  // Chromium owns beforeunload and updates the saved URL after commit.
+  page->GetController().LoadURLWithParams(
+      content::NavigationController::LoadURLParams(expected.destination));
+}
+
 bool Desktop::SelectPage(content::WebContents* page) {
   if (!InActiveSpace(page) || (IsRegularChild() && !tab_closes_.empty()))
     return false;
@@ -2945,6 +2985,7 @@ SidebarDisplay Desktop::Sidebar() const {
   auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
   if (sidebar.space_id != active_space_id_)
     return {};
+  sidebar.supports_pin_return = swift_workspace_->SupportsPinnedReturn();
   std::map<std::string_view, content::WebContents*> by_id;
   for (auto page : tabs())
     by_id.emplace(TabState::Get(page.get())->id, page.get());
@@ -2969,9 +3010,24 @@ SidebarDisplay Desktop::Sidebar() const {
         !TabState::Get(row.page.get())->HasCurrentSavedTitle()) {
       row.title = row.page->GetTitle();
     }
-    if (!IsRegularChild() && row.page && row.IsPin() &&
-        !TabState::Get(row.page.get())->close_committed)
+    if (IsRegularChild() || !row.page || !row.IsPin())
+      continue;
+    const auto* state = TabState::Get(row.page.get());
+    if (!state->close_committed)
       row.pin_action = PinActionForPage(row.page.get());
+    if (!sidebar.supports_pin_return || state->unpresented_placeholder ||
+        state->pending_web_navigation ||
+        state->saved_url != row.page->GetLastCommittedURL()) {
+      continue;
+    }
+    auto destination =
+        swift_workspace_->PinnedReturnURL(sidebar.space_id, row.id);
+    row.pin_away = IsPageURL(destination);
+    if (row.pin_away && CanChangeSidebarPin(row.page.get()) &&
+        CanNavigate(destination, row.page.get())) {
+      row.pin_return =
+          SidebarPinReturn{std::move(destination), state->navigation_id};
+    }
   }
   return sidebar;
 }

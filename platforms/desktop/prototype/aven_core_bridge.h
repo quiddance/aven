@@ -179,6 +179,14 @@ AvenCoreWorkspaceHandle aven_core_workspace_open(const char* path,
                                                  char** error);
 void aven_core_workspace_close(AvenCoreWorkspaceHandle workspace);
 
+// Optional read-only projection for a standalone pin away from its saved
+// HTTP(S) address in the expected active primary Space. The native host checks
+// presentation, live page ownership and profile routing before loading it.
+// Release a non-null result with aven_core_dispose_string.
+char* aven_core_workspace_pinned_return_url(AvenCoreWorkspaceHandle workspace,
+                                            const char* expected_space_id,
+                                            const char* tab_id);
+
 // Use only after confirming this standalone pin has no live page or pending
 // creation anywhere in the app. Archives its saved destination in the primary
 // Workspace. Returns AvenCoreWorkspaceStatus. Free any error with
