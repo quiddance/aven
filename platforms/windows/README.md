@@ -79,7 +79,8 @@ try {
 
 Run the [pinned smoke test](Tests/pinned_smoke.ps1) from the signed-in Windows
 desktop after staging the complete Chromium runtime and its app-local WinUI
-and Swift libraries on a local drive. The default is ARM64. Pass
+and Swift libraries on a local drive. Keep the development build's `chrome.dll`
+beside `chrome.exe`. The default is ARM64. Pass
 `-Architecture x64` on a native x64 system with the x64 runtime. It uses
 Python 3.11 or later for the loopback fixture. The pinned Chromium toolchain's
 Python works.
@@ -93,12 +94,14 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Unrestricted `
 ```
 
 The runner creates an isolated `Default/Workspace.json` with three Spaces and
-two profiles. It checks command focus, profile storage, a late Chromium
-beforeunload veto with two retained drafts, and a clean relaunch. It captures
-the owned process roles, browser module paths, fixture requests, and available
-browser log. Before launch it checks the native host and the PE architecture
-of Chromium, WinUI, and the Swift bridge. The report includes the Windows
-build and update revision (UBR) and each checked architecture.
+two profiles. It starts with `--aven-winui-island` and verifies the native
+primary window class, browser process arguments, and loaded app-local modules
+before sending input. It checks that Ctrl+L focuses the Command Bar, typed text
+reaches its field, and Escape returns to the same live draft. It also checks
+profile storage, a late Chromium beforeunload veto with two retained drafts,
+and a clean relaunch. The report records the owned process roles, loaded module
+paths, fixture requests, available browser log, Windows build and update
+revision (UBR), and checked PE architectures.
 `-SelfTest -Python $python` checks PE parsing, the seed, and loopback reporting
 without starting Chromium. Windows 10 1809 x64 (build 17763) remains a runtime
 verification target. [Native architecture API](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2) · [Windows App SDK support](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/support)

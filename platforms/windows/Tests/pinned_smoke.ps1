@@ -25,6 +25,7 @@ $report = [ordered]@{
     checks = [Collections.Generic.List[string]]::new()
 }
 $browser = $fixture = $window = $null
+$browserModules = @('chrome.dll', 'AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')
 
 function Read-PeMachine([string]$Path) {
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
@@ -133,13 +134,15 @@ public static class AvenPinnedInput {
         GetWindowThreadProcessId(hwnd, out pid);
         return pid;
     }
+    public static string ClassName(IntPtr hwnd) {
+        var name = new StringBuilder(128);
+        return GetClassName(hwnd, name, name.Capacity) > 0 ? name.ToString() : "";
+    }
     public static IntPtr[] ChromiumChildren(IntPtr window, int pid) {
         var children = new List<IntPtr>();
         EnumChildWindows(window, delegate(IntPtr child, IntPtr value) {
-            var name = new StringBuilder(128);
             if (Owner(child) == pid && IsWindowVisible(child) &&
-                GetClassName(child, name, name.Capacity) > 0 &&
-                name.ToString().StartsWith("Chrome_", StringComparison.Ordinal)) {
+                ClassName(child).StartsWith("Chrome_", StringComparison.Ordinal)) {
                 children.Add(child);
             }
             return true;
@@ -163,7 +166,7 @@ public static class AvenPinnedInput {
         if ($report.host_architecture -ine $Architecture) {
             throw "Expected a native $Architecture Windows host. Found $($report.host_architecture)."
         }
-        foreach ($name in @('chrome.exe', 'AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')) {
+        foreach ($name in @('chrome.exe') + $browserModules) {
             $path = Join-Path $stage $name
             if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing staged $name." }
             $actualArchitecture = Format-Architecture (Read-PeMachine $path)
@@ -236,22 +239,25 @@ public static class AvenPinnedInput {
     }
 
     function Start-Browser {
-        $options = @('--aven-desktop', '--aven-desktop-swift', '--force-renderer-accessibility',
+        $options = @('--aven-desktop', '--aven-winui-island', '--aven-desktop-swift', '--force-renderer-accessibility',
             '--enable-logging', '--lang=en-US', ('--user-data-dir="' + $data + '"'),
             ('--log-file="' + (Join-Path $temp 'chrome_debug.log') + '"'))
         $script:browser = Start-Process -FilePath $exe -ArgumentList $options -WorkingDirectory $stage -PassThru
         $root = [Windows.Automation.AutomationElement]::RootElement
-        $script:window = Wait-For 'a visible pinned AvenWinUIHost window' {
+        $script:window = Wait-For 'the visible pinned WinUI Island' {
             if ($script:browser.HasExited) { throw "Pinned Chromium exited ($($script:browser.ExitCode))." }
             $matching = $root.FindAll([Windows.Automation.TreeScope]::Children,
                 (Property ([Windows.Automation.AutomationElement]::ProcessIdProperty) $script:browser.Id))
             foreach ($item in $matching) {
                 $handle = [IntPtr]$item.Current.NativeWindowHandle
                 if ($item.Current.Name -eq 'Aven' -and !$item.Current.IsOffscreen -and
-                    [AvenPinnedInput]::Owner($handle) -eq $script:browser.Id) { return $item }
+                    [AvenPinnedInput]::Owner($handle) -eq $script:browser.Id -and
+                    [AvenPinnedInput]::ClassName($handle) -ceq 'AvenPrimaryIslandWindow') { return $item }
             }
         }
+        $null = Browser-Identity
         $hwnd = [IntPtr]$script:window.Current.NativeWindowHandle
+        $report.primary_window_class = [AvenPinnedInput]::ClassName($hwnd)
         [AvenPinnedInput]::SetForegroundWindow($hwnd) | Out-Null
         Wait-For 'foreground fixture browser' {
             [AvenPinnedInput]::GetForegroundWindow() -eq $hwnd -and [AvenPinnedInput]::Owner($hwnd) -eq $script:browser.Id
@@ -306,21 +312,29 @@ public static class AvenPinnedInput {
         } | Out-Null
     }
 
-    function Process-Roles {
+    function Browser-Identity {
         $id = $script:browser.Id
         $native = Get-CimInstance Win32_Process -Filter "ProcessId = $id"
         $dataFlag = '(?:^|\s)"?--user-data-dir="?' + [regex]::Escape($data) + '"?(?:\s|$)'
         if (!$native -or $native.ExecutablePath -ine $exe -or
             $native.CommandLine -notmatch '(?:^|\s)--aven-desktop(?:\s|$)' -or
+            $native.CommandLine -notmatch '(?:^|\s)--aven-winui-island(?:\s|$)' -or
             $native.CommandLine -notmatch '(?:^|\s)--aven-desktop-swift(?:\s|$)' -or
             $native.CommandLine -notmatch $dataFlag -or $native.CommandLine -match '(?:^|\s)--type=') {
             throw 'The fixture PID is not the expected pinned browser.'
         }
         $modules = @($script:browser.Modules | ForEach-Object FileName)
-        if ($modules -inotcontains (Join-Path $stage 'AvenCoreDesktopBridge.dll') -or
-            $modules -inotcontains (Join-Path $stage 'AvenWinUI.dll')) {
-            throw 'Could not verify app-local browser module mappings.'
-        }
+        $report.browser_modules = @(foreach ($name in $browserModules) {
+            $path = Join-Path $stage $name
+            if ($modules -inotcontains $path) { throw "Could not verify the app-local mapping for $name." }
+            $path
+        })
+        $native
+    }
+
+    function Process-Roles {
+        $id = $script:browser.Id
+        $native = Browser-Identity
         $all = @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'")
         $owned = [Collections.Generic.HashSet[int]]::new()
         $owned.Add($id) | Out-Null
@@ -335,8 +349,6 @@ public static class AvenPinnedInput {
             }
         } while ($owned.Count -ne $previous)
         if ($roles.role -notcontains 'renderer') { throw 'No fixture-owned renderer process was found.' }
-        $report.browser_modules = @($modules | Where-Object { (Split-Path $_ -Leaf) -in @(
-            'AvenCoreDesktopBridge.dll', 'AvenWinUI.dll') })
         $roles
     }
 
@@ -395,6 +407,32 @@ public static class AvenPinnedInput {
     $shared = 'Shared Work field'
     $editType = [Windows.Automation.ControlType]::Edit
     $buttonType = [Windows.Automation.ControlType]::Button
+    Edit $personal 'older draft'
+    $personalLoads = (Fixture-State).loads.personal -join ','
+    if (!$personalLoads) { throw 'The original Personal document was not recorded.' }
+    Press '^l'
+    $command = Wait-For 'command field keyboard focus after Ctrl+L' {
+        $focused = [Windows.Automation.AutomationElement]::FocusedElement
+        if ($focused -and $focused.Current.ProcessId -eq $script:browser.Id -and
+            $focused.Current.ControlType -eq $editType -and $focused.Current.Name -ceq 'Search or Enter URL') { $focused }
+    }
+    $query = 'aven smoke search'
+    Press '^a'
+    Press $query
+    Wait-For 'keyboard text in the focused WinUI command field' {
+        $command.Current.HasKeyboardFocus -and (Field-Value $command) -ceq $query
+    } | Out-Null
+    Press '{ESC}'
+    $returned = Wait-For 'live page focus after Escape' {
+        $page = UIA-Item $personal $editType
+        if ($page.Current.HasKeyboardFocus) { $page }
+    }
+    if ((Field-Value $returned) -cne 'older draft' -or
+        ((Fixture-State).loads.personal -join ',') -cne $personalLoads) {
+        throw 'The Command Bar changed or reloaded the original Personal draft.'
+    }
+    $report.checks.Add('Ctrl+L focused the pinned WinUI Command Bar, typed text reached it, and Escape returned to the same live draft.')
+
     Marker personal empty
     Invoke-Item 'Save Personal marker' $buttonType
     Marker personal Personal
@@ -405,12 +443,6 @@ public static class AvenPinnedInput {
     Show-Space shared 3 $work
     Marker shared Work
     Show-Space personal 1 $shared
-    Edit $personal 'older draft'
-    Press '^l'
-    $command = UIA-Item 'Search or Enter URL' $editType
-    Wait-For 'command field keyboard focus' { $command.Current.HasKeyboardFocus } | Out-Null
-    Press '{ESC}'
-    Wait-For 'live page focus after Escape' { (UIA-Item $personal $editType).Current.HasKeyboardFocus } | Out-Null
     Show-Space work 2 $personal
     Edit $work 'newer draft'
     $report.processes = @(Process-Roles)
@@ -444,7 +476,7 @@ public static class AvenPinnedInput {
     foreach ($key in @('personal', 'shared', 'work')) {
         if (($loads.$key -join ',') -cne ($pages.loads.$key -join ',')) { throw "$key reloaded during Space navigation." }
     }
-    $report.checks.Add('Command focus, isolated profiles, same-profile sharing, and both drafts retained after a late veto.')
+    $report.checks.Add('Isolated profiles, same-profile sharing, and both drafts retained after a late veto.')
 
     Request-Close
     foreach ($check in @($newerCheck, $olderCheck)) {
