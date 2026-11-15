@@ -45,6 +45,8 @@ The narrow iPhone 17 Pro Space Manager test held a drag at the right edge until 
 
 On 15 November 2026, the regular-width 11-inch iPad Pro (M5) on iPadOS 26.5 verified a native drag released over WebKit, followed by a valid reorder. Selection, live document identity, typed form, cookies, and Back and Forward survived. A separate scratch test used a real cross-profile drop, removed the destination folder immediately before approval revalidation, and verified that Confirmation Expired left the original page live in its source. The production build contains no injection. Eight focused Mac transfer and placement tests passed. The independent review scored this increment 9.6/10. Failed-write atomicity, compact and older-runtime invalid drop, and actual VoiceOver move action remain open. [Native drop test](../platforms/ios/UITests/WorkspaceParityTests.swift) · [Mobile placement checks](../Sources/AvenBrowser/WebKitWorkspace.swift)
 
+An iPad Pro 13-inch (M5) on iPadOS 26.5 previewed the active Space’s draft name, symbol, Dark appearance and tint in the editor and visible dock. Cancel restored the saved Space, and Save retained its theme through relaunch. The browser kept its selected page, document and typed form during editing. A preceding build also tested an inactive Space from Manage Spaces. An iPhone 17e on iOS 26.5 completed the compact workflow with system Reduce Motion on, and a separate native Settings check returned the device to its original Off setting. The independent review scored the draft preview 9.7/10. Exact animation timing, automatic system appearance changes and physical VoiceOver remain open. [Space appearance tests](../platforms/ios/UITests/SpaceAppearanceUITests.swift)
+
 ## Remaining workstreams
 
 | Workstream | Pending user-action coverage |
@@ -117,6 +119,8 @@ The [sidebar comparison](../platforms/ios/UITests/BrowserTests.swift) exercised 
 Both simulators completed the [Files backup and restore](../platforms/ios/UITests/WorkspaceMigrationTests.swift) flow through export, preview, cancellation, recovery and relaunch. The [portable-format tests](../Tests/AvenUITests/WorkspaceFileTests.swift) cover bookmark parsers and bounded reads. Mobile import from ZIP, password, cookie and history exports remains open. Both simulators passed the [download tests](../platforms/ios/UITests/DownloadsTests.swift) for HTTP Range resume, cancel, Quick Look, private isolation and regular catalog restoration. The [download recovery test](../Tests/AvenWebKitTests/WebKitDownloadsTests.swift) covers the interrupted move and destination collisions.
 
 The signed Chromium regression run used the rebuilt Aven UI and the matching native Chromium 158.0.8127.18 runtime, ABI 33. All 95 smoke checks passed with competing window management paused. The original setting was restored. The combined macOS Swift suite passed 276 tests, including the new placement, file migration, scroll interaction policy, and download recovery tests.
+
+On 15 November 2026, a separately signed Mac copy built from `b71f7f1` and the matching Chromium 158.0.8127.18 runtime passed all 95 smoke checks under normal window management on macOS 26.5. The first Swift pass timed out in the sidebar scroll-reveal test while other simulator lanes were running. An exact rerun of the same test binary passed all 300 Swift tests with the live frame fixture.
 
 ## Workspace, history, and Page Actions verification
 

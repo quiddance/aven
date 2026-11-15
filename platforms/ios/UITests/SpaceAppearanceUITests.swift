@@ -120,6 +120,157 @@ final class SpaceAppearanceUITests: XCTestCase {
     }
 
     @MainActor
+    func testActiveSpaceDraftPreviewCancelAndRelaunch() throws {
+        try verifyActiveSpaceDraft(previewsDock: true)
+    }
+
+    @MainActor
+    func testActiveSpaceDraftPreviewWithSystemReduceMotion() throws {
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        let control = motionSetting(in: settings)
+        let initial = try XCTUnwrap(control.value as? String)
+        defer {
+            let restored = motionSetting(in: settings)
+            setMotionSetting(restored, to: initial)
+            capture("active-draft-motion-restored", app: settings)
+            print("AVEN_REDUCE_MOTION_RESTORED \(restored.value ?? "unknown")")
+        }
+        setMotionSetting(control, to: "1")
+        capture("active-draft-motion-enabled", app: settings)
+        try verifyActiveSpaceDraft(previewsDock: false)
+    }
+
+    @MainActor
+    private func motionSetting(in settings: XCUIApplication) -> XCUIElement {
+        settings.launch()
+        let motion = settings.cells.containing(.staticText, identifier: "Motion").firstMatch
+        let control = settings.switches["Reduce Motion"]
+        if !control.exists {
+            if !motion.exists { tapSettingRow("Accessibility", in: settings) }
+            XCTAssertTrue(motion.waitForExistence(timeout: 8))
+            motion.tap()
+        }
+        XCTAssertTrue(control.waitForExistence(timeout: 8))
+        return control
+    }
+
+    @MainActor
+    private func setMotionSetting(_ control: XCUIElement, to value: String) {
+        for position in [0.88, 0.94] {
+            if control.value as? String != value {
+                control.coordinate(withNormalizedOffset: CGVector(dx: position, dy: 0.5)).tap()
+            }
+            let expected = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", value), object: control)
+            if XCTWaiter.wait(for: [expected], timeout: 3) == .completed { return }
+        }
+        XCTAssertEqual(control.value as? String, value)
+    }
+
+    @MainActor
+    private func verifyActiveSpaceDraft(previewsDock: Bool) throws {
+        let app = try launch(dockRequired: previewsDock)
+        if !previewsDock {
+            try XCTSkipIf(space("Saffron", in: app).isHittable, "Use the compact browser drawer.")
+        }
+        let page = app.webViews.staticTexts["Saffron Note"]
+        let input = app.webViews.textFields["Live note"]
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        let initialPage = pageInstance(in: app)
+        XCTAssertTrue(initialPage.hasPrefix("Page instance "))
+        input.tap()
+        input.typeText("Live Space draft note")
+        app.webViews.staticTexts["Saffron Note"].tap()
+
+        openSpaceEditor(app, space: "Saffron", captureBefore: true)
+        editSpaceDraft(app, previewsDock: previewsDock)
+        capture("active-draft-dark", app: app)
+        press("Cancel", in: app)
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        XCTAssertEqual(pageInstance(in: app), initialPage)
+        XCTAssertEqual(input.value as? String, "Live Space draft note")
+        capture("active-draft-cancelled", app: app)
+
+        openSpaceEditor(app, space: "Saffron")
+        let field = app.textFields["space-editor-name"]
+        XCTAssertEqual(field.value as? String, "Saffron")
+        XCTAssertFalse(app.buttons["Star"].isSelected)
+        press("Theme", in: app)
+        XCTAssertTrue(app.buttons["Light"].isSelected)
+        XCTAssertFalse(app.buttons["Dusk, 2-color gradient"].isSelected)
+        press("Identity", in: app)
+        editSpaceDraft(app, previewsDock: previewsDock)
+        press("Save", in: app)
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        XCTAssertEqual(pageInstance(in: app), initialPage)
+        XCTAssertEqual(input.value as? String, "Live Space draft note")
+        capture("active-draft-saved", app: app)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(page.waitForExistence(timeout: 15))
+        openSpaceEditor(app, space: "Saffron Draft")
+        XCTAssertEqual(field.value as? String, "Saffron Draft")
+        XCTAssertTrue(app.buttons["Star"].isSelected)
+        press("Theme", in: app)
+        XCTAssertTrue(app.buttons["Dark"].isSelected)
+        XCTAssertTrue(app.buttons["Dusk, 2-color gradient"].isSelected)
+        capture("active-draft-relaunched", app: app)
+        press("Cancel", in: app)
+    }
+
+    @MainActor
+    private func openSpaceEditor(_ app: XCUIApplication, space name: String, captureBefore: Bool = false) {
+        let space = space(name, in: app)
+        if !space.isHittable { press("Sidebar", in: app) }
+        XCTAssertTrue(space.waitForExistence(timeout: 8))
+        XCTAssertTrue(space.isSelected)
+        if captureBefore { capture("active-draft-before", app: app) }
+        press("Space Settings", in: app)
+        press("Edit Space", in: app)
+        XCTAssertTrue(app.navigationBars["Edit Space"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    private func editSpaceDraft(_ app: XCUIApplication, previewsDock: Bool) {
+        let name = app.textFields["space-editor-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Saffron".count))
+        name.typeText("Saffron Draft")
+        XCTAssertEqual(name.value as? String, "Saffron Draft")
+        press("Star", in: app)
+        XCTAssertTrue(app.buttons["Star"].isSelected)
+        let header = app.buttons["space-pins-disclosure"]
+        if previewsDock {
+            XCTAssertTrue(header.exists)
+            XCTAssertEqual(header.label, "Saffron Draft")
+            XCTAssertTrue(space("Saffron Draft", in: app).isSelected)
+        } else {
+            XCTAssertFalse(header.exists)
+        }
+        capture("active-draft-identity", app: app)
+
+        press("Theme", in: app)
+        press("Dark", in: app)
+        capture("active-draft-dark-solid", app: app)
+        let gradient = app.buttons["Dusk, 2-color gradient"]
+        let editor = app.scrollViews["space-editor-content"]
+        if !gradient.isHittable { editor.swipeUp(velocity: .slow) }
+        XCTAssertTrue(gradient.isHittable)
+        gradient.tap()
+        XCTAssertTrue(app.buttons["Dark"].isSelected)
+        XCTAssertTrue(gradient.isSelected)
+    }
+
+    @MainActor
+    private func press(_ name: String, in app: XCUIApplication) {
+        let button = app.buttons[name].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "Expected \(name)")
+        button.tap()
+    }
+
+    @MainActor
     private func assertExpandedDropHints(in app: XCUIApplication) {
         let essentialsHint = app.staticTexts["Drag tabs here for Essentials"]
         let pinHint = app.staticTexts["Drag tabs here to pin"]
@@ -146,7 +297,7 @@ final class SpaceAppearanceUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch(extraTab: Bool = false) throws -> XCUIApplication {
+    private func launch(extraTab: Bool = false, dockRequired: Bool = true) throws -> XCUIApplication {
         continueAfterFailure = false
         var seed = Workspace()
         var preferences = BrowserPreferences()
@@ -195,8 +346,11 @@ final class SpaceAppearanceUITests: XCTestCase {
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(seed).base64EncodedString()
         app.launch()
-        try XCTSkipUnless(app.buttons["Spaces"].isHittable, "Use a regular-width iPad window with its sidebar docked.")
-        XCTAssertTrue(space("Saffron", in: app).waitForExistence(timeout: 8))
+        if dockRequired {
+            try XCTSkipUnless(
+                app.buttons["Spaces"].isHittable, "Use a regular-width iPad window with its sidebar docked.")
+            XCTAssertTrue(space("Saffron", in: app).waitForExistence(timeout: 8))
+        }
         return app
     }
 

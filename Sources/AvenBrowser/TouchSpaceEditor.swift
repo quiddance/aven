@@ -83,6 +83,7 @@
         let save: () -> Void
         let cancel: () -> Void
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.colorScheme) private var colorScheme
         @State private var section: Section = .identity
 
         private var emoji: Binding<String> {
@@ -123,14 +124,24 @@
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)
+                    .accessibilityIdentifier("space-editor-content")
                     .padding(.horizontal)
                 }
                 .navigationTitle("Edit Space").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
-                    ToolbarItem(placement: .confirmationAction) { Button("Save", action: save) }
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel", action: cancel).tint(.primary)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save", action: save).tint(.primary)
+                    }
                 }
             }
+            .preferredColorScheme(draft.theme.appearance.colorScheme)
+            .tint(
+                .spaceAccent(
+                    gradient: draft.theme.gradient, tint: draft.tint,
+                    scheme: draft.theme.appearance.colorScheme ?? colorScheme))
         }
 
         private var identity: some View {

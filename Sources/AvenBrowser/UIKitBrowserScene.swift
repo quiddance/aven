@@ -91,6 +91,14 @@
             return store.space.themeColor
         }
 
+        private func displayedSpaceIdentity(_ space: AvenSpace) -> AvenSpace {
+            guard space.id == store.space.id, let activeDraft else { return space }
+            var displayed = space
+            displayed.name = activeDraft.nameForCommit(fallback: space.name)
+            displayed.symbol = activeDraft.symbol
+            return displayed
+        }
+
         private var isCompact: Bool { UIDevice.current.userInterfaceIdiom == .phone || sizeClass == .compact }
         private var showDock: Bool { !isCompact && sidebarVisible }
         private var dockPosition: SidebarPosition {
@@ -723,7 +731,9 @@
                         ScrollView(.horizontal) {
                             HStack(spacing: 4) {
                                 ForEach(store.workspace.spaces) { space in
-                                    SidebarSpaceButton(space: space, selected: space.id == store.space.id) {
+                                    SidebarSpaceButton(
+                                        space: displayedSpaceIdentity(space), selected: space.id == store.space.id
+                                    ) {
                                         store.selectSpace(space.id)
                                     }
                                     .contextMenu { spaceActions(space) }
@@ -781,7 +791,7 @@
             VStack(spacing: 3) {
                 if !store.isPrivate {
                     HStack(spacing: 4) {
-                        SpaceHeader(space: space) {
+                        SpaceHeader(space: displayedSpaceIdentity(space)) {
                             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                                 store.togglePinnedSection(space.id)
                             }
