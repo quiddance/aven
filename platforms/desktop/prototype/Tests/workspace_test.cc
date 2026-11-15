@@ -1612,7 +1612,7 @@ void CheckOrdinaryTabReorder(const std::filesystem::path& root) {
     std::string id;
     size_t index = 0;
     std::optional<size_t> matching;
-  } shown{kC};
+  } shown{kC, 0, std::nullopt};
   aven_core_command_visit(
       command.get(), &shown,
       [](void* context, int32_t kind, const char* id, const char*, const char*,
