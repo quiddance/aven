@@ -4,10 +4,25 @@ import WebKit
 
 @MainActor
 package final class WebKitDriver: BrowserDriver {
+    private final class ArchivedInteraction {
+        let profile: UUID
+        let url: URL
+        let destinations: [URL]
+        let state: Any
+
+        init(profile: UUID, url: URL, destinations: [URL], state: Any) {
+            self.profile = profile
+            self.url = url
+            self.destinations = destinations
+            self.state = state
+        }
+    }
+
     package let engine: BrowserEngine = .webKit
     private let privateStore: WKWebsiteDataStore?
     private var pages: [UUID: WebKitPage] = [:]
     private var dataStores: [UUID: WKWebsiteDataStore] = [:]
+    private let archivedInteractions = NSCache<NSUUID, ArchivedInteraction>()
     package let downloads: WebKitDownloads
     private var contentRules: [WKContentRuleList] = []
     private var allowsNetworkNavigation = true
@@ -55,13 +70,67 @@ package final class WebKitDriver: BrowserDriver {
         for page in pages.values { page.allowsNetworkNavigation = allowed }
     }
 
+    package func archiveInteraction(from id: UUID, as archiveID: UUID, at url: URL) {
+        guard let page = pages[id], page.committedURL == url, page.view.url == url,
+            !page.view.isLoading, page.failure == nil, page.view.canGoBack || page.view.canGoForward
+        else { return }
+        let history = page.view.backForwardList
+        guard let current = history.currentItem, current.url == url, current.initialURL == url else { return }
+        let destinations = (history.backList + [current] + history.forwardList).flatMap { [$0.url, $0.initialURL] }
+        guard destinations.allSatisfy({ WebKitPage.supports($0) && $0.user == nil && $0.password == nil }),
+            let state = page.view.interactionState
+        else { return }
+        archivedInteractions.setObject(
+            ArchivedInteraction(profile: page.profile, url: url, destinations: destinations, state: state),
+            forKey: archiveID as NSUUID)
+    }
+
+    package func prepareArchivedInteraction(_ archiveID: UUID, for tabID: UUID) {
+        guard let saved = takeArchivedInteraction(archiveID) else { return }
+        archivedInteractions.setObject(saved, forKey: tabID as NSUUID)
+    }
+
+    package func restoreArchivedInteraction(
+        _ id: UUID, at url: URL, allowsDestination: (URL) -> Bool, retry: @escaping () -> Void
+    ) -> Bool {
+        guard let saved = takeArchivedInteraction(id), let page = pages[id],
+            allowsNetworkNavigation, page.profile == saved.profile, saved.url == url,
+            saved.destinations.allSatisfy(allowsDestination)
+        else { return false }
+        page.restoreInteraction(saved.state, at: url, retry: retry)
+        return true
+    }
+
+    private func takeArchivedInteraction(_ id: UUID) -> ArchivedInteraction? {
+        let key = id as NSUUID
+        let saved = archivedInteractions.object(forKey: key)
+        archivedInteractions.removeObject(forKey: key)
+        return saved
+    }
+
+    package func discardArchivedInteraction(_ id: UUID) { archivedInteractions.removeObject(forKey: id as NSUUID) }
+
+    package func discardArchivedInteractions(_ ids: [UUID]) {
+        for id in ids { discardArchivedInteraction(id) }
+    }
+
+    package func discardAllArchivedInteractions() { archivedInteractions.removeAllObjects() }
+
     package func closePage(_ id: UUID) {
+        discardArchivedInteraction(id)
         pages.removeValue(forKey: id)?.close()
     }
 }
 
 @MainActor
 package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private struct ArchivedNavigation {
+        let id = UUID()
+        let url: URL
+        let retry: () -> Void
+        var rejected = false
+    }
+
     package let view: WKWebView
     package let profile: UUID
     package private(set) var failure: String?
@@ -80,8 +149,11 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     package var dialog: ((WebKitDialog) -> Void)?
     package var allowsNetworkNavigation = true {
         didSet {
-            view.allowsBackForwardNavigationGestures = allowsNetworkNavigation
-            if !allowsNetworkNavigation && view.isLoading { view.stopLoading() }
+            view.allowsBackForwardNavigationGestures = allowsNetworkNavigation && !isRestoringArchivedInteraction
+            if !allowsNetworkNavigation {
+                rejectArchivedNavigation()
+                if view.isLoading { view.stopLoading() }
+            }
         }
     }
     #if os(iOS)
@@ -94,6 +166,8 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var observations: [NSKeyValueObservation] = []
     private var currentNavigation: WKNavigation?
     private weak var workspaceRestoration: WKNavigation?
+    private var archivedNavigation: ArchivedNavigation?
+    package var isRestoringArchivedInteraction: Bool { archivedNavigation != nil }
     private var visitStartedAt: Date?
     private var visitMayBeSaved = false
     private var credentialedNavigation = false
@@ -152,6 +226,8 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             return false
         }
         guard allowsNetworkNavigation || url.absoluteString == "about:blank" else { return false }
+        archivedNavigation = nil
+        view.allowsBackForwardNavigationGestures = allowsNetworkNavigation
         requestedURL = url
         pageActionRevision = UUID()
         tlsFailureURL = nil
@@ -162,7 +238,26 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         return true
     }
 
+    func restoreInteraction(_ state: Any, at url: URL, retry: @escaping () -> Void) {
+        archivedNavigation = ArchivedNavigation(url: url, retry: retry)
+        view.allowsBackForwardNavigationGestures = false
+        requestedURL = url
+        view.interactionState = state
+        if view.backForwardList.currentItem?.url != url { rejectArchivedNavigation() }
+    }
+
+    private func rejectArchivedNavigation() {
+        guard let attempt = archivedNavigation, !attempt.rejected else { return }
+        archivedNavigation?.rejected = true
+        Task { @MainActor [weak self] in
+            guard let self, archivedNavigation?.id == attempt.id else { return }
+            archivedNavigation = nil
+            attempt.retry()
+        }
+    }
+
     package func close() {
+        archivedNavigation = nil
         answerMediaPermission(allowed: false)
         pageActionRevision = UUID()
         documentRevision = UUID()
@@ -199,6 +294,17 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
+        if let attempt = archivedNavigation, action.targetFrame?.isMainFrame != false {
+            guard !attempt.rejected, allowsNetworkNavigation, action.targetFrame?.isMainFrame == true,
+                action.request.url == attempt.url, action.request.httpMethod == "GET", !action.shouldPerformDownload
+            else {
+                decisionHandler(.cancel)
+                rejectArchivedNavigation()
+                return
+            }
+            archivedNavigation = nil
+            view.allowsBackForwardNavigationGestures = true
+        }
         guard let url = action.request.url else {
             decisionHandler(.cancel)
             return
@@ -364,6 +470,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     package func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        rejectArchivedNavigation()
         answerMediaPermission(allowed: false)
         pageActionRevision = UUID()
         documentRevision = UUID()

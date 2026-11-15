@@ -1,5 +1,6 @@
 import AvenCore
-import AvenWebKit
+@testable import AvenWebKit
+import WebKit
 import XCTest
 
 @MainActor
@@ -51,6 +52,51 @@ final class WebKitDriverTests: XCTestCase {
         XCTAssertEqual(page.documentRevision, inFlightDocument)
         page.webViewWebContentProcessDidTerminate(page.view)
         XCTAssertNotEqual(page.documentRevision, inFlightDocument)
+    }
+
+    func testRejectedInteractionRetriesInFreshViewAndDoesNotOverrideSameURLNavigation() async throws {
+        let source = WKWebView()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let other = directory.appendingPathComponent("archive.html")
+        try Data("<title>Archive fixture</title>".utf8).write(to: other)
+        source.loadFileURL(other, allowingReadAccessTo: directory)
+        let current = NSPredicate { _, _ in source.backForwardList.currentItem?.url == other && !source.isLoading }
+        await fulfillment(of: [XCTNSPredicateExpectation(predicate: current, object: nil)], timeout: 5)
+        let state = try XCTUnwrap(source.interactionState)
+        let expected = try XCTUnwrap(URL(string: "about:blank"))
+        let id = UUID()
+        let profile = UUID()
+        let driver = WebKitDriver(isPrivate: true)
+        let rejected = try makePage(driver, id: id, profile: profile)
+        let retried = expectation(description: "Retry in a clean WebKit view")
+        var clean: WebKitPage?
+        rejected.restoreInteraction(state, at: expected) {
+            driver.closePage(id)
+            clean = try? self.makePage(driver, id: id, profile: profile)
+            XCTAssertNil(clean?.view.backForwardList.currentItem)
+            XCTAssertTrue(clean?.load(expected) == true)
+            retried.fulfill()
+        }
+        XCTAssertTrue(rejected.isRestoringArchivedInteraction)
+        XCTAssertEqual(rejected.view.backForwardList.currentItem?.url, other)
+        await fulfillment(of: [retried], timeout: 5)
+        let page = try XCTUnwrap(clean)
+        XCTAssertFalse(page === rejected)
+        XCTAssertNil(rejected.view.navigationDelegate)
+        XCTAssertEqual(page.requestedURL, expected)
+        XCTAssertFalse(page.view.canGoBack)
+        XCTAssertFalse(page.view.canGoForward)
+
+        let superseded = try makePage(driver, profile: profile)
+        let staleRetry = expectation(description: "No retry after a new request to the same URL")
+        staleRetry.isInverted = true
+        superseded.restoreInteraction(state, at: expected) { staleRetry.fulfill() }
+        XCTAssertTrue(superseded.isRestoringArchivedInteraction)
+        XCTAssertTrue(superseded.load(expected))
+        XCTAssertFalse(superseded.isRestoringArchivedInteraction)
+        await fulfillment(of: [staleRetry], timeout: 0.25)
     }
 
     private func makePage(_ driver: WebKitDriver, id: UUID = UUID(), profile: UUID) throws -> WebKitPage {

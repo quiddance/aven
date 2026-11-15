@@ -322,8 +322,12 @@
         }
 
         private func reloadPage() {
-            guard let view = store.selectedPage?.view else { return }
-            if view.isLoading { view.stopLoading() } else if store.allowsNetworkNavigation { view.reload() }
+            guard let page = store.selectedPage, !page.isRestoringArchivedInteraction else { return }
+            if page.view.isLoading {
+                page.view.stopLoading()
+            } else if store.allowsNetworkNavigation {
+                page.view.reload()
+            }
         }
 
         @ViewBuilder private var blockingStatus: some View {
@@ -460,7 +464,7 @@
                     .accessibilityFocused($drawerFocus, equals: .open)
                     BrowserNavigation(
                         state: store.pageState,
-                        engineHasPage: store.selectedPage != nil
+                        engineHasPage: store.pageState.exists
                             && (store.allowsNetworkNavigation || store.pageState.loading),
                         back: { store.selectedPage?.view.goBack() },
                         forward: { store.selectedPage?.view.goForward() },
@@ -903,7 +907,7 @@
                             } : nil,
                         select: { if store.space.selectedTabID != id { store.selectTab(id) } }
                     )
-                    .id(id)
+                    .id(ObjectIdentifier(page.view))
                     if let failure = page.failure {
                         HStack {
                             Text(failure).font(.footnote)

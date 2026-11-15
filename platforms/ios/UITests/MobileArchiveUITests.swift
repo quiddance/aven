@@ -150,6 +150,95 @@ final class MobileArchiveUITests: XCTestCase {
     }
 
     @MainActor
+    func testRestoringATabKeepsBackAndForwardOnlyDuringTheSameSession() throws {
+        var workspace = Workspace()
+        let tab = AvenTab(url: try address("/first.html"), title: "First page")
+        workspace.spaces[0].tabs = [tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        let app = try launch(workspace)
+        let secondLink = app.webViews.links["Second fixture page"]
+        let secondPage = app.webViews.textFields["Second pane note"]
+        let back = app.buttons["Back"]
+        let forward = app.buttons["Forward"]
+
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 40))
+        secondLink.tap()
+        XCTAssertTrue(secondPage.waitForExistence(timeout: 8))
+        XCTAssertTrue(back.isEnabled)
+        back.tap()
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 8))
+        XCTAssertTrue(forward.isEnabled)
+
+        choose("Close Tab", in: app)
+        openArchive(app)
+        let archived = app.buttons["First page"]
+        XCTAssertTrue(archived.waitForExistence(timeout: 8))
+        archived.tap()
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 8))
+        XCTAssertTrue(forward.isEnabled)
+        forward.tap()
+        XCTAssertTrue(secondPage.waitForExistence(timeout: 8))
+        XCTAssertTrue(back.isEnabled)
+        back.tap()
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 8))
+
+        choose("Close Tab", in: app)
+        app.terminate()
+        app.launch()
+        openArchive(app)
+        XCTAssertTrue(archived.waitForExistence(timeout: 8))
+        archived.tap()
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 40))
+        XCTAssertFalse(forward.isEnabled)
+        XCTAssertFalse(back.isEnabled)
+    }
+
+    @MainActor
+    func testExplicitSameAddressDiscardsRestoreQueuedWhilePrivacyPausesPageCreation() throws {
+        var workspace = Workspace()
+        let tab = AvenTab(url: try address("/first.html"), title: "First page")
+        workspace.spaces[0].tabs = [tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        let app = try launch(workspace, failBlockingUpdate: true)
+        let secondLink = app.webViews.links["Second fixture page"]
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 40))
+        secondLink.tap()
+        XCTAssertTrue(app.webViews.textFields["Second pane note"].waitForExistence(timeout: 8))
+        app.buttons["Back"].tap()
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Forward"].isEnabled)
+        choose("Close Tab", in: app)
+
+        choose("Settings", in: app)
+        let privacy = app.buttons["settings-privacy"]
+        XCTAssertTrue(privacy.waitForExistence(timeout: 8))
+        privacy.tap()
+        let ads = app.switches["settings-block-ads"]
+        XCTAssertTrue(ads.waitForExistence(timeout: 8))
+        ads.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        let retry = app.buttons["Retry Content Blocking"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+
+        openArchive(app)
+        let archived = app.buttons["First page"]
+        XCTAssertTrue(archived.waitForExistence(timeout: 8))
+        archived.tap()
+        XCTAssertFalse(secondLink.exists)
+        app.buttons["browser-address"].tap()
+        let address = app.textFields["address-input"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        XCTAssertEqual(address.value as? String, tab.url.absoluteString)
+        app.buttons["Submit Address"].tap()
+        XCTAssertFalse(address.exists)
+        XCTAssertFalse(secondLink.exists)
+        retry.tap()
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 35))
+        XCTAssertFalse(app.buttons["Forward"].isEnabled)
+        XCTAssertFalse(app.buttons["Back"].isEnabled)
+    }
+
+    @MainActor
     func testPrivateArchiveIsSessionLocal() throws {
         var workspace = Workspace()
         let profile = try XCTUnwrap(workspace.profiles.first)
@@ -166,8 +255,11 @@ final class MobileArchiveUITests: XCTestCase {
         let input = app.textFields["address-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 8))
         input.tap()
-        input.typeText(fixture + "/second.html")
+        input.typeText(fixture + "/first.html")
         app.buttons["Submit Address"].tap()
+        let secondLink = app.webViews.links["Second fixture page"]
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 40))
+        secondLink.tap()
         let note = app.webViews.textFields["Second pane note"]
         XCTAssertTrue(note.waitForExistence(timeout: 40))
         choose("Close Tab", in: app)
@@ -176,6 +268,14 @@ final class MobileArchiveUITests: XCTestCase {
         let privateRow = app.buttons["Second page"]
         XCTAssertTrue(privateRow.waitForExistence(timeout: 8))
         privateRow.tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        let back = app.buttons["Back"]
+        XCTAssertTrue(back.isEnabled)
+        back.tap()
+        XCTAssertTrue(secondLink.waitForExistence(timeout: 8))
+        let forward = app.buttons["Forward"]
+        XCTAssertTrue(forward.isEnabled)
+        forward.tap()
         XCTAssertTrue(note.waitForExistence(timeout: 8))
 
         choose("Close Tab", in: app)
@@ -204,11 +304,14 @@ final class MobileArchiveUITests: XCTestCase {
         return try JSONDecoder().decode(ArchivedTab.self, from: JSONEncoder().encode(record))
     }
 
-    @MainActor private func launch(_ workspace: Workspace, failSave: Bool = false) throws -> XCUIApplication {
+    @MainActor private func launch(
+        _ workspace: Workspace, failSave: Bool = false, failBlockingUpdate: Bool = false
+    ) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
         if failSave { app.launchEnvironment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] = "1" }
+        if failBlockingUpdate { app.launchEnvironment["AVEN_UI_TEST_FAIL_BLOCKING"] = "update" }
         app.launch()
         return app
     }

@@ -261,9 +261,10 @@
 
         var pageState: MenuPageState {
             var state = MenuPageState()
-            state.exists = selectedPage != nil
-            state.canGoBack = allowsNetworkNavigation && selectedPage?.view.canGoBack == true
-            state.canGoForward = allowsNetworkNavigation && selectedPage?.view.canGoForward == true
+            let ready = selectedPage?.isRestoringArchivedInteraction == false
+            state.exists = ready
+            state.canGoBack = ready && allowsNetworkNavigation && selectedPage?.view.canGoBack == true
+            state.canGoForward = ready && allowsNetworkNavigation && selectedPage?.view.canGoForward == true
             state.loading = selectedPage?.view.isLoading == true
             return state
         }
@@ -447,9 +448,12 @@
                     throw SettingsError.invalidProfile
                 }
             }
+            let removedIDs = (workspace.archivedTabs ?? []).filter { profile == nil || $0.profileID == profile }
+                .map(\.id)
             var updated = workspace
             updated.clearArchivedTabs(profile: profile)
             if isPrivate { workspace = updated } else { try saveSettings(updated) }
+            driver.discardArchivedInteractions(removedIDs)
         }
 
         func openNewDocument() {
@@ -947,8 +951,14 @@
                 replacePage(id, url: url, profile: binding)
             case .load(let binding):
                 tabsRestoringAfterBlocking.remove(id)
+                driver.discardArchivedInteraction(id)
                 workspace.prepareNavigation(tab: id, url: url, binding: binding, updatesURL: true, visitedAt: Date())
-                if let page { page.load(url) } else { prepareVisiblePages() }
+                if let page, !page.isRestoringArchivedInteraction {
+                    page.load(url)
+                } else {
+                    if page != nil { retire(id) }
+                    prepareVisiblePages()
+                }
                 save()
             case nil: return false
             }
@@ -973,9 +983,15 @@
 
         func close(_ id: UUID) {
             guard let tab = tab(id), workspace.finishClosing(tab, selectNext: true) != nil else { return }
+            if !tab.pinned { captureArchivedInteraction(of: id, in: workspace) }
             retire(id)
             prepareVisiblePages()
             save()
+        }
+
+        private func captureArchivedInteraction(of id: UUID, in workspace: Workspace) {
+            guard let archived = workspace.archivedTabs?.last, archived.tab.id == id else { return }
+            driver.archiveInteraction(from: id, as: archived.id, at: archived.tab.url)
         }
 
         func restoreArchivedTab(_ archiveID: UUID) throws -> Bool {
@@ -988,6 +1004,7 @@
                 updated.selectTab(id, visitedAt: Date())
             else { return false }
             if isPrivate { workspace = updated } else { try saveSettings(updated) }
+            driver.prepareArchivedInteraction(archiveID, for: id)
             dismissDialog()
             prepareVisiblePages()
             return true
@@ -1247,6 +1264,7 @@
                     page?.view.cameraCaptureState != .active, page?.view.microphoneCaptureState != .active
                 else { continue }
                 _ = updated.finishClosing(tab, selectNext: false)
+                captureArchivedInteraction(of: tab.id, in: updated)
                 retire(tab.id)
             }
             guard updated != workspace else { return }
@@ -1326,7 +1344,20 @@
                     workspace.acceptPageBinding(wanted)
                     installTabPage(page, id: id)
                     let restoring = !isPrivate && tabsRestoringAfterBlocking.remove(id) != nil
-                    page.load(wanted.tab.url, restoringWorkspace: restoring)
+                    let restored = driver.restoreArchivedInteraction(id, at: wanted.tab.url) { url in
+                        workspace.redirectProfile(for: url, originatingProfile: wanted.profile, isPrivate: isPrivate)
+                            == nil
+                    } retry: { [weak self, weak page] in
+                        guard let self, let page else { return }
+                        if pages[id] === page {
+                            retire(id)
+                            prepareVisiblePages()
+                        } else if regularPages[id] === page {
+                            regularPages[id] = nil
+                            regularDriver?.closePage(id)
+                        }
+                    }
+                    if !restored { page.load(wanted.tab.url, restoringWorkspace: restoring) }
                 }
             }
         }
@@ -1437,6 +1468,7 @@
             let update = try WorkspaceFileMigration.apply(change, current: workspace, file: stateURL, canSave: canSave)
             if case .restored = update.outcome {
                 retireAuxiliaryPages()
+                driver.discardAllArchivedInteractions()
                 for id in Array(pages.keys) { retire(id) }
                 pendingWorkspaceChange = nil
                 canSave = true
