@@ -446,10 +446,19 @@ class AvenWindow {
           !GetWindowRect(page, &viewport)) {
         return false;
       }
-      if (GetWindowRgn(page, page_region.get()) == ERROR &&
-          !SetRectRgn(page_region.get(), 0, 0, viewport.right - viewport.left,
-                      viewport.bottom - viewport.top)) {
-        return false;
+      if (GetWindowRgn(page, page_region.get()) == ERROR) {
+        if (!SetRectRgn(page_region.get(), 0, 0, viewport.right - viewport.left,
+                        viewport.bottom - viewport.top)) {
+          return false;
+        }
+      } else if (pinned_browser_owner_ && callbacks_.clip_page) {
+        Region bounds(CreateRectRgn(0, 0, viewport.right - viewport.left,
+                                    viewport.bottom - viewport.top),
+                      delete_region);
+        if (!bounds || CombineRgn(page_region.get(), page_region.get(),
+                                  bounds.get(), RGN_AND) == ERROR) {
+          return false;
+        }
       }
       if (OffsetRgn(page_region.get(), viewport.left - island.left,
                     viewport.top - island.top) == ERROR ||
@@ -479,6 +488,16 @@ class AvenWindow {
       pinned_pretranslate_ = reinterpret_cast<decltype(pinned_pretranslate_)>(
           GetProcAddress(pinned_input_module_, "ContentPreTranslateMessage"));
     }
+  }
+
+  bool CancelPinnedSidebarReveal(HWND owner, void* context) {
+    if (!pinned_browser_owner_ || !callbacks_.clip_page || !primary_ready_ ||
+        !owner || owner != hwnd_ || callbacks_.context != context || !view_ ||
+        GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId()) {
+      return false;
+    }
+    view_->CancelFailedPinnedSidebarReveal();
+    return true;
   }
 
   bool PreTranslatePinnedMessage(void* context,
@@ -1426,8 +1445,9 @@ class AvenWindow {
         host.callbacks_.download_action(host.callbacks_.context, action, id);
       };
     }
-    view_ = std::make_unique<winui::AvenView>(view_callbacks_,
-                                              native ? hwnd_ : nullptr);
+    view_ = std::make_unique<winui::AvenView>(
+        view_callbacks_, native ? hwnd_ : nullptr,
+        pinned_browser_owner_ && callbacks_.clip_page);
     theme_changed_ = view_->Root().ActualThemeChanged(
         [this](auto&&, auto&&) { ApplyTheme(); });
     layout_updated_ = view_->Root().LayoutUpdated(
@@ -2747,6 +2767,18 @@ extern "C" __declspec(dllexport) bool AvenConfigurePinnedSidebarPreferences1(
   try {
     return aven::window && aven::window->ConfigurePinnedSidebarPreferences(
                                owner, context, visible, right, save);
+  } catch (const winrt::hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenCancelPinnedSidebarReveal1(
+    HWND owner,
+    void* context) {
+  try {
+    return aven::window &&
+           aven::window->CancelPinnedSidebarReveal(owner, context);
   } catch (const winrt::hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
     return false;

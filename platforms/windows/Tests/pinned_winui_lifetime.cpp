@@ -1,11 +1,13 @@
 #include <windows.h>
 
+#include <commctrl.h>
 #include <objbase.h>
 #include <uiautomation.h>
 #include <wrl/client.h>
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
@@ -24,8 +26,10 @@
 namespace {
 
 #pragma comment(lib, "oleaut32.lib")
+#pragma comment(lib, "comctl32.lib")
 
 using aven::Action;
+using aven::CancelPinnedSidebarReveal;
 using aven::ConfigurePinnedSidebarPreferences;
 using aven::FocusEmptyPageControl;
 using aven::PinnedBrowserUiApi;
@@ -76,6 +80,10 @@ struct Owner {
   bool sidebar_right = true;
   bool deny_sidebar_save = false;
   unsigned sidebar_saves = 0;
+  double clip_left = 0;
+  double clip_right = 0;
+  unsigned stock_presses = 0;
+  unsigned stock_releases = 0;
 };
 
 struct Fixture {
@@ -88,13 +96,14 @@ struct Fixture {
   UpdatePinnedSidebar sidebar;
   UpdatePinnedReturn pin_return;
   ConfigurePinnedSidebarPreferences sidebar_preferences;
+  CancelPinnedSidebarReveal cancel_sidebar_reveal;
   DWORD main_thread;
   int entries = 0;
   bool chromium_returning = false;
 };
 
-UiCallbacks Callbacks(Owner* owner) {
-  return {
+UiCallbacks Callbacks(Owner* owner, bool sidebar_pointer = false) {
+  UiCallbacks callbacks{
       .context = owner,
       .action =
           [](void* scope, Action action, size_t) {
@@ -129,11 +138,28 @@ UiCallbacks Callbacks(Owner* owner) {
                 toggle();
               }
               if (owner.preference_island && owner.renderer) {
+                bool positioned = SetWindowPos(
+                    owner.renderer, nullptr, x, y, width, height,
+                    SWP_NOZORDER | SWP_NOACTIVATE |
+                        (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+                const double scale = GetDpiForWindow(owner.window) / 96.0;
+                if (visible && (owner.clip_left || owner.clip_right)) {
+                  const HRGN region = CreateRectRgn(
+                      static_cast<int>(std::ceil(owner.clip_left * scale)), 0,
+                      width -
+                          static_cast<int>(std::ceil(owner.clip_right * scale)),
+                      height);
+                  if (!region || !SetWindowRgn(owner.renderer, region, TRUE)) {
+                    if (region)
+                      DeleteObject(region);
+                    positioned = false;
+                  }
+                } else {
+                  positioned &=
+                      SetWindowRgn(owner.renderer, nullptr, TRUE) != 0;
+                }
                 owner.preference_layout_ok &=
-                    SetWindowPos(
-                        owner.renderer, nullptr, x, y, width, height,
-                        SWP_NOZORDER | SWP_NOACTIVATE |
-                            (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW)) &&
+                    positioned &&
                     owner.preference_island->present_pages(
                         owner.window, visible ? &owner.renderer : nullptr,
                         visible ? 1 : 0);
@@ -148,6 +174,14 @@ UiCallbacks Callbacks(Owner* owner) {
                 owner.window && !IsWindow(owner.window) && !owner.renderer;
           },
   };
+  if (sidebar_pointer) {
+    callbacks.clip_page = [](void* scope, double left, double right) {
+      auto& owner = *static_cast<Owner*>(scope);
+      owner.clip_left = left;
+      owner.clip_right = right;
+    };
+  }
+  return callbacks;
 }
 
 void Opened(void* scope, HWND owner) {
@@ -804,6 +838,195 @@ bool VerifyPinnedSidebarPreferences(const Fixture& test, Owner& owner) {
   return true;
 }
 
+bool VerifyPinnedSidebarPointer(const Fixture& test, Owner& owner) {
+  const HWND page = owner.renderer;
+  const HWND site =
+      FindWindowExW(owner.window, nullptr,
+                    L"Microsoft.UI.Content.DesktopChildSiteBridge", nullptr);
+  if (!site || GetForegroundWindow() != owner.window)
+    return false;
+  const auto observe = [](HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
+                          UINT_PTR, DWORD_PTR ref) -> LRESULT {
+    auto& owner = *reinterpret_cast<Owner*>(ref);
+    if (message == WM_LBUTTONDOWN)
+      ++owner.stock_presses;
+    if (message == WM_LBUTTONUP)
+      ++owner.stock_releases;
+    return DefSubclassProc(hwnd, message, wparam, lparam);
+  };
+  if (!SetWindowSubclass(page, observe, 1,
+                         reinterpret_cast<DWORD_PTR>(&owner))) {
+    return false;
+  }
+  const auto run = [&] {
+    const auto wait = [&](auto ready) {
+      return PumpUntil(ready, 3000, &test, &owner);
+    };
+    const auto belongs = [&](POINT point) {
+      const HWND hit = WindowFromPoint(point);
+      return GetForegroundWindow() == owner.window &&
+             IsWindowEnabled(owner.window) && hit &&
+             GetAncestor(hit, GA_ROOT) == owner.window &&
+             GetWindowThreadProcessId(hit, nullptr) == GetCurrentThreadId();
+    };
+    const auto move = [&](POINT point) {
+      return belongs(point) && SetCursorPos(point.x, point.y);
+    };
+    const auto button = [&](DWORD flags) {
+      POINT point{};
+      if (!GetCursorPos(&point) || !belongs(point))
+        return false;
+      INPUT event{};
+      event.type = INPUT_MOUSE;
+      event.mi.dwFlags = flags;
+      return SendInput(1, &event, sizeof(INPUT)) == 1;
+    };
+    const auto release = [&] { return button(MOUSEEVENTF_LEFTUP); };
+    const auto site_contains = [&](POINT point) {
+      RECT bounds{};
+      if (!GetWindowRect(site, &bounds))
+        return false;
+      const HRGN region = CreateRectRgn(0, 0, 0, 0);
+      if (!region)
+        return false;
+      const bool result =
+          GetWindowRgn(site, region) != ERROR &&
+          PtInRegion(region, point.x - bounds.left, point.y - bounds.top);
+      DeleteObject(region);
+      return result;
+    };
+    const auto settle = [&] {
+      const auto end = GetTickCount64() + 350;
+      return wait([&] { return GetTickCount64() >= end; });
+    };
+    const unsigned saves = owner.sidebar_saves;
+    wchar_t draft[96]{};
+    GetWindowTextW(page, draft, std::size(draft));
+    RECT original{};
+    owner.preference_island = test.island;
+    test.ui->toggle_sidebar();
+    if (!GetWindowRect(page, &original))
+      return false;
+    // The preceding preference test leaves the mock dock on the left.
+    const int x = original.left;
+    const int y = original.top + (original.bottom - original.top) / 3;
+    const POINT hot{x + 3, y};
+    const POINT covered{x + 130, y};
+    const POINT away{x + (original.right - x) * 3 / 4, y};
+    const auto same_page = [&] {
+      RECT bounds{};
+      wchar_t current[96]{};
+      GetWindowTextW(page, current, std::size(current));
+      return owner.renderer == page && GetParent(page) == owner.window &&
+             GetWindowRect(page, &bounds) && EqualRect(&bounds, &original) &&
+             !wcscmp(current, draft);
+    };
+    const auto exposed = [&] {
+      return owner.clip_left == 0 && owner.clip_right == 0 &&
+             !site_contains(covered) && WindowFromPoint(covered) == page;
+    };
+    const auto revealed = [&] {
+      const HWND hit = WindowFromPoint(covered);
+      return owner.clip_left > 0 && owner.clip_right == 0 &&
+             site_contains(covered) && (hit == site || IsChild(site, hit));
+    };
+    if (!move(covered) || !wait(exposed) || GetAsyncKeyState(VK_LBUTTON) < 0 ||
+        !button(MOUSEEVENTF_LEFTDOWN)) {
+      std::puts("pinned_sidebar_pointer=initial_hit_failed");
+      return false;
+    }
+    const bool held = wait([&] { return owner.stock_presses == 1; }) &&
+                      move(hot) && settle() && exposed() && same_page();
+    if (!release() || !held ||
+        !wait([&] { return owner.stock_releases == 1; }) || !wait(revealed) ||
+        !same_page()) {
+      std::puts("pinned_sidebar_pointer=press_guard_or_reveal_failed");
+      return false;
+    }
+    Owner wrong_owner;
+    if (test.cancel_sidebar_reveal(owner.window, &wrong_owner) ||
+        !move(covered) || !button(MOUSEEVENTF_LEFTDOWN)) {
+      return false;
+    }
+    const bool kept_reveal =
+        move(away) && settle() && revealed() && move(covered);
+    if (!release() || !kept_reveal || !settle() || !revealed() ||
+        owner.stock_presses != 1 || owner.stock_releases != 1 || !same_page() ||
+        !move(away) || !wait(exposed) || !move(covered) ||
+        !button(MOUSEEVENTF_LEFTDOWN) || !release() ||
+        !wait([&] { return owner.stock_releases == 2; }) ||
+        owner.stock_presses != 2 || !same_page()) {
+      std::puts("pinned_sidebar_pointer=same_point_route_failed");
+      return false;
+    }
+    std::puts("pinned_sidebar_pointer=stock_clicks_1_1_2 same_rect=1");
+    if (!move(hot) || !wait(revealed) ||
+        !test.cancel_sidebar_reveal(owner.window, &owner) || !wait(exposed) ||
+        !settle() || !exposed() || !same_page() || !move(away) || !settle() ||
+        !move(hot) || !wait(revealed)) {
+      std::puts("pinned_sidebar_pointer=cancel_rearm_failed");
+      return false;
+    }
+    const int dismissals = owner.dismissed;
+    if (!move(away) || !revealed())
+      return false;
+    test.ui->command_bar(false, L"hover before command");
+    if (!wait([&] {
+          wchar_t name[64]{};
+          const HWND focus = GetFocus();
+          return owner.clip_left == 0 && owner.clip_right == 0 &&
+                 GetForegroundWindow() == owner.window &&
+                 IsChild(site, focus) && GetClassNameW(focus, name, 64) &&
+                 !wcscmp(name, L"InputSiteWindowClass");
+        })) {
+      std::printf("pinned_sidebar_pointer=overlay_entry_failed clip=%g,%g\n",
+                  owner.clip_left, owner.clip_right);
+      return false;
+    }
+    if (!SendOwnedKey(owner, VK_ESCAPE) || !wait([&] {
+          return owner.dismissed == dismissals + 1 && GetFocus() == page &&
+                 exposed();
+        }) ||
+        !same_page()) {
+      std::printf(
+          "pinned_sidebar_pointer=overlay_restore_failed dismiss=%d "
+          "expected=%d focused_page=%d exposed=%d same_page=%d\n",
+          owner.dismissed, dismissals + 1, GetFocus() == page, exposed(),
+          same_page());
+      return false;
+    }
+    test.ui->toggle_sidebar();
+    RECT divider{};
+    if (!QuerySidebar(test, owner, L"Sidebar resize divider",
+                      SidebarQuery::kBounds, &divider)) {
+      std::puts("pinned_sidebar_pointer=divider_unavailable");
+      return false;
+    }
+    const LONG divider_x = (divider.left + divider.right) / 2;
+    const LONG before = owner.viewport.left;
+    if (!move({divider_x, y}) || !settle() || !button(MOUSEEVENTF_LEFTDOWN)) {
+      return false;
+    }
+    const bool dragged = settle() && move({divider_x + 90, y}) && wait([&] {
+                           return owner.viewport.left > before + 40;
+                         });
+    if (!release() || !dragged || !settle() || !owner.preference_layout_ok ||
+        owner.renderer != page || owner.sidebar_saves != saves ||
+        owner.stock_presses != 2 || !RegionExcludesPage(owner)) {
+      std::puts("pinned_sidebar_pointer=divider_drag_failed");
+      return false;
+    }
+    std::puts(
+        "pinned_sidebar_pointer=pass hold=1 cancel=1 command_restore=1 "
+        "divider=1 preference_writes=0");
+    return true;
+  };
+  const bool passed = run();
+  RemoveWindowSubclass(page, observe, 1);
+  owner.preference_island = nullptr;
+  return passed;
+}
+
 bool VerifyPinnedSidebarReturns(const Fixture& test, Owner& owner) {
   const auto dispatch = [](void* context, const char* id, uint64_t ticket) {
     auto& state = *static_cast<Owner*>(context);
@@ -1106,8 +1329,10 @@ int RunOwnedBrowserLoop(void* scope) {
   if (!test.api->open_primary(Callbacks(&cancelled), &cancelled, Opened))
     return 2;
   test.api->cancel_primary_open(&cancelled);
-  if (!test.api->open_primary(Callbacks(&primary), &primary, Opened))
+  if (!test.api->open_primary(Callbacks(&primary, test.cancel_sidebar_reveal),
+                              &primary, Opened)) {
     return 3;
+  }
   if (test.api->open_primary(Callbacks(&cancelled), &cancelled, Opened)) {
     test.api->cancel_primary_open(&cancelled);
     test.api->cancel_primary_open(&primary);
@@ -1153,6 +1378,9 @@ int RunOwnedBrowserLoop(void* scope) {
       (directional && VerifyPinnedSidebarPreferences(test, primary));
   const bool sidebar =
       preferences && (!test.sidebar || VerifyPinnedSidebar(test, primary));
+  const bool sidebar_pointer =
+      !test.cancel_sidebar_reveal ||
+      (sidebar && VerifyPinnedSidebarPointer(test, primary));
   wchar_t sdk_module[MAX_PATH]{};
   const HMODULE sdk = GetModuleHandleW(L"Microsoft.UI.Windowing.Core.dll");
   const DWORD path_length = GetModuleFileNameW(sdk, sdk_module, MAX_PATH);
@@ -1194,6 +1422,8 @@ int RunOwnedBrowserLoop(void* scope) {
   if (test.pretranslate(&primary, primary.window, primary.window, &stale) ||
       test.tab_focus->enter_island(&primary, primary.window, primary.window,
                                    false) ||
+      (test.cancel_sidebar_reveal &&
+       test.cancel_sidebar_reveal(primary.window, &primary)) ||
       (test.sidebar_preferences &&
        test.sidebar_preferences(primary.window, &primary, false, false,
                                 nullptr))) {
@@ -1206,6 +1436,8 @@ int RunOwnedBrowserLoop(void* scope) {
   std::puts(
       "page_region=1 native_close_intent=1 renderer_first=1 native_closed=1 "
       "command_open_then_retire=1");
+  if (!sidebar_pointer)
+    return 33;
   return !directional ? 22 : !preferences ? 32 : sidebar ? kSentinel : 27;
 }
 
@@ -1213,8 +1445,11 @@ int RunOwnedBrowserLoop(void* scope) {
 
 int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  const bool check_pointer =
+      argc == 3 && !wcscmp(argv[2], L"--sidebar-pointer");
   const bool check_preferences =
-      argc == 3 && !wcscmp(argv[2], L"--sidebar-preferences");
+      check_pointer ||
+      (argc == 3 && !wcscmp(argv[2], L"--sidebar-preferences"));
   const bool check_return =
       check_preferences || (argc == 3 && !wcscmp(argv[2], L"--sidebar-return"));
   const bool check_sidebar =
@@ -1247,6 +1482,9 @@ int wmain(int argc, wchar_t** argv) {
   const auto sidebar_preferences =
       reinterpret_cast<ConfigurePinnedSidebarPreferences>(GetProcAddress(
           library, aven::kConfigurePinnedSidebarPreferencesSymbol));
+  const auto cancel_sidebar_reveal =
+      reinterpret_cast<CancelPinnedSidebarReveal>(
+          GetProcAddress(library, aven::kCancelPinnedSidebarRevealSymbol));
   if (!ui || !ui->update || !ui->command_bar || !api || !island || !api->run ||
       !api->open_primary || !api->cancel_primary_open || !api->retire_primary ||
       !island->present_pages || !pretranslate || !focus_empty ||
@@ -1263,7 +1501,8 @@ int wmain(int argc, wchar_t** argv) {
     return 23;
   }
   if ((check_sidebar && !sidebar) || (check_return && !pin_return) ||
-      (check_preferences && !sidebar_preferences)) {
+      (check_preferences && !sidebar_preferences) ||
+      (check_pointer && !cancel_sidebar_reveal)) {
     FreeLibrary(library);
     return 27;
   }
@@ -1276,6 +1515,7 @@ int wmain(int argc, wchar_t** argv) {
                check_sidebar ? sidebar : nullptr,
                check_return ? pin_return : nullptr,
                check_preferences ? sidebar_preferences : nullptr,
+               check_pointer ? cancel_sidebar_reveal : nullptr,
                GetCurrentThreadId()};
   int result = -1;
   const bool returned = api->run(RunOwnedBrowserLoop, &test, &result);

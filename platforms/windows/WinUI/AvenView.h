@@ -32,9 +32,12 @@ namespace aven::winui {
 
 class AvenView {
  public:
-  AvenView(const UiCallbacks& callbacks, HWND native)
+  AvenView(const UiCallbacks& callbacks,
+           HWND native,
+           bool pinned_sidebar_pointer)
       : callbacks_(callbacks),
         native_(native),
+        pinned_sidebar_pointer_(pinned_sidebar_pointer),
         address_(background_.style()),
         title_bar_(background_.style()),
         page_actions_(background_.style(), native),
@@ -1140,6 +1143,8 @@ class AvenView {
       downloads_.Close();
     }
     unload_prompt_presented_ = presented;
+    if (presented && pinned_sidebar_pointer_)
+      ResetReveal();
     LayoutPage();
   }
 
@@ -1152,20 +1157,49 @@ class AvenView {
     }
   }
 
+  void CancelFailedPinnedSidebarReveal() {
+    ResetReveal();
+    pointer_inside_ = true;
+  }
+
   // Track the divider and reveal corridor even while Chromium owns mouse input.
   void TrackSidebarPointer(double x, double y, bool pressed) {
-    const bool began_press = pressed && !pointer_pressed_;
+    const bool began_press = pressed && !pointer_pressed_ &&
+                             (!pinned_sidebar_pointer_ || pointer_armed_);
     pointer_pressed_ = pressed;
-    if (!callbacks_.clip_page || command_bar_.presented() ||
-        unload_prompt_presented_ || naming_presented_ || editing_presented_)
+    if (!callbacks_.clip_page ||
+        (!pinned_sidebar_pointer_ &&
+         (command_bar_.presented() || unload_prompt_presented_ ||
+          naming_presented_ || editing_presented_))) {
       return;
+    }
     const double edge = LeftSidebar() ? x : width_ - x;
+    if (pinned_sidebar_pointer_) {
+      const bool blocked = !IsWindowEnabled(native_) ||
+                           GetForegroundWindow() != native_ ||
+                           !BrowsingFocusAvailable(true);
+      if (blocked) {
+        pointer_inside_ = store_.sidebar_revealed();
+        pending_reveal_ = {};
+        StopPinnedSidebarResize();
+        return;
+      }
+      pointer_armed_ = !pressed;
+      if (!store_.sidebar_visible() &&
+          (pressed || GetCapture() ||
+           ((GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON) |
+             GetAsyncKeyState(VK_XBUTTON1) | GetAsyncKeyState(VK_XBUTTON2)) &
+            0x8000))) {
+        return;
+      }
+    }
     if (store_.sidebar_visible()) {
       const double outer = SidebarWidth();
       const bool over_divider =
           edge >= outer - appearance::kSidebarDividerWidth && edge < outer &&
           y >= title_height_ && y < height_;
-      if (over_divider && began_press) {
+      if (over_divider && began_press &&
+          (!pinned_sidebar_pointer_ || !GetCapture())) {
         resizing_ = true;
         resize_origin_ = edge;
         resize_start_ = store_.sidebar_width();
@@ -1176,8 +1210,10 @@ class AvenView {
                               ? background_.style().divider()
                               : background_.style().clear());
       if (resizing_) {
+        const double old_width = store_.sidebar_width();
         store_.SetSidebarWidth(resize_start_ + edge - resize_origin_);
-        Resize(width_, height_, caption_inset_);
+        if (!pinned_sidebar_pointer_ || old_width != store_.sidebar_width())
+          Resize(width_, height_, caption_inset_);
       }
       return;
     }
@@ -1408,6 +1444,14 @@ class AvenView {
   void CancelReveal() {
     pointer_inside_ = false;
     pending_reveal_ = {};
+    if (pinned_sidebar_pointer_)
+      StopPinnedSidebarResize();
+  }
+
+  void StopPinnedSidebarResize() {
+    pointer_armed_ = false;
+    resizing_ = false;
+    divider_.Background(background_.style().clear());
   }
 
   void Shortcut(Windows::System::VirtualKey key,
@@ -1437,6 +1481,7 @@ class AvenView {
 
   const UiCallbacks& callbacks_;
   const HWND native_;
+  const bool pinned_sidebar_pointer_;
   bool regular_child_ = false;
   bool restoring_pinned_sidebar_ = false;
   void* pinned_sidebar_context_ = nullptr;
@@ -1485,6 +1530,7 @@ class AvenView {
   bool resizing_ = false;
   bool pointer_inside_ = false;
   bool pointer_pressed_ = false;
+  bool pointer_armed_ = false;
 };
 
 }  // namespace aven::winui

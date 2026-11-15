@@ -42,6 +42,10 @@ using ConfigurePinnedSidebarPreferences = bool (*)(HWND,
 inline constexpr char kConfigurePinnedSidebarPreferencesSymbol[] =
     "AvenConfigurePinnedSidebarPreferences1";
 
+using CancelPinnedSidebarReveal = bool (*)(HWND, void* context);
+inline constexpr char kCancelPinnedSidebarRevealSymbol[] =
+    "AvenCancelPinnedSidebarReveal1";
+
 }  // namespace aven
 
 #endif

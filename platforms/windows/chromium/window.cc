@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "aven_desktop/pinned_return_bridge.h"
 #include "aven_desktop/pinned_sidebar_bridge.h"
 #include "aven_desktop/space_picker_bridge.h"
+#include "base/auto_reset.h"
 #include "base/base_paths.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
@@ -31,6 +33,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "base/win/scoped_gdi_object.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h"
 #include "components/input/native_web_keyboard_event.h"
@@ -193,6 +196,10 @@ class WindowsWindow final : public Desktop {
           reinterpret_cast<ConfigurePinnedSidebarPreferences>(
               base::GetFunctionPointerFromNativeLibrary(
                   library, kConfigurePinnedSidebarPreferencesSymbol));
+      cancel_pinned_sidebar_reveal_ =
+          reinterpret_cast<CancelPinnedSidebarReveal>(
+              base::GetFunctionPointerFromNativeLibrary(
+                  library, kCancelPinnedSidebarRevealSymbol));
       if (update_pinned_sidebar_) {
         update_pinned_return_ = reinterpret_cast<UpdatePinnedReturn>(
             base::GetFunctionPointerFromNativeLibrary(
@@ -252,6 +259,13 @@ class WindowsWindow final : public Desktop {
               static_cast<WindowsWindow*>(self)->DismissFind(true);
             },
     };
+    if (cancel_pinned_sidebar_reveal_) {
+      callbacks.clip_page = [](void* context, double left, double right) {
+        auto* window = static_cast<WindowsWindow*>(context);
+        window->sidebar_clip_left_ = left;
+        window->sidebar_clip_right_ = right;
+      };
+    }
     if (CanRankCommands()) {
       callbacks.command_results = [](void* self, const wchar_t* query, int move,
                                      bool clear_provider, void* sink,
@@ -1363,6 +1377,8 @@ class WindowsWindow final : public Desktop {
   }
 
   void Layout(int x, int y, int width, int height, bool visible) {
+    if (resetting_sidebar_reveal_)
+      return;
     const NativeLayout layout{x, y, width, height, visible};
     if (renderer_) {
       ApplyLayout(layout);
@@ -1378,21 +1394,107 @@ class WindowsWindow final : public Desktop {
 
   bool ApplyLayout(const NativeLayout& layout) {
     const HWND viewport = views::HWNDForWidget(renderer_.get());
-    const bool positioned = SetWindowPos(
-        viewport, nullptr, layout.x, layout.y, layout.width, layout.height,
-        SWP_NOACTIVATE | SWP_NOZORDER |
-            (layout.visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    bool positioned = false;
+    if (cancel_pinned_sidebar_reveal_) {
+      if (!IsPrimaryOwner(host_) || GetParent(viewport) != host_ ||
+          GetWindowThreadProcessId(viewport, nullptr) != GetCurrentThreadId()) {
+        return false;
+      }
+      RECT current{};
+      if (!GetWindowRect(viewport, &current))
+        return false;
+      MapWindowPoints(nullptr, host_, reinterpret_cast<POINT*>(&current), 2);
+      const RECT desired{layout.x, layout.y, layout.x + layout.width,
+                         layout.y + layout.height};
+      positioned = EqualRect(&current, &desired) &&
+                   !!(GetWindowLongPtrW(viewport, GWL_STYLE) & WS_VISIBLE) ==
+                       layout.visible;
+    }
+    if (!positioned) {
+      positioned = SetWindowPos(
+          viewport, nullptr, layout.x, layout.y, layout.width, layout.height,
+          SWP_NOACTIVATE | SWP_NOZORDER |
+              (layout.visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    }
     if (!pinned_api_)
       return positioned;
     const bool visible = positioned && IsWindowVisible(viewport);
-    if (!positioned ||
-        !island_api_->present_pages(host_, visible ? &viewport : nullptr,
-                                    visible ? 1 : 0)) {
-      ShowWindow(viewport, SW_HIDE);
-      island_api_->present_pages(host_, nullptr, 0);
+    const bool reveal =
+        visible && (sidebar_clip_left_ > 0 || sidebar_clip_right_ > 0);
+    if (positioned && SetSidebarPageShape(viewport, reveal) &&
+        island_api_->present_pages(host_, visible ? &viewport : nullptr,
+                                   visible ? 1 : 0)) {
+      return true;
+    }
+    if (reveal) {
+      // The ordinary viewport survives a failed reveal. Its reset publishes
+      // the same layout synchronously, so finish this layout after it returns.
+      base::AutoReset resetting(&resetting_sidebar_reveal_, true);
+      if (cancel_pinned_sidebar_reveal_(host_, this) &&
+          SetSidebarPageShape(viewport, false) &&
+          island_api_->present_pages(host_, &viewport, 1)) {
+        return true;
+      }
+    }
+    ShowWindow(viewport, SW_HIDE);
+    island_api_->present_pages(host_, nullptr, 0);
+    return false;
+  }
+
+  bool SetSidebarPageShape(HWND viewport, bool reveal) {
+    if (!reveal) {
+      if (!sidebar_page_shape_)
+        return true;
+      renderer_->SetShape(nullptr);
+      base::win::ScopedGDIObject<HRGN> region(CreateRectRgn(0, 0, 0, 0));
+      if (viewport && (!region.is_valid() ||
+                       GetWindowRgn(viewport, region.get()) != ERROR)) {
+        return false;
+      }
+      sidebar_page_shape_.reset();
+      return true;
+    }
+    const UINT dpi = GetDpiForWindow(host_);
+    RECT frame{};
+    if (!dpi || dpi != GetDpiForWindow(viewport) ||
+        !GetWindowRect(viewport, &frame) ||
+        !std::isfinite(sidebar_clip_left_) ||
+        !std::isfinite(sidebar_clip_right_)) {
       return false;
     }
-    return true;
+    const int width = frame.right - frame.left;
+    const int height = frame.bottom - frame.top;
+    if (width <= 0 || height <= 0)
+      return false;
+    const double scale = dpi / 96.0;
+    const int left = std::ceil(std::clamp(sidebar_clip_left_ * scale, 0.0,
+                                          static_cast<double>(width)));
+    const int right =
+        width - std::ceil(std::clamp(sidebar_clip_right_ * scale, 0.0,
+                                     static_cast<double>(width)));
+    // SetShape rounds out at the widget DPI. Move the covered edge inward
+    // before that conversion, and keep the other edge at the full window.
+    const int start = std::ceil(left / scale);
+    const int end =
+        right == width ? std::ceil(right / scale) : std::floor(right / scale);
+    if (end <= start)
+      return false;
+    const gfx::Rect clip(start, 0, end - start, std::ceil(height / scale));
+    if (sidebar_page_shape_ != clip || sidebar_page_shape_dpi_ != dpi) {
+      auto shape = std::make_unique<views::Widget::ShapeRects>();
+      shape->push_back(clip);
+      sidebar_page_shape_ = clip;
+      sidebar_page_shape_dpi_ = dpi;
+      renderer_->SetShape(std::move(shape));
+    }
+    base::win::ScopedGDIObject<HRGN> region(CreateRectRgn(0, 0, 0, 0));
+    RECT bounds{};
+    return region.is_valid() &&
+           GetWindowRgn(viewport, region.get()) == SIMPLEREGION &&
+           GetRgnBox(region.get(), &bounds) == SIMPLEREGION && !bounds.top &&
+           bounds.bottom >= height && bounds.left >= left &&
+           (right == width ? bounds.right >= right : bounds.right <= right) &&
+           bounds.right - bounds.left >= right - left - 2 * scale;
   }
 
   void OnAction(Action action, size_t index) {
@@ -1491,6 +1593,11 @@ class WindowsWindow final : public Desktop {
       pinned_tab_focus_->bind(this, host_,
                               views::HWNDForWidget(renderer_.get()), nullptr);
     }
+    if (renderer_ && sidebar_page_shape_) {
+      SetSidebarPageShape(nullptr, false);
+      if (IsPrimaryOwner(host_))
+        island_api_->present_pages(host_, nullptr, 0);
+    }
     for (auto& pane : panes_)
       pane = {};
     board_ = nullptr;
@@ -1534,6 +1641,12 @@ class WindowsWindow final : public Desktop {
   ConfigurePinnedSidebarPreferences configure_pinned_sidebar_preferences_ =
       nullptr;
   bool pinned_sidebar_preferences_bound_ = false;
+  CancelPinnedSidebarReveal cancel_pinned_sidebar_reveal_ = nullptr;
+  double sidebar_clip_left_ = 0;
+  double sidebar_clip_right_ = 0;
+  std::optional<gfx::Rect> sidebar_page_shape_;
+  UINT sidebar_page_shape_dpi_ = 0;
+  bool resetting_sidebar_reveal_ = false;
   UpdatePinnedReturn update_pinned_return_ = nullptr;
   PinnedProjection pinned_sidebar_;
   uint64_t pinned_sidebar_ticket_ = 0;
