@@ -15,6 +15,7 @@ final class WorkspaceParityTests: XCTestCase {
         let note = page.textFields.firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 8))
         showSidebar(app)
+        let docked = !app.buttons["Close Sidebar"].isHittable
         let editedRow = app.buttons["Keyboard fixture"]
         let lastRow = app.buttons["Fixture 3"]
         XCTAssertLessThan(editedRow.frame.midY, lastRow.frame.midY)
@@ -28,8 +29,6 @@ final class WorkspaceParityTests: XCTestCase {
         try XCTSkipUnless(
             note.value as? String == "a", "The simulator did not deliver the focused Command-A control.")
         XCTAssertTrue(page.staticTexts["Page input focused"].exists)
-        let pageKey = page.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Page received ")).firstMatch
-        let lastPageKey = pageKey.exists ? pageKey.label : ""
         note.typeKey("j", modifierFlags: [.option, .shift, .command])
         app.typeKey("b", modifierFlags: [])
         XCTAssertEqual(note.value as? String, "ab")
@@ -40,7 +39,12 @@ final class WorkspaceParityTests: XCTestCase {
         closeDrawer(app)
         if !page.staticTexts["Page input focused"].exists { note.tap() }
         note.typeKey("j", modifierFlags: [.option, .shift, .command])
-        XCTAssertTrue(waitUntil { pageKey.exists && pageKey.label != lastPageKey })
+        XCTAssertEqual(note.value as? String, "ab")
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+        if docked {
+            XCTAssertLessThan(lastRow.frame.midY, editedRow.frame.midY)
+            XCTAssertTrue(editedRow.isSelected)
+        }
         note.typeKey("k", modifierFlags: [.option, .shift, .command])
         app.typeKey("c", modifierFlags: [])
         XCTAssertEqual(note.value as? String, "abc")

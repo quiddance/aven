@@ -510,43 +510,66 @@ final class SpaceAppearanceUITests: XCTestCase {
 
     @MainActor
     func testKeyboardEntryAndSubmitKeepTheActiveSpaceWhileEditingAnother() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Use the docked iPad workspace.")
-        let app = try launch()
-        let document = keepLiveNote("Saffron", app: app)
-        press("Space Settings", in: app)
-        press("Manage Spaces", in: app)
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Use an iPad workspace.")
+        let app = try launch(dockRequired: false)
+        XCTAssertTrue(app.webViews.staticTexts["Saffron Note"].waitForExistence(timeout: 10))
+
         let manager = app.navigationBars["Manage Spaces"]
-        XCTAssertTrue(manager.waitForExistence(timeout: 7))
         let editor = app.navigationBars["Edit Space"]
         let name = app.textFields["space-editor-name"]
+        let closeSidebar = app.buttons["Close Sidebar"]
+        func openManager() {
+            if !app.buttons["space-pins-disclosure"].isHittable { showThemeDrawer(app) }
+            press("Space Settings", in: app)
+            press("Manage Spaces", in: app)
+            XCTAssertTrue(manager.waitForExistence(timeout: 7))
+        }
+        func closeManager() {
+            manager.buttons["Done"].tap()
+            XCTAssertTrue(manager.waitForNonExistence(timeout: 7))
+            if closeSidebar.isHittable { closeSidebar.tap() }
+        }
         func edit(_ title: String) {
             press("Edit \(title)", in: app)
             XCTAssertTrue(editor.waitForExistence(timeout: 7))
             XCTAssertEqual(name.value as? String, title)
-            let hasKeyboard = GCKeyboard.coalesced != nil
-            print("AVEN_SPACE_KEYBOARD_CONTROL connected=\(hasKeyboard)")
-            if !hasKeyboard {
-                XCTAssertFalse(app.keyboards.firstMatch.exists)
-                name.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-            }
         }
+        func enter(_ digit: String, after title: String) {
+            let hasKeyboard = GCKeyboard.coalesced != nil
+            app.typeKey(digit, modifierFlags: [])
+            let enteredWithoutTap = name.value as? String == title + digit
+            print("AVEN_SPACE_KEYBOARD_CONTROL connected=\(hasKeyboard) noTap=\(enteredWithoutTap) digit=\(digit)")
+            // The runner's keyboard state can differ from the browser's before its first key event.
+            if !enteredWithoutTap && !hasKeyboard {
+                XCTAssertEqual(name.value as? String, title)
+                name.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+                app.typeKey(digit, modifierFlags: [])
+            }
+            XCTAssertEqual(name.value as? String, title + digit)
+        }
+
+        openManager()
         edit("Lagoon")
-        app.typeKey("7", modifierFlags: [])
-        XCTAssertEqual(name.value as? String, "Lagoon7")
+        enter("7", after: "Lagoon")
         editor.buttons["Cancel"].tap()
-        XCTAssertTrue(manager.waitForExistence(timeout: 7))
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 7))
+        closeManager()
+
+        let document = keepLiveNote("Saffron", app: app)
+        openManager()
         edit("Lagoon")
-        app.typeKey("8", modifierFlags: [])
-        XCTAssertEqual(name.value as? String, "Lagoon8")
+        enter("8", after: "Lagoon")
         name.typeText("\n")
-        XCTAssertTrue(manager.waitForExistence(timeout: 7))
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 7))
         edit("Lagoon8")
+        if GCKeyboard.coalesced == nil { name.tap() }
         name.typeText("\n")
-        XCTAssertTrue(manager.waitForExistence(timeout: 7))
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 7))
         XCTAssertEqual(app.buttons.matching(identifier: "Edit Lagoon8").count, 1)
         XCTAssertFalse(app.buttons["Edit Lagoon"].exists)
-        manager.buttons["Done"].tap()
+        closeManager()
         verifyThemeLiveNote("Saffron", marker: document, app: app)
+        if !space("Saffron", in: app).isHittable { showThemeDrawer(app) }
         XCTAssertTrue(space("Saffron", in: app).isSelected)
     }
 
