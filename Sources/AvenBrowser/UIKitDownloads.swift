@@ -8,9 +8,11 @@
     struct MobileDownloads: View {
         @ObservedObject var downloads: WebKitDownloads
         var profiles: [AvenProfile] = []
+        @Binding var keyboardDismissalBlocked: Bool
         var mediaOnly = false
 
         @State private var filter = DownloadFilter()
+        @State private var searchPresented = false
         @State private var preview: URL?
         @State private var share: ShareFile?
         @State private var fileUnavailable = false
@@ -69,7 +71,13 @@
                     }
                 }
             }
-            .searchable(text: $filter.query, prompt: mediaOnly ? "Search Media" : "Search Downloads")
+            .searchable(
+                text: $filter.query, isPresented: $searchPresented,
+                prompt: mediaOnly ? "Search Media" : "Search Downloads"
+            )
+            .onChange(of: hasActivePresentation, initial: true) { _, active in
+                keyboardDismissalBlocked = active
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { filterMenu }
             }
@@ -93,6 +101,10 @@
                     "The file moved, changed, or can’t be previewed. Use Share File to open supported files in another app."
                 )
             }
+        }
+
+        private var hasActivePresentation: Bool {
+            searchPresented || preview != nil || share != nil || fileUnavailable
         }
 
         private var filterMenu: some View {

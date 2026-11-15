@@ -17,6 +17,7 @@
         @AccessibilityFocusState private var drawerFocus: DrawerFocus?
         @State private var command: Command?
         @State private var library: Library?
+        @State private var downloadKeyboardDismissalBlocked = false
         @State private var glancesPresented = false
         #if DEBUG
             @State private var sentTestIncomingURL = false
@@ -288,7 +289,20 @@
                             }
                         })
                 }
-                .sheet(item: $library, content: libraryView)
+                .sheet(item: $library) { item in
+                    libraryView(item)
+                        .overlay(alignment: .topLeading) {
+                            if (item == .downloads || item == .media) && !downloadKeyboardDismissalBlocked {
+                                Button("Done") {
+                                    if library == item, !downloadKeyboardDismissalBlocked { library = nil }
+                                }
+                                .keyboardShortcut(.cancelAction)
+                                .frame(width: 0, height: 0)
+                                .clipped()
+                                .accessibilityHidden(true)
+                            }
+                        }
+                }
                 .sheet(isPresented: $migrationPresented) {
                     UIKitWorkspaceMigration(
                         workspace: store.workspace, recoveryFiles: store.recoveryWorkspaceFiles,
@@ -474,10 +488,13 @@
                     Group {
                         switch item {
                         case .downloads:
-                            MobileDownloads(downloads: store.downloads, profiles: store.workspace.profiles)
+                            MobileDownloads(
+                                downloads: store.downloads, profiles: store.workspace.profiles,
+                                keyboardDismissalBlocked: $downloadKeyboardDismissalBlocked)
                         case .media:
                             MobileDownloads(
-                                downloads: store.downloads, profiles: store.workspace.profiles, mediaOnly: true)
+                                downloads: store.downloads, profiles: store.workspace.profiles,
+                                keyboardDismissalBlocked: $downloadKeyboardDismissalBlocked, mediaOnly: true)
                         case .archive: MobileArchivedTabs(store: store) { library = nil }
                         case .history: MobileBrowsingHistory(store: store) { library = nil }
                         case .settings, .searchSettings: EmptyView()
@@ -1061,7 +1078,10 @@
         }
 
         private func showLibrary(_ item: Library) {
-            afterClosingSidebar { library = item }
+            afterClosingSidebar {
+                downloadKeyboardDismissalBlocked = false
+                library = item
+            }
         }
 
         private func afterClosingSidebar(_ action: @escaping () -> Void) {
