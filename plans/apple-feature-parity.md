@@ -77,6 +77,18 @@ Three independent reviewers assessed the same committed app after first-run Gett
 
 On iPad, Tab from the last web field failed to reach any of the tested browser controls. Escape from Find left the previous field unable to receive the next key. Durable navigation, credentials, extensions, inspection and capture, media and Picture in Picture, multiple windows, and physical keyboard and trackpad use remain open. Signed mobile browser handoff and real-device permission and accessibility checks are still needed.
 
+### Whole-app review of `674d767`
+
+The council independently rescored the committed app after portable cookie import and the deployment-floor Files tests. The import creates an isolated profile. The keyboard experiment stayed outside the app and received no credit. These estimates use the same Mac inventory as the earlier reviews. Exact Mac smoke and the repeat of the integrated iOS 17 cookie case were still running at review close.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Total /10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.27 | 1.79 | 1.55 | 1.73 | 8.34 |
+| UI | 3.28 | 1.69 | 1.55 | 1.56 | 8.08 |
+| Verification | 3.35 | 1.85 | 1.60 | 1.70 | 8.50 |
+
+The previous release gaps remain open. Import into existing profiles remains pending, and recovery from an actual interruption during publication still needs verification. The first integrated iOS 17 run verified regular isolation and relaunch, then lost its test server before the final private-session request. A repeat kept the fixture available, recorded successful requests through the final private navigation, and passed the full case. The exact integrated build then passed all five onboarding cases and the Workspace Data restore case on iOS 17.0. The exact signed Mac build first stopped at 83 checks because the second-origin media fixture did not register its simulated click. The unchanged app passed all 95 checks on retry, including media permission isolation. [Onboarding cases](../platforms/ios/UITests/MobileOnboardingUITests.swift) · [Mac smoke runner](../tools/smoke.py)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
