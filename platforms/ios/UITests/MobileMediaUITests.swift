@@ -74,6 +74,109 @@ final class MobileMediaUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Pause Page Media"].exists)
     }
 
+    @MainActor
+    func testPausingVideoRemovesPictureInPictureFromTheCurrentSheet() throws {
+        continueAfterFailure = false
+        let app = try launch(path: "/media-video.html")
+        let page = app.webViews.firstMatch
+        let note = page.textFields["Live video note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 45))
+        note.tap()
+        note.typeText("Keep my paused video note")
+        page.buttons["Play fixture video"].tap()
+        XCTAssertTrue(page.staticTexts["Video playing"].waitForExistence(timeout: 8))
+        try XCTSkipIf(page.staticTexts["Video PiP unavailable"].exists, "WebKit reports this video cannot use PiP")
+
+        openMedia(app)
+        let pictureInPicture = app.buttons["Picture in Picture"]
+        XCTAssertTrue(pictureInPicture.waitForExistence(timeout: 8))
+        app.buttons["Pause Page Media"].tap()
+        XCTAssertTrue(pictureInPicture.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Media"].exists)
+        app.buttons["Return to Tab"].tap()
+        XCTAssertTrue(page.staticTexts["Original video paused"].waitForExistence(timeout: 8))
+        XCTAssertEqual(note.value as? String, "Keep my paused video note")
+    }
+
+    @MainActor
+    func testVideoPictureInPictureFollowsWebKitCapability() throws {
+        continueAfterFailure = false
+        let app = try launch(path: "/media-video.html")
+        let page = app.webViews.firstMatch
+        let note = page.textFields["Live video note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 45))
+        note.tap()
+        note.typeText("Keep this video note")
+        page.buttons["Play fixture video"].tap()
+        XCTAssertTrue(page.staticTexts["Video playing"].waitForExistence(timeout: 8))
+        let unavailable = page.staticTexts["Video PiP unavailable"].exists
+
+        openMedia(app)
+        let pictureInPicture = app.buttons["Picture in Picture"]
+        if unavailable {
+            XCTAssertTrue(app.buttons["Pause Page Media"].waitForExistence(timeout: 8))
+            XCTAssertFalse(pictureInPicture.waitForExistence(timeout: 3))
+            app.buttons["Return to Tab"].tap()
+            XCTAssertEqual(note.value as? String, "Keep this video note")
+            print("Fixture video played, and WebKit did not expose Picture in Picture on this device")
+            return
+        }
+        XCTAssertTrue(pictureInPicture.waitForExistence(timeout: 8), app.debugDescription)
+        pictureInPicture.tap()
+        XCTAssertTrue(app.navigationBars["Media"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(page.staticTexts["Original video in PiP"].waitForExistence(timeout: 8))
+        XCTAssertTrue(page.staticTexts["Original video advanced in PiP"].waitForExistence(timeout: 8))
+        XCTAssertEqual(note.value as? String, "Keep this video note")
+        let floatingVideo = app.otherElements.matching(NSPredicate(format: "label == %@", "Video")).firstMatch
+        XCTAssertTrue(floatingVideo.waitForExistence(timeout: 8), app.debugDescription)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    @MainActor
+    func testVideoPictureInPictureHonorsWebsiteOptOut() throws {
+        continueAfterFailure = false
+        let app = try launch(path: "/media-video.html?disabled")
+        let page = app.webViews.firstMatch
+        let play = page.buttons["Play fixture video"]
+        XCTAssertTrue(play.waitForExistence(timeout: 45))
+        play.tap()
+        XCTAssertTrue(page.staticTexts["Video playing"].waitForExistence(timeout: 8))
+        openMedia(app)
+        XCTAssertTrue(app.buttons["Pause Page Media"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Picture in Picture"].waitForExistence(timeout: 3))
+        app.buttons["Return to Tab"].tap()
+        XCTAssertTrue(page.staticTexts["Video playing"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testVideoPictureInPictureRechecksASecondEligiblePlayer() throws {
+        continueAfterFailure = false
+        let app = try launch(path: "/media-video.html?second")
+        let page = app.webViews.firstMatch
+        let play = page.buttons["Play fixture video"]
+        XCTAssertTrue(play.waitForExistence(timeout: 45))
+        play.tap()
+        XCTAssertTrue(page.staticTexts["Video playing"].waitForExistence(timeout: 8))
+        try XCTSkipIf(page.staticTexts["Video PiP unavailable"].exists, "WebKit reports this video cannot use PiP")
+
+        page.buttons["Allow a second video shortly"].tap()
+        let deadline = Date.now.addingTimeInterval(15)
+        openMedia(app)
+        let pictureInPicture = app.buttons["Picture in Picture"]
+        XCTAssertTrue(pictureInPicture.waitForExistence(timeout: 5))
+        let waitForPage = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in Date.now >= deadline }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [waitForPage], timeout: 16), .completed)
+        pictureInPicture.tap()
+        XCTAssertTrue(app.staticTexts["Picture in Picture is unavailable for this video."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Media"].exists)
+        app.buttons["Return to Tab"].tap()
+        XCTAssertTrue(page.staticTexts["Two videos are eligible"].waitForExistence(timeout: 8))
+        XCTAssertFalse(page.staticTexts["Original video in PiP"].exists)
+    }
+
     @MainActor private func launch(path: String = "/media-playback.html") throws -> XCUIApplication {
         var workspace = Workspace()
         let port = ProcessInfo.processInfo.environment["AVEN_UI_TEST_MEDIA_FIXTURE_PORT"] ?? "8769"

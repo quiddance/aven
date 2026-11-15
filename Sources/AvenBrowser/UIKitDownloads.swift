@@ -8,6 +8,7 @@
 
     struct MobileMediaLibrary: View {
         struct OpeningDocument {
+            let presentationID = UUID()
             let tabID: UUID
             let pageID: ObjectIdentifier
             let documentRevision: UUID
@@ -79,6 +80,9 @@
         var pageMedia: PageMediaSource?
 
         @State private var mediaObservation: (revision: UUID, available: Bool)?
+        @State private var pictureInPictureToken: UUID?
+        @State private var pictureInPictureFailed = false
+        @State private var pictureInPictureSuppressed = false
         @State private var filter = DownloadFilter()
         @State private var searchPresented = false
         @State private var preview: URL?
@@ -190,10 +194,18 @@
         private func observePageMedia() async {
             guard !Task.isCancelled, let pageMedia, pageMedia.isCurrent() else { return }
             mediaObservation = (pageMedia.revision, false)
+            pictureInPictureToken = nil
+            pictureInPictureFailed = false
+            pictureInPictureSuppressed = false
             let state = await pageMedia.page.view.requestMediaPlaybackState()
             guard !Task.isCancelled, pageMedia.isCurrent() else { return }
             // A preloaded player can report playing before the page starts it.
             mediaObservation = (pageMedia.revision, state == .playing || state == .paused)
+            guard mediaObservation?.available == true else { return }
+            let token = await pageMedia.page.prepareVideoPictureInPicture()
+            if !Task.isCancelled, !pictureInPictureSuppressed, pageMedia.isCurrent() {
+                pictureInPictureToken = token
+            }
         }
 
         private func pageMediaCard(_ source: PageMediaSource) -> some View {
@@ -204,9 +216,26 @@
                     Text(source.host).font(.footnote).foregroundStyle(.secondary)
                 }
                 Button {
-                    if source.isCurrent() { source.page.view.pauseAllMediaPlayback(completionHandler: nil) }
+                    guard source.isCurrent() else { return }
+                    pictureInPictureSuppressed = true
+                    pictureInPictureToken = nil
+                    pictureInPictureFailed = false
+                    source.page.view.pauseAllMediaPlayback(completionHandler: nil)
                 } label: {
                     Label("Pause Page Media", systemImage: "pause.fill").frame(minHeight: 44)
+                }
+                if let token = pictureInPictureToken {
+                    Button {
+                        startVideoPictureInPicture(token, source: source)
+                    } label: {
+                        Label("Picture in Picture", systemImage: "pip.enter").frame(minHeight: 44)
+                    }
+                    .disabled(hasActivePresentation)
+                }
+                if pictureInPictureFailed {
+                    Text("Picture in Picture is unavailable for this video.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 Button {
                     if source.isCurrent() { source.returnToTab() }
@@ -217,6 +246,21 @@
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 12))
+        }
+
+        private func startVideoPictureInPicture(_ token: UUID, source: PageMediaSource) {
+            guard pictureInPictureToken == token, !hasActivePresentation, source.isCurrent() else { return }
+            pictureInPictureToken = nil
+            Task {
+                guard !hasActivePresentation, !pictureInPictureSuppressed, source.isCurrent() else { return }
+                let entered = await source.page.startVideoPictureInPicture(token)
+                guard !hasActivePresentation, !pictureInPictureSuppressed, source.isCurrent() else { return }
+                if entered {
+                    source.returnToTab()
+                } else {
+                    pictureInPictureFailed = true
+                }
+            }
         }
 
         private var hasActivePresentation: Bool {

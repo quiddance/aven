@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video fixture</title>
+<h1>Video fixture</h1>
+<video aria-label="Fixture video" playsinline controls loop width="280" height="160"></video>
+<p><button id="play">Play fixture video</button></p>
+<label for="note">Live video note</label>
+<input id="note">
+<p id="status">Video has not started</p>
+<p id="support"></p>
+<p id="progress"></p>
+<video id="second" aria-label="Second fixture video" playsinline controls loop muted width="280" height="160" hidden></video>
+<p><button id="allow-second" hidden>Allow a second video shortly</button></p>
+<p id="eligibility"></p>
+<script>
+const video = document.querySelector('video');
+const status = document.getElementById('status');
+const support = document.getElementById('support');
+const progress = document.getElementById('progress');
+const query = new URLSearchParams(location.search);
+const second = document.getElementById('second');
+const exposeSecond = document.getElementById('allow-second');
+video.disablePictureInPicture = query.has('disabled');
+second.disablePictureInPicture = true;
+second.hidden = !query.has('second');
+exposeSecond.hidden = second.hidden;
+exposeSecond.onclick = () => {
+    exposeSecond.disabled = true;
+    setTimeout(() => {
+        second.disablePictureInPicture = false;
+        const ready = player => !player.paused && player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+            && player.videoWidth > 0 && player.webkitSupportsPresentationMode?.('picture-in-picture') !== false;
+        document.getElementById('eligibility').textContent =
+            ready(video) && ready(second) ? 'Two videos are eligible' : 'Second video is unavailable';
+    }, 14000);
+};
+let entryTime = null;
+let finished = false;
+const showSupport = () => {
+    const supported = document.pictureInPictureEnabled
+        && video.webkitSupportsPresentationMode?.('picture-in-picture') !== false;
+    support.textContent = supported ? 'Video PiP supported' : 'Video PiP unavailable';
+};
+document.getElementById('play').onclick = async () => {
+    try {
+        await Promise.all(second.hidden ? [video.play()] : [video.play(), second.play()]);
+        status.textContent = 'Video playing';
+        showSupport();
+    } catch (error) { status.textContent = error.name; }
+};
+video.addEventListener('pause', () => {
+    if (entryTime === null) status.textContent = 'Original video paused';
+});
+video.addEventListener('enterpictureinpicture', () => {
+    entryTime = video.currentTime;
+    status.textContent = document.pictureInPictureElement === video ? 'Original video in PiP' : 'Wrong video in PiP';
+});
+video.addEventListener('timeupdate', () => {
+    if (entryTime === null || finished) return;
+    const elapsed = (video.currentTime + video.duration - entryTime) % video.duration;
+    if (elapsed > 0.3) progress.textContent = 'Original video advanced in PiP';
+});
+video.addEventListener('leavepictureinpicture', () => {
+    finished = true;
+    status.textContent = 'Original video returned';
+});
+fetch('/media-video.mp4').then(response => response.blob()).then(blob => {
+    video.src = URL.createObjectURL(blob);
+    if (!second.hidden) second.src = video.src;
+});
+</script>

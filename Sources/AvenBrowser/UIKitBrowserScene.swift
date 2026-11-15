@@ -698,10 +698,14 @@
                                 downloads: store.downloads, profiles: store.workspace.profiles,
                                 keyboardDismissalBlocked: $downloadKeyboardDismissalBlocked)
                         case .media:
+                            let openingDocument = mediaOpeningDocument
                             MobileMediaLibrary(
                                 store: store, keyboardDismissalBlocked: $downloadKeyboardDismissalBlocked,
-                                openingDocument: mediaOpeningDocument,
-                                isPresented: { library == .media }, dismiss: { library = nil })
+                                openingDocument: openingDocument,
+                                isPresented: {
+                                    library == .media
+                                        && mediaOpeningDocument?.presentationID == openingDocument?.presentationID
+                                }, dismiss: { library = nil })
                         case .archive: MobileArchivedTabs(store: store) { library = nil }
                         case .history: MobileBrowsingHistory(store: store) { library = nil }
                         case .settings, .searchSettings, .keyboardShortcuts: EmptyView()
