@@ -171,6 +171,8 @@ class Desktop : public content::WebContentsDelegate {
   bool Submit(const GURL& url, bool new_tab);
   bool CanOpenRegularWindow() const;
   void OpenRegularWindow();
+  bool CanShowTabInNewWindow(content::WebContents* page) const;
+  void ShowTabInNewWindow(content::WebContents* page);
   bool IsRegularChild() const;
   bool HandleRegularChildOnPrimaryClose();
   void Select(size_t index);
@@ -218,6 +220,11 @@ class Desktop : public content::WebContentsDelegate {
   virtual void CloseWindow() = 0;
   virtual void ActivateRegularWindow();
   virtual void ParkRegularWindow();
+  virtual bool PrepareRegularTabHost();
+  virtual void PresentPreparedRegularTab();
+  virtual void FocusRegularTabWhenActive(content::WebContents* page);
+  virtual void ShowRegularWindowWarning(std::u16string title,
+                                        std::u16string message);
   virtual void ShowRegularTabCloseError(std::u16string message);
   virtual bool HandlePlatformShortcut(int key, bool shift);
   virtual bool IsCommandBarOpen() const = 0;
@@ -281,6 +288,10 @@ class Desktop : public content::WebContentsDelegate {
            bool activate,
            std::string id = {},
            std::string space_id = {});
+  void MoveRegularTabTo(Desktop& target,
+                        content::WebContents* page,
+                        size_t target_index,
+                        bool select);
   content::WebContents* CreateTab(const GURL& url, bool activate);
   void FocusActive(bool focus_page = true);
   bool SelectPage(content::WebContents* page);

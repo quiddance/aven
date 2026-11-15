@@ -139,6 +139,7 @@ enum AppMenuItem {
   kMenuTabs,
   kMenuMoveTabUp,
   kMenuMoveTabDown,
+  kMenuShowTabInNewWindow,
   kFirstMenuDestination,
 };
 
@@ -484,6 +485,8 @@ class Surface final : public views::View,
   void ResetSidebarReveal();
   void SetParked(bool parked);
   void RestoreBrowsingFocus();
+  bool HasRegularTabHost() const;
+  void FocusRegularTab(content::WebContents* page);
   bool SidebarOwnsPointer(gfx::Point widget_point) const;
   int TitleHitTest(const gfx::Point& point) const;
   void Dismiss(bool restore_focus = true);
@@ -625,6 +628,7 @@ class Surface final : public views::View,
   std::optional<TabReorderDrag> tab_reorder_drag_;
   base::WeakPtr<content::WebContents> tab_reorder_menu_source_;
   std::string tab_reorder_menu_space_;
+  std::optional<PageActionTarget> tab_window_menu_target_;
   ui::SimpleMenuModel tab_reorder_menu_{this};
   std::unique_ptr<views::MenuRunner> tab_reorder_menu_runner_;
   raw_ptr<EssentialsGrid> essentials_;
@@ -708,7 +712,6 @@ void SidebarTabButton::SetReorderAvailable(bool available) {
   if (available == reorder_available_)
     return;
   reorder_available_ = available;
-  set_context_menu_controller(available ? owner_.get() : nullptr);
   if (!available)
     pressed_.reset();
 }
@@ -799,6 +802,18 @@ class LinuxWindow final : public Desktop,
   }
 
   bool Show() override {
+    PrepareWindow();
+    widget_->Show();
+    Update();
+    return true;
+  }
+
+  bool IsPageAwaitingClose(content::WebContents* page) const {
+    return IsPendingWindowCloseCheck(page) || IsPendingTabCloseCheck(page);
+  }
+
+ private:
+  void PrepareWindow() {
     delegate_.SetTitle(IsRegularChild() ? u"Aven — New Window" : u"Aven");
     delegate_.SetHasWindowSizeControls(true);
     surface_ =
@@ -839,7 +854,6 @@ class LinuxWindow final : public Desktop,
     surface_->UpdateSpaceBackdrop();
     if (IsRegularChild())
       surface_->UpdateSpacePicker();
-    widget_->Show();
     if (!IsRegularChild()) {
       SetChromeBeforeUnloadParentResolver(base::BindRepeating(
           [](base::WeakPtr<LinuxWindow> primary,
@@ -859,15 +873,25 @@ class LinuxWindow final : public Desktop,
           },
           weak_factory_.GetWeakPtr()));
     }
-    Update();
-    return true;
   }
 
-  bool IsPageAwaitingClose(content::WebContents* page) const {
-    return IsPendingWindowCloseCheck(page) || IsPendingTabCloseCheck(page);
+  bool PrepareRegularTabHost() override {
+    if (!widget_ && IsRegularChild())
+      PrepareWindow();
+    return surface_ && widget_ && !widget_->IsClosed() &&
+           widget_->GetNativeView()->GetRootWindow() &&
+           surface_->HasRegularTabHost();
   }
 
- private:
+  void PresentPreparedRegularTab() override { widget_->Show(); }
+
+  void FocusRegularTabWhenActive(content::WebContents* page) override {
+    if (widget_->IsActive())
+      surface_->FocusRegularTab(page);
+    else
+      regular_tab_to_focus_ = page->GetWeakPtr();
+  }
+
   class Delegate final : public views::WidgetDelegate {
    public:
     explicit Delegate(LinuxWindow& window) : window_(window) {}
@@ -923,31 +947,38 @@ class LinuxWindow final : public Desktop,
 
   void CloseWindow() override { widget_->Close(); }
 
-  void ShowRegularTabCloseError(std::u16string message) override {
-    regular_tab_close_error_ = std::move(message);
-    QueueRegularTabCloseWarning();
+  void ShowRegularWindowWarning(std::u16string title,
+                                std::u16string message) override {
+    regular_window_warning_ =
+        std::make_pair(std::move(title), std::move(message));
+    QueueRegularWindowWarning();
   }
 
-  void QueueRegularTabCloseWarning() {
-    if (regular_tab_close_error_.empty())
+  void ShowRegularTabCloseError(std::u16string message) override {
+    message += u"\n\nThe tab is still open. Try closing it again.";
+    ShowRegularWindowWarning(u"Could not close tab", std::move(message));
+  }
+
+  void QueueRegularWindowWarning() {
+    if (!regular_window_warning_)
       return;
     // Wait for Chromium's beforeunload dialog to relinquish its native owner.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&LinuxWindow::ShowRegularTabCloseWarning,
+        FROM_HERE, base::BindOnce(&LinuxWindow::PresentRegularWindowWarning,
                                   weak_factory_.GetWeakPtr()));
   }
 
-  void ShowRegularTabCloseWarning() {
+  void PresentRegularWindowWarning() {
     if (!surface_ || !widget_->IsActive() || widget_->IsClosed() ||
-        regular_tab_close_error_.empty()) {
+        !regular_window_warning_) {
       return;
     }
-    auto message = std::exchange(regular_tab_close_error_, std::u16string());
-    message += u"\n\nThe tab is still open. Try closing it again.";
+    auto [title, message] = std::move(*regular_window_warning_);
+    regular_window_warning_.reset();
     auto focus = std::make_unique<views::ViewTracker>();
     focus->SetView(widget_->GetFocusManager()->GetFocusedView());
     chrome::ShowWarningMessageBoxAsync(
-        widget_->GetNativeWindow(), u"Could not close tab", message,
+        widget_->GetNativeWindow(), title, message,
         base::BindOnce(
             [](base::WeakPtr<LinuxWindow> owner,
                std::unique_ptr<views::ViewTracker> focus,
@@ -1073,8 +1104,10 @@ class LinuxWindow final : public Desktop,
     if (active) {
       if (std::exchange(restore_parked_focus_, false))
         surface_->RestoreBrowsingFocus();
+      if (auto page = std::exchange(regular_tab_to_focus_, {}))
+        surface_->FocusRegularTab(page.get());
       surface_->RestoreInspectorFocus();
-      QueueRegularTabCloseWarning();
+      QueueRegularWindowWarning();
     } else {
       surface_->DismissPageActions(false);
       surface_->CloseSpaceEditor(false);
@@ -1132,7 +1165,9 @@ class LinuxWindow final : public Desktop,
   std::unique_ptr<views::Widget> widget_;
   raw_ptr<Surface> surface_ = nullptr;
   std::unique_ptr<aura::ScopedWindowTargeter> sidebar_targeter_;
-  std::u16string regular_tab_close_error_;
+  std::optional<std::pair<std::u16string, std::u16string>>
+      regular_window_warning_;
+  base::WeakPtr<content::WebContents> regular_tab_to_focus_;
   bool parked_ = false;
   bool restore_parked_focus_ = false;
   bool restore_logical_size_ = false;
@@ -1627,6 +1662,21 @@ void Surface::OnAppMenuClosed() {
 }
 
 void Surface::ExecuteCommand(int command_id, int event_flags) {
+  if (command_id == kMenuShowTabInNewWindow) {
+    if (tab_window_menu_target_) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(
+              [](base::WeakPtr<Surface> surface, PageActionTarget target) {
+                if (surface && !surface->HasModalOverlay() &&
+                    surface->MatchesPageActionTarget(target)) {
+                  surface->window_->ShowTabInNewWindow(target.page.get());
+                }
+              },
+              weak_factory_.GetWeakPtr(), *tab_window_menu_target_));
+    }
+    return;
+  }
   if (command_id == kMenuMoveTabUp || command_id == kMenuMoveTabDown) {
     auto target = NeighborForReorder(tab_reorder_menu_source_.get(),
                                      command_id == kMenuMoveTabDown);
@@ -1671,6 +1721,9 @@ void Surface::ExecuteCommand(int command_id, int event_flags) {
 bool Surface::IsCommandIdEnabled(int command_id) const {
   if (command_id == kMenuNewWindow)
     return window_->CanOpenRegularWindow();
+  if (command_id == kMenuShowTabInNewWindow)
+    return tab_window_menu_target_ &&
+           window_->CanShowTabInNewWindow(tab_window_menu_target_->page.get());
   return (command_id != kMenuMoveTabUp && command_id != kMenuMoveTabDown) ||
          NeighborForReorder(tab_reorder_menu_source_.get(),
                             command_id == kMenuMoveTabDown)
@@ -1931,10 +1984,14 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
       auto* page = pages[index].get();
       const bool pin =
           !group && entry && (entry->kind == Kind::kPin || folder_tab);
-      segment.select->SetReorderAvailable(
-          !reorder_space.empty() && !group && entry &&
-          entry->kind == Kind::kTab &&
-          window_->CanReorderOrdinarySidebarTab(page));
+      const bool ordinary = !group && entry && entry->kind == Kind::kTab;
+      const bool reorder = ordinary && !reorder_space.empty() &&
+                           window_->CanReorderOrdinarySidebarTab(page);
+      segment.select->SetReorderAvailable(reorder);
+      const bool show_in_window =
+          ordinary && window_->CanShowTabInNewWindow(page);
+      segment.select->set_context_menu_controller(
+          reorder || show_in_window ? this : nullptr);
       auto title =
           pin && !entry->title.empty() ? entry->title : page->GetTitle();
       if (title.empty())
@@ -2241,20 +2298,40 @@ void Surface::ShowContextMenuForViewImpl(
     views::View* source,
     const gfx::Point& point,
     ui::mojom::MenuSourceType source_type) {
-  if (!CanInteractWithReorder() ||
+  if (!GetWidget()->IsActive() || !store_.sidebar_visible() ||
+      HasModalOverlay() ||
+      (app_menu_runner_ && app_menu_runner_->IsRunning()) ||
       (tab_reorder_menu_runner_ && tab_reorder_menu_runner_->IsRunning())) {
     return;
   }
-  const auto* row = ReorderRowForView(source);
-  if (!row)
+  const auto row = std::ranges::find_if(tab_rows_, [source](const auto& row) {
+    return row.segments.front().select.get() == source;
+  });
+  if (row == tab_rows_.end())
     return;
+  const bool reorder =
+      CanInteractWithReorder() && ReorderRow(row->anchor.get());
+  auto target = CurrentPageActionTarget();
+  if (!target || target->page.get() != row->anchor.get() ||
+      !window_->CanShowTabInNewWindow(target->page.get())) {
+    target.reset();
+  }
+  if (!reorder && !target)
+    return;
+
   CancelTabReorder();
   tab_reorder_menu_source_ = row->anchor;
   tab_reorder_menu_space_ = tab_reorder_space_;
+  tab_window_menu_target_ = std::move(target);
   tab_reorder_menu_runner_.reset();
   tab_reorder_menu_.Clear();
-  tab_reorder_menu_.AddItem(kMenuMoveTabUp, u"Move Up");
-  tab_reorder_menu_.AddItem(kMenuMoveTabDown, u"Move Down");
+  if (reorder) {
+    tab_reorder_menu_.AddItem(kMenuMoveTabUp, u"Move Up");
+    tab_reorder_menu_.AddItem(kMenuMoveTabDown, u"Move Down");
+  }
+  if (tab_window_menu_target_) {
+    tab_reorder_menu_.AddItem(kMenuShowTabInNewWindow, u"Show in New Window");
+  }
   tab_reorder_menu_runner_ = std::make_unique<views::MenuRunner>(
       &tab_reorder_menu_, views::MenuRunner::CONTEXT_MENU);
   tab_reorder_menu_runner_->RunMenuAt(
@@ -3130,6 +3207,15 @@ void Surface::RestoreBrowsingFocus() {
     address_->RequestFocus();
   else
     empty_->RequestFocus();
+}
+
+bool Surface::HasRegularTabHost() const {
+  return panes_.front().web->GetWidget() == GetWidget();
+}
+
+void Surface::FocusRegularTab(content::WebContents* page) {
+  if (page_ && page_->web_contents() == page && !HasModalOverlay())
+    page_->RequestFocus();
 }
 
 void Surface::BlockPageEvents() {

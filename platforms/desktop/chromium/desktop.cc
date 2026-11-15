@@ -180,7 +180,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
   }
 
   Desktop* OtherWindow(const Desktop& source) const {
-    if (!child_)
+    if (!child_ || !child_published_)
       return nullptr;
     if (window_.get() == &source)
       return child_.get();
@@ -188,13 +188,21 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
                                                        : nullptr;
   }
 
+  bool CanBorrowRegularTab(const Desktop& source) const {
+    return window_.get() == &source && !primary_closed_ && !primary_parked_ &&
+           !child_;
+  }
+
+  void ShowTabInNewWindow(Desktop& source, content::WebContents* page);
+  bool ReturnBorrowedTab(Desktop& source);
+
   void ShowRegularWindow(const Desktop& source) {
     if (!source.CanOpenRegularWindow() || !source.CanFocusAfterSpaceSwitch() ||
         primary_closed_) {
       return;
     }
     if (child_) {
-      if (!child_->closing_ && child_->tab_closes_.empty())
+      if (child_published_ && !child_->closing_ && child_->tab_closes_.empty())
         child_->ActivateRegularWindow();
       return;
     }
@@ -206,6 +214,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
     if (child->OpenRegularWorkspace(*window_)) {
       child_ = std::move(child);
       if (child_->Show()) {
+        child_published_ = true;
         child_->OpenCommandBar(true);
         return;
       }
@@ -218,10 +227,10 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
   bool ParkPrimaryIfChildExists(Desktop& source) {
     if (!child_ || window_.get() != &source)
       return false;
-    if (!primary_parked_ && !child_->closing_ && child_->tab_closes_.empty() &&
-        !source.closing_ && source.tab_closes_.empty() &&
-        !source.profile_replacement_ && !source.retiring_profile_page_ &&
-        !source.switching_space_ &&
+    if (child_published_ && !primary_parked_ && !child_->closing_ &&
+        child_->tab_closes_.empty() && !source.closing_ &&
+        source.tab_closes_.empty() && !source.profile_replacement_ &&
+        !source.retiring_profile_page_ && !source.switching_space_ &&
         !javascript_dialogs::AppModalDialogQueue::GetInstance()
              ->HasActiveDialog()) {
       primary_parked_ = true;
@@ -267,11 +276,14 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
   void ChildClosed(unsigned generation) {
     if (!child_ || generation != child_generation_)
       return;
+    const bool published = std::exchange(child_published_, false);
     child_.reset();
     if (primary_closed_) {
       keep_alive_.reset();
       return;
     }
+    if (!published)
+      return;
     window_->RefreshAfterChildClose();
     if (std::exchange(primary_parked_, false))
       window_->ActivateRegularWindow();
@@ -282,6 +294,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
   std::unique_ptr<Desktop> window_;
   std::unique_ptr<Desktop> child_;
   unsigned child_generation_ = 0;
+  bool child_published_ = false;
   bool primary_parked_ = false;
   bool primary_closed_ = false;
   base::WeakPtrFactory<DesktopParts> weak_{this};
@@ -310,6 +323,9 @@ struct Desktop::RegularWindow {
   Handle handle;
   // Release tab identities only after all child renderers have retired.
   std::set<std::string, std::less<>> tab_ids;
+  base::WeakPtr<content::WebContents> borrowed_tab;
+  std::set<std::string, std::less<>> borrowed_tab_predecessors;
+  bool restore_borrowed_focus = false;
 };
 
 struct Desktop::ProfileReplacement {
@@ -930,7 +946,8 @@ class Desktop::SwiftWorkspace {
 
   bool Select(AvenCoreWorkspaceAction action,
               const std::string& id,
-              const RegularWindow* window) {
+              const RegularWindow* window,
+              std::u16string* selection_error = nullptr) {
     if (!window)
       return Apply(action, id).has_value();
     if (id.contains('\0'))
@@ -941,7 +958,12 @@ class Desktop::SwiftWorkspace {
     const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
     if (status == AVEN_WORKSPACE_OK)
       return true;
-    WarnSaveFailure(error.get());
+    if (selection_error) {
+      *selection_error = error ? base::UTF8ToUTF16(error.get())
+                               : u"Could not save the workspace.";
+    } else {
+      WarnSaveFailure(error.get());
+    }
     return false;
   }
 
@@ -1288,14 +1310,14 @@ class Desktop::TabState final : public NavigationCheck,
            bool save_history,
            std::string id,
            std::string space_id)
-      : NavigationCheck(base::BindRepeating(
-            [](base::WeakPtr<Desktop> desktop,
-               content::WebContents* page,
-               content::NavigationHandle& navigation) {
+      : NavigationCheck(
+            base::BindRepeating([](content::NavigationHandle& navigation) {
               using Throttle = content::NavigationThrottle;
+              auto* page = navigation.GetWebContents();
+              const auto* state = Get(page);
+              auto* desktop = state ? state->desktop_.get() : nullptr;
               if (!desktop)
                 return Throttle::BLOCK_REQUEST;
-              const auto* state = Get(page);
               if (page == desktop->retiring_profile_page_.get() ||
                   (desktop->IsRegularChild() &&
                    desktop->tab_closes_.contains(page))) {
@@ -1311,9 +1333,7 @@ class Desktop::TabState final : public NavigationCheck,
               return desktop->RouteProfileReplacement(navigation)
                          ? Throttle::CANCEL_AND_IGNORE
                          : Throttle::BLOCK_REQUEST;
-            },
-            desktop,
-            base::Unretained(contents))),
+            })),
         WebContentsObserver(contents),
         id(std::move(id)),
         space_id(std::move(space_id)),
@@ -1322,6 +1342,10 @@ class Desktop::TabState final : public NavigationCheck,
 
   static TabState* Get(content::WebContents* page) {
     return static_cast<TabState*>(page->GetUserData(&kNavigationCheckKey));
+  }
+
+  void SetOwner(base::WeakPtr<Desktop> desktop) {
+    desktop_ = std::move(desktop);
   }
 
   const std::string id;
@@ -1531,6 +1555,124 @@ void Desktop::OpenRegularWindow() {
                      weak_.GetWeakPtr()));
 }
 
+bool Desktop::CanShowTabInNewWindow(content::WebContents* page) const {
+  if (!page || page != active_ || !CanOpenRegularWindow() ||
+      !parts_->CanBorrowRegularTab(*this) || !InActiveSpace(page)) {
+    return false;
+  }
+  const auto* state = TabState::Get(page);
+  const auto& url = page->GetLastCommittedURL();
+  if (state->pending_web_navigation || state->close_committed ||
+      state->save_error || state->unpresented_placeholder ||
+      page->IsLoading() || page->GetController().NeedsReload() ||
+      page->GetController().GetPendingEntry() || !IsPageURL(url) ||
+      !CanNavigate(url, page) ||
+      LoadedProfile(space_profile_id_) != page->GetBrowserContext()) {
+    return false;
+  }
+  const auto space = swift_workspace_->Space(active_space_id_);
+  const auto saved =
+      std::ranges::find(space.tabs, state->id, &WorkspaceSpace::Tab::id);
+  if (saved == space.tabs.end() || !saved->selected ||
+      saved->profile_id != space_profile_id_ || saved->pending_web_navigation) {
+    return false;
+  }
+  const auto sidebar = swift_workspace_->Sidebar(nullptr);
+  if (sidebar.space_id != active_space_id_ ||
+      !std::ranges::any_of(sidebar.entries, [&](const auto& row) {
+        return row.kind == SidebarEntry::Kind::kTab && row.id == state->id;
+      })) {
+    return false;
+  }
+  bool complete = false;
+  const auto groups = swift_workspace_->SplitGroups(complete);
+  return complete && std::ranges::none_of(groups, [&](const auto& split) {
+           return std::ranges::contains(split.panes, state->id);
+         });
+}
+
+void Desktop::ShowTabInNewWindow(content::WebContents* page) {
+  if (CanShowTabInNewWindow(page) && CanFocusAfterSpaceSwitch())
+    parts_->ShowTabInNewWindow(*this, page);
+}
+
+void DesktopParts::ShowTabInNewWindow(Desktop& source,
+                                      content::WebContents* page) {
+  auto child = CreateWindow(
+      source.profile_, base::BindOnce(&DesktopParts::ChildClosed,
+                                      weak_.GetWeakPtr(), ++child_generation_));
+  child->parts_ = this;
+  if (!child->OpenRegularWorkspace(source)) {
+    source.ShowRegularWindowWarning(u"Could not open a new window",
+                                    u"The tab is still open here.");
+    return;
+  }
+  child_ = std::move(child);
+  const auto& id = Desktop::TabState::Get(page)->id;
+  std::u16string error;
+  if (!child_->PrepareRegularTabHost() ||
+      !source.swift_workspace_->Select(AVEN_WORKSPACE_SELECT_TAB, id,
+                                       child_->regular_window_.get(), &error)) {
+    // Keep the hidden child owned until its native close callback runs.
+    child_->closing_ = true;
+    child_->unloading_ = true;
+    child_->CloseWindow();
+    if (!error.empty())
+      error += u"\n\n";
+    error += u"The tab is still open here.";
+    source.ShowRegularWindowWarning(u"Could not open a new window",
+                                    std::move(error));
+    return;
+  }
+
+  auto& child_window = *child_->regular_window_;
+  child_window.borrowed_tab = page->GetWeakPtr();
+  for (const auto& source_page : source.tabs_) {
+    if (source_page.get() == page)
+      break;
+    child_window.borrowed_tab_predecessors.insert(
+        Desktop::TabState::Get(source_page.get())->id);
+  }
+  child_published_ = true;
+  source.MoveRegularTabTo(*child_, page, 0, true);
+  child_->FocusRegularTabWhenActive(page);
+  child_->PresentPreparedRegularTab();
+}
+
+bool DesktopParts::ReturnBorrowedTab(Desktop& source) {
+  auto& child_window = *source.regular_window_;
+  auto* page = child_window.borrowed_tab.get();
+  if (!page)
+    return true;
+  auto* primary = window_.get();
+  if (primary_closed_ || primary->closing_ || primary->switching_space_ ||
+      !primary->tab_closes_.empty() || primary->profile_replacement_ ||
+      primary->retiring_profile_page_ || page->IsLoading() ||
+      page->GetController().GetPendingEntry() ||
+      !primary->PrepareRegularTabHost()) {
+    return false;
+  }
+  const auto* state = Desktop::TabState::Get(page);
+  const auto space =
+      primary->swift_workspace_->Space(primary->active_space_id_);
+  const bool select = std::ranges::any_of(space.tabs, [&](const auto& tab) {
+    return tab.selected && tab.id == state->id;
+  });
+  const bool focus = select && child_window.restore_borrowed_focus;
+  const auto before =
+      std::ranges::find_if(primary->tabs_, [&](const auto& tab) {
+        return !child_window.borrowed_tab_predecessors.contains(
+            Desktop::TabState::Get(tab.get())->id);
+      });
+  source.MoveRegularTabTo(*primary, page, before - primary->tabs_.begin(),
+                          select);
+  child_window.borrowed_tab.reset();
+  child_window.borrowed_tab_predecessors.clear();
+  if (focus)
+    primary->FocusRegularTabWhenActive(page);
+  return true;
+}
+
 bool Desktop::IsRegularChild() const {
   return !!regular_window_;
 }
@@ -1542,6 +1684,17 @@ bool Desktop::HandleRegularChildOnPrimaryClose() {
 void Desktop::ActivateRegularWindow() {}
 
 void Desktop::ParkRegularWindow() {}
+
+bool Desktop::PrepareRegularTabHost() {
+  return false;
+}
+
+void Desktop::PresentPreparedRegularTab() {}
+
+void Desktop::FocusRegularTabWhenActive(content::WebContents* page) {}
+
+void Desktop::ShowRegularWindowWarning(std::u16string title,
+                                       std::u16string message) {}
 
 void Desktop::ShowRegularTabCloseError(std::u16string message) {}
 
@@ -2467,6 +2620,36 @@ void Desktop::Add(std::unique_ptr<content::WebContents> page,
   tabs_.push_back(std::move(page));
 }
 
+void Desktop::MoveRegularTabTo(Desktop& target,
+                               content::WebContents* page,
+                               size_t target_index,
+                               bool select) {
+  auto found = std::ranges::find(tabs_, page,
+                                 &std::unique_ptr<content::WebContents>::get);
+  CHECK(found != tabs_.end());
+  auto* state = TabState::Get(page);
+  CHECK_EQ(page->GetDelegate(), this);
+  CHECK(!target.OwnsTab(state->id));
+  if (find_ && find_->web_contents() == page)
+    DismissFind(false);
+  if (active_ == page)
+    active_ = nullptr;
+  if (regular_window_)
+    regular_window_->tab_ids.erase(state->id);
+  if (target.regular_window_)
+    target.regular_window_->tab_ids.insert(state->id);
+  target.tabs_.insert(target.tabs_.begin() + target_index, std::move(*found));
+  tabs_.erase(found);
+  state->SetOwner(target.weak_.GetWeakPtr());
+  page->SetDelegate(&target);
+
+  // Unmount the old WebView before making the page active in the new owner.
+  Update();
+  if (select)
+    target.active_ = page;
+  target.Update();
+}
+
 content::WebContents* Desktop::CreateTab(const GURL& url, bool activate) {
   auto* profile = NewTabProfile();
   if (!profile || !CanNavigate(url, nullptr))
@@ -2925,9 +3108,21 @@ bool Desktop::RequestClose() {
   if (tabs_.empty())
     return true;
   closing_ = true;
-  for (const auto& tab : tabs_)
-    close_checks_.push_back(tab.get());
-  CheckWindowClose();
+  const auto* borrowed =
+      regular_window_ ? regular_window_->borrowed_tab.get() : nullptr;
+  for (const auto& tab : tabs_) {
+    if (tab.get() != borrowed)
+      close_checks_.push_back(tab.get());
+  }
+  if (borrowed) {
+    regular_window_->restore_borrowed_focus = CanFocusAfterSpaceSwitch();
+    // Returning the only page can close the native window immediately.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&Desktop::CheckWindowClose, weak_.GetWeakPtr()));
+  } else {
+    CheckWindowClose();
+  }
   return false;
 }
 
@@ -2944,6 +3139,14 @@ void Desktop::CheckWindowClose() {
         page->DispatchBeforeUnload(false);
       return;
     }
+  }
+  if (regular_window_ && regular_window_->borrowed_tab &&
+      !parts_->ReturnBorrowedTab(*this)) {
+    closing_ = false;
+    ShowRegularWindowWarning(
+        u"Could not close window",
+        u"Could not return this tab. Try closing the window again.");
+    return;
   }
   DismissFind(false);
   unloading_ = true;
