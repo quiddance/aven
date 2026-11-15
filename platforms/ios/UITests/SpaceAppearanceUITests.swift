@@ -659,6 +659,59 @@ final class SpaceAppearanceUITests: XCTestCase {
     }
 
     @MainActor
+    func testNarrowIPadOpacityDragPersistsOnlyItsSpace() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Use a compact iPad window.")
+        let app = try launch(dockRequired: false)
+        let window = app.windows.firstMatch
+        let bounds = window.frame
+        try XCTSkipUnless(bounds.width < 500, "Use an existing compact iPad window.")
+        XCTAssertGreaterThan(app.buttons["browser-address"].frame.midY, bounds.midY)
+        let page = keepLiveNote("Saffron", app: app)
+        openSpaceEditor(app, space: "Saffron")
+        press("Theme", in: app)
+        capture("Opacity preview before the drag", app: app)
+        let editor = app.scrollViews["space-editor-content"]
+        let opacity = editor.sliders["Opacity"]
+        func revealOpacity() {
+            for _ in 0..<3 where !editor.frame.contains(opacity.frame) { editor.swipeUp(velocity: .slow) }
+            XCTAssertTrue(opacity.isHittable)
+        }
+        revealOpacity()
+        XCTAssertEqual(opacity.value as? String, "0%")
+        let track = opacity.frame
+        opacity.coordinate(withNormalizedOffset: CGVector(dx: 18 / track.width, dy: 0.5))
+            .press(
+                forDuration: 0.15,
+                thenDragTo: opacity.coordinate(withNormalizedOffset: CGVector(dx: 0.73, dy: 0.5)),
+                withVelocity: .slow, thenHoldForDuration: 0.1)
+        let changed = try XCTUnwrap(opacity.value as? String)
+        XCTAssertNotEqual(changed, "0%")
+        XCTAssertEqual(window.frame, bounds)
+        capture("Opacity readout after the drag", app: app)
+        editor.swipeDown(velocity: .slow)
+        capture("Opacity preview after the drag", app: app)
+        press("Save", in: app)
+        verifyThemeLiveNote("Saffron", marker: page, app: app)
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Saffron Note"].waitForExistence(timeout: 10))
+        openSpaceEditor(app, space: "Saffron")
+        press("Theme", in: app)
+        revealOpacity()
+        XCTAssertEqual(opacity.value as? String, changed)
+        press("Cancel", in: app)
+
+        selectSpace("Lagoon", in: app)
+        openSpaceEditor(app, space: "Lagoon")
+        press("Theme", in: app)
+        revealOpacity()
+        XCTAssertEqual(opacity.value as? String, "90%")
+        press("Cancel", in: app)
+    }
+
+    @MainActor
     func testNarrowIPadGrainThumbDoesNotResizeWindow() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Use an iPad window.")
         guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }
