@@ -50,7 +50,7 @@
         }
 
         private enum Library: String, Identifiable {
-            case downloads, media, archive, history, settings, searchSettings
+            case downloads, media, archive, history, settings, searchSettings, keyboardShortcuts
 
             var title: String {
                 switch self {
@@ -59,6 +59,7 @@
                 case .archive: "Archived Tabs"
                 case .history: "History"
                 case .settings, .searchSettings: "Settings"
+                case .keyboardShortcuts: "Keyboard Shortcuts"
                 }
             }
             var id: Self { self }
@@ -596,9 +597,15 @@
 
         @ViewBuilder private func libraryView(_ item: Library) -> some View {
             switch item {
-            case .settings, .searchSettings:
+            case .settings, .searchSettings, .keyboardShortcuts:
+                let section: SettingsSection? =
+                    switch item {
+                    case .searchSettings: .profiles
+                    case .keyboardShortcuts: .shortcuts
+                    default: nil
+                    }
                 MobileSettings(
-                    store: store, dockAvailable: !isCompact, section: item == .searchSettings ? .profiles : nil,
+                    store: store, dockAvailable: !isCompact, section: section,
                     profile: item == .searchSettings ? store.commandProfileID(editingCurrent: true) : nil
                 ) { library = nil }
             default:
@@ -615,7 +622,7 @@
                                 keyboardDismissalBlocked: $downloadKeyboardDismissalBlocked, mediaOnly: true)
                         case .archive: MobileArchivedTabs(store: store) { library = nil }
                         case .history: MobileBrowsingHistory(store: store) { library = nil }
-                        case .settings, .searchSettings: EmptyView()
+                        case .settings, .searchSettings, .keyboardShortcuts: EmptyView()
                         }
                     }
                     .navigationTitle(item.title)
@@ -699,6 +706,8 @@
                     Button("Settings", systemImage: "gearshape") { showLibrary(.settings) }
                         .accessibilityIdentifier("browser-settings")
                     Button("Search Settings", systemImage: "magnifyingglass") { showLibrary(.searchSettings) }
+                    Button("Keyboard Shortcuts", systemImage: "keyboard", action: showKeyboardShortcuts)
+                        .accessibilityIdentifier("page-actions-keyboard-shortcuts")
                     Button("Getting Started with Aven", systemImage: "questionmark.circle") {
                         afterClosingSidebar { store.presentOnboarding() }
                     }
@@ -932,7 +941,10 @@
             let shortcuts = store.browserShortcuts.filter(\.appearsInBrowserMenu)
             return MobileBrowserMenuContext(
                 shortcuts: shortcuts, available: Set(shortcuts.map(\.command).filter(canPerformBrowserCommand)),
-                pinTitle: pinActionTitle, perform: performBrowserCommand)
+                pinTitle: pinActionTitle,
+                keyboardShortcutsAvailable: canPerformBrowserCommand(.settings),
+                openKeyboardShortcuts: showKeyboardShortcuts,
+                perform: performBrowserCommand)
         }
 
         private var activeBrowserShortcuts: [MobileBrowserShortcut] {
@@ -1277,6 +1289,11 @@
                 store.error = nil
                 command = item
             }
+        }
+
+        private func showKeyboardShortcuts() {
+            guard canPerformBrowserCommand(.settings) else { return }
+            showLibrary(.keyboardShortcuts)
         }
 
         private func showLibrary(_ item: Library) {

@@ -8,6 +8,8 @@
         let shortcuts: [MobileBrowserShortcut]
         let available: Set<BrowserCommand>
         let pinTitle: String
+        let keyboardShortcutsAvailable: Bool
+        let openKeyboardShortcuts: () -> Void
         let perform: (BrowserCommand) -> Void
     }
 
@@ -38,6 +40,10 @@
                             )
                             .disabled(context?.available.contains(shortcut.command) != true)
                     }
+                }
+                CommandGroup(after: .help) {
+                    Button("Keyboard Shortcuts…") { context?.openKeyboardShortcuts() }
+                        .disabled(context?.keyboardShortcutsAvailable != true)
                 }
             }
         }

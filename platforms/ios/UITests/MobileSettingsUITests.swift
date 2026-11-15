@@ -4,6 +4,28 @@ import XCTest
 
 final class MobileSettingsUITests: XCTestCase {
     @MainActor
+    func testPageActionsOpensKeyboardShortcutsDirectly() throws {
+        var workspace = Workspace()
+        workspace.mobileShortcutOverrides = ["newTab": ShortcutOverride(binding: nil)]
+        let app = try launch(workspace)
+        let actions = app.buttons["Page Actions"]
+        let keyboardShortcuts = app.buttons["page-actions-keyboard-shortcuts"]
+        tap(actions)
+        tap(keyboardShortcuts)
+        let shortcuts = app.navigationBars["Keyboard Shortcuts"]
+        XCTAssertTrue(shortcuts.waitForExistence(timeout: 6))
+        let newTab = app.buttons["shortcut-newTab"]
+        XCTAssertTrue(newTab.waitForExistence(timeout: 6))
+        XCTAssertTrue(newTab.label.contains("Disabled"), newTab.debugDescription)
+        tap(shortcuts.buttons["Done"])
+        XCTAssertTrue(shortcuts.waitForNonExistence(timeout: 6))
+        tap(actions)
+        tap(app.buttons["Private Browsing"])
+        tap(actions)
+        XCTAssertFalse(keyboardShortcuts.exists)
+    }
+
+    @MainActor
     func testGeneralPreferencesPersistAndKeepTabsWhileDisablingStartupSelection() throws {
         let app = try launch()
         openAddress("http://127.0.0.1:8769/first.html?aven=settings", in: app)

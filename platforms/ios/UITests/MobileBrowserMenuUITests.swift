@@ -3,6 +3,69 @@ import XCTest
 
 final class MobileBrowserMenuUITests: XCTestCase {
     @MainActor
+    func testNativeHelpOpensEffectiveKeyboardShortcuts() throws {
+        guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("Requires the native iPadOS 26 menu bar.")
+        }
+        continueAfterFailure = false
+        var workspace = Workspace()
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/keyboard-focus.html"))
+        let tab = AvenTab(url: url, title: "Keyboard fixture")
+        workspace.spaces[0].tabs = [tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        workspace.mobileShortcutOverrides = ["newTab": ShortcutOverride(binding: nil)]
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
+        app.launch()
+        let page = app.webViews.firstMatch
+        let note = page.textFields.firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 40))
+        note.tap()
+        note.typeText("keep me")
+
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        revealMenu(in: app)
+        try XCTSkipUnless(
+            system.buttons["File"].firstMatch.waitForExistence(timeout: 3),
+            "Run on an iPad with Windowed Apps or Stage Manager and the browser filling the display."
+        )
+        let help = system.buttons["Help"].firstMatch
+        XCTAssertTrue(help.waitForExistence(timeout: 4))
+        help.tap()
+        let entry = system.buttons["Keyboard Shortcuts…"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 4))
+        XCTAssertTrue(entry.isEnabled)
+        entry.tap()
+
+        let shortcuts = app.navigationBars["Keyboard Shortcuts"]
+        XCTAssertTrue(shortcuts.waitForExistence(timeout: 6))
+        let newTab = app.buttons["shortcut-newTab"]
+        XCTAssertTrue(newTab.label.contains("Disabled"), newTab.debugDescription)
+        newTab.tap()
+        let restore = app.buttons["Restore Default"]
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        restore.tap()
+        XCTAssertTrue(restore.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(newTab.label.contains("Command + T"), newTab.debugDescription)
+        shortcuts.buttons["Done"].tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertEqual(note.value as? String, "keep me")
+
+        app.buttons["Page Actions"].tap()
+        let privateBrowsing = app.buttons["Private Browsing"]
+        XCTAssertTrue(privateBrowsing.waitForExistence(timeout: 6))
+        privateBrowsing.tap()
+        let privateAddress = app.buttons["browser-address"]
+        XCTAssertTrue(privateAddress.waitForExistence(timeout: 6))
+        revealMenu(in: app)
+        XCTAssertTrue(help.waitForExistence(timeout: 4))
+        help.tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 4))
+        XCTAssertFalse(entry.isEnabled)
+    }
+
+    @MainActor
     func testNativeBrowserMenuRespectsPageAndAddressEditor() throws {
         guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else {
             throw XCTSkip("Requires the native iPadOS 26 menu bar.")
