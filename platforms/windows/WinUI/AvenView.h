@@ -445,6 +445,28 @@ class AvenView {
     });
   }
 
+  void UpdatePinnedReturns(HWND owner,
+                           std::span<const PinnedReturnDisplay> rows,
+                           void* context,
+                           RequestPinnedReturn request) {
+    spaces_.UpdatePinnedReturns(rows, context, request, [this, owner] {
+      const auto xaml = root_.XamlRoot();
+      if (GetForegroundWindow() != owner || !IsWindowEnabled(owner) || !xaml ||
+          !CanShowRecentTabs() || recent_tabs_.open() || library_.open() ||
+          page_actions_.open() ||
+          !(store_.sidebar_visible() || store_.sidebar_revealed())) {
+        return false;
+      }
+      for (const auto& popup :
+           Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xaml)) {
+        const auto child = popup.Child();
+        if (!child || !child.try_as<ToolTip>())
+          return false;
+      }
+      return true;
+    });
+  }
+
   void BindOrdinaryTabReorder(HWND owner,
                               OrdinaryTabReorderCallbacks callbacks) {
     spaces_.BindOrdinaryTabReorder(

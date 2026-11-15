@@ -750,6 +750,13 @@ class Workspace {
     return {{}, TakeString(error), static_cast<WorkspaceStatus>(status)};
   }
 
+  std::string PinnedReturnURL(
+      decltype(&aven_core_workspace_pinned_return_url) get,
+      const std::string& space,
+      const std::string& tab) const {
+    return TakeString(get(handle_.get(), space.c_str(), tab.c_str()));
+  }
+
   WorkspaceResult ReorderOrdinaryTab(
       decltype(&aven_core_workspace_reorder_ordinary_tab) reorder,
       const char* space,

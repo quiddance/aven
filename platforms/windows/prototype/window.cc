@@ -48,6 +48,7 @@
 #include "../chromium/inline_tab_rename_bridge.h"
 #include "../chromium/ordinary_tab_reorder_bridge.h"
 #include "../chromium/page_actions_bridge.h"
+#include "../chromium/pinned_return_bridge.h"
 #include "../chromium/primary_placement_bridge.h"
 #include "../chromium/space_editor_bridge.h"
 #include "downloads.h"
@@ -446,6 +447,13 @@ class BrowserShell : public CefClient,
       library_rail_api_ = api;
     }
   }
+
+  void SetPinnedReturnApi(
+      aven::UpdatePinnedReturn update,
+      decltype(&aven_core_workspace_pinned_return_url) destination) {
+    update_pinned_return_ = update;
+    pinned_return_url_ = destination;
+  }
 #endif
 
   void StartBrowsing() {
@@ -709,6 +717,8 @@ class BrowserShell : public CefClient,
     if (auto* tab = Find(browser)) {
       ++tab_lifecycle_;
       InvalidatePageActions(*tab);
+      tab->committed_web_document = false;
+      UpdateWorkspace();
     }
   }
 
@@ -907,6 +917,9 @@ class BrowserShell : public CefClient,
       if (auto* tab = Find(browser)) {
         tab->url = url;
 #if defined(AVEN_CORE_BRIDGE)
+        tab->committed_web_document =
+            frame->GetURL() == url &&
+            !aven::ValidateHttpURL(url.ToString()).empty();
         if (!tab->document_url.empty() &&
             tab->document_url != url.ToString()) {
           InvalidatePageActions(*tab);
@@ -1148,6 +1161,8 @@ class BrowserShell : public CefClient,
 #if defined(AVEN_CORE_BRIDGE)
     if (const auto child = BorrowedBrowserOwner(browser))
       return static_cast<CefLifeSpanHandler*>(child.get())->DoClose(browser);
+    if (auto* tab = Find(browser))
+      tab->close_requested = true;
 #endif
     if (!Find(browser)
 #if defined(AVEN_CORE_BRIDGE)
@@ -1479,6 +1494,7 @@ class BrowserShell : public CefClient,
     uint64_t document_generation = 0;
     std::string document_frame, document_url;
     bool document_loaded = false;
+    bool committed_web_document = false;
     bool close_requested = false;
     struct Identity {
       std::string tab;
@@ -3823,6 +3839,8 @@ class BrowserShell : public CefClient,
     const auto selected = std::ranges::find_if(rows, [](const auto& row) {
       return row.kind == WorkspaceRowKind::kSpace && row.selected();
     });
+    UpdatePinnedReturns(rows, groups,
+                        selected == rows.end() ? nullptr : &*selected);
     const auto profile = selected == rows.end() ? "" : selected->profile_id;
     if (download_profile_ != profile) {
       download_profile_ = profile;
@@ -3844,6 +3862,160 @@ class BrowserShell : public CefClient,
          style->opacity.value_or(-1), style->effective_opacity, gradient.count,
          gradient.hue, gradient.spread, gradient.saturation,
          gradient.second_hue, gradient.third_hue});
+  }
+
+  struct PinnedReturnTarget {
+    HWND renderer;
+    int browser;
+    uint64_t document;
+    std::string frame, space, selected_tab, tab, profile, placement, url,
+        destination;
+    WorkspaceRowKind kind;
+
+    bool operator==(const PinnedReturnTarget&) const = default;
+  };
+
+  std::optional<PinnedReturnTarget> CapturePinnedReturn(
+      const WorkspaceRow& sidebar,
+      const WorkspaceRow& space,
+      const std::vector<WorkspaceRow>& rows,
+      const std::vector<aven::desktop::SplitGroup>& groups) {
+    if ((sidebar.kind != WorkspaceRowKind::kPin &&
+         sidebar.kind != WorkspaceRowKind::kFolderTab) ||
+        sidebar.id == opening_identity_.tab ||
+        (regular_child_ && regular_child_->OwnsTab(sidebar.id)) ||
+        std::ranges::any_of(groups, [&](const auto& group) {
+          return std::ranges::find(group.pane_ids, sidebar.id) !=
+                 group.pane_ids.end();
+        })) {
+      return std::nullopt;
+    }
+    const auto saved = std::ranges::find_if(rows, [&](const auto& row) {
+      return row.kind == WorkspaceRowKind::kTab && row.id == sidebar.id &&
+             row.container_id == space.id &&
+             row.profile_id == sidebar.profile_id;
+    });
+    const auto live = std::ranges::find_if(
+        tabs_, [&](const auto& tab) { return tab.identity.tab == sidebar.id; });
+    if (saved == rows.end() || saved->url != sidebar.url ||
+        !(saved->flags & WorkspaceRow::kPinned) || live == tabs_.end() ||
+        live->identity.profile != saved->profile_id || live->close_requested ||
+        (saved->flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION) ||
+        live->source_input_suspended || !live->committed_web_document) {
+      return std::nullopt;
+    }
+    const auto& browser = live->browser;
+    if (!browser || !browser->IsValid() || browser->IsLoading() ||
+        BorrowedBrowserOwner(browser)) {
+      return std::nullopt;
+    }
+    const auto host = browser->GetHost();
+    const auto frame = browser->GetMainFrame();
+    const HWND renderer = host->GetWindowHandle();
+    // The CEF close-window predicate can be true after a refused navigation.
+    // Aven's actual close request and DoClose mark the owned tab directly.
+    if (!frame || !frame->IsValid() || !renderer ||
+        GetParent(renderer) != window_ || saved->url != live->url.ToString() ||
+        saved->url != frame->GetURL().ToString() ||
+        profiles_.ProfileFor(host->GetRequestContext()) != saved->profile_id) {
+      return std::nullopt;
+    }
+    auto destination = aven::ValidateHttpURL(
+        workspace_.PinnedReturnURL(pinned_return_url_, space.id, saved->id));
+    if (destination.empty() || destination == saved->url ||
+        !AllowNavigation(destination, saved->profile_id, saved->id, false)) {
+      return std::nullopt;
+    }
+    return PinnedReturnTarget{renderer,
+                              browser->GetIdentifier(),
+                              live->document_generation,
+                              frame->GetIdentifier().ToString(),
+                              space.id,
+                              selected_workspace_tab_,
+                              saved->id,
+                              saved->profile_id,
+                              sidebar.container_id,
+                              saved->url,
+                              std::move(destination),
+                              sidebar.kind};
+  }
+
+  void UpdatePinnedReturns(const std::vector<WorkspaceRow>& rows,
+                           const std::vector<aven::desktop::SplitGroup>& groups,
+                           const WorkspaceRow* space) {
+    if (!window_ || !update_pinned_return_ || !pinned_return_url_)
+      return;
+    decltype(pinned_returns_) next;
+    if (space) {
+      for (const auto& row : rows) {
+        if (auto target = CapturePinnedReturn(row, *space, rows, groups)) {
+          auto previous = pinned_returns_.find(row.id);
+          const auto token = previous != pinned_returns_.end() &&
+                                     previous->second.first == *target
+                                 ? previous->second.second
+                                 : ++pinned_return_token_;
+          next.emplace(row.id, std::pair(std::move(*target), token));
+        }
+      }
+    }
+    if (next == pinned_returns_)
+      return;
+    pinned_returns_ = std::move(next);
+    std::vector<aven::PinnedReturnDisplay> display;
+    display.reserve(pinned_returns_.size());
+    for (const auto& [id, target] : pinned_returns_)
+      display.push_back({id.c_str(), target.second});
+    update_pinned_return_(
+        window_, display.data(), display.size(), this,
+        [](void* context, const char* tab, uint64_t token) {
+          if (tab) {
+            static_cast<BrowserShell*>(context)->ReturnToPinnedURL(tab, token);
+          }
+        });
+  }
+
+  void ReturnToPinnedURL(const std::string& id, uint64_t token) {
+    const auto record = pinned_returns_.find(id);
+    if (record == pinned_returns_.end() || record->second.second != token ||
+        !initialized_ || !window_ || GetForegroundWindow() != window_ ||
+        !IsWindowEnabled(window_) || close_pending_ || window_close_browser_ ||
+        pending_unload_browser_ || primary_parked_ || !show_page_ ||
+        LibraryOpen() || pending_archive_ || recent_tabs_ ||
+        !quick_view_.id.empty() || store_.command_bar_presented() ||
+        page_actions_browser_) {
+      return;
+    }
+    auto expected = record->second.first;
+    const auto capture = [&]() -> std::optional<PinnedReturnTarget> {
+      const auto rows = workspace_.rows();
+      const auto space = std::ranges::find_if(rows, [&](const auto& row) {
+        return row.kind == WorkspaceRowKind::kSpace && row.selected() &&
+               row.id == expected.space;
+      });
+      const auto sidebar = std::ranges::find_if(rows, [&](const auto& row) {
+        return row.id == id && row.kind == expected.kind;
+      });
+      return space != rows.end() && sidebar != rows.end()
+                 ? CapturePinnedReturn(*sidebar, *space, rows,
+                                       workspace_.split_groups())
+                 : std::nullopt;
+    };
+    if (capture() != expected)
+      return;
+    if (selected_workspace_tab_ != id) {
+      if (!ApplyWorkspace(WorkspaceAction::kSelectTab, id))
+        return;
+      RestoreSelection();
+      expected.selected_tab = id;
+    } else {
+      FocusPage();
+    }
+    const auto browser = Current();
+    if (GetForegroundWindow() == window_ && browser &&
+        browser->GetIdentifier() == expected.browser && capture() == expected) {
+      // OnAddressChange saves the URL after Chromium's own unload and commit.
+      browser->GetMainFrame()->LoadURL(expected.destination);
+    }
   }
 
   struct InlineTabRenameTarget {
@@ -4324,8 +4496,7 @@ class BrowserShell : public CefClient,
         action = WorkspaceAction::kSetSidebarPosition;
         break;
       case Command::kReturnToPinnedURL:
-        action = WorkspaceAction::kReturnToPinnedURL;
-        break;
+        return;
       case Command::kAddTabToSplit:
         if (id.empty()) {
           const HWND foreground = GetForegroundWindow();
@@ -4361,7 +4532,6 @@ class BrowserShell : public CefClient,
       settings_api_->update(ReadSettings());
     if (command == Command::kSelectTab || command == Command::kSelectSpace ||
         command == Command::kCloseTab || command == Command::kAddSpace ||
-        command == Command::kReturnToPinnedURL ||
         command == Command::kAddTabToSplit ||
         command == Command::kDetachSplitPane ||
         command == Command::kSetSplitLayout ||
@@ -4369,20 +4539,6 @@ class BrowserShell : public CefClient,
       RestoreSelection();
     } else {
       UpdateWorkspace();
-    }
-    if (command == Command::kReturnToPinnedURL) {
-      const auto rows = workspace_.rows();
-      const auto tab = std::ranges::find_if(rows, [id](const auto& row) {
-        return row.kind == WorkspaceRowKind::kTab && row.id == id;
-      });
-      if (auto page = Current(); tab != rows.end() && page) {
-        const auto url = aven::ValidateHttpURL(tab->url);
-        if (auto frame = page->GetMainFrame();
-            frame && !url.empty() && frame->GetURL() != url &&
-            AllowNavigation(url, tab->profile_id, tab->id)) {
-          frame->LoadURL(url);
-        }
-      }
     }
   }
 
@@ -5045,6 +5201,11 @@ class BrowserShell : public CefClient,
   const aven::BindInlineTabRename bind_inline_rename_;
   std::optional<InlineTabRenameTarget> inline_tab_rename_;
   uint64_t inline_tab_rename_token_ = 0;
+  aven::UpdatePinnedReturn update_pinned_return_ = nullptr;
+  decltype(&aven_core_workspace_pinned_return_url) pinned_return_url_ = nullptr;
+  std::map<std::string, std::pair<PinnedReturnTarget, uint64_t>>
+      pinned_returns_;
+  uint64_t pinned_return_token_ = 0;
   uint64_t tab_lifecycle_ = 1;
   bool space_editor_autosave_ = false;
   uint64_t devtools_generation_ = 0;
@@ -5302,6 +5463,13 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       GetProcAddress(winui, aven::kGetLibraryRailApiSymbol));
   if (get_library_rail)
     shell->SetLibraryRailApi(get_library_rail());
+  if (core) {
+    shell->SetPinnedReturnApi(
+        reinterpret_cast<aven::UpdatePinnedReturn>(
+            GetProcAddress(winui, aven::kUpdatePinnedReturnSymbol)),
+        reinterpret_cast<decltype(&aven_core_workspace_pinned_return_url)>(
+            GetProcAddress(core, "aven_core_workspace_pinned_return_url")));
+  }
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif

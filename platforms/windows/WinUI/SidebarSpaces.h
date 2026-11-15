@@ -19,6 +19,7 @@
 
 #include "../chromium/inline_tab_rename_bridge.h"
 #include "../chromium/ordinary_tab_reorder_bridge.h"
+#include "../chromium/pinned_return_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "SpaceEditor.h"
 
@@ -215,6 +216,24 @@ class SidebarSpaces {
   }
 
   bool InlineTabRenameActive() const { return inline_rename_.has_value(); }
+
+  void UpdatePinnedReturns(std::span<const PinnedReturnDisplay> display,
+                           void* context,
+                           RequestPinnedReturn request,
+                           std::function<bool()> can_invoke) {
+    std::vector<std::pair<std::string, uint64_t>> next;
+    next.reserve(display.size());
+    for (const auto& row : display)
+      next.emplace_back(row.tab, row.token);
+    pinned_returns_ = std::move(next);
+    pinned_return_context_ = context;
+    request_pinned_return_ = request;
+    can_invoke_pinned_return_ = std::move(can_invoke);
+    for (size_t index = 0; index < last_.size(); ++index) {
+      if (controls_[index].pin_return)
+        Refresh(last_[index], controls_[index]);
+    }
+  }
 
   void BindOrdinaryTabReorder(OrdinaryTabReorderCallbacks callbacks,
                               std::function<bool()> can_move,
@@ -458,6 +477,7 @@ class SidebarSpaces {
     Grid root{nullptr};
     Button button{nullptr};
     Button close{nullptr};
+    Button pin_return{nullptr};
     std::vector<Button> pane_buttons;
   };
 
@@ -986,8 +1006,14 @@ class SidebarSpaces {
       default:
         Name(button,
              hstring(row.selected ? row.title + L", selected" : row.title));
-        button.Content(
-            Label(L"\uE774", Renaming(row.id) ? L"" : row.title, row.icon));
+        const bool pin_return = control.pin_return &&
+                                PinnedReturnToken(row.id) && !Renaming(row.id);
+        button.Content(Label(L"\uE774", Renaming(row.id) ? L"" : row.title,
+                             row.icon, !pin_return));
+        if (control.pin_return) {
+          control.pin_return.Visibility(pin_return ? Visibility::Visible
+                                                   : Visibility::Collapsed);
+        }
         button.Background(row.selected ? style_.selected() : style_.clear());
         if (control.close)
           Name(control.close, hstring(L"Close " + row.title));
@@ -999,24 +1025,27 @@ class SidebarSpaces {
 
   FrameworkElement Label(const wchar_t* glyph,
                          const std::wstring& title,
-                         const std::wstring& custom = L"") const {
+                         const std::wstring& custom = L"",
+                         bool show_icon = true) const {
     Grid label;
     ColumnDefinition icon_column;
     icon_column.Width({27, GridUnitType::Pixel});
     label.ColumnDefinitions().Append(icon_column);
     label.ColumnDefinitions().Append(ColumnDefinition());
-    if (!*glyph) {
-      label.Children().Append(SpaceIcon(custom, style_.secondary(), 15));
-    } else if (custom.empty()) {
-      auto icon = Glyph(glyph, 15);
-      icon.Foreground(style_.secondary());
-      icon.HorizontalAlignment(HorizontalAlignment::Left);
-      label.Children().Append(icon);
-    } else {
-      TextBlock icon;
-      icon.Text(custom);
-      icon.FontSize(15);
-      label.Children().Append(icon);
+    if (show_icon) {
+      if (!*glyph) {
+        label.Children().Append(SpaceIcon(custom, style_.secondary(), 15));
+      } else if (custom.empty()) {
+        auto icon = Glyph(glyph, 15);
+        icon.Foreground(style_.secondary());
+        icon.HorizontalAlignment(HorizontalAlignment::Left);
+        label.Children().Append(icon);
+      } else {
+        TextBlock icon;
+        icon.Text(custom);
+        icon.FontSize(15);
+        label.Children().Append(icon);
+      }
     }
     TextBlock text;
     text.Text(title);
@@ -1099,8 +1128,36 @@ class SidebarSpaces {
       append(L"Add to Essentials", WorkspaceCommand::kMakeEssential);
     else
       append(L"Move to Pins", WorkspaceCommand::kPinTab);
-    if (row.pinned)
-      append(L"Return to Pinned URL", WorkspaceCommand::kReturnToPinnedURL);
+    if (row.kind == SidebarRowKind::kPin ||
+        row.kind == SidebarRowKind::kFolderTab) {
+      MenuFlyoutItem pin_return;
+      pin_return.Text(L"Return to Pinned URL");
+      const auto token = std::make_shared<uint64_t>(0);
+      const auto chosen = std::make_shared<bool>(false);
+      const auto lifetime = std::weak_ptr<int>(lifetime_);
+      menu.Opening([this, id = row.id, item = make_weak(pin_return), token,
+                    chosen, lifetime](auto&&, auto&&) {
+        if (lifetime.expired())
+          return;
+        *chosen = false;
+        *token = Renaming(id) ? 0 : PinnedReturnToken(id);
+        if (const auto entry = item.get()) {
+          entry.Visibility(*token ? Visibility::Visible
+                                  : Visibility::Collapsed);
+        }
+      });
+      pin_return.Click([chosen](auto&&, auto&&) { *chosen = true; });
+      menu.Closed([this, id = row.id, token, chosen, lifetime](auto&&, auto&&) {
+        if (lifetime.expired() || !std::exchange(*chosen, false))
+          return;
+        viewport_.DispatcherQueue().TryEnqueue(
+            [this, id, expected = *token, lifetime] {
+              if (!lifetime.expired())
+                InvokePinnedReturn(id, expected);
+            });
+      });
+      menu.Items().Append(pin_return);
+    }
     for (const auto& folder : last_) {
       if (folder.kind == SidebarRowKind::kFolder)
         append((L"Move to " + folder.title).c_str(),
@@ -1207,6 +1264,25 @@ class SidebarSpaces {
     button.Padding({10, 0, 34, 0});
     Grid::SetColumnSpan(button, 2);
     root.Children().Append(button);
+    if (row.kind == SidebarRowKind::kPin ||
+        row.kind == SidebarRowKind::kFolderTab) {
+      auto pin_return = style_.MakeButton(L"Back to pinned URL", true);
+      control.pin_return = pin_return;
+      pin_return.Content(Glyph(L"\uE72B", 15));
+      pin_return.Width(30);
+      pin_return.Height(30);
+      pin_return.Margin({3, 0, 0, 0});
+      pin_return.HorizontalAlignment(HorizontalAlignment::Left);
+      pin_return.VerticalAlignment(VerticalAlignment::Center);
+      pin_return.Visibility(Visibility::Collapsed);
+      Name(pin_return, L"Back to pinned URL");
+      ToolTipService::SetToolTip(pin_return,
+                                 box_value(hstring(L"Back to pinned URL")));
+      pin_return.Click([this, id = row.id](auto&&, auto&&) {
+        InvokePinnedReturn(id, PinnedReturnToken(id));
+      });
+      root.Children().Append(pin_return);
+    }
     auto close = style_.MakeButton(hstring(L"Close " + row.title), true);
     control.close = close;
     close.Content(Glyph(L"\uE711", 11));
@@ -1333,6 +1409,23 @@ class SidebarSpaces {
   std::function<void()> open_settings_;
   std::function<void()> open_archive_;
   std::function<bool(const char*)> can_show_tab_in_window_;
+  uint64_t PinnedReturnToken(std::string_view id) const {
+    const auto row = std::ranges::find_if(
+        pinned_returns_, [&](const auto& row) { return row.first == id; });
+    return row != pinned_returns_.end() ? row->second : 0;
+  }
+
+  void InvokePinnedReturn(const std::string& id, uint64_t token) {
+    if (token && token == PinnedReturnToken(id) && !inline_rename_ && !drag_ &&
+        request_pinned_return_ && can_invoke_pinned_return_()) {
+      request_pinned_return_(pinned_return_context_, id.c_str(), token);
+    }
+  }
+
+  std::vector<std::pair<std::string, uint64_t>> pinned_returns_;
+  void* pinned_return_context_ = nullptr;
+  RequestPinnedReturn request_pinned_return_ = nullptr;
+  std::function<bool()> can_invoke_pinned_return_;
   InlineTabRenameCallbacks inline_rename_callbacks_{};
   std::function<bool()> can_inline_rename_;
   std::optional<InlineRename> inline_rename_;

@@ -7,6 +7,7 @@
 #include "../chromium/primary_placement_bridge.h"
 #include "../chromium/space_editor_bridge.h"
 #include "../chromium/pinned_browser_bridge.h"
+#include "../chromium/pinned_return_bridge.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1013,6 +1014,14 @@ class AvenWindow {
         callbacks.begin && callbacks.finish) {
       view_->BindInlineTabRename(owner, callbacks);
     }
+  }
+
+  void UpdatePinnedReturns(HWND owner,
+                           std::span<const PinnedReturnDisplay> rows,
+                           void* context,
+                           RequestPinnedReturn request) {
+    if (view_ && owner == hwnd_)
+      view_->UpdatePinnedReturns(owner, rows, context, request);
   }
 
   bool FinishSpaceEdit(HWND owner) {
@@ -2478,6 +2487,17 @@ extern "C" __declspec(dllexport) void AvenBindInlineTabRename1(
     aven::InlineTabRenameCallbacks callbacks) {
   if (aven::window && aven::launch)
     aven::window->BindInlineTabRename(owner, callbacks);
+}
+
+extern "C" __declspec(dllexport) void AvenUpdatePinnedReturn1(
+    HWND owner,
+    const aven::PinnedReturnDisplay* rows,
+    size_t count,
+    void* context,
+    aven::RequestPinnedReturn request) {
+  if (aven::window && (!count || rows) && context && request) {
+    aven::window->UpdatePinnedReturns(owner, {rows, count}, context, request);
+  }
 }
 
 extern "C" __declspec(dllexport) const aven::PageActionsApi*
