@@ -6,11 +6,15 @@ param(
     [ValidateSet('ARM64', 'x64')][string]$Architecture = 'ARM64',
     [switch]$BeforeUnloadPageOrigin,
     [switch]$PinnedSidebar,
-    [switch]$PinnedReturn
+    [switch]$PinnedReturn,
+    [switch]$PinnedSidebarPreferences,
+    [switch]$TestRendererSidebarShortcut
 )
 
 $ErrorActionPreference = 'Stop'
 if ($PinnedSidebar -and $PinnedReturn) { throw 'Run the sidebar disclosure and pinned Return checks separately.' }
+if ($PinnedSidebarPreferences -and ($PinnedSidebar -or $PinnedReturn)) { throw 'Run sidebar preferences in a separate invocation.' }
+if ($TestRendererSidebarShortcut -and !$PinnedSidebarPreferences) { throw 'The renderer shortcut check requires -PinnedSidebarPreferences.' }
 $fixtureModule = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\linux\Tests\pinned_smoke.py')).ProviderPath
 if (!$SelfTest) {
     $run = Join-Path $OutputRoot ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff') + '-pinned')
@@ -32,6 +36,8 @@ $report = [ordered]@{
 }
 if ($PinnedSidebar) { $report.pinned_sidebar_requested = $true }
 if ($PinnedReturn) { $report.pinned_return_requested = $true }
+if ($PinnedSidebarPreferences) { $report.pinned_sidebar_preferences_requested = $true }
+if ($TestRendererSidebarShortcut) { $report.renderer_sidebar_shortcut_requested = $true }
 $browser = $fixture = $window = $null
 $browserModules = @('chrome.dll', 'AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')
 
@@ -89,6 +95,8 @@ fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 sidebar_enabled = "sidebar" in sys.argv[4:]
 return_enabled = "return" in sys.argv[4:]
+preferences_enabled = "sidebar-preferences" in sys.argv[4:]
+shortcut_enabled = "renderer-sidebar-shortcut" in sys.argv[4:]
 home_path = "/pinned-return-home"
 release_path = "/release-pinned-return"
 
@@ -152,6 +160,12 @@ sessionStorage.setItem('aven-pinned-return', returnSession);
 record('return-session', returnSession);
 addEventListener('pageshow', event => { if (event.persisted) record('return-session', returnSession); });
 </script>""", 1)
+            if shortcut_enabled:
+                page = page.replace("</script>", """
+addEventListener('keydown', event => {
+  if (event.isTrusted && event.ctrlKey && event.code === 'KeyS') record('sidebar-ctrl-s');
+});
+</script>""", 1)
         super().respond(page)
 
 root = Path(sys.argv[2])
@@ -183,10 +197,12 @@ with ExitStack() as stack:
     elif return_enabled:
         draft = spaces["work"]["tabs"][0]
         draft.update(pinned=True, pinnedURL=origin + home_path, pinnedTitle="Return Fixture Pin")
-    if sidebar_enabled or return_enabled:
+    if sidebar_enabled or return_enabled or preferences_enabled:
         snapshot = root / "browser" / "Default" / "Workspace.json"
         saved = json.loads(snapshot.read_text(encoding="utf-8"))
         saved["spaces"] = list(spaces.values())
+        if preferences_enabled:
+            saved.update(sidebarVisible=False, sidebarPosition="right")
         snapshot.write_text(json.dumps(saved), encoding="utf-8")
     ready = root / "ready.tmp"
     ready.write_text(json.dumps({"origin": origin, "spaces": spaces}), encoding="utf-8")
@@ -212,6 +228,8 @@ public static class AvenPinnedInput {
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr window);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
@@ -225,6 +243,8 @@ public static class AvenPinnedInput {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
     private delegate bool EnumWindow(IntPtr window, IntPtr value);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
     private struct GuiThreadInfo {
         public uint Size, Flags;
@@ -290,21 +310,27 @@ public static class AvenPinnedInput {
         } };
     }
     public static void PressTab(IntPtr owner, int pid, IntPtr focus, bool reverse) {
-        PressKey(owner, pid, focus, 0x09, reverse);
+        PressKey(owner, pid, focus, 0x09, reverse ? (ushort)0xA0 : (ushort)0);
     }
     public static void PressEnter(IntPtr owner, int pid, IntPtr focus) {
-        PressKey(owner, pid, focus, 0x0D, false);
+        PressKey(owner, pid, focus, 0x0D, 0);
     }
     public static void PressSpace(IntPtr owner, int pid, IntPtr focus) {
-        PressKey(owner, pid, focus, 0x20, false);
+        PressKey(owner, pid, focus, 0x20, 0);
     }
-    private static void PressKey(IntPtr owner, int pid, IntPtr focus, ushort key, bool shift) {
+    public static void PressContextMenu(IntPtr owner, int pid, IntPtr focus) {
+        PressKey(owner, pid, focus, 0x79, 0xA0);
+    }
+    public static void PressControlS(IntPtr owner, int pid, IntPtr focus) {
+        PressKey(owner, pid, focus, 0x53, 0xA2);
+    }
+    private static void PressKey(IntPtr owner, int pid, IntPtr focus, ushort key, ushort modifier) {
         foreach (int held in new int[] { key, 0x10, 0x11, 0x12, 0x5B, 0x5C }) {
             if ((GetAsyncKeyState(held) & 0x8000) != 0)
                 throw new InvalidOperationException("The requested key or a modifier is already held.");
         }
-        var events = shift
-            ? new[] { Key(0xA0, false), Key(key, false), Key(key, true), Key(0xA0, true) }
+        var events = modifier != 0
+            ? new[] { Key(modifier, false), Key(key, false), Key(key, true), Key(modifier, true) }
             : new[] { Key(key, false), Key(key, true) };
         int size = Marshal.SizeOf(typeof(NativeInput));
         if (GetForegroundWindow() != owner || Owner(owner) != pid || FocusedWindow(owner) != focus)
@@ -312,8 +338,8 @@ public static class AvenPinnedInput {
         uint sent = SendInput((uint)events.Length, events, size);
         if (sent != events.Length) {
             int error = Marshal.GetLastWin32Error();
-            if (sent == (shift ? 2u : 1u)) SendInput(1, new[] { Key(key, true) }, size);
-            if (shift && sent > 0) SendInput(1, new[] { Key(0xA0, true) }, size);
+            if (sent == (modifier != 0 ? 2u : 1u)) SendInput(1, new[] { Key(key, true) }, size);
+            if (modifier != 0 && sent > 0) SendInput(1, new[] { Key(modifier, true) }, size);
             throw new InvalidOperationException("Incomplete native key input: " + sent + " events, error " + error);
         }
     }
@@ -335,6 +361,19 @@ public static class AvenPinnedInput {
         IntPtr child = DirectChild(owner, target);
         return child != IntPtr.Zero && Owner(target) == pid && Owner(child) == pid &&
             ClassName(child).StartsWith("Chrome_", StringComparison.Ordinal) ? child : IntPtr.Zero;
+    }
+    public static Rectangle ViewportBounds(IntPtr owner, int pid, IntPtr viewport) {
+        IntPtr savedDpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        if (savedDpi == IntPtr.Zero) throw new InvalidOperationException("Cannot use physical viewport coordinates.");
+        try {
+            NativeRect rect;
+            if (GetForegroundWindow() != owner || Owner(owner) != pid || !IsWindowEnabled(owner) ||
+                viewport == IntPtr.Zero || Owner(viewport) != pid || DirectChild(owner, viewport) != viewport ||
+                !ClassName(viewport).StartsWith("Chrome_", StringComparison.Ordinal) || !GetWindowRect(viewport, out rect) ||
+                rect.Right <= rect.Left || rect.Bottom <= rect.Top)
+                throw new InvalidOperationException("Cannot read the exact owned Chromium viewport bounds.");
+            return Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+        } finally { SetThreadDpiAwarenessContext(savedDpi); }
     }
     public static Bitmap CapturePage(IntPtr owner, int pid, IntPtr viewport, Rectangle area) {
         if (viewport == IntPtr.Zero) throw new InvalidOperationException("An owned Chromium viewport is required.");
@@ -589,7 +628,7 @@ public static class AvenPinnedInput {
         $item.SetFocus()
         Wait-For "$Name focus" { $item.Current.HasKeyboardFocus } | Out-Null
         Press '^a'
-        Press $Value
+        if ($Value) { Press $Value } else { Press '{DELETE}' }
         Wait-For "$Name entered text" { (Field-Value $item) -ceq $Value } | Out-Null
     }
 
@@ -813,7 +852,7 @@ public static class AvenPinnedInput {
         if ($item -and !$item.Current.IsOffscreen -and $item.Current.ProcessId -eq $script:browser.Id) { $item }
     }
 
-    function Press-SidebarButton([IntPtr]$Owner, [string]$Name, [switch]$UseSpace) {
+    function Press-SidebarButton([IntPtr]$Owner, [string]$Name, [switch]$UseSpace, [switch]$OpenMenu) {
         $button = Wait-For $Name { Sidebar-Button $Name }
         $identity = $button.GetRuntimeId() -join ','
         $button.SetFocus()
@@ -821,7 +860,9 @@ public static class AvenPinnedInput {
             $observed = Read-TabFocus $Owner
             if ($observed.surface -ceq 'chrome' -and $observed.runtime_id -ceq $identity) { $observed }
         }
-        if ($UseSpace) {
+        if ($OpenMenu) {
+            [AvenPinnedInput]::PressContextMenu($Owner, $script:browser.Id, [IntPtr]$focus.focus_hwnd)
+        } elseif ($UseSpace) {
             [AvenPinnedInput]::PressSpace($Owner, $script:browser.Id, [IntPtr]$focus.focus_hwnd)
         } else {
             [AvenPinnedInput]::PressEnter($Owner, $script:browser.Id, [IntPtr]$focus.focus_hwnd)
@@ -872,6 +913,154 @@ public static class AvenPinnedInput {
             throw 'Sidebar disclosure changed the Work document, draft, viewport, or navigation requests.'
         }
         $observed
+    }
+
+    function Press-SidebarDockLeft([IntPtr]$Owner) {
+        $pidOfBrowser = $script:browser.Id
+        $menuType = [Windows.Automation.ControlType]::MenuItem
+        $item = UIA-Item 'Move Sidebar Left' $menuType
+        $identity = $item.GetRuntimeId() -join ','
+        if ($item.Current.ProcessId -ne $pidOfBrowser) { throw 'The dock menu belongs to another process.' }
+        $item.SetFocus()
+        $focus = Wait-For 'owned Move Sidebar Left menu focus' {
+            $foreground = [AvenPinnedInput]::GetForegroundWindow()
+            $native = [AvenPinnedInput]::FocusedWindow($foreground)
+            $uia = [Windows.Automation.AutomationElement]::FocusedElement
+            if ([AvenPinnedInput]::Owner($foreground) -eq $pidOfBrowser -and
+                [AvenPinnedInput]::GetAncestor($foreground, 3) -eq $Owner -and
+                [AvenPinnedInput]::Owner($native) -eq $pidOfBrowser -and
+                [AvenPinnedInput]::GetAncestor($native, 3) -eq $Owner -and
+                $uia -and !$uia.Current.IsOffscreen -and $uia.Current.HasKeyboardFocus -and
+                ($uia.GetRuntimeId() -join ',') -ceq $identity) {
+                [pscustomobject]@{ foreground = $foreground.ToInt64(); focus = $native.ToInt64(); menu_id = $identity }
+            }
+        }
+        [AvenPinnedInput]::PressEnter([IntPtr]$focus.foreground, $pidOfBrowser, [IntPtr]$focus.focus)
+        $focus
+    }
+
+    function Wait-SidebarPreferences([IntPtr]$Owner, $Page, [bool]$Visible, [string]$Side, $HiddenBounds) {
+        $label = if ($Visible) { 'Hide Sidebar' } else { 'Show Sidebar' }
+        $picker = 'Switch Space. Current Space: Work Draft'
+        $seedWork = $script:seed.spaces.work
+        Wait-For "$label, $Side dock and saved sidebar state" {
+            $saved = Saved-Workspace
+            $space = $saved.spaces | Where-Object { $_.id -ceq $seedWork.id }
+            if ($saved.sidebarVisible -isnot [bool] -or $saved.sidebarVisible -ne $Visible -or
+                $saved.sidebarPosition -cne $Side -or $saved.selectedSpaceID -cne $seedWork.id -or
+                $space.selectedTabID -cne $seedWork.selectedTabID -or $space.profileID -cne $seedWork.profileID -or
+                [AvenPinnedInput]::GetForegroundWindow() -ne $Owner -or !(Sidebar-Button $label) -or
+                [bool](Sidebar-Button $picker) -ne $Visible) { return }
+            $bounds = [AvenPinnedInput]::ViewportBounds($Owner, $script:browser.Id, [IntPtr]$Page.viewport_hwnd)
+            if ($HiddenBounds) {
+                $left = $bounds.Left - $HiddenBounds.Left
+                $right = $HiddenBounds.Right - $bounds.Right
+                $vertical = [Math]::Abs($bounds.Top - $HiddenBounds.Top) -le 2 -and
+                    [Math]::Abs($bounds.Bottom - $HiddenBounds.Bottom) -le 2
+                if (!$vertical -or (!$Visible -and ([Math]::Abs($left) -gt 2 -or [Math]::Abs($right) -gt 2)) -or
+                    ($Visible -and $Side -ceq 'left' -and ($left -le 2 -or [Math]::Abs($right) -gt 2)) -or
+                    ($Visible -and $Side -ceq 'right' -and ($right -le 2 -or [Math]::Abs($left) -gt 2))) { return }
+            }
+            [pscustomobject]@{ visible = $Visible; position = $Side; bounds = $bounds
+                workspace_sha256 = (Saved-Workspace -Digest); selected_tab = $space.selectedTabID }
+        }
+    }
+
+    function Verify-RendererSidebarShortcut([IntPtr]$Owner, $HiddenBounds, [string]$Token, [string[]]$Requests) {
+        Edit 'Work Draft field' 'shortcut draft'
+        $page = Read-SidebarPage $Owner 'Work Draft field'
+        $event = "/event/sidebar-ctrl-s/work/$Token/"
+        if ((Fixture-State).events -ccontains $event) { throw 'The Work shortcut beacon was already present.' }
+        $marker = UIA-Item 'Save Work marker' ([Windows.Automation.ControlType]::Button)
+        $identity = $marker.GetRuntimeId() -join ','
+        $marker.SetFocus()
+        $focus = Wait-SidebarPageFocus $Owner 'Save Work marker'
+        if ($focus.runtime_id -cne $identity -or $focus.native_child_hwnd -ne $page.viewport_hwnd) {
+            throw 'Ctrl+S requires the exact non-editable Work page control and viewport.'
+        }
+        [AvenPinnedInput]::PressControlS($Owner, $script:browser.Id, [IntPtr]$focus.focus_hwnd)
+        $hidden = Wait-SidebarPreferences $Owner $page $false 'left' $HiddenBounds
+        $deadline = [DateTime]::UtcNow.AddMilliseconds(450)
+        do {
+            if ([AvenPinnedInput]::GetForegroundWindow() -ne $Owner -or ![AvenPinnedInput]::IsWindowEnabled($Owner) -or
+                (Fixture-State).events -ccontains $event -or (Saved-Workspace -Digest) -cne $hidden.workspace_sha256) {
+                throw 'Ctrl+S opened a modal, reached Work, or changed the saved sidebar again.'
+            }
+            Start-Sleep -Milliseconds 60
+        } while ([DateTime]::UtcNow -lt $deadline)
+        $null = Assert-SidebarWorkPage $Owner $page $Token $Requests
+        $report.pinned_sidebar_preferences.renderer_shortcut = [ordered]@{ initial_focus = $focus; hidden = $hidden }
+        Edit 'Work Draft field' ''
+        $report.checks.Add('One physical Ctrl+S from the live Work page saved sidebar visibility. The page received no trusted Ctrl+S.')
+    }
+
+    function Verify-PinnedSidebarPreferences {
+        $owner = [IntPtr]$script:window.Current.NativeWindowHandle
+        $field = 'Work Draft field'
+        $null = UIA-Item 'Personal Draft field' ([Windows.Automation.ControlType]::Edit)
+        if (!(Sidebar-Button 'Show Sidebar') -or (Sidebar-Button 'Switch Space. Current Space: Personal Draft')) {
+            throw 'The first visible pinned window did not restore the hidden sidebar.'
+        }
+        Show-Space work 2 'Personal Draft field'
+        Marker work empty
+        Verify-WorkPointer
+        Edit $field 'sidebar draft'
+        $page = Read-SidebarPage $owner $field
+        $token = $report.work_pointer.document
+        if ($page.viewport_hwnd -ne $report.work_pointer.viewport_hwnd) { throw 'The Work viewport changed before saving preferences.' }
+        $requests = @((Fixture-State).requests | Where-Object { $_ -cne '/favicon.ico' })
+        $hidden = Wait-SidebarPreferences $owner $page $false 'right' $null
+        $witness = [ordered]@{ owner_hwnd = $owner.ToInt64(); page = $page; document = $token
+            initial_hidden = $hidden; initial_requests = $requests }
+        $report.pinned_sidebar_preferences = $witness
+
+        $witness.show_activation = Press-SidebarButton $owner 'Show Sidebar' -UseSpace
+        $witness.shown_right = Wait-SidebarPreferences $owner $page $true 'right' $hidden.bounds
+        $witness.show_focus = Wait-SidebarPageFocus $owner $field
+        $null = Assert-SidebarWorkPage $owner $page $token $requests
+
+        $witness.dock_menu_anchor = Press-SidebarButton $owner 'Hide Sidebar' -OpenMenu
+        $witness.dock_menu_selection = Press-SidebarDockLeft $owner
+        $witness.moved_left = Wait-SidebarPreferences $owner $page $true 'left' $hidden.bounds
+        $null = Assert-SidebarWorkPage $owner $page $token $requests
+
+        $witness.hide_activation = Press-SidebarButton $owner 'Hide Sidebar' -UseSpace
+        $witness.hidden_left = Wait-SidebarPreferences $owner $page $false 'left' $hidden.bounds
+        $witness.hide_focus = Wait-SidebarPageFocus $owner $field
+        $null = Assert-SidebarWorkPage $owner $page $token $requests
+        Edit $field ''
+        $report.processes = @(Process-Roles)
+        $quit = {
+            Request-Close
+            if (!$script:browser.WaitForExit(15000) -or $script:browser.ExitCode -ne 0) {
+                throw 'The sidebar preference fixture browser did not quit cleanly.'
+            }
+        }
+        & $quit
+        Start-Browser
+        $owner = [IntPtr]$script:window.Current.NativeWindowHandle
+        $state = Wait-For 'a new Work document in the same saved profile' {
+            $observed = Fixture-State
+            $documents = @($observed.loads.work)
+            if ($documents.Count -eq 2 -and $documents[0] -ceq $token -and $documents[1] -cne $token -and
+                $observed.events -ccontains "/event/storage/work/$($documents[1])/Work|Work") { $observed }
+        }
+        $restored = Read-SidebarPage $owner $field
+        $witness.restored_owner_hwnd = $owner.ToInt64()
+        $witness.restored_document = $state.loads.work[-1]
+        $restoredRequests = @($state.requests | Where-Object { $_ -cne '/favicon.ico' })
+        if (($restoredRequests -join ',') -cne (($requests + '/work') -join ',')) {
+            throw 'The preference relaunch did not load exactly one new Work document.'
+        }
+        $witness.restored_hidden = Wait-SidebarPreferences $owner $restored $false 'left' $null
+        $witness.restored_show_activation = Press-SidebarButton $owner 'Show Sidebar' -UseSpace
+        $witness.restored_left = Wait-SidebarPreferences $owner $restored $true 'left' $witness.restored_hidden.bounds
+        $null = Assert-SidebarWorkPage $owner $restored $witness.restored_document $restoredRequests
+        if ($TestRendererSidebarShortcut) {
+            Verify-RendererSidebarShortcut $owner $witness.restored_hidden.bounds $witness.restored_document $restoredRequests
+        }
+        & $quit
+        $report.checks.Add('Title controls saved sidebar visibility and dock with the original Work draft and viewport. Relaunch restored hidden Left.')
     }
 
     function Read-PinnedReturnTab {
@@ -1190,6 +1379,8 @@ public static class AvenPinnedInput {
     $fixtureArgs = @('"' + $fixtureHost + '"', '"' + $fixtureModule + '"', '"' + $temp + '"', $origins)
     if ($PinnedSidebar) { $fixtureArgs += 'sidebar' }
     if ($PinnedReturn) { $fixtureArgs += 'return' }
+    if ($PinnedSidebarPreferences) { $fixtureArgs += 'sidebar-preferences' }
+    if ($TestRendererSidebarShortcut) { $fixtureArgs += 'renderer-sidebar-shortcut' }
     $fixture = Start-Process -FilePath $pythonPath -ArgumentList $fixtureArgs -WorkingDirectory $temp -PassThru
     $script:seed = Wait-For 'loopback fixture to generate the private Workspace' {
         if ($fixture.HasExited) { throw "Fixture process exited ($($fixture.ExitCode))." }
@@ -1238,6 +1429,10 @@ public static class AvenPinnedInput {
             if ($page.Content.Contains("record('save-' + type") -ne ($key -ceq 'work')) {
                 throw "Unexpected Work pointer reporting on $key."
             }
+            if ($PinnedSidebarPreferences -and
+                $page.Content.Contains("record('sidebar-ctrl-s')") -ne ($TestRendererSidebarShortcut -and $key -ceq 'work')) {
+                throw "Unexpected renderer shortcut reporting on $key."
+            }
         }
         $state = Fixture-State
         if (@($state.requests).Count -ne 3 -or @($state.loads.personal).Count -ne 1) {
@@ -1275,12 +1470,21 @@ public static class AvenPinnedInput {
                 throw 'The pinned Return gate did not release exactly one destination response.'
             }
         }
+        if ($PinnedSidebarPreferences -and
+            ($saved.sidebarVisible -isnot [bool] -or $saved.sidebarVisible -or $saved.sidebarPosition -cne 'right')) {
+            throw 'The sidebar preference seed did not save hidden Right.'
+        }
         Write-Output 'Windows loopback helper, Workspace seed, and request reporting passed without launching Chromium.'
         return
     }
     Start-Browser
     if ($PinnedReturn) {
         Verify-PinnedReturn
+        $report.status = 'passed'
+        return
+    }
+    if ($PinnedSidebarPreferences) {
+        Verify-PinnedSidebarPreferences
         $report.status = 'passed'
         return
     }
