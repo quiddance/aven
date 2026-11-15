@@ -1,0 +1,37 @@
+<!doctype html>
+<title>Auxiliary site close</title>
+<meta name="viewport" content="width=device-width">
+<main id="content"></main>
+<template id="start">
+  <h1>Glance history start</h1>
+  <a href="?parent">Continue in Glance</a>
+</template>
+<template id="parent">
+  <h1>Live parent Glance</h1>
+  <p id="document-identity"></p>
+  <label>Parent note <input type="text" aria-label="Parent note"></label>
+  <br>
+  <a href="?middle">Preview middle page</a>
+</template>
+<template id="middle">
+  <h1>First Quick View</h1>
+  <a href="?close">Preview closing page</a>
+</template>
+<template id="close">
+  <h1>Replacement Quick View</h1>
+  <button type="button" id="close-window">Close from the website</button>
+  <p id="close-status" role="status"></p>
+</template>
+<script>
+  const stage = ["parent", "middle", "close"].find(value => location.search === "?" + value) ?? "start";
+  document.getElementById("content").append(document.getElementById(stage).content.cloneNode(true));
+  if (stage === "parent") {
+    document.getElementById("document-identity").textContent = "Parent document " + Math.random().toString(36).slice(2);
+  }
+  if (stage === "close") {
+    document.getElementById("close-window").addEventListener("click", () => {
+      document.getElementById("close-status").textContent = "Website requested close";
+      window.close();
+    });
+  }
+</script>

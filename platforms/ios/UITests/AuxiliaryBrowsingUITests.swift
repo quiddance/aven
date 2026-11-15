@@ -159,6 +159,50 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiteClosingReplacementQuickViewReturnsToTheLiveGlance() throws {
+        let port = ProcessInfo.processInfo.environment["AVEN_UI_TEST_AUXILIARY_FIXTURE_PORT"] ?? "8769"
+        let app = try launch(Workspace(), incoming: "auxiliary-site-close.html", incomingPort: port)
+        let glance = app.navigationBars["Glance"]
+        let preview = app.navigationBars["Quick View"]
+        XCTAssertTrue(glance.waitForExistence(timeout: 40))
+        let start = app.webViews.links["Continue in Glance"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+
+        let note = app.webViews.textFields["Parent note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.tap()
+        note.typeText("Keep this Glance")
+        let document = app.webViews.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Parent document ")
+        ).firstMatch
+        XCTAssertTrue(document.exists)
+        let identity = document.label
+
+        app.webViews.links["Preview middle page"].press(forDuration: 0.8)
+        tap("Quick View", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        let closingPage = app.webViews.links["Preview closing page"]
+        XCTAssertTrue(closingPage.waitForExistence(timeout: 10))
+        closingPage.press(forDuration: 0.8)
+        tap("Quick View", in: app)
+        approveAuxiliaryClose("Open Next Quick View", in: app)
+        let close = app.webViews.buttons["Close from the website"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        close.tap()
+
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5), "WebKit should accept the site's close")
+        XCTAssertTrue(glance.waitForExistence(timeout: 8), "A site close should reveal the still-live Glance")
+        XCTAssertFalse(app.alerts["Close This Quick View?"].exists)
+        XCTAssertEqual(note.value as? String, "Keep this Glance")
+        XCTAssertEqual(document.label, identity)
+        let back = try XCTUnwrap(
+            app.buttons.matching(identifier: "Back").allElementsBoundByIndex.first(where: \.isEnabled))
+        back.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testGlancePromotionRequiresNewProfileConsentAndIsolatesCookies() throws {
         var workspace = Workspace()
         let profile = AvenProfile(name: "Studio")
@@ -427,14 +471,15 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
 
     @MainActor
     private func launch(
-        _ workspace: Workspace, incoming: String? = nil, failSettingsSave: Bool = false, privateIncoming: [String] = []
+        _ workspace: Workspace, incoming: String? = nil, failSettingsSave: Bool = false, privateIncoming: [String] = [],
+        incomingPort: String = "8769"
     ) throws -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
         if let incoming {
-            app.launchEnvironment["AVEN_UI_TEST_INCOMING_URL"] = "http://127.0.0.1:8769/\(incoming)"
+            app.launchEnvironment["AVEN_UI_TEST_INCOMING_URL"] = "http://127.0.0.1:\(incomingPort)/\(incoming)"
         }
         if failSettingsSave { app.launchEnvironment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] = "1" }
         if !privateIncoming.isEmpty {

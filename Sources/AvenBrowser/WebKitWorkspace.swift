@@ -687,11 +687,15 @@
         }
 
         func closePresentedAuxiliary() {
-            let parent = auxiliary.flatMap(parentGlance(for:))
             afterClosingQuickView(action: "Close Quick View") { [weak self] in
-                self?.dismissAuxiliaryPresentation()
-                self?.auxiliary = parent
+                self?.returnFromPresentedAuxiliary()
             }
+        }
+
+        private func returnFromPresentedAuxiliary() {
+            let parent = auxiliary.flatMap(parentGlance(for:))
+            dismissAuxiliaryPresentation()
+            auxiliary = parent
         }
 
         func archiveGlance(_ id: UUID) {
@@ -883,7 +887,11 @@
             let page = session.page
             page.requestedClose = { [weak self, weak session] in
                 guard let self, let session, auxiliaryPages[session.id] === session else { return }
-                closeAuxiliary(session.id)
+                if auxiliary === session, session.kind.isQuickView {
+                    returnFromPresentedAuxiliary()
+                } else {
+                    closeAuxiliary(session.id)
+                }
             }
             page.didChange = { [weak self, weak session] in
                 guard let self, let session, auxiliaryPages[session.id] === session else { return }
