@@ -189,6 +189,10 @@ class WindowsWindow final : public Desktop {
       update_pinned_sidebar_ = reinterpret_cast<UpdatePinnedSidebar>(
           base::GetFunctionPointerFromNativeLibrary(
               library, kUpdatePinnedSidebarSymbol));
+      configure_pinned_sidebar_preferences_ =
+          reinterpret_cast<ConfigurePinnedSidebarPreferences>(
+              base::GetFunctionPointerFromNativeLibrary(
+                  library, kConfigurePinnedSidebarPreferencesSymbol));
       if (update_pinned_sidebar_) {
         update_pinned_return_ = reinterpret_cast<UpdatePinnedReturn>(
             base::GetFunctionPointerFromNativeLibrary(
@@ -311,6 +315,25 @@ class WindowsWindow final : public Desktop {
     if (!initial_layout_ || !LayoutFitsOwner(*initial_layout_))
       return;
     if (!AttachRenderer()) {
+      FailPrimaryShow();
+      return;
+    }
+    if (configure_pinned_sidebar_preferences_) {
+      if (const auto preferences = GetSidebarPreferences()) {
+        pinned_sidebar_preferences_bound_ =
+            configure_pinned_sidebar_preferences_(
+                host_, this, preferences->visible, preferences->right,
+                [](void* context, HWND owner,
+                   PinnedSidebarPreference preference, bool value) {
+                  auto* window = static_cast<WindowsWindow*>(context);
+                  return window->SaveSidebarPreference(owner, preference,
+                                                       value);
+                });
+      }
+    }
+    if (!primary_ready_ || pinned_close_queued_)
+      return;
+    if (!IsPrimaryOwner(host_) || !renderer_ || renderer_->IsClosed()) {
       FailPrimaryShow();
       return;
     }
@@ -793,6 +816,22 @@ class WindowsWindow final : public Desktop {
     return IsPrimaryOwner(host_) && GetForegroundWindow() == host_ &&
            IsWindowEnabled(host_) && CanTraversePageFocus() && !command_open_ &&
            !primary_ready_ && !pinned_close_queued_ && !pinned_retire_failed_;
+  }
+
+  bool SaveSidebarPreference(HWND owner,
+                             PinnedSidebarPreference preference,
+                             bool value) {
+    if (!pinned_sidebar_preferences_bound_ || owner != host_ ||
+        !CanRunPinnedSidebarAction()) {
+      return false;
+    }
+    switch (preference) {
+      case PinnedSidebarPreference::kVisible:
+        return SetSidebarVisible(value);
+      case PinnedSidebarPreference::kRight:
+        return SetSidebarOnRight(value);
+    }
+    return false;
   }
 
   void RunPinnedReturn(const std::string& id, uint64_t ticket) {
@@ -1435,6 +1474,9 @@ class WindowsWindow final : public Desktop {
   }
 
   void ResetRenderer() {
+    if (std::exchange(pinned_sidebar_preferences_bound_, false)) {
+      configure_pinned_sidebar_preferences_(host_, this, false, false, nullptr);
+    }
     if (std::exchange(pinned_tab_focus_bound_, false)) {
       pinned_tab_focus_->bind(this, host_,
                               views::HWNDForWidget(renderer_.get()), nullptr);
@@ -1479,6 +1521,9 @@ class WindowsWindow final : public Desktop {
   RefreshCommandResults refresh_command_results_ = nullptr;
   UpdateSplitTabs update_split_tabs_ = nullptr;
   UpdatePinnedSidebar update_pinned_sidebar_ = nullptr;
+  ConfigurePinnedSidebarPreferences configure_pinned_sidebar_preferences_ =
+      nullptr;
+  bool pinned_sidebar_preferences_bound_ = false;
   UpdatePinnedReturn update_pinned_return_ = nullptr;
   PinnedProjection pinned_sidebar_;
   uint64_t pinned_sidebar_ticket_ = 0;

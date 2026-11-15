@@ -685,6 +685,20 @@ class AvenWindow {
     return true;
   }
 
+  bool ConfigurePinnedSidebarPreferences(HWND owner,
+                                         void* context,
+                                         bool visible,
+                                         bool right,
+                                         SavePinnedSidebarPreference save) {
+    if (!OwnsPinnedTabFocus(context, owner) || !view_ ||
+        callbacks_.workspace_action ||
+        (save && (!primary_ready_ || primary_close_queued_))) {
+      return false;
+    }
+    return view_->ConfigurePinnedSidebarPreferences(context, visible, right,
+                                                    save);
+  }
+
   void UpdateSpacePicker(const SidebarRowDisplay* rows,
                          size_t count,
                          void* context,
@@ -2718,6 +2732,21 @@ extern "C" __declspec(dllexport) bool AvenUpdatePinnedSidebar1(
     return aven::window &&
            aven::window->UpdatePinnedSidebar(owner, rows, count, targets,
                                              target_count, context, action);
+  } catch (const winrt::hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenConfigurePinnedSidebarPreferences1(
+    HWND owner,
+    void* context,
+    bool visible,
+    bool right,
+    aven::SavePinnedSidebarPreference save) {
+  try {
+    return aven::window && aven::window->ConfigurePinnedSidebarPreferences(
+                               owner, context, visible, right, save);
   } catch (const winrt::hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
     return false;

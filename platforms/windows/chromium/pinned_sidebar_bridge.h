@@ -27,6 +27,21 @@ using UpdatePinnedSidebar = bool (*)(HWND,
                                      PinnedSidebarDispatch);
 inline constexpr char kUpdatePinnedSidebarSymbol[] = "AvenUpdatePinnedSidebar1";
 
+enum class PinnedSidebarPreference { kVisible, kRight };
+using SavePinnedSidebarPreference = bool (*)(void*,
+                                             HWND,
+                                             PinnedSidebarPreference,
+                                             bool);
+
+// A null save callback unbinds the current owner without changing its layout.
+using ConfigurePinnedSidebarPreferences = bool (*)(HWND,
+                                                   void*,
+                                                   bool visible,
+                                                   bool right,
+                                                   SavePinnedSidebarPreference);
+inline constexpr char kConfigurePinnedSidebarPreferencesSymbol[] =
+    "AvenConfigurePinnedSidebarPreferences1";
+
 }  // namespace aven
 
 #endif

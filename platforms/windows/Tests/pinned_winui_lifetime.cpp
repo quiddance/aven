@@ -7,10 +7,12 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cwchar>
 #include <future>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../chromium/pinned_browser_bridge.h"
@@ -24,9 +26,11 @@ namespace {
 #pragma comment(lib, "oleaut32.lib")
 
 using aven::Action;
+using aven::ConfigurePinnedSidebarPreferences;
 using aven::FocusEmptyPageControl;
 using aven::PinnedBrowserUiApi;
 using aven::PinnedSidebarAction;
+using aven::PinnedSidebarPreference;
 using aven::PinnedSidebarTarget;
 using aven::PinnedTabFocusApi;
 using aven::PreTranslatePinnedBrowserMessage;
@@ -64,6 +68,14 @@ struct Owner {
   unsigned pin_returns = 0;
   std::string returned_pin;
   uint64_t return_ticket = 0;
+  void (*toggle_sidebar)() = nullptr;
+  void (*toggle_during_layout)() = nullptr;
+  const PrimaryIslandApi* preference_island = nullptr;
+  bool preference_layout_ok = true;
+  bool sidebar_visible = false;
+  bool sidebar_right = true;
+  bool deny_sidebar_save = false;
+  unsigned sidebar_saves = 0;
 };
 
 struct Fixture {
@@ -75,6 +87,7 @@ struct Fixture {
   const PinnedTabFocusApi* tab_focus;
   UpdatePinnedSidebar sidebar;
   UpdatePinnedReturn pin_return;
+  ConfigurePinnedSidebarPreferences sidebar_preferences;
   DWORD main_thread;
   int entries = 0;
   bool chromium_returning = false;
@@ -90,6 +103,8 @@ UiCallbacks Callbacks(Owner* owner) {
               ++owner.close_intents;
             if (action == Action::kEndCommandSession)
               ++owner.command_ends;
+            if (action == Action::kToggleSidebar && owner.toggle_sidebar)
+              owner.toggle_sidebar();
             if (action == Action::kDismiss && owner.renderer &&
                 GetForegroundWindow() == owner.window) {
               ++owner.dismissed;
@@ -104,11 +119,25 @@ UiCallbacks Callbacks(Owner* owner) {
           },
       .submit = [](void*) {},
       .layout =
-          [](void* scope, int x, int y, int width, int height, bool) {
+          [](void* scope, int x, int y, int width, int height, bool visible) {
             auto& owner = *static_cast<Owner*>(scope);
             if (x >= 0 && y >= 0 && width > 0 && height > 0) {
               owner.viewport = {x, y, x + width, y + height};
               ++owner.layout_events;
+              if (auto toggle =
+                      std::exchange(owner.toggle_during_layout, nullptr)) {
+                toggle();
+              }
+              if (owner.preference_island && owner.renderer) {
+                owner.preference_layout_ok &=
+                    SetWindowPos(
+                        owner.renderer, nullptr, x, y, width, height,
+                        SWP_NOZORDER | SWP_NOACTIVATE |
+                            (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW)) &&
+                    owner.preference_island->present_pages(
+                        owner.window, visible ? &owner.renderer : nullptr,
+                        visible ? 1 : 0);
+              }
             }
           },
       .closed =
@@ -644,6 +673,137 @@ bool QuerySidebar(const Fixture& test,
   return match.found;
 }
 
+bool RestorePinnedSidebarPreferences(const Fixture& test, Owner& owner) {
+  const auto save = [](void* context, HWND hwnd,
+                       PinnedSidebarPreference preference, bool value) {
+    auto& state = *static_cast<Owner*>(context);
+    if (hwnd != state.window || GetForegroundWindow() != hwnd)
+      return false;
+    ++state.sidebar_saves;
+    if (std::exchange(state.deny_sidebar_save, false))
+      return false;
+    if (preference == PinnedSidebarPreference::kVisible)
+      state.sidebar_visible = value;
+    else
+      state.sidebar_right = value;
+    return true;
+  };
+  Owner wrong_owner;
+  const HWND original_focus = GetFocus();
+  RECT client{};
+  owner.toggle_sidebar = test.ui->toggle_sidebar;
+  owner.toggle_during_layout = test.ui->toggle_sidebar;
+  if (!GetClientRect(owner.window, &client) || owner.viewport.left <= 0 ||
+      test.sidebar_preferences(owner.window, &wrong_owner, true, false, save) ||
+      test.sidebar_preferences(nullptr, &owner, true, false, save) ||
+      !test.sidebar_preferences(owner.window, &owner, false, true, save) ||
+      owner.viewport.left != 0 ||
+      std::abs(owner.viewport.right - client.right) > 1 ||
+      owner.sidebar_saves != 0 || owner.toggle_during_layout ||
+      GetFocus() != original_focus ||
+      !QuerySidebar(test, owner, L"Show Sidebar", SidebarQuery::kPresent)) {
+    std::puts("pinned_sidebar_preferences=restore_failed");
+    return false;
+  }
+  std::puts("pinned_sidebar_preferences_restore=hidden no_focus=1 reentry=1");
+  return true;
+}
+
+bool VerifyPinnedSidebarPreferences(const Fixture& test, Owner& owner) {
+  const auto query = [&](const wchar_t* name, SidebarQuery operation) {
+    return QuerySidebar(test, owner, name, operation);
+  };
+  const auto wait = [&](auto ready) {
+    return PumpUntil(ready, 3500, &test, &owner);
+  };
+  const RECT hidden = owner.viewport;
+  const auto renderer = owner.renderer;
+  const auto viewport_matches = [&] {
+    RECT bounds{};
+    if (GetParent(renderer) != owner.window ||
+        !GetWindowRect(renderer, &bounds)) {
+      return false;
+    }
+    MapWindowPoints(nullptr, owner.window, reinterpret_cast<POINT*>(&bounds),
+                    2);
+    return EqualRect(&bounds, &owner.viewport) != FALSE;
+  };
+  const int dismissals = owner.dismissed;
+  owner.preference_island = test.island;
+  owner.deny_sidebar_save = true;
+  if (!query(L"Show Sidebar", SidebarQuery::kFocus) ||
+      !SendOwnedKey(owner, VK_SPACE) ||
+      !wait([&] { return owner.sidebar_saves == 1; }) ||
+      !query(L"Show Sidebar", SidebarQuery::kFocused) ||
+      owner.sidebar_visible || !EqualRect(&owner.viewport, &hidden) ||
+      owner.dismissed != dismissals) {
+    std::puts("pinned_sidebar_preferences=refusal_failed");
+    return false;
+  }
+  if (!SendOwnedKey(owner, 'S', VK_LCONTROL) || !wait([&] {
+        return owner.sidebar_saves == 2 && owner.sidebar_visible &&
+               GetFocus() == renderer;
+      }) ||
+      !query(L"Hide Sidebar", SidebarQuery::kPresent) || !owner.sidebar_right ||
+      owner.viewport.left != hidden.left ||
+      owner.viewport.right >= hidden.right || !owner.preference_layout_ok ||
+      !viewport_matches() || !RegionExcludesPage(owner)) {
+    std::puts("pinned_sidebar_preferences=right_show_failed");
+    return false;
+  }
+  if (!SendOwnedKey(owner, 'J') || !wait([&] {
+        wchar_t value[16]{};
+        GetWindowTextW(renderer, value, 16);
+        return CompareStringOrdinal(value, -1, L"nmkkj", -1, TRUE) ==
+               CSTR_EQUAL;
+      })) {
+    std::puts("pinned_sidebar_preferences=stock_focus_failed");
+    return false;
+  }
+  if (!query(L"Hide Sidebar", SidebarQuery::kFocus) ||
+      !SendOwnedKey(owner, VK_F10, VK_LSHIFT) || !wait([&] {
+        return query(L"Move Sidebar Left", SidebarQuery::kFocusMenuItem);
+      }) ||
+      !SendOwnedKey(owner, VK_RETURN) ||
+      !wait([&] { return owner.sidebar_saves == 3 && !owner.sidebar_right; }) ||
+      owner.viewport.left <= 0 ||
+      std::abs(owner.viewport.right - hidden.right) > 1 ||
+      owner.dismissed != dismissals + 1 ||
+      !query(L"Hide Sidebar", SidebarQuery::kFocused) ||
+      !owner.preference_layout_ok || !viewport_matches() ||
+      !RegionExcludesPage(owner)) {
+    std::puts("pinned_sidebar_preferences=dock_failed");
+    return false;
+  }
+  const RECT left = owner.viewport;
+  if (!SendOwnedKey(owner, VK_SPACE) || !wait([&] {
+        return owner.sidebar_saves == 4 && !owner.sidebar_visible &&
+               GetFocus() == renderer;
+      }) ||
+      !EqualRect(&owner.viewport, &hidden) ||
+      !query(L"Show Sidebar", SidebarQuery::kPresent)) {
+    std::puts("pinned_sidebar_preferences=title_toggle_failed");
+    return false;
+  }
+  if (!test.sidebar_preferences(owner.window, &owner, true, true, nullptr) ||
+      !EqualRect(&owner.viewport, &hidden)) {
+    std::puts("pinned_sidebar_preferences=unbind_failed");
+    return false;
+  }
+  test.ui->toggle_sidebar();
+  if (!EqualRect(&owner.viewport, &left) || owner.sidebar_saves != 4 ||
+      GetFocus() != renderer || !owner.preference_layout_ok ||
+      owner.renderer != renderer) {
+    std::puts("pinned_sidebar_preferences=local_fallback_failed");
+    return false;
+  }
+  owner.preference_island = nullptr;
+  std::puts(
+      "pinned_sidebar_preferences=pass right_hidden=1 refused=1 ctrl_s=1 "
+      "same_viewport=1 dock_menu=1 title_toggle=1 local_fallback=1");
+  return true;
+}
+
 bool VerifyPinnedSidebarReturns(const Fixture& test, Owner& owner) {
   const auto dispatch = [](void* context, const char* id, uint64_t ticket) {
     auto& state = *static_cast<Owner*>(context);
@@ -962,6 +1122,11 @@ int RunOwnedBrowserLoop(void* scope) {
   }
   std::printf("owner_ready=1 layout_events=%d\n", primary.layout_events);
 
+  if (test.sidebar_preferences &&
+      !RestorePinnedSidebarPreferences(test, primary)) {
+    test.api->retire_primary(&primary, nullptr, false);
+    return 31;
+  }
   const RECT& page = primary.viewport;
   primary.renderer = CreateWindowExW(
       0, L"EDIT", L"", WS_CHILD | WS_VISIBLE, page.left, page.top,
@@ -983,7 +1148,11 @@ int RunOwnedBrowserLoop(void* scope) {
   }
   // Even a missing boundary must leave a complete lifetime trace.
   const bool directional = VerifyDirectionalKeyboard(test, primary);
-  const bool sidebar = !test.sidebar || VerifyPinnedSidebar(test, primary);
+  const bool preferences =
+      !test.sidebar_preferences ||
+      (directional && VerifyPinnedSidebarPreferences(test, primary));
+  const bool sidebar =
+      preferences && (!test.sidebar || VerifyPinnedSidebar(test, primary));
   wchar_t sdk_module[MAX_PATH]{};
   const HMODULE sdk = GetModuleHandleW(L"Microsoft.UI.Windowing.Core.dll");
   const DWORD path_length = GetModuleFileNameW(sdk, sdk_module, MAX_PATH);
@@ -1024,7 +1193,10 @@ int RunOwnedBrowserLoop(void* scope) {
   stale.wParam = 'C';
   if (test.pretranslate(&primary, primary.window, primary.window, &stale) ||
       test.tab_focus->enter_island(&primary, primary.window, primary.window,
-                                   false)) {
+                                   false) ||
+      (test.sidebar_preferences &&
+       test.sidebar_preferences(primary.window, &primary, false, false,
+                                nullptr))) {
     return 16;
   }
   const auto until = GetTickCount64() + 100;
@@ -1034,14 +1206,17 @@ int RunOwnedBrowserLoop(void* scope) {
   std::puts(
       "page_region=1 native_close_intent=1 renderer_first=1 native_closed=1 "
       "command_open_then_retire=1");
-  return !directional ? 22 : sidebar ? kSentinel : 27;
+  return !directional ? 22 : !preferences ? 32 : sidebar ? kSentinel : 27;
 }
 
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  const bool check_return = argc == 3 && !wcscmp(argv[2], L"--sidebar-return");
+  const bool check_preferences =
+      argc == 3 && !wcscmp(argv[2], L"--sidebar-preferences");
+  const bool check_return =
+      check_preferences || (argc == 3 && !wcscmp(argv[2], L"--sidebar-return"));
   const bool check_sidebar =
       check_return || (argc == 3 && !wcscmp(argv[2], L"--sidebar"));
   if (argc != 2 && !check_sidebar)
@@ -1069,6 +1244,9 @@ int wmain(int argc, wchar_t** argv) {
       GetProcAddress(library, aven::kUpdatePinnedSidebarSymbol));
   const auto pin_return = reinterpret_cast<UpdatePinnedReturn>(
       GetProcAddress(library, aven::kUpdatePinnedReturnSymbol));
+  const auto sidebar_preferences =
+      reinterpret_cast<ConfigurePinnedSidebarPreferences>(GetProcAddress(
+          library, aven::kConfigurePinnedSidebarPreferencesSymbol));
   if (!ui || !ui->update || !ui->command_bar || !api || !island || !api->run ||
       !api->open_primary || !api->cancel_primary_open || !api->retire_primary ||
       !island->present_pages || !pretranslate || !focus_empty ||
@@ -1084,7 +1262,8 @@ int wmain(int argc, wchar_t** argv) {
     FreeLibrary(library);
     return 23;
   }
-  if ((check_sidebar && !sidebar) || (check_return && !pin_return)) {
+  if ((check_sidebar && !sidebar) || (check_return && !pin_return) ||
+      (check_preferences && !sidebar_preferences)) {
     FreeLibrary(library);
     return 27;
   }
@@ -1096,6 +1275,7 @@ int wmain(int argc, wchar_t** argv) {
                tab_focus,
                check_sidebar ? sidebar : nullptr,
                check_return ? pin_return : nullptr,
+               check_preferences ? sidebar_preferences : nullptr,
                GetCurrentThreadId()};
   int result = -1;
   const bool returned = api->run(RunOwnedBrowserLoop, &test, &result);

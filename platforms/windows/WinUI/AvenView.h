@@ -3,12 +3,15 @@
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
+#include <utility>
 
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Windows.System.h>
 
 #include "../../desktop/prototype/aven_store.h"
+#include "../chromium/pinned_sidebar_bridge.h"
 #include "AddressBar.h"
 #include "BrowserBackground.h"
 #include "CommandBar.h"
@@ -151,19 +154,34 @@ class AvenView {
     sidebar_toggle_.Content(Glyph(L"\uE89F", 15));
     sidebar_toggle_.Click([this](auto&&, auto&&) { ToggleSidebar(); });
     MenuFlyout position;
+    position.Opening([this](auto&&, auto&&) { pending_pinned_dock_.reset(); });
+    position.Closed([this](auto&&, auto&&) {
+      const auto side = std::exchange(pending_pinned_dock_, std::nullopt);
+      if (side && pinned_sidebar_save_ &&
+          RequestPinnedSidebarPreference(
+              PinnedSidebarPreference::kRight,
+              *side == desktop::SidebarPosition::kRight)) {
+        MoveSidebar(*side);
+      }
+    });
     auto add_side = [&](const wchar_t* label, desktop::SidebarPosition side) {
       MenuFlyoutItem item;
       item.Text(label);
       item.Click([this, side](auto&&, auto&&) {
+        if (restoring_pinned_sidebar_)
+          return;
         if (callbacks_.workspace_action) {
           callbacks_.workspace_action(
               callbacks_.context, WorkspaceCommand::kSetSidebarPosition, "",
               side == desktop::SidebarPosition::kLeft ? L"left" : L"right");
           return;
         }
-        store_.SetSidebarPosition(side);
-        CancelReveal();
-        Resize(width_, height_, caption_inset_);
+        if (pinned_sidebar_save_) {
+          if (store_.sidebar_position() != side)
+            pending_pinned_dock_ = side;
+          return;
+        }
+        MoveSidebar(side);
       });
       position.Items().Append(item);
     };
@@ -961,6 +979,44 @@ class AvenView {
                                          : Visibility::Collapsed);
   }
 
+  bool ConfigurePinnedSidebarPreferences(void* context,
+                                         bool visible,
+                                         bool right,
+                                         SavePinnedSidebarPreference save) {
+    if (restoring_pinned_sidebar_)
+      return false;
+    pending_pinned_dock_.reset();
+    if (!save) {
+      pinned_sidebar_save_ = nullptr;
+      pinned_sidebar_context_ = nullptr;
+      return true;
+    }
+    const bool old_visible = store_.sidebar_visible();
+    const auto old_side = store_.sidebar_position();
+    const auto side = right ? desktop::SidebarPosition::kRight
+                            : desktop::SidebarPosition::kLeft;
+    if (visible != old_visible || side != old_side) {
+      restoring_pinned_sidebar_ = true;
+      if (visible != old_visible)
+        store_.ToggleSidebar();
+      store_.SetSidebarPosition(side);
+      CancelReveal();
+      try {
+        Resize(width_, height_, caption_inset_);
+      } catch (...) {
+        if (visible != old_visible)
+          store_.ToggleSidebar();
+        store_.SetSidebarPosition(old_side);
+        restoring_pinned_sidebar_ = false;
+        throw;
+      }
+      restoring_pinned_sidebar_ = false;
+    }
+    pinned_sidebar_context_ = context;
+    pinned_sidebar_save_ = save;
+    return true;
+  }
+
   void UpdateSpacePicker(const SidebarRowDisplay* rows,
                          size_t count,
                          void* context,
@@ -1047,8 +1103,13 @@ class AvenView {
 
   void ToggleSidebar() {
     if (library_.open() || command_bar_.presented() || quick_view_.open() ||
-        recent_tabs_.open())
+        recent_tabs_.open() || restoring_pinned_sidebar_)
       return;
+    if (pinned_sidebar_save_ &&
+        !RequestPinnedSidebarPreference(PinnedSidebarPreference::kVisible,
+                                        !store_.sidebar_visible())) {
+      return;
+    }
     downloads_.Close();
     if (callbacks_.workspace_action) {
       callbacks_.workspace_action(
@@ -1188,6 +1249,21 @@ class AvenView {
   }
 
  private:
+  void MoveSidebar(desktop::SidebarPosition side) {
+    store_.SetSidebarPosition(side);
+    CancelReveal();
+    Resize(width_, height_, caption_inset_);
+  }
+
+  bool RequestPinnedSidebarPreference(PinnedSidebarPreference preference,
+                                      bool value) {
+    return !restoring_pinned_sidebar_ && native_ &&
+           GetForegroundWindow() == native_ && IsWindowEnabled(native_) &&
+           BrowsingFocusAvailable(true) &&
+           pinned_sidebar_save_(pinned_sidebar_context_, native_, preference,
+                                value);
+  }
+
   double SidebarWidth() const {
     return std::min(store_.sidebar_width(), std::max(0.0, width_ - 160.0)) +
            appearance::kSidebarDividerWidth;
@@ -1362,6 +1438,10 @@ class AvenView {
   const UiCallbacks& callbacks_;
   const HWND native_;
   bool regular_child_ = false;
+  bool restoring_pinned_sidebar_ = false;
+  void* pinned_sidebar_context_ = nullptr;
+  SavePinnedSidebarPreference pinned_sidebar_save_ = nullptr;
+  std::optional<desktop::SidebarPosition> pending_pinned_dock_;
   bool menu_workspace_ = false;
   bool naming_presented_ = false;
   bool editing_presented_ = false;
