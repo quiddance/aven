@@ -4,6 +4,8 @@ package struct MobileBrowserShortcut: Equatable, Identifiable {
     package var binding: ShortcutBinding? { bindings.first }
     package var id: BrowserCommand { command }
 
+    package static let dismissPresentation = Self(command: .dismissFeature, bindings: [.escape])
+
     package var keys: String { bindings.isEmpty ? "Disabled" : bindings.map(Self.keys).joined(separator: " or ") }
 
     package static func keys(for binding: ShortcutBinding) -> String {

@@ -116,6 +116,15 @@
                 || store.error != nil || connectionDetails || exportingPage
                 || store.selectedPage?.mediaPermission != nil || store.auxiliary != nil || glancesPresented
         }
+        private var canDismissTransferLibrary: Bool {
+            (library == .downloads || library == .media) && scenePhase == .active
+                && !downloadKeyboardDismissalBlocked && !compactSidebar && command == nil
+                && workspacePanel == nil && article == nil && !migrationPresented && !connectionDetails
+                && !exportingPage
+                && store.error == nil && store.pendingWorkspaceChange == nil && store.workspaceChangeNotice == nil
+                && store.auxiliary == nil && !glancesPresented
+        }
+
         private var privateIncomingPrompt: WebKitWorkspace.PrivateIncomingLink? {
             scenePhase == .active && !showsPresentation ? store.privateIncomingLink : nil
         }
@@ -292,9 +301,9 @@
                 .sheet(item: $library) { item in
                     libraryView(item)
                         .overlay(alignment: .topLeading) {
-                            if (item == .downloads || item == .media) && !downloadKeyboardDismissalBlocked {
+                            if library == item && canDismissTransferLibrary {
                                 Button("Done") {
-                                    if library == item, !downloadKeyboardDismissalBlocked { library = nil }
+                                    if library == item { performBrowserCommand(.dismissFeature) }
                                 }
                                 .keyboardShortcut(.cancelAction)
                                 .frame(width: 0, height: 0)
@@ -668,6 +677,7 @@
         }
 
         private func canPerformBrowserCommand(_ command: BrowserCommand) -> Bool {
+            if command == .dismissFeature { return canDismissTransferLibrary }
             guard scenePhase == .active, !showsBrowserPanel, privateIncomingPrompt == nil,
                 !compactSidebar || command == .sidebar, !store.isPrivate || !command.requiresRegularWorkspace
             else {
@@ -707,6 +717,7 @@
             case .unhandled: break
             }
             switch command {
+            case .dismissFeature: library = nil
             case .newTab: present(.new)
             case .openLocation: present(.edit)
             case .closeTab: if let id = store.selectedTab?.id { store.close(id) }
@@ -1042,8 +1053,7 @@
                             ? { expanded in
                                 if expanded || !showsPresentation { setBottomChrome(expanded) }
                             } : nil,
-                        browserShortcuts: !showsPresentation && store.selectedPage === page
-                            ? activeBrowserShortcuts : [],
+                        browserShortcuts: webShortcuts(for: page),
                         browserCommand: { command in
                             guard store.selectedPage === page else { return }
                             performBrowserCommand(command)
@@ -1064,6 +1074,12 @@
             }
             .background(Color(uiColor: .systemBackground))
             .clipShape(.rect(cornerRadius: store.space.visibleTabIDs.count > 1 ? 10 : 0))
+        }
+
+        private func webShortcuts(for page: WebKitPage) -> [MobileBrowserShortcut] {
+            guard store.selectedPage === page else { return [] }
+            if canDismissTransferLibrary { return [.dismissPresentation] }
+            return showsPresentation ? [] : activeBrowserShortcuts
         }
 
         private func control(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
