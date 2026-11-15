@@ -18,6 +18,7 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/raw_ref.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/path_service.h"
 #include "base/scoped_native_library.h"
 #include "base/strings/string_util.h"
@@ -288,6 +289,12 @@ class Desktop::SwiftWorkspace {
             library, "aven_core_workspace_resolve_navigation_shortcut");
     apply_ = Symbol<&aven_core_workspace_apply>(library,
                                                 "aven_core_workspace_apply");
+    get_primary_placement_ =
+        Symbol<&aven_core_workspace_get_primary_window_placement>(
+            library, "aven_core_workspace_get_primary_window_placement");
+    set_primary_placement_ =
+        Symbol<&aven_core_workspace_set_primary_window_placement>(
+            library, "aven_core_workspace_set_primary_window_placement");
     check_profile_ = Symbol<&aven_core_workspace_check_navigation_profile>(
         library, "aven_core_workspace_check_navigation_profile");
     prepare_replacement_ =
@@ -562,6 +569,31 @@ class Desktop::SwiftWorkspace {
     return preferences;
   }
 
+  std::optional<gfx::Size> GetPrimaryWindowSize() const {
+    const auto placement = ReadPrimaryPlacement();
+    if (!placement)
+      return std::nullopt;
+    return placement->size();
+  }
+
+  void SavePrimaryWindowSize(const gfx::Size& size) {
+    if (!get_primary_placement_ || !set_primary_placement_ || size.IsEmpty())
+      return;
+    const auto previous = ReadPrimaryPlacement();
+    if (previous && size == previous->size())
+      return;
+    char* message = nullptr;
+    // Keep an existing origin even though the Linux compositor owns position.
+    const auto status = set_primary_placement_(
+        workspace_, previous ? previous->x : 0, previous ? previous->y : 0,
+        size.width(), size.height(), &message);
+    const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
+    if (status != AVEN_WORKSPACE_OK && status != AVEN_WORKSPACE_UNSUPPORTED) {
+      LOG(WARNING) << "Could not save the Aven window size: "
+                   << (error ? error.get() : "unknown workspace error");
+    }
+  }
+
   SidebarDisplay Sidebar() const {
     SidebarDisplay sidebar;
     visit_workspace_(
@@ -746,6 +778,28 @@ class Desktop::SwiftWorkspace {
  private:
   friend class CommandSession;
 
+  struct PrimaryPlacement {
+    double x = 0;
+    double y = 0;
+    double width = 0;
+    double height = 0;
+
+    gfx::Size size() const {
+      return {base::ClampRound(width), base::ClampRound(height)};
+    }
+  };
+
+  std::optional<PrimaryPlacement> ReadPrimaryPlacement() const {
+    PrimaryPlacement placement;
+    if (!get_primary_placement_ || !set_primary_placement_ ||
+        get_primary_placement_(workspace_, &placement.x, &placement.y,
+                               &placement.width,
+                               &placement.height) != AVEN_WORKSPACE_OK) {
+      return std::nullopt;
+    }
+    return placement;
+  }
+
   static void WarnSaveFailure(const char* error) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(
@@ -775,6 +829,10 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_workspace_resolve_navigation_shortcut) resolve_shortcut_ =
       nullptr;
   decltype(&aven_core_workspace_apply) apply_ = nullptr;
+  decltype(&aven_core_workspace_get_primary_window_placement)
+      get_primary_placement_ = nullptr;
+  decltype(&aven_core_workspace_set_primary_window_placement)
+      set_primary_placement_ = nullptr;
   decltype(&aven_core_workspace_check_navigation_profile) check_profile_ =
       nullptr;
   decltype(&aven_core_workspace_prepare_profile_replacement)
@@ -1502,6 +1560,16 @@ bool Desktop::SetSidebarOnRight(bool right) {
                                    ->Apply(AVEN_WORKSPACE_SET_SIDEBAR_POSITION,
                                            {}, right ? "right" : "left")
                                    .has_value());
+}
+
+std::optional<gfx::Size> Desktop::GetPrimaryWindowSize() const {
+  return swift_workspace_ ? swift_workspace_->GetPrimaryWindowSize()
+                          : std::nullopt;
+}
+
+void Desktop::SavePrimaryWindowSize(const gfx::Size& size) {
+  if (swift_workspace_)
+    swift_workspace_->SavePrimaryWindowSize(size);
 }
 
 bool Desktop::SupportsSpaceSwitching() const {

@@ -16,6 +16,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/web_contents_delegate.h"
+#include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
 
 class ChromeBrowserMainExtraParts;
@@ -171,6 +172,8 @@ class Desktop : public content::WebContentsDelegate {
   std::optional<SidebarPreferences> GetSidebarPreferences() const;
   bool SetSidebarVisible(bool visible);
   bool SetSidebarOnRight(bool right);
+  std::optional<gfx::Size> GetPrimaryWindowSize() const;
+  void SavePrimaryWindowSize(const gfx::Size& size);
   std::optional<SpaceBackdropStyle> GetActiveSpaceBackdrop() const;
   std::optional<SpaceEditorDraft> GetActiveSpaceEdit() const;
   std::u16string SaveActiveSpaceEdit(const SpaceEditorDraft& draft);

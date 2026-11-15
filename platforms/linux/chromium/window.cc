@@ -49,6 +49,7 @@
 #include "ui/color/color_provider_key.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animator.h"
+#include "ui/display/screen.h"
 #include "ui/events/event.h"
 #include "ui/events/event_handler.h"
 #include "ui/events/event_target.h"
@@ -59,6 +60,7 @@
 #include "ui/gfx/image/image_skia.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/native_theme/native_theme.h"
+#include "ui/ozone/public/ozone_platform.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/animation_builder.h"
 #include "ui/views/animation/ink_drop.h"
@@ -597,8 +599,22 @@ class LinuxWindow final : public Desktop,
     widget_ = std::make_unique<views::Widget>();
     views::Widget::InitParams params(
         views::Widget::InitParams::CLIENT_OWNS_WIDGET);
-    params.bounds = gfx::Rect(100, 100, appearance::kInitialWindowWidth,
-                              appearance::kInitialWindowHeight);
+    gfx::Size size(appearance::kInitialWindowWidth,
+                   appearance::kInitialWindowHeight);
+    restore_logical_size_ = !ui::OzonePlatform::GetInstance()
+                                 ->GetPlatformProperties()
+                                 .supports_global_screen_coordinates;
+    if (restore_logical_size_) {
+      if (auto saved = GetPrimaryWindowSize()) {
+        const auto* screen = display::Screen::Get();
+        const auto work_area =
+            screen ? screen->GetPrimaryDisplay().work_area().size() : size;
+        saved->SetToMin(work_area.IsEmpty() ? size : work_area);
+        saved->SetToMax(surface_->GetMinimumSize());
+        size = *saved;
+      }
+    }
+    params.bounds = gfx::Rect(gfx::Point(100, 100), size);
     params.delegate = &delegate_;
     params.remove_standard_frame = true;
     if (views::Widget::IsWindowCompositingSupported() &&
@@ -639,9 +655,12 @@ class LinuxWindow final : public Desktop,
    public:
     explicit Delegate(LinuxWindow& window) : window_(window) {}
     bool OnCloseRequested(views::Widget::ClosedReason) override {
-      return (!window_->surface_ ||
-              window_->surface_->CloseSpaceEditor(false)) &&
-             window_->RequestClose();
+      if ((window_->surface_ && !window_->surface_->CloseSpaceEditor(false)) ||
+          !window_->RequestClose()) {
+        return false;
+      }
+      window_->SaveApprovedWindowSize();
+      return true;
     }
     std::unique_ptr<views::FrameView> CreateFrameView(
         views::Widget* widget) override {
@@ -683,6 +702,20 @@ class LinuxWindow final : public Desktop,
   }
 
   void CloseWindow() override { widget_->Close(); }
+
+  void RememberNormalSize(const gfx::Rect& bounds) {
+    if (restore_logical_size_ && widget_->IsVisible() &&
+        !widget_->IsMaximized() && !widget_->IsMinimized() &&
+        !widget_->IsFullscreen() && !bounds.IsEmpty()) {
+      normal_size_ = bounds.size();
+    }
+  }
+
+  void SaveApprovedWindowSize() {
+    RememberNormalSize(widget_->GetWindowBoundsInScreen());
+    if (normal_size_)
+      SavePrimaryWindowSize(*normal_size_);
+  }
 
   bool SupportsCommandHistory() const override { return true; }
 
@@ -757,6 +790,10 @@ class LinuxWindow final : public Desktop,
       surface_->InvalidateLayout();
   }
 
+  void OnWidgetBoundsChanged(views::Widget*, const gfx::Rect& bounds) override {
+    RememberNormalSize(bounds);
+  }
+
   void OnMouseEvent(ui::MouseEvent* event) override {
     if (!surface_)
       return;
@@ -789,6 +826,8 @@ class LinuxWindow final : public Desktop,
   std::unique_ptr<views::Widget> widget_;
   raw_ptr<Surface> surface_ = nullptr;
   std::unique_ptr<aura::ScopedWindowTargeter> sidebar_targeter_;
+  bool restore_logical_size_ = false;
+  std::optional<gfx::Size> normal_size_;
   base::WeakPtrFactory<LinuxWindow> weak_factory_{this};
 };
 
