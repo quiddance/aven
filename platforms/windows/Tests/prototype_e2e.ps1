@@ -18,6 +18,7 @@ param(
     [switch]$SpaceEditorOnly,
     [switch]$SpaceEditorAutosaveOnly,
     [switch]$PrimaryPlacementOnly,
+    [switch]$KeyboardFocusOnly,
     [switch]$QuickViewOnly,
     [switch]$TestQuickViewPromotion,
     [switch]$TestQuickViewRail,
@@ -55,6 +56,7 @@ $report = [ordered]@{
     space_style_enabled = $TestSpaceStyle.IsPresent -or $SpaceEditorOnly.IsPresent -or $SpaceEditorAutosaveOnly.IsPresent
     space_autosave_enabled = $SpaceEditorAutosaveOnly.IsPresent
     primary_placement_enabled = $PrimaryPlacementOnly.IsPresent
+    keyboard_focus_enabled = $KeyboardFocusOnly.IsPresent
     profiles_enabled = $TestProfiles.IsPresent -or $ProfilesOnly.IsPresent
     navigation_shortcuts_enabled = $TestNavigationShortcuts.IsPresent -or $ShortcutsOnly.IsPresent
     find_enabled = $FindOnly.IsPresent
@@ -586,7 +588,9 @@ public sealed class AvenTestDesktop : IDisposable {
                                 "if (active.tagName === 'A') fetch('/profile-state/download-focus/' + encodeURIComponent(active.getAttribute('href'))); });" +
                                 "</script>";
                         }
-                        if (path == "/overlay") {
+                        if (path == "/overlay" || path == "/keyboard-focus") {
+                            if (path == "/keyboard-focus")
+                                html += "<label>Last web control <input aria-label='Last web control'></label>";
                             html += "<script>const draft = document.querySelector('input');" +
                                 "const marker = document.querySelector('.marker').cloneNode(); marker.classList.add('leading'); document.body.append(marker);" +
                                 "draft.addEventListener('input', () => fetch('/profile-state/overlay-draft/' + encodeURIComponent(draft.value)));" +
@@ -869,7 +873,7 @@ public sealed class AvenTestDesktop : IDisposable {
             if ($Browser.HasExited) { throw "Aven exited during startup with code $($Browser.ExitCode)." }
             $owner = [Windows.Automation.PropertyCondition]::new(
                 [Windows.Automation.AutomationElement]::ProcessIdProperty, $Browser.Id)
-            if ($SpaceEditorAutosaveOnly) {
+            if ($SpaceEditorAutosaveOnly -or $KeyboardFocusOnly) {
                 $desktop.FindAll($children, $owner) | Where-Object {
                     [AvenTestDesktop]::WindowClass([IntPtr]$_.Current.NativeWindowHandle) -ceq 'AvenPrimaryIslandWindow'
                 } | Select-Object -First 1
@@ -1098,7 +1102,7 @@ public sealed class AvenTestDesktop : IDisposable {
         $report.checks.Add('The same destination opened from the matching Work profile and the Personal page remained in its own context.')
     }
 
-    $initialPath = if ($GlanceOnly) { '/glance-source' } elseif ($DownloadsOnly) { '/downloads' } elseif ($QuickViewOnly) { '/quick-source' } elseif ($OverlayMotionOnly -or $SpaceEditorOnly) { '/overlay' } else { '/first' }
+    $initialPath = if ($GlanceOnly) { '/glance-source' } elseif ($DownloadsOnly) { '/downloads' } elseif ($QuickViewOnly) { '/quick-source' } elseif ($KeyboardFocusOnly) { '/keyboard-focus' } elseif ($OverlayMotionOnly -or $SpaceEditorOnly) { '/overlay' } else { '/first' }
     if ($GlanceOnly -and $GlanceWorkProfile) {
         $personal = 'C1000000-0000-0000-0000-000000000001'
         $work = 'C1000000-0000-0000-0000-000000000002'
@@ -1225,7 +1229,7 @@ public sealed class AvenTestDesktop : IDisposable {
     } else { Wait-BrowserWindow $process 'Aven window' }
     $hwnd = if ($WebsiteProfileSettingsOnly -or ($SettingsOnly -and $SettingsAutomationOnly) -or ($ArchiveOnly -and $ArchiveAutomationOnly)) {
         [IntPtr]$window.Current.NativeWindowHandle
-    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly -or $PrimaryPlacementOnly) {
+    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly -or $PrimaryPlacementOnly -or $KeyboardFocusOnly) {
         $handle = [IntPtr]$window.Current.NativeWindowHandle
         Wait-For 'natural foreground ownership by the exact disposable Aven window' {
             [AvenTestDesktop]::OwnsExactForeground($handle, $process.Id)
@@ -2339,6 +2343,165 @@ public sealed class AvenTestDesktop : IDisposable {
         Request-WindowClose
         Wait-ForExit 'the relaunched Settings session'
         $report.checks.Add('All three Settings values survived relaunch, and parent shutdown also closed the Settings window.')
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($KeyboardFocusOnly) {
+        $button = [Windows.Automation.ControlType]::Button
+        $edit = [Windows.Automation.ControlType]::Edit
+        $menuItem = [Windows.Automation.ControlType]::MenuItem
+        $valuePattern = [Windows.Automation.ValuePattern]::Pattern
+        $addressName = 'Not secure, 127.0.0.1'
+        function Focus-Key([string]$Keys) {
+            if (![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id)) {
+                throw 'The exact browser owner lost foreground before keyboard input.'
+            }
+            [Windows.Forms.SendKeys]::SendWait($Keys)
+        }
+        function Identity($Element) { $Element.GetRuntimeId() -join ',' }
+        function Focused-Control($Identity) {
+            $actual = [Windows.Automation.AutomationElement]::FocusedElement
+            if ($actual -and $actual.Current.ProcessId -eq $process.Id -and $actual.Current.HasKeyboardFocus -and
+                (Identity $actual) -ceq $Identity) { $actual }
+        }
+        function Focus-Seed($Element) {
+            $identity = Identity $Element
+            $Element.SetFocus()
+            Wait-For 'verified initial owned UIA focus' { Focused-Control $identity } | Out-Null
+            $identity
+        }
+        function Current-FocusLabel {
+            $actual = [Windows.Automation.AutomationElement]::FocusedElement
+            if ($actual -and $actual.Current.ProcessId -eq $process.Id -and $actual.Current.HasKeyboardFocus) {
+                $actual.Current.Name
+            }
+        }
+        function Wait-FocusAddressInput {
+            Wait-For 'named focused command bar field' {
+                $focused = [Windows.Automation.AutomationElement]::FocusedElement
+                if ($focused -and $focused.Current.ProcessId -eq $process.Id -and $focused.Current.HasKeyboardFocus -and
+                    $focused.Current.Name -ceq 'Search or Enter URL' -and $focused.Current.ControlType -eq $edit) { $focused }
+            }
+        }
+        if ([AvenTestDesktop]::WindowClass($hwnd) -cne 'AvenPrimaryIslandWindow') { throw 'Expected the actual primary Island.' }
+        $menu = Wait-For 'native Aven Menu' { Find-Named $window 'Aven Menu' $button }
+        $address = Wait-For 'native current address button' { Find-Named $window $addressName $button }
+        $menuIdentity = Focus-Seed $menu
+        $tabTrace = foreach ($direction in @('{TAB}', '{TAB}', '{TAB}', '+{TAB}', '+{TAB}', '+{TAB}')) {
+            $beforeFocus = [Windows.Automation.AutomationElement]::FocusedElement
+            $beforeIdentity = Identity $beforeFocus
+            Focus-Key $direction
+            $observed = Wait-For 'actual next native title control' {
+                $focus = [Windows.Automation.AutomationElement]::FocusedElement
+                if ($focus -and $focus.Current.ProcessId -eq $process.Id -and $focus.Current.HasKeyboardFocus -and
+                    (Identity $focus) -cne $beforeIdentity) { $focus }
+            }
+            $observed.Current.Name
+        }
+        $report.title_tab_trace = @($tabTrace)
+        if (($tabTrace -join ',') -cne (@('Hide Sidebar','Reload',$addressName,'Reload','Hide Sidebar','Aven Menu') -join ',')) {
+            throw 'Native title Tab / Shift+Tab order did not match the enabled controls.'
+        }
+        $report.checks.Add('The enabled WinUI title controls receive Tab and Shift+Tab in visual order.')
+        Focus-Key '{ENTER}'
+        Wait-For 'native app menu visible after Enter' { Find-AvenElement 'Close Window' $menuItem } | Out-Null
+        $report.menu_open_focus = Current-FocusLabel
+        Focus-Key '{ESC}'
+        Wait-For 'app menu Escape returns to original menu button' {
+            !(Find-AvenElement 'Close Window' $menuItem) -and (Focused-Control $menuIdentity)
+        } | Out-Null
+        $report.checks.Add('Entering the WinUI app flyout and pressing Escape restores the exact Fold button.')
+        $heading = Wait-For 'native Personal Space heading' { Find-Named $window 'Personal' $button }
+        $headingIdentity = Focus-Seed $heading
+        Focus-Key '+{F10}'
+        Wait-For 'Space heading context menu by Shift+F10' {
+            Find-AvenElement ('Edit Space' + [char]0x2026) $menuItem
+        } | Out-Null
+        $report.space_menu_open_focus = Current-FocusLabel
+        Focus-Key '{ENTER}'
+        Wait-For 'Space editor name actually focused' {
+            $focus = [Windows.Automation.AutomationElement]::FocusedElement
+            if ($focus -and $focus.Current.ProcessId -eq $process.Id -and $focus.Current.HasKeyboardFocus -and
+                $focus.Current.Name -ceq 'Name' -and $focus.Current.ControlType -eq $edit) { $focus }
+        } | Out-Null
+        Focus-Key '{ESC}'
+        Wait-For 'Space editor Escape returns to original heading' {
+            !(Find-AvenElement 'Edit Space') -and (Focused-Control $headingIdentity)
+        } | Out-Null
+        $report.checks.Add('Shift+F10 and Enter open the native Space editor, and Escape restores its exact heading.')
+        $draft = Wait-For 'accessible live Chromium field' { Find-PageElement 'Draft' $edit }
+        $draftIdentity = Focus-Seed $draft
+        Wait-For 'Chromium owns native focus before typing' { [AvenTestDesktop]::ChromiumHasFocus($hwnd) } | Out-Null
+        Focus-Key 'live draft'
+        Wait-StorageMarker '/overlay-draft' 'live draft'
+        $renderer = @([AvenTestDesktop]::VisibleChromiumChildren($hwnd))
+        if ($renderer.Count -eq 0 -or $fixture.RequestCount('/keyboard-focus') -ne 1) { throw 'Expected one mounted live Chromium document.' }
+        Focus-Key '^l'
+        Wait-FocusAddressInput | Out-Null
+        Focus-Key '{ESC}'
+        Wait-For 'Ctrl+L Escape returns to exact live Chromium edit' {
+            (Focused-Control $draftIdentity) -and [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+        } | Out-Null
+        Focus-Key '{END} retained'
+        Wait-StorageMarker '/overlay-draft' 'live draft retained'
+        if ($fixture.RequestCount('/keyboard-focus') -ne 1 -or
+            (@([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ',') -cne ($renderer -join ',')) {
+            throw 'The original Chromium page or document changed.'
+        }
+        $report.checks.Add('Page-origin Ctrl+L and Escape return to the exact renderer edit. Real typing reaches the retained document with one request.')
+        Focus-Seed $address | Out-Null
+        Focus-Key '{ENTER}'
+        Wait-FocusAddressInput | Out-Null
+        Focus-Key '{ESC}'
+        Wait-For 'address-origin Escape restores the exact Chromium edit' {
+            (Focused-Control $draftIdentity) -and [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+        } | Out-Null
+        Focus-Key '{END} again'
+        Wait-StorageMarker '/overlay-draft' 'live draft retained again'
+        if ($fixture.RequestCount('/keyboard-focus') -ne 1 -or
+            (@([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ',') -cne ($renderer -join ',')) {
+            throw 'The address-origin command changed the original Chromium page or document.'
+        }
+        $report.address_return_focus = Current-FocusLabel
+        $report.address_return_chromium = [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+        $report.checks.Add('Address-origin Enter and Escape restore the same Chromium field. Real typing reaches the original document.')
+
+        function Read-EdgeFocus {
+            $actual = [Windows.Automation.AutomationElement]::FocusedElement
+            @{ name = if ($actual -and $actual.Current.ProcessId -eq $process.Id) { $actual.Current.Name } else { '' };
+                control = if ($actual -and $actual.Current.ProcessId -eq $process.Id) { $actual.Current.ControlType.ProgrammaticName } else { '' };
+                confirmed_keyboard_focus = $actual -and $actual.Current.ProcessId -eq $process.Id -and $actual.Current.HasKeyboardFocus;
+                native_focus = @([AvenTestDesktop]::FocusHandles($hwnd));
+                chromium = [AvenTestDesktop]::ChromiumHasFocus($hwnd);
+                owner_foreground = [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) }
+        }
+        $last = Wait-For 'accessible second Chromium control' { Find-PageElement 'Last web control' $edit }
+        $lastIdentity = Identity $last
+        Focus-Key '{TAB}'
+        Wait-For 'forward real input moves to the last web input' {
+            (Focused-Control $lastIdentity) -and [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+        } | Out-Null
+        Focus-Key '{TAB}'
+        Start-Sleep -Milliseconds 350
+        $report.forward_chromium_edge = Read-EdgeFocus
+        Focus-Seed $last | Out-Null
+        Wait-For 'last DOM input seeded for independent reverse trace' { [AvenTestDesktop]::ChromiumHasFocus($hwnd) } | Out-Null
+        Focus-Key '+{TAB}'
+        Wait-For 'reverse real input moves to the first web input' {
+            (Focused-Control $draftIdentity) -and [AvenTestDesktop]::ChromiumHasFocus($hwnd)
+        } | Out-Null
+        Focus-Key '+{TAB}'
+        Start-Sleep -Milliseconds 350
+        $report.reverse_chromium_edge = Read-EdgeFocus
+        if ($fixture.RequestCount('/keyboard-focus') -ne 1 -or
+            (@([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ',') -cne ($renderer -join ',')) {
+            throw 'The edge trace replaced the original Chromium document or renderer.'
+        }
+        $report.checks.Add('Real interior Tab and Shift+Tab moved between the two live web inputs. The outward edge results are recorded.')
+        Request-WindowClose
+        Wait-ForExit 'the native focus fixture'
         $report.status = 'passed'
         $exitCode = 0
         exit 0
