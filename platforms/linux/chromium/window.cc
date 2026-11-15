@@ -749,6 +749,7 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   add_ = button(sidebar_, u"New Tab", command(Command::kNewTab));
   space_picker_ = sidebar_->AddChildView(std::make_unique<views::Combobox>());
   space_picker_->SetTooltipTextAndAccessibleName(u"Switch Space");
+  space_picker_->SetForegroundColorId(ui::kColorSysOnSurface);
   space_picker_->SetVisible(false);
   space_picker_->SetMenuSelectionAtCallback(base::BindRepeating(
       [](Surface* surface, size_t index) {
