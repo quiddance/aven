@@ -233,8 +233,8 @@ void ConfigureSidebarButton(views::MdTextButton* button,
 
 class SpaceBackground final : public views::Background {
  public:
-  explicit SpaceBackground(SpaceBackdropStyle style)
-      : style_(std::move(style)) {
+  SpaceBackground(SpaceBackdropStyle style, bool opaque)
+      : style_(std::move(style)), opaque_(opaque) {
     if (style_.tint.size() == 7 && style_.tint.front() == '#') {
       unsigned rgb;
       if (base::HexStringToUInt(std::string_view(style_.tint).substr(1), &rgb))
@@ -255,7 +255,7 @@ class SpaceBackground final : public views::Background {
         widget && widget->GetNativeTheme()->prefers_reduced_transparency();
     const double opacity =
         reduce_transparency ? 1 : std::clamp(style_.opacity, 0.0, 1.0);
-    const bool translucent = widget &&
+    const bool translucent = !opaque_ && widget &&
                              views::Widget::IsWindowCompositingSupported() &&
                              widget->ShouldWindowContentsBeTransparent();
     const SkAlpha base_alpha =
@@ -290,6 +290,7 @@ class SpaceBackground final : public views::Background {
 
  private:
   const SpaceBackdropStyle style_;
+  const bool opaque_;
   std::optional<SkColor> tint_;
 };
 
@@ -1707,8 +1708,9 @@ void Surface::UpdateSpaceBackdrop() {
 
   sidebar_->SetBackground(
       std::make_unique<SpaceSidebarBackground>(style->dark));
-  browsing_->SetBackground(
-      std::make_unique<SpaceBackground>(std::move(*style)));
+  // shortcut: give regular children a solid base until Ozone supplies blur.
+  browsing_->SetBackground(std::make_unique<SpaceBackground>(
+      std::move(*style), window_->IsRegularChild()));
   scroll_->SetBackgroundColor(std::nullopt);
 }
 
