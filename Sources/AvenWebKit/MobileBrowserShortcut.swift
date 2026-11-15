@@ -35,6 +35,8 @@
                 (.reload, "r", .command),
                 (.stop, ".", .command),
                 (.find, "f", .command),
+                (.findNext, "g", .command),
+                (.findPrevious, "g", [.command, .shift]),
                 (.sidebar, "s", .command),
                 (.settings, ",", .command),
                 (.history, "y", .command),

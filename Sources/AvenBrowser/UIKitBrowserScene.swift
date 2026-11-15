@@ -642,7 +642,7 @@
             case .forward: store.pageState.canGoForward
             case .reload: store.pageState.exists && store.allowsNetworkNavigation
             case .stop: store.pageState.exists && store.pageState.loading
-            case .find: store.selectedPage?.view.findInteraction != nil
+            case .find, .findNext, .findPrevious: store.selectedPage?.view.findInteraction != nil
             case .settings, .history, .glance: !store.isPrivate
             default: false
             }
@@ -670,6 +670,12 @@
             case .reload: store.selectedPage?.view.reload()
             case .stop: store.selectedPage?.view.stopLoading()
             case .find: findInSelectedPage()
+            case .findNext, .findPrevious:
+                if let find = store.selectedPage?.view.findInteraction,
+                    let search = find.activeFindSession, search.resultCount > 0
+                {
+                    if command == .findNext { find.findNext() } else { find.findPrevious() }
+                }
             case .sidebar:
                 if isCompact { setCompactSidebar(!compactSidebar) } else { sidebarVisible.toggle() }
             case .settings: showLibrary(.settings)
