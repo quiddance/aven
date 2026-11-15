@@ -370,6 +370,18 @@ The three reviewers evaluated the same product under the approved mobile scope. 
 
 Physical Magic Keyboard and trackpad, ordinary WebKit-to-browser Tab, Full Keyboard Access, spoken VoiceOver, compact keyboard behavior on 17, secure-origin credential filling, signed mobile links and permissions, and remaining extension, navigation, media and developer workflows remain open. The paired physical iPad was unavailable. [Workspace and keyboard acceptance](apple-workspace-acceptance.md)
 
+### Whole-app review of `9fe12b3`
+
+All three reviewers scored the same committed app on 15 November 2026. The UI reviewer estimated Magic Keyboard readiness at 8.8/10. The raw values are estimates from the reviewed inventory. The gate stays open while required actions lack evidence.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Raw /10 | Gated /10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.93 | 1.99 | 1.99 | 1.99 | 9.90 | 9.50 |
+| UI | 3.96 | 1.99 | 1.99 | 1.99 | 9.93 | 9.50 |
+| Verification | 3.97 | 1.99 | 1.99 | 1.96 | 9.91 | 9.50 |
+
+The device and simulator builds and 334 Swift tests passed. Signed Mac smoke still has the same linked inputs as the 95-check run. Four integrated iPad saved-history cases passed before the native Find guard, and both final Find cases passed on the combined build. Native targeted HTTP delivery passed in a regular Space and Glance. The initial fresh-onboarding probe stopped before checking link deferral. The local Website Styles candidate contributes no shipping evidence to this score. Signed browser eligibility and cross-app HTTP(S), keyboard traversal, Full Keyboard Access, physical accessories, VoiceOver, actual Password AutoFill and the remaining mobile browser services stay open. [Workspace and keyboard acceptance](apple-workspace-acceptance.md) · [Navigation cases](../platforms/ios/UITests/MobileNavigationTrailTests.swift) · [Signing instructions](../platforms/ios/README.md#default-browser-signing)
+
 ### WebKit extension capability and Files prototype
 
 On iPadOS 26.5 a public WebKit extension probe injected a script only at the granted HTTP host in the configured regular profile. The same test left the other host, regular profile and private view unchanged. Removing the grant and unloading the extension blocked fresh documents, while a timer already running in its open document continued from 1 to 15. A separate same-document stylesheet probe applied CSS after a grant and removed that style after revocation or unload. Fresh-page stylesheet timing remains unverified.
