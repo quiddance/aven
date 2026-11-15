@@ -82,6 +82,13 @@ int wmain(int argc, wchar_t** argv) {
   const auto command = argc > 1 ? std::wstring_view(argv[1]) : L"";
   if (command == L"lock" && argc == 5)
     return HoldWriter(argv[2], argv[3], argv[4]);
+  if (command == L"identity" && argc == 3) {
+    const auto file = InspectDownloadPath(argv[2], false);
+    if (file.state != DownloadFileState::kPresent)
+      return 1;
+    std::cout << file.identity << '\n';
+    return 0;
+  }
   if ((command != L"list" || argc != 4) && (command != L"check" || argc != 5))
     return 2;
   if (aven_download_repository_version() != 1 ||

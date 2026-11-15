@@ -599,8 +599,9 @@ class AvenView {
   void UpdateDownloadLibrary(const CompletedDownloadDisplay* rows,
                              size_t count,
                              const wchar_t* message,
-                             bool more) {
-    library_.UpdateDownloads(rows, count, message, more);
+                             bool more,
+                             const uint64_t* reveal_tokens = nullptr) {
+    library_.UpdateDownloads(rows, count, message, more, reveal_tokens);
   }
 
   bool HasPage() const { return has_page_; }

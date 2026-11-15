@@ -256,19 +256,32 @@ class LibraryView {
   void UpdateDownloads(const CompletedDownloadDisplay* rows,
                        size_t count,
                        const wchar_t* message,
-                       bool more) {
+                       bool more,
+                       const uint64_t* reveal_tokens = nullptr) {
     if (!downloads_open())
       return;
     SetStatus(message);
     const bool more_focused = more_.FocusState() != FocusState::Unfocused;
+    const auto focused =
+        Input::FocusManager::GetFocusedElement(root_.XamlRoot())
+            .try_as<Button>();
+    const auto focused_token =
+        focused ? unbox_value_or<hstring>(focused.Tag(), hstring()) : hstring();
+    bool focus_restored = false;
     rows_.Children().Clear();
     for (size_t index = 0; index < count; ++index) {
       const auto& row = rows[index];
-      StackPanel item;
+      Grid item;
       item.MinHeight(52);
       item.Padding({10, 7, 8, 7});
-      item.Spacing(3);
-      item.Children().Append(Label(row.name, 13, false));
+      item.ColumnSpacing(8);
+      item.ColumnDefinitions().Append(ColumnDefinition());
+      ColumnDefinition trailing;
+      trailing.Width({1, GridUnitType::Auto});
+      item.ColumnDefinitions().Append(trailing);
+      StackPanel text;
+      text.Spacing(3);
+      text.Children().Append(Label(row.name, 13, false));
       std::wstring detail = row.host;
       if (*row.date) {
         if (!detail.empty())
@@ -278,14 +291,35 @@ class LibraryView {
       if (!detail.empty())
         detail.append(L"  ·  ");
       detail.append(L"Completed");
-      item.Children().Append(Label(detail.c_str(), 11, true));
+      text.Children().Append(Label(detail.c_str(), 11, true));
+      item.Children().Append(text);
+      Button reveal{nullptr};
+      hstring token;
+      if (reveal_tokens && reveal_tokens[index]) {
+        token = hstring(std::to_wstring(reveal_tokens[index]));
+        reveal = style_.MakeButton(L"Show in File Explorer", true);
+        Name(reveal,
+             hstring(std::wstring(L"Show ") + row.name + L" in File Explorer"));
+        reveal.Tag(box_value(token));
+        reveal.Content(Glyph(L"\uE838", 15));
+        reveal.VerticalAlignment(VerticalAlignment::Center);
+        reveal.Click([this, token](auto&&, auto&&) {
+          SendDownload(DownloadLibraryAction::kReveal, token.c_str());
+        });
+        Grid::SetColumn(reveal, 1);
+        item.Children().Append(reveal);
+      }
       rows_.Children().Append(item);
+      if (reveal && token == focused_token)
+        focus_restored = reveal.Focus(FocusState::Programmatic);
     }
     if (more)
       rows_.Children().Append(more_);
     if (more_focused)
       (more ? more_.as<Control>() : search_.as<Control>())
           .Focus(FocusState::Programmatic);
+    else if (!focused_token.empty() && !focus_restored)
+      search_.Focus(FocusState::Programmatic);
   }
 
  private:

@@ -14,6 +14,7 @@ param(
     [switch]$DownloadsOnly,
     [string]$DownloadCaptureProbe,
     [switch]$TestDownloadLibrary,
+    [switch]$TestDownloadLibraryReveal,
     [switch]$TestAbsentDownloadRepository,
     [switch]$SplitOnly,
     [switch]$OverlayMotionOnly,
@@ -70,6 +71,7 @@ $report = [ordered]@{
     downloads_enabled = $DownloadsOnly.IsPresent
     durable_downloads_enabled = [bool]$DownloadCaptureProbe
     download_library_enabled = $TestDownloadLibrary.IsPresent
+    download_library_reveal_enabled = $TestDownloadLibraryReveal.IsPresent
     absent_download_repository = $TestAbsentDownloadRepository.IsPresent
     split_enabled = $SplitOnly.IsPresent
     overlay_motion_diagnostic = $OverlayMotionOnly.IsPresent
@@ -187,6 +189,7 @@ public sealed class AvenTestDesktop : IDisposable {
     private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
     private readonly ConcurrentDictionary<string, int> requests = new ConcurrentDictionary<string, int>();
     private readonly ConcurrentDictionary<string, string> markers = new ConcurrentDictionary<string, string>();
+    private readonly ManualResetEventSlim revealDownload = new ManualResetEventSlim(false);
 
     public AvenTestDesktop() {
         listener.Start();
@@ -195,6 +198,7 @@ public sealed class AvenTestDesktop : IDisposable {
 
     public int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
     public int RequestCount(string path) { int count; return requests.TryGetValue(path, out count) ? count : 0; }
+    public void FinishRevealDownload() { revealDownload.Set(); }
     public void ClearStorageMarkers() { markers.Clear(); }
     public string StorageMarker(string tag) { string value; return markers.TryGetValue(tag, out value) ? value : null; }
 
@@ -502,17 +506,19 @@ public sealed class AvenTestDesktop : IDisposable {
                             stream.Write(redirect, 0, redirect.Length);
                             continue;
                         }
-                        if (path == "/download-finished" || path == "/download-work" || path == "/download-library-work" || path == "/download-slow") {
+                        if (path == "/download-finished" || path == "/download-work" || path == "/download-library-work" || path == "/download-slow" || path == "/download-reveal-queued") {
                             bool slow = path == "/download-slow";
                             byte[] payload = slow ? new byte[32768] : Encoding.UTF8.GetBytes("Aven downloads fixture\n");
                             int chunks = slow ? 384 : 1;
                             string name = slow ? "slow-fixture.bin" : path == "/download-library-work"
-                                ? "work-caf%C3%A9.txt" : "fixture-caf%C3%A9.txt";
+                                ? "work-caf%C3%A9.txt" : path == "/download-reveal-queued"
+                                ? "reveal-queued.txt" : "fixture-caf%C3%A9.txt";
                             byte[] attachment = Encoding.ASCII.GetBytes(
                                 "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n" +
                                 "Content-Disposition: attachment; filename*=UTF-8''" + name +
                                 "\r\nContent-Length: " + (payload.Length * chunks) + "\r\n\r\n");
                             stream.Write(attachment, 0, attachment.Length);
+                            if (path == "/download-reveal-queued" && !revealDownload.Wait(12000)) continue;
                             for (int i = 0; i < chunks; ++i) {
                                 stream.Write(payload, 0, payload.Length);
                                 if (slow) Thread.Sleep(70);
@@ -531,6 +537,7 @@ public sealed class AvenTestDesktop : IDisposable {
                         if (path == "/archive-reopen-menu") title = "Menu archive fixture";
                         if (path == "/reorder-draft") title = "Reorder draft";
                         if (path == "/reorder-first") title = "Reorder first";
+                        if (path == "/downloads-reveal-background") title = "Queued download fixture";
                         if (fourth) title = "Fourth fixture";
                         if (protectedPage) title = "Unsaved fixture";
                         if (storagePage) title = "Profile fixture";
@@ -609,11 +616,12 @@ public sealed class AvenTestDesktop : IDisposable {
                                 "if (seed) { localStorage.setItem('fixture-marker', seed);" +
                                 "document.cookie = 'fixture-marker=' + seed + '; Max-Age=86400; Path=/'; }</script>";
                         }
-                        if (path == "/downloads" || path == "/downloads-work" || path == "/downloads-library-work") {
+                        if (path == "/downloads" || path == "/downloads-work" || path == "/downloads-library-work" || path == "/downloads-reveal-background") {
                             string attachment = path == "/downloads-library-work" ? "/download-library-work"
                                 : path == "/downloads-work" ? "/download-work" : "/download-finished";
                             html += "<p><a href='" + attachment + "'>Download fixture</a></p>" +
                                 "<p><a href='/download-slow'>Download slow fixture</a></p>" +
+                                (path == "/downloads-reveal-background" ? "<p><a href='/download-reveal-queued'>Download queued fixture</a></p>" : "") +
                                 "<script>const draft = document.querySelector('input');" +
                                 "draft.addEventListener('input', () => fetch('/profile-state/download-draft/' + encodeURIComponent(draft.value)));" +
                                 "document.querySelectorAll('a').forEach(link => link.addEventListener('focus', () => " +
@@ -648,7 +656,7 @@ public sealed class AvenTestDesktop : IDisposable {
         }
     }
 
-    public void Dispose() { listener.Stop(); }
+    public void Dispose() { revealDownload.Set(); listener.Stop(); }
 }
 '@
 
@@ -1143,6 +1151,9 @@ public sealed class AvenTestDesktop : IDisposable {
     $initialPath = if ($GlanceOnly) { '/glance-source' } elseif ($DownloadsOnly) { '/downloads' } elseif ($QuickViewOnly) { '/quick-source' } elseif ($KeyboardFocusOnly) { '/keyboard-focus' } elseif ($OverlayMotionOnly -or $SpaceEditorOnly) { '/overlay' } else { '/first' }
     if ($TestDownloadLibrary -and (!$DownloadCaptureProbe -or !$DownloadsOnly)) {
         throw 'Downloads Library requires the native capture probe and DownloadsOnly.'
+    }
+    if ($TestDownloadLibraryReveal -and !$TestDownloadLibrary) {
+        throw 'Explorer selection requires TestDownloadLibrary.'
     }
     if ($DownloadCaptureProbe) {
         if (!$DownloadsOnly) { throw 'The repository probe requires DownloadsOnly.' }
@@ -3647,7 +3658,11 @@ public sealed class AvenTestDesktop : IDisposable {
             function Open-DownloadsLibrary {
                 if (!(Find-AvenElement 'Close Downloads')) {
                     Click-Element (Wait-For 'native Downloads footer control for Library' {
-                        Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::Button)
+                        $button = Find-AvenElement 'Downloads' ([Windows.Automation.ControlType]::Button)
+                        if (!$button -and $TestDownloadLibraryReveal) {
+                            $button = Find-AvenElement 'Downloads, 1 in progress' ([Windows.Automation.ControlType]::Button)
+                        }
+                        $button
                     })
                 }
                 Wait-For $downloadLibraryEntry { Find-AvenElement $downloadLibraryEntry } | Out-Null
@@ -3867,6 +3882,187 @@ public sealed class AvenTestDesktop : IDisposable {
                     !(Find-AvenElement $downloadSearchName) -and [AvenTestDesktop]::ChromiumHasFocus($hwnd)
                 } | Out-Null
                 $report.checks.Add('The two real profile-scoped completions remained visible only in their own Library after relaunch.')
+            }
+            if ($TestDownloadLibraryReveal) {
+                $shell = New-Object -ComObject Shell.Application
+                function Fixture-Explorer([string]$Path) {
+                    $folder = Split-Path -Parent $Path
+                    if ((Split-Path -Parent $folder) -cne (Join-Path $profile 'Downloads')) {
+                        throw 'Explorer verification requires a disposable download folder.'
+                    }
+                    $views = $shell.Windows()
+                    for ($index = 0; $index -lt $views.Count; ++$index) {
+                        try {
+                            $view = $views.Item($index)
+                            if ($view -and [IO.Path]::GetFileName($view.FullName) -ieq 'explorer.exe' -and
+                                $view.Document.Folder.Self.Path -ceq $folder) {
+                                $items = $view.Document.SelectedItems()
+                                $selected = if ($items.Count -eq 1) { $items.Item(0).Path } else { '' }
+                                return @{ window = $view; path = $selected; selected_count = $items.Count }
+                            }
+                        } catch [Runtime.InteropServices.COMException] {}
+                    }
+                }
+                function Fixture-Identity([string]$Path) {
+                    $identity = (& $DownloadCaptureProbe identity $Path) -join ''
+                    if ($LASTEXITCODE -or $identity -cnotmatch '^windows:') { throw 'No exact native file identity.' }
+                    $identity
+                }
+                function Invoke-ExplorerAction([string]$Name, [bool]$Pointer = $false) {
+                    $label = "Show $Name in File Explorer"
+                    $button = Wait-For $label { Find-AvenElement $label ([Windows.Automation.ControlType]::Button) }
+                    if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) {
+                        throw 'The exact disposable Library owner lost foreground before file selection.'
+                    }
+                    if ($Pointer) { Click-Element $button; return }
+                    $button.SetFocus()
+                    Wait-For 'focused native Explorer action' { $button.Current.HasKeyboardFocus } | Out-Null
+                    Press '{ENTER}'
+                }
+                function Assert-ExplorerRefused([string]$Path, [bool]$Unavailable = $false) {
+                    $message = if ($Unavailable) { 'This download is unavailable.' }
+                               else { 'Could not show this download in File Explorer. Try again.' }
+                    Wait-For 'native Explorer refusal' { Find-AvenElement $message } | Out-Null
+                    if ((Fixture-Explorer $Path) -or ![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) {
+                        throw 'A refused request changed foreground or opened its fixture folder.'
+                    }
+                }
+
+                Invoke-Button 'Space Work'
+                Wait-For 'owned Work page for Explorer tests' {
+                    (Read-Workspace).selectedSpaceID -ceq $workSpace -and
+                        (Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit))
+                } | Out-Null
+                Navigate-Fixture "$origin/downloads-reveal-background" -NewTab
+                Wait-For 'independent Work tab with the gated fixture' {
+                    Find-PageElement 'Download queued fixture' ([Windows.Automation.ControlType]::Hyperlink)
+                } | Out-Null
+                $locked = Join-Path $profile 'reveal-writer-ready'
+                $release = Join-Path $profile 'reveal-writer-release'
+                $writer = Start-Process -FilePath $DownloadCaptureProbe -ArgumentList @('lock', ('"' + $database + '"'),
+                    ('"' + $locked + '"'), ('"' + $release + '"')) -WindowStyle Hidden -PassThru
+                try {
+                    Wait-For 'real SQLite writer for delayed reveal' { Test-Path -LiteralPath $locked } | Out-Null
+                    Open-DownloadLink 'Download queued fixture' '/download-reveal-queued'
+                    Invoke-Button 'First fixture'
+                    Wait-For 'the original Work document without a pending download navigation' {
+                        (Find-AvenElement 'First fixture, selected' ([Windows.Automation.ControlType]::Button)) -and
+                            !(Find-PageElement 'Download queued fixture' ([Windows.Automation.ControlType]::Hyperlink))
+                    } | Out-Null
+                    Open-DownloadsLibrary | Out-Null
+                    Wait-For 'original owned Work row before releasing the transfer' { Find-AvenElement $workName } | Out-Null
+                    $report.download_library_gated_original_work_row = $true
+                    $fixture.FinishRevealDownload()
+                    $queuedFile = Wait-For 'gated real Chromium completion' {
+                        Get-ChildItem -LiteralPath (Join-Path $profile 'Downloads') -Filter 'reveal-queued.txt' -File -Recurse
+                    }
+                    $queuedPath = $queuedFile.FullName
+                    Wait-For 'existing download worker held on the gated completion' {
+                        if ($writer.HasExited) { throw 'The fixture writer ended before the reveal request.' }
+                        try {
+                            $open = [IO.File]::Open($queuedPath, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+                            $open.Dispose()
+                            $false
+                        } catch {
+                            if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32) { throw }
+                            $true
+                        }
+                    } | Out-Null
+                    Invoke-ExplorerAction $workName
+                    $checking = 'Checking download' + [char]0x2026
+                    Wait-For 'queued reveal status while the worker is occupied' { Find-AvenElement $checking } | Out-Null
+                    Press '{ESC}'
+                    Wait-For 'closed Library during the queued reveal' { !(Find-AvenElement $downloadSearchName) } | Out-Null
+                    Invoke-Button 'Space Personal'
+                    Wait-For 'Personal selection while old Work reveal is cancelled' {
+                        (Read-Workspace).selectedSpaceID -ceq $personalSpace
+                    } | Out-Null
+                } finally {
+                    $fixture.FinishRevealDownload()
+                    [IO.File]::WriteAllText($release, 'release')
+                    if (!$writer.WaitForExit(3000)) { $writer.Kill() }
+                }
+                if ($writer.ExitCode -ne 0) { throw 'The exact delayed reveal writer exited unexpectedly.' }
+                Wait-For 'durable completion after replacement of the Work presentation' { @(Capture-Rows $work).Count -eq 2 } | Out-Null
+                if ((Fixture-Explorer $workPath) -or ![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) {
+                    throw 'An old Work request selected a file after switching to Personal.'
+                }
+                $report.checks.Add('A genuine capture-worker delay and a profile switch cancelled the queued Explorer action without changing foreground.')
+
+                Invoke-Button 'Space Work'
+                Wait-For 'Work page after the abandoned reveal' {
+                    (Read-Workspace).selectedSpaceID -ceq $workSpace -and
+                        (Find-PageElement 'Draft' ([Windows.Automation.ControlType]::Edit))
+                } | Out-Null
+                $revealRenderer = @([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ','
+                $revealRequests = $fixture.RequestCount($workPage)
+                $workIdentity = Fixture-Identity $workPath
+                Open-DownloadsLibrary | Out-Null
+                $exclusive = [IO.File]::Open($workPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+                try {
+                    Invoke-ExplorerAction $workName
+                    Assert-ExplorerRefused $workPath
+                } finally { $exclusive.Dispose() }
+                $directory = Split-Path -Parent $workPath
+                $original = "$directory-original"
+                [IO.Directory]::Move($directory, $original)
+                try {
+                    New-Item -ItemType Junction -Path $directory -Target $original | Out-Null
+                    try {
+                        Invoke-ExplorerAction $workName $true
+                        Assert-ExplorerRefused $workPath
+                        Save-Capture 'downloads-library-explorer-refused'
+                    } finally { [IO.Directory]::Delete($directory) }
+                } finally { [IO.Directory]::Move($original, $directory) }
+                Check-CompletedFile $personal $workPath 'state=0 status=1 reveal=0'
+                $report.checks.Add('The accessible row action refused a real share denial and an ancestor junction to the original file. The other profile could not authorize the row.')
+
+                $viewsBefore = $shell.Windows()
+                $oldShellHandles = @(for ($index = 0; $index -lt $viewsBefore.Count; ++$index) {
+                    $viewsBefore.Item($index).HWND
+                })
+                Invoke-ExplorerAction $workName
+                $selection = Wait-For 'the exact selected item in native File Explorer' {
+                    $view = Fixture-Explorer $workPath
+                    if ($view -and $view.selected_count -eq 1 -and $view.path -ceq $workPath) { $view }
+                }
+                if ((Fixture-Identity $selection.path) -cne $workIdentity) { throw 'Explorer selected a different file identity.' }
+                $report.download_library_explorer_selected = @{ verified_identity = $true; count = $selection.selected_count }
+                if ($selection.window.HWND -notin $oldShellHandles) { $selection.window.Quit() }
+                Focus-AvenWindow $window | Out-Null
+                if (Find-AvenElement $downloadSearchName) { Press '{ESC}' }
+                Wait-For 'same Chromium child after Explorer handoff' {
+                    (@([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ',') -ceq $revealRenderer
+                } | Out-Null
+                if ($fixture.RequestCount($workPage) -ne $revealRequests) { throw 'File selection reloaded Work.' }
+                $report.checks.Add('After relaunch, keyboard activation selected exactly the original Unicode file in native Explorer and retained the Chromium document without another request.')
+
+                Open-DownloadsLibrary | Out-Null
+                $queuedIdentity = Fixture-Identity $queuedPath
+                [IO.File]::Move($queuedPath, "$queuedPath.original")
+                [IO.File]::Copy("$queuedPath.original", $queuedPath)
+                if ((Fixture-Identity $queuedPath) -ceq $queuedIdentity) { throw 'The replacement kept the original identity.' }
+                Invoke-ExplorerAction 'reveal-queued.txt'
+                Assert-ExplorerRefused $queuedPath $true
+                Press '{ESC}'
+                Invoke-Button 'Space Personal'
+                Wait-For 'Personal page for missing-file check' { (Read-Workspace).selectedSpaceID -ceq $personalSpace } | Out-Null
+                Open-DownloadsLibrary | Out-Null
+                [IO.File]::Move($personalPath, "$personalPath.original")
+                Invoke-ExplorerAction $name
+                Assert-ExplorerRefused $personalPath $true
+                if ((@(Capture-Rows $work) -join '') -cne $workLine -or @(Capture-Rows $personal).Count -or
+                    [IO.File]::ReadAllText("$queuedPath.original") -cne "Aven downloads fixture`n" -or
+                    [IO.File]::ReadAllText("$personalPath.original") -cne "Aven downloads fixture`n") {
+                    throw 'Revalidation changed other rows or the original file bytes.'
+                }
+                Press '{ESC}'
+                Request-WindowClose
+                Wait-ForExit 'the native Explorer reveal run'
+                $report.checks.Add('The native Library rejected an equal-byte replacement and a missing file, preserving the exact unaffected row and the original file bytes.')
+                $report.status = 'passed'
+                $exitCode = 0
+                exit 0
             }
             Request-WindowClose
             Wait-ForExit 'the relaunched durable capture run'

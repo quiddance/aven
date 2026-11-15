@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <aclapi.h>
 #include <process.h>
+#include <shlobj.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -47,7 +48,7 @@ struct DownloadHistoryQuery {
 };
 
 struct DownloadHistoryRow {
-  std::string name, host;
+  std::string guid, name, host;
   double started;
 };
 
@@ -56,6 +57,20 @@ struct DownloadHistoryPage {
   std::vector<DownloadHistoryRow> rows;
   std::optional<DownloadHistoryCursor> next;
   int32_t status;
+};
+
+struct DownloadRevealRequest {
+  uint64_t token;
+  std::string profile, guid, name;
+};
+
+struct DownloadRevealResult {
+  uint64_t token;
+  bool unavailable = false;
+  InspectedDownloadPath file;
+  std::unique_ptr<std::remove_pointer_t<PIDLIST_ABSOLUTE>,
+                  decltype(&CoTaskMemFree)>
+      item{nullptr, CoTaskMemFree};
 };
 
 inline std::string DownloadUtf8(const std::filesystem::path& path) {
@@ -146,6 +161,32 @@ class DownloadRepositoryWorker {
     return std::exchange(history_page_, std::nullopt);
   }
 
+  bool ReadReveal(DownloadRevealRequest request) {
+    {
+      const std::lock_guard lock(mutex_);
+      if (!opened_ || stopping_ || reveal_token_)
+        return false;
+      reveal_token_ = request.token;
+      reveal_request_ = std::move(request);
+    }
+    ready_.notify_one();
+    return true;
+  }
+
+  void CancelReveal() {
+    const std::lock_guard lock(mutex_);
+    reveal_token_ = 0;
+    reveal_request_.reset();
+    reveal_result_.reset();
+  }
+
+  std::optional<DownloadRevealResult> TakeReveal() {
+    const std::lock_guard lock(mutex_);
+    if (reveal_result_)
+      reveal_token_ = 0;
+    return std::exchange(reveal_result_, std::nullopt);
+  }
+
  private:
   DownloadRepositoryWorker(std::filesystem::path root,
                            std::filesystem::path addon)
@@ -160,6 +201,8 @@ class DownloadRepositoryWorker {
     worker.pending_.clear();
     worker.history_query_.reset();
     worker.history_page_.reset();
+    worker.reveal_request_.reset();
+    worker.reveal_result_.reset();
     return 0;
   }
 
@@ -240,7 +283,7 @@ class DownloadRepositoryWorker {
           ++result.count;
           result.page.next = DownloadHistoryCursor{guid, started};
           if (!(flags & AVEN_DOWNLOAD_REPOSITORY_BLOCKED))
-            result.page.rows.push_back({name, host, started});
+            result.page.rows.push_back({guid, name, host, started});
         });
     if (projection.count != kPageSize)
       projection.page.next.reset();
@@ -248,6 +291,81 @@ class DownloadRepositoryWorker {
     const std::lock_guard lock(mutex_);
     if (!stopping_ && history_serial_ == request.serial)
       history_page_ = std::move(projection.page);
+  }
+
+  static DownloadRevealResult VerifyReveal(
+      AvenDownloadRepositoryHandle repository,
+      decltype(&aven_download_repository_check_completed_file) check,
+      const std::filesystem::path& root,
+      const DownloadRevealRequest& request) {
+    DownloadRevealResult result{};
+    result.token = request.token;
+    if (request.guid.size() != 36 ||
+        request.guid.find_first_not_of("0123456789ABCDEF-") !=
+            request.guid.npos ||
+        request.name.empty() || request.name.size() > 1024 ||
+        request.name.find('\0') != request.name.npos) {
+      return result;
+    }
+    const auto guid =
+        L"{" + std::wstring(request.guid.begin(), request.guid.end()) + L"}";
+    GUID id{};
+    wchar_t canonical_guid[39];
+    if (FAILED(CLSIDFromString(guid.c_str(), &id)) ||
+        !StringFromGUID2(id, canonical_guid, 39)) {
+      return result;
+    }
+    wchar_t name[1025];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                             request.name.c_str(), -1, name, 1025)) {
+      return result;
+    }
+    const std::wstring_view basename(name);
+    // Reserved device names can gain a prefix after capture truncates to 180.
+    if (DownloadFileName(basename) != basename &&
+        !(basename.size() == 181 && basename.front() == L'_' &&
+          DownloadFileName(basename.substr(1)) == basename)) {
+      return result;
+    }
+    const auto path = root / L"Downloads" / canonical_guid / name;
+    auto file = InspectDownloadPath(path, false);
+    const bool present = file.state == DownloadFileState::kPresent;
+    if (present ? file.canonical_path.filename().native() != basename
+                : file.state != DownloadFileState::kMissing) {
+      return result;
+    }
+    const auto native = DownloadUtf8(present ? file.canonical_path : path);
+    int32_t can_reveal = 0;
+    if (native.empty() || check(repository, request.profile.c_str(),
+                                request.guid.c_str(), native.c_str(),
+                                present ? AVEN_DOWNLOAD_REPOSITORY_FILE_PRESENT
+                                        : AVEN_DOWNLOAD_REPOSITORY_FILE_MISSING,
+                                present ? file.identity.c_str() : nullptr,
+                                &can_reveal) != AVEN_DOWNLOAD_REPOSITORY_OK) {
+      return result;
+    }
+    if (!can_reveal) {
+      result.unavailable = true;
+      return result;
+    }
+    if (!present || FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
+      return result;
+    PIDLIST_ABSOLUTE item = nullptr;
+    const auto parsed = SHParseDisplayName(file.canonical_path.c_str(), nullptr,
+                                           &item, 0, nullptr);
+    result.item.reset(item);
+    std::wstring shell_path(32768, L'\0');
+    if (FAILED(parsed) || !item ||
+        !SHGetPathFromIDListEx(item, shell_path.data(),
+                               static_cast<DWORD>(shell_path.size()),
+                               GPFIDL_DEFAULT) ||
+        file.canonical_path.native() != shell_path.c_str()) {
+      result.item.reset();
+    } else {
+      result.file = std::move(file);
+    }
+    CoUninitialize();
+    return result;
   }
 
   void Run(const std::filesystem::path& root,
@@ -275,17 +393,20 @@ class DownloadRepositoryWorker {
         module.get(), "aven_download_repository_upsert");
     const auto visit = Symbol<&aven_download_repository_visit>(
         module.get(), "aven_download_repository_visit");
+    const auto check = Symbol<&aven_download_repository_check_completed_file>(
+        module.get(), "aven_download_repository_check_completed_file");
     if (!version || version() != 1 || !open || !close || !upsert || !visit ||
-        !Symbol<&aven_download_repository_check_completed_file>(
-            module.get(), "aven_download_repository_check_completed_file")) {
+        !check) {
       return;
     }
 
     int32_t status = -1;
+    std::filesystem::path canonical_root;
     const auto open_repository = [&]() -> AvenDownloadRepositoryHandle {
       const auto app_root = InspectDownloadPath(root, true);
       if (app_root.state != DownloadFileState::kPresent)
         return nullptr;
+      canonical_root = app_root.canonical_path;
       const auto directory = root / L"DownloadIndex";
       if (!IsDirectoryWithoutReparsePoint(directory))
         CreatePrivateDownloadDirectory(directory);
@@ -316,14 +437,24 @@ class DownloadRepositoryWorker {
     for (;;) {
       std::unique_lock lock(mutex_);
       ready_.wait(lock, [this] {
-        return stopping_ || !pending_.empty() || history_query_;
+        return stopping_ || !pending_.empty() || history_query_ ||
+               reveal_request_;
       });
       if (pending_.empty()) {
         if (stopping_)
           return;
-        auto query = std::exchange(history_query_, std::nullopt);
-        lock.unlock();
-        VisitHistory(repository.get(), visit, std::move(*query));
+        if (auto query = std::exchange(history_query_, std::nullopt)) {
+          lock.unlock();
+          VisitHistory(repository.get(), visit, std::move(*query));
+        } else {
+          const auto request = std::exchange(reveal_request_, std::nullopt);
+          lock.unlock();
+          auto result =
+              VerifyReveal(repository.get(), check, canonical_root, *request);
+          lock.lock();
+          if (!stopping_ && reveal_token_ == result.token)
+            reveal_result_ = std::move(result);
+        }
         continue;
       }
       auto download = std::move(pending_.front());
@@ -376,6 +507,9 @@ class DownloadRepositoryWorker {
   uint64_t history_serial_ = 0;
   std::optional<DownloadHistoryQuery> history_query_;
   std::optional<DownloadHistoryPage> history_page_;
+  uint64_t reveal_token_ = 0;
+  std::optional<DownloadRevealRequest> reveal_request_;
+  std::optional<DownloadRevealResult> reveal_result_;
   bool opened_ = false;
   bool stopping_ = false;
   const std::filesystem::path root_, addon_;

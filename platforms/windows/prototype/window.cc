@@ -4,6 +4,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -405,8 +406,10 @@ class BrowserShell : public CefClient,
   }
 
 #if defined(AVEN_CORE_BRIDGE)
-  void SetDownloadLibraryApi(const aven::DownloadLibraryApi* api) {
+  void SetDownloadLibraryApi(const aven::DownloadLibraryApi* api,
+                             aven::UpdateDownloadLibraryReveal reveal) {
     download_library_api_ = api;
+    update_download_library_reveal_ = reveal;
   }
 #endif
 
@@ -2966,12 +2969,18 @@ class BrowserShell : public CefClient,
   };
 
   struct DownloadLibraryState {
+    struct Row {
+      aven::windows::DownloadHistoryRow download;
+      uint64_t token;
+    };
+
     DownloadLibrarySource source;
     uint64_t presentation;
     std::string search;
     std::optional<aven::windows::DownloadHistoryQuery> request;
     std::optional<aven::windows::DownloadHistoryCursor> next;
-    std::vector<aven::windows::DownloadHistoryRow> rows;
+    std::vector<Row> rows;
+    std::optional<uint64_t> reveal;
   };
 
   bool LibraryOpen() const {
@@ -3002,6 +3011,39 @@ class BrowserShell : public CefClient,
            tab->document_generation == source.document &&
            current->GetHost()->GetWindowHandle() == source.renderer &&
            GetParent(source.renderer) == window_;
+  }
+
+  bool CanRevealDownload() {
+    return update_download_library_reveal_ && download_library_ && window_ &&
+           GetForegroundWindow() == window_ && !primary_parked_ &&
+           !window_close_browser_ && !pending_unload_browser_ &&
+           !download_library_->request &&
+           SameDownloadLibrarySource(download_library_->source);
+  }
+
+  bool RevealDownload(const wchar_t* value) {
+    if (!CanRevealDownload() || download_library_->reveal || !value ||
+        std::wstring_view(value).size() > 20) {
+      return false;
+    }
+    const auto text = CefString(value).ToString();
+    uint64_t token = 0;
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, token);
+    if (parsed.ec != std::errc() || parsed.ptr != end || !token)
+      return false;
+    auto& library = *download_library_;
+    using Row = DownloadLibraryState::Row;
+    const auto row = std::ranges::find(library.rows, token, &Row::token);
+    if (row == library.rows.end() ||
+        !download_repository_->ReadReveal({token, library.source.profile,
+                                           row->download.guid,
+                                           row->download.name})) {
+      return false;
+    }
+    library.reveal = token;
+    ShowDownloadLibrary(L"Checking download…");
+    return true;
   }
 
   bool RunDownloadLibrary(aven::DownloadLibraryAction action,
@@ -3047,6 +3089,8 @@ class BrowserShell : public CefClient,
         if (download_library_)
           CloseDownloadLibrary(true);
         return true;
+      case aven::DownloadLibraryAction::kReveal:
+        return RevealDownload(value);
       case aven::DownloadLibraryAction::kSearch:
       case aven::DownloadLibraryAction::kMore:
         if (!download_library_ || !OwnsRecentForeground() ||
@@ -3072,7 +3116,9 @@ class BrowserShell : public CefClient,
   void RequestDownloadHistory() {
     auto& library = *download_library_;
     download_repository_->CancelHistory();
+    download_repository_->CancelReveal();
     library.request.reset();
+    library.reveal.reset();
     if (library.search.size() > 512) {
       ShowDownloadLibrary(L"Search Downloads is too long.");
       return;
@@ -3104,6 +3150,9 @@ class BrowserShell : public CefClient,
     }
     if (!OwnsRecentForeground())
       return;
+    UpdateDownloadReveal();
+    if (!download_library_)
+      return;
     auto page = download_repository_->TakeHistory();
     auto& library = *download_library_;
     if (!page || library.request != page->query)
@@ -3114,13 +3163,52 @@ class BrowserShell : public CefClient,
       return;
     }
     library.next = std::move(page->next);
-    library.rows.insert(library.rows.end(),
-                        std::make_move_iterator(page->rows.begin()),
-                        std::make_move_iterator(page->rows.end()));
+    for (auto& row : page->rows)
+      library.rows.push_back({std::move(row), 0});
+    for (auto& row : library.rows)
+      row.token = ++download_library_serial_;
     ShowDownloadLibrary(
         library.rows.empty()
             ? (library.search.empty() ? L"No Downloads Yet" : L"No Matches")
             : L"");
+  }
+
+  void UpdateDownloadReveal() {
+    constexpr wchar_t kRevealFailed[] =
+        L"Could not show this download in File Explorer. Try again.";
+    auto result = download_repository_->TakeReveal();
+    if (!result || download_library_->reveal != result->token)
+      return;
+    if (!CanRevealDownload()) {
+      CloseDownloadLibrary(false);
+      return;
+    }
+    auto& library = *download_library_;
+    using Row = DownloadLibraryState::Row;
+    const auto row =
+        std::ranges::find(library.rows, result->token, &Row::token);
+    if (row == library.rows.end()) {
+      library.reveal.reset();
+      ShowDownloadLibrary(L"");
+      return;
+    }
+    if (!result->item) {
+      library.reveal.reset();
+      if (result->unavailable)
+        library.rows.erase(row);
+      ShowDownloadLibrary(result->unavailable ? L"This download is unavailable."
+                                              : kRevealFailed);
+      return;
+    }
+
+    // The result keeps the original file and its checked ancestors open.
+    const auto shown =
+        SHOpenFolderAndSelectItems(result->item.get(), 0, nullptr, 0);
+    if (download_library_ && download_library_->reveal == result->token &&
+        CanRevealDownload()) {
+      download_library_->reveal.reset();
+      ShowDownloadLibrary(shown == S_OK ? L"" : kRevealFailed);
+    }
   }
 
   void ShowDownloadLibrary(const wchar_t* status) {
@@ -3130,22 +3218,33 @@ class BrowserShell : public CefClient,
     };
     std::vector<Row> text;
     std::vector<aven::CompletedDownloadDisplay> display;
+    std::vector<uint64_t> reveal_tokens;
     text.reserve(library.rows.size());
     display.reserve(library.rows.size());
+    reveal_tokens.reserve(library.rows.size());
     for (const auto& row : library.rows) {
-      const auto& labels = text.emplace_back(
-          Row{CefString(row.name).ToWString(), CefString(row.host).ToWString(),
-              FormatArchiveDate(row.started)});
+      const auto& labels =
+          text.emplace_back(Row{CefString(row.download.name).ToWString(),
+                                CefString(row.download.host).ToWString(),
+                                FormatArchiveDate(row.download.started)});
       display.push_back(
           {labels.name.c_str(), labels.host.c_str(), labels.date.c_str()});
+      reveal_tokens.push_back(library.request ? 0 : row.token);
     }
-    download_library_api_->update(display.data(), display.size(), status,
-                                  library.next && !library.request);
+    const bool more = library.next && !library.request;
+    if (update_download_library_reveal_) {
+      update_download_library_reveal_(display.data(), reveal_tokens.data(),
+                                      display.size(), status, more);
+    } else {
+      download_library_api_->update(display.data(), display.size(), status,
+                                    more);
+    }
   }
 
   void CloseDownloadLibrary(bool restore_focus) {
     const auto library = std::exchange(download_library_, std::nullopt);
     download_repository_->CancelHistory();
+    download_repository_->CancelReveal();
     const bool restore = restore_focus && GetForegroundWindow() == window_ &&
                          SameDownloadLibrarySource(library->source);
     SetSourceInputEnabled(true);
@@ -4624,6 +4723,7 @@ class BrowserShell : public CefClient,
   aven::desktop::Downloads download_records_;
   std::unique_ptr<aven::windows::DownloadRepositoryWorker> download_repository_;
   const aven::DownloadLibraryApi* download_library_api_ = nullptr;
+  aven::UpdateDownloadLibraryReveal update_download_library_reveal_ = nullptr;
   std::optional<DownloadLibrarySource> download_library_source_;
   std::optional<DownloadLibraryState> download_library_;
   uint64_t download_library_serial_ = 0;
@@ -4901,7 +5001,10 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
     const auto* library = get_download_library();
     if (library && library->bind && library->available && library->open &&
         library->close && library->update) {
-      shell->SetDownloadLibraryApi(library);
+      shell->SetDownloadLibraryApi(
+          library,
+          reinterpret_cast<aven::UpdateDownloadLibraryReveal>(
+              GetProcAddress(winui, aven::kUpdateDownloadLibraryRevealSymbol)));
     }
   }
 #else

@@ -2,10 +2,18 @@
 #define AVEN_WINDOWS_CHROMIUM_DOWNLOAD_LIBRARY_BRIDGE_H_
 
 #include <cstddef>
+#include <cstdint>
 
 namespace aven {
 
-enum class DownloadLibraryAction { kPrepare, kOpen, kClose, kSearch, kMore };
+enum class DownloadLibraryAction {
+  kPrepare,
+  kOpen,
+  kClose,
+  kSearch,
+  kMore,
+  kReveal,
+};
 using DownloadLibraryCallback = bool (*)(void*,
                                          DownloadLibraryAction,
                                          const wchar_t*);
@@ -27,6 +35,15 @@ struct DownloadLibraryApi {
 using GetDownloadLibraryApi = const DownloadLibraryApi* (*)();
 inline constexpr char kGetDownloadLibraryApiSymbol[] =
     "AvenGetDownloadLibraryApi1";
+
+// Optional extension. Each nonzero action token belongs to the current rows.
+using UpdateDownloadLibraryReveal = void (*)(const CompletedDownloadDisplay*,
+                                             const uint64_t*,
+                                             size_t,
+                                             const wchar_t*,
+                                             bool);
+inline constexpr char kUpdateDownloadLibraryRevealSymbol[] =
+    "AvenUpdateDownloadLibraryReveal1";
 
 }  // namespace aven
 

@@ -623,9 +623,10 @@ class AvenWindow {
   void UpdateDownloadLibrary(const CompletedDownloadDisplay* rows,
                              size_t count,
                              const wchar_t* message,
-                             bool more) {
+                             bool more,
+                             const uint64_t* reveal_tokens = nullptr) {
     if (view_)
-      view_->UpdateDownloadLibrary(rows, count, message, more);
+      view_->UpdateDownloadLibrary(rows, count, message, more, reveal_tokens);
   }
 
   void BindReopenArchive(void* context,
@@ -2270,6 +2271,16 @@ extern "C" __declspec(dllexport) const aven::ArchiveApi* AvenGetArchiveApi() {
 extern "C" __declspec(dllexport) const aven::DownloadLibraryApi*
 AvenGetDownloadLibraryApi1() {
   return &aven::download_library_api;
+}
+
+extern "C" __declspec(dllexport) void AvenUpdateDownloadLibraryReveal1(
+    const aven::CompletedDownloadDisplay* rows,
+    const uint64_t* tokens,
+    size_t count,
+    const wchar_t* message,
+    bool more) {
+  if (aven::window)
+    aven::window->UpdateDownloadLibrary(rows, count, message, more, tokens);
 }
 
 extern "C" __declspec(dllexport) void AvenRefreshCommandResults() {
