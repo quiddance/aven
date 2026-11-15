@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cwchar>
+#include <string>
 
 #include "../chromium/pinned_browser_bridge.h"
 #include "../chromium/space_picker_bridge.h"
@@ -16,6 +17,7 @@ using aven::FocusEmptyPageControl;
 using aven::PinnedBrowserUiApi;
 using aven::PreTranslatePinnedBrowserMessage;
 using aven::PrimaryIslandApi;
+using aven::UiApi;
 using aven::UiCallbacks;
 
 constexpr int kSentinel = 37;
@@ -24,6 +26,9 @@ struct Owner {
   HWND window = nullptr;
   HWND renderer = nullptr;
   int opened = 0;
+  int command_ends = 0;
+  int dismissed = 0;
+  std::wstring query;
   int closed = 0;
   int close_intents = 0;
   int layout_events = 0;
@@ -37,6 +42,7 @@ struct Owner {
 struct Fixture {
   const PinnedBrowserUiApi* api;
   const PrimaryIslandApi* island;
+  const UiApi* ui;
   PreTranslatePinnedBrowserMessage pretranslate;
   FocusEmptyPageControl focus_empty;
   DWORD main_thread;
@@ -52,9 +58,17 @@ UiCallbacks Callbacks(Owner* owner) {
             auto& owner = *static_cast<Owner*>(scope);
             if (action == Action::kCloseWindow)
               ++owner.close_intents;
+            if (action == Action::kEndCommandSession)
+              ++owner.command_ends;
+            if (action == Action::kDismiss && owner.renderer &&
+                GetForegroundWindow() == owner.window) {
+              ++owner.dismissed;
+              SetFocus(owner.renderer);
+            }
           },
       .resolve =
-          [](void*, const wchar_t*, bool* valid) {
+          [](void* scope, const wchar_t* text, bool* valid) {
+            static_cast<Owner*>(scope)->query = text;
             *valid = false;
             return L"";
           },
@@ -236,6 +250,93 @@ bool VerifyKeyboard(const Fixture& test, Owner& owner) {
   return true;
 }
 
+bool VerifyCommandKeyboard(const Fixture& test, Owner& owner) {
+  const HWND site =
+      FindWindowExW(owner.window, nullptr,
+                    L"Microsoft.UI.Content.DesktopChildSiteBridge", nullptr);
+  if (!site || GetFocus() == owner.renderer)
+    return false;
+  const auto wait = [&](auto condition) {
+    return PumpUntil(condition, 4000, &test, &owner);
+  };
+  const auto page_text = [&] {
+    wchar_t text[32]{};
+    GetWindowTextW(owner.renderer, text, 32);
+    return std::wstring(text);
+  };
+  const auto exact_inner = [&] {
+    wchar_t name[64]{};
+    return GetForegroundWindow() == owner.window && IsChild(site, GetFocus()) &&
+           GetClassNameW(GetFocus(), name, 64) &&
+           wcscmp(name, L"InputSiteWindowClass") == 0;
+  };
+  const auto trace = [&](const char* phase) {
+    wchar_t name[96]{};
+    GetClassNameW(GetFocus(), name, 96);
+    std::printf(
+        "focus %s hwnd=%p class=%ls owner=%p site=%p viewport=%p foreground=%p "
+        "inner=%d query=%ls edit=%ls\n",
+        phase, static_cast<void*>(GetFocus()), name,
+        static_cast<void*>(owner.window), static_cast<void*>(site),
+        static_cast<void*>(owner.renderer),
+        static_cast<void*>(GetForegroundWindow()), exact_inner(),
+        owner.query.c_str(), page_text().c_str());
+  };
+
+  test.ui->update(nullptr, 0, L"https://example.invalid/", false, false, false,
+                  true);
+  for (int presentation = 0; presentation != 2; ++presentation) {
+    if (GetForegroundWindow() != owner.window)
+      return false;
+    SetFocus(owner.renderer);
+    if (GetFocus() != owner.renderer)
+      return false;
+    const auto original = page_text();
+    trace("before");
+    test.ui->command_bar(false, L"fixture seed");
+    trace("immediate");
+    if (!wait(exact_inner)) {
+      trace("entry missed");
+      return false;
+    }
+    trace("entry");
+    const WORD key = presentation == 0 ? 'C' : 'Q';
+    const wchar_t* expected = presentation == 0 ? L"c" : L"q";
+    if (!SendOwnedKey(owner, key) || !wait([&] {
+          return CompareStringOrdinal(owner.query.c_str(), -1, expected, -1,
+                                      TRUE) == CSTR_EQUAL;
+        }) ||
+        page_text() != original || !exact_inner() ||
+        owner.translated_viewport_keys) {
+      trace("command input missed");
+      return false;
+    }
+    trace("text");
+    if (!SendOwnedKey(owner, VK_ESCAPE) || !wait([&] {
+          return owner.dismissed == presentation + 1 &&
+                 owner.command_ends == presentation + 1 &&
+                 GetFocus() == owner.renderer;
+        }) ||
+        page_text() != original) {
+      trace("Escape restore missed");
+      return false;
+    }
+    trace("restored");
+  }
+  if (!SendOwnedKey(owner, 'M') || !wait([&] {
+        return CompareStringOrdinal(page_text().c_str(), -1, L"nm", -1, TRUE) ==
+               CSTR_EQUAL;
+      }) ||
+      owner.translated_viewport_keys) {
+    trace("restored viewport input missed");
+    return false;
+  }
+  std::puts(
+      "command_entry=2 command_text=2 escape_same_viewport=2 no_edit_leakage=1 "
+      "restored_viewport_text=1");
+  return true;
+}
+
 int RunOwnedBrowserLoop(void* scope) {
   auto& test = *static_cast<Fixture*>(scope);
   APTTYPE apartment = APTTYPE_CURRENT;
@@ -281,7 +382,7 @@ int RunOwnedBrowserLoop(void* scope) {
     return 6;
   }
 
-  if (!VerifyKeyboard(test, primary)) {
+  if (!VerifyKeyboard(test, primary) || !VerifyCommandKeyboard(test, primary)) {
     DestroyWindow(primary.renderer);
     test.api->retire_primary(&primary, nullptr, false);
     return 15;
@@ -307,6 +408,8 @@ int RunOwnedBrowserLoop(void* scope) {
     return 7;
   }
 
+  // Retire this owner before the next popup's deferred focus can run.
+  test.ui->command_bar(false, L"closing seed");
   if (!DestroyWindow(primary.renderer)) {
     test.api->retire_primary(&primary, nullptr, false);
     return 8;
@@ -329,7 +432,8 @@ int RunOwnedBrowserLoop(void* scope) {
     return 10;
   test.chromium_returning = true;
   std::puts(
-      "page_region=1 native_close_intent=1 renderer_first=1 native_closed=1");
+      "page_region=1 native_close_intent=1 renderer_first=1 native_closed=1 "
+      "command_open_then_retire=1");
   return kSentinel;
 }
 
@@ -350,19 +454,23 @@ int wmain(int argc, wchar_t** argv) {
       GetProcAddress(library, aven::kGetPrimaryIslandApiSymbol));
   const auto pretranslate = reinterpret_cast<PreTranslatePinnedBrowserMessage>(
       GetProcAddress(library, aven::kPreTranslatePinnedBrowserMessageSymbol));
+  const auto get_ui = reinterpret_cast<aven::GetUiApi>(
+      GetProcAddress(library, aven::kGetUiApiSymbol));
+  const auto* ui = get_ui ? get_ui() : nullptr;
   const auto* api = get_api ? get_api() : nullptr;
   const auto* island = get_island ? get_island() : nullptr;
   const auto focus_empty = reinterpret_cast<FocusEmptyPageControl>(
       GetProcAddress(library, aven::kFocusEmptyPageControlSymbol));
-  if (!api || !island || !api->run || !api->open_primary ||
-      !api->cancel_primary_open || !api->retire_primary ||
+  if (!ui || !ui->update || !ui->command_bar || !api || !island || !api->run ||
+      !api->open_primary || !api->cancel_primary_open || !api->retire_primary ||
       !island->present_pages || !pretranslate || !focus_empty ||
       !GetProcAddress(library, aven::kGetUiApiSymbol) ||
       !GetProcAddress(library, "AvenRunApplication")) {
     FreeLibrary(library);
     return 13;
   }
-  Fixture test{api, island, pretranslate, focus_empty, GetCurrentThreadId()};
+  Fixture test{api,          island,      ui,
+               pretranslate, focus_empty, GetCurrentThreadId()};
   int result = -1;
   const bool returned = api->run(RunOwnedBrowserLoop, &test, &result);
   std::printf("returned=%d callback_entries=%d result=%d\n", returned,

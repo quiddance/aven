@@ -231,6 +231,7 @@ class CommandBar {
   ~CommandBar() { Close(); }
 
   void Close() {
+    popup_opened_.revoke();
     StopTransition();
     if (popup_ && popup_.IsOpen())
       popup_.IsOpen(false);
@@ -284,13 +285,28 @@ class CommandBar {
     ResizeResults();
   }
 
-  void Open(const wchar_t* text, bool inline_overlay = false) {
+  void Open(const wchar_t* text,
+            bool inline_overlay = false,
+            HWND island_owner = nullptr) {
     const bool was_presented = presented_;
     StopTransition();
     presented_ = true;
     input_.Text(text);
     Resolve();
     root_.Visibility(Visibility::Visible);
+    const bool opening_island_popup =
+        island_owner && !inline_overlay && popup_ && !popup_.IsOpen();
+    if (opening_island_popup) {
+      // The Island's popup TextBox cannot take focus until the popup is loaded.
+      popup_opened_ =
+          popup_.Opened(auto_revoke, [this, island_owner](auto&&, auto&&) {
+            if (!presented_ || !popup_.IsOpen() ||
+                GetForegroundWindow() != island_owner)
+              return;
+            input_.UpdateLayout();
+            FocusInput();
+          });
+    }
     if (!inline_overlay)
       ShowPopup();
     root_.IsHitTestVisible(true);
@@ -298,8 +314,10 @@ class CommandBar {
     if (inline_overlay) {
       input_.UpdateLayout();
     }
-    input_.Focus(FocusState::Programmatic);
-    input_.SelectAll();
+    if ((!opening_island_popup || !covers_page()) &&
+        (!island_owner || GetForegroundWindow() == island_owner)) {
+      FocusInput();
+    }
     if (!was_presented)
       Animate(true);
   }
@@ -321,6 +339,11 @@ class CommandBar {
   }
 
  private:
+  void FocusInput() {
+    input_.Focus(FocusState::Programmatic);
+    input_.SelectAll();
+  }
+
   void ShowPopup() {
     if (!popup_ || popup_.IsOpen() || !host_.XamlRoot())
       return;
@@ -341,6 +364,7 @@ class CommandBar {
   }
 
   void UseInlineOverlay() {
+    popup_opened_.revoke();
     native_scrim_.Close();
     if (popup_.IsOpen())
       popup_.IsOpen(false);
@@ -354,6 +378,7 @@ class CommandBar {
   }
 
   void HideOverlay(bool restore_focus = true) {
+    popup_opened_.revoke();
     const bool was_popup = covers_page();
     root_.Visibility(Visibility::Collapsed);
     if (popup_ && popup_.IsOpen())
@@ -593,6 +618,8 @@ class CommandBar {
   CommandScrim native_scrim_;
   Grid host_, root_;
   Microsoft::UI::Xaml::Controls::Primitives::Popup popup_{nullptr};
+  Microsoft::UI::Xaml::Controls::Primitives::Popup::Opened_revoker
+      popup_opened_;
   Border scrim_, panel_;
   TextBox input_;
   TextBlock hint_, query_, action_, provider_;

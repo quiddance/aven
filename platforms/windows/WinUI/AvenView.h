@@ -894,7 +894,9 @@ class AvenView {
     spaces_.ShowStatus(message);
   }
 
-  void OpenCommandBar(bool new_tab, const wchar_t* text) {
+  void OpenCommandBar(bool new_tab,
+                      const wchar_t* text,
+                      HWND island_owner = nullptr) {
     page_actions_.Close();
     if (quick_view_.open())
       return;
@@ -902,7 +904,7 @@ class AvenView {
     downloads_.Close();
     CancelReveal();
     store_.ShowCommandBar(!new_tab, has_page_);
-    command_bar_.Open(text, regular_child_ && !has_page_);
+    command_bar_.Open(text, regular_child_ && !has_page_, island_owner);
   }
 
   void RefreshCommandResults() { command_bar_.RefreshResults(); }

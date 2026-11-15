@@ -536,7 +536,9 @@ class AvenWindow {
   }
 
   void OpenCommand(bool new_tab, const wchar_t* text) {
-    view_->OpenCommandBar(new_tab, text);
+    view_->OpenCommandBar(
+        new_tab, text,
+        pinned_browser_owner_ && primary_ready_ ? hwnd_ : nullptr);
   }
 
   void RefreshCommandResults() {
