@@ -290,6 +290,32 @@ On iPadOS 26.5, actual Browser menu Reload issued a new GET while the previous r
 
 Both mobile builds, 334 Swift tests, and all 95 signed Mac Chromium 158.0.8127.18 checks passed. A successful saved history step opens a fresh document in the original website data store. Native swipe across restart, merging saved directions with a new live branch, native tests for a SQLite failure after trail removal, and verified physical keyboard dispatch remain open. The existing selected-address startup can still reopen a selected GET form result as a normal address load. The window-scoped Glance trial earns native trial evidence. Production scene ownership and signed default-browser routing remain open. [Current mobile behavior](../docs/UI_BEHAVIOR.md) · [Mac smoke runner](../tools/smoke.py)
 
+### Native WebKit history, iPhone sidebar motion, and window trial
+
+On 15 November 2026, `d1e5602` retained earlier eligible pages after a new GET branch from a reopened tab. The native iOS 17.0 iPhone and docked iPadOS 26.5 passed the clean branch and repeated-address cursor cases. The integrated iOS 26.5 iPhone passed four cases, including profile routing and a redirected branch. The old product could go back from the new branch to the reopened starting address, then disabled Back before the older address. The fix keeps the original native item as the anchor when two history items have the same URL. Native Forward recovered the exact new document and form without another request. After restart, launch requested the current page only and the saved path omitted the superseded Forward page. While a live branch has Back or Forward, WebKit remains in control. [Native navigation tests](../platforms/ios/UITests/MobileNavigationTrailTests.swift) · [WebKit driver](../Sources/AvenWebKit/WebKitDriver.swift)
+
+On the iPhone 17e at 390 × 844 points with iOS 26.5, two disclosure cycles and a real Essentials grip reorder retained the visible page, original form, profile cookie and Back. After a seed-free relaunch, the selected Essential, new order and expanded folder were restored. Recorded ordinary motion showed intermediate positions for all four folder transitions and the grid change. With the native Reduce Motion switch on, all five changes reached their endpoints on consecutive recorded frames. The setting returned to its original state. Spoken focus and Mac disclosure and grid motion remain open. [Workspace acceptance ledger](apple-workspace-acceptance.md) · [Workspace harness](../platforms/ios/UITests/WorkspaceParityTests.swift)
+
+In an isolated iPad window trial, UIKit discarded the original native session and an already-mounted waiting host acquired the exact live WebKit page. iPadOS 17.0 passed the full flow, including a newer host in the source scene, rejected stale callbacks, original document and form, Back, and disposal of a queued URL. An iPadOS 26.5 trial reached the handoff and continued editing. Its caret assertion expected an append although the key entered at the start. Later runs stopped before a complete repeat. The production app still registers one scene. Window-scoped dialogs and presentation, durable primary session restoration, and an integrated current-OS run remain open. [Mobile host](../Sources/AvenBrowser/UIKitBrowserScene.swift) · [Workspace acceptance ledger](apple-workspace-acceptance.md)
+
+### iPad command-bar keyboard results
+
+The `e5267ef` build verified Up, Down, and Return on iPadOS 26.5 at 1024 × 1366 and 375 × 615 points. A selected result opened the actual Essential or a tab inside a collapsed folder. Returning to the original WebKit page preserved both form fields. A separate docked run forwarded native Tab and Shift-Tab between live web fields, then Command-T, typing, Down, and Return to open the folder child. Integrated docked checks also verified ordinary address submission after editing a highlighted query. On iPadOS 17.0 the ordinary address submission passed. In a full round-trip attempt the arrows changed the selected row but Return left the editor open. A separate same-product repeat delivered Return to the highlighted row and loaded the actual folder child on the first attempt. The unchanged full replay then passed all three tab selections and retained both original field values. [Native iPad keyboard tests](../platforms/ios/UITests/MobileCommandResultsKeyboardTests.swift) · [Keyboard ledger](apple-workspace-acceptance.md#ipad-keyboard-and-trackpad) · [Shortcut reference](../docs/SHORTCUTS.md)
+
+Full Keyboard Access, direct compact shortcuts, ordinary keyboard traversal from WebKit into the sidebar, Escape from Find, spoken VoiceOver, and physical Magic Keyboard and trackpad verification remain open. The paired physical iPad was unavailable. [Physical acceptance](apple-workspace-acceptance.md#ipad-keyboard-and-trackpad)
+
+### Whole-app review of `e5267ef`
+
+Three independent reviewers scored the same committed app on 15 November 2026. The UI reviewer estimated Magic Keyboard readiness at 8.1/10. The simulators demonstrated keyboard use in the existing workspace. A physical accessory run remains required.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Raw /10 | Gated /10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.81 | 1.98 | 1.97 | 1.98 | 9.74 | 9.50 |
+| UI | 3.90 | 1.99 | 1.99 | 1.95 | 9.83 | 9.50 |
+| Verification | 3.92 | 1.99 | 1.99 | 1.84 | 9.74 | 9.50 |
+
+The exact product passed both mobile builds, 334 Swift tests and two integrated docked iPad keyboard tests. Three signed Mac runs on the same commit stopped at Find Next or the live split tile dragged into the sidebar. The earlier signed build without the command-bar change passed all 95 checks. The cause of the newer failures remains open. Native history has priority while a live branch can navigate, so an older saved address can remain inaccessible until restart. Signed default-browser routing, device permission and accessibility checks, and the rest of the Mac action inventory remain open. [Native iPad tests](../platforms/ios/UITests/MobileCommandResultsKeyboardTests.swift) · [Native WebKit history tests](../platforms/ios/UITests/MobileNavigationTrailTests.swift) · [Acceptance ledger](apple-workspace-acceptance.md)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
