@@ -186,17 +186,16 @@
                     get: { change != nil || notice != nil },
                     set: { presented in
                         guard enabled, !presented else { return }
-                        if let change, store.pendingWorkspaceChange?.id == change.id {
-                            store.pendingWorkspaceChange = nil
-                        }
+                        if let change { store.resolveWorkspaceConfirmation(change.id, approve: false) }
                         if notice != nil { store.workspaceChangeNotice = nil }
                     })
             ) {
                 if let change {
-                    Button("Cancel", role: .cancel) { store.pendingWorkspaceChange = nil }
+                    Button("Cancel", role: .cancel) {
+                        store.resolveWorkspaceConfirmation(change.id, approve: false)
+                    }
                     Button(change.action, role: change.destructive ? .destructive : nil) {
-                        store.pendingWorkspaceChange = nil
-                        change.apply()
+                        store.resolveWorkspaceConfirmation(change.id, approve: true)
                     }
                 } else {
                     Button("OK") { store.workspaceChangeNotice = nil }

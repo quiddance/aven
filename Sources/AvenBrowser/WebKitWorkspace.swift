@@ -47,7 +47,7 @@
         @Published private(set) var isPrivate = false
         @Published var error: String?
         @Published var dialog: WebKitDialog?
-        @Published var pendingWorkspaceChange: WorkspaceConfirmation?
+        @Published private(set) var pendingWorkspaceChange: WorkspaceConfirmation?
         @Published var workspaceChangeNotice: (title: String, message: String)?
         @Published var auxiliary: MobileAuxiliarySession?
         @Published var auxiliaryPromotion: MobileAuxiliaryPromotion?
@@ -259,6 +259,12 @@
                 return false
             }
             return true
+        }
+
+        func resolveWorkspaceConfirmation(_ id: UUID, approve: Bool) {
+            guard let pending = pendingWorkspaceChange, pending.id == id else { return }
+            pendingWorkspaceChange = nil
+            if approve { pending.apply() }
         }
 
         private func expireWorkspaceConfirmation() {
@@ -1137,10 +1143,10 @@
             return true
         }
 
-        func close(_ id: UUID) {
+        func close(_ id: UUID, requestedByPage: Bool = false) {
             guard let tab = tab(id) else { return }
             if tab.pinned {
-                resetPin(tab)
+                resetPin(tab, confirm: !requestedByPage)
                 return
             }
             guard workspace.finishClosing(tab, selectNext: true) != nil else { return }
@@ -1150,8 +1156,8 @@
             save()
         }
 
-        private func resetPin(_ original: AvenTab) {
-            guard !isPrivate else { return }
+        private func resetPin(_ original: AvenTab, confirm: Bool) {
+            guard !isPrivate, pendingWorkspaceChange == nil else { return }
             let id = original.id
             let expected = documents(for: [id])
             let apply = { [weak self] in
@@ -1166,7 +1172,7 @@
                 guard updated.finishClosing(current, selectNext: true) != nil else { return }
                 _ = commitWorkspaceChange(updated, retiring: [id])
             }
-            if expected.isEmpty {
+            if expected.isEmpty || !confirm {
                 apply()
             } else {
                 pendingWorkspaceChange = WorkspaceConfirmation(
@@ -1624,7 +1630,7 @@
             }
             page.requestedClose = { [weak self, weak page] in
                 guard let self, let page, pages[id] === page else { return }
-                close(id)
+                close(id, requestedByPage: true)
             }
             page.didChange = { [weak self, weak page] in
                 guard let self, let page, pages[id] === page else { return }

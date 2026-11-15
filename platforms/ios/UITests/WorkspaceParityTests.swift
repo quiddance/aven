@@ -166,6 +166,30 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testSiteClosingItsPinnedPageKeepsTheUnloadedPinWithoutAResetPrompt() throws {
+        var seed = Workspace()
+        let address = try XCTUnwrap(URL(string: "http://127.0.0.1:8769/auxiliary-site-close.html?close"))
+        var pin = AvenTab(url: address, title: "Site Closing Pin", pinned: true)
+        pin.customTitle = pin.title
+        seed.spaces[0].tabs = [pin]
+        seed.spaces[0].selectedTabID = pin.id
+        let app = launch(seed)
+
+        let close = app.webViews.buttons["Close from the website"]
+        XCTAssertTrue(close.waitForExistence(timeout: 30))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(app.alerts["Reset Pin?"].exists)
+
+        showSidebar(app)
+        let row = app.buttons["Site Closing Pin"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertFalse(row.isSelected)
+        row.press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["Close Pinned Tab"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testPinnedAddressEditorValidatesCancelsAndPersistsWithoutNavigating() throws {
         var seed = Workspace()
         let pin = AvenTab(url: try XCTUnwrap(URL(string: "about:blank")), title: "Bookmark Pin", pinned: true)
