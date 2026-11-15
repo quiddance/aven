@@ -1,5 +1,6 @@
 #if os(iOS)
     import AvenCore
+    import Combine
     import UIKit
     import WebKit
 
@@ -8,10 +9,24 @@
         private weak var commandOwner: AnyObject?
         private var shortcuts: [MobileBrowserShortcut] = []
         private var browserCommand: ((BrowserCommand) -> Void)?
+        private var findEditor: FindEditor?
+        private static let findEditorWorld = WKContentWorld.world(name: "Aven.FindEditor")
+
+        private final class FindEditor {
+            let token = UUID().uuidString
+            weak var field: UISearchTextField?
+            weak var window: UIWindow?
+            var observations: AnyCancellable?
+            var presented = false
+            var restoring = false
+        }
 
         package func bindBrowserCommands(
             to owner: AnyObject, shortcuts: [MobileBrowserShortcut], handler: @escaping (BrowserCommand) -> Void
         ) {
+            if commandOwner !== owner || !shortcuts.contains(where: { $0.command == .find }) {
+                cancelFindEditor()
+            }
             commandOwner = owner
             self.shortcuts = shortcuts
             browserCommand = handler
@@ -19,9 +34,143 @@
 
         package func unbindBrowserCommands(from owner: AnyObject) {
             guard commandOwner === owner else { return }
+            cancelFindEditor()
             commandOwner = nil
             shortcuts = []
             browserCommand = nil
+        }
+
+        override public func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let editor = findEditor, editor.window !== window { cancelFindEditor() }
+        }
+
+        private var hasActiveWindow: Bool {
+            window?.isKeyWindow == true && window?.windowScene?.activationState == .foregroundActive
+        }
+
+        package func presentFindNavigator(whileCurrent stillCurrent: @escaping @MainActor () -> Bool) {
+            guard let findInteraction, !findInteraction.isFindNavigatorVisible else { return }
+            cancelFindEditor()
+            guard traitCollection.userInterfaceIdiom == .pad, hasActiveWindow, let scene = window?.windowScene
+            else {
+                findInteraction.presentFindNavigator(showingReplace: false)
+                return
+            }
+
+            let editor = FindEditor()
+            editor.window = window
+            findEditor = editor
+            let center = NotificationCenter.default
+            editor.observations = center.publisher(for: UITextField.textDidBeginEditingNotification)
+                .merge(
+                    with: center.publisher(for: UITextField.textDidEndEditingNotification),
+                    center.publisher(for: UIScene.willDeactivateNotification, object: scene)
+                )
+                .sink { [weak self, weak findInteraction, weak editor] notification in
+                    MainActor.assumeIsolated {
+                        guard let self, let findInteraction, let editor, self.findEditor === editor else { return }
+                        if notification.name == UIScene.willDeactivateNotification {
+                            self.cancelFindEditor()
+                            return
+                        }
+                        if notification.name == UITextField.textDidBeginEditingNotification {
+                            guard editor.presented, !editor.restoring, findInteraction.isFindNavigatorVisible,
+                                editor.window === self.window, stillCurrent(),
+                                let field = notification.object as? UISearchTextField, field.isFirstResponder
+                            else { return }
+                            if editor.field == nil {
+                                editor.field = field
+                            } else if editor.field !== field {
+                                self.cancelFindEditor()
+                            }
+                            return
+                        }
+                        guard !editor.restoring, let field = notification.object as? UISearchTextField,
+                            field === editor.field
+                        else { return }
+                        guard !findInteraction.isFindNavigatorVisible, editor.window === self.window,
+                            self.hasActiveWindow, stillCurrent()
+                        else {
+                            self.cancelFindEditor()
+                            return
+                        }
+                        editor.restoring = true
+                        self.restoreFindEditor(editor)
+                    }
+                }
+            let present: @MainActor (Bool) -> Void = { [weak self, weak findInteraction, weak editor] prepared in
+                guard let self, let findInteraction, let editor, findEditor === editor, !editor.presented else {
+                    return
+                }
+                guard editor.window === window, hasActiveWindow, stillCurrent() else {
+                    cancelFindEditor()
+                    return
+                }
+                editor.presented = true
+                if !prepared { cancelFindEditor() }
+                findInteraction.presentFindNavigator(showingReplace: false)
+            }
+
+            // Wait briefly for the web process to record the active editor before UIKit moves keyboard focus.
+            callAsyncJavaScript(
+                """
+                const field = document.activeElement;
+                if (!document.hasFocus() ||
+                    !(field instanceof HTMLTextAreaElement ||
+                      (field instanceof HTMLInputElement && ["text", "search", "tel", "url"].includes(field.type))) ||
+                    field.readOnly || field.disabled)
+                    return false;
+
+                globalThis.avenFindEditor?.cleanup();
+                const events = new AbortController();
+                const cleanup = () => {
+                    events.abort();
+                    observer.disconnect();
+                    if (globalThis.avenFindEditor?.token === token) delete globalThis.avenFindEditor;
+                };
+                const observer = new MutationObserver(cleanup);
+                observer.observe(field, {attributes: true});
+                if (field.parentNode) observer.observe(field.parentNode, {childList: true});
+                const options = {capture: true, signal: events.signal};
+                document.addEventListener("focusin", event => { if (event.target !== field) cleanup(); }, options);
+                for (const name of ["pointerdown", "beforeinput", "compositionstart", "pagehide"]) {
+                    document.addEventListener(name, cleanup, options);
+                }
+                globalThis.avenFindEditor = {token, field: new WeakRef(field), cleanup};
+                return true;
+                """, arguments: ["token": editor.token], in: nil, in: Self.findEditorWorld
+            ) { result in
+                present((try? result.get()) as? Bool == true)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) {
+                present(false)
+            }
+        }
+
+        package func cancelFindEditor() {
+            guard let editor = findEditor else { return }
+            findEditor = nil
+            callAsyncJavaScript(
+                "if (globalThis.avenFindEditor?.token === token) globalThis.avenFindEditor.cleanup();",
+                arguments: ["token": editor.token], in: nil, in: Self.findEditorWorld, completionHandler: nil)
+        }
+
+        private func restoreFindEditor(_ editor: FindEditor) {
+            callAsyncJavaScript(
+                """
+                const saved = globalThis.avenFindEditor;
+                if (saved?.token !== token) return false;
+                const field = saved.field.deref();
+                saved.cleanup();
+                if (document.visibilityState === "visible" && field?.isConnected &&
+                    field === document.activeElement && !field.readOnly && !field.disabled)
+                    field.focus({preventScroll: true});
+                """, arguments: ["token": editor.token], in: nil, in: Self.findEditorWorld
+            ) { [weak self, weak editor] _ in
+                guard let editor, self?.findEditor === editor else { return }
+                self?.findEditor = nil
+            }
         }
 
         override public var keyCommands: [UIKeyCommand]? {

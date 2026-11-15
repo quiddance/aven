@@ -46,11 +46,23 @@ package struct ScrollChromePolicy {
     import SwiftUI
     import WebKit
 
+    struct WebInspectionIndicator: View {
+        var body: some View {
+            Image(systemName: "chevron.left.forwardslash.chevron.right")
+                .resizable().scaledToFit()
+                .frame(width: 10, height: 10)
+                .foregroundStyle(.primary)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
+    }
+
     struct CompactBottomChrome<Controls: View>: View {
         @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
         let expanded: Bool
         let host: String?
         let insecure: Bool
+        let webInspectionActive: Bool
         let expand: () -> Void
         @ViewBuilder let controls: () -> Controls
 
@@ -79,13 +91,16 @@ package struct ScrollChromePolicy {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 5)
                         .background { toolbarMaterial.clipShape(Capsule()) }
+                        .overlay(alignment: .trailing) {
+                            if webInspectionActive { WebInspectionIndicator().padding(.trailing, 3) }
+                        }
                         .padding(.horizontal, 6)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Show Browser Controls")
-                    .accessibilityValue(Text(verbatim: host))
+                    .accessibilityValue(webInspectionActive ? Text("\(host), Web Inspection On") : Text(verbatim: host))
                     .accessibilityHint(insecure ? "Connection is not secure" : "")
                     .accessibilityIdentifier("collapsed-browser-address")
                 }

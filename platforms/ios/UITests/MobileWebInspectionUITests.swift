@@ -3,6 +3,58 @@ import XCTest
 
 final class MobileWebInspectionUITests: XCTestCase {
     @MainActor
+    func testInspectionStatusInExpandedAndCollapsedBrowserChrome() throws {
+        let app = try launch(fixture("scroll-chrome.html?feature=fixture"))
+        waitForPage("Scroll fixture", in: app)
+        let actions = app.buttons["Page Actions"]
+        let address = app.buttons["browser-address"]
+        let badge = app.buttons["collapsed-browser-address"]
+        let page = app.webViews.firstMatch
+        let actionsFrame = actions.frame
+        let compact = address.frame.midY > app.frame.midY
+        var badgeFrame: CGRect?
+        captureStatus(actions, name: "Page Actions before inspection")
+        if compact {
+            page.swipeUp()
+            XCTAssertTrue(badge.waitForExistence(timeout: 5))
+            XCTAssertEqual(badge.value as? String, "127.0.0.1")
+            badgeFrame = badge.frame
+            captureStatus(badge, name: "Collapsed hostname before inspection")
+            tap(badge)
+            XCTAssertTrue(address.waitForExistence(timeout: 5))
+        }
+
+        approveInspection(in: app)
+        XCTAssertEqual(actions.frame, actionsFrame)
+        captureStatus(actions, name: "Page Actions with inspection on")
+        page.swipeUp()
+        if let badgeFrame {
+            XCTAssertTrue(badge.waitForExistence(timeout: 5))
+            XCTAssertEqual(badge.value as? String, "127.0.0.1, Web Inspection On")
+            XCTAssertEqual(badge.frame, badgeFrame)
+            XCTAssertFalse(actions.exists)
+            captureStatus(badge, name: "Collapsed hostname with inspection on")
+            tap(badge)
+            XCTAssertTrue(address.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.textFields["address-input"].exists)
+        } else {
+            XCTAssertFalse(badge.exists)
+        }
+        assertInspection(true, in: app)
+        action("Stop Web Inspection", in: app)
+        assertInspection(false, in: app)
+        XCTAssertEqual(actions.frame, actionsFrame)
+        captureStatus(actions, name: "Page Actions after stopping inspection")
+        if let badgeFrame {
+            page.swipeUp()
+            XCTAssertTrue(badge.waitForExistence(timeout: 5))
+            XCTAssertEqual(badge.value as? String, "127.0.0.1")
+            XCTAssertEqual(badge.frame, badgeFrame)
+            captureStatus(badge, name: "Collapsed hostname after stopping inspection")
+        }
+    }
+
+    @MainActor
     func testFreshWorkspaceRemainsUninspectableUntilExplicitApproval() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -241,5 +293,13 @@ final class MobileWebInspectionUITests: XCTestCase {
         XCTAssertTrue(element.waitForExistence(timeout: 5), element.debugDescription)
         XCTAssertTrue(element.isHittable, element.debugDescription)
         element.tap()
+    }
+
+    @MainActor
+    private func captureStatus(_ element: XCUIElement, name: String) {
+        let screenshot = XCTAttachment(screenshot: element.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
     }
 }

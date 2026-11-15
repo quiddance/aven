@@ -158,6 +158,7 @@
         private var pageInsecure: Bool {
             store.selectedPage?.connection.insecure ?? (store.selectedTab?.url.scheme?.lowercased() == "http")
         }
+        private var webInspectionActive: Bool { store.selectedPage?.view.isInspectable == true }
 
         private var pageEdges: Edge.Set {
             guard showDock else { return .all }
@@ -457,6 +458,12 @@
                 .onChange(of: store.space.id) { _, _ in setBottomChrome(true) }
                 .onChange(of: store.space.selectedTabID) { _, _ in setBottomChrome(true) }
                 .onChange(of: store.selectedTab?.url) { _, _ in setBottomChrome(true) }
+                .onChange(of: showsPresentation || privateIncomingPrompt != nil) { _, showing in
+                    if showing { (store.selectedPage?.view as? WebKitBrowserView)?.cancelFindEditor() }
+                }
+                .onChange(of: store.selectedPage?.pageActionRevision) { _, _ in
+                    (store.selectedPage?.view as? WebKitBrowserView)?.cancelFindEditor()
+                }
                 .onChange(of: showsPresentation) { _, showing in
                     if showing { setBottomChrome(true) }
                 }
@@ -551,6 +558,7 @@
                     if isCompact {
                         CompactBottomChrome(
                             expanded: bottomChromeExpanded, host: pageHost, insecure: pageInsecure,
+                            webInspectionActive: webInspectionActive,
                             expand: { setBottomChrome(true) }
                         ) {
                             toolbar
@@ -706,9 +714,14 @@
             } label: {
                 Image(systemName: "ellipsis.circle").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .frame(width: 44, height: 44)
+                    .overlay(alignment: .topTrailing) {
+                        if webInspectionActive {
+                            WebInspectionIndicator().padding(.top, 4).padding(.trailing, 3)
+                        }
+                    }
             }
             .accessibilityLabel("Page Actions")
-            .accessibilityValue(store.selectedPage?.view.isInspectable == true ? "Web Inspection On" : "")
+            .accessibilityValue(webInspectionActive ? "Web Inspection On" : "")
         }
 
         @ViewBuilder private var glanceActions: some View {
@@ -893,7 +906,7 @@
             case .findNext, .findPrevious:
                 guard let find = store.selectedPage?.view.findInteraction else { return }
                 if !find.isFindNavigatorVisible {
-                    find.presentFindNavigator(showingReplace: false)
+                    findInSelectedPage()
                 } else if let search = find.activeFindSession, search.resultCount > 0 {
                     if command == .findNext { find.findNext() } else { find.findPrevious() }
                 }
@@ -939,7 +952,12 @@
         }
 
         private func findInSelectedPage() {
-            store.selectedPage?.view.findInteraction?.presentFindNavigator(showingReplace: false)
+            guard let page = store.selectedPage, let view = page.view as? WebKitBrowserView else { return }
+            let revision = page.pageActionRevision
+            view.presentFindNavigator(whileCurrent: { [weak store, weak page] in
+                guard let store, let page else { return false }
+                return store.selectedPage === page && page.pageActionRevision == revision
+            })
         }
 
         private var sidebar: some View {

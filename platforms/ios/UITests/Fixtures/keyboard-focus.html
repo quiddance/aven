@@ -25,6 +25,30 @@
   note.addEventListener("blur", () => focus.textContent = "Page input idle");
   next.addEventListener("focus", () => focus.textContent = "Second input focused");
   next.addEventListener("blur", () => focus.textContent = "Page input idle");
+  const race = new URLSearchParams(location.search).get("during-find");
+  if (race) {
+    note.addEventListener("blur", () => setTimeout(() => {
+      const marker = document.createElement("p");
+      if (race === "replace") {
+        const replacement = document.createElement("input");
+        replacement.id = note.id;
+        note.replaceWith(replacement);
+        marker.textContent = "Site replaced first field";
+      } else if (race === "move") {
+        next.focus();
+        marker.textContent = document.activeElement === next ? "Site focused second field" : "Site could not focus second";
+      } else if (race === "dismiss") {
+        const heading = document.querySelector("h1");
+        heading.tabIndex = -1;
+        heading.focus();
+        marker.textContent = "Site dismissed editing";
+      } else if (race === "navigate") {
+        location.replace("/second.html");
+        return;
+      }
+      document.body.append(marker);
+    }, race === "navigate" ? 5500 : 1600), {once: true});
+  }
   document.addEventListener("compositionend", event => {
     composition.textContent = "Composed “" + event.data + "”";
   });
