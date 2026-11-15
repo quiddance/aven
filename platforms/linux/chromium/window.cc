@@ -23,11 +23,17 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h"
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/aura/client/capture_client.h"
@@ -67,9 +73,11 @@
 #include "ui/views/animation/ink_drop_host.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
+#include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/button/menu_button.h"
 #include "ui/views/controls/combobox/combobox.h"
+#include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/scroll_view.h"
@@ -98,6 +106,8 @@ constexpr int kTitleHeight = 40;
 constexpr int kTitleButtonWidth = 28;
 constexpr int kTitleLogoWidth = 44;
 constexpr int kTitleResizeInset = 5;
+constexpr int kPageActionsWidth = 304;
+constexpr int kPageActionsInset = 14;
 constexpr int kSidebarRevealEdge = 8;
 constexpr auto kSidebarRevealDelay = base::Milliseconds(100);
 constexpr auto kSidebarHideDelay = base::Milliseconds(220);
@@ -143,6 +153,24 @@ ui::ImageModel MenuMark(SkColor color) {
     const int y = size / 2 - 2 + std::min(x, 6 - x);
     paint(size + 2 + x, y, 224);
     paint(size + 2 + x, y + 1, 112);
+  }
+  bitmap.setImmutable();
+  return ui::ImageModel::FromImageSkia(
+      gfx::ImageSkia::CreateFrom1xBitmap(bitmap));
+}
+
+ui::ImageModel PageActionsIcon(SkColor color) {
+  constexpr int size = 16;
+  constexpr std::array thumbs = {5, 10, 4};
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(size, size);
+  bitmap.eraseColor(SK_ColorTRANSPARENT);
+  const auto pixel = SkPreMultiplyColor(color);
+  for (int line = 0; line < static_cast<int>(thumbs.size()); ++line) {
+    const int y = 3 + 4 * line;
+    std::fill_n(bitmap.getAddr32(2, y), 12, pixel);
+    for (int offset : {-1, 1})
+      std::fill_n(bitmap.getAddr32(thumbs[line] - 1, y + offset), 3, pixel);
   }
   bitmap.setImmutable();
   return ui::ImageModel::FromImageSkia(
@@ -386,7 +414,8 @@ END_METADATA
 
 class Surface final : public views::View,
                       public views::TextfieldController,
-                      public ui::SimpleMenuModel::Delegate {
+                      public ui::SimpleMenuModel::Delegate,
+                      private content::WebContentsObserver {
   METADATA_HEADER(Surface, views::View)
 
  public:
@@ -398,6 +427,8 @@ class Surface final : public views::View,
   void FocusEmptyPage();
   bool IsCommandBarOpen() const { return command_open_; }
   void OpenCommandBar(bool new_tab);
+  void DismissPageActions(bool restore_focus);
+  void RestoreInspectorFocus();
   bool CloseSpaceEditor(bool restore_focus);
   void AbandonSpaceEditor(bool restore_focus);
   bool ShowFind(bool focus);
@@ -437,7 +468,23 @@ class Surface final : public views::View,
                        const std::string& folder_id);
   void OnPaneFocused(views::WebView* view);
   void ConfirmPaneFocus(base::WeakPtr<content::WebContents> page);
-  bool HasModalOverlay() const { return command_open_ || space_editor_; }
+  bool HasModalOverlay() const {
+    return command_open_ || space_editor_ || page_action_target_;
+  }
+  struct PageActionTarget {
+    base::WeakPtr<content::WebContents> page;
+    content::WeakDocumentPtr document;
+    int entry_id;
+    std::u16string origin;
+  };
+  std::optional<PageActionTarget> CurrentPageActionTarget() const;
+  bool MatchesPageActionTarget(const PageActionTarget& target) const;
+  void OpenPageActions();
+  void OpenInspector();
+  void DidStartNavigation(content::NavigationHandle* handle) override;
+  void PrimaryPageChanged(content::Page& page) override;
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override;
+  void WebContentsDestroyed() override;
   void BlockPageEvents();
   void SetBrowsingModal(bool modal);
   void RestoreBrowsingFocus();
@@ -489,6 +536,7 @@ class Surface final : public views::View,
   raw_ptr<views::MdTextButton> close_;
   raw_ptr<views::MdTextButton> toggle_sidebar_;
   raw_ptr<views::MdTextButton> address_;
+  raw_ptr<views::ImageButton> page_actions_button_;
   raw_ptr<views::MdTextButton> back_;
   raw_ptr<views::MdTextButton> forward_;
   raw_ptr<views::MdTextButton> reload_;
@@ -519,6 +567,12 @@ class Surface final : public views::View,
   raw_ptr<views::MdTextButton> find_previous_;
   raw_ptr<views::MdTextButton> find_next_;
   raw_ptr<Scrim> scrim_;
+  raw_ptr<Scrim> page_actions_scrim_;
+  raw_ptr<views::View> page_actions_panel_;
+  raw_ptr<views::Label> page_actions_origin_;
+  raw_ptr<views::MdTextButton> inspector_button_;
+  std::optional<PageActionTarget> page_action_target_;
+  std::optional<PageActionTarget> inspector_target_;
   raw_ptr<Scrim> space_editor_scrim_;
   raw_ptr<SpaceEditor> space_editor_ = nullptr;
   std::optional<SpaceEditorDraft> space_editor_draft_;
@@ -650,11 +704,17 @@ class LinuxWindow final : public Desktop,
     return true;
   }
 
+  bool IsPageAwaitingClose(content::WebContents* page) const {
+    return IsPendingWindowCloseCheck(page) || IsPendingTabCloseCheck(page);
+  }
+
  private:
   class Delegate final : public views::WidgetDelegate {
    public:
     explicit Delegate(LinuxWindow& window) : window_(window) {}
     bool OnCloseRequested(views::Widget::ClosedReason) override {
+      if (window_->surface_)
+        window_->surface_->DismissPageActions(false);
       if ((window_->surface_ && !window_->surface_->CloseSpaceEditor(false)) ||
           !window_->RequestClose()) {
         return false;
@@ -744,6 +804,8 @@ class LinuxWindow final : public Desktop,
   }
 
   bool PrepareSpaceSwitch() override {
+    if (surface_)
+      surface_->DismissPageActions(false);
     return !surface_ || surface_->CloseSpaceEditor(true);
   }
 
@@ -778,7 +840,12 @@ class LinuxWindow final : public Desktop,
   }
 
   void OnWidgetActivationChanged(views::Widget*, bool active) override {
-    if (surface_ && !active) {
+    if (!surface_)
+      return;
+    if (active) {
+      surface_->RestoreInspectorFocus();
+    } else {
+      surface_->DismissPageActions(false);
       surface_->CloseSpaceEditor(false);
       surface_->CancelSidebarDrag();
       surface_->ResetSidebarReveal();
@@ -894,6 +961,25 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   address_->SetBackground(views::CreateRoundedRectBackground(
       ui::kColorSysSurfaceVariant, appearance::kAddressCornerRadius));
   address_->SetTooltipText(u"Open Location (Ctrl+L)");
+  page_actions_button_ = toolbar_->AddChildView(
+      std::make_unique<views::ImageButton>(base::BindRepeating(
+          &Surface::OpenPageActions, base::Unretained(this))));
+  page_actions_button_->SetImageHorizontalAlignment(
+      views::ImageButton::ALIGN_CENTER);
+  page_actions_button_->SetImageVerticalAlignment(
+      views::ImageButton::ALIGN_MIDDLE);
+  page_actions_button_->SetFocusBehavior(FocusBehavior::ALWAYS);
+  page_actions_button_->GetViewAccessibility().SetName(u"Page Actions");
+  page_actions_button_->GetViewAccessibility().SetHasPopup(
+      ax::mojom::HasPopup::kDialog);
+  page_actions_button_->GetViewAccessibility().SetIsCollapsed();
+  page_actions_button_->SetTooltipText(u"Page Actions");
+  views::InstallRoundRectHighlightPathGenerator(page_actions_button_,
+                                                gfx::Insets(), 8);
+  views::InkDrop::Get(page_actions_button_)
+      ->SetMode(views::InkDropHost::InkDropMode::ON);
+  views::InkDrop::Get(page_actions_button_)
+      ->SetBaseColor(ui::kColorSysOnSurfaceSubtle);
   minimize_ =
       button(toolbar_, u"−",
              base::BindRepeating(
@@ -1043,6 +1129,41 @@ Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
   // Keep these layered siblings above browsing_'s embedded Aura WebView.
   scrim_ = AddChildView(std::make_unique<Scrim>(
       base::BindRepeating(&Surface::Dismiss, base::Unretained(this))));
+  page_actions_scrim_ = AddChildView(
+      std::make_unique<Scrim>(base::BindRepeating(&Surface::DismissPageActions,
+                                                  base::Unretained(this), true),
+                              /*opacity=*/0));
+  page_actions_scrim_->SetVisible(false);
+  page_actions_panel_ = AddChildView(std::make_unique<views::View>());
+  page_actions_panel_->SetPaintToLayer();
+  page_actions_panel_->layer()->SetFillsBoundsOpaquely(false);
+  page_actions_panel_->SetBackground(views::CreateRoundedRectBackground(
+      ui::kColorSysSurface, appearance::kPageCornerRadius));
+  page_actions_panel_->SetBorder(views::CreateRoundedRectBorder(
+      1, appearance::kPageCornerRadius, ui::kColorSysNeutralOutline));
+  page_actions_panel_->GetViewAccessibility().SetRole(ax::mojom::Role::kDialog);
+  page_actions_panel_->GetViewAccessibility().SetName(u"Page Actions");
+  page_actions_panel_->SetFocusBehavior(FocusBehavior::ALWAYS);
+  auto* page_actions_layout =
+      page_actions_panel_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+          views::BoxLayout::Orientation::kVertical,
+          gfx::Insets(kPageActionsInset), 6));
+  page_actions_layout->set_cross_axis_alignment(
+      views::BoxLayout::CrossAxisAlignment::kStretch);
+  page_actions_origin_ =
+      page_actions_panel_->AddChildView(std::make_unique<views::Label>());
+  page_actions_origin_->SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
+  page_actions_origin_->SetSubpixelRenderingEnabled(false);
+  page_actions_origin_->SetAutoColorReadabilityEnabled(false);
+  page_actions_origin_->SetEnabledColor(ui::kColorSysOnSurface);
+  page_actions_origin_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  page_actions_origin_->SetElideBehavior(gfx::ELIDE_MIDDLE);
+  inspector_button_ = button(
+      page_actions_panel_, u"Developer Tools",
+      base::BindRepeating(&Surface::OpenInspector, base::Unretained(this)));
+  inspector_button_->SetTextSubpixelRenderingEnabled(false);
+  inspector_button_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  page_actions_panel_->SetVisible(false);
   space_editor_scrim_ = AddChildView(std::make_unique<Scrim>(
       base::BindRepeating(
           [](Surface* surface) { surface->CloseSpaceEditor(true); },
@@ -1140,6 +1261,16 @@ void Surface::OnThemeChanged() {
     app_menu_->SetImageModel(
         views::Button::STATE_NORMAL,
         MenuMark(colors->GetColor(ui::kColorSysOnSurface)));
+    page_actions_button_->SetImageModel(
+        views::Button::STATE_NORMAL,
+        PageActionsIcon(colors->GetColor(ui::kColorSysOnSurface)));
+    page_actions_button_->SetImageModel(
+        views::Button::STATE_DISABLED,
+        PageActionsIcon(colors->GetColor(ui::kColorSysStateDisabled)));
+    SetSidebarForeground(inspector_button_, ui::kColorSysOnSurface);
+    inspector_button_->SetBgColorOverrideDeprecated(
+        KeepNativeBackdrop(this) ? std::nullopt
+                                 : std::optional(SK_ColorTRANSPARENT));
     UpdateSidebarPaint(/*theme_changed=*/true);
   }
 }
@@ -1367,10 +1498,19 @@ void Surface::ConfirmPaneFocus(base::WeakPtr<content::WebContents> page) {
 
 void Surface::Update() {
   auto* active = window_->active();
+  if (page_action_target_ && page_action_target_->page.get() != active)
+    DismissPageActions(false);
+  if (inspector_target_ && inspector_target_->page.get() != active) {
+    inspector_target_.reset();
+    Observe(nullptr);
+  }
   bool complete_split_projection = false;
   const auto groups = window_->GetSplitGroups(&complete_split_projection);
   const auto split = std::ranges::find(groups, active, &SplitGroup::selected);
   UpdatePanes(active && split != groups.end() ? &*split : nullptr);
+  if (page_action_target_ && !MatchesPageActionTarget(*page_action_target_))
+    DismissPageActions(false);
+  page_actions_button_->SetEnabled(CurrentPageActionTarget().has_value());
   empty_->SetVisible(!active);
   const GURL url = active ? active->GetVisibleURL() : GURL();
   address_->SetText(url.has_host() ? base::UTF8ToUTF16(url.host())
@@ -1807,7 +1947,7 @@ void Surface::LayoutTitleBar(int width, int left_sidebar_width) {
   constexpr int y = (kTitleHeight - kTitleButtonWidth) / 2;
   const int edge_inset = std::min(inset, width / 2);
   const int button_width =
-      std::min(kTitleButtonWidth, (width - 2 * edge_inset) / 9);
+      std::min(kTitleButtonWidth, (width - 2 * edge_inset) / 10);
   const int logo_width = std::min(kTitleLogoWidth, 2 * button_width);
   const int navigation_width = 3 * button_width;
   const int caption = width - navigation_width - edge_inset;
@@ -1816,11 +1956,17 @@ void Surface::LayoutTitleBar(int width, int left_sidebar_width) {
   const int gutter = std::min(gap, remaining / 3);
   const int navigation =
       std::clamp(left_sidebar_width + edge_inset, left_end + gutter,
-                 std::max(left_end + gutter, caption - navigation_width - 144));
+                 std::max(left_end + gutter,
+                          caption - navigation_width - button_width - 144));
   const int address_start = navigation + navigation_width + gutter;
   const int available = std::max(0, caption - gutter - address_start);
-  const int address_width = std::min(available, 440);
-  const int address_x = address_start + (available - address_width) / 2;
+  const int actions_width = std::min(button_width, available);
+  const int actions_gap = std::min(4, available - actions_width);
+  const int address_width =
+      std::min(available - actions_width - actions_gap, 440);
+  const int address_x =
+      address_start +
+      (available - address_width - actions_width - actions_gap) / 2;
   app_menu_->SetBounds(edge_inset, y, logo_width, kTitleButtonWidth);
   toggle_sidebar_->SetBounds(edge_inset + logo_width, y, button_width,
                              kTitleButtonWidth);
@@ -1832,6 +1978,8 @@ void Surface::LayoutTitleBar(int width, int left_sidebar_width) {
   address_->SetBounds(address_x,
                       (kTitleHeight - appearance::kAddressHeight) / 2,
                       address_width, appearance::kAddressHeight);
+  page_actions_button_->SetBounds(address_x + address_width + actions_gap, y,
+                                  actions_width, kTitleButtonWidth);
   minimize_->SetBounds(caption, y, button_width, kTitleButtonWidth);
   maximize_->SetBounds(caption + button_width, y, button_width,
                        kTitleButtonWidth);
@@ -1924,6 +2072,18 @@ void Surface::Layout(PassKey) {
                        pane_bounds.y() + kFindInset, find_width, kFindHeight);
 
   scrim_->SetBoundsRect(bounds);
+  page_actions_scrim_->SetBoundsRect(bounds);
+  if (page_action_target_) {
+    constexpr int panel_margin = 8;
+    const int panel_width =
+        std::clamp(width() - 2 * panel_margin, 0, kPageActionsWidth);
+    const int panel_x = std::clamp(
+        page_actions_button_->bounds().right() - panel_width, panel_margin,
+        std::max(panel_margin, width() - panel_width - panel_margin));
+    page_actions_panel_->SetBounds(
+        panel_x, kTitleHeight + 4, panel_width,
+        page_actions_panel_->GetHeightForWidth(panel_width));
+  }
   space_editor_scrim_->SetBoundsRect(bounds);
   if (space_editor_) {
     const int width = std::clamp(bounds.width() - 2 * kSpaceEditorMinSideInset,
@@ -2088,6 +2248,7 @@ bool Surface::HandlePlatformShortcut(int key, bool shift) {
 }
 
 void Surface::OpenSpaceEditor() {
+  DismissPageActions(false);
   if (HasModalOverlay() || !GetWidget()->IsActive())
     return;
   auto draft = window_->GetActiveSpaceEdit();
@@ -2177,6 +2338,7 @@ void Surface::AbandonSpaceEditor(bool restore_focus) {
 void Surface::OpenCommandBar(bool new_tab) {
   if (space_editor_)
     return;
+  DismissPageActions(false);
   CancelSidebarDrag();
   ResetSidebarReveal();
   if (command_open_ && new_tab_ == new_tab) {
@@ -2237,6 +2399,152 @@ void Surface::SetBrowsingModal(bool modal) {
   browsing_->GetViewAccessibility().SetIsLeaf(modal);
   browsing_->SetEnabled(!modal);
   browsing_->SetCanProcessEventsWithinSubtree(!modal);
+}
+
+std::optional<Surface::PageActionTarget> Surface::CurrentPageActionTarget()
+    const {
+  auto* page = window_->active();
+  if (!page || !page_ || page_->web_contents() != page || !page_->IsDrawn() ||
+      page->IsLoading() || page->IsCrashed() ||
+      !page->IsDocumentOnLoadCompletedInPrimaryMainFrame() ||
+      page->GetController().GetPendingEntry() ||
+      Profile::FromBrowserContext(page->GetBrowserContext())
+          ->IsOffTheRecord() ||
+      window_->IsPageAwaitingClose(page)) {
+    return std::nullopt;
+  }
+  auto* entry = page->GetController().GetLastCommittedEntry();
+  auto* frame = page->GetPrimaryMainFrame();
+  if (!entry || !frame || !frame->IsRenderFrameLive() ||
+      frame->IsErrorDocument() || !entry->GetURL().SchemeIsHTTPOrHTTPS() ||
+      entry->GetURL() != frame->GetLastCommittedURL() ||
+      entry != page->GetController().GetVisibleEntry() ||
+      frame->GetLastCommittedOrigin().opaque()) {
+    return std::nullopt;
+  }
+  return PageActionTarget{
+      page->GetWeakPtr(), frame->GetWeakDocumentPtr(), entry->GetUniqueID(),
+      base::UTF8ToUTF16(frame->GetLastCommittedOrigin().Serialize())};
+}
+
+bool Surface::MatchesPageActionTarget(const PageActionTarget& target) const {
+  const auto current = CurrentPageActionTarget();
+  return current && current->page.get() == target.page.get() &&
+         current->entry_id == target.entry_id &&
+         current->origin == target.origin &&
+         current->document.AsRenderFrameHostIfValid() ==
+             target.document.AsRenderFrameHostIfValid();
+}
+
+void Surface::OpenPageActions() {
+  if (HasModalOverlay() || !GetWidget()->IsActive() ||
+      (app_menu_runner_ && app_menu_runner_->IsRunning())) {
+    return;
+  }
+  auto target = CurrentPageActionTarget();
+  if (!target)
+    return;
+  CancelSidebarDrag();
+  ResetSidebarReveal();
+  window_->DismissFind(false);
+  inspector_target_.reset();
+  Observe(target->page.get());
+  page_action_target_ = std::move(target);
+  page_actions_origin_->SetText(page_action_target_->origin);
+  page_actions_origin_->SetCustomTooltipText(page_action_target_->origin);
+  auto* page = page_action_target_->page.get();
+  inspector_button_->SetEnabled(DevToolsWindow::AllowDevToolsFor(
+      Profile::FromBrowserContext(page->GetBrowserContext()), page));
+  page_actions_button_->GetViewAccessibility().SetIsExpanded();
+  SetBrowsingModal(true);
+  page_actions_scrim_->SetVisible(true);
+  page_actions_panel_->SetVisible(true);
+  InvalidateLayout();
+  if (inspector_button_->GetEnabled())
+    inspector_button_->RequestFocus();
+  else
+    page_actions_panel_->RequestFocus();
+}
+
+void Surface::DismissPageActions(bool restore_focus) {
+  if (!page_action_target_)
+    return;
+  Observe(nullptr);
+  page_action_target_.reset();
+  if (auto* focus = GetFocusManager();
+      focus && page_actions_panel_->Contains(focus->GetFocusedView())) {
+    focus->ClearFocus();
+  }
+  page_actions_panel_->SetVisible(false);
+  page_actions_scrim_->SetVisible(false);
+  page_actions_button_->GetViewAccessibility().SetIsCollapsed();
+  SetBrowsingModal(false);
+  if (restore_focus)
+    RestoreBrowsingFocus();
+}
+
+void Surface::OpenInspector() {
+  if (!page_action_target_ || !MatchesPageActionTarget(*page_action_target_)) {
+    DismissPageActions(false);
+    return;
+  }
+  auto* page = page_action_target_->page.get();
+  if (!DevToolsWindow::AllowDevToolsFor(
+          Profile::FromBrowserContext(page->GetBrowserContext()), page)) {
+    return;
+  }
+  auto target = std::move(*page_action_target_);
+  DismissPageActions(false);
+  if (!MatchesPageActionTarget(target))
+    return;
+  window_->Run(Command::kDevTools);
+  auto* tools =
+      DevToolsWindow::GetInstanceForInspectedWebContents(target.page.get());
+  if (auto* frontend =
+          tools ? tools->GetDevToolsWebContents().get() : nullptr) {
+    inspector_target_ = std::move(target);
+    Observe(frontend);
+  } else if (GetWidget()->IsActive() && MatchesPageActionTarget(target)) {
+    RestoreBrowsingFocus();
+  }
+}
+
+void Surface::DidStartNavigation(content::NavigationHandle* handle) {
+  if (page_action_target_ && handle->IsInPrimaryMainFrame()) {
+    DismissPageActions(false);
+    page_actions_button_->SetEnabled(false);
+  }
+}
+
+void Surface::PrimaryPageChanged(content::Page&) {
+  DismissPageActions(false);
+}
+
+void Surface::PrimaryMainFrameRenderProcessGone(base::TerminationStatus) {
+  if (page_action_target_) {
+    DismissPageActions(false);
+    page_actions_button_->SetEnabled(false);
+  }
+}
+
+void Surface::WebContentsDestroyed() {
+  if (page_action_target_) {
+    DismissPageActions(false);
+    page_actions_button_->SetEnabled(false);
+  } else if (inspector_target_) {
+    Observe(nullptr);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&Surface::RestoreInspectorFocus,
+                                  weak_factory_.GetWeakPtr()));
+  }
+}
+
+void Surface::RestoreInspectorFocus() {
+  if (!inspector_target_ || web_contents() || !GetWidget()->IsActive())
+    return;
+  auto target = std::exchange(inspector_target_, std::nullopt);
+  if (!HasModalOverlay() && MatchesPageActionTarget(*target))
+    RestoreBrowsingFocus();
 }
 
 void Surface::RestoreBrowsingFocus() {
@@ -2314,6 +2622,7 @@ void Surface::HideCommandBarLayers() {
 bool Surface::ShowFind(bool focus) {
   if (space_editor_)
     return false;
+  DismissPageActions(false);
   if (command_open_)
     Dismiss();
   find_bar_->SetVisible(true);
@@ -2503,6 +2812,17 @@ void Surface::RefreshCommandRows() {
 }
 
 bool Surface::AcceleratorPressed(const ui::Accelerator& accelerator) {
+  if (page_action_target_) {
+    if (accelerator.key_code() == ui::VKEY_F12) {
+      OpenInspector();
+      return true;
+    }
+    DismissPageActions(true);
+    if (accelerator.key_code() == ui::VKEY_ESCAPE ||
+        accelerator.key_code() == ui::VKEY_W) {
+      return true;
+    }
+  }
   if (space_editor_) {
     if (accelerator.key_code() == ui::VKEY_ESCAPE) {
       if (space_editor_->IsComposingText())
