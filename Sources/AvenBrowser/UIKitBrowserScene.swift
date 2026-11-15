@@ -1487,6 +1487,7 @@
                             } : nil,
                         browserShortcuts: webShortcuts(for: page),
                         toolbarKeyboard: toolbarKeyboard(for: page),
+                        savedHistorySwipe: savedHistorySwipe(for: page),
                         browserCommand: { command in
                             guard store.selectedPage === page else { return }
                             performBrowserCommand(command)
@@ -1510,6 +1511,17 @@
             }
             .background(Color(uiColor: .systemBackground))
             .clipShape(.rect(cornerRadius: store.space.visibleTabIDs.count > 1 ? 10 : 0))
+        }
+
+        private func savedHistorySwipe(for page: WebKitPage) -> ((Bool) -> (() -> Void)?)? {
+            guard store.selectedPage === page, page.canUseRestoredNavigationTrail, !store.isPrivate,
+                scenePhase == .active, !showsPresentation,
+                privateIncomingPrompt == nil, toolbarFocus.selection == nil
+            else { return nil }
+            return { [weak store, weak page] forward in
+                guard let store, let page else { return nil }
+                return store.savedHistoryStep(from: page, forward: forward, byGesture: true)
+            }
         }
 
         private func toolbarKeyboard(for page: WebKitPage) -> WebKitBrowserView.ToolbarKeyboard? {
@@ -1714,6 +1726,7 @@
         let chromeVisibility: ((Bool) -> Void)?
         var browserShortcuts: [MobileBrowserShortcut] = []
         var toolbarKeyboard: WebKitBrowserView.ToolbarKeyboard? = nil
+        var savedHistorySwipe: ((Bool) -> (() -> Void)?)? = nil
         var browserCommand: ((BrowserCommand) -> Void)? = nil
         let select: () -> Void
 
@@ -1731,7 +1744,7 @@
             host.tearDown()
         }
 
-        final class PageHost: UIView {
+        final class PageHost: UIView, UIGestureRecognizerDelegate {
             // A snapshot can detach the view without ending its presentation.
             private final class Attachment {
                 weak var host: PageHost?
@@ -1752,6 +1765,15 @@
             private var retired = false
             private var hidesPage = false
             private var revision = 0
+            private var savedHistoryStep: (direction: CGFloat, finish: () -> Void)?
+            private lazy var historyPan: UIPanGestureRecognizer = {
+                let recognizer = UIPanGestureRecognizer(target: self, action: #selector(travelSavedHistory(_:)))
+                recognizer.delegate = self
+                recognizer.maximumNumberOfTouches = 1
+                recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+                recognizer.cancelsTouchesInView = false
+                return recognizer
+            }()
 
             init(page: WKWebView, observer: TapObserver) {
                 self.page = page
@@ -1836,6 +1858,11 @@
                     return
                 }
                 if observer.recognizer.view !== page { page.addGestureRecognizer(observer.recognizer) }
+                if presentation.savedHistorySwipe != nil {
+                    if historyPan.view == nil { addGestureRecognizer(historyPan) }
+                } else {
+                    detachHistorySwipe()
+                }
                 if let browser = page as? WebKitBrowserView {
                     if !presentation.browserShortcuts.isEmpty, presentation.browserCommand != nil {
                         browser.bindBrowserCommands(
@@ -1903,7 +1930,67 @@
                 }
             }
 
+            private var routesSavedHistorySwipe: Bool {
+                guard routesPageInput, window?.isKeyWindow == true,
+                    window?.windowScene?.activationState == .foregroundActive, presentation?.savedHistorySwipe != nil,
+                    page.findInteraction?.isFindNavigatorVisible != true
+                else { return false }
+                let scroll = page.scrollView
+                let inset = scroll.adjustedContentInset
+                return !scroll.isScrollEnabled
+                    || scroll.contentSize.width + inset.left + inset.right <= scroll.bounds.width + 1
+            }
+
+            func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+                guard routesSavedHistorySwipe else { return false }
+                let x = touch.location(in: self).x
+                let edge: CGFloat = 24
+                guard bounds.width > edge * 2, x <= bounds.minX + edge || x >= bounds.maxX - edge else { return false }
+                let fromLeft = x <= bounds.minX + edge
+                let forward = fromLeft == (effectiveUserInterfaceLayoutDirection == .rightToLeft)
+                guard let finish = presentation?.savedHistorySwipe?(forward) else { return false }
+                savedHistoryStep = (fromLeft ? 1 : -1, finish)
+                return true
+            }
+
+            override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+                guard gestureRecognizer === historyPan else {
+                    return super.gestureRecognizerShouldBegin(gestureRecognizer)
+                }
+                guard routesSavedHistorySwipe, let step = savedHistoryStep else { return false }
+                let velocity = historyPan.velocity(in: self)
+                return velocity.x * step.direction > abs(velocity.y) * 1.5
+            }
+
+            func gestureRecognizer(
+                _ gestureRecognizer: UIGestureRecognizer,
+                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+            ) -> Bool {
+                otherGestureRecognizer === page.scrollView.panGestureRecognizer
+            }
+
+            @objc private func travelSavedHistory(_ gesture: UIPanGestureRecognizer) {
+                switch gesture.state {
+                case .ended:
+                    defer { savedHistoryStep = nil }
+                    guard routesSavedHistorySwipe, let step = savedHistoryStep else { return }
+                    let translation = gesture.translation(in: self)
+                    let distance = translation.x * step.direction
+                    if distance >= 64, distance > abs(translation.y) * 1.5 { step.finish() }
+                case .cancelled, .failed:
+                    savedHistoryStep = nil
+                default:
+                    break
+                }
+            }
+
+            private func detachHistorySwipe() {
+                if historyPan.view === self { removeGestureRecognizer(historyPan) }
+                savedHistoryStep = nil
+            }
+
             private func detachInput() {
+                detachHistorySwipe()
                 (page as? WebKitBrowserView)?.unbindBrowserCommands(from: observer)
                 if observer.recognizer.view === page { page.removeGestureRecognizer(observer.recognizer) }
                 observer.chrome.detach()

@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 class NavigationFixture(BaseHTTPRequestHandler):
     requests: dict[str, Counter[str]] = {}
     redirected = set()
+    widened = set()
     held: dict[str, Event] = {}
 
     def do_POST(self):
@@ -27,6 +28,10 @@ class NavigationFixture(BaseHTTPRequestHandler):
         run, _, page = urlsplit(self.path).path.strip("/").partition("/")
         if page == "counts":
             self.reply(json.dumps(self.requests.get(run, {})), "application/json")
+            return
+        if page == "widen-b":
+            self.widened.add(run)
+            self.reply("OK", "text/plain")
             return
         if page in {"hold-a", "release-a"}:
             hold = self.held.setdefault(run, Event())
@@ -75,12 +80,22 @@ class NavigationFixture(BaseHTTPRequestHandler):
             "a": ("Navigation A", '<a href="b">Visit B</a>'),
             "b": (
                 "Navigation B",
-                '<input aria-label="Live note"><a href="c">Visit C</a> '
+                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                '<input aria-label="Live note" style="font-size:16px"><a href="c">Visit C</a> '
+                '<button type="button" onclick="document.querySelector(\'input\').blur()">Dismiss typing</button> '
                 '<a href="branch">Open a new branch</a> '
                 '<a href="redirect">Visit redirect</a> '
                 f'<a href="http://localhost:{self.server.server_port}/{run}/other-profile">Visit another profile</a>'
                 '<form method="post" action="post"><input type="hidden" name="note" value="synthetic">'
-                "<button>Submit POST</button></form>",
+                '<button>Submit POST</button></form><p id="note-document"></p><output id="geometry"></output>'
+                '<script>document.getElementById("note-document").textContent = '
+                "'Note document ' + Math.floor(Math.random() * 1000000000);"
+                "const measure = () => { const view = window.visualViewport;"
+                'document.getElementById("geometry").textContent = '
+                "`Viewport width ${Math.round(view.width)} page width ${document.documentElement.scrollWidth} "
+                "scale ${view.scale.toFixed(2)}`; };"
+                'window.addEventListener("load", measure); window.visualViewport.addEventListener("resize", measure);'
+                "measure();</script>",
             ),
             "c": ("Navigation C", ""),
             "branch": (
@@ -100,6 +115,17 @@ class NavigationFixture(BaseHTTPRequestHandler):
             "finish": ("Navigation finish", ""),
             "escape": ("Unexpected redirect target", ""),
         }
+        if page == "b" and run in self.widened:
+            title, body = pages[page]
+            self.html(
+                title,
+                body + '<div style="width: calc(100vw + 1200px); height: 48px"></div>'
+                '<output id="pan" style="position:fixed; top:200px">Page has not panned</output>'
+                '<script>addEventListener("scroll", () => {'
+                'document.getElementById("pan").textContent = scrollX > 0 ? '
+                '"Page panned horizontally" : "Page has not panned"})</script>',
+            )
+            return
         self.html(*pages[page])
 
     def record(self, run, event):

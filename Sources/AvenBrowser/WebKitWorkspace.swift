@@ -50,6 +50,7 @@
             let revision: UUID
             let original: WebKitNavigationTrail
             let destination: WebKitNavigationTrail
+            let byGesture: Bool
         }
 
         struct PrivateIncomingLink: Identifiable {
@@ -670,13 +671,40 @@
                 source.view.goBack()
                 return
             }
-            guard let tab = selectedTab(in: window), let trail = restoredHistory(in: window),
-                let destination = trail.step(forward: forward), let url = destination.current
-            else { return }
+            savedHistoryStep(from: source, forward: forward)?()
+        }
 
-            let attempt = HistoryStep(
-                stagingID: UUID(), window: window, tab: tab.id, source: source, revision: source.pageActionRevision,
-                original: trail, destination: destination)
+        func savedHistoryStep(from source: WebKitPage, forward: Bool, byGesture: Bool = false) -> (() -> Void)? {
+            let window = primaryWindowID
+            guard pendingHistoryStep == nil, selectedPage(in: window) === source,
+                !byGesture || canUseHistoryGesture(from: source),
+                let tab = selectedTab(in: window), let trail = restoredHistory(in: window),
+                let destination = trail.step(forward: forward)
+            else { return nil }
+
+            let revision = source.pageActionRevision
+            return { [weak self, weak source] in
+                guard let self, let source, pendingHistoryStep == nil,
+                    selectedPage(in: window) === source, source.pageActionRevision == revision,
+                    restoredHistory(in: window) == trail, !byGesture || canUseHistoryGesture(from: source)
+                else { return }
+                beginHistoryStep(
+                    HistoryStep(
+                        stagingID: UUID(), window: window, tab: tab.id, source: source, revision: revision,
+                        original: trail, destination: destination, byGesture: byGesture))
+            }
+        }
+
+        private func canUseHistoryGesture(from source: WebKitPage) -> Bool {
+            pendingWorkspaceChange == nil && dialog == nil && auxiliary == nil
+                && source.view.findInteraction?.isFindNavigatorVisible != true
+        }
+
+        private func beginHistoryStep(_ attempt: HistoryStep) {
+            guard let url = attempt.destination.current else { return }
+            let source = attempt.source
+            let window = attempt.window
+            let trail = attempt.original
             objectWillChange.send()
             pendingHistoryStep = attempt
             let stagingDriver = driver
@@ -684,7 +712,7 @@
                 [weak self, weak stagingDriver] page, _ in
                 guard let self, pendingHistoryStep?.stagingID == attempt.stagingID,
                     selectedPage(in: window) === source, source.pageActionRevision == attempt.revision,
-                    restoredHistory(in: window) == trail
+                    restoredHistory(in: window) == trail, !attempt.byGesture || canUseHistoryGesture(from: source)
                 else {
                     stagingDriver?.closePage(attempt.stagingID)
                     self?.endHistoryStep(attempt.stagingID)
@@ -727,7 +755,8 @@
             guard selectedPage(in: attempt.window) === attempt.source,
                 attempt.source.pageActionRevision == attempt.revision,
                 restoredHistory(in: attempt.window) == attempt.original,
-                pendingWorkspaceChange == nil, dialog == nil, auxiliary == nil
+                pendingWorkspaceChange == nil, dialog == nil, auxiliary == nil,
+                !attempt.byGesture || attempt.source.view.findInteraction?.isFindNavigatorVisible != true
             else { endHistoryStep(attempt.stagingID); return }
             guard loaded else { endHistoryStep(attempt.stagingID, reportFailure: true); return }
             page.completeSavedHistoryLoad()

@@ -90,6 +90,208 @@ final class MobileNavigationTrailTests: XCTestCase {
     }
 
     @MainActor
+    func testPageEdgeSwipesCrossSavedHistoryAfterRelaunch() async throws {
+        continueAfterFailure = false
+        let run = try navigationFixture()
+        let app = try startFromMiddleAfterRestart(run)
+        let started = try await requests(run)
+        XCTAssertEqual(started, ["GET a 0": 1, "GET b 0": 2, "GET c 0": 1])
+
+        swipePage(forward: false, in: app, distance: 38)
+        swipePage(forward: false, in: app, fromCenter: true)
+        swipePage(forward: false, in: app, vertical: true)
+        XCTAssertTrue(app.webViews.staticTexts["Navigation B"].exists)
+        let ignored = try await requests(run)
+        XCTAssertEqual(ignored, started)
+
+        swipePage(forward: false, in: app)
+        waitForPage("Navigation A", in: app)
+        waitForEnabled(app.buttons["Forward"])
+        XCTAssertFalse(app.buttons["Back"].isEnabled)
+        swipePage(forward: true, in: app)
+        waitForPage("Navigation B", in: app)
+        waitForEnabled(app.buttons["Forward"])
+        swipePage(forward: true, in: app)
+        waitForPage("Navigation C", in: app)
+        waitForEnabled(app.buttons["Back"])
+        XCTAssertFalse(app.buttons["Forward"].isEnabled)
+
+        let final = try await requests(run)
+        XCTAssertEqual(final, ["GET a 0": 2, "GET b 0": 3, "GET c 0": 2])
+    }
+
+    @MainActor
+    func testHorizontallyScrollablePageKeepsItsEdgePan() async throws {
+        continueAfterFailure = false
+        let run = try navigationFixture()
+        _ = try await URLSession.shared.data(from: run.appendingPathComponent("widen-b"))
+        let app = try startFromMiddleAfterRestart(run)
+        let started = try await requests(run)
+        XCTAssertTrue(app.webViews.staticTexts["Page has not panned"].exists)
+        swipePage(forward: true, in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Page panned horizontally"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.webViews.staticTexts["Navigation B"].exists)
+        waitForEnabled(app.buttons["Forward"])
+        let panned = try await requests(run)
+        XCTAssertEqual(panned, started)
+    }
+
+    @MainActor
+    func testSavedHistorySwipeRefusalAndStopRetainTheLiveForm() async throws {
+        continueAfterFailure = false
+        let run = try navigationFixture()
+        let app = try startFromMiddleAfterRestart(run)
+        let note = app.webViews.textFields["Live note"]
+        let marker = app.webViews.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Note document ")
+        ).firstMatch
+        XCTAssertTrue(marker.exists)
+        let originalSource = marker.label
+        tap(note)
+        note.typeText("Keep saved swipe source")
+        tap(app.webViews.buttons["Dismiss typing"])
+        let geometry = app.webViews.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Viewport width ")
+        ).firstMatch
+        XCTAssertTrue(geometry.waitForExistence(timeout: 8))
+        XCTAssertTrue(geometry.label.hasSuffix("scale 1.00"), geometry.label)
+        print("SWIPE_SOURCE \(geometry.label)")
+        let started = try await requests(run)
+
+        _ = try await URLSession.shared.data(from: run.appendingPathComponent("block-a"))
+        swipePage(forward: false, in: app)
+        XCTAssertTrue(
+            app.alerts.staticTexts["Couldn’t open that saved history page. The current page was kept."]
+                .waitForExistence(timeout: 15))
+        tap(app.alerts.buttons["OK"])
+        XCTAssertEqual(note.value as? String, "Keep saved swipe source")
+        XCTAssertEqual(marker.label, originalSource)
+        waitForEnabled(app.buttons["Back"])
+        waitForEnabled(app.buttons["Forward"])
+        var expected = started
+        expected["GET a 0"] = (started["GET a 0"] ?? 0) + 1
+        let blocked = try await requests(run)
+        XCTAssertEqual(blocked, expected)
+
+        _ = try await URLSession.shared.data(from: run.appendingPathComponent("unblock-a"))
+        _ = try await URLSession.shared.data(from: run.appendingPathComponent("hold-a"))
+        swipePage(forward: false, in: app)
+        try await waitForRequests((expected["GET a 0"] ?? 0) + 1, address: "a", fixture: run)
+        let stopControls = app.buttons.matching(NSPredicate(format: "label == %@", "Stop Loading"))
+        let stop = try XCTUnwrap(stopControls.allElementsBoundByIndex.first { $0.isHittable && $0.frame.width >= 40 })
+        stop.tap()
+        _ = try await URLSession.shared.data(from: run.appendingPathComponent("release-a"))
+        waitForPage("Navigation B", in: app)
+        XCTAssertEqual(note.value as? String, "Keep saved swipe source")
+        XCTAssertEqual(marker.label, originalSource)
+        waitForEnabled(app.buttons["Back"])
+        waitForEnabled(app.buttons["Forward"])
+        expected["GET a 0", default: 0] += 1
+        let stopped = try await requests(run)
+        XCTAssertEqual(stopped, expected)
+        tap(note)
+        note.typeText("!")
+        let edited = try XCTUnwrap(note.value as? String)
+        XCTAssertEqual(edited.filter { $0 == "!" }.count, 1)
+        XCTAssertEqual(edited.replacingOccurrences(of: "!", with: ""), "Keep saved swipe source")
+        XCTAssertEqual(marker.label, originalSource)
+    }
+
+    @MainActor
+    func testSavedEdgeSwipeDoesNotDisplaceNativeForward() async throws {
+        continueAfterFailure = false
+        let run = try navigationFixture()
+        let app = try startFromMiddleAfterRestart(run)
+        tap(app.webViews.links["Open a new branch"])
+        waitForPage("Navigation D", in: app)
+        let note = app.webViews.textFields["Branch note"]
+        let token = app.webViews.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Branch document ")
+        ).firstMatch
+        XCTAssertTrue(token.waitForExistence(timeout: 8))
+        let document = token.label
+        tap(note)
+        note.typeText("Keep live swipe forward")
+        tap(app.buttons["Back"])
+        waitForPage("Navigation B", in: app)
+        waitForEnabled(app.buttons["Forward"])
+        XCTAssertFalse(app.buttons["Back"].isEnabled)
+        let original = try await requests(run)
+
+        swipePage(forward: false, in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Navigation B"].exists)
+        XCTAssertFalse(app.buttons["Back"].isEnabled)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            swipePage(forward: true, in: app, distance: app.webViews.firstMatch.frame.width * 0.74, inset: 4)
+        } else {
+            tap(app.buttons["Forward"])
+        }
+        waitForPage("Navigation D", in: app)
+        XCTAssertEqual(token.label, document)
+        XCTAssertEqual(note.value as? String, "Keep live swipe forward")
+        let final = try await requests(run)
+        XCTAssertEqual(final, original)
+    }
+
+    @MainActor
+    func testNativeFindKeepsSavedPageEdgeSwipeIdle() async throws {
+        continueAfterFailure = false
+        let run = try navigationFixture()
+        let app = try startFromMiddleAfterRestart(run)
+        let started = try await requests(run)
+        openNativeFind(in: app)
+        swipePage(forward: false, in: app)
+        let find = app.searchFields["find.searchField"]
+        XCTAssertTrue(find.exists)
+        XCTAssertTrue(app.webViews.staticTexts["Navigation B"].exists)
+        let after = try await requests(run)
+        XCTAssertEqual(after, started)
+
+        app.buttons["find.doneButton"].tap()
+        XCTAssertTrue(find.waitForNonExistence(timeout: 5))
+        swipePage(forward: false, in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Navigation A"].waitForExistence(timeout: 8))
+        let resumed = try await requests(run)
+        XCTAssertEqual(resumed, ["GET a 0": 2, "GET b 0": 2, "GET c 0": 1])
+    }
+
+    @MainActor
+    func testOpeningNativeFindKeepsTheSourceOfAPendingSavedSwipe() async throws {
+        continueAfterFailure = false
+        let run = try navigationFixture()
+        let app = try startFromMiddleAfterRestart(run)
+        let source = app.webViews.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Note document ")
+        ).firstMatch
+        XCTAssertTrue(source.exists)
+        let document = source.label
+        _ = try await URLSession.shared.data(from: run.appendingPathComponent("hold-a"))
+        swipePage(forward: false, in: app)
+        try await waitForRequests(2, address: "a", fixture: run)
+        openNativeFind(in: app)
+        _ = try await URLSession.shared.data(from: run.appendingPathComponent("release-a"))
+        waitForEnabled(app.buttons["Forward"])
+        XCTAssertTrue(app.searchFields["find.searchField"].exists)
+        XCTAssertTrue(app.webViews.staticTexts["Navigation B"].exists)
+        XCTAssertEqual(source.label, document)
+        let after = try await requests(run)
+        XCTAssertEqual(after, ["GET a 0": 2, "GET b 0": 2, "GET c 0": 1])
+    }
+
+    @MainActor
+    private func openNativeFind(in app: XCUIApplication) {
+        let actions = app.buttons["Page Actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 8))
+        if actions.isHittable {
+            actions.tap()
+        } else {
+            actions.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5)).tap()
+        }
+        tap(app.buttons["Find in Page"].firstMatch)
+        XCTAssertTrue(app.searchFields["find.searchField"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
     func testFormsAndRedirectAreNeverReplayedAfterRelaunch() async throws {
         continueAfterFailure = false
         let run = try navigationFixture()
@@ -489,6 +691,20 @@ final class MobileNavigationTrailTests: XCTestCase {
     private func requests(_ run: URL) async throws -> [String: Int] {
         let (data, _) = try await URLSession.shared.data(from: run.appendingPathComponent("counts"))
         return try JSONDecoder().decode([String: Int].self, from: data)
+    }
+
+    @MainActor
+    private func swipePage(
+        forward: Bool, in app: XCUIApplication, distance: CGFloat = 155, fromCenter: Bool = false,
+        inset: CGFloat = 16, vertical: Bool = false
+    ) {
+        let page = app.webViews.firstMatch
+        XCTAssertTrue(page.exists)
+        let origin = page.coordinate(withNormalizedOffset: CGVector(dx: fromCenter ? 0.5 : forward ? 1 : 0, dy: 0.5))
+        let start = origin.withOffset(CGVector(dx: fromCenter ? 0 : forward ? -inset : inset, dy: 0))
+        let end = start.withOffset(
+            vertical ? CGVector(dx: 5, dy: distance) : CGVector(dx: forward ? -distance : distance, dy: 0))
+        start.press(forDuration: 0.02, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
     }
 
     @MainActor
