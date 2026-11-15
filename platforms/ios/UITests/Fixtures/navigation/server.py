@@ -43,7 +43,19 @@ class NavigationFixture(BaseHTTPRequestHandler):
                 self.redirected.discard(run)
             self.reply("OK", "text/plain")
             return
-        if page not in {"a", "b", "c", "get-start", "get-form", "redirect", "redirected", "finish", "escape"}:
+        if page not in {
+            "a",
+            "b",
+            "c",
+            "branch",
+            "other-profile",
+            "get-start",
+            "get-form",
+            "redirect",
+            "redirected",
+            "finish",
+            "escape",
+        }:
             self.send_error(404)
             return
 
@@ -63,11 +75,21 @@ class NavigationFixture(BaseHTTPRequestHandler):
             "a": ("Navigation A", '<a href="b">Visit B</a>'),
             "b": (
                 "Navigation B",
-                '<input aria-label="Live note"><a href="c">Visit C</a>'
+                '<input aria-label="Live note"><a href="c">Visit C</a> '
+                '<a href="branch">Open a new branch</a> '
+                '<a href="redirect">Visit redirect</a> '
+                f'<a href="http://localhost:{self.server.server_port}/{run}/other-profile">Visit another profile</a>'
                 '<form method="post" action="post"><input type="hidden" name="note" value="synthetic">'
                 "<button>Submit POST</button></form>",
             ),
             "c": ("Navigation C", ""),
+            "branch": (
+                "Navigation D",
+                '<input aria-label="Branch note"><p id="token"></p><a href="b">Visit B again</a>'
+                '<script>document.getElementById("token").textContent = '
+                "'Branch document ' + Math.floor(Math.random() * 1000000000);</script>",
+            ),
+            "other-profile": ("Other profile page", ""),
             "get-start": (
                 "GET form source",
                 '<form method="get" action="get-form"><input type="hidden" name="sample" value="synthetic">'

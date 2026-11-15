@@ -32,16 +32,20 @@ package struct WebKitNavigationTrail: Codable, Equatable, Sendable {
 
 extension Workspace {
     package func usableWebKitTrail(for tab: AvenTab, profile: UUID) -> WebKitNavigationTrail? {
-        guard preferences?.restoreSession != false, let trail = webKitNavigation?[tab.id], trail.current == tab.url,
-            trail.profile == profile, self.profile(forTab: tab.id) == profile,
-            trail.addresses.allSatisfy({
-                redirectProfile(for: $0, originatingProfile: profile, isPrivate: false) == nil
-            })
+        guard let trail = webKitNavigation?[tab.id], trail.current == tab.url,
+            allowsWebKitTrail(trail, for: tab.id, profile: profile)
         else { return nil }
         return trail
     }
 
-    mutating func pruneWebKitTrails() {
+    package func allowsWebKitTrail(_ trail: WebKitNavigationTrail, for tab: UUID, profile: UUID) -> Bool {
+        preferences?.restoreSession != false && trail.profile == profile && self.profile(forTab: tab) == profile
+            && trail.addresses.allSatisfy({
+                redirectProfile(for: $0, originatingProfile: profile, isPrivate: false) == nil
+            })
+    }
+
+    package mutating func pruneWebKitTrails() {
         guard let webKitNavigation else { return }
         let retained = webKitNavigation.filter { id, trail in
             guard let position = tabLocation(id) else { return false }

@@ -191,7 +191,16 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var canArchiveInteraction = true
     package var isRestoringArchivedInteraction: Bool { archivedNavigation != nil }
     package var collectsNavigationTrail = false
-    package var restoredNavigationTrail: WebKitNavigationTrail?
+    package var restoredNavigationTrail: WebKitNavigationTrail? {
+        get { restoredHistory }
+        set {
+            restoredHistory = newValue
+            restoredHistoryAnchor = nil
+            bindRestoredHistoryAnchor()
+        }
+    }
+    private var restoredHistory: WebKitNavigationTrail?
+    private var restoredHistoryAnchor: WKBackForwardListItem?
     private var eligibleHistoryItems: [WKBackForwardListItem: URL] = [:]
     private weak var finishedHistoryItem: WKBackForwardListItem?
     private var appHistoryAddress: URL?
@@ -309,19 +318,27 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             && !view.canGoBack && !view.canGoForward
     }
 
+    package var isAwaitingRestoredNavigationAnchor: Bool {
+        restoredNavigationTrail != nil && restoredHistoryAnchor == nil
+    }
+
     package var navigationTrail: WebKitNavigationTrail? {
         guard collectsNavigationTrail, canArchiveInteraction, !view.isLoading, failure == nil,
             let current = view.backForwardList.currentItem, finishedHistoryItem === current,
             let url = committedURL, view.url == url, eligibleHistoryItems[current] == url
         else { return nil }
-        if canUseRestoredNavigationTrail, let restoredNavigationTrail, restoredNavigationTrail.current == url {
-            return restoredNavigationTrail
-        }
         let back = view.backForwardList.backList.suffix(24)
         let forward = view.backForwardList.forwardList.prefix(24)
         let items = Array(back) + [current] + Array(forward)
         let addresses = items.compactMap { eligibleHistoryItems[$0] == $0.url ? $0.url : nil }
         guard addresses.count == items.count else { return nil }
+        if let restored = restoredNavigationTrail, let anchor = restoredHistoryAnchor, anchor === items.first {
+            if canUseRestoredNavigationTrail { return restored }
+            // A new live branch supersedes saved Forward. Only the older prefix precedes the original native item.
+            let older = restored.addresses.prefix(restored.index).suffix(24 - back.count)
+            return WebKitNavigationTrail(
+                profile: profile, addresses: Array(older) + addresses, index: older.count + back.count)
+        }
         return WebKitNavigationTrail(profile: profile, addresses: addresses, index: back.count)
     }
 
@@ -602,7 +619,9 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         activeHistoryReusesItem = proposedHistoryReusesItem
         proposedHistoryAddress = nil
         historyResponseAccepted = nil
-        if activeHistoryAddress != restoredNavigationTrail?.current { restoredNavigationTrail = nil }
+        if isAwaitingRestoredNavigationAnchor, activeHistoryAddress != restoredNavigationTrail?.current {
+            restoredNavigationTrail = nil
+        }
         visitStartedAt = Date()
         finishedVisit = nil
         visitMayBeSaved = true
@@ -666,6 +685,25 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             return
         }
         eligibleHistoryItems[current] = address
+        if let anchor = restoredHistoryAnchor, let restored = restoredHistory {
+            if eligibleHistoryItems[anchor] != restored.current {
+                restoredNavigationTrail = nil
+            } else if current !== anchor, restored.index < restored.addresses.count - 1 {
+                restoredHistory = WebKitNavigationTrail(
+                    profile: restored.profile, addresses: Array(restored.addresses.prefix(restored.index + 1)),
+                    index: restored.index)
+                if restoredHistory == nil { restoredHistoryAnchor = nil }
+            }
+        }
+        bindRestoredHistoryAnchor()
+    }
+
+    private func bindRestoredHistoryAnchor() {
+        guard isAwaitingRestoredNavigationAnchor, let item = finishedHistoryItem,
+            let address = restoredNavigationTrail?.current, eligibleHistoryItems[item] == address,
+            item === view.backForwardList.currentItem, !view.canGoBack, !view.canGoForward
+        else { return }
+        restoredHistoryAnchor = item
     }
 
     private func recordFinishedVisit() {

@@ -5,7 +5,7 @@ final class MobileNavigationTrailTests: XCTestCase {
     @MainActor
     func testBackAndForwardAfterRelaunchKeepLiveHistoryOnRefusalAndNewBranch() async throws {
         continueAfterFailure = false
-        let run = try XCTUnwrap(URL(string: "http://127.0.0.1:8895/\(UUID().uuidString)/"))
+        let run = try navigationFixture()
         let app = try launch(run)
         let back = app.buttons["Back"]
         let forward = app.buttons["Forward"]
@@ -92,7 +92,7 @@ final class MobileNavigationTrailTests: XCTestCase {
     @MainActor
     func testFormsAndRedirectAreNeverReplayedAfterRelaunch() async throws {
         continueAfterFailure = false
-        let run = try XCTUnwrap(URL(string: "http://127.0.0.1:8895/\(UUID().uuidString)/"))
+        let run = try navigationFixture()
         let app = try launch(run)
         waitForPage("Navigation A", in: app)
         tap(app.webViews.links["Visit B"])
@@ -127,10 +127,203 @@ final class MobileNavigationTrailTests: XCTestCase {
     }
 
     @MainActor
+    func testNewGETBranchRetainsOlderSavedPagesAndKeepsNativeForwardDocument() async throws {
+        continueAfterFailure = false
+        let run = try navigationFixture()
+        let app = try startFromMiddleAfterRestart(run)
+        let back = app.buttons["Back"]
+        let forward = app.buttons["Forward"]
+        tap(app.webViews.links["Open a new branch"])
+        waitForPage("Navigation D", in: app)
+        waitForEnabled(back)
+        XCTAssertFalse(forward.isEnabled)
+
+        let note = app.webViews.textFields["Branch note"]
+        let token = app.webViews.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Branch document ")
+        ).firstMatch
+        XCTAssertTrue(token.waitForExistence(timeout: 8))
+        let originalDocument = token.label
+        tap(note)
+        note.typeText("Keep native forward")
+        XCTAssertEqual(note.value as? String, "Keep native forward")
+        tap(back)
+        waitForPage("Navigation B", in: app)
+        waitForEnabled(forward)
+        XCTAssertFalse(back.isEnabled, "The saved older address must not displace a live Forward item.")
+        tap(forward)
+        waitForPage("Navigation D", in: app)
+        XCTAssertEqual(token.label, originalDocument)
+        XCTAssertEqual(note.value as? String, "Keep native forward")
+        waitForEnabled(back)
+        waitForEnabled(app.buttons["Reload"])
+        let beforeRestart = try await requests(run)
+        XCTAssertEqual(beforeRestart["GET branch 0"], 1)
+        XCTAssertEqual(beforeRestart["GET c 0"], 1)
+
+        app.terminate()
+        app.launch()
+        waitForPage("Navigation D", in: app)
+        waitForEnabled(back)
+        var expected = beforeRestart
+        expected["GET branch 0"] = 2
+        let started = try await requests(run)
+        XCTAssertEqual(started, expected)
+
+        tap(back)
+        waitForPage("Navigation B", in: app)
+        waitForEnabled(back)
+        waitForEnabled(forward)
+        tap(back)
+        waitForPage("Navigation A", in: app)
+        waitForEnabled(forward)
+        XCTAssertFalse(back.isEnabled)
+        tap(forward)
+        waitForPage("Navigation B", in: app)
+        waitForEnabled(forward)
+        tap(forward)
+        waitForPage("Navigation D", in: app)
+        waitForEnabled(back)
+        XCTAssertFalse(forward.isEnabled)
+        expected["GET a 0", default: 0] += 1
+        expected["GET b 0", default: 0] += 2
+        expected["GET branch 0"] = 3
+        let traversed = try await requests(run)
+        XCTAssertEqual(traversed, expected)
+    }
+
+    @MainActor
+    func testReturningToTheOriginalNativeItemSavesTheFirstCursorForRepeatedURLs() async throws {
+        continueAfterFailure = false
+        let run = try navigationFixture()
+        let app = try startFromMiddleAfterRestart(run)
+        let back = app.buttons["Back"]
+        let forward = app.buttons["Forward"]
+        let note = app.webViews.textFields["Live note"]
+        tap(note)
+        note.typeText("First B item")
+        tap(app.webViews.links["Open a new branch"])
+        waitForPage("Navigation D", in: app)
+        tap(app.webViews.links["Visit B again"])
+        waitForPage("Navigation B", in: app)
+        XCTAssertNotEqual(note.value as? String, "First B item")
+        waitForEnabled(back)
+        XCTAssertFalse(forward.isEnabled)
+
+        tap(back)
+        waitForPage("Navigation D", in: app)
+        tap(back)
+        waitForPage("Navigation B", in: app)
+        waitForEnabled(forward)
+        XCTAssertFalse(back.isEnabled)
+        XCTAssertEqual(note.value as? String, "First B item")
+        let original = try await requests(run)
+
+        app.terminate()
+        app.launch()
+        waitForPage("Navigation B", in: app)
+        waitForEnabled(back)
+        waitForEnabled(forward)
+        var expected = original
+        expected["GET b 0", default: 0] += 1
+        let restarted = try await requests(run)
+        XCTAssertEqual(restarted, expected)
+
+        tap(back)
+        waitForPage("Navigation A", in: app)
+        waitForEnabled(forward)
+        tap(forward)
+        waitForPage("Navigation B", in: app)
+        waitForEnabled(forward)
+        tap(forward)
+        waitForPage("Navigation D", in: app)
+        waitForEnabled(forward)
+        tap(forward)
+        waitForPage("Navigation B", in: app)
+        waitForEnabled(back)
+        XCTAssertFalse(forward.isEnabled)
+        expected["GET a 0", default: 0] += 1
+        expected["GET b 0", default: 0] += 2
+        expected["GET branch 0", default: 0] += 1
+        let completed = try await requests(run)
+        XCTAssertEqual(completed, expected)
+        XCTAssertEqual(completed["GET c 0"], 1)
+    }
+
+    @MainActor
+    func testRedirectedNewBranchDoesNotRestoreEarlierAddresses() async throws {
+        continueAfterFailure = false
+        let run = try navigationFixture()
+        let app = try startFromMiddleAfterRestart(run)
+        tap(app.webViews.links["Visit redirect"])
+        waitForPage("Redirected result", in: app)
+        tap(app.webViews.links["Finish navigation"])
+        waitForPage("Navigation finish", in: app)
+        waitForEnabled(app.buttons["Back"])
+        let before = try await requests(run)
+        XCTAssertEqual(before["GET redirect 0"], 1)
+        XCTAssertEqual(before["GET redirected 0"], 1)
+
+        app.terminate()
+        app.launch()
+        waitForPage("Navigation finish", in: app)
+        waitForEnabled(app.buttons["Reload"])
+        XCTAssertFalse(app.buttons["Back"].isEnabled)
+        XCTAssertFalse(app.buttons["Forward"].isEnabled)
+        var expected = before
+        expected["GET finish 0", default: 0] += 1
+        let after = try await requests(run)
+        XCTAssertEqual(after, expected)
+    }
+
+    @MainActor
+    func testNewBranchAcrossProfilesKeepsOnlyTheSelectedDestinationOnRestart() async throws {
+        continueAfterFailure = false
+        let run = try navigationFixture()
+        let app = try startFromMiddleAfterRestart(run)
+        tap(app.webViews.links["Visit another profile"])
+        waitForPage("Other profile page", in: app)
+        waitForEnabled(app.buttons["Reload"])
+        XCTAssertFalse(app.buttons["Back"].isEnabled)
+        let before = try await requests(run)
+        XCTAssertEqual(before["GET other-profile 0"], 1)
+
+        app.terminate()
+        app.launch()
+        waitForPage("Other profile page", in: app)
+        waitForEnabled(app.buttons["Reload"])
+        XCTAssertFalse(app.buttons["Back"].isEnabled)
+        XCTAssertFalse(app.buttons["Forward"].isEnabled)
+        var expected = before
+        expected["GET other-profile 0", default: 0] += 1
+        let after = try await requests(run)
+        XCTAssertEqual(after, expected)
+    }
+
+    @MainActor
+    private func startFromMiddleAfterRestart(_ run: URL) throws -> XCUIApplication {
+        let app = try launch(run)
+        waitForPage("Navigation A", in: app)
+        tap(app.webViews.links["Visit B"])
+        waitForPage("Navigation B", in: app)
+        tap(app.webViews.links["Visit C"])
+        waitForPage("Navigation C", in: app)
+        tap(app.buttons["Back"])
+        waitForPage("Navigation B", in: app)
+        waitForEnabled(app.buttons["Forward"])
+        app.terminate()
+        app.launch()
+        waitForPage("Navigation B", in: app)
+        waitForEnabled(app.buttons["Back"])
+        waitForEnabled(app.buttons["Forward"])
+        return app
+    }
+
+    @MainActor
     func testNativeReloadRestartsLoadingAndStopLeavesItStopped() async throws {
         try requireNativeMenu()
         continueAfterFailure = false
-        let run = try reloadFixture()
+        let run = try navigationFixture()
         let app = try launch(run)
         let reload = app.buttons["Reload"]
         waitForPage("Navigation A", in: app)
@@ -162,7 +355,7 @@ final class MobileNavigationTrailTests: XCTestCase {
     func testNativeReloadDuringRestoredBackReloadsTheCurrentPage() async throws {
         try requireNativeMenu()
         continueAfterFailure = false
-        let run = try reloadFixture()
+        let run = try navigationFixture()
         let app = try launch(run)
         waitForPage("Navigation A", in: app)
         tap(app.webViews.links["Visit B"])
@@ -194,7 +387,7 @@ final class MobileNavigationTrailTests: XCTestCase {
     @MainActor
     func testClearRefusalKeepsSavedVisitsThenRetryRemovesOnlyDurableHistory() throws {
         continueAfterFailure = false
-        let run = try reloadFixture()
+        let run = try navigationFixture()
         let app = try launch(run, refuseFirstSettingsSave: true)
         waitForPage("Navigation A", in: app)
         tap(app.webViews.links["Visit B"])
@@ -243,7 +436,7 @@ final class MobileNavigationTrailTests: XCTestCase {
         }
     }
 
-    private func reloadFixture() throws -> URL {
+    private func navigationFixture() throws -> URL {
         let port = ProcessInfo.processInfo.environment["AVEN_RELOAD_FIXTURE_PORT"] ?? "8895"
         return try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(UUID().uuidString)/"))
     }

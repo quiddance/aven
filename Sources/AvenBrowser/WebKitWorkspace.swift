@@ -78,6 +78,15 @@
                 {
                     stopWebInspection(for: page)
                 }
+                if workspace.websiteProfiles != oldValue.websiteProfiles {
+                    for (id, page) in pages {
+                        if let trail = page.restoredNavigationTrail,
+                            !workspace.allowsWebKitTrail(trail, for: id, profile: page.profile)
+                        {
+                            page.restoredNavigationTrail = nil
+                        }
+                    }
+                }
                 cancelObsoleteHistoryStep()
             }
         }
@@ -1795,6 +1804,7 @@
                     expireWorkspaceConfirmation()
                     return
                 }
+                updated.pruneWebKitTrails()
                 if changingProfile {
                     guard
                         let replacement = updated.replaceNavigationTab(
@@ -2458,12 +2468,14 @@
                 let changed = updated.updateNavigation(
                     tab: id, from: page.snapshot(), isPrivate: isPrivate, restoreSession: false)
                 var changedTrail = false
-                if !isPrivate, !page.view.isLoading, let selected = tab(id),
+                if !isPrivate, !page.view.isLoading,
                     page.committedURL == page.view.url, page.committedURL != nil
                 {
-                    let trace = preferences.restoreSession ? page.navigationTrail : nil
-                    if trace != nil || page.restoredNavigationTrail == nil || page.failure != nil {
-                        changedTrail = updated.setWebKitTrail(trace, for: selected.id)
+                    let trail = page.navigationTrail.flatMap {
+                        updated.allowsWebKitTrail($0, for: id, profile: page.profile) ? $0 : nil
+                    }
+                    if trail != nil || !page.isAwaitingRestoredNavigationAnchor || page.failure != nil {
+                        changedTrail = updated.setWebKitTrail(trail, for: id)
                     }
                 }
                 if changed || changedTrail {
