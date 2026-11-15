@@ -972,7 +972,15 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     function Read-Workspace {
-        Get-Content -LiteralPath (Join-Path $profile 'Workspace.json') -Raw | ConvertFrom-Json
+        # Swift can atomically replace the saved snapshot while this read is open.
+        $path = Join-Path $profile 'Workspace.json'
+        $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+        try {
+            $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::Default, $true)
+            try { $content = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        } finally { $stream.Dispose() }
+        $content | ConvertFrom-Json
     }
 
     function Name-WorkspaceItem([string]$Name) {
