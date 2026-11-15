@@ -62,6 +62,11 @@ final class MobileBrowserShortcutTests: XCTestCase {
         let split = ShortcutBinding("=", modifiers: ShortcutBinding.control | ShortcutBinding.shift)
         XCTAssertEqual(effective(.pinTab, nil), pin)
         XCTAssertEqual(effective(.addSplit, nil), split)
+        let unsplit = ShortcutBinding("-", modifiers: ShortcutBinding.control | ShortcutBinding.shift)
+        XCTAssertEqual(effective(.closeSplit, nil), unsplit)
+        XCTAssertTrue(MobileBrowserShortcut.canCustomize(.closeSplit))
+        XCTAssertEqual(
+            MobileBrowserShortcut.resolve(nil).first { $0.command == .closeSplit }?.keys, "Control + Shift + Minus")
         XCTAssertEqual(
             MobileBrowserShortcut.resolve(nil).first { $0.command == .addSplit }?.keys, "Control + Shift + Equals")
 

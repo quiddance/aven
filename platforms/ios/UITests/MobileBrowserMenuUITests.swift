@@ -148,10 +148,13 @@ final class MobileBrowserMenuUITests: XCTestCase {
         let pin = item("Pin Tab")
         let unpin = item("Unpin Tab")
         let split = item("Add Split View")
+        let unsplit = item("Unsplit Pane")
         XCTAssertTrue(pin.exists)
         XCTAssertTrue(split.exists)
         XCTAssertFalse(pin.isEnabled)
         XCTAssertFalse(split.isEnabled)
+        XCTAssertTrue(unsplit.exists)
+        XCTAssertFalse(unsplit.isEnabled)
         newTab.tap()
         let address = app.textFields["address-input"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))
@@ -193,6 +196,19 @@ final class MobileBrowserMenuUITests: XCTestCase {
         openBrowserMenu()
         XCTAssertTrue(unpin.waitForExistence(timeout: 3))
         XCTAssertFalse(unpin.isEnabled, "The pinned anchor can't be moved out of its split.")
+        XCTAssertTrue(unsplit.isEnabled)
+        XCTAssertFalse(item("Close Split View").exists)
+        unsplit.tap()
+        XCTAssertTrue(heading.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].exists)
+        let detached = app.buttons["Keyboard fixture"].firstMatch
+        XCTAssertTrue(detached.waitForExistence(timeout: 5))
+        detached.tap()
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        XCTAssertEqual(note.value as? String, "intact")
+        XCTAssertFalse(app.webViews.staticTexts["Second page"].exists)
+        openBrowserMenu()
+        XCTAssertFalse(unsplit.isEnabled)
     }
 
     @MainActor

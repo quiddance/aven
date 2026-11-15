@@ -762,6 +762,7 @@
             case .closeTab: store.selectedTab != nil
             case .pinTab: store.selectedTab.flatMap { store.pinToggleTarget(for: $0.id) } != nil
             case .addSplit: store.canSplit
+            case .closeSplit: store.space.activeSplit != nil
             case .recentTab, .previousRecentTab: store.workspace.spaces.contains { !$0.tabs.isEmpty }
             case .reopenTab: lastClosedTab != nil
             case .back: store.pageState.canGoBack
@@ -796,6 +797,7 @@
             case .closeTab: if let id = store.selectedTab?.id { store.close(id) }
             case .pinTab: if let id = store.selectedTab?.id { store.togglePin(id) }
             case .addSplit: present(.split)
+            case .closeSplit: store.unsplitSelectedPane()
             case .recentTab, .previousRecentTab:
                 recentTabs.advance(
                     in: store.workspace, selected: store.space.selectedTabID, backward: command == .previousRecentTab)

@@ -1436,6 +1436,13 @@
             if !isPrivate, workspace.removeFolder(id, inSpace: spaceID) { save() }
         }
 
+        func unsplitSelectedPane() {
+            guard let selected = space.selectedTabID,
+                let remaining = workspace.spaces[spaceIndex].removeSplitTab(selected)
+            else { return }
+            selectTab(remaining)
+        }
+
         func dissolveSplit(_ id: UUID, in spaceID: UUID) {
             if workspace.dissolveSplit(id, inSpace: spaceID) {
                 prepareVisiblePages()

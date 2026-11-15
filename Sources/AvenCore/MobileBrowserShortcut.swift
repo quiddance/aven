@@ -63,6 +63,7 @@ package struct MobileBrowserShortcut: Equatable, Identifiable {
             (.closeTab, "w", command),
             (.pinTab, "d", command),
             (.addSplit, "=", ShortcutBinding.control | shift),
+            (.closeSplit, "-", ShortcutBinding.control | shift),
             (.reopenTab, "t", command | shift),
             (.nextTab, "]", command | shift),
             (.previousTab, "[", command | shift),
