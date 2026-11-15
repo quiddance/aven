@@ -839,6 +839,58 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testCollapsedFolderSearchReopensItsLiveChild() throws {
+        var workspace = Workspace()
+        let folder = AvenFolder(name: "Research")
+        var archive = try transferTab("Archive", stage: "write")
+        archive.pinned = true
+        archive.folderID = folder.id
+        archive.customTitle = "Archive Pin"
+        var index = try transferTab("Index", stage: "start")
+        index.pinned = true
+        index.folderID = folder.id
+        index.customTitle = "Index Pin"
+        let source = try transferTab("Source", stage: "write")
+        workspace.spaces[0].tabs = [archive, index, source]
+        workspace.spaces[0].folders = [folder]
+        workspace.spaces[0].selectedTabID = archive.id
+        let app = launch(workspace)
+
+        let archivedText = "Preserve the selected child"
+        let archiveDocument = openLiveNote("Archive", text: archivedText, in: app)
+        showSidebar(app)
+        tap("Source Start", in: app)
+        closeDrawer(app)
+        let sourceText = "Preserve the previous page"
+        let sourceDocument = openLiveNote("Source", text: sourceText, in: app)
+
+        showSidebar(app)
+        let folderRow = app.buttons["Folder Research"]
+        tap("Folder Research", in: app)
+        XCTAssertTrue(app.buttons["Archive Pin"].waitForNonExistence(timeout: 8))
+        XCTAssertEqual(folderRow.value as? String, "Collapsed")
+        folderRow.press(forDuration: 0.9)
+        tap("Search Folder", in: app)
+        let search = app.textFields["Search Research"]
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        let noResults = "No result"
+        search.typeText(noResults)
+        XCTAssertTrue(app.staticTexts["No matching tabs"].waitForExistence(timeout: 8))
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: noResults.count) + "Archive")
+        let result = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Archive Pin")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Index Pin")).firstMatch.exists)
+        result.tap()
+        verifyLiveNote("Archive", original: archiveDocument, text: archivedText, in: app)
+
+        showSidebar(app)
+        XCTAssertEqual(folderRow.value as? String, "Collapsed")
+        tap("Source Note", in: app)
+        closeDrawer(app)
+        verifyLiveNote("Source", original: sourceDocument, text: sourceText, in: app)
+    }
+
+    @MainActor
     func testNativeDragReordersFolderChildrenPinsAndSplitWithoutInvalidDropChangingWorkspace() throws {
         var seed = Workspace()
         let folder = AvenFolder(name: "Research")

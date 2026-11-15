@@ -8,7 +8,7 @@ Simulators are identified by their guest iOS or iPadOS version. Forwarded keys, 
 
 | ID | Observable result | Mac | iPhone | Docked iPad | Compact iPad | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| W1.1 | Create, select and name a Space. The footer exposes and selects the named Space. | Pending | Pass 26 | Pass 26 | Pending | Workspace editor, footer and Space tests |
+| W1.1 | Create, select and name a Space. The footer exposes and selects the named Space. | Pending | Pass 17 and 26 | Pass 26 | Pending | Workspace editor, footer and Space tests |
 | W1.2 | Switching Spaces restores each Space’s last selected tab, including after relaunch. | Pending | Pass 26 | Pass 26 | Pass 26 | Prior parity receipt, Space ownership and reopening |
 | W1.3 | Reorder a Space to both boundaries using Manage Spaces. Further movement is unavailable. | Pending | Pass 26 | Pass 26 | Pass 26 | Workspace manager and compact manager cases |
 | W1.4 | Delete the selected Space. Select a survivor and protect the last Space. | Pending | Pass 26 | Pass 26 | Pass 26 | Deletion and compact manager cases |
@@ -23,10 +23,10 @@ Simulators are identified by their guest iOS or iPadOS version. Forwarded keys, 
 | W4.1 | Drop a tab on the empty Essentials target, select the tile, then demote it to a pin. | Pending | Pass 26 | Pass 26 | Pass 26 | Workspace Essentials placement cases |
 | W4.2 | The full grid rejects a thirteenth tab with an explanation. Existing tiles reorder and keep exact order across relaunch. | Pending | Pass 26 | Pass 17 and 26 | Pass 26 | Essentials capacity and ordering cases |
 | W4.3 | Each tile exposes a name and selection. VoiceOver reorder refreshes actions and retains a usable focus target. | Pending | Pending | Pending | Pending | Native iPad XCTest proved names and selected traits. Spoken focus and action refresh stay open |
-| W5.1 | Create, rename, edit the icon and collapse or expand a folder. The icon and disclosure belong to the named folder. | Pending | Pass 26 | Pass 26 | Pending | Workspace folder and current parity receipts |
+| W5.1 | Create, rename, edit the icon and collapse or expand a folder. The icon and disclosure belong to the named folder. | Pending | Pass 17 and 26 | Pass 26 | Pending | Workspace folder and current parity receipts |
 | W5.2 | Move a pin in, within and out of a folder. Removing the folder keeps its children as pins through restart. | Pending | Pass 17 and 26 | Pass 26 | Pending | Workspace placement and folder search/relaunch cases |
 | W5.3 | Group a tab with a loose pin. Cancel keeps its original placement and leaves no empty folder. | Pending | Pass 26 | Pass 26 | Pending | Loose-pin grouping case |
-| W5.4 | Open an accessible search for children of a collapsed folder, show an empty result and select the matching child without unloading it. | Pending | Pass 17 and 26 | Pass 26 for filtering by child title. Pending empty result and opening the live page. | Pending | Folder search receipt and live form |
+| W5.4 | Open an accessible search for children of a collapsed folder, show an empty result and select the matching child without unloading it. | Pending | Pass 17 and 26 | Pass 26 | Pass 26 | Native search, unchanged collapse state, and retained forms in both live pages |
 | W5.5 | Edit a pin’s saved address while retaining the current live page, form and Back. Invalid input and Cancel leave the saved address alone. | Pending | Pass 17 and 26 | Pass 17 and 26 | Pending | Pinned address checks |
 | W5.6 | Reset a loaded pin after confirmation. Cancel or failed save retains the live page. An unloaded pin can be archived. | Pending | Pass 17 and 26 | Pass 17 and 26 | Pending | Pin reset and removal lifecycle |
 | W5.7 | A website requesting close leaves its pin visible and unselected. | Pending | Pass 17 | Pass 17 and 26 | Pending | WebKit close callback |
@@ -44,8 +44,8 @@ Simulators are identified by their guest iOS or iPadOS version. Forwarded keys, 
 | W7.4 | Reassign a Space profile. Reopen only inherited live pages and preserve explicit bindings, or retain every prior page and binding on failure. | Pass signed smoke for reassignment. Pending save refusal. | Pass 26 | Pass 17 and 26 | Pending | Signed profile-reassignment smoke and native mixed reassignment |
 | W7.5 | Private reorder stays in its own session. A regular drop target is unavailable. Exit resumes the exact regular document and form. | Pending | Pass 26 for menu and hidden regular pin target. Pending drag. | Pass 26 | Pending | Private native grip and regular-state restoration |
 | W8.1 | Ordinary Space changes slide forward and reverse and preserve the selected WebKit document and form when returning. | Pending | Pending | Pass 26 | Pending | Native docked switch, recorded slide and live-form receipts |
-| W8.2 | A second coordinate touch during the first real slide requests the next Space. Finish on that Space with one accessible sidebar and usable focus. | Pending | Pending | Pending | Pending | Shared motion tests and timed iPad accessibility activations show the queued selection. Simulated rapid coordinates remain unverified |
-| W8.3 | With native Reduce Motion, successive selections apply immediately, preserve final selection and keep controls usable. | Pending | Pass 26 for usable selection. Pending timing. | Pass 26 | Pending | Reduce Motion test and passive event receipt |
+| W8.2 | A second coordinate touch during the first real slide requests the next Space. Finish on that Space with one accessible sidebar and usable focus. | Pending | Pending | Pass 26 for an accepted in-flight touch in a native three-tap gesture | Pass 26 for the same gesture in a real narrow window | Passively recorded native touches and unchanged Space selection |
+| W8.3 | With native Reduce Motion, successive selections apply immediately, preserve final selection and keep controls usable. | Pending | Pass 26 for usable selection. Pending timing. | Pass 26 | Pass 26 | Native Reduce Motion and immediate selection receipts |
 | W8.4 | At maximum text size, controls remain reachable, tab titles and drop cues are legible, and reorder retains selection. | Pending | Pending | Pending | Pending | Individual current and older layout checks passed. The combined maximum-text outcome remains open |
 | W8.5 | A folder disclosure and Essentials reorder animate in ordinary mode and preserve outcomes under Reduce Motion. | Pending | Pending | Pending | Pending | Shared controls apply motion. Exact visible transitions and focus still need evidence |
 
