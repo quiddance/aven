@@ -106,6 +106,8 @@ Shared seams to retain are `SpaceEditorDraft`, `Workspace.editSpace`, `SpaceThem
 
 The narrow iPhone 17 Pro Space Manager test held a drag at the right edge until the offscreen Research column arrived, created a folder by dropping onto its pin, and selected the moved tab in Research. [Workspace simulator tests](../platforms/ios/UITests/WorkspaceParityTests.swift)
 
+On iOS 17.0 iPhone 15 Pro and docked iPadOS 26.5 iPad Pro 13-inch (M5), `e152dc1` rejected a split drop into a folder, then reordered two folder children, two loose pins and the split group with separate native drag gestures. A typed split-pane form survived, and the exact three orders remained after relaunch. Search Folder returned the matching child title and excluded the other child. The second live pane’s identity and the compact iPad drag variants remain open. [Native drag and search case](../platforms/ios/UITests/WorkspaceParityTests.swift)
+
 ### Workspace verification to complete
 
 | ID | Next runtime checks |
