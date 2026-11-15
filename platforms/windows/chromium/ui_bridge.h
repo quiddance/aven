@@ -394,6 +394,18 @@ struct ReopenArchiveApi {
 using GetReopenArchiveApi = const ReopenArchiveApi* (*)();
 inline constexpr char kGetReopenArchiveApiSymbol[] = "AvenGetReopenArchiveApi1";
 
+struct PrimaryIslandApi {
+  using Opened = void (*)(void* context, HWND owner);
+  // The App and its dispatcher already exist. The callback completes on that
+  // dispatcher with the same main-window HWND used by the legacy UI API.
+  bool (*open)(UiCallbacks, void* context, Opened);
+  // Windows are borrowed for this call and must be visible, direct children of
+  // the exact owner on the same UI thread.
+  bool (*present_pages)(HWND owner, const HWND* windows, size_t count);
+};
+using GetPrimaryIslandApi = const PrimaryIslandApi* (*)();
+inline constexpr char kGetPrimaryIslandApiSymbol[] = "AvenGetPrimaryIslandApi1";
+
 }  // namespace aven
 
 #endif  // AVEN_DESKTOP_UI_BRIDGE_H_

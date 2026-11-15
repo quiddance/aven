@@ -45,7 +45,8 @@ inline Windows::UI::Color SpaceHue(double hue,
 
 class BrowserBackground {
  public:
-  void Install(const Window& window) {
+  template <class Host>
+  void Install(const Host& window) {
     using Microsoft::UI::Composition::SystemBackdrops::DesktopAcrylicController;
     try {
       if (DesktopAcrylicController::IsSupported()) {

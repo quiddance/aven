@@ -182,8 +182,8 @@ class BrowserShell : public CefClient,
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
 #endif
 
-  bool Open() {
-    window_ = ui_.open({
+  aven::UiCallbacks Callbacks() {
+    return {
         this,
         [](void* ctx, Action action, size_t index) {
           static_cast<BrowserShell*>(ctx)->Run(action, index);
@@ -233,7 +233,12 @@ class BrowserShell : public CefClient,
           static_cast<BrowserShell*>(ctx)->RunDownloadAction(action, id);
         },
 #endif
-    });
+    };
+  }
+
+  void Open(HWND window, const aven::PrimaryIslandApi* island) {
+    window_ = window;
+    primary_island_ = island;
 #if defined(AVEN_CORE_BRIDGE)
     if (window_ && quick_view_api_ && quick_view_promotion_api_) {
       quick_view_promotion_api_->bind(this, [](void* context) {
@@ -317,7 +322,6 @@ class BrowserShell : public CefClient,
       });
     }
 #endif
-    return window_ != nullptr;
   }
 
   void StartBrowsing() {
@@ -3619,6 +3623,7 @@ class BrowserShell : public CefClient,
     const int trailing =
         static_cast<int>(std::round(trailing_clip_ * dpi / 96));
     const auto active = Current();
+    std::vector<HWND> visible_pages;
     std::vector<CefRect> pane_frames;
     CefRect ring;
 #if defined(AVEN_CORE_BRIDGE)
@@ -3734,6 +3739,34 @@ class BrowserShell : public CefClient,
       tab.laid_out_dpi = dpi;
       tab.laid_out_leading = clipped_left;
       tab.laid_out_trailing = clipped_right;
+      if (primary_island_ && visible && IsWindowVisible(child))
+        visible_pages.push_back(child);
+    }
+    if (primary_island_ &&
+        !primary_island_->present_pages(window_, visible_pages.data(),
+                                        visible_pages.size())) {
+      // Keep any live page and its draft mounted. A failed hole in the island
+      // must not leave Chromium painted behind an input-blocking surface.
+      for (const auto page : visible_pages)
+        ShowWindow(page, SW_HIDE);
+      for (auto& tab : tabs_) {
+        if (std::ranges::find(visible_pages,
+                              tab.browser->GetHost()->GetWindowHandle()) !=
+            visible_pages.end()) {
+          tab.visible = false;
+        }
+      }
+      primary_island_->present_pages(window_, nullptr, 0);
+      if (!std::exchange(primary_region_error_, true)) {
+        ui_.workspace_status(
+            L"Could not display the page. Resize the window to retry.");
+      }
+    } else if (std::exchange(primary_region_error_, false)) {
+#if defined(AVEN_CORE_BRIDGE)
+      ui_.workspace_status(workspace_status_.c_str());
+#else
+      ui_.workspace_status(L"");
+#endif
     }
 #if defined(AVEN_CORE_BRIDGE)
     const double scale = std::max(96u, dpi) / 96.0;
@@ -4006,6 +4039,8 @@ class BrowserShell : public CefClient,
   std::string selected_workspace_tab_;
 #endif
   HWND window_ = nullptr;
+  const aven::PrimaryIslandApi* primary_island_ = nullptr;
+  bool primary_region_error_ = false;
   UINT_PTR timer_ = 0;
   bool initialized_ = false;
   bool pumping_ = false;
@@ -4077,6 +4112,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       GetProcAddress(winui, "AvenRunApplication"));
   const auto get_ui = reinterpret_cast<aven::GetUiApi>(
       GetProcAddress(winui, aven::kGetUiApiSymbol));
+  const auto get_primary_island = reinterpret_cast<aven::GetPrimaryIslandApi>(
+      GetProcAddress(winui, aven::kGetPrimaryIslandApiSymbol));
   if (!run || !get_ui)
     return ERROR_PROC_NOT_FOUND;
 
@@ -4153,32 +4190,48 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
 #endif
   struct Startup {
     BrowserShell* shell;
+    const aven::UiApi& ui;
+    const aven::PrimaryIslandApi* island;
     const CefMainArgs& args;
     const CefSettings& settings;
     void* sandbox_info;
     int error = 0;
-  } startup{shell.get(), args, settings, sandbox_info};
+  } startup{shell.get(),
+            *get_ui(),
+            get_primary_island ? get_primary_island() : nullptr,
+            args,
+            settings,
+            sandbox_info};
   static Startup* pending = nullptr;
   pending = &startup;
   const int result = run(
       [](void* context) {
         auto& startup = *static_cast<Startup*>(context);
-        if (!startup.shell->Open()) {
-          startup.error = GetLastError();
-          PostQuitMessage(startup.error);
-          return;
-        }
-        SetTimer(nullptr, 0, 50, [](HWND, UINT, UINT_PTR timer, DWORD) {
-          KillTimer(nullptr, timer);
-          auto& startup = *pending;
-          if (CefInitialize(startup.args, startup.settings, nullptr,
-                            startup.sandbox_info)) {
-            startup.shell->StartBrowsing();
-          } else {
-            startup.error = CefGetExitCode();
+        const auto opened = [](void* context, HWND owner) {
+          auto& startup = *static_cast<Startup*>(context);
+          if (!owner) {
+            startup.error = GetLastError();
             PostQuitMessage(startup.error);
+            return;
           }
-        });
+          startup.shell->Open(owner, startup.island);
+          SetTimer(nullptr, 0, 50, [](HWND, UINT, UINT_PTR timer, DWORD) {
+            KillTimer(nullptr, timer);
+            auto& startup = *pending;
+            if (CefInitialize(startup.args, startup.settings, nullptr,
+                              startup.sandbox_info)) {
+              startup.shell->StartBrowsing();
+            } else {
+              startup.error = CefGetExitCode();
+              PostQuitMessage(startup.error);
+            }
+          });
+        };
+        const auto callbacks = startup.shell->Callbacks();
+        if (startup.island && startup.island->open(callbacks, context, opened))
+          return;
+        startup.island = nullptr;
+        opened(context, startup.ui.open(callbacks));
       },
       &startup);
   pending = nullptr;

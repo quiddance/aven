@@ -316,7 +316,10 @@ class AvenView {
     return background_.caption_foreground();
   }
 
-  void InstallBackdrop(const Window& window) { background_.Install(window); }
+  template <class Host>
+  void InstallBackdrop(const Host& window) {
+    background_.Install(window);
+  }
 
   void ApplyTheme() {
     background_.Apply(root_, sidebar_, native_);
@@ -543,9 +546,12 @@ class AvenView {
     LayoutPage();
   }
 
-  void Deactivate() {
+  void Deactivate(bool left_owner = false) {
     title_bar_.Dismiss();
-    page_actions_.OnOwnerDeactivated();
+    if (left_owner)
+      page_actions_.Close();
+    else
+      page_actions_.OnOwnerDeactivated();
     if (recent_tabs_.open() && recent_action_)
       recent_action_(recent_context_, RecentTabsAction::kCancel, "");
     ResetReveal();

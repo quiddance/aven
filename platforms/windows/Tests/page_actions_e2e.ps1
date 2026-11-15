@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$WindowCapture,
     [switch]$KeyboardReset,
     [switch]$TestOwnerActivation,
+    [switch]$RequirePrimaryIsland,
     [string]$OutputRoot = (Join-Path $PSScriptRoot '..\..\..\.local\windows-e2e')
 )
 
@@ -63,7 +64,7 @@ public sealed class PageActionsFixture : IDisposable {
                     bool document = path == "/actions";
                     if (document) System.Threading.Interlocked.Increment(ref requests);
                     var body = "<!doctype html><title>Page Actions fixture</title><style>body{font:24px system-ui;padding:55px;background:#eef1f7;}input{font:inherit}.marker{position:fixed;left:40px;bottom:30px;width:55px;height:55px;background:#286ba1}</style><h1>Page Actions fixture</h1><label>Draft <input aria-label='Page Actions draft'></label><div class=marker></div>" +
-                        "<script>function report(){fetch('/state/viewport?'+innerWidth+'%7C'+devicePixelRatio)} report();addEventListener('resize',report);addEventListener('pointerup',()=>fetch('/page-click'));</script>";
+                        "<script>function report(){fetch('/state/viewport?'+innerWidth+'%7C'+devicePixelRatio)} report();addEventListener('resize',report);addEventListener('click',e=>{if(e.isTrusted&&e.pointerType==='mouse'&&e.button===0&&e.detail>0)fetch('/page-click',{cache:'no-store'});});</script>";
                     var output = document ? Encoding.UTF8.GetBytes(body) : new byte[0];
                     var header = Encoding.ASCII.GetBytes("HTTP/1.1 " + (output.Length > 0 ? "200 OK" : "204 No Content") + "\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " + output.Length + "\r\n\r\n");
                     stream.Write(header, 0, header.Length); stream.Write(output, 0, output.Length);
@@ -83,6 +84,10 @@ public static class PageActionsNative {
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int x, y; }
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Rect client);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect frame);
+    [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr hwnd, IntPtr region);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int a,int b,int c,int d);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr region);
+    [DllImport("gdi32.dll")] static extern bool PtInRegion(IntPtr region,int x,int y);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x,int y,int width,int height,uint flags);
@@ -110,6 +115,19 @@ public static class PageActionsNative {
     }
     public static Rect Frame(IntPtr window) {
         Rect rect; GetWindowRect(window, out rect); return rect;
+    }
+    public static int[] RegionAt(IntPtr window, Point[] points) {
+        var bounds = Frame(window);
+        var region = CreateRectRgn(0,0,0,0);
+        if (region == IntPtr.Zero) throw new InvalidOperationException("Could not read the fixture window region.");
+        try {
+            var values = new int[points.Length+1];
+            values[0] = GetWindowRgn(window,region);
+            if (values[0] != 0)
+                for (int i=0;i<points.Length;i++)
+                    values[i+1] = PtInRegion(region,points[i].x-bounds.left,points[i].y-bounds.top) ? 1 : 0;
+            return values;
+        } finally { DeleteObject(region); }
     }
     [DllImport("user32.dll")] public static extern bool IsChild(IntPtr owner, IntPtr child);
     [DllImport("kernel32.dll", SetLastError=true)] private static extern uint WaitForSingleObject(IntPtr process, uint timeout);
@@ -346,6 +364,10 @@ public static class PageActionsNative {
     }
 
     $main = Wait-Result 'main native window' { Find-Window 'Aven' }
+    $report.main_class = [PageActionsNative]::ClassName($main)
+    if ($RequirePrimaryIsland -and $report.main_class -cne 'AvenPrimaryIslandWindow') {
+        throw 'The browser used its fallback window rather than the primary Island.'
+    }
     $mainPage = Wait-Result 'live Chromium renderer' { Chromium $main }
     $draft = Wait-Result 'Chromium draft' { Element $mainPage 'Page Actions draft' }
     $pattern = [Windows.Automation.ValuePattern]::Pattern
@@ -468,14 +490,49 @@ public static class PageActionsNative {
     }
     $viewport = [PageActionsNative]::Client($mainPage)
     $point = [PageActionsNative]::ClientPoint($mainPage,
-        [int]($viewport.right * 0.70),[int]($viewport.bottom * 0.75))
-    $hit = [PageActionsNative]::WindowFromPoint($point)
-    if ($hit -ne $mainPage -and ![PageActionsNative]::IsChild($mainPage,$hit)) {
-        throw 'The proposed outside-dismiss point does not belong to the real panel-free Chromium child.'
+        [int]($viewport.right * 0.70),[int]($viewport.bottom * 0.55))
+    if ($RequirePrimaryIsland) {
+        $client = [PageActionsNative]::Client($main)
+        $origin = [PageActionsNative]::ClientPoint($main,0,0)
+        $pageFrame = [PageActionsNative]::Frame($mainPage)
+        if ($pageFrame.left -le $origin.x -or $pageFrame.top -le $origin.y) {
+            throw 'The ordinary viewport did not leave the expected left sidebar and title row.'
+        }
+        $title = [PageActionsNative]::ClientPoint($main,[int]($client.right / 2),[int](($pageFrame.top - $origin.y) / 2))
+        $sidebar = [PageActionsNative]::ClientPoint($main,[int](($pageFrame.left - $origin.x) / 2),($point.y - $origin.y))
+        $points = [PageActionsNative+Point[]]@($title,$sidebar,$point)
+        $sites = @([PageActionsNative]::Children($main) | Where-Object {
+            if ($_ -eq $mainPage -or !(OwnsProcess $_) -or [PageActionsNative]::GetParent($_) -ne $main) {
+                return $false
+            }
+            $bounds = [PageActionsNative]::Frame($_)
+            $bounds.left -eq $origin.x -and $bounds.top -eq $origin.y -and
+                ($bounds.right - $bounds.left) -eq $client.right -and
+                ($bounds.bottom - $bounds.top) -eq $client.bottom -and
+                (([PageActionsNative]::RegionAt($_,$points)) -join ',') -ceq '3,1,1,0'
+        })
+        if ($sites.Count -ne 1) { throw 'Could not identify the full-size chrome region around the real Chromium viewport.' }
+        $site = $sites[0]
+        $siteBounds = [PageActionsNative]::Frame($site)
+        $report.primary_island = @{ owner=$main.ToInt64(); site=$site.ToInt64(); page=$mainPage.ToInt64()
+            class=[PageActionsNative]::ClassName($site); membership=@([PageActionsNative]::RegionAt($site,$points))
+            site_bounds=@($siteBounds.left,$siteBounds.top,$siteBounds.right,$siteBounds.bottom)
+            viewport=@($pageFrame.left,$pageFrame.top,$pageFrame.right,$pageFrame.bottom) }
     }
-    if (![PageActionsNative]::ClickOwned($main,$process.Id,$point)) { throw 'The control click lost ownership.' }
-    $domControl = [bool](Wait-Result 'ordinary same-point click reaches fixture DOM' { $fixture.Clicks -gt 0 } -AllowTimeout)
-    $report.pointer = @{ ordinary_dom=$domControl; before=$fixture.Clicks }
+    function Click-ChromiumAtPoint {
+        $hit = [PageActionsNative]::WindowFromPoint($point)
+        if (($hit -ne $mainPage -and ![PageActionsNative]::IsChild($mainPage,$hit)) -or
+            (Chromium $main) -ne $mainPage -or !(OwnsProcess $mainPage)) {
+            throw 'The outside-dismiss point does not belong to the same panel-free Chromium child.'
+        }
+        if (![PageActionsNative]::ClickOwned($main,$process.Id,$point)) { throw 'The control click lost ownership.' }
+    }
+    $initialClicks = $fixture.Clicks
+    Click-ChromiumAtPoint
+    $domControl = [bool](Wait-Result 'ordinary same-point trusted click reaches fixture DOM' {
+        $fixture.Clicks -eq ($initialClicks + 1)
+    } -AllowTimeout)
+    $report.pointer = @{ ordinary_dom=$domControl; before=$fixture.Clicks; screen=@($point.x,$point.y) }
     Open-PageActions | Out-Null
     $hit = [PageActionsNative]::WindowFromPoint($point)
     if (![PageActionsNative]::Owned($hit,$process.Id) -or
@@ -490,7 +547,15 @@ public static class PageActionsNative {
     if ($fixture.Clicks -ne $report.pointer.before) { throw 'The Page Actions outside click reached the live web page.' }
     $report.checks.Add('The guarded native outside click reached the owner-bound scrim and restored Chromium focus.')
     if ($domControl) {
-        $report.checks.Add('The same pointer location reached the DOM in the control and the scrim consumed its dismissal click.')
+        Click-ChromiumAtPoint
+        Wait-Result 'same-point trusted DOM click after dismissal' {
+            $fixture.Clicks -eq ($initialClicks + 2)
+        } | Out-Null
+        $report.pointer.recovered = $fixture.Clicks
+        $report.checks.Add('The same pointer location reached the original DOM before and after the scrim consumed the dismissal click.')
+    }
+    if ((Value $draft) -cne 'draft survives page zoom' -or $fixture.DocumentRequests -ne 1) {
+        throw 'Pointer recovery changed the page or its draft.'
     }
     $processHandle = $process.Handle
     $closeStart = [Diagnostics.Stopwatch]::GetTimestamp()

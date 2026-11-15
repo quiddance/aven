@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -261,6 +262,117 @@ class AvenWindow {
     return hwnd_;
   }
 
+  HWND OpenPrimaryIsland() {
+    primary_lifetime_ = std::make_shared<int>(0);
+    WNDCLASSW type{};
+    type.hInstance = module;
+    type.lpfnWndProc = PrimaryProcedure;
+    type.lpszClassName = L"AvenPrimaryIslandWindow";
+    type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    type.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+    if (!RegisterClassW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+      throw_last_error();
+
+    const auto dpi = GetDpiForSystem();
+    namespace appearance = desktop::appearance;
+    int width = MulDiv(appearance::kInitialWindowWidth, dpi, 96);
+    int height = MulDiv(appearance::kInitialWindowHeight, dpi, 96);
+    int x = CW_USEDEFAULT;
+    int y = CW_USEDEFAULT;
+    RECT work{};
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+      width = std::min(width, static_cast<int>(work.right - work.left));
+      height = std::min(height, static_cast<int>(work.bottom - work.top));
+      x = work.left + (work.right - work.left - width) / 2;
+      y = work.top + (work.bottom - work.top - height) / 2;
+    }
+    if (!CreateWindowExW(0, type.lpszClassName, L"Aven",
+                         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, width,
+                         height, nullptr, nullptr, module, this)) {
+      if (FAILED(primary_open_error_))
+        throw_hresult(primary_open_error_);
+      throw_last_error();
+    }
+    if (!PresentPrimaryPages(nullptr, 0))
+      throw_hresult(E_FAIL);
+
+    using Microsoft::UI::GetWindowIdFromWindow;
+    using Microsoft::UI::Windowing::AppWindow;
+    using Microsoft::UI::Windowing::AppWindowTitleBar;
+    try {
+      primary_app_window_ =
+          AppWindow::GetFromWindowId(GetWindowIdFromWindow(hwnd_));
+      if (primary_app_window_ &&
+          AppWindowTitleBar::IsCustomizationSupported()) {
+        title_input_ =
+            Microsoft::UI::Input::InputNonClientPointerSource::GetForWindowId(
+                primary_app_window_.Id());
+        custom_title_bar_ = title_input_ != nullptr;
+        if (custom_title_bar_)
+          Caption().ExtendsContentIntoTitleBar(true);
+      }
+    } catch (const hresult_error&) {
+      UseSystemTitleBar();
+    }
+    SetWindowSubclass(hwnd_, WindowSubclass, 1,
+                      reinterpret_cast<DWORD_PTR>(this));
+    if (callbacks_.clip_page)
+      sidebar_pointer_timer_ = SetTimer(hwnd_, 1, 25, nullptr);
+    ApplyTheme();
+    ShowWindow(hwnd_, SW_SHOW);
+    Resize();
+    primary_ready_ = true;
+    return hwnd_;
+  }
+
+  bool PresentPrimaryPages(const HWND* pages, size_t count) {
+    if (!primary_lifetime_ || !hwnd_ || !site_)
+      return false;
+    const HWND site = Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
+    RECT island{};
+    if (!site || GetParent(site) != hwnd_ || !GetWindowRect(site, &island))
+      return false;
+    const auto delete_region = [](HRGN region) { DeleteObject(region); };
+    using Region =
+        std::unique_ptr<std::remove_pointer_t<HRGN>, decltype(delete_region)>;
+    Region chrome(CreateRectRgn(0, 0, island.right - island.left,
+                                island.bottom - island.top),
+                  delete_region);
+    Region page_region(CreateRectRgn(0, 0, 0, 0), delete_region);
+    if (!chrome || !page_region)
+      return false;
+    for (size_t i = 0; i < count; ++i) {
+      const HWND page = pages[i];
+      RECT viewport{};
+      if (page == site || GetParent(page) != hwnd_ || !IsWindowVisible(page) ||
+          GetWindowThreadProcessId(page, nullptr) != GetCurrentThreadId() ||
+          !GetWindowRect(page, &viewport)) {
+        return false;
+      }
+      if (GetWindowRgn(page, page_region.get()) == ERROR &&
+          !SetRectRgn(page_region.get(), 0, 0, viewport.right - viewport.left,
+                      viewport.bottom - viewport.top)) {
+        return false;
+      }
+      if (OffsetRgn(page_region.get(), viewport.left - island.left,
+                    viewport.top - island.top) == ERROR ||
+          CombineRgn(chrome.get(), chrome.get(), page_region.get(), RGN_DIFF) ==
+              ERROR) {
+        return false;
+      }
+    }
+    if (GetWindowRgn(site, page_region.get()) != ERROR &&
+        EqualRgn(chrome.get(), page_region.get())) {
+      return true;
+    }
+    if (!SetWindowRgn(site, chrome.get(), TRUE))
+      return false;
+    chrome.release();  // Win32 owns the region after successful installation.
+    return true;
+  }
+
+  bool IsPrimaryIsland() const { return !!primary_lifetime_; }
+
   void Update(const TabDisplay* tabs,
               size_t count,
               const wchar_t* address,
@@ -386,7 +498,7 @@ class AvenWindow {
   }
 
   void BindSettings(void* context, void (*open)(void*)) {
-    if (native_ && view_)
+    if (Windowed() && view_)
       view_->BindSettings(context, open);
   }
 
@@ -394,7 +506,7 @@ class AvenWindow {
                     void* context,
                     bool (*apply)(void*, Setting, bool),
                     void (*closed)(void*)) {
-    return native_ && hwnd_ && view_ && view_->PrepareSettings() &&
+    return Windowed() && hwnd_ && view_ && view_->PrepareSettings() &&
            settings_.Open(hwnd_, values, context, apply,
                           [this, context, closed] {
                             if (view_ && !view_->HasPage())
@@ -423,7 +535,7 @@ class AvenWindow {
   }
 
   bool CanReopenArchive() const {
-    return native_ && hwnd_ && view_ && view_->CanReopenArchive() &&
+    return Windowed() && hwnd_ && view_ && view_->CanReopenArchive() &&
            !settings_.open();
   }
 
@@ -511,6 +623,17 @@ class AvenWindow {
   }
 
   void RequestClose() {
+    if (primary_lifetime_ && hwnd_) {
+      const auto queue =
+          Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+      const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
+      if (queue && queue.TryEnqueue([this, lifetime] {
+            if (lifetime.lock())
+              Close();
+          })) {
+        return;
+      }
+    }
     if (native_ && hwnd_) {
       native_.DispatcherQueue().TryEnqueue([this] { Close(); });
       return;
@@ -521,10 +644,12 @@ class AvenWindow {
   HWND hwnd() const { return hwnd_; }
 
   bool SetVisibilityForPrivateWindow(bool visible, bool activate) {
-    if (!native_ || !hwnd_)
+    if (!hwnd_)
       return false;
     try {
-      const auto window = native_.AppWindow();
+      const auto window = native_ ? native_.AppWindow() : primary_app_window_;
+      if (!window)
+        return false;
       if (visible)
         window.Show(activate);
       else
@@ -542,15 +667,15 @@ class AvenWindow {
   }
 
   void BindPrivate(void* context, void (*open)(void*)) {
-    if (native_ && view_)
+    if (Windowed() && view_)
       view_->BindPrivate(context, open);
   }
 
   bool CanOpenPrivate() const {
-    return native_ && view_ && view_->CanOpenPrivate() && !settings_.open();
+    return Windowed() && view_ && view_->CanOpenPrivate() && !settings_.open();
   }
   void BindPageActions(void* context, PageActionCallback action) {
-    if (native_ && view_)
+    if (Windowed() && view_)
       view_->BindPageActions(context, action);
   }
 
@@ -560,7 +685,7 @@ class AvenWindow {
   }
 
   bool OpenPageActions() {
-    return native_ && view_ && !settings_.open() && view_->OpenPageActions();
+    return Windowed() && view_ && !settings_.open() && view_->OpenPageActions();
   }
 
   bool PageActionsOpen() const { return view_ && view_->PageActionsOpen(); }
@@ -571,12 +696,12 @@ class AvenWindow {
   }
 
   void BindRegularChild(void* context, void (*open)(void*)) {
-    if (native_ && view_)
+    if (Windowed() && view_)
       view_->BindRegularChild(context, open);
   }
 
   void BindShowTabInWindow(void* context, CanShowTabInWindow can_show) {
-    if (native_ && view_) {
+    if (Windowed() && view_) {
       view_->BindShowTabInWindow([context, can_show](const char* id) {
         return can_show(context, id);
       });
@@ -650,6 +775,31 @@ class AvenWindow {
     if (sidebar_pointer_timer_ && hwnd_) {
       KillTimer(hwnd_, sidebar_pointer_timer_);
       sidebar_pointer_timer_ = 0;
+    }
+    if (primary_lifetime_) {
+      const bool notify = std::exchange(primary_ready_, false);
+      if (view_) {
+        if (unload_dialog_)
+          unload_dialog_.Hide();
+        view_->CloseCommandOverlay();
+      }
+      if (hwnd_ && !DestroyWindow(hwnd_)) {
+        primary_ready_ = notify;
+        OutputDebugStringW(L"Could not retire the primary browser HWND.\n");
+        return;
+      }
+      view_.reset();
+      primary_lifetime_.reset();
+      if (notify) {
+        callbacks_.closed(callbacks_.context);
+        const auto queue =
+            Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+        if (queue)
+          queue.EnqueueEventLoopExit();
+        else
+          PostQuitMessage(0);
+      }
+      return;
     }
     if (view_) {
       if (unload_dialog_)
@@ -737,7 +887,7 @@ class AvenWindow {
   };
 
   void Build() {
-    const bool native = native_ != nullptr;
+    const bool native = Windowed();
     view_callbacks_ = callbacks_;
     view_callbacks_.context = this;
     view_callbacks_.action = [](void* context, Action action, size_t index) {
@@ -835,7 +985,7 @@ class AvenWindow {
     view_->ApplyTheme();
     if (!custom_title_bar_)
       return;
-    auto title = native_.AppWindow().TitleBar();
+    auto title = Caption();
     const auto foreground = view_->CaptionForeground();
     const auto boxed = [](Windows::UI::Color color) {
       return box_value(color)
@@ -848,6 +998,12 @@ class AvenWindow {
 
   double Scale() const { return std::max(96u, GetDpiForWindow(hwnd_)) / 96.0; }
 
+  bool Windowed() const { return native_ || primary_lifetime_; }
+
+  Microsoft::UI::Windowing::AppWindowTitleBar Caption() const {
+    return (native_ ? native_.AppWindow() : primary_app_window_).TitleBar();
+  }
+
   void Resize() {
     if (!view_ || !hwnd_)
       return;
@@ -859,7 +1015,7 @@ class AvenWindow {
     }
     const double scale = Scale();
     if (custom_title_bar_) {
-      const auto title = native_.AppWindow().TitleBar();
+      const auto title = Caption();
       view_->SetCaptionMetrics(title.LeftInset() / scale,
                                title.Height() / scale);
       view_->Resize(rect.right / scale, rect.bottom / scale,
@@ -897,6 +1053,20 @@ class AvenWindow {
       return;
     title_regions_ = std::move(next);
     try {
+      if (primary_lifetime_) {
+        const auto title = Caption();
+        RECT client{};
+        GetClientRect(hwnd_, &client);
+        const auto left = title.LeftInset();
+        const Windows::Graphics::RectInt32 caption{
+            left, 0,
+            std::max(
+                0, static_cast<int>(client.right) - left - title.RightInset()),
+            std::max(title.Height(), static_cast<int>(std::ceil(
+                                         winui::kCaptionHeight * scale)))};
+        title_input_.SetRegionRects(NonClientRegionKind::Caption,
+                                    {&caption, 1});
+      }
       title_input_.SetRegionRects(NonClientRegionKind::Passthrough,
                                   title_regions_);
     } catch (const hresult_error&) {
@@ -909,7 +1079,36 @@ class AvenWindow {
     custom_title_bar_ = false;
     title_input_ = nullptr;
     title_regions_.clear();
-    native_.ExtendsContentIntoTitleBar(false);
+    if (native_)
+      native_.ExtendsContentIntoTitleBar(false);
+    else if (primary_app_window_)
+      Caption().ExtendsContentIntoTitleBar(false);
+  }
+
+  void DeferPrimaryDeactivation() {
+    const auto queue =
+        Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+    const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
+    if (queue) {
+      queue.TryEnqueue([this, lifetime] {
+        if (!lifetime.lock() || !primary_ready_ || !view_)
+          return;
+        const HWND active = GetForegroundWindow();
+        if (active == hwnd_)
+          return;
+        const auto style = GetWindowLongPtrW(active, GWL_STYLE);
+        if (active && GetAncestor(active, GA_ROOTOWNER) == hwnd_ &&
+            GetWindowThreadProcessId(active, nullptr) == GetCurrentThreadId() &&
+            (style & WS_POPUP) && !(style & (WS_CAPTION | WS_THICKFRAME))) {
+          return;
+        }
+        try {
+          view_->Deactivate(true);
+        } catch (const hresult_error& error) {
+          OutputDebugStringW(error.message().c_str());
+        }
+      });
+    }
   }
 
   static LRESULT CALLBACK WindowSubclass(HWND hwnd,
@@ -919,44 +1118,133 @@ class AvenWindow {
                                          UINT_PTR id,
                                          DWORD_PTR data) {
     auto* self = reinterpret_cast<AvenWindow*>(data);
-    if (message == WM_TIMER && wparam == self->sidebar_pointer_timer_ &&
-        self->view_ && GetForegroundWindow() == hwnd) {
-      POINT pointer{};
-      if (GetCursorPos(&pointer) && ScreenToClient(hwnd, &pointer)) {
-        const double scale = self->Scale();
-        self->view_->TrackSidebarPointer(
-            pointer.x / scale, pointer.y / scale,
-            (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+    try {
+      if (message == WM_TIMER && wparam == self->sidebar_pointer_timer_ &&
+          self->view_ && GetForegroundWindow() == hwnd) {
+        POINT pointer{};
+        if (GetCursorPos(&pointer) && ScreenToClient(hwnd, &pointer)) {
+          const double scale = self->Scale();
+          self->view_->TrackSidebarPointer(
+              pointer.x / scale, pointer.y / scale,
+              (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+        }
+        return 0;
       }
+    } catch (const hresult_error& error) {
+      OutputDebugStringW(error.message().c_str());
       return 0;
     }
     const auto result = DefSubclassProc(hwnd, message, wparam, lparam);
-    switch (message) {
-      case WM_GETMINMAXINFO: {
-        auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
-        const UINT dpi = std::max(96u, GetDpiForWindow(hwnd));
-        limits->ptMinTrackSize.x =
-            MulDiv(desktop::appearance::kMinimumWindowWidth, dpi, 96);
-        limits->ptMinTrackSize.y =
-            MulDiv(desktop::appearance::kMinimumWindowHeight, dpi, 96);
-        break;
+    try {
+      switch (message) {
+        case WM_GETMINMAXINFO: {
+          auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
+          const UINT dpi = std::max(96u, GetDpiForWindow(hwnd));
+          limits->ptMinTrackSize.x =
+              MulDiv(desktop::appearance::kMinimumWindowWidth, dpi, 96);
+          limits->ptMinTrackSize.y =
+              MulDiv(desktop::appearance::kMinimumWindowHeight, dpi, 96);
+          break;
+        }
+        case WM_SETTINGCHANGE:
+        case WM_THEMECHANGED:
+          self->ApplyTheme();
+          break;
+        case WM_DPICHANGED:
+          self->Resize();
+          break;
+        case WM_WINDOWPOSCHANGED:
+          if (self->view_)
+            self->view_->RepositionCommandScrim();
+          break;
+        case WM_NCDESTROY:
+          RemoveWindowSubclass(hwnd, WindowSubclass, id);
+          break;
       }
-      case WM_SETTINGCHANGE:
-      case WM_THEMECHANGED:
-        self->ApplyTheme();
-        break;
-      case WM_DPICHANGED:
-        self->Resize();
-        break;
-      case WM_WINDOWPOSCHANGED:
-        if (self->view_)
-          self->view_->RepositionCommandScrim();
-        break;
-      case WM_NCDESTROY:
-        RemoveWindowSubclass(hwnd, WindowSubclass, id);
-        break;
+    } catch (const hresult_error& error) {
+      OutputDebugStringW(error.message().c_str());
     }
     return result;
+  }
+
+  static LRESULT CALLBACK PrimaryProcedure(HWND hwnd,
+                                           UINT message,
+                                           WPARAM wparam,
+                                           LPARAM lparam) {
+    if (message == WM_NCCREATE) {
+      const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+      auto* owner = static_cast<AvenWindow*>(create->lpCreateParams);
+      owner->hwnd_ = hwnd;
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(owner));
+    }
+    auto* self =
+        reinterpret_cast<AvenWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!self)
+      return DefWindowProcW(hwnd, message, wparam, lparam);
+    try {
+      switch (message) {
+        case WM_CREATE:
+          self->island_ = DesktopWindowXamlSource();
+          self->island_.Initialize(Microsoft::UI::GetWindowIdFromWindow(hwnd));
+          self->site_ = self->island_.SiteBridge();
+          self->Build();
+          self->island_.Content(self->view_->Root());
+          self->view_->InstallBackdrop(self->island_);
+          self->Resize();
+          self->site_.Show();
+          return 0;
+        case WM_SIZE:
+          self->Resize();
+          break;
+        case WM_DPICHANGED: {
+          const auto* bounds = reinterpret_cast<const RECT*>(lparam);
+          SetWindowPos(hwnd, nullptr, bounds->left, bounds->top,
+                       bounds->right - bounds->left,
+                       bounds->bottom - bounds->top,
+                       SWP_NOZORDER | SWP_NOACTIVATE);
+          break;
+        }
+        case WM_ACTIVATE:
+          if (LOWORD(wparam) == WA_INACTIVE && self->primary_ready_)
+            self->DeferPrimaryDeactivation();
+          break;
+        case WM_CLOSE: {
+          if (!self->primary_ready_ || self->primary_close_queued_)
+            return 0;
+          const auto queue = Microsoft::UI::Dispatching::DispatcherQueue::
+              GetForCurrentThread();
+          const auto lifetime = std::weak_ptr<int>(self->primary_lifetime_);
+          self->primary_close_queued_ =
+              queue && queue.TryEnqueue([self, lifetime] {
+                if (!lifetime.lock() || !self->primary_ready_)
+                  return;
+                self->primary_close_queued_ = false;
+                self->callbacks_.action(self->callbacks_.context,
+                                        Action::kCloseWindow, 0);
+              });
+          return 0;
+        }
+        case WM_NCDESTROY: {
+          SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+          self->hwnd_ = nullptr;
+          auto island = std::exchange(self->island_, nullptr);
+          auto site = std::exchange(self->site_, nullptr);
+          self->primary_app_window_ = nullptr;
+          if (self->view_) {
+            self->view_->Root().LayoutUpdated(self->layout_updated_);
+            self->view_->Root().ActualThemeChanged(self->theme_changed_);
+          }
+          break;
+        }
+      }
+    } catch (const hresult_error& error) {
+      OutputDebugStringW(error.message().c_str());
+      if (message == WM_CREATE) {
+        self->primary_open_error_ = error.code().value;
+        return -1;
+      }
+    }
+    return DefWindowProcW(hwnd, message, wparam, lparam);
   }
 
   static LRESULT CALLBACK Procedure(HWND window,
@@ -998,6 +1286,7 @@ class AvenWindow {
   UiCallbacks callbacks_;
   HWND hwnd_ = nullptr;
   Microsoft::UI::Xaml::Window native_{nullptr};
+  Microsoft::UI::Windowing::AppWindow primary_app_window_{nullptr};
   Microsoft::UI::Content::DesktopChildSiteBridge site_{nullptr};
   Microsoft::UI::Dispatching::DispatcherQueueController dispatcher_{nullptr};
   DesktopWindowXamlSource island_{nullptr};
@@ -1010,6 +1299,10 @@ class AvenWindow {
   bool custom_title_bar_ = false;
   event_token theme_changed_{}, layout_updated_{};
   UINT_PTR sidebar_pointer_timer_ = 0;
+  std::shared_ptr<int> primary_lifetime_;
+  HRESULT primary_open_error_ = S_OK;
+  bool primary_ready_ = false;
+  bool primary_close_queued_ = false;
   bool island_initialized_ = false;
   HWND regular_child_parent_ = nullptr;
   bool regular_close_queued_ = false;
@@ -1156,6 +1449,43 @@ const UiApi api = {
     },
     [](double x, double y, double width, double height, bool visible) {
       window->UpdateSplitRing(x, y, width, height, visible);
+    },
+};
+
+const PrimaryIslandApi primary_island_api = {
+    [](UiCallbacks callbacks, void* context, PrimaryIslandApi::Opened opened) {
+      if (!launch || !opened || window || !regular_windows.empty() ||
+          regular_window_application_quitting) {
+        return false;
+      }
+      const auto queue =
+          Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+      return queue && queue.TryEnqueue([callbacks, context, opened] {
+        HWND owner = nullptr;
+        try {
+          window = std::make_unique<AvenWindow>(callbacks);
+          owner = window->OpenPrimaryIsland();
+        } catch (const hresult_error& error) {
+          OutputDebugStringW(error.message().c_str());
+          window.reset();
+        }
+        if (!owner)
+          owner = api.open(callbacks);
+        opened(context, owner);
+      });
+    },
+    [](HWND owner, const HWND* pages, size_t count) {
+      if (!window || window->hwnd() != owner ||
+          GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId()) {
+        return false;
+      }
+      try {
+        return !window->IsPrimaryIsland() ||
+               window->PresentPrimaryPages(pages, count);
+      } catch (const hresult_error& error) {
+        OutputDebugStringW(error.message().c_str());
+        return false;
+      }
     },
 };
 
@@ -1529,6 +1859,11 @@ const ReopenArchiveApi reopen_archive_api = {
 
 extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi10() {
   return &aven::api;
+}
+
+extern "C" __declspec(dllexport) const aven::PrimaryIslandApi*
+AvenGetPrimaryIslandApi1() {
+  return &aven::primary_island_api;
 }
 
 extern "C" __declspec(dllexport) const aven::RegularWindowApi*
