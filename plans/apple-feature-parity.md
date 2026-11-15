@@ -89,6 +89,18 @@ The council independently rescored the committed app after portable cookie impor
 
 The previous release gaps remain open. Import into existing profiles remains pending, and recovery from an actual interruption during publication still needs verification. The first integrated iOS 17 run verified regular isolation and relaunch, then lost its test server before the final private-session request. A repeat kept the fixture available, recorded successful requests through the final private navigation, and passed the full case. The exact integrated build then passed all five onboarding cases and the Workspace Data restore case on iOS 17.0. The exact signed Mac build first stopped at 83 checks because the second-origin media fixture did not register its simulated click. The unchanged app passed all 95 checks on retry, including media permission isolation. [Onboarding cases](../platforms/ios/UITests/MobileOnboardingUITests.swift) · [Mac smoke runner](../tools/smoke.py)
 
+### Whole-app review of `e9ac078`
+
+The council independently assessed the same committed app after Safari Web Inspector, iPad Find’s Done behavior, and native Workspace verification. The estimates use the full Mac inventory. Physical Magic Keyboard and VoiceOver need separate checks. The integrated build passed all 322 Swift tests, both mobile builds, and three targeted iOS and iPadOS 17 cases. The preceding signed `c195f85` run stopped at meeting Picture in Picture after 78 checks. The freshly staged signed `e9ac078` build passed all 95 checks on Chromium 158.0.8127.18, including the meeting panel. The reviewers refreshed their evidence scores after that result.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Total /10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.38 | 1.81 | 1.65 | 1.80 | 8.64 |
+| UI | 3.40 | 1.71 | 1.65 | 1.67 | 8.43 |
+| Verification | 3.45 | 1.85 | 1.75 | 1.80 | 8.85 |
+
+Durable Back and Forward without form resubmission, credentials, existing-profile import, multiwindow, extensions, in-app development and capture, and mobile media and Picture in Picture remain open. The keyboard ledger still requires web-to-chrome traversal and Escape from Find. Physical accessory input, real device accessibility, signed mobile handoff and media permissions remain unverified.
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
@@ -109,6 +121,8 @@ The narrow iPhone 17 Pro Space Manager test held a drag at the right edge until 
 On iOS 17.0 iPhone 15 Pro and docked iPadOS 26.5 iPad Pro 13-inch (M5), `e152dc1` rejected a split drop into a folder, then reordered two folder children, two loose pins and the split group with separate native drag gestures. A typed split-pane form survived, and the exact three orders remained after relaunch. Search Folder returned the matching child title and excluded the other child. The second live pane’s identity and the compact iPad drag variants remain open. [Native drag and search case](../platforms/ios/UITests/WorkspaceParityTests.swift)
 
 On the docked iPad Pro and the 375 × 615-point iPad Air window, a native Search Folder test used the same `e152dc1` product source. It loaded a child and a separate tab with different notes before collapsing the folder. Searching returned an empty state and then one matching child. Selecting it retained its document, form, cookie and Back history. Returning to the previous tab kept the independently recorded form and document, and the folder stayed collapsed. Both iPadOS 26.5 layouts passed. [Native workspace tests](../platforms/ios/UITests/WorkspaceParityTests.swift)
+
+The same workflow on a docked iPadOS 17.0 simulator reached both live forms on `e9ac078`. The tester’s tap on the named folder left its child visible, and the isolated workspace file still recorded the folder expanded. This run stopped before Search Folder. A direct tap inside the visible disclosure control can distinguish the older accessibility hit target from the product’s folder action. [Native folder search case](../platforms/ios/UITests/WorkspaceParityTests.swift)
 
 On the same iOS 17.0 iPhone, the isolated Space and folder workflow created and selected Studio, renamed it Projects, chose Star and Dark, collapsed and expanded a folder, and reopened its changed name and emoji after relaunch. The original runner placed the caret before the existing name. A scratch tester reached the final folder deletion, where the immediate accessibility assertion still saw the outgoing row. The saved sandbox already had no folder and retained its former child as a loose pin. The full maintained workflow still needs a clean end-to-end run on this runtime. [Space and folder case](../platforms/ios/UITests/WorkspaceParityTests.swift)
 
