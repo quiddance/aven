@@ -52,6 +52,8 @@ Option-Shift-Command-F opens **New Folder** in the active regular Space. Type th
 
 Option-Command-E focuses the visible browser toolbar from a live page. Left and Right move between available controls. Space or Return activates the current control. Choose Return to Page, press Escape, or press the same shortcut to exit. Find the command in Page Actions, the iPadOS 26 Browser menu, or Settings → Keyboard Shortcuts. [Current mobile behavior](UI_BEHAVIOR.md#iphone-and-ipad)
 
+In the iPad command bar, type a tab name and use Down or Up to highlight a result. Return activates the highlighted result, including matching Essentials or tabs in collapsed folders. With no highlight, Return submits the address or search as usual.
+
 ## iPhone and iPad Recent Tabs
 
 Shift-Command-U opens Recent Tabs or advances the highlight. Option-Shift-Command-U moves backward. Return opens the highlighted tab and Escape cancels. Control-Tab and Control-Shift-Tab retain native focus navigation. Page Actions → Recent Tabs, the iPadOS Browser menu and Settings → Keyboard Shortcuts expose the switcher and its bindings. A saved custom shortcut retains ownership if it matches a new default. [Current mobile behavior](UI_BEHAVIOR.md#iphone-and-ipad)

@@ -1,6 +1,10 @@
 import AvenCore
 import SwiftUI
 
+#if os(iOS)
+    import UIKit
+#endif
+
 package struct CommandBar: View {
     package struct Context {
         package let space: AvenSpace
@@ -74,11 +78,12 @@ package struct CommandBar: View {
     #if os(iOS)
         @FocusState private var focused: Bool
         @State private var validation: String?
+        @State private var nativeEditor: UITextField?
+        @State private var keyboardResult: (query: String, result: CommandBarResult)?
     #endif
 
     private var query: String { workflow.query }
     private var provider: SearchProvider? { workflow.provider }
-    private var selectedIndex: Int { workflow.selectedIndex }
     private var historyUnavailable: Bool { !context.isPrivate && workflow.historyUnavailable(for: lookup) }
     private let secondaryText = Color.primary.opacity(0.72)
     private static let rowHeight: CGFloat = 43
@@ -208,6 +213,7 @@ package struct CommandBar: View {
             workflow.queryChanged()
             #if os(iOS)
                 validation = nil
+                keyboardResult = nil
             #endif
         }
         .onChange(of: items.count) { _, count in workflow.clampSelection(rowCount: count) }
@@ -248,7 +254,25 @@ package struct CommandBar: View {
                     .autocorrectionDisabled()
                     .keyboardType(.webSearch)
                     .submitLabel(.go)
-                    .onSubmit { submit(.navigation) }
+                    .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) {
+                        notification in
+                        if UIDevice.current.userInterfaceIdiom == .pad,
+                            let field = notification.object as? UITextField
+                        {
+                            nativeEditor = field
+                        }
+                    }
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                        guard UIDevice.current.userInterfaceIdiom == .pad, press.modifiers.isEmpty,
+                            nativeEditor?.isFirstResponder == true, nativeEditor?.markedTextRange == nil
+                        else { return .ignored }
+                        let items = results(for: suggestionRequest)
+                        return keyboardMove(press.key == .downArrow ? 1 : -1, in: items) ? .handled : .ignored
+                    }
+                    .onSubmit {
+                        let items = results(for: suggestionRequest)
+                        submit(highlightedIndex(in: items).map { items[$0] } ?? .navigation)
+                    }
                 Button("Go") { submit(.navigation) }
                     .accessibilityIdentifier("Submit Address").disabled(!hasQuery)
                     .frame(minWidth: 44, minHeight: 44)
@@ -258,12 +282,40 @@ package struct CommandBar: View {
         }.padding(10).frame(minHeight: 66)
     }
 
+    private func highlightedIndex(in items: [CommandBarResult]) -> Int? {
+        #if os(iOS)
+            guard let keyboardResult, keyboardResult.query == query else { return nil }
+            return items.firstIndex { item in
+                switch (item, keyboardResult.result) {
+                case (.tab(let first), .tab(let second)), (.closed(let first), .closed(let second)):
+                    first.id == second.id
+                default:
+                    item == keyboardResult.result
+                }
+            }
+        #else
+            return workflow.selectedIndex
+        #endif
+    }
+
+    #if os(iOS)
+        private func keyboardMove(_ offset: Int, in items: [CommandBarResult]) -> Bool {
+            let available = items.filter { $0 != .navigation || action.available }
+            guard !available.isEmpty else { return false }
+            let current = highlightedIndex(in: available) ?? available.firstIndex(of: .navigation)
+            let next = current.map { min(max($0 + offset, 0), available.count - 1) } ?? 0
+            keyboardResult = (query, available[next])
+            return true
+        }
+    #endif
+
     private func resultsList(_ items: [CommandBarResult]) -> some View {
-        ScrollViewReader { scroll in
+        let highlight = highlightedIndex(in: items)
+        return ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(spacing: Self.rowSpacing) {
                     ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                        row(item, index: index).id(index)
+                        row(item, index: index, highlighted: index == highlight).id(index)
                     }
                     if items.isEmpty {
                         Text(provider.map { "Enter a search for \($0.name)." } ?? "Enter a web address or search.")
@@ -284,7 +336,14 @@ package struct CommandBar: View {
                     }
                 }.padding(Self.resultsPadding)
             }
-            .onChange(of: selectedIndex) { _, index in scroll.scrollTo(index) }
+            .onChange(of: highlight) { _, index in
+                if let index { scroll.scrollTo(index) }
+            }
+            #if os(iOS)
+                .onChange(of: items) { _, rows in
+                    if highlightedIndex(in: rows) == nil { keyboardResult = nil }
+                }
+            #endif
         }
     }
 
@@ -404,7 +463,7 @@ package struct CommandBar: View {
         #endif
     }
 
-    @ViewBuilder private func row(_ item: CommandBarResult, index: Int) -> some View {
+    @ViewBuilder private func row(_ item: CommandBarResult, index: Int, highlighted: Bool) -> some View {
         switch item {
         case .provider(let provider):
             #if os(macOS)
@@ -412,33 +471,41 @@ package struct CommandBar: View {
             #else
                 let subtitle = "Search with Provider"
             #endif
-            result(item, title: provider.name, subtitle: subtitle, symbol: "magnifyingglass", index: index) {
+            result(
+                item, title: provider.name, subtitle: subtitle, symbol: "magnifyingglass", index: index,
+                highlighted: highlighted
+            ) {
                 submit(item)
             }
         case .navigation:
-            result(item, title: query, subtitle: action.title, symbol: action.symbol, index: index) { submit(item) }
-                .disabled(!action.available)
+            result(
+                item, title: query, subtitle: action.title, symbol: action.symbol, index: index,
+                highlighted: highlighted
+            ) { submit(item) }
+            .disabled(!action.available)
         case .tab(let tab):
             result(
                 item, title: tab.displayTitle, subtitle: context.addingSplit ? "Add to Split" : "Switch to Tab",
-                symbol: "globe", index: index
+                symbol: "globe", index: index, highlighted: highlighted
             ) {
                 submit(item)
             }
         case .history(let match):
             result(
                 item, title: match.displayTitle, detail: Self.displayAddress(match.url), subtitle: "History",
-                symbol: "clock", index: index
+                symbol: "clock", index: index, highlighted: highlighted
             ) { submit(item) }
             .accessibilityIdentifier("command-history-result")
         case .closed(let tab):
             result(
                 item, title: tab.displayTitle, detail: Self.displayAddress(tab.url),
                 subtitle: liveGlanceArchiveID(for: tab) == nil ? "Closed Tab" : "Restore Glance",
-                symbol: "clock", index: index
+                symbol: "clock", index: index, highlighted: highlighted
             ) { submit(item) }
         case .suggestion(let text):
-            result(item, title: text, subtitle: "Search", symbol: "magnifyingglass", index: index) { submit(item) }
+            result(
+                item, title: text, subtitle: "Search", symbol: "magnifyingglass", index: index, highlighted: highlighted
+            ) { submit(item) }
         }
     }
 
@@ -448,7 +515,7 @@ package struct CommandBar: View {
 
     private func result(
         _ item: CommandBarResult, title: String, detail: String? = nil, subtitle: String, symbol: String,
-        index: Int, action: @escaping () -> Void
+        index: Int, highlighted: Bool, action: @escaping () -> Void
     )
         -> some View
     {
@@ -461,11 +528,12 @@ package struct CommandBar: View {
                 }
                 Spacer(minLength: 4)
                 Text(subtitle).font(.system(size: 11)).foregroundStyle(secondaryText)
-                #if os(macOS)
-                    if index == selectedIndex {
-                        Image(systemName: "return").font(.system(size: 10)).foregroundStyle(secondaryText)
-                    }
-                #endif
+                if highlighted {
+                    Image(systemName: "return")
+                        .font(.system(size: 10))
+                        .foregroundStyle(secondaryText)
+                        .accessibilityHidden(true)
+                }
             }
             #if os(macOS)
                 .font(.system(size: 13)).padding(.horizontal, 12).frame(maxWidth: .infinity).frame(
@@ -477,15 +545,17 @@ package struct CommandBar: View {
             .contentShape(Rectangle())
             #if os(macOS)
                 .background(
-                    Color.primary.opacity(index == selectedIndex ? 0.11 : 0),
+                    Color.primary.opacity(highlighted ? 0.11 : 0),
                     in: RoundedRectangle(cornerRadius: 8))
             #endif
         }
         .buttonStyle(AvenButtonStyle(layout: .row))
         #if os(macOS)
-            .environment(\.sidebarHoverEnabled, index != selectedIndex)
+            .environment(\.sidebarHoverEnabled, !highlighted)
             .onHover { if $0 { workflow.selectedIndex = index } }
-            .accessibilityAddTraits(index == selectedIndex ? .isSelected : [])
+        #else
+            .browserKeyboardOutline(highlighted)
         #endif
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
     }
 }
