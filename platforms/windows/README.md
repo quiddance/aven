@@ -39,9 +39,11 @@ Pop-Location
 ### Pinned Chromium smoke
 
 Run the [pinned smoke test](Tests/pinned_smoke.ps1) from the signed-in Windows
-guest after staging the complete ARM64 Chromium runtime and its app-local
-WinUI and Swift libraries. It uses Python 3.11 or later for the loopback
-fixture. The pinned Chromium toolchain's Python works.
+desktop after staging the complete Chromium runtime and its app-local WinUI
+and Swift libraries on a local drive. The default is ARM64. Pass
+`-Architecture x64` on a native x64 system with the x64 runtime. It uses
+Python 3.11 or later for the loopback fixture. The pinned Chromium toolchain's
+Python works.
 
 ```powershell
 $python = 'C:\Users\nick\aven-build\src\third_party\cpython3\host\bin\python3.exe'
@@ -55,6 +57,9 @@ The runner creates an isolated `Default/Workspace.json` with three Spaces and
 two profiles. It checks command focus, profile storage, a late Chromium
 beforeunload veto with two retained drafts, and a clean relaunch. It captures
 the owned process roles, browser module paths, fixture requests, and available
-browser log. `-SelfTest -Python $python` checks the seed and loopback reporting
-without starting Chromium. The Windows guest passed the fixture self-test.
-The visible browser checks require the completed pinned executable.
+browser log. Before launch it checks the native host and the PE architecture
+of Chromium, WinUI, and the Swift bridge. The report includes the Windows
+build and update revision (UBR) and each checked architecture.
+`-SelfTest -Python $python` checks PE parsing, the seed, and loopback reporting
+without starting Chromium. Windows 10 1809 x64 (build 17763) remains a runtime
+verification target. [Native architecture API](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2) · [Windows App SDK support](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/support)

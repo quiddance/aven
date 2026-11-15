@@ -2,7 +2,8 @@ param(
     [string]$Executable,
     [string]$Python = 'python.exe',
     [string]$OutputRoot = (Join-Path $PSScriptRoot '..\..\..\.local\windows-e2e'),
-    [switch]$SelfTest
+    [switch]$SelfTest,
+    [ValidateSet('ARM64', 'x64')][string]$Architecture = 'ARM64'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,10 +20,37 @@ $workspace = Join-Path $data 'Default\Workspace.json'
 $report = [ordered]@{
     status = 'unavailable'
     executable = $Executable
-    os = [Environment]::OSVersion.Version.ToString()
+    requested_architecture = $Architecture
+    artifact_architectures = [ordered]@{}
     checks = [Collections.Generic.List[string]]::new()
 }
 $browser = $fixture = $window = $null
+
+function Read-PeMachine([string]$Path) {
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        $stream = $reader.BaseStream
+        if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5A4D) {
+            throw [IO.InvalidDataException]::new("Invalid Windows PE header in $Path.")
+        }
+        $stream.Position = 0x3C
+        $offset = $reader.ReadUInt32()
+        if ($offset -lt 64 -or $offset -gt ($stream.Length - 6)) {
+            throw [IO.InvalidDataException]::new("Invalid Windows PE offset in $Path.")
+        }
+        $stream.Position = $offset
+        if ($reader.ReadUInt32() -ne 0x4550) {
+            throw [IO.InvalidDataException]::new("Invalid Windows PE signature in $Path.")
+        }
+        $reader.ReadUInt16()
+    } finally { $reader.Dispose() }
+}
+
+$machines = @{ 0xAA64 = 'ARM64'; 0x8664 = 'x64' }
+function Format-Architecture([int]$Machine) {
+    if ($machines.ContainsKey($Machine)) { return $machines[$Machine] }
+    '0x{0:X4}' -f $Machine
+}
 
 try {
     if (!$SelfTest) {
@@ -36,20 +64,6 @@ try {
             throw 'Use the staged pinned chrome.exe on a local guest drive.'
         }
         $stage = Split-Path $exe
-        foreach ($name in @('AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')) {
-            if (!(Test-Path -LiteralPath (Join-Path $stage $name) -PathType Leaf)) { throw "Missing staged $name." }
-        }
-        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))
-        try {
-            if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Expected a Windows PE executable.' }
-            $reader.BaseStream.Position = 0x3C
-            $reader.BaseStream.Position = $reader.ReadUInt32()
-            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xAA64) {
-                throw 'Expected a Windows ARM64 Chromium executable.'
-            }
-        } finally { $reader.Dispose() }
-        $report.executable = $exe
-        $report.executable_sha256 = (Get-FileHash -LiteralPath $exe).Hash
     }
     # Import only the platform-neutral loopback and seed functions.
     $fixtureHost = Join-Path $temp 'fixture.py'
@@ -96,6 +110,9 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class AvenPinnedInput {
+    [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool IsWow64Process2(IntPtr process, out ushort processMachine, out ushort nativeMachine);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
@@ -104,6 +121,13 @@ public static class AvenPinnedInput {
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
     private delegate bool EnumWindow(IntPtr window, IntPtr value);
+    public static ushort NativeMachine() {
+        ushort processMachine, nativeMachine;
+        if (!IsWow64Process2(GetCurrentProcess(), out processMachine, out nativeMachine)) {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+        return nativeMachine;
+    }
     public static int Owner(IntPtr hwnd) {
         int pid;
         GetWindowThreadProcessId(hwnd, out pid);
@@ -124,6 +148,32 @@ public static class AvenPinnedInput {
     }
 }
 '@
+
+    $hostVersion = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    if ($null -eq $hostVersion.CurrentBuildNumber -or $null -eq $hostVersion.UBR) {
+        throw 'Could not read the Windows build and update revision.'
+    }
+    $report.os_build = [int]$hostVersion.CurrentBuildNumber
+    $report.os_ubr = [int]$hostVersion.UBR
+    $report.os = '{0}.{1}.{2}.{3}' -f $hostVersion.CurrentMajorVersionNumber,
+        $hostVersion.CurrentMinorVersionNumber, $report.os_build, $report.os_ubr
+    $report.host_architecture = Format-Architecture ([AvenPinnedInput]::NativeMachine())
+    if (!$SelfTest) {
+        $report.executable = $exe
+        if ($report.host_architecture -ine $Architecture) {
+            throw "Expected a native $Architecture Windows host. Found $($report.host_architecture)."
+        }
+        foreach ($name in @('chrome.exe', 'AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')) {
+            $path = Join-Path $stage $name
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing staged $name." }
+            $actualArchitecture = Format-Architecture (Read-PeMachine $path)
+            $report.artifact_architectures[$name] = $actualArchitecture
+            if ($actualArchitecture -ine $Architecture) {
+                throw "Expected a $Architecture PE for $name. Found $actualArchitecture."
+            }
+        }
+        $report.executable_sha256 = (Get-FileHash -LiteralPath $exe).Hash
+    }
 
     function Wait-For([string]$Description, [scriptblock]$Check) {
         $deadline = [DateTime]::UtcNow.AddSeconds(15)
@@ -299,6 +349,27 @@ public static class AvenPinnedInput {
         if (Test-Path -LiteralPath $ready) { Get-Content -LiteralPath $ready -Raw | ConvertFrom-Json }
     }
     if ($SelfTest) {
+        $pePath = Join-Path $temp 'test-header.bin'
+        $header = [byte[]]::new(70)
+        $header[0] = 0x4D
+        $header[1] = 0x5A
+        $header[0x3C] = 64
+        $header[64] = 0x50
+        $header[65] = 0x45
+        foreach ($machine in $machines.Keys) {
+            [BitConverter]::GetBytes([uint16]$machine).CopyTo($header, 68)
+            [IO.File]::WriteAllBytes($pePath, $header)
+            if ((Format-Architecture (Read-PeMachine $pePath)) -cne $machines[$machine]) {
+                throw 'The pinned Windows PE machine reader returned the wrong architecture.'
+            }
+        }
+        $header[0x3C] = 65
+        [IO.File]::WriteAllBytes($pePath, $header)
+        $rejected = $false
+        try { $null = Read-PeMachine $pePath } catch [IO.InvalidDataException] { $rejected = $true }
+        if (!$rejected) { throw 'The pinned Windows PE machine reader accepted a truncated header.' }
+        Write-Output "Windows architecture preflight passed. Native $($report.host_architecture), OS $($report.os)."
+
         $saved = Saved-Workspace
         if ($saved.spaces.Count -ne 3 -or $saved.profiles.Count -ne 2 -or
             $saved.selectedSpaceID -ne $script:seed.spaces.personal.id -or
