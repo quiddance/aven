@@ -101,12 +101,42 @@ reaches its field, and Escape returns to the same live draft. The live check
 uses Tab and Shift+Tab to cross between WinUI and the page's first and last
 focusable DOM elements, then verifies that the draft and fixture requests are
 unchanged. It also checks profile storage, a late Chromium beforeunload veto
-with two retained drafts, and a clean relaunch. The report records the owned
-process roles, loaded module paths, fixture requests, available browser log,
-Windows build and update revision (UBR), and checked PE architectures.
-`-SelfTest -Python $python` checks script setup, PE parsing, the seed, and
-loopback reporting, while live focus traversal requires the linked Chromium
-build. [Native architecture API](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2)
+with two retained drafts, and a clean relaunch.
+
+The runner captures `work-page.png` from the visible Chromium viewport owned
+by the fixture browser. In normal contrast, the sampled Work background must
+match the loopback page color (`#DCE8F0`). In high contrast, the report records
+the contrast state and samples without requiring that color. Both modes
+require a native primary mouse click on **Save Work marker** and exactly one
+trusted DOM `pointerdown`, `pointerup`, and `click` on the original Work
+document. The click must leave the same document and viewport in place
+without a new navigation request. `result.json` records the capture hash,
+contrast state, input evidence, process roles, loaded module paths, fixture
+requests, Windows build and update revision (UBR), and checked PE
+architectures. The runner also preserves the Chromium log when available.
+
+- `-PinnedSidebar` adds saved Essentials, a root pin and a folder pin to the
+  default run. It requires a compatible rich-sidebar WinUI DLL and checks
+  native selection, folder and Space disclosure, retained focus and Work
+  draft, and both saved disclosure states after relaunch.
+- `-PinnedReturn` runs a separate scenario with an away root pin and a WinUI
+  DLL that supports pinned Return. Native keyboard activation opens the
+  Chromium unload prompt. Enter on **Cancel** must preserve the original draft
+  and Workspace without a destination request. **Leave** starts one destination
+  GET while the fixture holds its response. The saved address must change only
+  after Chromium commits the destination. Native **Back** must return to the
+  away address in the same saved tab and browsing context. Run this mode
+  separately from `-PinnedSidebar`.
+- `-BeforeUnloadPageOrigin` gives the Personal fixture a separate loopback
+  port. The default and sidebar runs verify that each unload prompt shows the
+  committed page's origin. It can also be used with `-PinnedReturn`, whose Work
+  source and destination still share one origin.
+- `-SelfTest -Python $python` checks the Windows input helper, PE parser,
+  Workspace seed and loopback reporting for the selected mode without
+  launching Chromium. Setup passed on Windows 11 ARM64 for default, sidebar
+  and Return modes, each with and without `-BeforeUnloadPageOrigin`. Live
+  paint, input, focus, navigation and unload still need the linked Chromium
+  run. [Native architecture API](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2)
 
 Windows 10 1809 x64 (build 17763) is the intended minimum, and the earliest
 working update revision (UBR) remains unverified. Windows 11 ARM64 is a separate
