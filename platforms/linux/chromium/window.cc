@@ -777,6 +777,12 @@ class LinuxWindow final : public Desktop,
 };
 
 Surface::Surface(LinuxWindow& window, Profile* profile) : window_(window) {
+  if (const auto preferences = window_->GetSidebarPreferences()) {
+    if (!preferences->visible)
+      store_.ToggleSidebar();
+    if (preferences->right)
+      store_.SetSidebarPosition(desktop::SidebarPosition::kRight);
+  }
   auto button = [](views::View* parent, std::u16string text,
                    base::RepeatingClosure callback) {
     auto* view = parent->AddChildView(
@@ -1999,15 +2005,20 @@ bool Surface::HandlePlatformShortcut(int key, bool shift) {
     return false;
   if (space_editor_)
     return true;
+  const bool right =
+      store_.sidebar_position() == desktop::SidebarPosition::kLeft;
+  const bool saved =
+      shift ? window_->SetSidebarOnRight(right)
+            : window_->SetSidebarVisible(!store_.sidebar_visible());
+  if (!saved)
+    return true;
   CancelSidebarDrag();
   ResetSidebarReveal();
   if (command_open_)
     Dismiss();
   if (shift) {
-    store_.SetSidebarPosition(store_.sidebar_position() ==
-                                      desktop::SidebarPosition::kLeft
-                                  ? desktop::SidebarPosition::kRight
-                                  : desktop::SidebarPosition::kLeft);
+    store_.SetSidebarPosition(right ? desktop::SidebarPosition::kRight
+                                    : desktop::SidebarPosition::kLeft);
   } else {
     store_.ToggleSidebar();
     if (!store_.sidebar_visible()) {

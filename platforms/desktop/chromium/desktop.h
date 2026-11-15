@@ -116,6 +116,11 @@ struct SpaceDisplay {
   bool selected;
 };
 
+struct SidebarPreferences {
+  bool visible;
+  bool right;
+};
+
 struct SpaceBackdropStyle {
   struct Gradient {
     std::array<double, 3> hues;
@@ -163,6 +168,9 @@ class Desktop : public content::WebContentsDelegate {
   void Select(size_t index);
   void SelectSidebarPage(base::WeakPtr<content::WebContents> page);
   std::vector<SpaceDisplay> Spaces() const;
+  std::optional<SidebarPreferences> GetSidebarPreferences() const;
+  bool SetSidebarVisible(bool visible);
+  bool SetSidebarOnRight(bool right);
   std::optional<SpaceBackdropStyle> GetActiveSpaceBackdrop() const;
   std::optional<SpaceEditorDraft> GetActiveSpaceEdit() const;
   std::u16string SaveActiveSpaceEdit(const SpaceEditorDraft& draft);

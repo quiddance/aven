@@ -547,6 +547,21 @@ class Desktop::SwiftWorkspace {
     return spaces;
   }
 
+  std::optional<SidebarPreferences> GetSidebarPreferences() const {
+    std::optional<SidebarPreferences> preferences;
+    visit_workspace_(
+        workspace_, &preferences,
+        [](void* context, int32_t kind, const char*, const char*, const char*,
+           const char*, const char*, const char*, uint32_t flags) {
+          if (kind == AVEN_WORKSPACE_SIDEBAR) {
+            *static_cast<std::optional<SidebarPreferences>*>(context) =
+                SidebarPreferences{!!(flags & AVEN_WORKSPACE_VISIBLE),
+                                   !!(flags & AVEN_WORKSPACE_RIGHT)};
+          }
+        });
+    return preferences;
+  }
+
   SidebarDisplay Sidebar() const {
     SidebarDisplay sidebar;
     visit_workspace_(
@@ -1466,6 +1481,27 @@ std::u16string Desktop::SaveActiveSpaceEdit(const SpaceEditorDraft& draft) {
 std::vector<SpaceDisplay> Desktop::Spaces() const {
   return swift_workspace_ ? swift_workspace_->Spaces()
                           : std::vector<SpaceDisplay>();
+}
+
+std::optional<SidebarPreferences> Desktop::GetSidebarPreferences() const {
+  return swift_workspace_ ? swift_workspace_->GetSidebarPreferences()
+                          : std::nullopt;
+}
+
+bool Desktop::SetSidebarVisible(bool visible) {
+  return !closing_ &&
+         (!swift_workspace_ || swift_workspace_
+                                   ->Apply(AVEN_WORKSPACE_SET_SIDEBAR_VISIBLE,
+                                           {}, visible ? "true" : "false")
+                                   .has_value());
+}
+
+bool Desktop::SetSidebarOnRight(bool right) {
+  return !closing_ &&
+         (!swift_workspace_ || swift_workspace_
+                                   ->Apply(AVEN_WORKSPACE_SET_SIDEBAR_POSITION,
+                                           {}, right ? "right" : "left")
+                                   .has_value());
 }
 
 bool Desktop::SupportsSpaceSwitching() const {

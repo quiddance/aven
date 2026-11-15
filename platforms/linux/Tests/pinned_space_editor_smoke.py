@@ -417,7 +417,7 @@ def exercise(driver, atspi, server, seed, report, *, native_pointer, native_resi
         or server.loads["personal"][0] != token
     ):
         raise RuntimeError("Relaunch failed to restore the exact saved Space or unrelated Space values.")
-    open_editor(edited_name)
+    open_editor(edited_name, right=True)
     press("Theme")
     selected("Dark")
     selected("Blue")
