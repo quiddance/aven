@@ -3,7 +3,8 @@ param(
     [string]$Python = 'python.exe',
     [string]$OutputRoot = (Join-Path $PSScriptRoot '..\..\..\.local\windows-e2e'),
     [switch]$SelfTest,
-    [ValidateSet('ARM64', 'x64')][string]$Architecture = 'ARM64'
+    [ValidateSet('ARM64', 'x64')][string]$Architecture = 'ARM64',
+    [switch]$BeforeUnloadPageOrigin
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +23,8 @@ $report = [ordered]@{
     executable = $Executable
     requested_architecture = $Architecture
     artifact_architectures = [ordered]@{}
+    distinct_page_origins = [bool]$BeforeUnloadPageOrigin
+    unload_prompts = [Collections.Generic.List[object]]::new()
     checks = [Collections.Generic.List[string]]::new()
 }
 $browser = $fixture = $window = $null
@@ -72,6 +75,7 @@ try {
 import importlib.util
 import json
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("pinned_fixture", sys.argv[1])
@@ -93,11 +97,17 @@ class ReportingFixture(fixture.Fixture):
             super().do_GET()
 
 root = Path(sys.argv[2])
-with fixture.ThreadingHTTPServer(("127.0.0.1", 0), ReportingFixture) as server:
+with ExitStack() as stack:
+    server = stack.enter_context(fixture.ThreadingHTTPServer(("127.0.0.1", 0), ReportingFixture))
     server.requests, server.events = [], []
     server.loads = {key: [] for key in fixture.PAGES}
     origin = fixture.origin_for(server)
-    spaces = fixture.seed_workspace(root / "browser", origin)
+    personal_origin = None
+    if sys.argv[3] == "distinct":
+        personal = stack.enter_context(fixture.fixture_server(server))
+        stack.callback(personal.shutdown)
+        personal_origin = fixture.origin_for(personal)
+    spaces = fixture.seed_workspace(root / "browser", origin, personal_origin=personal_origin)
     ready = root / "ready.tmp"
     ready.write_text(json.dumps({"origin": origin, "spaces": spaces}), encoding="utf-8")
     ready.replace(root / "ready.json")
@@ -118,13 +128,15 @@ public static class AvenPinnedInput {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr window);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, NativeInput[] inputs, int size);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr window, EnumWindow callback, IntPtr value);
-    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
     private delegate bool EnumWindow(IntPtr window, IntPtr value);
     [StructLayout(LayoutKind.Sequential)]
@@ -164,6 +176,9 @@ public static class AvenPinnedInput {
         GetWindowThreadProcessId(hwnd, out pid);
         return pid;
     }
+    public static IntPtr ModalOwner(IntPtr dialog) {
+        return GetWindow(dialog, 4);  // GW_OWNER
+    }
     public static string ClassName(IntPtr hwnd) {
         var name = new StringBuilder(128);
         return GetClassName(hwnd, name, name.Capacity) > 0 ? name.ToString() : "";
@@ -189,22 +204,28 @@ public static class AvenPinnedInput {
         } };
     }
     public static void PressTab(IntPtr owner, int pid, IntPtr focus, bool reverse) {
-        foreach (int key in new[] { 0x09, 0x10, 0x11, 0x12, 0x5B, 0x5C }) {
-            if ((GetAsyncKeyState(key) & 0x8000) != 0)
-                throw new InvalidOperationException("Tab or a modifier is already held.");
+        PressKey(owner, pid, focus, 0x09, reverse);
+    }
+    public static void PressEnter(IntPtr owner, int pid, IntPtr focus) {
+        PressKey(owner, pid, focus, 0x0D, false);
+    }
+    private static void PressKey(IntPtr owner, int pid, IntPtr focus, ushort key, bool shift) {
+        foreach (int held in new int[] { key, 0x10, 0x11, 0x12, 0x5B, 0x5C }) {
+            if ((GetAsyncKeyState(held) & 0x8000) != 0)
+                throw new InvalidOperationException("The requested key or a modifier is already held.");
         }
-        var events = reverse
-            ? new[] { Key(0xA0, false), Key(0x09, false), Key(0x09, true), Key(0xA0, true) }
-            : new[] { Key(0x09, false), Key(0x09, true) };
+        var events = shift
+            ? new[] { Key(0xA0, false), Key(key, false), Key(key, true), Key(0xA0, true) }
+            : new[] { Key(key, false), Key(key, true) };
         int size = Marshal.SizeOf(typeof(NativeInput));
         if (GetForegroundWindow() != owner || Owner(owner) != pid || FocusedWindow(owner) != focus)
-            throw new InvalidOperationException("The exact pinned browser lost foreground or focus before Tab input.");
+            throw new InvalidOperationException("The exact pinned window lost foreground or focus before key input.");
         uint sent = SendInput((uint)events.Length, events, size);
         if (sent != events.Length) {
             int error = Marshal.GetLastWin32Error();
-            if (sent == (reverse ? 2u : 1u)) SendInput(1, new[] { Key(0x09, true) }, size);
-            if (reverse && sent > 0) SendInput(1, new[] { Key(0xA0, true) }, size);
-            throw new InvalidOperationException("Incomplete native Tab input: " + sent + " events, error " + error);
+            if (sent == (shift ? 2u : 1u)) SendInput(1, new[] { Key(key, true) }, size);
+            if (shift && sent > 0) SendInput(1, new[] { Key(0xA0, true) }, size);
+            throw new InvalidOperationException("Incomplete native key input: " + sent + " events, error " + error);
         }
     }
     public static IntPtr[] ChromiumChildren(IntPtr window, int pid) {
@@ -463,20 +484,62 @@ public static class AvenPinnedInput {
         }
     }
 
-    function Unload-Prompt([string]$Label) {
+    function Unload-Prompt([string]$Page, [string]$Action) {
+        $owner = [IntPtr]$script:window.Current.NativeWindowHandle
+        $pidOfBrowser = $script:browser.Id
+        $origin = ([Uri]($script:seed.spaces.$Page.tabs[0].url)).GetLeftPart([UriPartial]::Authority)
+        $buttonType = [Windows.Automation.ControlType]::Button
+        $text = Property ([Windows.Automation.AutomationElement]::ControlTypeProperty) ([Windows.Automation.ControlType]::Text)
         $names = [Collections.Generic.HashSet[string]]::new()
         try {
-            $item = Wait-For "active Chromium Leave site? / $Label" {
+            $prompt = Wait-For "owned $Page unload dialog, Page: $origin and initial Cancel focus" {
                 $foreground = [AvenPinnedInput]::GetForegroundWindow()
-                if ([AvenPinnedInput]::Owner($foreground) -ne $script:browser.Id) { return }
+                if ($foreground -eq $owner -or [AvenPinnedInput]::Owner($foreground) -ne $pidOfBrowser) { return }
                 $dialog = [Windows.Automation.AutomationElement]::FromHandle($foreground)
                 $names.Add($dialog.Current.Name) | Out-Null
-                if ($dialog.Current.Name -eq 'Leave site?') {
-                    Find-Named $dialog $Label ([Windows.Automation.ControlType]::Button)
+                if ($dialog.Current.Name -cne 'Leave site?' -or $dialog.Current.IsOffscreen -or
+                    [AvenPinnedInput]::ModalOwner($foreground) -ne $owner -or
+                    [AvenPinnedInput]::IsWindowEnabled($owner)) { return }
+                $cancel = Find-Named $dialog Cancel $buttonType
+                $focused = [Windows.Automation.AutomationElement]::FocusedElement
+                if (!$cancel -or !$focused -or !$cancel.Current.HasKeyboardFocus -or
+                    ($focused.GetRuntimeId() -join ',') -cne ($cancel.GetRuntimeId() -join ',')) { return }
+                $focus = [AvenPinnedInput]::FocusedWindow($foreground)
+                if ($focus -ne $foreground -and ![AvenPinnedInput]::DirectChild($foreground, $focus)) { return }
+                $labels = @(
+                    $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, $text) |
+                        Where-Object { !$_.Current.IsOffscreen } |
+                        ForEach-Object { $_.Current.Name -split '\r?\n' } |
+                        Where-Object { $_.StartsWith('Page: ', [StringComparison]::Ordinal) }
+                )
+                if ($labels.Count -ne 1 -or $labels[0] -cne "Page: $origin") { return }
+                $target = if ($Action -ceq 'Cancel') { $cancel } else { Find-Named $dialog $Action $buttonType }
+                if ($target -and !$target.Current.IsOffscreen) {
+                    [pscustomobject]@{ hwnd = $foreground; focus = $focus; button = $target; page_label = $labels[0] }
                 }
             }
         } catch { throw "$_. Active fixture window titles: $($names -join ', ')." }
-        $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if ([AvenPinnedInput]::GetForegroundWindow() -ne $prompt.hwnd -or
+            [AvenPinnedInput]::Owner($prompt.hwnd) -ne $pidOfBrowser -or
+            [AvenPinnedInput]::ModalOwner($prompt.hwnd) -ne $owner -or
+            [AvenPinnedInput]::IsWindowEnabled($owner) -or
+            (Saved-Workspace).selectedSpaceID -cne $script:seed.spaces.work.id) {
+            throw 'The exact dialog lost its owner, modality, or displayed Work Space.'
+        }
+        $report.unload_prompts.Add([ordered]@{
+            page = $Page; label = $prompt.page_label; dialog_hwnd = $prompt.hwnd.ToInt64()
+            owner_hwnd = $owner.ToInt64(); browser_pid = $pidOfBrowser; owner_enabled = $false
+            initial_focus = 'Cancel'; input = $(if ($Action -ceq 'Cancel') { 'Enter' } else { $Action })
+        })
+        if ($Action -ceq 'Cancel') {
+            if (!$prompt.button.Current.HasKeyboardFocus) { throw 'Cancel lost its initial focus before Enter.' }
+            [AvenPinnedInput]::PressEnter($prompt.hwnd, $pidOfBrowser, $prompt.focus)
+        } else {
+            $prompt.button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        Wait-For "the $Page unload dialog to close" {
+            ![AvenPinnedInput]::IsWindowVisible($prompt.hwnd)
+        } | Out-Null
     }
 
     function Fixture-State {
@@ -544,7 +607,8 @@ public static class AvenPinnedInput {
     }
 
     $pythonPath = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
-    $fixtureArgs = @('"' + $fixtureHost + '"', '"' + $fixtureModule + '"', '"' + $temp + '"')
+    $origins = if ($BeforeUnloadPageOrigin) { 'distinct' } else { 'same' }
+    $fixtureArgs = @('"' + $fixtureHost + '"', '"' + $fixtureModule + '"', '"' + $temp + '"', $origins)
     $fixture = Start-Process -FilePath $pythonPath -ArgumentList $fixtureArgs -WorkingDirectory $temp -PassThru
     $script:seed = Wait-For 'loopback fixture to generate the private Workspace' {
         if ($fixture.HasExited) { throw "Fixture process exited ($($fixture.ExitCode))." }
@@ -582,7 +646,13 @@ public static class AvenPinnedInput {
             throw 'The pinned Windows fixture seed is invalid.'
         }
         foreach ($key in @('personal', 'shared', 'work')) {
-            $page = Invoke-WebRequest -UseBasicParsing -Uri ($script:seed.origin + '/' + $key) -TimeoutSec 2
+            $uri = [Uri]($script:seed.spaces.$key.tabs[0].url)
+            $usesAlternatePort = $BeforeUnloadPageOrigin -and $key -ceq 'personal'
+            if ($uri.Host -cne '127.0.0.1' -or
+                (($uri.GetLeftPart([UriPartial]::Authority) -cne $script:seed.origin) -ne $usesAlternatePort)) {
+                throw "Unexpected $key loopback origin."
+            }
+            $page = Invoke-WebRequest -UseBasicParsing -Uri $uri -TimeoutSec 2
             if (!$page.Content.Contains($script:seed.spaces.$key.name)) { throw "Missing $key fixture page." }
         }
         $state = Fixture-State
@@ -649,11 +719,12 @@ public static class AvenPinnedInput {
     Request-Close
     Wait-For 'the newer page unload check' { (Fixture-State).events -ccontains $newerCheck } | Out-Null
     if ((Fixture-State).events -ccontains $olderCheck) { throw 'The hidden page checked out of order.' }
-    Unload-Prompt Leave
+    Unload-Prompt work Leave
     Wait-For 'the older page unload check' { (Fixture-State).events -ccontains $olderCheck } | Out-Null
-    Unload-Prompt Cancel
+    Unload-Prompt personal Cancel
     Wait-For 'browser after late veto' {
-        [AvenPinnedInput]::GetForegroundWindow() -eq [IntPtr]$script:window.Current.NativeWindowHandle
+        $owner = [IntPtr]$script:window.Current.NativeWindowHandle
+        [AvenPinnedInput]::GetForegroundWindow() -eq $owner -and [AvenPinnedInput]::IsWindowEnabled($owner)
     } | Out-Null
     $after = Fixture-State
     if ([IO.File]::ReadAllText($workspace) -cne $before -or
@@ -672,9 +743,10 @@ public static class AvenPinnedInput {
     $report.checks.Add('Isolated profiles, same-profile sharing, and both drafts retained after a late veto.')
 
     Request-Close
-    foreach ($check in @($newerCheck, $olderCheck)) {
+    foreach ($page in @('work', 'personal')) {
+        $check = if ($page -ceq 'work') { $newerCheck } else { $olderCheck }
         Wait-For 'the repeated unload check' { @((Fixture-State).events | Where-Object { $_ -ceq $check }).Count -ge 2 } | Out-Null
-        Unload-Prompt Leave
+        Unload-Prompt $page Leave
     }
     if (!$script:browser.WaitForExit(15000) -or $script:browser.ExitCode -ne 0) { throw 'Pinned browser did not quit cleanly.' }
     foreach ($proc in $report.processes) {

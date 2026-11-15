@@ -46,6 +46,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
     else:
         patches.append(client / "chromium/pinned_winui_startup.patch")
         patches.append(client / "chromium/pinned_winui_input.patch")
+        patches.append(client / "chromium/pinned_beforeunload_dialog.patch")
     pending = []
     for patch in patches:
         applied = subprocess.run(

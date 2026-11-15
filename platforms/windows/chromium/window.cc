@@ -30,9 +30,11 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/aura/window.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/color/color_id.h"
@@ -312,7 +314,31 @@ class WindowsWindow final : public Desktop {
             static_cast<WindowsWindow*>(self)->FocusPinnedPage(reverse);
           });
     }
+    SetChromeBeforeUnloadParentResolver(base::BindRepeating(
+        [](base::WeakPtr<WindowsWindow> primary,
+           content::WebContents* page) -> aura::Window* {
+          return primary ? primary->PendingBeforeUnloadParent(page) : nullptr;
+        },
+        weak_factory_.GetWeakPtr()));
     std::move(primary_ready_).Run(true);
+  }
+
+  aura::Window* PendingBeforeUnloadParent(content::WebContents* page) {
+    if (!page || page->IsBeingDestroyed() || page->IsCrashed() ||
+        FindPendingBeforeUnloadWindow(page) != this || primary_ready_ ||
+        pinned_close_queued_ || pinned_retire_failed_ || !renderer_ ||
+        renderer_->IsClosed() || !IsPrimaryOwner(host_) ||
+        GetAncestor(host_, GA_ROOT) != host_ || !IsWindowVisible(host_)) {
+      return nullptr;
+    }
+    const HWND viewport = views::HWNDForWidget(renderer_.get());
+    if (!viewport || GetAncestor(viewport, GA_PARENT) != host_ ||
+        GetWindowThreadProcessId(viewport, nullptr) != GetCurrentThreadId()) {
+      return nullptr;
+    }
+    // Views resolves the renderer's Aura parent to the WinUI host's child HWND.
+    auto* parent = renderer_->GetNativeWindow();
+    return parent && parent->GetRootWindow() ? parent : nullptr;
   }
 
   void StartPinnedPretranslation() {
