@@ -1,4 +1,5 @@
 import AvenCore
+import GameController
 import XCTest
 
 final class SpaceAppearanceUITests: XCTestCase {
@@ -505,6 +506,48 @@ final class SpaceAppearanceUITests: XCTestCase {
         space.tap()
         XCTAssertTrue(space.isSelected)
         if app.buttons["Close Sidebar"].isHittable { press("Close Sidebar", in: app) }
+    }
+
+    @MainActor
+    func testKeyboardEntryAndSubmitKeepTheActiveSpaceWhileEditingAnother() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Use the docked iPad workspace.")
+        let app = try launch()
+        let document = keepLiveNote("Saffron", app: app)
+        press("Space Settings", in: app)
+        press("Manage Spaces", in: app)
+        let manager = app.navigationBars["Manage Spaces"]
+        XCTAssertTrue(manager.waitForExistence(timeout: 7))
+        let editor = app.navigationBars["Edit Space"]
+        let name = app.textFields["space-editor-name"]
+        func edit(_ title: String) {
+            press("Edit \(title)", in: app)
+            XCTAssertTrue(editor.waitForExistence(timeout: 7))
+            XCTAssertEqual(name.value as? String, title)
+            let hasKeyboard = GCKeyboard.coalesced != nil
+            print("AVEN_SPACE_KEYBOARD_CONTROL connected=\(hasKeyboard)")
+            if !hasKeyboard {
+                XCTAssertFalse(app.keyboards.firstMatch.exists)
+                name.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            }
+        }
+        edit("Lagoon")
+        app.typeKey("7", modifierFlags: [])
+        XCTAssertEqual(name.value as? String, "Lagoon7")
+        editor.buttons["Cancel"].tap()
+        XCTAssertTrue(manager.waitForExistence(timeout: 7))
+        edit("Lagoon")
+        app.typeKey("8", modifierFlags: [])
+        XCTAssertEqual(name.value as? String, "Lagoon8")
+        name.typeText("\n")
+        XCTAssertTrue(manager.waitForExistence(timeout: 7))
+        edit("Lagoon8")
+        name.typeText("\n")
+        XCTAssertTrue(manager.waitForExistence(timeout: 7))
+        XCTAssertEqual(app.buttons.matching(identifier: "Edit Lagoon8").count, 1)
+        XCTAssertFalse(app.buttons["Edit Lagoon"].exists)
+        manager.buttons["Done"].tap()
+        verifyThemeLiveNote("Saffron", marker: document, app: app)
+        XCTAssertTrue(space("Saffron", in: app).isSelected)
     }
 
     @MainActor

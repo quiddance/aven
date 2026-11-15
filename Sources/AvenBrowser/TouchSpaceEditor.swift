@@ -1,5 +1,6 @@
 #if os(iOS)
     import AvenCore
+    import GameController
     import SwiftUI
 
     struct TouchSpaceBackdrop: View {
@@ -87,6 +88,7 @@
         @Environment(\.colorScheme) private var colorScheme
         @Environment(\.horizontalSizeClass) private var sizeClass
         @State private var section: Section = .identity
+        @FocusState private var nameFocused: Bool
 
         private var scrollBottomClearance: CGFloat {
             if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad,
@@ -151,6 +153,11 @@
                     }
                 }
             }
+            .task {
+                if UIDevice.current.userInterfaceIdiom == .pad, GCKeyboard.coalesced != nil {
+                    nameFocused = true
+                }
+            }
             .preferredColorScheme(draftScheme)
             .tint(
                 .spaceAccent(
@@ -166,6 +173,11 @@
                         .background(.primary.opacity(0.10), in: .rect(cornerRadius: 12))
                     TextField("Name", text: $draft.name).font(.headline)
                         .textFieldStyle(.roundedBorder).accessibilityIdentifier("space-editor-name")
+                        .focused($nameFocused)
+                        .submitLabel(UIDevice.current.userInterfaceIdiom == .pad ? .done : .return)
+                        .onSubmit {
+                            if UIDevice.current.userInterfaceIdiom == .pad { save() }
+                        }
                 }
                 Text("Icon").font(.headline).accessibilityAddTraits(.isHeader)
                 SpaceIcons(selection: $draft.symbol)
