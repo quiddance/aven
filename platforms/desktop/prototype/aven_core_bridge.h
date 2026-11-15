@@ -877,6 +877,11 @@ void aven_core_workspace_visit_space_style(AvenCoreWorkspaceHandle workspace,
                                            void* context,
                                            AvenCoreSpaceStyleVisitor visitor);
 
+// Resolve a draft name using the same blank-name fallback as the Space
+// editor. The caller owns the result and disposes it with
+// aven_core_dispose_string. Invalid UTF-8 or a missing input returns NULL.
+char* aven_core_space_editor_name(const char* draft, const char* saved);
+
 // Edit identity and theme together. An empty tint means default. A gradient
 // and a solid tint cannot be set at the same time.
 int32_t aven_core_workspace_edit_space(AvenCoreWorkspaceHandle workspace,

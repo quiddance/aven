@@ -41,6 +41,7 @@
 #include "cef_page_actions.h"
 #include "download_path.h"
 #include "../chromium/page_actions_bridge.h"
+#include "../chromium/space_editor_bridge.h"
 #include "downloads.h"
 #include "glance_window.h"
 #include "private_window.h"
@@ -161,7 +162,9 @@ class BrowserShell : public CefClient,
                aven::BindShowTabInWindow bind_show_tab_in_window,
                const aven::PageActionsApi* page_actions_api,
                aven::SetPageActionDevTools set_page_action_devtools,
-               aven::CanRestorePageFocus can_restore_page_focus)
+               aven::CanRestorePageFocus can_restore_page_focus,
+               const aven::SpaceEditorAutosaveApi* space_editor,
+               decltype(&aven_core_space_editor_name) space_editor_name)
       : ui_(ui),
         workspace_(std::move(workspace)),
         data_root_(std::move(profile_root)),
@@ -183,7 +186,9 @@ class BrowserShell : public CefClient,
         bind_show_tab_in_window_(bind_show_tab_in_window),
         page_actions_api_(page_actions_api),
         set_page_action_devtools_(set_page_action_devtools),
-        can_restore_page_focus_(can_restore_page_focus) {}
+        can_restore_page_focus_(can_restore_page_focus),
+        space_editor_(space_editor),
+        space_editor_name_(space_editor_name) {}
 #else
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
 #endif
@@ -327,6 +332,8 @@ class BrowserShell : public CefClient,
         static_cast<BrowserShell*>(context)->RunPageAction(action);
       });
     }
+    if (window_ && primary_island_ && space_editor_ && space_editor_name_)
+      space_editor_autosave_ = space_editor_->enable(window_);
 #endif
   }
 
@@ -2035,6 +2042,17 @@ class BrowserShell : public CefClient,
       ShowWorkspaceStatus(L"This tab is open in another window.");
       return false;
     }
+    std::string target, submitted_value, submitted_argument;
+    if (space_editor_autosave_ && ChangesSpace(action, id)) {
+      target = id;
+      submitted_value = value;
+      submitted_argument = argument;
+      if (!FinishSpaceEdit())
+        return false;
+      id = target;
+      value = submitted_value;
+      argument = submitted_argument;
+    }
     const auto result = workspace_.Apply(action, id, value, argument);
     if (result && action == WorkspaceAction::kSelectSpace && pending_glance_ &&
         pending_glance_->first != id)
@@ -2049,6 +2067,30 @@ class BrowserShell : public CefClient,
       ShowWorkspaceStatus(L"");
     }
     return static_cast<bool>(result);
+  }
+
+  bool ChangesSpace(WorkspaceAction action, std::string_view id) const {
+    if (action == WorkspaceAction::kAddSpace)
+      return true;
+    if (action != WorkspaceAction::kSelectSpace &&
+        action != WorkspaceAction::kSelectTab) {
+      return false;
+    }
+    const auto rows = workspace_.rows();
+    const auto active = std::ranges::find_if(rows, [](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSpace && row.selected();
+    });
+    if (action == WorkspaceAction::kSelectSpace)
+      return active == rows.end() || active->id != id;
+    const auto tab = std::ranges::find_if(rows, [id](const auto& row) {
+      return row.kind == WorkspaceRowKind::kTab && row.id == id;
+    });
+    return tab != rows.end() &&
+           (active == rows.end() || tab->container_id != active->id);
+  }
+
+  bool FinishSpaceEdit() {
+    return !space_editor_autosave_ || space_editor_->finish(window_);
   }
 
   void SavePage(const Tab& tab) {
@@ -3343,7 +3385,17 @@ class BrowserShell : public CefClient,
     auto style = workspace_.GetSpaceStyle(edited.id);
     if (!style)
       return false;
-    style->name = CefString(edited.name).ToString();
+    const auto draft_name = CefString(edited.name).ToString();
+    if (space_editor_autosave_) {
+      const std::unique_ptr<char, decltype(&aven_core_dispose_string)> name(
+          space_editor_name_(draft_name.c_str(), style->name.c_str()),
+          &aven_core_dispose_string);
+      if (!name)
+        return false;
+      style->name = name.get();
+    } else {
+      style->name = draft_name;
+    }
     style->symbol = CefString(edited.symbol).ToString();
     style->tint = CefString(edited.tint).ToString();
     style->appearance =
@@ -4046,6 +4098,8 @@ class BrowserShell : public CefClient,
       case Action::kNewTab:
       case Action::kLocation:
 #if defined(AVEN_CORE_BRIDGE)
+        if (!FinishSpaceEdit())
+          break;
         split_command_ = false;
         DismissFind(false);
 #endif
@@ -4142,6 +4196,8 @@ class BrowserShell : public CefClient,
           }
           break;
         }
+        if (!FinishSpaceEdit())
+          break;
         DismissFind(false);
 #endif
         ContinueWindowClose();
@@ -4153,7 +4209,7 @@ class BrowserShell : public CefClient,
         break;
       case Action::kFind:
 #if defined(AVEN_CORE_BRIDGE)
-        if (browser && ui_.show_find(index == 0)) {
+        if (browser && FinishSpaceEdit() && ui_.show_find(index == 0)) {
           find_browser_ = browser;
           FindInPage(find_query_.c_str(), index != 2, index != 0);
         }
@@ -4191,6 +4247,9 @@ class BrowserShell : public CefClient,
   const aven::PageActionsApi* page_actions_api_;
   const aven::SetPageActionDevTools set_page_action_devtools_;
   const aven::CanRestorePageFocus can_restore_page_focus_;
+  const aven::SpaceEditorAutosaveApi* space_editor_;
+  const decltype(&aven_core_space_editor_name) space_editor_name_;
+  bool space_editor_autosave_ = false;
   uint64_t devtools_generation_ = 0;
   int page_actions_browser_ = 0;
   uint64_t page_actions_generation_ = 0;
@@ -4361,6 +4420,13 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
           GetProcAddress(winui, aven::kGetRegularChildIslandApiSymbol));
   const auto get_page_actions = reinterpret_cast<aven::GetPageActionsApi>(
       GetProcAddress(winui, aven::kGetPageActionsApiSymbol));
+  const auto get_space_editor = reinterpret_cast<aven::GetSpaceEditorAutosave>(
+      GetProcAddress(winui, aven::kGetSpaceEditorAutosaveSymbol));
+  const auto core = GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+  const auto space_editor_name =
+      core ? reinterpret_cast<decltype(&aven_core_space_editor_name)>(
+                 GetProcAddress(core, "aven_core_space_editor_name"))
+           : nullptr;
   CefRefPtr<BrowserShell> shell = new BrowserShell(
       *get_ui(), std::move(*workspace), profile, profile_row->id,
       reinterpret_cast<aven::SplitCommandPreview>(
@@ -4384,7 +4450,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       reinterpret_cast<aven::SetPageActionDevTools>(
           GetProcAddress(winui, aven::kSetPageActionDevToolsSymbol)),
       reinterpret_cast<aven::CanRestorePageFocus>(
-          GetProcAddress(winui, aven::kCanRestorePageFocusSymbol)));
+          GetProcAddress(winui, aven::kCanRestorePageFocusSymbol)),
+      get_space_editor ? get_space_editor() : nullptr, space_editor_name);
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif

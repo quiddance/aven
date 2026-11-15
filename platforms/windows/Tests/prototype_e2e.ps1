@@ -16,6 +16,7 @@ param(
     [switch]$OverlayMotionOnly,
     [switch]$SplitCommandOnly,
     [switch]$SpaceEditorOnly,
+    [switch]$SpaceEditorAutosaveOnly,
     [switch]$QuickViewOnly,
     [switch]$TestQuickViewPromotion,
     [switch]$TestQuickViewRail,
@@ -50,7 +51,8 @@ $report = [ordered]@{
     workspace_enabled = $TestWorkspace.IsPresent
     ranked_commands_enabled = $TestRankedCommands.IsPresent
     live_overlay_enabled = $TestLiveOverlay.IsPresent
-    space_style_enabled = $TestSpaceStyle.IsPresent -or $SpaceEditorOnly.IsPresent
+    space_style_enabled = $TestSpaceStyle.IsPresent -or $SpaceEditorOnly.IsPresent -or $SpaceEditorAutosaveOnly.IsPresent
+    space_autosave_enabled = $SpaceEditorAutosaveOnly.IsPresent
     profiles_enabled = $TestProfiles.IsPresent -or $ProfilesOnly.IsPresent
     navigation_shortcuts_enabled = $TestNavigationShortcuts.IsPresent -or $ShortcutsOnly.IsPresent
     find_enabled = $FindOnly.IsPresent
@@ -247,6 +249,23 @@ public sealed class AvenTestDesktop : IDisposable {
         uint owner;
         return GetForegroundWindow() == window &&
             GetWindowThreadProcessId(window, out owner) != 0 && owner == expectedProcess;
+    }
+
+    public static bool OwnsForegroundRoot(IntPtr window, uint expectedProcess) {
+        uint owner;
+        var active = GetForegroundWindow();
+        return GetWindowThreadProcessId(active, out owner) != 0 && owner == expectedProcess &&
+            GetAncestor(active, 3) == window;
+    }
+
+    public static string WindowClass(IntPtr window) {
+        var name = new StringBuilder(128);
+        GetClassName(window, name, name.Capacity);
+        return name.ToString();
+    }
+
+    public static string PointerWindowClass(int x, int y) {
+        return WindowClass(WindowFromPoint(new Point { X = x, Y = y }));
     }
 
     public static IntPtr QuickViewRoot(IntPtr main, int x, int y, uint expectedProcess) {
@@ -507,7 +526,7 @@ public sealed class AvenTestDesktop : IDisposable {
                             html += "<script>const draft = document.querySelector('input');" +
                                 "const marker = document.querySelector('.marker').cloneNode(); marker.classList.add('leading'); document.body.append(marker);" +
                                 "draft.addEventListener('input', () => fetch('/profile-state/overlay-draft/' + encodeURIComponent(draft.value)));" +
-                                "document.addEventListener('pointerdown', () => fetch('/overlay-page-pointer'));" +
+                                "document.addEventListener('pointerdown', e => {if(e.isTrusted && e.pointerType==='mouse' && e.button===0) fetch('/overlay-page-pointer',{cache:'no-store'});});" +
                                 "</script>";
                         }
                         if (path == "/overlay-page-pointer") {
@@ -646,7 +665,9 @@ public sealed class AvenTestDesktop : IDisposable {
 
     function Press([string]$Keys) {
         if ($process -and ![AvenTestDesktop]::OwnsForeground($process.Id)) {
-            if ($QuickViewOnly -and $TestQuickViewRail) { throw 'Aven lost foreground before keyboard input.' }
+            if (($QuickViewOnly -and $TestQuickViewRail) -or $SpaceEditorAutosaveOnly) {
+                throw 'Aven lost foreground before keyboard input.'
+            }
             Focus-AvenWindow $window | Out-Null
         }
         [Windows.Forms.SendKeys]::SendWait($Keys)
@@ -690,6 +711,11 @@ public sealed class AvenTestDesktop : IDisposable {
         $bounds = $tab.Current.BoundingRectangle
         $x = [int]($bounds.X + $bounds.Width / 2)
         $y = [int]($bounds.Y + $bounds.Height / 2)
+        if ($SpaceEditorAutosaveOnly -and
+            (![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id) -or
+             ![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id))) {
+            throw 'The exact Aven Space menu does not own foreground and the pointer target.'
+        }
         if (![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
             Focus-AvenWindow $window | Out-Null
             if (![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
@@ -698,6 +724,11 @@ public sealed class AvenTestDesktop : IDisposable {
         }
         Move-Pointer $x $y
         Start-Sleep -Milliseconds 150
+        if ($SpaceEditorAutosaveOnly -and
+            (![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id) -or
+             ![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id))) {
+            throw 'The exact Aven Space menu lost foreground or the pointer target.'
+        }
         [AvenTestDesktop]::RightClick()
     }
 
@@ -772,14 +803,20 @@ public sealed class AvenTestDesktop : IDisposable {
     function Wait-BrowserWindow($Browser, [string]$Description) {
         Wait-For $Description {
             if ($Browser.HasExited) { throw "Aven exited during startup with code $($Browser.ExitCode)." }
+            $owner = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ProcessIdProperty, $Browser.Id)
+            if ($SpaceEditorAutosaveOnly) {
+                $desktop.FindAll($children, $owner) | Where-Object {
+                    [AvenTestDesktop]::WindowClass([IntPtr]$_.Current.NativeWindowHandle) -ceq 'AvenPrimaryIslandWindow'
+                } | Select-Object -First 1
+                return
+            }
             $Browser.Refresh()
             $handle = $Browser.MainWindowHandle
             if ($handle -ne [IntPtr]::Zero) {
                 $candidate = [Windows.Automation.AutomationElement]::FromHandle($handle)
                 if ($candidate -and $candidate.Current.Name -eq 'Aven') { return $candidate }
             }
-            $owner = [Windows.Automation.PropertyCondition]::new(
-                [Windows.Automation.AutomationElement]::ProcessIdProperty, $Browser.Id)
             $desktop.FindFirst($children, $owner)
         }
     }
@@ -823,6 +860,9 @@ public sealed class AvenTestDesktop : IDisposable {
     }
 
     function Capture-LiveOverlay([string]$Name, [switch]$Leading) {
+        if ($SpaceEditorAutosaveOnly -and ![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id)) {
+            throw "The exact Space editor owner does not have foreground for $Name."
+        }
         if (![AvenTestDesktop]::OwnsForeground($process.Id)) {
             Focus-AvenWindow $window | Out-Null
         }
@@ -996,6 +1036,27 @@ public sealed class AvenTestDesktop : IDisposable {
         [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
+    } elseif ($SpaceEditorAutosaveOnly) {
+        $personal = 'C2000000-0000-0000-0000-000000000001'
+        $work = 'C2000000-0000-0000-0000-000000000002'
+        $personalSpace = 'C2000000-0000-0000-0000-000000000003'
+        $workSpace = 'C2000000-0000-0000-0000-000000000004'
+        $liveTab = 'C2000000-0000-0000-0000-000000000005'
+        $seed = @{
+            version = 1
+            profiles = @(@{ id = $personal; name = 'Personal' }, @{ id = $work; name = 'Work' })
+            spaces = @(
+                @{ id = $personalSpace; name = 'Personal'; symbol = 'house.fill'; profileID = $personal
+                   selectedTabID = $liveTab
+                   tabs = @(@{ id = $liveTab; url = "$origin/overlay"; title = 'First fixture'; pinned = $false }) },
+                @{ id = $workSpace; name = 'Work'; symbol = 'briefcase.fill'; profileID = $work; tabs = @() }
+            )
+            selectedSpaceID = $personalSpace
+        }
+        New-Item -ItemType Directory -Path $profile | Out-Null
+        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+            [Text.UTF8Encoding]::new($false))
+        $process = Start-WorkspaceBrowser @()
     } elseif ($WebsiteProfileSettingsOnly) {
         $personal = 'B1000000-0000-0000-0000-000000000001'
         $work = 'B1000000-0000-0000-0000-000000000002'
@@ -1060,7 +1121,7 @@ public sealed class AvenTestDesktop : IDisposable {
     $window = Wait-BrowserWindow $process 'Aven window'
     $hwnd = if ($WebsiteProfileSettingsOnly -or ($SettingsOnly -and $SettingsAutomationOnly) -or ($ArchiveOnly -and $ArchiveAutomationOnly)) {
         [IntPtr]$window.Current.NativeWindowHandle
-    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly) {
+    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly) {
         $handle = [IntPtr]$window.Current.NativeWindowHandle
         Wait-For 'natural foreground ownership by the exact disposable Aven window' {
             [AvenTestDesktop]::OwnsExactForeground($handle, $process.Id)
@@ -2173,6 +2234,271 @@ public sealed class AvenTestDesktop : IDisposable {
         Request-WindowClose
         Wait-ForExit 'the relaunched Settings session'
         $report.checks.Add('All three Settings values survived relaunch, and parent shutdown also closed the Settings window.')
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
+
+    if ($SpaceEditorAutosaveOnly) {
+        $report.space_autosave_owner_class = [AvenTestDesktop]::WindowClass($hwnd)
+        if ($report.space_autosave_owner_class -cne 'AvenPrimaryIslandWindow') {
+            throw 'Space autosave requires the actual primary Island window.'
+        }
+        $edit = [Windows.Automation.ControlType]::Edit
+        $button = [Windows.Automation.ControlType]::Button
+        $valuePattern = [Windows.Automation.ValuePattern]::Pattern
+        $workspacePath = Join-Path $profile 'Workspace.json'
+        function Set-SpaceDraftName($Field, [string]$Name) {
+            $pattern = $Field.GetCurrentPattern($valuePattern)
+            $pattern.SetValue($Name)
+            if ($pattern.Current.Value -cne $Name) {
+                throw 'The native Space name field did not receive the requested draft.'
+            }
+        }
+        function Saved-Space([string]$Id = $personalSpace) {
+            (Read-Workspace).spaces | Where-Object id -eq $Id
+        }
+        function Wait-SpaceName([string]$Name) {
+            Wait-For "saved Space named $Name" { (Saved-Space).name -ceq $Name } | Out-Null
+        }
+        function Space-Key([string]$Keys) {
+            if (![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id)) {
+                throw 'The exact Space editor owner lost foreground before keyboard input.'
+            }
+            [Windows.Forms.SendKeys]::SendWait($Keys)
+        }
+        function Wait-EditorClosed {
+            Wait-For 'native Space editor dismissal' { !(Find-AvenElement 'Edit Space') } | Out-Null
+        }
+        $draft = Wait-For 'accessible Chromium draft' { Find-PageElement 'Draft' $edit }
+        $draft.SetFocus()
+        Space-Key 'retained during Space autosave'
+        Wait-StorageMarker '/overlay-draft' 'retained during Space autosave'
+        $renderer = @([AvenTestDesktop]::VisibleChromiumChildren($hwnd))[0]
+        if (!$renderer) { throw 'The first Chromium renderer was not visible.' }
+        $field = Open-SpaceEditor 'Personal'
+        if (Find-AvenElement 'Save' $button) { throw 'The editor remained in legacy explicit-Save mode.' }
+        $before = [IO.File]::ReadAllText($workspacePath)
+        Start-Sleep -Milliseconds 240
+        Space-Key '{ESC}'
+        Wait-EditorClosed
+        if ([IO.File]::ReadAllText($workspacePath) -cne $before) {
+            throw 'Opening and dismissing an unchanged Space editor wrote the workspace.'
+        }
+        $report.checks.Add('The autosave editor selected the name on open and an untouched Escape made no workspace write.')
+
+        $field = Open-SpaceEditor 'Personal'
+        $burst = [Diagnostics.Stopwatch]::StartNew()
+        Set-SpaceDraftName $field 'Intermediate'
+        Set-SpaceDraftName $field 'Design Space'
+        $burst.Stop()
+        $report.space_edit_burst_ms = [Math]::Round($burst.Elapsed.TotalMilliseconds, 3)
+        Wait-SpaceName 'Design Space'
+        if (!(Find-AvenElement 'Edit Space') -or !(Find-Named $window 'Design Space' $button)) {
+            throw 'The debounced save did not update the active Space while its editor stayed open.'
+        }
+        Invoke-AvenButton 'Theme'
+        Invoke-AvenButton 'Light'
+        Invoke-AvenButton 'Blue'
+        Wait-For 'saved Light and Blue while the editor remains open' {
+            $saved = Saved-Space
+            $saved.theme.appearance -eq 'light' -and $saved.themeColor -eq '#6276B8' -and
+                (Find-AvenElement 'Edit Space')
+        } | Out-Null
+        Capture-LiveOverlay 'space-autosave-light'
+        Invoke-AvenButton 'Identity'
+        $field = Find-AvenElement 'Name' $edit
+        Set-SpaceDraftName $field 'Escape Space'
+        Space-Key '{ESC}'
+        Wait-EditorClosed
+        Wait-SpaceName 'Escape Space'
+        $report.checks.Add('A burst of name changes, Light and a solid tint saved while editing. Escape kept the final valid name and live page.')
+
+        $bounds = $window.Current.BoundingRectangle
+        $x = [int]($bounds.Left + $bounds.Width * 0.75)
+        $y = [int]($bounds.Top + $bounds.Height * 0.63)
+        function Space-Click([bool]$Covered) {
+            $chromium = [AvenTestDesktop]::ChromiumOwnsPointerTarget($hwnd, $x, $y)
+            if ($chromium -eq $Covered -or ![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id) -or
+                ![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id) -or
+                ($Covered -and [AvenTestDesktop]::PointerWindowClass($x, $y) -cne 'AvenCommandScrim')) {
+                throw 'The physical control point did not belong to the exact renderer or editor scrim.'
+            }
+            Move-Pointer $x $y
+            if (![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id) -or
+                ![AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)) {
+                throw 'The Space editor pointer lost its exact owner.'
+            }
+            [AvenTestDesktop]::Click()
+        }
+        $count = $fixture.RequestCount('/overlay-page-pointer')
+        Space-Click $false
+        Wait-For 'trusted page pointer before editor' { $fixture.RequestCount('/overlay-page-pointer') -eq $count + 1 } | Out-Null
+        $field = Open-SpaceEditor 'Escape Space'
+        Set-SpaceDraftName $field 'Outside Space'
+        Space-Click $true
+        Wait-EditorClosed
+        Wait-SpaceName 'Outside Space'
+        if ($fixture.RequestCount('/overlay-page-pointer') -ne $count + 1) {
+            throw 'The Space editor dismissal reached Chromium.'
+        }
+        Space-Click $false
+        Wait-For 'trusted page pointer after editor' { $fixture.RequestCount('/overlay-page-pointer') -eq $count + 2 } | Out-Null
+        $report.space_autosave_pointer = @{ x = $x; y = $y; before = $count + 1; after = $count + 2 }
+        $report.checks.Add('The same physical point reached Chromium before and after editing. Its covered click flushed the draft and did not reach the page.')
+
+        $field = Open-SpaceEditor 'Outside Space'
+        Set-SpaceDraftName $field ([string][char]0x00A0)
+        Invoke-AvenButton 'Star'
+        Wait-For 'same saved name after Unicode blank with a new icon' {
+            $saved = Saved-Space
+            $saved.name -ceq 'Outside Space' -and $saved.symbol -eq 'star.fill'
+        } | Out-Null
+        Set-SpaceDraftName $field 'Valid Name Beside Invalid Tint'
+        Invoke-AvenButton 'Theme'
+        $color = Find-AvenElement 'Custom Solid Color' $edit
+        $color.GetCurrentPattern($valuePattern).SetValue('invalid')
+        Wait-For 'invalid tint warning' {
+            Find-AvenElement 'Enter a color in #RRGGBB format. The last valid color is kept.'
+        } | Out-Null
+        Space-Key '{ESC}'
+        Wait-EditorClosed
+        Wait-SpaceName 'Valid Name Beside Invalid Tint'
+        if ((Saved-Space).themeColor -ne '#6276B8' -or (Saved-Space).theme.gradient) {
+            throw 'An invalid color replaced the previous valid blue after dismissal.'
+        }
+        Open-SpaceEditor 'Valid Name Beside Invalid Tint' | Out-Null
+        Invoke-AvenButton 'Theme'
+        Invoke-AvenButton 'Aurora'
+        Wait-For 'valid Aurora persisted again' {
+            $saved = Saved-Space
+            $saved.theme.gradient.hasThirdColor -and $saved.theme.gradient.hue -eq 0.45
+        } | Out-Null
+        Space-Key '{ESC}'
+        Wait-EditorClosed
+        $report.checks.Add('Swift retained the name for a non-breaking-space draft. Escape kept the later valid name and the previous blue despite invalid hex. A valid Aurora choice then saved.')
+
+        $field = Open-SpaceEditor 'Valid Name Beside Invalid Tint'
+        $backup = Join-Path $profile 'space-autosave-fixture-backup.json'
+        $before = [IO.File]::ReadAllText($workspacePath)
+        [IO.File]::Move($workspacePath, $backup)
+        try {
+            [IO.Directory]::CreateDirectory($workspacePath) | Out-Null
+            Set-SpaceDraftName $field 'Recovered Space'
+            Wait-For 'rejected autosave kept its editable draft' {
+                (Find-AvenElement 'The Space could not be saved.') -and
+                    (Find-AvenElement 'Retry Save' $button) -and
+                    $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'Recovered Space'
+            } | Out-Null
+            if ([IO.File]::ReadAllText($backup) -cne $before) { throw 'Rejected save changed durable bytes.' }
+            Capture-LiveOverlay 'space-autosave-rejected-save'
+        } finally {
+            if ([IO.Directory]::Exists($workspacePath)) { [IO.Directory]::Delete($workspacePath) }
+            [IO.File]::Move($backup, $workspacePath)
+        }
+        Invoke-AvenButton 'Retry Save'
+        Wait-EditorClosed
+        Wait-SpaceName 'Recovered Space'
+        $report.checks.Add('A filesystem-rejected save kept the previous bytes and the recoverable draft. The native Retry Save committed that draft.')
+
+        $workButton = Wait-For 'Work Space button' { Find-Named $window 'Space Work' $button }
+        $field = Open-SpaceEditor 'Recovered Space'
+        Set-SpaceDraftName $field 'Before Switch'
+        $workButton.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-For 'selected Work with the Personal edit recorded' {
+            $state = Read-Workspace
+            $state.selectedSpaceID -eq $workSpace -and
+                ($state.spaces | Where-Object id -eq $personalSpace).name -ceq 'Before Switch'
+        } | Out-Null
+        Wait-EditorClosed
+        $savedWork = Saved-Space $workSpace
+        $savedPersonal = Saved-Space
+        if ($savedWork.name -cne 'Work' -or $savedWork.profileID -ne $work -or
+            $savedPersonal.profileID -ne $personal -or $savedPersonal.selectedTabID -ne $liveTab) {
+            throw 'Switching Spaces wrote the wrong identity, profile, or selected tab.'
+        }
+        Invoke-Button 'Space Before Switch'
+        Wait-For 'the original renderer and draft after Space switch' {
+            $field = Find-PageElement 'Draft' $edit
+            $field -and ([AvenTestDesktop]::VisibleChromiumChildren($hwnd) -contains $renderer) -and
+                $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'retained during Space autosave'
+        } | Out-Null
+        if ($fixture.RequestCount('/overlay') -ne 1) { throw 'Editing or switching Spaces reloaded the original page.' }
+        $report.checks.Add('The pre-switch flush targeted the old Space ID. Both profiles, the original Chromium renderer and its draft stayed intact.')
+
+        Wait-For 'primary foreground before opening a second Aven window' {
+            [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)
+        } | Out-Null
+        Space-Key '^n'
+        $otherTitle = 'Aven ' + [char]0x2014 + ' New Window'
+        $ownerCondition = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+        function Space-TestChild {
+            $desktop.FindAll($children, $ownerCondition) |
+                Where-Object { $_.Current.Name -ceq $otherTitle } | Select-Object -First 1
+        }
+        $other = Wait-For 'a separate owned Aven window' { Space-TestChild }
+        $otherHwnd = [IntPtr]$other.Current.NativeWindowHandle
+        Wait-For 'the other Aven window is foreground' {
+            [AvenTestDesktop]::OwnsExactForeground($otherHwnd, $process.Id)
+        } | Out-Null
+        if (![AvenTestDesktop]::SetForegroundWindow($hwnd)) { throw 'Could not return to the owned main window.' }
+        Wait-For 'the Aven primary is foreground' { [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) } | Out-Null
+        $field = Open-SpaceEditor 'Before Switch'
+        Set-SpaceDraftName $field 'Before Deactivate'
+        if (![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id) -or
+            ![AvenTestDesktop]::SetForegroundWindow($otherHwnd)) {
+            throw 'Cannot reproduce deactivation between the two exact Aven windows.'
+        }
+        Wait-SpaceName 'Before Deactivate'
+        Wait-EditorClosed
+        if (![AvenTestDesktop]::OwnsExactForeground($otherHwnd, $process.Id)) {
+            throw 'Saving the deactivated editor stole foreground.'
+        }
+        if (![AvenTestDesktop]::PostMessage($otherHwnd, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) {
+            throw 'Could not close the exact window used for deactivation.'
+        }
+        Wait-For 'the other Aven window closed' { !(Space-TestChild) } | Out-Null
+        Wait-For 'the original foreground returned' { [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) } | Out-Null
+        $report.checks.Add('Deactivating the editor saved and dismissed it while the other Aven window kept foreground.')
+
+        $field = Open-SpaceEditor 'Before Deactivate'
+        Set-SpaceDraftName $field 'Before Quit'
+        Request-WindowClose
+        Wait-ForExit 'the Space autosave native quit'
+        Wait-SpaceName 'Before Quit'
+        $process = Start-WorkspaceBrowser @()
+        $window = Wait-BrowserWindow $process 'relaunched autosaved Space'
+        $hwnd = [IntPtr]$window.Current.NativeWindowHandle
+        Wait-For 'relaunched native foreground' {
+            if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -and
+                [AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id)) {
+                [AvenTestDesktop]::SetForegroundWindow($hwnd) | Out-Null
+            }
+            [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)
+        } | Out-Null
+        Wait-For 'one restored Chromium request' { $fixture.RequestCount('/overlay') -eq 2 } | Out-Null
+        Open-TabMenu 'Hide Sidebar'
+        Invoke-MenuItem 'Move Sidebar Right'
+        $heading = Wait-For 'right-docked edited Space' {
+            $heading = Find-Named $window 'Before Quit' $button
+            if ($heading -and $heading.Current.BoundingRectangle.Left -gt
+                $window.Current.BoundingRectangle.Left + $window.Current.BoundingRectangle.Width / 2) { $heading }
+        }
+        Open-SpaceEditor 'Before Quit' | Out-Null
+        $panel = (Find-AvenElement 'Edit Space' ([Windows.Automation.ControlType]::Group)).Current.BoundingRectangle
+        if ($panel.Right -gt $heading.Current.BoundingRectangle.Left) { throw 'The autosave editor was not beside the right dock.' }
+        Invoke-AvenButton 'Theme'
+        Wait-For 'the restored Aurora preset' {
+            $preset = Find-AvenElement 'Aurora' $button
+            $preset -and $preset.Current.ItemStatus -eq 'Selected'
+        } | Out-Null
+        Capture-LiveOverlay 'space-autosave-restored-right' -Leading
+        Space-Key '{ESC}'
+        Wait-EditorClosed
+        Request-WindowClose
+        Wait-ForExit 'the relaunched Space autosave run'
+        $report.checks.Add('Native quit flushed the pending name. Relaunch restored identity and Aurora beside the right dock over visible Chromium.')
         $report.status = 'passed'
         $exitCode = 0
         exit 0

@@ -2,6 +2,7 @@
 #include "../chromium/space_picker_bridge.h"
 #include "../chromium/regular_child_bridge.h"
 #include "../chromium/page_actions_bridge.h"
+#include "../chromium/space_editor_bridge.h"
 
 #include <algorithm>
 #include <atomic>
@@ -703,6 +704,15 @@ class AvenWindow {
            !settings_.open() && !unload_dialog_ && view_->CanRestorePageFocus();
   }
 
+  bool EnableSpaceEditorAutosave(HWND owner) {
+    return owner && owner == hwnd_ && IsPrimaryIsland() && view_ &&
+           view_->EnableSpaceEditorAutosave();
+  }
+
+  bool FinishSpaceEdit(HWND owner) {
+    return owner && owner == hwnd_ && view_ && view_->FinishSpaceEdit();
+  }
+
   void ClosePageActions() {
     if (view_)
       view_->ClosePageActions();
@@ -1120,6 +1130,17 @@ class AvenWindow {
       Caption().ExtendsContentIntoTitleBar(false);
   }
 
+  bool PrimaryOwnsActivation(HWND active) const {
+    if (active == hwnd_)
+      return true;
+    if (!active || GetAncestor(active, GA_ROOTOWNER) != hwnd_ ||
+        GetWindowThreadProcessId(active, nullptr) != GetCurrentThreadId()) {
+      return false;
+    }
+    const auto style = GetWindowLongPtrW(active, GWL_STYLE);
+    return (style & WS_POPUP) && !(style & (WS_CAPTION | WS_THICKFRAME));
+  }
+
   void DeferPrimaryDeactivation() {
     const auto queue =
         Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
@@ -1128,15 +1149,8 @@ class AvenWindow {
       queue.TryEnqueue([this, lifetime] {
         if (!lifetime.lock() || !primary_ready_ || !view_)
           return;
-        const HWND active = GetForegroundWindow();
-        if (active == hwnd_)
+        if (PrimaryOwnsActivation(GetForegroundWindow()))
           return;
-        const auto style = GetWindowLongPtrW(active, GWL_STYLE);
-        if (active && GetAncestor(active, GA_ROOTOWNER) == hwnd_ &&
-            GetWindowThreadProcessId(active, nullptr) == GetCurrentThreadId() &&
-            (style & WS_POPUP) && !(style & (WS_CAPTION | WS_THICKFRAME))) {
-          return;
-        }
         try {
           view_->Deactivate(true);
         } catch (const hresult_error& error) {
@@ -1155,13 +1169,22 @@ class AvenWindow {
     auto* self = reinterpret_cast<AvenWindow*>(data);
     try {
       if (message == WM_TIMER && wparam == self->sidebar_pointer_timer_ &&
-          self->view_ && GetForegroundWindow() == hwnd) {
-        POINT pointer{};
-        if (GetCursorPos(&pointer) && ScreenToClient(hwnd, &pointer)) {
-          const double scale = self->Scale();
-          self->view_->TrackSidebarPointer(
-              pointer.x / scale, pointer.y / scale,
-              (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+          self->view_) {
+        const HWND active = GetForegroundWindow();
+        if (active == hwnd) {
+          POINT pointer{};
+          if (GetCursorPos(&pointer) && ScreenToClient(hwnd, &pointer)) {
+            const double scale = self->Scale();
+            self->view_->TrackSidebarPointer(
+                pointer.x / scale, pointer.y / scale,
+                (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+          }
+        } else if (active && self->primary_ready_ &&
+                   self->view_->SpaceAutosavePresented() &&
+                   !self->PrimaryOwnsActivation(active)) {
+          // A floating WinUI popup can lose activation without the main HWND
+          // receiving another WM_ACTIVATE.
+          self->view_->DeactivateSpaceEditor();
         }
         return 0;
       }
@@ -1975,6 +1998,26 @@ extern "C" __declspec(dllexport) bool AvenCanRestorePageFocus1(HWND owner) {
   } catch (const winrt::hresult_error&) {
     return false;
   }
+}
+
+extern "C" __declspec(dllexport) const aven::SpaceEditorAutosaveApi*
+AvenGetSpaceEditorAutosave1() {
+  static const aven::SpaceEditorAutosaveApi api{
+      [](HWND owner) {
+        try {
+          return aven::window && aven::window->EnableSpaceEditorAutosave(owner);
+        } catch (const winrt::hresult_error&) {
+          return false;
+        }
+      },
+      [](HWND owner) {
+        try {
+          return aven::window && aven::window->FinishSpaceEdit(owner);
+        } catch (const winrt::hresult_error&) {
+          return false;
+        }
+      }};
+  return &api;
 }
 
 extern "C" __declspec(dllexport) const aven::GlanceApi* AvenGetGlanceApi1() {

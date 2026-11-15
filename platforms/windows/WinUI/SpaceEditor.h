@@ -3,13 +3,16 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Windows.System.h>
 
 #include "BrowserBackground.h"
@@ -98,7 +101,7 @@ class SpaceEditor {
     panel_.TabFocusNavigation(KeyboardNavigationMode::Cycle);
     panel_.SizeChanged([this](auto&&, auto&&) { Place(); });
     panel_.KeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
-      if (args.Key() == Windows::System::VirtualKey::Escape) {
+      if (args.Key() == Windows::System::VirtualKey::Escape && !composing_) {
         Close();
         args.Handled(true);
       }
@@ -115,18 +118,56 @@ class SpaceEditor {
     Build();
   }
 
-  ~SpaceEditor() { Close(false); }
+  ~SpaceEditor() {
+    timer_lifetime_.reset();
+    Close(false);
+  }
 
   Grid Root() const { return overlay_; }
   bool presented() const { return open_; }
+  bool autosave() const { return save_timer_ != nullptr; }
+
+  bool EnableAutosave() {
+    if (autosave())
+      return true;
+    const auto queue = panel_.DispatcherQueue();
+    if (!queue || open_)
+      return false;
+    const auto timer = queue.CreateTimer();
+    timer.IsRepeating(false);
+    auto tick = timer.Tick(
+        auto_revoke,
+        [this, lifetime = std::weak_ptr<int>(timer_lifetime_)](auto&&, auto&&) {
+          if (lifetime.expired() || !open_ || !dirty_ || composing_)
+            return;
+          const auto remaining = save_at_ - std::chrono::steady_clock::now();
+          if (remaining > std::chrono::steady_clock::duration::zero()) {
+            save_timer_.Interval(
+                std::chrono::ceil<std::chrono::milliseconds>(remaining));
+            save_timer_.Start();
+            return;
+          }
+          Flush();
+        });
+    manual_actions_.Visibility(Visibility::Collapsed);
+    save_timer_ = timer;
+    save_tick_ = std::move(tick);
+    return true;
+  }
 
   void UpdateSaved(const SpaceStyleDisplay& style) {
     const bool switched = open_ && draft_.id != style.id;
     saved_ = Draft(style);
     if (style.opacity < 0)
       inherited_opacity_ = style.effective_opacity;
-    if (switched)
-      Close();
+    if (switched) {
+      if (autosave()) {
+        StopTimer();
+        Hide(false);
+      } else {
+        Close();
+      }
+    }
   }
 
   void Layout(double width, double height, double sidebar, bool left) {
@@ -155,19 +196,27 @@ class SpaceEditor {
   void Open(const Button& anchor) {
     if (open_ || !saved_ || !anchor.XamlRoot())
       return;
+    const bool retrying = autosave() && dirty_;
+    if (retrying && saved_->id != draft_.id)
+      return;
     anchor_ = make_weak(anchor);
-    draft_ = *saved_;
+    if (!retrying)
+      draft_ = *saved_;
     updating_ = true;
     name_.Text(draft_.name);
-    symbol_.Text(std::ranges::find(kSpaceIcons, draft_.symbol,
-                                   &SpaceIconOption::symbol) ==
-                         kSpaceIcons.end()
-                     ? hstring(draft_.symbol)
-                     : hstring());
+    symbol_text_ =
+        std::ranges::find(kSpaceIcons, draft_.symbol,
+                          &SpaceIconOption::symbol) == kSpaceIcons.end()
+            ? hstring(draft_.symbol)
+            : hstring();
+    symbol_.Text(symbol_text_);
     SetSection(false);
-    ShowError(L"");
-    Refresh();
+    if (!retrying)
+      ShowError(L"");
+    Refresh(true);
     open_ = true;
+    if (retrying && ValidTint())
+      preview_(draft_.Display());
     if (popup_ && scrim_.Open()) {
       try {
         if (!popup_.Child()) {
@@ -190,8 +239,12 @@ class SpaceEditor {
     }
     visibility_changed_(true, Floating());
     using Microsoft::UI::Dispatching::DispatcherQueuePriority;
+    open_lifetime_ = std::make_shared<int>(0);
     panel_.DispatcherQueue().TryEnqueue(
-        DispatcherQueuePriority::Low, [field = make_weak(name_)] {
+        DispatcherQueuePriority::Low,
+        [field = make_weak(name_), open = std::weak_ptr<int>(open_lifetime_)] {
+          if (open.expired())
+            return;
           if (const auto name = field.get();
               name && name.Focus(FocusState::Programmatic))
             name.SelectAll();
@@ -199,23 +252,52 @@ class SpaceEditor {
   }
 
   void Close(bool restore = true) {
+    if (restore) {
+      Finish(true);
+    } else {
+      StopTimer();
+      Hide(false, false);
+    }
+  }
+
+  bool Finish(bool restore_focus) {
+    StopTimer();
+    if (autosave() && !Flush())
+      return false;
+    Hide(restore_focus);
+    return true;
+  }
+
+  void Deactivate() {
+    if (!autosave() || !open_)
+      return;
+    StopTimer();
+    Flush();
+    Hide(false);
+  }
+
+ private:
+  void Hide(bool restore_focus, bool notify = true) {
     if (!open_)
       return;
     open_ = false;
+    open_lifetime_.reset();
+    composing_ = false;
     if (popup_ && popup_.IsOpen())
       popup_.IsOpen(false);
     scrim_.Close();
     overlay_.Visibility(Visibility::Collapsed);
-    if (!restore)
+    if (!notify)
       return;
     if (saved_)
       preview_(saved_->Display());
     visibility_changed_(false, false);
-    if (auto anchor = anchor_.get())
-      anchor.Focus(FocusState::Programmatic);
+    if (restore_focus) {
+      if (auto anchor = anchor_.get())
+        anchor.Focus(FocusState::Programmatic);
+    }
   }
 
- private:
   struct Draft {
     Draft() = default;
     explicit Draft(const SpaceStyleDisplay& style)
@@ -383,19 +465,36 @@ class SpaceEditor {
     Automation::AutomationProperties::SetLiveSetting(
         message_, Automation::Peers::AutomationLiveSetting::Polite);
     footer.Children().Append(message_);
-    StackPanel actions;
-    actions.Orientation(Orientation::Horizontal);
-    actions.HorizontalAlignment(HorizontalAlignment::Right);
-    actions.Spacing(8);
+    manual_actions_.Orientation(Orientation::Horizontal);
+    manual_actions_.HorizontalAlignment(HorizontalAlignment::Right);
+    manual_actions_.Spacing(8);
     Button cancel;
     cancel.Content(box_value(L"Cancel"));
     cancel.Click([this](auto&&, auto&&) { Close(); });
-    actions.Children().Append(cancel);
+    manual_actions_.Children().Append(cancel);
     Button save;
     save.Content(box_value(L"Save"));
     save.Click([this](auto&&, auto&&) { Save(); });
-    actions.Children().Append(save);
-    footer.Children().Append(actions);
+    manual_actions_.Children().Append(save);
+    footer.Children().Append(manual_actions_);
+    error_actions_.Orientation(Orientation::Horizontal);
+    error_actions_.HorizontalAlignment(HorizontalAlignment::Right);
+    error_actions_.Spacing(8);
+    error_actions_.Visibility(Visibility::Collapsed);
+    Button retry;
+    retry.Content(box_value(L"Retry Save"));
+    retry.Click([this](auto&&, auto&&) { Finish(true); });
+    error_actions_.Children().Append(retry);
+    Button discard;
+    discard.Content(box_value(L"Discard Changes"));
+    discard.Click([this](auto&&, auto&&) {
+      StopTimer();
+      dirty_ = false;
+      save_failed_ = false;
+      Hide(true);
+    });
+    error_actions_.Children().Append(discard);
+    footer.Children().Append(error_actions_);
     Grid::SetRow(footer, 2);
     layout.Children().Append(footer);
     panel_.Child(layout);
@@ -415,6 +514,11 @@ class SpaceEditor {
     icon_preview_.VerticalAlignment(VerticalAlignment::Bottom);
     title.Children().Append(icon_preview_);
     name_ = Field(L"Name");
+    WatchComposition(name_);
+    name_.TextChanged([this](auto&&, auto&&) {
+      if (open_ && !updating_ && !composing_ && CollectName())
+        DraftChanged();
+    });
     Grid::SetColumn(name_, 1);
     title.Children().Append(name_);
     identity_.Children().Append(title);
@@ -428,22 +532,24 @@ class SpaceEditor {
       button.Content(SpaceIcon(option.symbol, style_.primary(), 16));
       button.Click([this, option](auto&&, auto&&) {
         updating_ = true;
-        symbol_.Text(L"");
+        symbol_text_ = hstring();
+        symbol_.Text(symbol_text_);
         updating_ = false;
         draft_.symbol = option.symbol;
         RefreshIdentity();
+        DraftChanged();
       });
       Tile(options, button, index, 6);
       icon_buttons_[index] = button;
     }
     identity_.Children().Append(options);
     symbol_ = Field(L"Custom symbol");
+    WatchComposition(symbol_);
     symbol_.PlaceholderText(L"Emoji");
     symbol_.TextChanged([this](auto&&, auto&&) {
-      if (!updating_) {
-        const auto text = symbol_.Text();
-        draft_.symbol = text.empty() ? L"circle.fill" : std::wstring(text);
+      if (open_ && !updating_ && !composing_ && CollectSymbol()) {
         RefreshIdentity();
+        DraftChanged();
       }
     });
     identity_.Children().Append(symbol_);
@@ -478,7 +584,7 @@ class SpaceEditor {
       button.Click([this, index](auto&&, auto&&) {
         draft_.tint = kTints[index].value;
         draft_.values.gradient_count = 0;
-        Refresh();
+        Refresh(true);
         PreviewTheme();
       });
       Tile(tints, button, index, 7);
@@ -486,15 +592,15 @@ class SpaceEditor {
     }
     theme_.Children().Append(tints);
     tint_ = Field(L"Custom Solid Color");
+    WatchComposition(tint_);
     tint_.PlaceholderText(L"#RRGGBB");
     tint_.TextChanged([this](auto&&, auto&&) {
-      const auto text = tint_.Text();
-      if (updating_ || text == draft_.tint)
+      if (!open_ || updating_ || composing_)
         return;
-      draft_.tint = text;
-      draft_.values.gradient_count = 0;
-      RefreshSelections();
-      PreviewTheme();
+      if (CollectTint())
+        PreviewTheme();
+      else if (autosave())
+        UpdateAutosaveError();
     });
     theme_.Children().Append(tint_);
 
@@ -508,7 +614,7 @@ class SpaceEditor {
           preset.count == 2 ? L"Two-color gradient" : L"Three-color gradient");
       button.Click([this, preset](auto&&, auto&&) {
         SetGradient(preset.hue, 1.0 / 3, 0.70, preset.count);
-        Refresh();
+        Refresh(true);
         PreviewTheme();
       });
       Tile(gradients, button, index, 8);
@@ -604,9 +710,10 @@ class SpaceEditor {
     }
   }
 
-  void Refresh() {
+  void Refresh(bool reset_tint = false) {
     updating_ = true;
-    tint_.Text(draft_.tint);
+    if (reset_tint || !autosave() || !InvalidTintInput())
+      tint_.Text(draft_.tint);
     const int count = draft_.values.gradient_count;
     remove_color_.IsEnabled(count > 1);
     add_color_.IsEnabled(count < 3);
@@ -675,7 +782,7 @@ class SpaceEditor {
       SetGradient(values.hue, values.spread, values.saturation,
                   values.gradient_count + change);
     }
-    Refresh();
+    Refresh(true);
     PreviewTheme();
   }
 
@@ -726,31 +833,88 @@ class SpaceEditor {
     return sample;
   }
 
-  void ShowError(const wchar_t* text) {
+  void ShowError(const wchar_t* text, bool allow_retry = false) {
     message_.Text(text);
     message_.Visibility(*text ? Visibility::Visible : Visibility::Collapsed);
+    error_actions_.Visibility(allow_retry ? Visibility::Visible
+                                          : Visibility::Collapsed);
+  }
+
+  void UpdateAutosaveError() {
+    if (save_failed_) {
+      ShowError(L"The Space could not be saved.", true);
+    } else if (InvalidTintInput()) {
+      ShowError(
+          L"Enter a color in #RRGGBB format. The last valid color is kept.");
+    } else {
+      ShowError(L"");
+    }
   }
 
   void PreviewTheme() {
-    if (!draft_.tint.empty() && !ParseSpaceTint(draft_.tint)) {
+    DraftChanged();
+    if (autosave()) {
+      UpdateAutosaveError();
+    } else if (!ValidTint()) {
       ShowError(L"Enter a color in #RRGGBB format.");
       return;
+    } else {
+      ShowError(L"");
     }
-    ShowError(L"");
     RefreshSelections();
     preview_(draft_.Display());
   }
 
+  bool ValidTint() const {
+    return draft_.tint.empty() || ParseSpaceTint(draft_.tint).has_value();
+  }
+
+  bool InvalidTintInput() const {
+    const auto text = tint_.Text();
+    return !text.empty() && !ParseSpaceTint(text);
+  }
+
+  bool CollectName() {
+    const auto text = name_.Text();
+    if (text == draft_.name)
+      return false;
+    draft_.name = text;
+    return true;
+  }
+
+  bool CollectSymbol() {
+    const auto text = symbol_.Text();
+    if (symbol_text_ == text)
+      return false;
+    symbol_text_ = text;
+    draft_.symbol = text.empty() ? L"circle.fill" : std::wstring(text);
+    return true;
+  }
+
+  bool CollectTint() {
+    const auto text = tint_.Text();
+    if (text == draft_.tint ||
+        (autosave() && !text.empty() && !ParseSpaceTint(text)))
+      return false;
+    draft_.tint = text;
+    draft_.values.gradient_count = 0;
+    return true;
+  }
+
+  bool CollectText() {
+    const bool name_changed = CollectName();
+    const bool symbol_changed = CollectSymbol();
+    const bool tint_changed = CollectTint();
+    if (symbol_changed)
+      RefreshIdentity();
+    return name_changed || symbol_changed || tint_changed;
+  }
+
   void Save() {
-    draft_.name = name_.Text();
+    CollectText();
     if (draft_.name.find_first_not_of(L" \t\r\n") == std::wstring::npos)
       draft_.name = saved_->name;
-    const auto entered_tint = tint_.Text();
-    if (entered_tint != draft_.tint) {
-      draft_.tint = entered_tint;
-      draft_.values.gradient_count = 0;
-    }
-    if (!draft_.tint.empty() && !ParseSpaceTint(draft_.tint)) {
+    if (!ValidTint()) {
       ShowError(L"Enter a color in #RRGGBB format.");
       SetSection(true);
       tint_.Focus(FocusState::Programmatic);
@@ -760,6 +924,65 @@ class SpaceEditor {
       Close();
     else
       ShowError(L"The Space could not be saved.");
+  }
+
+  void WatchComposition(const TextBox& field) {
+    field.TextCompositionStarted([this](auto&&, auto&&) {
+      if (autosave() && open_) {
+        composing_ = true;
+        StopTimer();
+      }
+    });
+    field.TextCompositionEnded([this](auto&&, auto&&) {
+      if (!open_ || !composing_)
+        return;
+      composing_ = false;
+      if (CollectText() || dirty_)
+        PreviewTheme();
+      else
+        UpdateAutosaveError();
+    });
+  }
+
+  void StopTimer() {
+    if (autosave())
+      save_timer_.Stop();
+  }
+
+  void DraftChanged() {
+    if (!autosave() || !open_ || updating_ || committing_)
+      return;
+    dirty_ = true;
+    if (composing_)
+      return;
+    constexpr auto delay = std::chrono::milliseconds(160);
+    save_timer_.Stop();
+    save_at_ = std::chrono::steady_clock::now() + delay;
+    save_timer_.Interval(delay);
+    save_timer_.Start();
+  }
+
+  bool Flush() {
+    if (!open_ && !dirty_)
+      return true;
+    if (composing_ || committing_)
+      return false;
+    if (open_ && CollectText())
+      dirty_ = true;
+    if (!dirty_)
+      return true;
+    const auto submitted = draft_;
+    committing_ = true;
+    const bool saved = commit_(submitted.Display());
+    committing_ = false;
+    save_failed_ = !saved;
+    UpdateAutosaveError();
+    if (!saved)
+      return false;
+    dirty_ = false;
+    if (open_ && saved_ && saved_->id == draft_.id)
+      preview_(saved_->Display());
+    return true;
   }
 
   bool Floating() const { return popup_ && scrim_.visible(); }
@@ -802,6 +1025,7 @@ class SpaceEditor {
   Border inline_scrim_, panel_, icon_preview_, sample_;
   ScrollViewer scroll_;
   StackPanel identity_, theme_;
+  StackPanel manual_actions_, error_actions_;
   TextBlock message_;
   Button identity_button_{nullptr}, theme_button_{nullptr};
   Button remove_color_{nullptr}, add_color_{nullptr};
@@ -814,12 +1038,22 @@ class SpaceEditor {
       opacity_{nullptr};
   CheckBox custom_opacity_;
   weak_ref<Button> anchor_;
+  std::shared_ptr<int> open_lifetime_;
+  std::shared_ptr<int> timer_lifetime_ = std::make_shared<int>(0);
+  Microsoft::UI::Dispatching::DispatcherQueueTimer save_timer_{nullptr};
+  Microsoft::UI::Dispatching::DispatcherQueueTimer::Tick_revoker save_tick_;
+  std::chrono::steady_clock::time_point save_at_;
   std::optional<Draft> saved_;
   Draft draft_;
+  hstring symbol_text_;
   double width_ = 0, height_ = 0, sidebar_ = 0;
   double inherited_opacity_ = appearance::kDefaultBackgroundOpacity;
   bool left_ = true;
   bool open_ = false;
+  bool dirty_ = false;
+  bool save_failed_ = false;
+  bool composing_ = false;
+  bool committing_ = false;
   bool updating_ = false;
   bool high_contrast_ = false;
 };

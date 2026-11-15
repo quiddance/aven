@@ -563,10 +563,12 @@ class AvenView {
 
   void Deactivate(bool left_owner = false) {
     title_bar_.Dismiss();
-    if (left_owner)
+    if (left_owner) {
       page_actions_.Close();
-    else
+      space_editor_.Deactivate();
+    } else {
       page_actions_.OnOwnerDeactivated();
+    }
     if (recent_tabs_.open() && recent_action_)
       recent_action_(recent_context_, RecentTabsAction::kCancel, "");
     ResetReveal();
@@ -796,6 +798,18 @@ class AvenView {
     return space_editor_.presented() ? false : background_.SetSpaceStyle(style);
   }
 
+  bool EnableSpaceEditorAutosave() {
+    return callbacks_.edit_space_style && space_editor_.EnableAutosave();
+  }
+
+  bool FinishSpaceEdit() { return space_editor_.Finish(false); }
+
+  bool SpaceAutosavePresented() const {
+    return space_editor_.autosave() && space_editor_.presented();
+  }
+
+  void DeactivateSpaceEditor() { space_editor_.Deactivate(); }
+
   void ShowWorkspaceStatus(const wchar_t* message) {
     spaces_.ShowStatus(message);
   }
@@ -861,7 +875,10 @@ class AvenView {
   void SetUnloadPromptPresented(bool presented) {
     if (presented) {
       page_actions_.Close();
-      space_editor_.Close();
+      if (space_editor_.autosave())
+        space_editor_.Deactivate();
+      else
+        space_editor_.Close();
       downloads_.Close();
     }
     unload_prompt_presented_ = presented;

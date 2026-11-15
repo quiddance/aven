@@ -3,6 +3,16 @@ import Foundation
 
 private let appearances: [SpaceTheme.Appearance] = [.automatic, .light, .dark]
 
+@c(aven_core_space_editor_name)
+public func spaceEditorName(
+    _ draft: UnsafePointer<CChar>?, _ saved: UnsafePointer<CChar>?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let draft, let draft = String(validatingCString: draft),
+        let saved, let saved = String(validatingCString: saved), !saved.isEmpty
+    else { return nil }
+    return copyString(SpaceEditorDraft(name: draft).nameForCommit(fallback: saved))
+}
+
 public typealias SpaceStyleVisitor =
     @convention(c) (
         UnsafeMutableRawPointer?, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, Int32,
