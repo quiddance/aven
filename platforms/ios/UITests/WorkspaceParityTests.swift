@@ -741,52 +741,124 @@ final class WorkspaceParityTests: XCTestCase {
 
     @MainActor
     func testSidebarUnsplitAndRegroupRefreshRowsAndKeepLivePage() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires the docked iPad sidebar.")
+        try verifyLiveSplitReorderAndRegroup(compact: false)
+    }
+
+    @MainActor
+    func testCompactIPadReordersAndRegroupsBothLiveSplitPages() throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }
+        try verifyLiveSplitReorderAndRegroup(compact: true)
+    }
+
+    @MainActor
+    private func verifyLiveSplitReorderAndRegroup(compact: Bool) throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires an iPad.")
         var seed = Workspace()
-        let left = try transferTab("Split Original", stage: "write")
-        var right = try transferTab("Split Other", stage: "start")
-        right.customTitle = "Other pane"
-        seed.spaces[0].tabs = [left, right]
-        seed.spaces[0].selectedTabID = left.id
-        seed.spaces[0].splits = [
-            AvenSplit(tabIDs: [left.id, right.id], layout: .sideBySide, anchor: left.id)
-        ]
+        let roles = ["First", "Second"]
+        let originals = try roles.map { try transferTab($0, stage: "write") }
+        seed.spaces[0].tabs = originals + [try transferTab("Adjacent", stage: "start")]
+        seed.spaces[0].selectedTabID = originals[0].id
+        seed.spaces[0].folders = [AvenFolder(name: "Holding")]
 
         let app = launch(seed)
-        let draft = "Keep this page when the split changes"
-        let document = openLiveNote("Split Original", text: draft, in: app)
+        if compact { resizeIPadWindow(app) }
+        let window = app.windows.firstMatch
+        print("Split workspace window: \(window.frame)")
+        XCTAssertEqual(window.frame.width < 500, compact)
+        let draft = ["First unsaved note", "Second unsaved note"]
+        let first = openLiveNote(roles[0], text: draft[0], in: app)
         showSidebar(app)
-        let leftPane = app.buttons["sidebar-split-pane-\(left.id.uuidString)"]
-        let rightPane = app.buttons["sidebar-split-pane-\(right.id.uuidString)"]
-        let grip = app.images["Drag Split View"]
-        XCTAssertTrue(leftPane.isSelected)
-        XCTAssertTrue(rightPane.isHittable)
-        XCTAssertTrue(grip.exists)
+        tap("Second Start", in: app)
+        closeDrawer(app)
+        let second = openLiveNote(roles[1], text: draft[1], in: app)
+        let documents = [first, second]
+        XCTAssertNotEqual(first, second)
 
-        rightPane.press(forDuration: 0.9)
+        let split = originals.map { app.buttons["sidebar-split-pane-\($0.id.uuidString)"] }
+        let splitGrip = app.images["Drag Split View"]
+        let sidebarClose = app.buttons["Close Sidebar"]
+        let sidebarOpen = app.buttons["Sidebar"]
+        func form(_ index: Int) -> XCUIElement {
+            app.webViews.containing(.staticText, identifier: "\(roles[index]) Note").firstMatch
+        }
+        func verifyPage(_ index: Int) {
+            let page = form(index)
+            XCTAssertTrue(page.waitForExistence(timeout: 8))
+            XCTAssertEqual(page.textFields["Live note"].value as? String, draft[index])
+            XCTAssertTrue(page.staticTexts[documents[index]].exists)
+            XCTAssertTrue(page.staticTexts["Original cookie"].exists)
+            XCTAssertTrue(app.buttons["Back"].isEnabled)
+        }
+        func addOtherPane(_ index: Int) {
+            tap("Page Actions", in: app)
+            tap("Add Split", in: app)
+            let result = app.buttons
+                .matching(NSPredicate(format: "label == %@", "\(roles[index]) Note, Add to Split"))
+                .firstMatch
+            XCTAssertTrue(result.waitForExistence(timeout: 8))
+            result.tap()
+        }
+        func selectSplitPane(_ index: Int) {
+            showSidebar(app)
+            XCTAssertEqual(sidebarClose.isHittable, compact)
+            XCTAssertTrue(split[index].isHittable)
+            split[index].tap()
+            if compact {
+                XCTAssertTrue(sidebarClose.waitForNonExistence(timeout: 5))
+                XCTAssertTrue(sidebarOpen.isHittable)
+                XCTAssertTrue(app.buttons["\(roles[index]) Note"].isSelected)
+            } else {
+                XCTAssertTrue(split[index].isSelected)
+                XCTAssertFalse(split[1 - index].isSelected)
+            }
+            verifyPage(index)
+        }
+
+        addOtherPane(0)
+        showSidebar(app)
+        XCTAssertTrue(split[0].isSelected)
+        let anchor = app.buttons["Adjacent Start"]
+        XCTAssertLessThan(splitGrip.frame.midY, anchor.frame.midY)
+        dragWorkspaceRow("Split View", to: app.buttons["Folder Holding"], y: 0.5, in: app)
+        XCTAssertLessThan(splitGrip.frame.midY, anchor.frame.midY)
+        XCTAssertTrue(split[0].isSelected)
+        dragWorkspaceRow("Split View", to: anchor, y: 0.8, in: app)
+        XCTAssertTrue(waitUntil { anchor.frame.midY < splitGrip.frame.midY })
+        XCTAssertTrue(split[0].isSelected)
+        closeDrawer(app)
+        for index in roles.indices { selectSplitPane(index) }
+
+        showSidebar(app)
+        split[0].press(forDuration: 0.9)
         tap("Unsplit Tabs", in: app)
-        XCTAssertTrue(grip.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(leftPane.exists)
-        XCTAssertFalse(rightPane.exists)
-        XCTAssertTrue(app.buttons["Split Original Note"].isSelected)
-        XCTAssertTrue(app.buttons["Other pane"].isHittable)
-        let standaloneGrip = app.images["Drag Other pane"]
-        XCTAssertTrue(standaloneGrip.exists)
-        verifyLiveNote("Split Original", original: document, text: draft, in: app)
+        XCTAssertTrue(splitGrip.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(split[0].exists)
+        XCTAssertFalse(split[1].exists)
+        let standaloneGrips = roles.map { app.images["Drag \($0) Note"] }
+        for index in roles.indices {
+            showSidebar(app)
+            XCTAssertTrue(standaloneGrips[index].isHittable)
+            tap("\(roles[index]) Note", in: app)
+            closeDrawer(app)
+            verifyPage(index)
+        }
 
-        tap("Page Actions", in: app)
-        tap("Add Split", in: app)
-        let result = app.buttons
-            .matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Other pane", "Add to Split"))
-            .firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 8))
-        result.tap()
-        XCTAssertTrue(grip.waitForExistence(timeout: 5))
-        XCTAssertTrue(rightPane.isSelected)
-        XCTAssertTrue(standaloneGrip.waitForNonExistence(timeout: 5))
-        leftPane.tap()
-        XCTAssertTrue(leftPane.isSelected)
-        verifyLiveNote("Split Original", original: document, text: draft, in: app)
+        addOtherPane(0)
+        showSidebar(app)
+        XCTAssertTrue(splitGrip.waitForExistence(timeout: 5))
+        XCTAssertTrue(split[0].isSelected)
+        for grip in standaloneGrips { XCTAssertTrue(grip.waitForNonExistence(timeout: 5)) }
+        closeDrawer(app)
+        for index in roles.indices { selectSplitPane(index) }
+
+        for index in roles.indices {
+            selectSplitPane(index)
+            tap("Back", in: app)
+            XCTAssertTrue(app.webViews.staticTexts["\(roles[index]) Start"].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.buttons["Forward"].isEnabled)
+            tap("Forward", in: app)
+            XCTAssertTrue(form(index).waitForExistence(timeout: 8))
+        }
     }
 
     @MainActor
