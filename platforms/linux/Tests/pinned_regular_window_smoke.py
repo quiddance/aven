@@ -8,6 +8,7 @@ The guest display and input relay must be the ones for the disposable run.
 import argparse
 import json
 import os
+import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -60,7 +61,7 @@ def frame_scope(driver, name):
         driver.frame_scope = previous
 
 
-def exercise(driver, atspi, server, spaces, report):
+def exercise(driver, atspi, server, spaces, report, *, tab_close=False):
     checks = report.setdefault("checks", [])
     path = driver.workspace_path()
     origin = driver.origin
@@ -180,6 +181,130 @@ def exercise(driver, atspi, server, spaces, report):
         with frame_scope(driver, None):
             driver.prompt(action, capture=capture, keyboard=True, page_origin=origin)
 
+    def close_child_tabs(work_tab, parent_tab):
+        field = "Work Draft field"
+        close_label = "Close Work Draft"
+        remaining_title = "Allowed Profile Address"
+        original = workspace_witness(path)
+        original_mode = path.stat().st_mode
+        original_requests = list(server.requests)
+
+        def check_retained():
+            expect_draft("work")
+            if (
+                workspace_witness(path) != original
+                or path.stat().st_mode != original_mode
+                or event("retired", "work") in server.events
+                or server.requests != original_requests
+            ):
+                raise RuntimeError("The attempted child close saved, retired, or reloaded the original page.")
+
+        driver.focus(field, "entry")
+        driver.shortcut("w", "ctrl")
+        close_check("work", 1, "Cancel", "regular-child-tab-veto")
+        check_retained()
+        driver.wait(lambda: driver.field_focused(driver.present(field, "entry")), "the original draft field focus")
+        checks.append("keyboard-tab-close-veto-retained-child-document-focus-and-workspace")
+
+        directory = path.parent
+        directory_stat = directory.stat()
+        directory_mode = stat.S_IMODE(directory_stat.st_mode)
+        if os.geteuid() == 0 or directory_stat.st_uid != os.geteuid() or not directory_mode & stat.S_IWUSR:
+            raise RuntimeError("The atomic-write check requires the unprivileged owner's disposable browser directory.")
+        directory.chmod(directory_mode & ~0o222)
+        try:
+            try:
+                with tempfile.NamedTemporaryFile(prefix=".aven-atomic-write-probe-", dir=directory):
+                    pass
+            except PermissionError as error:
+                report["atomic_write_denied"] = {"errno": error.errno, "directory_mode": oct(directory_mode)}
+            else:
+                raise RuntimeError("The guest process can still create an atomic-write temporary file.")
+            driver.focus(close_label, "button")
+            driver.key("Space")
+            close_check("work", 2, "Leave", "regular-child-tab-denied-approval")
+            with frame_scope(driver, None):
+                driver.present("Could not close tab")
+                driver.wait(
+                    lambda: any(
+                        "Could not read or save the workspace." in (node.get_name() or "")
+                        and "The tab is still open. Try closing it again." in (node.get_name() or "")
+                        for node in driver.showing_nodes()
+                    ),
+                    "the child warning to explain the save failure and how to retry",
+                )
+                driver.capture("regular-child-tab-denied-write")
+                driver.click("OK")
+            check_retained()
+            driver.wait(
+                lambda: (
+                    driver.field_focused(driver.present(close_label, "button"))
+                    or driver.field_focused(driver.present(field, "entry"))
+                ),
+                "focus in the retained child tab row or document",
+            )
+        finally:
+            directory.chmod(directory_mode)
+        checks.append("owned-warning-and-denied-save-retained-exact-child-page-for-retry")
+
+        driver.focus(close_label, "button")
+        driver.key("Space")
+        close_check("work", 3, "Leave", "regular-child-tab-retry-approval")
+        driver.wait(lambda: event("retired", "work") in server.events, "the approved child draft to retire")
+        driver.present(remaining_title, "document web")
+        state = workspace()
+        records = state.get("archivedTabs", [])
+        if (
+            len(records) != 1
+            or records[0]["tab"]["id"] != work_tab["id"]
+            or records[0]["tab"]["url"] != work_tab["url"]
+            or records[0]["spaceID"] != spaces["work"]["id"]
+            or records[0]["profileID"] != spaces["work"]["profileID"]
+            or any(tab["id"] == work_tab["id"] for space in state["spaces"] for tab in space["tabs"])
+            or state["selectedSpaceID"] != spaces["personal"]["id"]
+            or state["spaces"][0]["selectedTabID"] != parent_tab
+            or state["spaces"][1].get("selectedTabID")
+            or server.requests != original_requests
+        ):
+            raise RuntimeError("The child close changed the primary or failed to archive only the original tab.")
+        checks.append("approved-retry-archived-once-and-selected-existing-local-page")
+
+        driver.shortcut("w", "ctrl")
+        driver.wait(
+            lambda: not driver.find(remaining_title, "document web") and not driver.find(f"Close {remaining_title}"),
+            "the last child page without a beforeunload listener to leave",
+        )
+        browser_frames([PRIMARY, CHILD])
+        archive = workspace()["archivedTabs"]
+        if len(archive) != 2 or archive[0] != records[0] or server.requests != original_requests:
+            raise RuntimeError("Closing the last local page did not preserve the child and its two archive records.")
+        checks.append("no-handler-last-local-tab-kept-an-empty-child")
+
+        if any(event(name, "personal") in server.events for name in ("check", "retired")):
+            raise RuntimeError("The original primary renderer was checked or retired by a child tab close.")
+        choose_space("personal")
+        driver.click(PAGES["shared"][0], "button")
+        expect_draft("shared")
+        report["processes"] = driver.process_roles()
+        driver.click("Close Window", "button")
+        close_check("shared", 1, "Leave", "regular-child-tab-saved-child-close")
+        driver.frame_scope = PRIMARY
+        browser_frames([PRIMARY])
+        expect_draft("personal")
+        driver.request_close()
+        close_check("personal", 1, "Leave", "regular-child-tab-primary-close")
+        driver.wait_for_clean_exit(report["processes"])
+        driver.stop()
+        driver.launch()
+        browser_frames([PRIMARY])
+        active_document("personal")
+        if workspace()["archivedTabs"] != archive or server.requests != [*original_requests, "/personal"]:
+            raise RuntimeError("The exact child archive or retained primary was lost on relaunch.")
+        processes = driver.process_roles()
+        driver.request_close()
+        driver.wait_for_clean_exit(processes)
+        checks.append("peer-drafts-retained-and-both-archive-records-persisted-across-relaunch")
+
     personal_id = spaces["personal"]["id"]
     work_id = spaces["work"]["id"]
     parent_tab = spaces["personal"]["selectedTabID"]
@@ -217,17 +342,18 @@ def exercise(driver, atspi, server, spaces, report):
     storage("shared", "Personal")
     driver.edit("Shared Work field", DRAFTS["shared"])
     shared_tab = durable_tab(workspace(), origin + "/shared", personal_id)
-    activate(PRIMARY)
-    expect_draft("personal")
-    before = workspace_witness(path)
-    requests = list(server.requests)
-    raise_child_from_menu()
-    driver.frame_scope = CHILD
-    expect_draft("shared")
-    browser_frames([PRIMARY, CHILD])
-    if workspace_witness(path) != before or server.requests != requests:
-        raise RuntimeError("Repeating New Window replaced the child or changed a browsing session.")
-    checks.append("menu-raised-exact-child-with-its-draft-and-original-shared-profile")
+    if not tab_close:
+        activate(PRIMARY)
+        expect_draft("personal")
+        before = workspace_witness(path)
+        requests = list(server.requests)
+        raise_child_from_menu()
+        driver.frame_scope = CHILD
+        expect_draft("shared")
+        browser_frames([PRIMARY, CHILD])
+        if workspace_witness(path) != before or server.requests != requests:
+            raise RuntimeError("Repeating New Window replaced the child or changed a browsing session.")
+        checks.append("menu-raised-exact-child-with-its-draft-and-original-shared-profile")
 
     driver.shortcut("t", "ctrl")
     local = origin.replace("127.0.0.1", "localhost")
@@ -272,6 +398,10 @@ def exercise(driver, atspi, server, spaces, report):
         raise RuntimeError("The child's Work tab became the primary's selected Work tab.")
     driver.capture("regular-window-child-work")
     checks.append("independent-space-selection-and-profile-safe-typed-and-redirected-navigation")
+
+    if tab_close:
+        close_child_tabs(work_tab, parent_tab)
+        return
 
     activate(PRIMARY)
     expect_draft("personal")
@@ -383,6 +513,7 @@ def main():
     parser.add_argument("executable", type=Path, nargs="?")
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--tab-close", action="store_true", help="Exercise ordinary tab closure in the child.")
     options = parser.parse_args()
     if options.self_test:
         self_test()
@@ -407,7 +538,7 @@ def main():
             spaces = seed_regular_windows(data, origin)
             driver = driver_type(executable, data, origin, log, server.requests)
             try:
-                exercise(driver, atspi, server, spaces, report)
+                exercise(driver, atspi, server, spaces, report, tab_close=options.tab_close)
             finally:
                 try:
                     driver.stop()

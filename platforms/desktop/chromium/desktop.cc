@@ -191,7 +191,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
       return;
     }
     if (child_) {
-      if (!child_->closing_)
+      if (!child_->closing_ && child_->tab_closes_.empty())
         child_->ActivateRegularWindow();
       return;
     }
@@ -215,9 +215,10 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
   bool ParkPrimaryIfChildExists(Desktop& source) {
     if (!child_ || window_.get() != &source)
       return false;
-    if (!primary_parked_ && !child_->closing_ && !source.closing_ &&
-        source.tab_closes_.empty() && !source.profile_replacement_ &&
-        !source.retiring_profile_page_ && !source.switching_space_ &&
+    if (!primary_parked_ && !child_->closing_ && child_->tab_closes_.empty() &&
+        !source.closing_ && source.tab_closes_.empty() &&
+        !source.profile_replacement_ && !source.retiring_profile_page_ &&
+        !source.switching_space_ &&
         !javascript_dialogs::AppModalDialogQueue::GetInstance()
              ->HasActiveDialog()) {
       primary_parked_ = true;
@@ -380,6 +381,11 @@ class Desktop::SwiftWorkspace {
             library, "aven_core_regular_window_check_navigation_profile");
     open_regular_command_ = Symbol<&aven_core_regular_window_command_open>(
         library, "aven_core_regular_window_command_open");
+    begin_child_tab_close_ = Symbol<&aven_core_regular_window_begin_tab_close>(
+        library, "aven_core_regular_window_begin_tab_close");
+    finish_child_tab_close_ =
+        Symbol<&aven_core_regular_window_finish_tab_close>(
+            library, "aven_core_regular_window_finish_tab_close");
     visit_splits_ = Symbol<&aven_core_workspace_visit_splits>(
         library, "aven_core_workspace_visit_splits");
     visit_space_style_ = Symbol<&aven_core_workspace_visit_space_style>(
@@ -476,6 +482,43 @@ class Desktop::SwiftWorkspace {
                                  close_regular_);
     return handle ? std::make_unique<RegularWindow>(std::move(handle))
                   : nullptr;
+  }
+
+  bool SupportsChildTabClose() const {
+    return begin_child_tab_close_ && finish_child_tab_close_;
+  }
+
+  std::pair<std::string, std::u16string> BeginChildTabClose(
+      const RegularWindow& window,
+      const std::string& tab,
+      const std::string& page) const {
+    int32_t status = AVEN_WORKSPACE_INVALID;
+    char* message = nullptr;
+    const std::unique_ptr<char, decltype(dispose_)> token(
+        begin_child_tab_close_(window.handle.get(), tab.c_str(), page.c_str(),
+                               &status, &message),
+        dispose_);
+    const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
+    if (status == AVEN_WORKSPACE_OK && token && *token)
+      return {token.get(), {}};
+    return {
+        {},
+        error ? base::UTF8ToUTF16(error.get()) : u"Could not close the tab."};
+  }
+
+  std::u16string FinishChildTabClose(const RegularWindow& window,
+                                     const std::string& tab,
+                                     const std::string& page,
+                                     const std::string& token,
+                                     bool approved) const {
+    char* message = nullptr;
+    const int32_t status =
+        finish_child_tab_close_(window.handle.get(), tab.c_str(), page.c_str(),
+                                token.c_str(), approved, &message);
+    const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
+    if (status == AVEN_WORKSPACE_OK)
+      return {};
+    return error ? base::UTF8ToUTF16(error.get()) : u"Could not close the tab.";
   }
 
   bool CanNavigate(const GURL& url,
@@ -1012,6 +1055,10 @@ class Desktop::SwiftWorkspace {
       check_regular_profile_ = nullptr;
   decltype(&aven_core_regular_window_command_open) open_regular_command_ =
       nullptr;
+  decltype(&aven_core_regular_window_begin_tab_close) begin_child_tab_close_ =
+      nullptr;
+  decltype(&aven_core_regular_window_finish_tab_close) finish_child_tab_close_ =
+      nullptr;
   decltype(&aven_core_workspace_visit_splits) visit_splits_ = nullptr;
   decltype(&aven_core_workspace_visit_space_style) visit_space_style_ = nullptr;
   decltype(&aven_core_workspace_edit_space) edit_space_ = nullptr;
@@ -1246,8 +1293,11 @@ class Desktop::TabState final : public NavigationCheck,
               if (!desktop)
                 return Throttle::BLOCK_REQUEST;
               const auto* state = Get(page);
-              if (page == desktop->retiring_profile_page_.get())
+              if (page == desktop->retiring_profile_page_.get() ||
+                  (desktop->IsRegularChild() &&
+                   desktop->tab_closes_.contains(page))) {
                 return Throttle::CANCEL_AND_IGNORE;
+              }
               if (state->pending_web_navigation &&
                   state->pending_navigation_id !=
                       navigation.GetNavigationId()) {
@@ -1273,6 +1323,13 @@ class Desktop::TabState final : public NavigationCheck,
 
   const std::string id;
   const std::string space_id;
+  struct CloseLease {
+    std::string token;
+    content::WeakDocumentPtr document;
+    GURL url;
+  };
+  std::string page_generation;
+  std::optional<CloseLease> child_close_lease;
   GURL saved_url;
   std::u16string saved_title;
   bool close_committed = false;
@@ -1478,6 +1535,8 @@ bool Desktop::HandleRegularChildOnPrimaryClose() {
 void Desktop::ActivateRegularWindow() {}
 
 void Desktop::ParkRegularWindow() {}
+
+void Desktop::ShowRegularTabCloseError(std::u16string message) {}
 
 Desktop* Desktop::FindPendingBeforeUnloadWindow(content::WebContents* page) {
   if (!page)
@@ -2063,8 +2122,10 @@ void Desktop::RestoreTab(const std::string& id,
 }
 
 bool Desktop::CanNavigate(const GURL& url, content::WebContents* page) const {
-  if (page && page->GetDelegate() != this)
+  if (page && (page->GetDelegate() != this ||
+               (IsRegularChild() && tab_closes_.contains(page)))) {
     return false;
+  }
   if (!swift_workspace_)
     return IsPageURL(url);
   const auto* state = page ? TabState::Get(page) : nullptr;
@@ -2424,7 +2485,7 @@ content::WebContents* Desktop::CreateTab(const GURL& url, bool activate) {
 }
 
 bool Desktop::Submit(const GURL& url, bool new_tab) {
-  if (closing_)
+  if (closing_ || (IsRegularChild() && !tab_closes_.empty()))
     return false;
   if (new_tab || !active_) {
     if (!CreateTab(url, true))
@@ -2539,7 +2600,7 @@ void Desktop::PerformSidebarPinAction(base::WeakPtr<content::WebContents> page,
 }
 
 bool Desktop::SelectPage(content::WebContents* page) {
-  if (!InActiveSpace(page))
+  if (!InActiveSpace(page) || (IsRegularChild() && !tab_closes_.empty()))
     return false;
   if (swift_workspace_) {
     const auto* state = TabState::Get(page);
@@ -2706,7 +2767,8 @@ void Desktop::CloseTab(size_t index) {
 }
 
 bool Desktop::CanCloseSidebarTab(content::WebContents* page) const {
-  return !IsRegularChild() && InActiveSpace(page);
+  return InActiveSpace(page) &&
+         (!IsRegularChild() || swift_workspace_->SupportsChildTabClose());
 }
 
 bool Desktop::IsPendingTabCloseCheck(content::WebContents* page) const {
@@ -2719,6 +2781,10 @@ void Desktop::RequestTabClose(content::WebContents* page) {
       profile_replacement_ || page == retiring_profile_page_.get()) {
     return;
   }
+  if (IsRegularChild()) {
+    BeginChildTabClose(page);
+    return;
+  }
   space_switch_canceled_ = true;
   if (page->NeedToFireBeforeUnloadOrUnloadEvents()) {
     tab_closes_.emplace(page, TabClosePhase::kChecking);
@@ -2729,8 +2795,61 @@ void Desktop::RequestTabClose(content::WebContents* page) {
   }
 }
 
+void Desktop::BeginChildTabClose(content::WebContents* page) {
+  auto* state = TabState::Get(page);
+  if (!CanSwitchSpace() || state->pending_web_navigation ||
+      state->close_committed || !OwnsTab(state->id) ||
+      page->GetController().GetPendingEntry()) {
+    return;
+  }
+  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
+  if (sidebar.space_id != active_space_id_ ||
+      std::ranges::none_of(sidebar.entries, [&](const auto& row) {
+        return row.kind == SidebarEntry::Kind::kTab && row.id == state->id;
+      })) {
+    return;
+  }
+  if (state->page_generation.empty())
+    state->page_generation = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto [token, error] = swift_workspace_->BeginChildTabClose(
+      *regular_window_, state->id, state->page_generation);
+  if (token.empty()) {
+    ShowRegularTabCloseError(std::move(error));
+    return;
+  }
+  state->child_close_lease = TabState::CloseLease{
+      std::move(token), page->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
+      page->GetLastCommittedURL()};
+  space_switch_canceled_ = true;
+  tab_closes_.emplace(page, TabClosePhase::kChecking);
+  if (!DevToolsWindow::InterceptPageBeforeUnload(page))
+    page->DispatchBeforeUnload(false);
+}
+
+bool Desktop::FinishChildTabClose(content::WebContents* page, bool approved) {
+  auto* state = TabState::Get(page);
+  auto lease = std::exchange(state->child_close_lease, std::nullopt);
+  CHECK(lease);
+  const bool same_document = lease->document.AsRenderFrameHostIfValid() ==
+                                 page->GetPrimaryMainFrame() &&
+                             lease->url == page->GetLastCommittedURL() &&
+                             !page->GetController().GetPendingEntry();
+  const bool retire = approved && same_document;
+  auto error = swift_workspace_->FinishChildTabClose(
+      *regular_window_, state->id, state->page_generation, lease->token,
+      retire);
+  if (approved && !same_document && error.empty())
+    error = u"The page changed before the tab could close.";
+  if (!error.empty()) {
+    ShowRegularTabCloseError(std::move(error));
+    return false;
+  }
+  state->close_committed = retire;
+  return retire;
+}
+
 void Desktop::Run(Command command) {
-  if (closing_)
+  if (closing_ || (IsRegularChild() && !tab_closes_.empty()))
     return;
   if (command == Command::kNewTab || command == Command::kLocation) {
     space_switch_canceled_ = true;
@@ -2859,7 +2978,10 @@ void Desktop::BeforeUnloadFired(content::WebContents* page,
   const auto tab = tab_closes_.find(page);
   if (tab == tab_closes_.end() || tab->second != TabClosePhase::kChecking)
     return;
-  if (proceed && (!swift_workspace_ || CommitTabClose(page))) {
+  const bool close =
+      IsRegularChild() ? FinishChildTabClose(page, proceed)
+                       : proceed && (!swift_workspace_ || CommitTabClose(page));
+  if (close) {
     tab->second = TabClosePhase::kUnloading;
     *proceed_to_fire_unload = true;
     return;
@@ -2869,8 +2991,14 @@ void Desktop::BeforeUnloadFired(content::WebContents* page,
 }
 
 void Desktop::CloseContents(content::WebContents* page) {
-  if (!page || page->GetDelegate() != this || (IsRegularChild() && !closing_))
+  if (!page || page->GetDelegate() != this)
     return;
+  if (IsRegularChild() && !closing_) {
+    const auto close = tab_closes_.find(page);
+    if (close == tab_closes_.end() ||
+        close->second != TabClosePhase::kUnloading)
+      return;
+  }
   if (retiring_profile_page_.get() == page) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
@@ -2932,9 +3060,12 @@ void Desktop::Remove(base::WeakPtr<content::WebContents> closing) {
     DismissFind(false);
   if (swift_workspace_ && !closing_) {
     auto* state = TabState::Get(page);
+    if (IsRegularChild() && !state->close_committed)
+      return;
     closed_id = state->id;
     closed_space = state->space_id;
-    CommitTabClose(page);
+    if (!IsRegularChild())
+      CommitTabClose(page);
   }
   const size_t index = found - tabs_.begin();
   auto closing_page = std::move(*found);
@@ -2943,8 +3074,9 @@ void Desktop::Remove(base::WeakPtr<content::WebContents> closing) {
   if (swift_workspace_ && !closing_) {
     if (was_active_space)
       active_ = nullptr;
-    for (const auto& saved : swift_workspace_->Space(closed_space).tabs) {
-      if (saved.id == closed_id) {
+    for (const auto& saved :
+         swift_workspace_->Space(closed_space, regular_window_.get()).tabs) {
+      if (!IsRegularChild() && saved.id == closed_id) {
         RestoreTab(saved.id, closed_space, saved.profile_id, saved.url,
                    saved.title, was_active_space && saved.selected,
                    saved.pending_web_navigation);
@@ -2965,7 +3097,13 @@ void Desktop::Remove(base::WeakPtr<content::WebContents> closing) {
   if (closing_) {
     Update();
   } else if (was_active_space) {
-    FocusActive(was_selected);
+    FocusActive(was_selected &&
+                (!IsRegularChild() || CanFocusAfterSpaceSwitch()));
+  }
+  if (IsRegularChild() && !closing_) {
+    closing_page.reset();
+    regular_window_->tab_ids.erase(closed_id);
+    NotifyOtherWindowOfWorkspaceChange();
   }
   if (unloading_ && tabs_.empty())
     CloseWindow();
@@ -2976,6 +3114,7 @@ content::WebContents* Desktop::OpenURLFromTab(
     const content::OpenURLParams& params,
     base::OnceCallback<void(content::NavigationHandle&)> callback) {
   if (closing_ || (source && source == retiring_profile_page_.get()) ||
+      (IsRegularChild() && source && tab_closes_.contains(source)) ||
       !IsPageURL(params.url)) {
     return nullptr;
   }

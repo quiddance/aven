@@ -218,6 +218,7 @@ class Desktop : public content::WebContentsDelegate {
   virtual void CloseWindow() = 0;
   virtual void ActivateRegularWindow();
   virtual void ParkRegularWindow();
+  virtual void ShowRegularTabCloseError(std::u16string message);
   virtual bool HandlePlatformShortcut(int key, bool shift);
   virtual bool IsCommandBarOpen() const = 0;
   virtual bool CanFocusAfterSpaceSwitch() const;
@@ -288,6 +289,8 @@ class Desktop : public content::WebContentsDelegate {
                                const std::string& expected_space,
                                SidebarPinAction expected_action);
   void RequestTabClose(content::WebContents* page);
+  void BeginChildTabClose(content::WebContents* page);
+  bool FinishChildTabClose(content::WebContents* page, bool approved);
   void Remove(base::WeakPtr<content::WebContents> page);
   void RestoreTab(const std::string& id,
                   const std::string& space_id,

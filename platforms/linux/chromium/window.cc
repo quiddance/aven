@@ -27,6 +27,7 @@
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h"
+#include "chrome/browser/ui/simple_message_box.h"
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -921,6 +922,45 @@ class LinuxWindow final : public Desktop,
 
   void CloseWindow() override { widget_->Close(); }
 
+  void ShowRegularTabCloseError(std::u16string message) override {
+    regular_tab_close_error_ = std::move(message);
+    QueueRegularTabCloseWarning();
+  }
+
+  void QueueRegularTabCloseWarning() {
+    if (regular_tab_close_error_.empty())
+      return;
+    // Wait for Chromium's beforeunload dialog to relinquish its native owner.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&LinuxWindow::ShowRegularTabCloseWarning,
+                                  weak_factory_.GetWeakPtr()));
+  }
+
+  void ShowRegularTabCloseWarning() {
+    if (!surface_ || !widget_->IsActive() || widget_->IsClosed() ||
+        regular_tab_close_error_.empty()) {
+      return;
+    }
+    auto message = std::exchange(regular_tab_close_error_, std::u16string());
+    message += u"\n\nThe tab is still open. Try closing it again.";
+    auto focus = std::make_unique<views::ViewTracker>();
+    focus->SetView(widget_->GetFocusManager()->GetFocusedView());
+    chrome::ShowWarningMessageBoxAsync(
+        widget_->GetNativeWindow(), u"Could not close tab", message,
+        base::BindOnce(
+            [](base::WeakPtr<LinuxWindow> owner,
+               std::unique_ptr<views::ViewTracker> focus,
+               chrome::MessageBoxResult) {
+              if (!owner || !owner->surface_ || !owner->widget_->IsActive())
+                return;
+              if (auto* view = focus->view(); view && view->IsDrawn())
+                view->RequestFocus();
+              else
+                owner->surface_->RestoreBrowsingFocus();
+            },
+            weak_factory_.GetWeakPtr(), std::move(focus)));
+  }
+
   void ActivateRegularWindow() override {
     if (!surface_ || widget_->IsClosed())
       return;
@@ -1033,6 +1073,7 @@ class LinuxWindow final : public Desktop,
       if (std::exchange(restore_parked_focus_, false))
         surface_->RestoreBrowsingFocus();
       surface_->RestoreInspectorFocus();
+      QueueRegularTabCloseWarning();
     } else {
       surface_->DismissPageActions(false);
       surface_->CloseSpaceEditor(false);
@@ -1090,6 +1131,7 @@ class LinuxWindow final : public Desktop,
   std::unique_ptr<views::Widget> widget_;
   raw_ptr<Surface> surface_ = nullptr;
   std::unique_ptr<aura::ScopedWindowTargeter> sidebar_targeter_;
+  std::u16string regular_tab_close_error_;
   bool parked_ = false;
   bool restore_parked_focus_ = false;
   bool restore_logical_size_ = false;
