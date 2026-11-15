@@ -19,6 +19,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -90,6 +91,7 @@
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/view.h"
+#include "ui/views/view_observer.h"
 #include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
@@ -142,6 +144,7 @@ enum AppMenuItem {
   kMenuShowTabInNewWindow,
   kMenuPinTab,
   kMenuRemovePin,
+  kMenuRenameTab,
   kFirstMenuDestination,
 };
 
@@ -459,6 +462,7 @@ class Surface final : public views::View,
                       public views::TextfieldController,
                       public ui::SimpleMenuModel::Delegate,
                       public views::ContextMenuController,
+                      private views::ViewObserver,
                       private content::WebContentsObserver {
   METADATA_HEADER(Surface, views::View)
 
@@ -480,6 +484,7 @@ class Surface final : public views::View,
   void UpdateFindCount(int total, int ordinal, bool final);
   bool HandlePlatformShortcut(int key, bool shift);
   void CancelSidebarDrag();
+  void DismissTabRename(bool focus_row = false);
   bool CancelTabReorder();
   void TrackSidebarPointer(std::optional<gfx::Point> position,
                            bool real_movement);
@@ -588,14 +593,22 @@ class Surface final : public views::View,
     gfx::Point position;
     gfx::Rect preview_bounds;
   };
-  struct TabPinMenuTarget {
+  struct TabMenuTarget {
     base::WeakPtr<content::WebContents> page;
     content::WeakDocumentPtr document;
     int entry_id;
+    std::optional<int64_t> rename_navigation_id;
     std::string space_id;
     SidebarEntry::Kind kind;
     unsigned menu_generation;
     bool focus_row;
+  };
+  struct TabRenameEdit {
+    TabMenuTarget target;
+    raw_ptr<SidebarTabButton> select;
+    raw_ptr<views::MdTextButton> close;
+    raw_ptr<views::Textfield> field;
+    std::u16string original_title;
   };
   const SidebarRow* ReorderRow(content::WebContents* page) const;
   const SidebarRow* ReorderRowForView(const views::View* view) const;
@@ -615,7 +628,12 @@ class Surface final : public views::View,
                         base::WeakPtr<content::WebContents> source,
                         TabDrop target,
                         bool focus_row);
-  void CommitTabPin(TabPinMenuTarget target);
+  void CommitTabPin(TabMenuTarget target);
+  bool MatchesTabRenameTarget(const TabMenuTarget& target) const;
+  void BeginTabRename(TabMenuTarget target);
+  void OnViewBlurred(views::View* view) override;
+  void QueueTabRename(bool save, bool focus_row);
+  void FinishTabRename(unsigned generation, bool save, bool focus_row);
   void SetSidebarStatus(const std::u16string& status);
 
   const raw_ref<LinuxWindow> window_;
@@ -644,9 +662,12 @@ class Surface final : public views::View,
   base::WeakPtr<content::WebContents> tab_reorder_menu_source_;
   std::string tab_reorder_menu_space_;
   std::optional<PageActionTarget> tab_window_menu_target_;
-  std::optional<TabPinMenuTarget> tab_pin_menu_target_;
+  std::optional<TabMenuTarget> tab_edit_menu_target_;
   views::ViewTracker tab_pin_previous_focus_;
   unsigned tab_context_menu_generation_ = 0;
+  std::optional<TabRenameEdit> tab_rename_;
+  base::ScopedObservation<views::View, views::ViewObserver>
+      tab_rename_observation_{this};
   ui::SimpleMenuModel tab_reorder_menu_{this};
   std::unique_ptr<views::MenuRunner> tab_reorder_menu_runner_;
   raw_ptr<EssentialsGrid> essentials_;
@@ -1081,6 +1102,7 @@ class LinuxWindow final : public Desktop,
 
   bool PrepareSpaceSwitch() override {
     if (surface_) {
+      surface_->DismissTabRename();
       surface_->CancelSidebarDrag();
       surface_->DismissPageActions(false);
     }
@@ -1127,6 +1149,7 @@ class LinuxWindow final : public Desktop,
       surface_->RestoreInspectorFocus();
       QueueRegularWindowWarning();
     } else {
+      surface_->DismissTabRename();
       surface_->DismissPageActions(false);
       surface_->CloseSpaceEditor(false);
       surface_->CancelSidebarDrag();
@@ -1679,6 +1702,15 @@ void Surface::OnAppMenuClosed() {
 }
 
 void Surface::ExecuteCommand(int command_id, int event_flags) {
+  if (command_id == kMenuRenameTab) {
+    if (IsCommandIdEnabled(command_id)) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&Surface::BeginTabRename, weak_factory_.GetWeakPtr(),
+                         *tab_edit_menu_target_));
+    }
+    return;
+  }
   if (command_id == kMenuShowTabInNewWindow) {
     if (tab_window_menu_target_) {
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -1711,7 +1743,7 @@ void Surface::ExecuteCommand(int command_id, int event_flags) {
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE,
           base::BindOnce(&Surface::CommitTabPin, weak_factory_.GetWeakPtr(),
-                         *tab_pin_menu_target_));
+                         *tab_edit_menu_target_));
     }
     return;
   }
@@ -1750,11 +1782,15 @@ bool Surface::IsCommandIdEnabled(int command_id) const {
   if (command_id == kMenuShowTabInNewWindow)
     return tab_window_menu_target_ &&
            window_->CanShowTabInNewWindow(tab_window_menu_target_->page.get());
+  if (command_id == kMenuRenameTab) {
+    return tab_edit_menu_target_ &&
+           MatchesTabRenameTarget(*tab_edit_menu_target_);
+  }
   if (command_id == kMenuPinTab || command_id == kMenuRemovePin) {
-    return tab_pin_menu_target_ &&
+    return tab_edit_menu_target_ &&
            ((command_id == kMenuPinTab) ==
-            (tab_pin_menu_target_->kind == SidebarEntry::Kind::kTab)) &&
-           window_->CanChangeSidebarPin(tab_pin_menu_target_->page.get());
+            (tab_edit_menu_target_->kind == SidebarEntry::Kind::kTab)) &&
+           window_->CanChangeSidebarPin(tab_edit_menu_target_->page.get());
   }
   return (command_id != kMenuMoveTabUp && command_id != kMenuMoveTabDown) ||
          NeighborForReorder(tab_reorder_menu_source_.get(),
@@ -1933,7 +1969,7 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
   if (sidebar_space_ != sidebar.space_id) {
     sidebar_space_ = sidebar.space_id;
     ++tab_context_menu_generation_;
-    tab_pin_menu_target_.reset();
+    tab_edit_menu_target_.reset();
     tab_pin_previous_focus_.SetView(nullptr);
     sidebar_status_->SetVisible(false);
   }
@@ -1954,6 +1990,17 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
           return row.kind == Kind::kTab && row.page.get() == group.anchor;
         });
       });
+  if (tab_rename_) {
+    const auto& target = tab_rename_->target;
+    if (!ordered || !MatchesTabRenameTarget(target) ||
+        member_groups.contains(target.page.get()) ||
+        std::ranges::none_of(sidebar.entries, [&](const auto& entry) {
+          return entry.page.get() == target.page.get() &&
+                 entry.kind == target.kind;
+        })) {
+      DismissTabRename();
+    }
+  }
   const bool all_tab_rows_local = std::ranges::none_of(
       sidebar.entries,
       [](const auto& row) { return row.IsTab() && !row.page; });
@@ -2035,8 +2082,9 @@ void Surface::UpdateSidebar(const std::vector<SplitGroup>& groups,
           segment.pin_placement && window_->CanChangeSidebarPin(page);
       segment.select->set_context_menu_controller(
           reorder || show_in_window || change_pin ? this : nullptr);
-      auto title =
-          pin && !entry->title.empty() ? entry->title : page->GetTitle();
+      auto title = (ordinary || pin) && !entry->title.empty()
+                       ? entry->title
+                       : page->GetTitle();
       if (title.empty())
         title = base::UTF8ToUTF16(page->GetVisibleURL().host());
       if (title.empty())
@@ -2186,6 +2234,7 @@ void Surface::CancelSidebarDrag() {
 
 void Surface::SetParked(bool parked) {
   if (parked) {
+    DismissTabRename();
     if (app_menu_runner_ && app_menu_runner_->IsRunning())
       app_menu_runner_->Cancel();
     if (tab_reorder_menu_runner_ && tab_reorder_menu_runner_->IsRunning())
@@ -2371,7 +2420,7 @@ void Surface::ShowContextMenuForViewImpl(
   tab_reorder_menu_source_ = row->anchor;
   tab_reorder_menu_space_ = tab_reorder_space_;
   tab_window_menu_target_ = std::move(target);
-  tab_pin_menu_target_.reset();
+  tab_edit_menu_target_.reset();
   tab_pin_previous_focus_.SetView(nullptr);
   tab_reorder_menu_runner_.reset();
   tab_reorder_menu_.Clear();
@@ -2385,10 +2434,11 @@ void Surface::ShowContextMenuForViewImpl(
   if (can_change_pin) {
     auto* focused = GetFocusManager()->GetFocusedView();
     tab_pin_previous_focus_.SetView(focused);
-    tab_pin_menu_target_ = TabPinMenuTarget{
+    tab_edit_menu_target_ = TabMenuTarget{
         row->anchor,
         page->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
         page->GetController().GetLastCommittedEntry()->GetUniqueID(),
+        window_->SidebarRenameNavigationID(page),
         sidebar_space_,
         *pin_placement,
         tab_context_menu_generation_,
@@ -2399,6 +2449,8 @@ void Surface::ShowContextMenuForViewImpl(
       tab_reorder_menu_.AddSeparator(ui::NORMAL_SEPARATOR);
     tab_reorder_menu_.AddItem(pin ? kMenuPinTab : kMenuRemovePin,
                               pin ? u"Pin" : u"Remove Pin");
+    if (tab_edit_menu_target_->rename_navigation_id)
+      tab_reorder_menu_.AddItem(kMenuRenameTab, u"Rename…");
   }
   tab_reorder_menu_runner_ = std::make_unique<views::MenuRunner>(
       &tab_reorder_menu_, views::MenuRunner::CONTEXT_MENU);
@@ -2424,7 +2476,7 @@ void Surface::CommitTabReorder(const std::string& space_id,
   }
 }
 
-void Surface::CommitTabPin(TabPinMenuTarget target) {
+void Surface::CommitTabPin(TabMenuTarget target) {
   auto* widget = GetWidget();
   if (target.menu_generation != tab_context_menu_generation_ || !widget ||
       !widget->IsActive() || !store_.sidebar_visible() || HasModalOverlay() ||
@@ -2470,6 +2522,97 @@ void Surface::SetSidebarStatus(const std::u16string& status) {
   if (!status.empty())
     sidebar_status_->GetViewAccessibility().AnnouncePolitely(status);
   InvalidateLayout();
+}
+
+bool Surface::MatchesTabRenameTarget(const TabMenuTarget& target) const {
+  auto* page = target.page.get();
+  return target.space_id == sidebar_space_ && target.rename_navigation_id &&
+         target.rename_navigation_id ==
+             window_->SidebarRenameNavigationID(page) &&
+         target.document.AsRenderFrameHostIfValid() ==
+             page->GetPrimaryMainFrame() &&
+         page->GetController().GetLastCommittedEntry()->GetUniqueID() ==
+             target.entry_id;
+}
+
+void Surface::BeginTabRename(TabMenuTarget target) {
+  auto* widget = GetWidget();
+  if (tab_rename_ || target.menu_generation != tab_context_menu_generation_ ||
+      !widget || !widget->IsActive() || !store_.sidebar_visible() ||
+      HasModalOverlay() ||
+      (app_menu_runner_ && app_menu_runner_->IsRunning()) ||
+      !tab_reorder_menu_runner_ || tab_reorder_menu_runner_->IsRunning() ||
+      !MatchesTabRenameTarget(target)) {
+    return;
+  }
+  const auto row = std::ranges::find_if(tab_rows_, [&](const auto& row) {
+    return row.anchor.get() == target.page.get() && row.segments.size() == 1 &&
+           row.segments.front().pin_placement == target.kind &&
+           row.segments.front().select->IsDrawn();
+  });
+  if (row == tab_rows_.end())
+    return;
+
+  auto& segment = row->segments.front();
+  const auto title = segment.select->GetTooltipText();
+  auto* field = row->row->AddChildView(std::make_unique<views::Textfield>());
+  field->SetController(this);
+  field->SetPreferredSize(gfx::Size(1, appearance::kTabRowHeight));
+  field->GetViewAccessibility().SetName(u"Rename " + title);
+  field->SetText(title);
+  static_cast<views::BoxLayout*>(row->row->GetLayoutManager())
+      ->SetFlexForView(field, 1);
+  tab_rename_ = TabRenameEdit{std::move(target), segment.select, segment.close,
+                              field, title};
+  tab_rename_observation_.Observe(field);
+  field->RequestFocus();
+  segment.select->SetVisible(false);
+  segment.close->SetVisible(false);
+  SetSidebarStatus({});
+}
+
+void Surface::OnViewBlurred(views::View* view) {
+  if (tab_rename_ && view == tab_rename_->field)
+    QueueTabRename(!tab_rename_->field->IsIMEComposing(), false);
+}
+
+void Surface::QueueTabRename(bool save, bool focus_row) {
+  // The textfield must outlive the native key and focus callbacks.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&Surface::FinishTabRename, weak_factory_.GetWeakPtr(),
+                     tab_rename_->target.menu_generation, save, focus_row));
+}
+
+void Surface::FinishTabRename(unsigned generation, bool save, bool focus_row) {
+  if (!tab_rename_ || tab_rename_->target.menu_generation != generation ||
+      (!focus_row && tab_rename_->field->HasFocus())) {
+    return;
+  }
+  const auto target = tab_rename_->target;
+  const auto original = tab_rename_->original_title;
+  const std::u16string draft(tab_rename_->field->GetText());
+  const bool current = GetWidget()->IsActive() && store_.sidebar_visible() &&
+                       !HasModalOverlay() && MatchesTabRenameTarget(target);
+  DismissTabRename(current && focus_row);
+  if (save && current) {
+    const auto result = window_->RenameSidebarTab(
+        target.space_id, target.page.get(), target.kind, original, draft);
+    if (result)
+      SetSidebarStatus(*result);
+  }
+}
+
+void Surface::DismissTabRename(bool focus_row) {
+  if (!tab_rename_)
+    return;
+  auto edit = std::exchange(tab_rename_, std::nullopt);
+  tab_rename_observation_.Reset();
+  edit->select->SetVisible(true);
+  edit->close->SetVisible(true);
+  if (focus_row && edit->field->HasFocus())
+    edit->select->RequestFocus();
+  edit->field->parent()->RemoveChildViewT(edit->field.ExtractAsDangling());
 }
 
 void Surface::UpdateSidebarPaint(bool theme_changed) {
@@ -3001,6 +3144,7 @@ bool Surface::HandlePlatformShortcut(int key, bool shift) {
   } else {
     store_.ToggleSidebar();
     if (!store_.sidebar_visible()) {
+      DismissTabRename();
       if (window_->active() && !find_bar_->GetVisible())
         page_->RequestFocus();
       else if (!window_->active())
@@ -3156,10 +3300,12 @@ void Surface::Dismiss(bool restore_focus) {
 }
 
 void Surface::SetBrowsingModal(bool modal) {
-  if (modal)
+  if (modal) {
+    DismissTabRename();
     BlockPageEvents();
-  else
+  } else {
     page_event_blockers_.clear();
+  }
   browsing_->GetViewAccessibility().SetIsInvisible(modal);
   browsing_->GetViewAccessibility().SetIsLeaf(modal);
   browsing_->SetEnabled(!modal);
@@ -3429,6 +3575,8 @@ void Surface::Find(bool forward, bool next) {
 
 void Surface::ContentsChanged(views::Textfield* field,
                               const std::u16string& text) {
+  if (tab_rename_ && field == tab_rename_->field)
+    return;
   if (field == find_input_) {
     Find(true, false);
     return;
@@ -3453,6 +3601,14 @@ bool Surface::HandleKeyEvent(views::Textfield* field,
                              const ui::KeyEvent& event) {
   if (event.type() != ui::EventType::kKeyPressed || field->IsIMEComposing())
     return false;
+  if (tab_rename_ && field == tab_rename_->field) {
+    if (event.key_code() != ui::VKEY_ESCAPE &&
+        event.key_code() != ui::VKEY_RETURN) {
+      return false;
+    }
+    QueueTabRename(event.key_code() == ui::VKEY_RETURN, true);
+    return true;
+  }
   if (field == find_input_) {
     if (event.key_code() == ui::VKEY_ESCAPE)
       return window_->DismissFind(true);
@@ -3614,7 +3770,8 @@ bool Surface::AcceleratorPressed(const ui::Accelerator& accelerator) {
     return true;
   }
   if ((command_open_ && input_->IsIMEComposing()) ||
-      (find_bar_->GetVisible() && find_input_->IsIMEComposing()))
+      (find_bar_->GetVisible() && find_input_->IsIMEComposing()) ||
+      (tab_rename_ && tab_rename_->field->IsIMEComposing()))
     return false;
   if (accelerator.IsAltDown()) {
     return window_->HandleSpaceShortcut(accelerator.key_code(),

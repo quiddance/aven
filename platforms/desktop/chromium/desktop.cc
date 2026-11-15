@@ -1362,6 +1362,13 @@ class Desktop::TabState final : public NavigationCheck,
     desktop_ = std::move(desktop);
   }
 
+  bool HasCurrentSavedTitle() const {
+    auto* page = web_contents();
+    return !save_error && !unpresented_placeholder && !pending_web_navigation &&
+           saved_url == page->GetLastCommittedURL() &&
+           saved_title == page->GetTitle();
+  }
+
   const std::string id;
   const std::string space_id;
   struct CloseLease {
@@ -2809,6 +2816,55 @@ std::optional<std::u16string> Desktop::ChangeSidebarPin(
   return std::u16string();
 }
 
+std::optional<int64_t> Desktop::SidebarRenameNavigationID(
+    content::WebContents* page) const {
+  if (!CanChangeSidebarPin(page))
+    return std::nullopt;
+  const auto* state = TabState::Get(page);
+  if (!state->HasCurrentSavedTitle())
+    return std::nullopt;
+  return state->navigation_id;
+}
+
+std::optional<std::u16string> Desktop::RenameSidebarTab(
+    const std::string& space_id,
+    content::WebContents* page,
+    SidebarEntry::Kind expected_kind,
+    std::u16string_view original_title,
+    std::u16string_view draft) {
+  if (space_id.empty() || space_id != active_space_id_ ||
+      !SidebarRenameNavigationID(page)) {
+    return std::nullopt;
+  }
+  const auto& id = TabState::Get(page)->id;
+  const auto sidebar = swift_workspace_->Sidebar(nullptr);
+  const auto entry = std::ranges::find(sidebar.entries, id, &SidebarEntry::id);
+  if (sidebar.space_id != space_id || entry == sidebar.entries.end() ||
+      !entry->IsTab() || entry->kind != expected_kind) {
+    return std::nullopt;
+  }
+  bool complete = false;
+  const auto groups = swift_workspace_->SplitGroups(complete);
+  if (!complete || std::ranges::any_of(groups, [&](const auto& group) {
+        return std::ranges::contains(group.panes, id);
+      })) {
+    return std::nullopt;
+  }
+
+  const auto title = base::TrimWhitespace(draft, base::TRIM_ALL);
+  if (title.empty() || title == original_title || title == entry->title)
+    return std::u16string();
+  std::u16string error;
+  if (!swift_workspace_->Apply(AVEN_WORKSPACE_RENAME_TAB, id,
+                               base::UTF16ToUTF8(title), {}, nullptr, {},
+                               &error)) {
+    return u"Could not rename the tab. " + error;
+  }
+  Update();
+  NotifyOtherWindowOfWorkspaceChange();
+  return std::u16string();
+}
+
 void Desktop::CloseSidebarPage(base::WeakPtr<content::WebContents> page) {
   if (page)
     RequestTabClose(page.get());
@@ -2909,6 +2965,10 @@ SidebarDisplay Desktop::Sidebar() const {
   for (auto& row : sidebar.entries) {
     if (row.IsTab())
       resolve_page(row);
+    if (row.kind == SidebarEntry::Kind::kTab && row.page &&
+        !TabState::Get(row.page.get())->HasCurrentSavedTitle()) {
+      row.title = row.page->GetTitle();
+    }
     if (!IsRegularChild() && row.page && row.IsPin() &&
         !TabState::Get(row.page.get())->close_committed)
       row.pin_action = PinActionForPage(row.page.get());

@@ -190,6 +190,14 @@ class Desktop : public content::WebContentsDelegate {
       const std::string& space_id,
       base::WeakPtr<content::WebContents> page,
       SidebarEntry::Kind expected_kind);
+  std::optional<int64_t> SidebarRenameNavigationID(
+      content::WebContents* page) const;
+  std::optional<std::u16string> RenameSidebarTab(
+      const std::string& space_id,
+      content::WebContents* page,
+      SidebarEntry::Kind expected_kind,
+      std::u16string_view original_title,
+      std::u16string_view draft);
   std::vector<SpaceDisplay> Spaces() const;
   std::optional<SidebarPreferences> GetSidebarPreferences() const;
   bool SetSidebarVisible(bool visible);
