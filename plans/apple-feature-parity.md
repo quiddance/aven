@@ -352,6 +352,28 @@ The device and simulator builds and 334 Swift tests passed. Signed Chromium pass
 
 On docked iPadOS 26.5 the native accessibility bridge invoked the selected folder pin’s Move Down action. Save refusal kept its original position and selection. Retry moved it, a second move reached the boundary, and the refreshed Move Up returned it one place. The exact WebKit document, unsaved form, cookie and Back stayed live. Order and selection persisted across a seed-free launch. Stock iOS 17 and iPadOS 26.5 also exposed all 12 named Essentials and their selected state. The iOS 17 test helper used the exposed-page dismissal when XCTest exposed the drawer close label without a usable hit point. Actual Essentials secondary actions, floor secondary actions and spoken VoiceOver focus remain open. [Workspace native cases](../platforms/ios/UITests/WorkspaceParityTests.swift) · [Acceptance ledger](apple-workspace-acceptance.md)
 
+### Whole-app review of `3c07b6b`
+
+On 15 November 2026, the compact iPad build gained keyboard navigation in the left sidebar. From Sidebar in toolbar focus, Down opens the drawer and activates its keyboard mode. Arrows move through visible tabs and Return selects the highlighted row after the drawer closes. Left dismissed it and the original WebKit field accepted typing at its verified interior caret. The 375 × 615-point iPadOS 26.5 tests passed with ordinary motion and native Reduce Motion. The original system preference was restored. Switching to Settings canceled the pending selection. After returning to Aven, stale Return left the original page selected. A fresh keyboard session accepted Left and typing resumed in the original field. [Native compact keyboard tests](../platforms/ios/UITests/MobileToolbarKeyboardUITests.swift) · [Keyboard acceptance](apple-workspace-acceptance.md#ipad-keyboard-and-trackpad)
+
+The integrated iPhone passed its native drawer and safe-area regressions. Both integrated docked iPad releases passed their row and caret test. An initial integrated iPadOS 17 Find Done test typed at the end of the original web field after an uncalibrated Left. Two replays on the exact same app established the interior caret by typing a marker before opening Find. Each replay typed at the original interior position after Done. The correction is limited to the native test. Both builds and 334 Swift tests passed. The same Mac product inputs passed all 95 signed Chromium tests. [Native Find tests](../platforms/ios/UITests/MobileFindEditorUITests.swift) · [Mac smoke runner](../tools/smoke.py)
+
+The three reviewers evaluated the same product under the approved mobile scope. The UI reviewer estimated Magic Keyboard readiness at 8.7/10.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Raw /10 | Gated /10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.91 | 1.99 | 1.99 | 1.99 | 9.88 | 9.50 |
+| UI | 3.95 | 1.99 | 1.99 | 1.99 | 9.92 | 9.50 |
+| Verification | 3.96 | 1.99 | 1.99 | 1.95 | 9.89 | 9.50 |
+
+Physical Magic Keyboard and trackpad, ordinary WebKit-to-browser Tab, Full Keyboard Access, spoken VoiceOver, compact keyboard behavior on 17, secure-origin credential filling, signed mobile links and permissions, and remaining extension, navigation, media and developer workflows remain open. The paired physical iPad was unavailable. [Workspace and keyboard acceptance](apple-workspace-acceptance.md)
+
+### WebKit extension capability and Files prototype
+
+On iPadOS 26.5 a public WebKit extension probe injected a script only at the granted HTTP host in the configured regular profile. The same test left the other host, regular profile and private view unchanged. Removing the grant and unloading the extension blocked fresh documents, while a timer already running in its open document continued from 1 to 15. A separate same-document stylesheet probe applied CSS after a grant and removed that style after revocation or unload. Fresh-page stylesheet timing remains unverified.
+
+The Files prototype reached compatible-folder confirmation, cancellation and a second Install attempt, and rejected a package containing scripts. The install stopped before registration because public WebKit requires a nonempty manifest description and the authored fixture omitted it. The implementation stays isolated while the normal install, fresh-page application, disable, relaunch, profile removal and iPhone workflows are verified. JavaScript requires an explicit plan for the lifetime of affected open documents. [WebKit extension controller](https://developer.apple.com/documentation/webkit/wkwebextensioncontroller)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
