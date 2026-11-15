@@ -4,12 +4,16 @@ import libxml2
 
 package enum WorkspaceFile {
     package static func read(_ url: URL, maximumSize: Int) throws -> Data {
+        try coordinateRead(url) { try readLocal($0, maximumSize: maximumSize) }
+    }
+
+    private static func coordinateRead<Value>(_ url: URL, read: (URL) throws -> Value) throws -> Value {
         let hasScope = url.startAccessingSecurityScopedResource()
         defer { if hasScope { url.stopAccessingSecurityScopedResource() } }
         var coordinationError: NSError?
-        var result: Result<Data, any Error>?
+        var result: Result<Value, any Error>?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { file in
-            result = Result { try readLocal(file, maximumSize: maximumSize) }
+            result = Result { try read(file) }
         }
         if let coordinationError { throw coordinationError }
         guard let result else { throw WorkspaceMigrationError.unreadableFile }
@@ -33,6 +37,16 @@ package enum WorkspaceFile {
         try bookmarks(
             read(url, maximumSize: BookmarkImport.maximumFileSize), fileExtension: url.pathExtension.lowercased())
     }
+
+    #if os(iOS)
+        static func history(_ url: URL, now: Date) throws -> BrowserHistoryImport {
+            if url.pathExtension.lowercased() == "json" {
+                let data = try read(url, maximumSize: BrowserHistoryImport.maximumJSONSize)
+                return try BrowserHistoryImport(json: data, now: now)
+            }
+            return try coordinateRead(url) { try BrowserHistoryImport(database: $0, now: now) }
+        }
+    #endif
 
     package static func bookmarks(_ data: Data, fileExtension: String) throws -> BookmarkImport {
         guard data.count <= BookmarkImport.maximumFileSize else { throw WorkspaceMigrationError.oversizedFile }

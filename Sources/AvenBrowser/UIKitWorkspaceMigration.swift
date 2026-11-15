@@ -1,5 +1,6 @@
 #if os(iOS)
     import AvenCore
+    import AvenWebKit
     import Foundation
     import SwiftUI
     import UniformTypeIdentifiers
@@ -9,23 +10,31 @@
         let workspace: Workspace
         let recoveryFiles: [URL]
         let commit: (WorkspaceFileMigration.Change) throws -> WorkspaceFileMigration.Outcome
+        let importHistory: (WebKitHistory.HistoryImport, UUID) async throws -> ProfileImportSummary
 
         @Environment(\.dismiss) private var dismiss
         @State private var kind: ImportKind?
-        @State private var loading = false
+        @State private var work: Work?
         @State private var failure: String?
         @State private var preview: ImportedFile?
         @State private var filename: String?
         @State private var outcome: String?
         @State private var selectedSpace: UUID?
+        @State private var selectedProfile: UUID?
         @State private var picking = false
         @State private var exporting = false
         @State private var export: WorkspaceBackupDocument?
         @State private var exportName = "Aven Workspace"
         @AccessibilityFocusState private var statusFocused: Bool
 
+        private enum Work {
+            case reading, importing
+
+            var title: String { self == .reading ? "Reading File…" : "Importing History…" }
+        }
+
         private enum ImportKind {
-            case backup, bookmarks
+            case backup, bookmarks, history
 
             var contentTypes: [UTType] {
                 switch self {
@@ -33,6 +42,7 @@
                 case .bookmarks:
                     [.html, .plainText, .json, .propertyList]
                         + ["md", "markdown"].compactMap { UTType(filenameExtension: $0) }
+                case .history: [.data]
                 }
             }
         }
@@ -40,6 +50,7 @@
         private enum ImportedFile: Sendable {
             case backup(Workspace)
             case bookmarks(BookmarkImport)
+            case history(WebKitHistory.HistoryImport)
 
             static func read(_ file: URL, kind: ImportKind) throws -> Self {
                 switch kind {
@@ -48,12 +59,24 @@
                     return .backup(try WorkspaceRestorePolicy.decodeBackup(data))
                 case .bookmarks:
                     return .bookmarks(try WorkspaceFile.bookmarks(file))
+                case .history:
+                    let date = Date()
+                    return .history(try WebKitHistory.HistoryImport(WorkspaceFile.history(file, now: date), now: date))
                 }
             }
         }
 
         private var destination: AvenSpace? {
             workspace.spaces.first { $0.id == (selectedSpace ?? workspace.selectedSpaceID) }
+        }
+
+        private var defaultHistoryProfile: UUID? {
+            workspace.spaces.first { $0.id == workspace.selectedSpaceID }?.profileID
+        }
+
+        private var historyDestination: UUID? {
+            let id = selectedProfile ?? defaultHistoryProfile
+            return workspace.profiles.first { $0.id == id }?.id
         }
 
         var body: some View {
@@ -75,7 +98,7 @@
                 .navigationTitle("Workspace Data")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(loading) }
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(work != nil) }
                 }
                 .fileImporter(isPresented: $picking, allowedContentTypes: kind?.contentTypes ?? [.json]) { result in
                     receive(result)
@@ -92,21 +115,30 @@
                     onCancellation: { export = nil }
                 )
             }
-            .interactiveDismissDisabled(loading)
+            .interactiveDismissDisabled(work != nil)
         }
 
         private var actions: some View {
-            Section("Workspace Data") {
+            Section {
                 Button("Export Aven Data", systemImage: "square.and.arrow.up") { exportWorkspace() }
                 Button("Restore Aven Backup", systemImage: "arrow.counterclockwise") { pick(.backup) }
                 Button("Import Bookmarks", systemImage: "bookmark") { pick(.bookmarks) }
-            }.disabled(loading)
+                Button("Import History", systemImage: "clock") { pick(.history) }
+                    .accessibilityIdentifier("choose-history-file")
+            } header: {
+                Text("Workspace Data")
+            } footer: {
+                Text(
+                    "Import History accepts Safari or Chrome JSON and a copied Chrome, Firefox, or Zen history database."
+                )
+            }
+            .disabled(work != nil)
         }
 
         @ViewBuilder
         private var status: some View {
-            if loading {
-                Section { ProgressView("Reading File…") }
+            if let work {
+                Section { ProgressView(work.title) }
             } else if let failure {
                 Section {
                     Label(failure, systemImage: "exclamationmark.triangle")
@@ -132,7 +164,7 @@
                             Label(recoveryLabel(file), systemImage: "square.and.arrow.up")
                         }
                     }
-                }.disabled(loading)
+                }.disabled(work != nil)
             }
         }
 
@@ -149,8 +181,17 @@
                             .disabled(bookmarks.preview(in: destination).pins == 0)
                             .accessibilityIdentifier("import-preview-confirm")
                     }
+                case .history(let history):
+                    if work == .importing {
+                        ProgressView(Work.importing.title)
+                    } else {
+                        Button("Import History") { applyHistory(history) }
+                            .disabled(history.count == 0 || historyDestination == nil)
+                            .accessibilityIdentifier("import-history-confirm")
+                    }
                 }
             }
+            .disabled(work != nil)
             .buttonStyle(.bordered)
             .controlSize(.large)
             .padding(.horizontal)
@@ -206,6 +247,40 @@
                         }
                     }
                 }
+            case .history(let history):
+                Section("History Import Preview") {
+                    chosenFilename
+                    Picker(
+                        "Destination Profile",
+                        selection: Binding(
+                            get: { selectedProfile ?? defaultHistoryProfile },
+                            set: { selectedProfile = $0 }
+                        )
+                    ) {
+                        ForEach(workspace.profiles) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    .disabled(work != nil)
+                    .accessibilityIdentifier("history-import-profile")
+                    LabeledContent("Destinations ready", value: history.count.formatted())
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Destinations ready")
+                        .accessibilityValue(history.count.formatted())
+                        .accessibilityIdentifier("history-import-ready")
+                    LabeledContent("Source entries skipped", value: history.skipped.formatted())
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Source entries skipped")
+                        .accessibilityValue(history.skipped.formatted())
+                        .accessibilityIdentifier("history-import-skipped")
+                    Text(
+                        "Spaces sharing this profile can see its history. Aven keeps the latest visit for each address from the past 90 days."
+                    )
+                    .foregroundStyle(.secondary)
+                    Text("Existing visits at the same time or later stay as they are.")
+                        .foregroundStyle(.secondary)
+                    if historyDestination == nil {
+                        Text("Choose an available destination profile.").foregroundStyle(.secondary)
+                    }
+                }
             }
         }
 
@@ -233,9 +308,9 @@
 
         private func receive(_ result: Result<URL, any Error>) {
             guard let kind else { return }
-            loading = true
+            work = .reading
             Task {
-                defer { loading = false }
+                defer { work = nil }
                 do {
                     let url = try result.get()
                     let parsed = try await Task.detached(priority: .userInitiated) {
@@ -243,6 +318,28 @@
                     }.value
                     preview = parsed
                     filename = url.lastPathComponent
+                } catch {
+                    showFailure(error)
+                }
+            }
+        }
+
+        private func applyHistory(_ history: WebKitHistory.HistoryImport) {
+            guard work == nil, let profile = historyDestination, history.count > 0 else { return }
+            work = .importing
+            Task {
+                defer { work = nil }
+                do {
+                    let summary = try await importHistory(history, profile)
+                    preview = nil
+                    let skipped = summary.skipped == 1 ? "1 entry skipped." : "\(summary.skipped) entries skipped."
+                    if summary.imported == 0 {
+                        showOutcome("No browsing history changed. \(skipped)")
+                    } else if summary.imported == 1 {
+                        showOutcome("1 destination imported. \(skipped)")
+                    } else {
+                        showOutcome("\(summary.imported) destinations imported. \(skipped)")
+                    }
                 } catch {
                     showFailure(error)
                 }
@@ -294,6 +391,7 @@
             preview = nil
             filename = nil
             selectedSpace = nil
+            selectedProfile = nil
         }
 
         private func showFailure(_ error: Error) {

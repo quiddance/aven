@@ -357,7 +357,7 @@
                 .sheet(isPresented: $migrationPresented) {
                     UIKitWorkspaceMigration(
                         workspace: store.workspace, recoveryFiles: store.recoveryWorkspaceFiles,
-                        commit: store.applyWorkspaceMigration)
+                        commit: store.applyWorkspaceMigration, importHistory: store.importHistory)
                 }
                 .sheet(isPresented: Binding(get: { article != nil }, set: { if !$0 { article = nil } })) {
                     if let article { MobileReader(article: article) { self.article = nil } }

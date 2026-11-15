@@ -21,6 +21,7 @@ final class StoragePolicyTests: XCTestCase {
         let profile = workspace.profiles[0].id
         var activity = ProfileImportActivity()
         XCTAssertThrowsError(try activity.begin(profile, in: workspace, privateSession: true, compatibleEngine: true))
+        XCTAssertThrowsError(try activity.begin(UUID(), in: workspace, privateSession: false, compatibleEngine: true))
         try activity.begin(profile, in: workspace, privateSession: false, compatibleEngine: true)
         XCTAssertTrue(activity.contains(profile))
         XCTAssertThrowsError(try activity.begin(profile, in: workspace, privateSession: false, compatibleEngine: true))

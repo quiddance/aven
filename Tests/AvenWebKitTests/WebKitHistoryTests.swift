@@ -4,6 +4,50 @@ import Foundation
 import XCTest
 
 final class WebKitHistoryTests: XCTestCase {
+    func testHistoryImportPreviewDeduplicatesAndCommitsOnlyRecentSanitizedDestinations() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let profile = UUID()
+        let other = UUID()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let history = WebKitHistory(directory: directory, now: { now })
+        let source = try BrowserHistoryImport(
+            json: Data(
+                """
+                {"Browser History":[
+                    {"url":"https://example.test/alpha","title":"Newest", "time_usec":1799999999000000},
+                    {"url":"https://example.test/alpha","title":"Duplicate", "time_usec":1799999999000000},
+                    {"url":"https://example.test/alpha","title":"Earlier", "time_usec":1799999998000000},
+                    {"url":"https://example.test/beta?q=ok&access_token=secret#private", "title":"Sensitive title",
+                     "time_usec":1799999997000000},
+                    {"url":"https://user:password@example.test/reject", "time_usec":1799999996000000},
+                    {"url":"https://example.test/expired","title":"Expired", "time_usec":1700000000000000}
+                ]}
+                """.utf8), now: now)
+        let preview = WebKitHistory.HistoryImport(source, now: now)
+        XCTAssertEqual(preview.count, 2)
+        XCTAssertEqual(preview.skipped, 4)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+
+        let alpha = try XCTUnwrap(URL(string: "https://example.test/alpha"))
+        try await history.record(alpha, title: "Other profile", profile: other, visitedAt: now)
+        let first = try await history.importHistory(preview, profile: profile)
+        XCTAssertEqual(first, ProfileImportSummary(imported: 2, skipped: 4))
+        let second = try await history.importHistory(preview, profile: profile)
+        XCTAssertEqual(second, ProfileImportSummary(imported: 0, skipped: 6))
+
+        let reopened = WebKitHistory(directory: directory, now: { now })
+        let rows = try await reopened.matches("", profile: profile, limit: 20)
+        XCTAssertEqual(
+            rows.map(\.url.absoluteString), ["https://example.test/alpha", "https://example.test/beta?q=ok"])
+        XCTAssertEqual(rows.map(\.title), ["Newest", ""])
+        let otherRows = try await reopened.matches("", profile: other, limit: 20)
+        XCTAssertEqual(otherRows.map(\.title), ["Other profile"])
+        try await reopened.clear(profile: profile)
+        let cleared = try await reopened.matches("", profile: profile, limit: 20)
+        XCTAssertTrue(cleared.isEmpty)
+    }
+
     func testHistoryPersistsMatchesAndIsolatesProfiles() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

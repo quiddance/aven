@@ -41,6 +41,14 @@ xcodebuild -project platforms/ios/Aven.xcodeproj -scheme Aven \
   -derivedDataPath .build/ios -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
 ```
 
+For `MobileHistoryImportUITests`, first build Aven and set `device` to the ID of a booted simulator. Install the app and put the synthetic documents in its Files-visible Documents directory before running the tests.
+
+```sh
+xcrun simctl install "$device" .build/ios/Build/Products/Debug-iphonesimulator/Aven.app &&
+aven_data="$(xcrun simctl get_app_container "$device" dev.aven.browser data)" &&
+python3 platforms/ios/UITests/Fixtures/history/prepare.py "$aven_data/Documents/Aven History Import Fixtures"
+```
+
 In a Debug build the default compact drawer overlays the page. To compare the variant that shifts the full viewport, set `AVEN_COMPACT_SIDEBAR=push` in the Xcode launch environment. Use `overlay` to return to the default. The focused `BrowserTests/testOverlayDrawerPreservesTheLivePage` and `BrowserTests/testPushDrawerPreservesTheLivePage` tests attach screenshots of the same fixture and verify restored form state and history.
 
 Use a compact simulator width to exercise the drawer and bottom controls. An iPad simulator opened at regular width instead exercises the docked sidebar.

@@ -69,6 +69,7 @@
         private var canSave = true
         private let stateURL: URL
         private let history: WebKitHistory
+        private var historyImportActivity = ProfileImportActivity()
         private let contentBlocker = WebKitContentBlocker()
         private var blockingTask: Task<Void, Never>?
         private var activeContentRules: [WKContentRuleList] = []
@@ -306,6 +307,13 @@
             try await history.clear(profile: profile)
         }
 
+        func importHistory(_ source: WebKitHistory.HistoryImport, profile: UUID) async throws -> ProfileImportSummary {
+            try historyImportActivity.begin(
+                profile, in: workspace, privateSession: isPrivate, compatibleEngine: canSave)
+            defer { historyImportActivity.finish(profile) }
+            return try await history.importHistory(source, profile: profile)
+        }
+
         func openHistory(_ match: HistoryMatch, profile: UUID) {
             guard !isPrivate, workspace.profiles.contains(where: { $0.id == profile }) else { return }
             openTab(match.url, inheriting: profile)
@@ -449,7 +457,9 @@
 
         func removeProfile(_ id: UUID) throws {
             var updated = workspace
-            guard updated.removeProfile(id, isImporting: false) else { throw SettingsError.profileInUse }
+            guard updated.removeProfile(id, isImporting: historyImportActivity.contains(id)) else {
+                throw SettingsError.profileInUse
+            }
             try saveSettings(updated)
         }
 

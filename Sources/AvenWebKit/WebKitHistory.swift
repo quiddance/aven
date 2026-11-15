@@ -16,6 +16,61 @@ package actor WebKitHistory {
         self.now = now
     }
 
+    package struct HistoryImport: Sendable {
+        fileprivate struct Destination: Sendable {
+            let title: String
+            let time: Double
+        }
+
+        fileprivate let destinations: [String: Destination]
+        package var count: Int { destinations.count }
+        package let skipped: Int
+
+        package init(_ history: BrowserHistoryImport, now: Date) {
+            let cutoff = now.timeIntervalSince1970 - WebKitHistory.retentionInterval
+            var destinations = [String: Destination]()
+            for visit in history.visits {
+                guard visit.time >= cutoff, let url = URL(string: visit.url),
+                    let destination = WebKitHistory.destination(for: url)
+                else { continue }
+                let address = destination.url.absoluteString
+                if let existing = destinations[address], existing.time >= visit.time { continue }
+                destinations[address] = Destination(
+                    title: destination.hasSensitiveFields ? "" : visit.title, time: visit.time)
+            }
+            self.destinations = destinations
+            skipped = history.count + history.skipped - destinations.count
+        }
+    }
+
+    package func importHistory(_ history: HistoryImport, profile: UUID) throws -> ProfileImportSummary {
+        let cutoff = cutoff.timeIntervalSince1970
+        let eligible = history.destinations.filter { $0.value.time >= cutoff }
+        guard !eligible.isEmpty else {
+            return ProfileImportSummary(imported: 0, parsed: history.count, rejected: history.skipped)
+        }
+        let database = try database(for: profile)
+        var imported = 0
+        try database.write("BEGIN IMMEDIATE")
+        do {
+            for (url, visit) in eligible {
+                try database.write(
+                    """
+                    INSERT INTO visit(url, title, visited) VALUES (?, ?, ?)
+                    ON CONFLICT(url) DO UPDATE SET title = excluded.title, visited = excluded.visited
+                    WHERE excluded.visited > visit.visited
+                    """,
+                    [.text(url), .text(visit.title), .number(visit.time)])
+                imported += database.changes
+            }
+            try database.write("COMMIT")
+        } catch {
+            try? database.write("ROLLBACK")
+            throw error
+        }
+        return ProfileImportSummary(imported: imported, parsed: history.count, rejected: history.skipped)
+    }
+
     package func record(_ url: URL, title: String, profile: UUID, visitedAt: Date) throws {
         guard let destination = Self.destination(for: url),
             visitedAt.timeIntervalSince1970.isFinite,
@@ -146,6 +201,7 @@ private final class HistoryDatabase {
 
     private let handle: OpaquePointer
     var error: CocoaError { CocoaError(.fileReadUnknown) }
+    var changes: Int { Int(sqlite3_changes(handle)) }
 
     init(url: URL) throws {
         var connection: OpaquePointer?
