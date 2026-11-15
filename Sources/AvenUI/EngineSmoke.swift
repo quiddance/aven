@@ -3091,6 +3091,22 @@ final class EngineSmoke {
         otherOrigin.host = "localhost"
         let otherURL = otherOrigin.url!
         let expectedOrigin = otherURL.deletingLastPathComponent().absoluteString
+        func clickState() -> String {
+            let native = page.nativeView
+            let point = native.convert(
+                NSPoint(x: 410, y: native.isFlipped ? 30 : native.bounds.height - 30), to: nil)
+            let top = window.contentView.map { $0.convert($0.bounds, to: nil).maxY - point.y }
+            let responder = window.firstResponder as? NSView
+            let popover = (window as? AvenPopoverWindow)?.popoverRegion
+            let consumesClick =
+                popover.map {
+                    $0.dismiss != nil && $0.consumeOutsideClick && !$0.bounds.contains($0.convert(point, from: nil))
+                } ?? false
+            return "size=\(native.bounds.size), zoom=\(page.zoomFactor), nativePoint=\(point), "
+                + "distanceFromWindowTop=\(top ?? -1), active=\(NSApp.isActive), "
+                + "rendererResponder=\(responder?.isDescendant(of: native) == true), "
+                + "consumingPopover=\(consumesClick), onset=\(page.title)"
+        }
         func permissionState() -> String {
             let request = page.permissionRequest
             return "title=\(page.title), URL=\(page.url?.absoluteString ?? "nil"), "
@@ -3102,14 +3118,24 @@ final class EngineSmoke {
             page.title == "capture-ready" || page.title.hasPrefix("capture-error:")
         }
         page.load(otherURL)
-        guard await waitFor({ page.url == otherURL && page.title == "pip-ready" && !page.loading }) else {
-            return fail("Permission isolation fixture did not load: \(permissionState())")
+        guard
+            await waitFor({
+                page.url == otherURL && page.title.hasPrefix("device-painted:use-devices:") && !page.loading
+            })
+        else {
+            return fail(
+                "Permission isolation fixture did not paint the device control: " + permissionState() + ", "
+                    + clickState())
         }
+        let clickBefore = clickState()
         guard await clickWebPage(page, x: 410, y: 30) else {
-            return fail("The second-origin device button was not reachable: \(permissionState())")
+            return fail("The second-origin device button was not reachable: \(permissionState()), \(clickBefore)")
         }
+        let clickAfter = clickState()
         guard await waitFor({ page.title == "capture-requested" || captureFinished() }) else {
-            return fail("Use devices did not receive the second-origin click: \(permissionState())")
+            return fail(
+                "Use devices did not receive the second-origin click: \(permissionState()), "
+                    + "before \(clickBefore), after \(clickAfter)")
         }
         guard
             await waitFor({

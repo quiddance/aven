@@ -10,7 +10,7 @@ video { position: absolute; top: 160px; width: 320px; height: 180px }
 <button style="left:0" onclick="playVideo()">Play video</button>
 <button style="left:120px" onclick="openDocument()">Document PiP</button>
 <button style="left:240px" onclick="joinMeeting()">Join meeting</button>
-<button style="left:360px" onclick="captureDevices()">Use devices</button>
+<button id="use-devices" style="left:360px" onclick="captureDevices()">Use devices</button>
 <button style="left:0;top:65px" onclick="document.title='meeting-muted'">Mute microphone</button>
 <button style="left:120px;top:65px" onclick="endMeeting()">Hang up</button>
 <button style="left:360px;top:65px" onclick="capture.getTracks().forEach(t=>t.stop());document.title='capture-stopped'">Stop devices</button>
@@ -28,6 +28,19 @@ video.addEventListener('pause', () => {
   if (document.title === 'video-playing') document.title = 'video-paused';
 });
 setInterval(() => { context.fillStyle='#286ba0'; context.fillRect(0,0,320,180); context.fillStyle='white'; context.fillText('Aven video '+Date.now(),20,80); }, 50);
+if (location.hostname === "localhost") {
+  const targetName = event => event.target.id || event.target.tagName;
+  for (const type of ["pointerdown", "pointerup", "click"]) {
+    addEventListener(type, event => {
+      document.title = `device-event:${type}:${targetName(event)}:${event.clientX},${event.clientY}:trusted=${event.isTrusted}`;
+    }, {capture: true});
+  }
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (document.title !== "pip-ready") return;
+    const hit = document.elementFromPoint(410, 30);
+    document.title = `device-painted:${hit?.id || hit?.tagName}:${innerWidth}x${innerHeight}:focus=${document.hasFocus()}`;
+  }));
+}
 let audio, oscillator, capture, peers = [];
 async function captureDevices() {
   document.title = 'capture-requested';
