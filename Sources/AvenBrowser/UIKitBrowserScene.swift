@@ -7,6 +7,7 @@
     @MainActor
     public struct UIKitBrowserScene: View {
         @ObservedObject private var store: WebKitWorkspace
+        @StateObject private var toolbarFocus = MobileToolbarFocus()
         @Environment(\.dynamicTypeSize) private var typeSize
         @Environment(\.horizontalSizeClass) private var sizeClass
         @Environment(\.layoutDirection) private var layoutDirection
@@ -187,7 +188,10 @@
                 }
                 .onAppear(perform: attachOnboarding)
                 .task(id: scenePhase) { await archiveInactiveTabs() }
-                .onDisappear { store.stopWebInspection() }
+                .onDisappear {
+                    toolbarFocus.finish()
+                    store.stopWebInspection()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) {
                     _ in
                     store.stopWebInspection()
@@ -197,6 +201,7 @@
                     if phase != .active, let request = store.webInspectionRequest {
                         store.resolveWebInspection(request, allow: false)
                     }
+                    if phase != .active { toolbarFocus.finish() }
                     if phase == .background {
                         store.stopWebInspection()
                         recentTabs = RecentTabs()
@@ -464,14 +469,32 @@
                     if !compact { compactSidebar = false }
                     setBottomChrome(true)
                 }
-                .onChange(of: store.space.id) { _, _ in setBottomChrome(true) }
-                .onChange(of: store.space.selectedTabID) { _, _ in setBottomChrome(true) }
+                .onChange(of: store.space.id) { _, _ in
+                    toolbarFocus.finish()
+                    setBottomChrome(true)
+                }
+                .onChange(of: store.space.selectedTabID) { _, _ in
+                    toolbarFocus.finish()
+                    setBottomChrome(true)
+                }
                 .onChange(of: store.selectedTab?.url) { _, _ in setBottomChrome(true) }
                 .onChange(of: showsPresentation || privateIncomingPrompt != nil) { _, showing in
-                    if showing { (store.selectedPage?.view as? WebKitBrowserView)?.cancelFindEditor() }
+                    if showing {
+                        toolbarFocus.finish()
+                        (store.selectedPage?.view as? WebKitBrowserView)?.cancelFindEditor()
+                    }
                 }
                 .onChange(of: store.selectedPage?.pageActionRevision) { _, _ in
+                    toolbarFocus.finish()
                     (store.selectedPage?.view as? WebKitBrowserView)?.cancelFindEditor()
+                }
+                .onChange(of: toolbarFocusCommands) { _, commands in toolbarFocus.update(commands) }
+                .onChange(of: toolbarFocus.activation) { _, activation in
+                    toolbarFocus.activation = nil
+                    guard let activation, let page = store.selectedPage, activation.page == ObjectIdentifier(page),
+                        activation.revision == page.pageActionRevision
+                    else { return }
+                    performBrowserCommand(activation.command)
                 }
                 .onChange(of: showsPresentation) { _, showing in
                     if showing { setBottomChrome(true) }
@@ -648,10 +671,12 @@
                         if isCompact { setCompactSidebar(true) } else { sidebarVisible.toggle() }
                     }
                     .accessibilityFocused($drawerFocus, equals: .open)
+                    .browserKeyboardOutline(toolbarFocus.selection == .sidebar)
                     BrowserNavigation(
                         state: store.pageState,
                         engineHasPage: store.pageState.exists
                             && (store.allowsNetworkNavigation || store.pageState.loading),
+                        keyboardFocus: toolbarFocus.selection,
                         back: { store.selectedPage?.view.goBack() },
                         forward: { store.selectedPage?.view.goForward() },
                         reload: reloadPage)
@@ -659,6 +684,19 @@
                     pageActions
                 }
                 if wrapAddress { address }
+                if toolbarFocus.selection != nil {
+                    HStack {
+                        Text("Arrow keys move. Space or Return activates.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("browser-toolbar-keyboard-focus")
+                        Button("Return to Page") { toolbarFocus.finish() }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 44)
+                            .browserKeyboardOutline(toolbarFocus.selection == .focusBrowserToolbar)
+                    }
+                    .padding(.horizontal, 6)
+                }
             }
         }
 
@@ -671,6 +709,7 @@
                 insecure: pageInsecure,
                 edit: { present(.edit) }
             ) { EmptyView() }
+            .browserKeyboardOutline(toolbarFocus.selection == .openLocation)
         }
 
         private var pinActionTitle: String {
@@ -683,6 +722,13 @@
                     .accessibilityIdentifier("page-actions-new-tab")
                 Button("Recent Tabs", systemImage: "clock") { performBrowserCommand(.recentTab) }
                     .disabled(!canPerformBrowserCommand(.recentTab))
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    Button("Focus Browser Toolbar", systemImage: "keyboard") {
+                        performBrowserCommand(.focusBrowserToolbar)
+                    }
+                    .accessibilityIdentifier("page-actions-toolbar-focus")
+                    .disabled(!canPerformBrowserCommand(.focusBrowserToolbar))
+                }
                 if let page = store.selectedPage {
                     Button("Find in Page", systemImage: "magnifyingglass", action: findInSelectedPage)
                     Button("Reader", systemImage: "doc.plaintext", action: read)
@@ -873,6 +919,9 @@
             }
             return switch command {
             case .newTab, .openLocation, .sidebar, .downloads: true
+            case .focusBrowserToolbar:
+                UIDevice.current.userInterfaceIdiom == .pad && store.selectedPage != nil
+                    && store.selectedPage?.view.findInteraction?.isFindNavigatorVisible != true
             case .closeTab: store.selectedTab != nil
             case .pinTab: store.selectedTab != nil
             case .moveTabUp: store.canMoveSelectedTab(by: -1)
@@ -894,6 +943,7 @@
 
         private func performBrowserCommand(_ command: BrowserCommand) {
             guard canPerformBrowserCommand(command) else { return }
+            if command != .focusBrowserToolbar, toolbarFocus.selection != nil { toolbarFocus.finish() }
             switch store.workspace.navigationShortcut(command, selectedTab: store.space.selectedTabID) {
             case .tab(let id):
                 if let id { store.selectTab(id) }
@@ -932,6 +982,7 @@
                 } else if let search = find.activeFindSession, search.resultCount > 0 {
                     if command == .findNext { find.findNext() } else { find.findPrevious() }
                 }
+            case .focusBrowserToolbar: focusBrowserToolbar()
             case .sidebar:
                 if isCompact { setCompactSidebar(!compactSidebar) } else { sidebarVisible.toggle() }
             case .settings: showLibrary(.settings)
@@ -946,6 +997,27 @@
                 default: view.pageZoom = 1
                 }
             default: break
+            }
+        }
+
+        private var toolbarFocusCommands: [BrowserCommand] {
+            [.sidebar, .back, .forward, store.pageState.reloadCommand, .openLocation, .focusBrowserToolbar]
+                .filter(canPerformBrowserCommand)
+        }
+
+        private func focusBrowserToolbar() {
+            if toolbarFocus.selection != nil {
+                toolbarFocus.finish()
+                return
+            }
+            guard let page = store.selectedPage, let view = page.view as? WebKitBrowserView,
+                view.findInteraction?.isFindNavigatorVisible != true,
+                view.prepareToolbarKeyboard()
+            else { return }
+            setBottomChrome(true)
+            toolbarFocus.begin(page: page, commands: toolbarFocusCommands) { [weak store, weak page] in
+                guard let store, let page else { return false }
+                return store.selectedPage === page
             }
         }
 
@@ -978,6 +1050,7 @@
 
         private func findInSelectedPage() {
             guard let page = store.selectedPage, let view = page.view as? WebKitBrowserView else { return }
+            if toolbarFocus.selection != nil { toolbarFocus.finish() }
             let revision = page.pageActionRevision
             view.presentFindNavigator(whileCurrent: { [weak store, weak page] in
                 guard let store, let page else { return false }
@@ -1258,14 +1331,20 @@
                         hidesAccessibility: store.onboardingInProgress || (isCompact && compactSidebar),
                         chromeVisibility: observesScroll
                             ? { expanded in
-                                if expanded || !showsPresentation { setBottomChrome(expanded) }
+                                if expanded || (!showsPresentation && toolbarFocus.selection == nil) {
+                                    setBottomChrome(expanded)
+                                }
                             } : nil,
                         browserShortcuts: webShortcuts(for: page),
+                        toolbarKeyboard: toolbarKeyboard(for: page),
                         browserCommand: { command in
                             guard store.selectedPage === page else { return }
                             performBrowserCommand(command)
                         },
-                        select: { if store.space.selectedTabID != id { store.selectTab(id) } }
+                        select: {
+                            if toolbarFocus.selection != nil { toolbarFocus.finish() }
+                            if store.space.selectedTabID != id { store.selectTab(id) }
+                        }
                     )
                     .id(ObjectIdentifier(page.view))
                     if let failure = page.failure {
@@ -1281,6 +1360,17 @@
             }
             .background(Color(uiColor: .systemBackground))
             .clipShape(.rect(cornerRadius: store.space.visibleTabIDs.count > 1 ? 10 : 0))
+        }
+
+        private func toolbarKeyboard(for page: WebKitPage) -> WebKitBrowserView.ToolbarKeyboard? {
+            guard store.selectedPage === page else { return nil }
+            return WebKitBrowserView.ToolbarKeyboard { [weak store, weak page] in
+                guard let store, let page, store.selectedPage === page else { return false }
+                return toolbarFocus.isCurrentPage && scenePhase == .active && !showsPresentation
+                    && privateIncomingPrompt == nil
+            } handle: { key in
+                toolbarFocus.handle(key, rightToLeft: layoutDirection == .rightToLeft)
+            }
         }
 
         private func webShortcuts(for page: WebKitPage) -> [MobileBrowserShortcut] {
@@ -1365,6 +1455,7 @@
         let hidesAccessibility: Bool
         let chromeVisibility: ((Bool) -> Void)?
         var browserShortcuts: [MobileBrowserShortcut] = []
+        var toolbarKeyboard: WebKitBrowserView.ToolbarKeyboard? = nil
         var browserCommand: ((BrowserCommand) -> Void)? = nil
         let select: () -> Void
 
@@ -1379,10 +1470,22 @@
             let coordinator = context.coordinator
             coordinator.select = select
             coordinator.browserCommand = browserCommand
+            coordinator.toolbarKeyboard = toolbarKeyboard
             host.hideAccessibility(hidesAccessibility)
             if let browser = host.page as? WebKitBrowserView {
                 if !browserShortcuts.isEmpty, browserCommand != nil, browser.superview === host {
-                    browser.bindBrowserCommands(to: coordinator, shortcuts: browserShortcuts) {
+                    browser.bindBrowserCommands(
+                        to: coordinator, shortcuts: browserShortcuts,
+                        toolbarKeyboard: toolbarKeyboard.map { _ in
+                            WebKitBrowserView.ToolbarKeyboard { [weak coordinator, weak host] in
+                                guard let host, host.page.superview === host else { return false }
+                                return coordinator?.toolbarKeyboard?.isEnabled == true
+                            } handle: { [weak coordinator, weak host] key in
+                                guard let host, host.page.superview === host else { return }
+                                coordinator?.toolbarKeyboard?.handle(key)
+                            }
+                        }
+                    ) {
                         [weak coordinator, weak host] command in
                         guard let host, host.page.superview === host else { return }
                         coordinator?.browserCommand?(command)
@@ -1470,6 +1573,7 @@
 
         final class TapObserver: NSObject, UIGestureRecognizerDelegate {
             var browserCommand: ((BrowserCommand) -> Void)?
+            var toolbarKeyboard: WebKitBrowserView.ToolbarKeyboard?
             let chrome = WebKitScrollChromeObserver()
             var select: (() -> Void)?
             lazy var recognizer: UITapGestureRecognizer = {

@@ -43,7 +43,8 @@ package enum ShortcutCategory: String, CaseIterable {
             self = .spaces
         case .addSplit, .moveSplitLeft, .moveSplitRight, .moveSplitUp, .moveSplitDown, .rotateSplits, .closeSplit:
             self = .splits
-        case .openLocation, .openFile, .newDocument, .back, .forward, .reload, .forceReload, .stop:
+        case .openLocation, .openFile, .newDocument, .back, .forward, .reload, .forceReload, .stop,
+            .focusBrowserToolbar:
             self = .navigation
         case .sharePage, .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
             .viewSource, .reader, .printPage, .savePage, .developerMode, .developerTools, .console, .inspectElements:

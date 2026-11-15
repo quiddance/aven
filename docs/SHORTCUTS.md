@@ -46,6 +46,10 @@ Command-D pins or unpins the selected tab in regular browsing. A selected split 
 
 Option-Shift-Command-K moves the selected tab up one position. Option-Shift-Command-J moves it down. The tab stays in its current sidebar section and a split moves as a group. The iPadOS 26 Browser menu shows **Move Tab Up** and **Move Tab Down** even when their keys are disabled. Earlier custom bindings keep their chords. Change or disable either move shortcut in Settings → Keyboard Shortcuts.
 
+## iPad toolbar keyboard focus
+
+Option-Command-E focuses the visible browser toolbar from a live page. Left and Right move between available controls. Space or Return activates the current control. Choose Return to Page, press Escape, or press the same shortcut to exit. Find the command in Page Actions, the iPadOS 26 Browser menu, or Settings → Keyboard Shortcuts. [Current mobile behavior](UI_BEHAVIOR.md#iphone-and-ipad)
+
 ## iPhone and iPad Recent Tabs
 
 Shift-Command-U opens Recent Tabs or advances the highlight. Option-Shift-Command-U moves backward. Return opens the highlighted tab and Escape cancels. Control-Tab and Control-Shift-Tab retain native focus navigation. Page Actions → Recent Tabs, the iPadOS Browser menu and Settings → Keyboard Shortcuts expose the switcher and its bindings. A saved custom shortcut retains ownership if it matches a new default. [Current mobile behavior](UI_BEHAVIOR.md#iphone-and-ipad)

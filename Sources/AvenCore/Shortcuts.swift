@@ -55,11 +55,11 @@ public enum BrowserCommand: String, CaseIterable, Codable, Sendable {
     case undo, redo, cut, copy, paste, pasteMatchingStyle, selectAll
     case hideApp, hideOthers, quit, minimize, fullscreen
     case dismissFeature, closeRecentTab, openRecentTab
-    case moveTabUp, moveTabDown
+    case moveTabUp, moveTabDown, focusBrowserToolbar
 
     package var isCatalogShortcut: Bool { self != .openRecentTab }
     package static let catalogCommands = allCases.filter(\.isCatalogShortcut)
-    package var isMobileOnly: Bool { self == .moveTabUp || self == .moveTabDown }
+    package var isMobileOnly: Bool { self == .moveTabUp || self == .moveTabDown || self == .focusBrowserToolbar }
 
     public var isContextualShortcut: Bool {
         self == .dismissFeature || self == .closeRecentTab || self == .openRecentTab
@@ -109,6 +109,7 @@ public enum BrowserCommand: String, CaseIterable, Codable, Sendable {
         case .newFolder: return "New Folder…"
         case .newSpace: return "New Space…"
         case .pinTab: return "Pin/Unpin Tab"
+        case .focusBrowserToolbar: return "Focus Browser Toolbar"
         case .moveTabUp: return "Move Tab Up"
         case .moveTabDown: return "Move Tab Down"
         case .duplicateTab: return "Duplicate Tab"

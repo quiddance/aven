@@ -8,29 +8,41 @@ package struct BrowserNavigation: View {
     let reload: () -> Void
     let help: (String, BrowserCommand) -> String
     let engineHasPage: Bool
+    let keyboardFocus: BrowserCommand?
 
     package init(
         state: MenuPageState, engineHasPage: Bool = true,
         help: @escaping (String, BrowserCommand) -> String = { title, _ in title },
+        keyboardFocus: BrowserCommand? = nil,
         back: @escaping () -> Void, forward: @escaping () -> Void, reload: @escaping () -> Void
     ) {
         self.state = state
         self.engineHasPage = engineHasPage
         self.help = help
+        self.keyboardFocus = keyboardFocus
         self.back = back
         self.forward = forward
         self.reload = reload
     }
 
     package var body: some View {
-        BrowserIconButton(
-            symbol: "arrow.left", title: help("Back", .back), isDisabled: !state.canGoBack, action: back)
-        BrowserIconButton(
-            symbol: "arrow.right", title: help("Forward", .forward), isDisabled: !state.canGoForward, action: forward)
-        BrowserIconButton(
-            symbol: state.loading ? "xmark" : "arrow.clockwise",
+        icon(.back, symbol: "arrow.left", title: help("Back", .back), isDisabled: !state.canGoBack, action: back)
+        icon(
+            .forward, symbol: "arrow.right", title: help("Forward", .forward), isDisabled: !state.canGoForward,
+            action: forward)
+        icon(
+            state.reloadCommand, symbol: state.loading ? "xmark" : "arrow.clockwise",
             title: help(state.loading ? "Stop Loading" : "Reload", state.reloadCommand),
             isDisabled: !engineHasPage, action: reload)
+    }
+
+    private func icon(
+        _ command: BrowserCommand, symbol: String, title: String, isDisabled: Bool, action: @escaping () -> Void
+    ) -> some View {
+        BrowserIconButton(symbol: symbol, title: title, isDisabled: isDisabled, action: action)
+            #if os(iOS)
+                .browserKeyboardOutline(keyboardFocus == command)
+            #endif
     }
 }
 

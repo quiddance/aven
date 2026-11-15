@@ -9,6 +9,23 @@
         private weak var commandOwner: AnyObject?
         private var shortcuts: [MobileBrowserShortcut] = []
         private var browserCommand: ((BrowserCommand) -> Void)?
+        private var toolbarKeyboard: ToolbarKeyboard?
+
+        package enum ToolbarKey {
+            case left, right, activate, cancel
+        }
+
+        package struct ToolbarKeyboard {
+            private let isActive: () -> Bool
+            package let handle: (ToolbarKey) -> Void
+
+            package init(isActive: @escaping () -> Bool, handle: @escaping (ToolbarKey) -> Void) {
+                self.isActive = isActive
+                self.handle = handle
+            }
+
+            package var isEnabled: Bool { isActive() }
+        }
         private var findEditor: FindEditor?
         private static let findEditorWorld = WKContentWorld.world(name: "Aven.FindEditor")
 
@@ -22,7 +39,8 @@
         }
 
         package func bindBrowserCommands(
-            to owner: AnyObject, shortcuts: [MobileBrowserShortcut], handler: @escaping (BrowserCommand) -> Void
+            to owner: AnyObject, shortcuts: [MobileBrowserShortcut],
+            toolbarKeyboard: ToolbarKeyboard? = nil, handler: @escaping (BrowserCommand) -> Void
         ) {
             if commandOwner !== owner || !shortcuts.contains(where: { $0.command == .find }) {
                 cancelFindEditor()
@@ -30,6 +48,7 @@
             commandOwner = owner
             self.shortcuts = shortcuts
             browserCommand = handler
+            self.toolbarKeyboard = toolbarKeyboard
         }
 
         package func unbindBrowserCommands(from owner: AnyObject) {
@@ -38,6 +57,7 @@
             commandOwner = nil
             shortcuts = []
             browserCommand = nil
+            toolbarKeyboard = nil
         }
 
         override public func didMoveToWindow() {
@@ -47,6 +67,12 @@
 
         private var hasActiveWindow: Bool {
             window?.isKeyWindow == true && window?.windowScene?.activationState == .foregroundActive
+        }
+
+        package func prepareToolbarKeyboard() -> Bool {
+            guard hasActiveWindow, commandOwner != nil else { return false }
+            if Self.firstResponder(in: self) != nil { return true }
+            return becomeFirstResponder() && Self.firstResponder(in: self) != nil
         }
 
         package func presentFindNavigator(whileCurrent stillCurrent: @escaping @MainActor () -> Bool) {
@@ -184,6 +210,7 @@
         }
 
         override public func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            if action == #selector(performToolbarKey(_:)) { return canUseToolbarKeyboard }
             if #available(iOS 26, *), usesSystemClose,
                 action == #selector(UIResponderStandardEditActions.performClose(_:))
             {
@@ -224,7 +251,47 @@
                     return command
                 }
             }
-            return commands + (super.keyCommands ?? [])
+            let toolbarCommands: [UIKeyCommand]
+            if canUseToolbarKeyboard {
+                toolbarCommands = [
+                    UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, "\r", " ", UIKeyCommand.inputEscape,
+                ].map {
+                    let key = UIKeyCommand(input: $0, modifierFlags: [], action: #selector(performToolbarKey))
+                    key.wantsPriorityOverSystemBehavior = true
+                    return key
+                }
+            } else {
+                toolbarCommands = []
+            }
+            return toolbarCommands + commands + (super.keyCommands ?? [])
+        }
+
+        private var canUseToolbarKeyboard: Bool {
+            commandOwner != nil && hasActiveWindow && toolbarKeyboard?.isEnabled == true
+                && findInteraction?.isFindNavigatorVisible != true && !Self.hasMarkedText(in: self)
+        }
+
+        private static func hasMarkedText(in view: UIView) -> Bool {
+            (firstResponder(in: view) as? UITextInput)?.markedTextRange != nil
+        }
+
+        private static func firstResponder(in view: UIView) -> UIView? {
+            if view.isFirstResponder { return view }
+            for child in view.subviews {
+                if let responder = firstResponder(in: child) { return responder }
+            }
+            return nil
+        }
+
+        @objc private func performToolbarKey(_ command: UIKeyCommand) {
+            guard canUseToolbarKeyboard, let handle = toolbarKeyboard?.handle, let input = command.input else { return }
+            switch input {
+            case UIKeyCommand.inputLeftArrow: handle(.left)
+            case UIKeyCommand.inputRightArrow: handle(.right)
+            case "\r", " ": handle(.activate)
+            case UIKeyCommand.inputEscape: handle(.cancel)
+            default: break
+            }
         }
 
         @objc private func performBrowserCommand(_ key: UIKeyCommand) {

@@ -3,6 +3,26 @@ import Foundation
 import XCTest
 
 final class MobileBrowserShortcutTests: XCTestCase {
+    func testToolbarFocusDefaultPreservesPreviousMobileBindings() throws {
+        let command = BrowserCommand.focusBrowserToolbar
+        let toolbar = ShortcutBinding("e", modifiers: ShortcutBinding.option | ShortcutBinding.command)
+        let previous = binding("e", .shiftCommand)
+        let custom = binding("b", .optionShiftCommand)
+        let imported = [BrowserCommand.newTab.rawValue: ShortcutOverride(binding: previous)]
+        XCTAssertEqual(effective(command, imported), toolbar)
+        XCTAssertEqual(effective(.newTab, imported), previous)
+
+        let changed = try MobileBrowserShortcut.updating(
+            imported, command: command, override: ShortcutOverride(binding: custom))
+        XCTAssertEqual(effective(command, changed), custom)
+        let disabled = try MobileBrowserShortcut.updating(
+            changed, command: command, override: ShortcutOverride(binding: nil))
+        XCTAssertNil(effective(command, disabled))
+        XCTAssertEqual(effective(.newTab, disabled), previous)
+        XCTAssertEqual(
+            effective(command, try MobileBrowserShortcut.updating(disabled, command: command, override: nil)), toolbar)
+    }
+
     func testSidebarMoveDefaultsLeavePreviouslyAssignedMobileChordsInPlace() throws {
         let up = binding("k", .optionShiftCommand)
         let down = binding("j", .optionShiftCommand)

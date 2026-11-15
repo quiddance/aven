@@ -1,0 +1,179 @@
+import AvenCore
+import XCTest
+
+final class MobileToolbarKeyboardUITests: XCTestCase {
+    @MainActor
+    func testUntouchedPageCanUseToolbar() throws {
+        continueAfterFailure = false
+        let app = try launch()
+        let page = app.webViews.firstMatch
+        let idle = page.staticTexts["Page input idle"]
+        guard idle.waitForExistence(timeout: 40) else { return XCTFail("The untouched page did not load.") }
+        let address = app.buttons["browser-address"]
+        let docked = address.frame.midY < app.windows.firstMatch.frame.midY
+        let sidebarMatchesLayout = {
+            docked ? app.buttons["Space Personal"].isHittable : !app.buttons["Close Sidebar"].isHittable
+        }
+        XCTAssertTrue(sidebarMatchesLayout())
+        app.buttons["Page Actions"].tap()
+        let start = app.buttons["page-actions-toolbar-focus"]
+        XCTAssertTrue(start.isEnabled)
+        start.tap()
+        let instruction = app.staticTexts["browser-toolbar-keyboard-focus"]
+        XCTAssertTrue(
+            instruction.waitForExistence(timeout: 5), "An untouched page must be eligible to enter keyboard mode.")
+        XCTAssertTrue(idle.exists)
+        app.typeKey(.leftArrow, modifierFlags: [])
+        let choice = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        choice.name = "Untouched page after Left Arrow"
+        choice.lifetime = .keepAlways
+        add(choice)
+        app.typeKey(" ", modifierFlags: [])
+        XCTAssertTrue(instruction.waitForNonExistence(timeout: 5), "Left then Space should activate Return to Page.")
+        XCTAssertTrue(sidebarMatchesLayout(), "The Sidebar control must not have activated instead.")
+        XCTAssertTrue(idle.exists, "No HTML field was touched at any point.")
+    }
+
+    @MainActor
+    func testToolbarActivationAndReturn() throws {
+        continueAfterFailure = false
+        let app = try launch()
+        let page = app.webViews.firstMatch
+        let address = app.buttons["browser-address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        try XCTSkipUnless(address.frame.midY < app.windows.firstMatch.frame.midY, "Requires a docked iPad.")
+        verifyToolbar(in: app, page: page)
+    }
+
+    @MainActor
+    func testCompactToolbarActivationAndReturn() throws {
+        continueAfterFailure = false
+        let app = try launch()
+        let address = app.buttons["browser-address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        let window = app.windows.firstMatch
+        let before = window.frame
+        if address.frame.midY < before.midY {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 1 - 12 / before.width, dy: 1 - 12 / before.height))
+                .press(
+                    forDuration: 0.3,
+                    thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.44, dy: 0.70)),
+                    withVelocity: .slow, thenHoldForDuration: 0.5)
+        }
+        try XCTSkipUnless(
+            window.frame.width < 500 && address.frame.midY > window.frame.midY, "Requires a compact iPad window.")
+        verifyToolbar(in: app, page: app.webViews.firstMatch)
+    }
+
+    @MainActor
+    func testShortcutFromActivePage() throws {
+        continueAfterFailure = false
+        let app = try launch()
+        let page = app.webViews.firstMatch
+        let note = focusNote(in: app, page: page)
+        for _ in 0..<3 where note.value as? String != "7" {
+            note.typeKey("a", modifierFlags: .command)
+            note.typeKey("7", modifierFlags: [])
+        }
+        try XCTSkipUnless(note.value as? String == "7", "Keyboard Command modifier did not reach the web editor.")
+        note.typeKey("e", modifierFlags: [.option, .command])
+        let instruction = app.staticTexts["browser-toolbar-keyboard-focus"]
+        XCTAssertTrue(instruction.waitForExistence(timeout: 6))
+        app.typeKey(.leftArrow, modifierFlags: [])
+        app.typeKey(" ", modifierFlags: [])
+        XCTAssertTrue(instruction.waitForNonExistence(timeout: 5))
+        app.typeKey("8", modifierFlags: [])
+        XCTAssertEqual(note.value as? String, "78")
+    }
+
+    @MainActor
+    private func verifyToolbar(in app: XCUIApplication, page: XCUIElement) {
+        let note = focusNote(in: app, page: page)
+        let instruction = app.staticTexts["browser-toolbar-keyboard-focus"]
+        app.typeKey(.leftArrow, modifierFlags: [])
+        openToolbar(in: app, page: page)
+        app.typeKey(.leftArrow, modifierFlags: [])
+        app.typeKey(" ", modifierFlags: [])
+        XCTAssertTrue(instruction.waitForNonExistence(timeout: 5))
+        app.typeKey(" ", modifierFlags: [])
+        XCTAssertEqual(note.value as? String, "befor e")
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+        app.typeKey(.tab, modifierFlags: [])
+        XCTAssertTrue(page.staticTexts["Second input focused"].exists)
+
+        note.tap()
+        openToolbar(in: app, page: page)
+        app.typeKey(.rightArrow, modifierFlags: [])
+        let focused = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        focused.name = "Toolbar keyboard focus"
+        focused.lifetime = .keepAlways
+        add(focused)
+        app.typeKey(" ", modifierFlags: [])
+        XCTAssertTrue(instruction.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(page.staticTexts["Original position"].waitForExistence(timeout: 7))
+        XCTAssertEqual(note.value as? String, "befor e")
+
+        note.tap()
+        openToolbar(in: app, page: page)
+        let second = page.textFields.element(boundBy: 1)
+        second.tap()
+        XCTAssertTrue(page.staticTexts["Second input focused"].exists)
+        XCTAssertTrue(instruction.waitForNonExistence(timeout: 5))
+        app.typeKey("4", modifierFlags: [])
+        app.typeKey(" ", modifierFlags: [])
+        XCTAssertEqual(second.value as? String, "4 ")
+
+        note.tap()
+        openToolbar(in: app, page: page)
+        app.typeKey(.leftArrow, modifierFlags: [])
+        app.typeKey(.leftArrow, modifierFlags: [])
+        app.typeKey(" ", modifierFlags: [])
+        let address = app.textFields["address-input"]
+        XCTAssertTrue(address.waitForExistence(timeout: 6))
+        app.typeKey("z", modifierFlags: [])
+        XCTAssertTrue((address.value as? String)?.contains("z") == true)
+        XCTAssertFalse(instruction.exists)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(address.waitForNonExistence(timeout: 6))
+        XCTAssertEqual(note.value as? String, "befor e")
+    }
+
+    @MainActor
+    private func openToolbar(in app: XCUIApplication, page: XCUIElement) {
+        app.buttons["Page Actions"].tap()
+        XCTAssertTrue(page.staticTexts["Page input focused"].exists)
+        app.buttons["page-actions-toolbar-focus"].tap()
+        XCTAssertTrue(app.staticTexts["browser-toolbar-keyboard-focus"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func focusNote(in app: XCUIApplication, page: XCUIElement) -> XCUIElement {
+        let addHistory = page.buttons["Add history position"]
+        XCTAssertTrue(addHistory.waitForExistence(timeout: 45))
+        addHistory.tap()
+        XCTAssertTrue(page.staticTexts["Next position"].waitForExistence(timeout: 7))
+        let back = app.buttons["Back"]
+        XCTAssertTrue(back.isEnabled)
+        let note = page.textFields.firstMatch
+        note.tap()
+        note.typeText("before")
+        XCTAssertEqual(note.value as? String, "before")
+        return note
+    }
+
+    @MainActor
+    private func launch() throws -> XCUIApplication {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        var workspace = Workspace()
+        let port = ProcessInfo.processInfo.environment["AVEN_UI_TEST_WEBSITE_FIXTURE_PORT"] ?? "8769"
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/keyboard-focus.html?toolbar-focus=1"))
+        let tab = AvenTab(url: url, title: "Keyboard fixture")
+        workspace.spaces[0].tabs = [tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        let app = XCUIApplication()
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = try JSONEncoder().encode(workspace).base64EncodedString()
+        app.launch()
+        return app
+    }
+}

@@ -6,10 +6,16 @@
         @ObservedObject var store: WebKitWorkspace
         @State private var editing: MobileBrowserShortcut?
 
+        private var visibleShortcuts: [MobileBrowserShortcut] {
+            store.browserShortcuts.filter {
+                $0.command != .focusBrowserToolbar || UIDevice.current.userInterfaceIdiom == .pad
+            }
+        }
+
         var body: some View {
             List {
                 Section {
-                    ForEach(store.browserShortcuts) { shortcut in
+                    ForEach(visibleShortcuts) { shortcut in
                         if MobileBrowserShortcut.canCustomize(shortcut.command) {
                             Button {
                                 editing = shortcut

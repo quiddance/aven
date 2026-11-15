@@ -82,6 +82,7 @@ package struct MobileBrowserShortcut: Equatable, Identifiable {
             (.findNext, "g", command),
             (.findPrevious, "g", command | shift),
             (.sidebar, "s", command),
+            (.focusBrowserToolbar, "e", command | option),
             (.settings, ",", command),
             (.history, "y", command),
             (.glance, "n", command | option),

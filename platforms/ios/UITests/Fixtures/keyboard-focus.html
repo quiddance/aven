@@ -25,7 +25,21 @@
   note.addEventListener("blur", () => focus.textContent = "Page input idle");
   next.addEventListener("focus", () => focus.textContent = "Second input focused");
   next.addEventListener("blur", () => focus.textContent = "Page input idle");
-  const race = new URLSearchParams(location.search).get("during-find");
+  const params = new URLSearchParams(location.search);
+  if (params.has("toolbar-focus")) {
+    const state = document.createElement("p");
+    const showState = () => state.textContent = location.hash === "#next" ? "Next position" : "Original position";
+    const button = document.createElement("button");
+    button.textContent = "Add history position";
+    button.addEventListener("click", () => {
+      history.pushState(null, "", "#next");
+      showState();
+    }, {once: true});
+    window.addEventListener("popstate", showState);
+    document.body.append(button, state);
+    showState();
+  }
+  const race = params.get("during-find");
   if (race) {
     note.addEventListener("blur", () => setTimeout(() => {
       const marker = document.createElement("p");

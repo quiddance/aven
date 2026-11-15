@@ -13,17 +13,18 @@ private func withShortcutStore(_ body: (AvenStore, URL) throws -> Void) throws {
 }
 
 final class ShortcutTests: XCTestCase {
-    func testMobileTabMovesDoNotClaimOrReplaceMacShortcuts() async throws {
+    func testMobileOnlyCommandsDoNotClaimOrReplaceMacShortcuts() async throws {
         try await MainActor.run {
             try withShortcutStore { store, state in
                 let prior: [String: ShortcutOverride] = [
                     "moveTabUp": .init(binding: ShortcutBinding("t")),
                     "moveTabDown": .init(binding: ShortcutBinding("r")),
+                    "focusBrowserToolbar": .init(binding: ShortcutBinding("e")),
                 ]
                 store.workspace.shortcutOverrides = prior
                 XCTAssertEqual(store.shortcuts(for: .newTab), [ShortcutBinding("t")])
                 XCTAssertEqual(store.shortcuts(for: .reload).first, ShortcutBinding("r"))
-                for command in [BrowserCommand.moveTabUp, .moveTabDown] {
+                for command in [BrowserCommand.moveTabUp, .moveTabDown, .focusBrowserToolbar] {
                     XCTAssertTrue(command.bindings(overrides: prior).isEmpty)
                     XCTAssertTrue(store.shortcuts(for: command).isEmpty)
                     XCTAssertThrowsError(try store.setShortcut(command, binding: ShortcutBinding("e"))) {
