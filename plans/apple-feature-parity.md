@@ -348,6 +348,10 @@ The three reviewers applied the approved single-window scope and system credenti
 
 The device and simulator builds and 334 Swift tests passed. Signed Chromium passed all 95 on `e5267ef` with matching Mac product inputs. Physical Magic Keyboard and trackpad, Full Keyboard Access, VoiceOver, Find Escape, signed mobile links and device permissions, support for secure-origin Password AutoFill, and remaining extension, media, and developer workflows stay open. Stock Mac Reduce Motion still needs motion and interaction evidence. [Workspace and keyboard acceptance](apple-workspace-acceptance.md) · [Signed smoke runner](../tools/smoke.py)
 
+### Native workspace accessibility actions
+
+On docked iPadOS 26.5 the native accessibility bridge invoked the selected folder pin’s Move Down action. Save refusal kept its original position and selection. Retry moved it, a second move reached the boundary, and the refreshed Move Up returned it one place. The exact WebKit document, unsaved form, cookie and Back stayed live. Order and selection persisted across a seed-free launch. Stock iOS 17 and iPadOS 26.5 also exposed all 12 named Essentials and their selected state. The iOS 17 test helper used the exposed-page dismissal when XCTest exposed the drawer close label without a usable hit point. Actual Essentials secondary actions, floor secondary actions and spoken VoiceOver focus remain open. [Workspace native cases](../platforms/ios/UITests/WorkspaceParityTests.swift) · [Acceptance ledger](apple-workspace-acceptance.md)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |

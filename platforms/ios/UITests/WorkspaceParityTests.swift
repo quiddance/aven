@@ -886,7 +886,12 @@ final class WorkspaceParityTests: XCTestCase {
     @MainActor
     private func closeDrawer(_ app: XCUIApplication) {
         let close = app.buttons["Close Sidebar"]
-        if close.isHittable { close.tap() }
+        if close.isHittable {
+            close.tap()
+        } else if close.exists {
+            // The deployment-floor drawer can publish its close button with no XCTest hit point.
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.45)).tap()
+        }
     }
 
     @MainActor
