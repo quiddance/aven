@@ -9,7 +9,8 @@ param(
     [switch]$PinnedReturn,
     [switch]$PinnedSidebarPreferences,
     [switch]$TestRendererSidebarShortcut,
-    [switch]$TestSidebarPointer
+    [switch]$TestSidebarPointer,
+    [switch]$PinnedSpaceEditor
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,6 +18,9 @@ if ($PinnedSidebar -and $PinnedReturn) { throw 'Run the sidebar disclosure and p
 if ($PinnedSidebarPreferences -and ($PinnedSidebar -or $PinnedReturn)) { throw 'Run sidebar preferences in a separate invocation.' }
 if ($TestRendererSidebarShortcut -and !$PinnedSidebarPreferences) { throw 'The renderer shortcut check requires -PinnedSidebarPreferences.' }
 if ($TestSidebarPointer -and !$PinnedSidebarPreferences) { throw 'The sidebar pointer check requires -PinnedSidebarPreferences.' }
+if ($PinnedSpaceEditor -and ($PinnedSidebar -or $PinnedReturn -or $PinnedSidebarPreferences)) {
+    throw 'Run the Space editor check in a separate invocation.'
+}
 $fixtureModule = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\linux\Tests\pinned_smoke.py')).ProviderPath
 if (!$SelfTest) {
     $run = Join-Path $OutputRoot ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff') + '-pinned')
@@ -41,6 +45,7 @@ if ($PinnedReturn) { $report.pinned_return_requested = $true }
 if ($PinnedSidebarPreferences) { $report.pinned_sidebar_preferences_requested = $true }
 if ($TestRendererSidebarShortcut) { $report.renderer_sidebar_shortcut_requested = $true }
 if ($TestSidebarPointer) { $report.sidebar_pointer_requested = $true }
+if ($PinnedSpaceEditor) { $report.pinned_space_editor_requested = $true }
 $browser = $fixture = $window = $null
 $browserModules = @('chrome.dll', 'AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')
 
@@ -101,6 +106,7 @@ return_enabled = "return" in sys.argv[4:]
 preferences_enabled = "sidebar-preferences" in sys.argv[4:]
 shortcut_enabled = "renderer-sidebar-shortcut" in sys.argv[4:]
 pointer_enabled = "sidebar-pointer" in sys.argv[4:]
+editor_enabled = "space-editor" in sys.argv[4:]
 home_path = "/pinned-return-home"
 release_path = "/release-pinned-return"
 
@@ -216,12 +222,19 @@ with ExitStack() as stack:
     elif return_enabled:
         draft = spaces["work"]["tabs"][0]
         draft.update(pinned=True, pinnedURL=origin + home_path, pinnedTitle="Return Fixture Pin")
-    if sidebar_enabled or return_enabled or preferences_enabled:
+    if editor_enabled:
+        spaces["work"]["theme"] = {
+            "appearance": "dark", "opacity": 0.63, "grain": 0.20,
+            "gradient": {"hue": 0.24, "spread": 0.23, "hasThirdColor": True, "primarySaturation": 0.65},
+        }
+    if sidebar_enabled or return_enabled or preferences_enabled or editor_enabled:
         snapshot = root / "browser" / "Default" / "Workspace.json"
         saved = json.loads(snapshot.read_text(encoding="utf-8"))
         saved["spaces"] = list(spaces.values())
         if preferences_enabled:
             saved.update(sidebarVisible=False, sidebarPosition="right")
+        if editor_enabled:
+            saved["backgroundOpacity"] = 0.42
         snapshot.write_text(json.dumps(saved), encoding="utf-8")
     ready = root / "ready.tmp"
     ready.write_text(json.dumps({"origin": origin, "spaces": spaces}), encoding="utf-8")
@@ -1346,6 +1359,208 @@ public static class AvenPinnedInput {
         $report.checks.Add('Title controls saved sidebar visibility and dock with the original Work draft and viewport. Relaunch restored hidden Left.')
     }
 
+    function Verify-PinnedSpaceEditor {
+        $work = $script:seed.spaces.work
+        $owner = [IntPtr]$script:window.Current.NativeWindowHandle
+        $name = $work.name
+        $field = "$name field"
+        $button = [Windows.Automation.ControlType]::Button
+        $group = [Windows.Automation.ControlType]::Group
+        $checkBox = [Windows.Automation.ControlType]::CheckBox
+        $slider = [Windows.Automation.ControlType]::Slider
+        $toggle = [Windows.Automation.TogglePattern]::Pattern
+        $range = [Windows.Automation.RangeValuePattern]::Pattern
+
+        function Editor-Control([string]$Label, $Type, [switch]$AllowOffscreen) {
+            $pidOfBrowser = $script:browser.Id
+            $foreground = [AvenPinnedInput]::GetForegroundWindow()
+            if ([AvenPinnedInput]::Owner($foreground) -ne $pidOfBrowser -or
+                [AvenPinnedInput]::GetAncestor($foreground, 3) -ne $owner) { return }
+            $roots = @($script:window)
+            if ($foreground -ne $owner) { $roots = @([Windows.Automation.AutomationElement]::FromHandle($foreground)) + $roots }
+            foreach ($root in $roots) {
+                $item = Find-Named $root $Label $Type
+                if ($item -and $item.Current.ProcessId -eq $pidOfBrowser -and
+                    ($AllowOffscreen -or !$item.Current.IsOffscreen)) { return $item }
+            }
+        }
+
+        function Press-EditorControl([string]$Label, $Type, [switch]$UseEnter) {
+            $item = Wait-For $Label { Editor-Control $Label $Type -AllowOffscreen }
+            $identity = $item.GetRuntimeId() -join ','
+            $item.SetFocus()
+            $focus = Wait-For "owned $Label keyboard focus" {
+                $current = Read-OwnedKeyboardFocus $owner
+                if ($current -and $current.element.Current.ProcessId -eq $script:browser.Id -and
+                    ($current.element.GetRuntimeId() -join ',') -ceq $identity) { $current }
+            }
+            if ($UseEnter) {
+                [AvenPinnedInput]::PressEnter([IntPtr]$focus.foreground, $script:browser.Id, [IntPtr]$focus.focus)
+            } else {
+                [AvenPinnedInput]::PressSpace([IntPtr]$focus.foreground, $script:browser.Id, [IntPtr]$focus.focus)
+            }
+        }
+
+        function Open-PinnedSpaceEditor {
+            $heading = Press-SidebarButton $owner $name -OpenMenu
+            Press-EditorControl ('Edit Space' + [char]0x2026) ([Windows.Automation.ControlType]::MenuItem) -UseEnter
+            Wait-For 'the owned Name field with the saved Space name selected' {
+                $focus = Read-OwnedKeyboardFocus $owner
+                if (!$focus -or $focus.element.Current.ProcessId -ne $script:browser.Id -or
+                    $focus.element.Current.Name -cne 'Name' -or
+                    $focus.element.Current.ControlType -ne [Windows.Automation.ControlType]::Edit -or
+                    (Field-Value $focus.element) -cne $name) { return }
+                $text = $null
+                $supported = $focus.element.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$text)
+                $selected = $null
+                if ($supported) {
+                    $selections = @($text.GetSelection())
+                    if ($selections.Count -ne 1) { return }
+                    $selected = $selections[0].GetText(-1)
+                    if ($selected -cne $name) { return }
+                }
+                [ordered]@{ heading = $heading; foreground_hwnd = $focus.foreground; name_hwnd = $focus.focus
+                    name_runtime_id = $focus.element.GetRuntimeId() -join ','; name = $name
+                    text_pattern = $supported; selected_text = $selected }
+            }
+        }
+
+        function Editor-SavedStyle([string]$Appearance, [bool]$ExplicitOpacity) {
+            $saved = Saved-Workspace
+            $space = $saved.spaces | Where-Object { $_.id -ceq $work.id }
+            $gradient = $space.theme.gradient
+            $seed = $work.theme
+            $opacity = $space.theme.PSObject.Properties['opacity']
+            if ($saved.selectedSpaceID -ceq $work.id -and $space.selectedTabID -ceq $work.selectedTabID -and
+                $space.profileID -ceq $work.profileID -and $space.name -ceq $name -and $space.symbol -ceq $work.symbol -and
+                $space.tabs.Count -eq 1 -and $space.tabs[0].id -ceq $work.tabs[0].id -and $space.tabs[0].url -ceq $work.tabs[0].url -and
+                !$space.themeColor -and $space.theme.appearance -ceq $Appearance -and $space.theme.grain -eq $seed.grain -and
+                $gradient.hasThirdColor -is [bool] -and $gradient.hasThirdColor -and $gradient.hue -eq $seed.gradient.hue -and
+                $gradient.spread -eq $seed.gradient.spread -and $gradient.primarySaturation -eq $seed.gradient.primarySaturation -and
+                $saved.backgroundOpacity -eq 0.42 -and
+                (($ExplicitOpacity -and $opacity -and $opacity.Value -eq $seed.opacity) -or (!$ExplicitOpacity -and !$opacity))) {
+                [ordered]@{ space_id = $space.id; tab_id = $space.selectedTabID; profile_id = $space.profileID
+                    name = $space.name; symbol = $space.symbol; theme = $space.theme; background_opacity = $saved.backgroundOpacity }
+            }
+        }
+
+        function Editor-Opacity([bool]$Explicit, [double]$Value = -1) {
+            $custom = Editor-Control 'Custom opacity' $checkBox -AllowOffscreen
+            $opacity = Editor-Control 'Background opacity' $slider -AllowOffscreen
+            $expected = if ($Explicit) { [Windows.Automation.ToggleState]::On } else { [Windows.Automation.ToggleState]::Off }
+            if ($custom -and $opacity -and $opacity.Current.IsEnabled -eq $Explicit -and
+                $custom.GetCurrentPattern($toggle).Current.ToggleState -eq $expected) {
+                $percent = $opacity.GetCurrentPattern($range).Current.Value
+                if ($Value -lt 0 -or [Math]::Abs($percent - $Value) -lt 0.01) {
+                    [ordered]@{ custom = $Explicit; percent = $percent }
+                }
+            }
+        }
+
+        function Wait-EditorHeading($Heading) {
+            Wait-For 'closed editor and focus restored to the same Space heading' {
+                $foreground = [AvenPinnedInput]::GetForegroundWindow()
+                if ($foreground -eq [IntPtr]::Zero) { return }
+                if ([AvenPinnedInput]::Owner($foreground) -ne $script:browser.Id -or
+                    [AvenPinnedInput]::GetAncestor($foreground, 3) -ne $owner) {
+                    throw 'A foreign window took foreground during Space editor dismissal.'
+                }
+                if ($foreground -ne $owner -or ![AvenPinnedInput]::IsWindowEnabled($owner) -or
+                    (Editor-Control 'Edit Space' $group)) { return }
+                $focus = Read-TabFocus $owner
+                if ($focus.surface -ceq 'chrome' -and
+                    $focus.runtime_id -ceq $Heading.runtime_id -and $focus.native_child_hwnd -eq $Heading.native_child_hwnd) { $focus }
+            }
+        }
+
+        function Close-EditorBrowser {
+            $processes = @(Process-Roles)
+            Request-Close
+            if (!$script:browser.WaitForExit(15000) -or $script:browser.ExitCode -ne 0) { throw 'The Space editor fixture browser did not quit cleanly.' }
+            Wait-For 'the Space editor fixture browser and Chromium children to retire' {
+                foreach ($proc in $processes) {
+                    $remaining = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.pid)"
+                    if ($remaining -and $remaining.CreationDate -eq $proc.created) { return }
+                }
+                $true
+            } | Out-Null
+            [ordered]@{ exit = $script:browser.ExitCode; processes = $processes }
+        }
+
+        Show-Space work 2 'Personal Draft field'
+        Marker work empty
+        Edit $field 'retained during Space editor autosave'
+        $page = Read-SidebarPage $owner $field
+        $state = Fixture-State
+        $token = $state.loads.work[-1]
+        $requests = @($state.requests | Where-Object { $_ -cne '/favicon.ico' })
+        if (!$token -or @($state.loads.work).Count -ne 1) { throw 'The Space editor requires one original Work document.' }
+        $witness = [ordered]@{ document = $token; page = $page; requests = $requests }
+        $report.pinned_space_editor = $witness
+        $witness.initial_style = Wait-For 'saved Dark Space style' { Editor-SavedStyle 'dark' $true }
+        $witness.initial_open = Open-PinnedSpaceEditor
+        Press-EditorControl 'Theme' $button
+        $witness.explicit_opacity = Wait-For 'explicit 63% opacity' { Editor-Opacity $true 63 }
+        $before = Saved-Workspace -Digest
+        Press-EditorControl 'Light' $button
+        $witness.light_style = Wait-For 'Swift autosave of Light with editor still open' {
+            if ((Editor-Control 'Light' $button).Current.ItemStatus -ceq 'Selected') { Editor-SavedStyle 'light' $true }
+        }
+        $witness.light_workspace_sha256 = Saved-Workspace -Digest
+        if ($witness.light_workspace_sha256 -ceq $before) { throw 'The Light style did not change the Workspace digest.' }
+
+        # Deliberately block atomic replacement on this fixture-owned Workspace only.
+        $denyReplace = [IO.File]::Open($workspace, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+            Press-EditorControl 'Custom opacity' $checkBox
+            $witness.rejected_draft = Wait-For 'owned editor save failure and retained opacity draft' {
+                if ((Editor-Control 'The Space could not be saved.' ([Windows.Automation.ControlType]::Text)) -and
+                    (Editor-Control 'Retry Save' $button)) { Editor-Opacity $false }
+            }
+            $state = Fixture-State
+            $witness.rejected_workspace_sha256 = Saved-Workspace -Digest
+            if ($witness.rejected_workspace_sha256 -cne $witness.light_workspace_sha256 -or !(Editor-SavedStyle 'light' $true) -or
+                [AvenPinnedInput]::Owner([IntPtr]$page.viewport_hwnd) -ne $script:browser.Id -or
+                [AvenPinnedInput]::GetAncestor([IntPtr]$page.viewport_hwnd, 3) -ne $owner -or
+                ($state.loads.work -join ',') -cne $token -or $state.events -ccontains "/event/retired/work/$token/" -or
+                (($state.requests | Where-Object { $_ -cne '/favicon.ico' }) -join ',') -cne ($requests -join ',')) {
+                throw 'The rejected save changed the original Workspace, Work document or navigation requests.'
+            }
+        } finally { $denyReplace.Dispose() }
+
+        Press-EditorControl 'Retry Save' $button
+        $witness.recovered_focus = Wait-EditorHeading $witness.initial_open.heading
+        $witness.recovered_style = Wait-For 'Swift save of inherited opacity' { Editor-SavedStyle 'light' $false }
+        $witness.recovered_workspace_sha256 = Saved-Workspace -Digest
+        if ($witness.recovered_workspace_sha256 -ceq $witness.rejected_workspace_sha256) { throw 'Retry did not commit the opacity draft.' }
+        $witness.recovered_page = Assert-SidebarWorkPage $owner $page $token $requests
+        Edit $field ''
+        $witness.first_exit = Close-EditorBrowser
+
+        Start-Browser
+        $owner = [IntPtr]$script:window.Current.NativeWindowHandle
+        $restored = Wait-For 'one fresh Work document after clean restart' {
+            $after = Fixture-State
+            if (@($after.loads.work).Count -eq 2 -and $after.loads.work[0] -ceq $token -and $after.loads.work[1] -cne $token -and
+                (($after.requests | Where-Object { $_ -cne '/favicon.ico' }) -join ',') -ceq (($requests + '/work') -join ',')) { $after }
+        }
+        $witness.restored_document = $restored.loads.work[-1]
+        $witness.restored_style = Wait-For 'persisted Light Space with inherited opacity' { Editor-SavedStyle 'light' $false }
+        $witness.restored_open = Open-PinnedSpaceEditor
+        Press-EditorControl 'Theme' $button
+        $witness.inherited_opacity = Wait-For 'restored Light and 42% inherited opacity' {
+            if ((Editor-Control 'Light' $button).Current.ItemStatus -ceq 'Selected') { Editor-Opacity $false 42 }
+        }
+        $focus = Read-OwnedKeyboardFocus $owner
+        if (!$focus -or $focus.element.Current.ProcessId -ne $script:browser.Id -or $focus.element.Current.Name -cne 'Theme') {
+            throw 'The owned Theme field lost focus before Escape.'
+        }
+        [AvenPinnedInput]::PressEscape([IntPtr]$focus.foreground, $script:browser.Id, [IntPtr]$focus.focus)
+        $witness.restored_focus = Wait-EditorHeading $witness.restored_open.heading
+        $witness.second_exit = Close-EditorBrowser
+        $report.checks.Add('Native Space Editor autosave and retry persisted Light, retained grain and gradient, and restored inherited opacity after a clean restart.')
+    }
+
     function Read-PinnedReturnTab {
         $expected = $script:seed.spaces.work
         $saved = Saved-Workspace
@@ -1665,6 +1880,7 @@ public static class AvenPinnedInput {
     if ($PinnedSidebarPreferences) { $fixtureArgs += 'sidebar-preferences' }
     if ($TestRendererSidebarShortcut) { $fixtureArgs += 'renderer-sidebar-shortcut' }
     if ($TestSidebarPointer) { $fixtureArgs += 'sidebar-pointer' }
+    if ($PinnedSpaceEditor) { $fixtureArgs += 'space-editor' }
     $fixture = Start-Process -FilePath $pythonPath -ArgumentList $fixtureArgs -WorkingDirectory $temp -PassThru
     $script:seed = Wait-For 'loopback fixture to generate the private Workspace' {
         if ($fixture.HasExited) { throw "Fixture process exited ($($fixture.ExitCode))." }
@@ -1763,6 +1979,16 @@ public static class AvenPinnedInput {
             ($saved.sidebarVisible -isnot [bool] -or $saved.sidebarVisible -or $saved.sidebarPosition -cne 'right')) {
             throw 'The sidebar preference seed did not save hidden Right.'
         }
+        if ($PinnedSpaceEditor) {
+            $work = $saved.spaces | Where-Object { $_.id -ceq $script:seed.spaces.work.id }
+            if ($saved.backgroundOpacity -ne 0.42 -or $work.theme.appearance -cne 'dark' -or
+                $work.theme.opacity -ne 0.63 -or $work.theme.grain -ne 0.20 -or $work.themeColor -or
+                $work.theme.gradient.hasThirdColor -isnot [bool] -or !$work.theme.gradient.hasThirdColor -or
+                $work.theme.gradient.hue -ne 0.24 -or $work.theme.gradient.spread -ne 0.23 -or
+                $work.theme.gradient.primarySaturation -ne 0.65 -or $saved.sidebarVisible -eq $false) {
+                throw 'The optional Space editor seed did not preserve explicit opacity, inherited opacity, grain, and gradient.'
+            }
+        }
         Write-Output 'Windows loopback helper, Workspace seed, and request reporting passed without launching Chromium.'
         return
     }
@@ -1774,6 +2000,11 @@ public static class AvenPinnedInput {
     }
     if ($PinnedSidebarPreferences) {
         Verify-PinnedSidebarPreferences
+        $report.status = 'passed'
+        return
+    }
+    if ($PinnedSpaceEditor) {
+        Verify-PinnedSpaceEditor
         $report.status = 'passed'
         return
     }
