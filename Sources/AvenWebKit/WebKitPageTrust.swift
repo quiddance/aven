@@ -22,6 +22,14 @@ package struct WebKitConnection {
         }
     }
 
+    @MainActor
+    package func matchesOriginAndTrust(of other: Self) -> Bool {
+        guard security == other.security, certificates == other.certificates else { return false }
+        if url == other.url { return true }
+        guard let url, let otherURL = other.url else { return false }
+        return WebKitPage.matchesCommittedOrigin(url, committedURL: otherURL)
+    }
+
     static func isTLSFailure(_ error: NSError) -> Bool {
         guard error.domain == NSURLErrorDomain else { return false }
         switch error.code {

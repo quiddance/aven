@@ -34,7 +34,7 @@
         @State private var article: ReaderArticle?
         @State private var readerTask: Task<Void, Never>?
         @Environment(\.scenePhase) private var scenePhase
-        @State private var connectionDetails = false
+        @State private var connectionDetails: ConnectionInspection?
         @State private var pageExport: MobilePageExport?
         @State private var exportingPage = false
         @State private var pageExportTask: Task<Void, Never>?
@@ -83,6 +83,26 @@
             }
         }
 
+        private struct ConnectionInspection: Identifiable {
+            let id = UUID()
+            let connection: WebKitConnection
+            private let pageID: ObjectIdentifier
+            private let document: UUID
+
+            @MainActor init(page: WebKitPage) {
+                connection = page.connection
+                pageID = ObjectIdentifier(page)
+                document = page.documentRevision
+            }
+
+            @MainActor func isCurrent(_ page: WebKitPage?) -> Bool {
+                guard let page, ObjectIdentifier(page) == pageID, page.documentRevision == document else {
+                    return false
+                }
+                return connection.matchesOriginAndTrust(of: page.connection)
+            }
+        }
+
         private var activeDraft: SpaceEditorDraft? {
             guard case .editSpace(let id) = workspacePanel?.content, id == store.space.id else { return nil }
             return spaceDraft
@@ -113,13 +133,13 @@
             command != nil || library != nil || workspacePanel != nil || article != nil
                 || migrationPresented || store.dialog != nil || store.pendingWorkspaceChange != nil
                 || store.workspaceChangeNotice != nil
-                || store.error != nil || connectionDetails || exportingPage
+                || store.error != nil || connectionDetails != nil || exportingPage
                 || store.selectedPage?.mediaPermission != nil || store.auxiliary != nil || glancesPresented
         }
         private var canDismissTransferLibrary: Bool {
             (library == .downloads || library == .media) && scenePhase == .active
                 && !downloadKeyboardDismissalBlocked && !compactSidebar && command == nil
-                && workspacePanel == nil && article == nil && !migrationPresented && !connectionDetails
+                && workspacePanel == nil && article == nil && !migrationPresented && connectionDetails == nil
                 && !exportingPage
                 && store.error == nil && store.pendingWorkspaceChange == nil && store.workspaceChangeNotice == nil
                 && store.auxiliary == nil && !glancesPresented
@@ -156,6 +176,9 @@
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background { store.selectedPage?.answerMediaPermission(allowed: false) }
                 }
+                .onChange(of: connectionDetails?.isCurrent(store.selectedPage)) { _, current in
+                    if current == false { connectionDetails = nil }
+                }
                 .sheet(item: $workspacePanel) { panel in
                     workspacePanelView(panel)
                         .modifier(WorkspaceChangeAlert(store: store, enabled: workspacePanel != nil))
@@ -190,7 +213,7 @@
                 }
                 .background {
                     if !compactSidebar, command == nil, library == nil, workspacePanel == nil, article == nil,
-                        !migrationPresented, !connectionDetails, !exportingPage, store.auxiliary == nil,
+                        !migrationPresented, connectionDetails == nil, !exportingPage, store.auxiliary == nil,
                         !glancesPresented,
                         store.error == nil, store.pendingWorkspaceChange == nil, scenePhase == .active
                     {
@@ -320,9 +343,9 @@
                 .sheet(isPresented: Binding(get: { article != nil }, set: { if !$0 { article = nil } })) {
                     if let article { MobileReader(article: article) { self.article = nil } }
                 }
-                .sheet(isPresented: $connectionDetails) {
-                    if let page = store.selectedPage {
-                        MobileConnectionDetails(connection: page.connection) { connectionDetails = false }
+                .sheet(item: $connectionDetails) { inspection in
+                    MobileConnectionDetails(connection: inspection.connection) {
+                        if connectionDetails?.id == inspection.id { connectionDetails = nil }
                     }
                 }
                 .fileExporter(
@@ -606,7 +629,11 @@
                 ShareLink(item: NavigationInput.withoutCredentials(url))
             }
             Button("Connection", systemImage: "lock.shield") {
-                afterClosingSidebar { connectionDetails = true }
+                let inspection = ConnectionInspection(page: page)
+                afterClosingSidebar {
+                    guard inspection.isCurrent(store.selectedPage) else { return }
+                    connectionDetails = inspection
+                }
             }
             if !store.isPrivate,
                 let host = page.committedURL.flatMap({
