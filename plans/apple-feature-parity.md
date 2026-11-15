@@ -149,6 +149,18 @@ Three reviewers independently scored the same product using the full Mac invento
 
 The unsigned device and simulator builds and all 325 Swift tests passed. The exact signed Mac build passed all 95 tests on Chromium 158.0.8127.18 after staging its matching component libraries. The UI reviewer estimated the Magic Keyboard workstream at 6.8/10. Physical keyboard and trackpad, standard web-to-chrome focus traversal, Full Keyboard Access, Find Escape and spoken VoiceOver still need verification. Durable Back and Forward, credentials, extensions, multiple windows, broader media and Picture in Picture, and signed mobile handoff remain open. The Mac export still publishes its changes before a confirmed save. [Keyboard and workspace ledger](apple-workspace-acceptance.md) · [Mac regression runner](../tools/smoke.py)
 
+### Whole-app review of `576ad8b`
+
+Three reviewers independently assessed the same product against the Mac inventory. The review includes transactional Mac Space export and mobile tab drops, the saved profile and history of both Mac split panes, native iPhone and iPad edge controls, compact Space Name entry, and a compact pin drag at maximum text size. The standalone iPad multiwindow probe earned no shipped feature credit.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Total /10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.65 | 1.94 | 1.84 | 1.93 | 9.36 |
+| UI | 3.68 | 1.93 | 1.87 | 1.89 | 9.37 |
+| Verification | 3.75 | 1.97 | 1.93 | 1.85 | 9.50 |
+
+All 327 Swift tests, the unsigned mobile build and the simulator build passed. Earlier signed runs reached 83 checks before the second-origin media control missed its native click. The preceding product passed all 95 as a comparison. With the corrected readiness check in `c3243ac`, the signed candidate passed all 95 using Chromium 158.0.8127.18, including native approval on the first origin and denial on the second. A diagnostic run also passed. The cause of the earlier missed clicks is unconfirmed. The UI reviewer estimated Magic Keyboard at 6.9/10. Physical keyboard and trackpad, Full Keyboard Access, spoken focus, signed mobile handoff, product multiwindow, durable Back and Forward and other uncovered Mac workflows remain open. [Workspace and keyboard action ledger](apple-workspace-acceptance.md) · [Mac smoke runner](../tools/smoke.py)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
