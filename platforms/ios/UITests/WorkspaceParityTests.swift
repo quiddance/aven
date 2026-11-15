@@ -791,6 +791,194 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testWebsiteProfileAssignmentInTheCurrentProfileKeepsTheLivePage() throws {
+        var seed = Workspace()
+        seed.profiles[0].name = "Original Website Container"
+        let note = try transferTab("Website", stage: "write")
+        seed.spaces[0].tabs = [note]
+        seed.spaces[0].selectedTabID = note.id
+        let app = launch(seed)
+        let original = openLiveNote("Website", text: "Keep my website form", in: app)
+        chooseWebsiteProfile(seed.profiles[0].name, tab: "Website Note", in: app)
+        closeDrawer(app)
+        verifyLiveNote("Website", original: original, text: "Keep my website form", in: app)
+    }
+
+    @MainActor
+    func testWebsiteProfileAssignmentRequiresConsentAndCommitsBeforeReopening() throws {
+        var seed = Workspace()
+        let note = try transferTab("Website", stage: "write")
+        let target = AvenProfile(name: "Website Container")
+        seed.profiles.append(target)
+        seed.spaces[0].tabs = [note]
+        seed.spaces[0].selectedTabID = note.id
+        let app = launch(seed, failFirstSettingsSave: true)
+        let text = "Keep until assigning is saved"
+        let original = openLiveNote("Website", text: text, in: app)
+
+        func requestAssignment() -> XCUIElement {
+            chooseWebsiteProfile(target.name, tab: "Website Note", in: app)
+            let approval = app.alerts["Change Website Profile for “127.0.0.1”?"]
+            if !approval.waitForExistence(timeout: 5) {
+                closeDrawer(app)
+                let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                screenshot.name = "Page after picking a Website Profile without an alert"
+                screenshot.lifetime = .keepAlways
+                add(screenshot)
+                XCTFail("Expected consent before reopening an active website in another profile")
+            }
+            return approval
+        }
+
+        requestAssignment().buttons["Cancel"].tap()
+        closeDrawer(app)
+        verifyLiveNote("Website", original: original, text: text, in: app)
+
+        requestAssignment().buttons["Change Profile"].tap()
+        dismissWorkspaceSaveFailure(app)
+        closeDrawer(app)
+        verifyLiveNote("Website", original: original, text: text, in: app)
+
+        requestAssignment().buttons["Change Profile"].tap()
+        closeDrawer(app)
+        verifyReopenedInFreshProfile("Website", replacing: original, in: app)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Fresh profile"].waitForExistence(timeout: 30))
+    }
+
+    @MainActor
+    func testWebsiteProfileMenuCannotAssignTheHostOfAReplacementPage() throws {
+        try verifyStaleWebsiteProfileMenu(assigningCurrentProfile: false)
+    }
+
+    @MainActor
+    func testWebsiteProfileMenuCannotBindTheReplacementHostToItsCurrentProfile() throws {
+        try verifyStaleWebsiteProfileMenu(assigningCurrentProfile: true)
+    }
+
+    @MainActor
+    private func verifyStaleWebsiteProfileMenu(assigningCurrentProfile: Bool) throws {
+        let (app, target) = try launchWebsiteHostChange(assigningCurrentProfile: assigningCurrentProfile)
+        openWebsiteProfileMenu(tab: "Original website", in: app)
+        let choice = app.buttons[target.name]
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Second page"].waitForExistence(timeout: 26))
+        if choice.exists {
+            choice.tap()
+            let expired = app.alerts["Confirmation Expired"]
+            XCTAssertTrue(expired.waitForExistence(timeout: 5))
+            expired.buttons["OK"].tap()
+        } else if app.buttons["Website Profile"].exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.2)).tap()
+        }
+        XCTAssertFalse(app.alerts["Change Website Profile for “localhost”?"].exists)
+        closeDrawer(app)
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Back"].isEnabled, "The old menu must keep the replacement page in its live profile")
+    }
+
+    @MainActor
+    func testWebsiteProfileConfirmationExpiresAfterHostNavigation() throws {
+        let (app, target) = try launchWebsiteHostChange()
+        chooseWebsiteProfile(target.name, tab: "Original website", in: app)
+        let approval = app.alerts["Change Website Profile for “127.0.0.1”?"]
+        XCTAssertTrue(approval.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Second page"].waitForExistence(timeout: 30))
+        approval.buttons["Change Profile"].tap()
+        let expired = app.alerts["Confirmation Expired"]
+        XCTAssertTrue(expired.waitForExistence(timeout: 5))
+        expired.buttons["OK"].tap()
+        closeDrawer(app)
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Back"].isEnabled)
+        tap("Back", in: app)
+        XCTAssertTrue(app.webViews.buttons["Open another host shortly"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testWebsiteProfileReopeningRespectsAPausedPrivacyPolicy() throws {
+        var seed = Workspace()
+        let note = try transferTab("Blocking", stage: "write")
+        let target = AvenProfile(name: "Blocked Website Container")
+        seed.profiles.append(target)
+        seed.spaces[0].tabs = [note]
+        seed.spaces[0].selectedTabID = note.id
+        let app = launch(seed, failBlockingUpdate: true)
+        let text = "Keep during Privacy failure"
+        let original = openLiveNote("Blocking", text: text, in: app)
+        tap("Page Actions", in: app)
+        tap("browser-settings", in: app)
+        tap("settings-privacy", in: app)
+        let trackers = app.switches["settings-block-trackers"]
+        XCTAssertTrue(trackers.waitForExistence(timeout: 5))
+        let previous = trackers.value as? String
+        let offset: CGFloat
+        if #available(iOS 26, *) {
+            offset = 0.95
+        } else {
+            offset = trackers.frame.width > 100 ? 0.88 : 0.5
+        }
+        trackers.coordinate(withNormalizedOffset: CGVector(dx: offset, dy: 0.5)).tap()
+        XCTAssertTrue(waitUntil { (trackers.value as? String) != previous })
+        XCTAssertTrue(app.buttons["Retry Content Blocking"].waitForExistence(timeout: 12))
+        tap("Done", in: app)
+
+        chooseWebsiteProfile(target.name, tab: "Blocking Note", in: app)
+        let paused = app.alerts["Navigation Paused"]
+        XCTAssertTrue(paused.waitForExistence(timeout: 5))
+        paused.buttons["OK"].tap()
+        closeDrawer(app)
+        XCTAssertEqual(app.webViews.textFields["Live note"].value as? String, text)
+        XCTAssertEqual(livePageMarker(app).label, original)
+        XCTAssertTrue(app.webViews.staticTexts["Original cookie"].exists)
+        XCTAssertFalse(app.buttons["Back"].isEnabled)
+        tap("Retry Content Blocking", in: app)
+        XCTAssertTrue(app.buttons["Retry Content Blocking"].waitForNonExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["Back"].isEnabled)
+        XCTAssertEqual(livePageMarker(app).label, original)
+    }
+
+    @MainActor
+    private func launchWebsiteHostChange(assigningCurrentProfile: Bool = false) throws -> (XCUIApplication, AvenProfile)
+    {
+        var seed = Workspace()
+        let port = ProcessInfo.processInfo.environment["AVEN_UI_TEST_WEBSITE_FIXTURE_PORT"] ?? "8769"
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/website-profile-navigation.html"))
+        let note = AvenTab(url: url, title: "Original website")
+        let target: AvenProfile
+        if assigningCurrentProfile {
+            seed.profiles[0].name = "Stale Website Current Container"
+            target = seed.profiles[0]
+        } else {
+            target = AvenProfile(name: "Stale Website Container")
+            seed.profiles.append(target)
+        }
+        seed.spaces[0].tabs = [note]
+        seed.spaces[0].selectedTabID = note.id
+        let app = launch(seed)
+        let schedule = app.webViews.buttons["Open another host shortly"]
+        XCTAssertTrue(schedule.waitForExistence(timeout: 30))
+        schedule.tap()
+        return (app, target)
+    }
+
+    @MainActor
+    private func chooseWebsiteProfile(_ profile: String, tab title: String, in app: XCUIApplication) {
+        openWebsiteProfileMenu(tab: title, in: app)
+        tap(profile, in: app)
+    }
+
+    @MainActor
+    private func openWebsiteProfileMenu(tab title: String, in app: XCUIApplication) {
+        showSidebar(app)
+        let tab = app.buttons[title].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 5))
+        tab.press(forDuration: 0.9)
+        tap("Website Profile", in: app)
+    }
+
+    @MainActor
     private func dismissWorkspaceSaveFailure(_ app: XCUIApplication) {
         let failure = app.alerts["Couldn’t Save Workspace Changes"]
         XCTAssertTrue(failure.waitForExistence(timeout: 8))
@@ -1586,11 +1774,14 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
-    private func launch(_ seed: Workspace? = nil, failFirstSettingsSave: Bool = false) -> XCUIApplication {
+    private func launch(
+        _ seed: Workspace? = nil, failFirstSettingsSave: Bool = false, failBlockingUpdate: Bool = false
+    ) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
         if failFirstSettingsSave { app.launchEnvironment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] = "once" }
+        if failBlockingUpdate { app.launchEnvironment["AVEN_UI_TEST_FAIL_BLOCKING"] = "update" }
         if let seed, let encoded = try? JSONEncoder().encode(seed) {
             app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = encoded.base64EncodedString()
         }

@@ -468,12 +468,14 @@
                         }
                     }
                 }
-                if tab.assignableWebsiteHost != nil {
+                if let host = tab.assignableWebsiteHost {
                     Menu("Website Profile", systemImage: "person.crop.circle") {
-                        ForEach(store.workspace.profiles) { profile in
-                            Button(profile.name) { store.assignWebsite(tab.id, to: profile.id) }
+                        Section(host) {
+                            ForEach(store.workspace.profiles) { profile in
+                                Button(profile.name) { store.assignWebsite(tab.id, host: host, to: profile.id) }
+                            }
                         }
-                    }
+                    }.id(host)
                 }
             }
             reorderActions(tab)

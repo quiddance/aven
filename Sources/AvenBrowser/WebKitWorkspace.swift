@@ -984,11 +984,73 @@
             save()
         }
 
-        func assignWebsite(_ id: UUID, to profile: UUID) {
-            guard let tab = tab(id), let host = WebsiteProfile.host(of: tab.url),
-                workspace.setWebsiteProfile(profile, for: host, isPrivate: isPrivate)
-            else { return }
-            navigate(id, to: tab.url)
+        func assignWebsite(_ id: UUID, host: String, to profile: UUID) {
+            guard !isPrivate else { return }
+            guard let url = websiteAssignmentURL(id, host: host), let sourceProfile = workspace.profile(forTab: id),
+                let target = workspace.profiles.first(where: { $0.id == profile })
+            else {
+                expireWorkspaceConfirmation()
+                return
+            }
+            let page = pages[id]
+            let document = page.map(OpenDocument.init)
+            let rule = workspace.websiteProfiles?[host]
+            let changingProfile = (page?.profile ?? sourceProfile) != profile
+            let reopening = changingProfile && document != nil
+            guard !reopening || allowWebsiteProfileReopen() else { return }
+
+            let apply = { [weak self] in
+                guard let self else { return }
+                guard !isPrivate, websiteAssignmentURL(id, host: host) == url,
+                    workspace.profile(forTab: id) == sourceProfile, workspace.websiteProfiles?[host] == rule,
+                    pages[id].map(OpenDocument.init) == document, let position = workspace.tabLocation(id)
+                else {
+                    expireWorkspaceConfirmation()
+                    return
+                }
+                guard !reopening || allowWebsiteProfileReopen() else { return }
+                var updated = workspace
+                guard updated.setWebsiteProfile(profile, for: host, isPrivate: false) else {
+                    expireWorkspaceConfirmation()
+                    return
+                }
+                if changingProfile {
+                    guard
+                        updated.replaceNavigationTab(id, url: url, profile: profile, webLink: false, visitedAt: Date())
+                            != nil
+                    else { return }
+                    _ = commitWorkspaceChange(updated, retiring: [id])
+                } else {
+                    updated.spaces[position.space].tabs[position.tab].profileID = profile
+                    _ = commitWorkspaceChange(updated, retiring: [])
+                }
+            }
+
+            if reopening {
+                pendingWorkspaceChange = WorkspaceConfirmation(
+                    title: "Change Website Profile for “\(host)”?",
+                    message:
+                        "This tab will reopen in \(target.name) with that profile’s website data. Unsaved changes may be lost.",
+                    action: "Change Profile", apply: apply)
+            } else {
+                apply()
+            }
+        }
+
+        private func websiteAssignmentURL(_ id: UUID, host: String) -> URL? {
+            guard let tab = tab(id), tab.assignableWebsiteHost == host else { return nil }
+            let url = pages[id]?.view.url ?? tab.url
+            return WebsiteProfile.host(of: url) == host ? url : nil
+        }
+
+        private func allowWebsiteProfileReopen() -> Bool {
+            guard allowsNetworkNavigation else {
+                workspaceChangeNotice = (
+                    "Navigation Paused", "Resolve content blocking before reopening this website in another profile."
+                )
+                return false
+            }
+            return true
         }
 
         func close(_ id: UUID) {
@@ -1464,7 +1526,7 @@
             pages[id]?.openTab = nil
             pages[id]?.route = nil
             pages[id]?.dialog = nil
-            dismissDialog()
+            if pages[id] != nil { dismissDialog() }
             pages[id] = nil
             driver.closePage(id)
         }
