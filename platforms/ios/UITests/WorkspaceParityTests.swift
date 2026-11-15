@@ -1089,6 +1089,67 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testPrivateDrawerOnlyOffersSessionLocalTabPlacement() throws {
+        var seed = Workspace()
+        let regular = try transferTab("Regular", stage: "start")
+        seed.spaces[0].tabs = [regular]
+        seed.spaces[0].selectedTabID = regular.id
+        seed.spaces.append(AvenSpace(name: "Studio", profileID: seed.profiles[0].id))
+        let app = launch(seed)
+        XCTAssertTrue(app.webViews.staticTexts["Regular Start"].waitForExistence(timeout: 30))
+        showSidebar(app)
+        let close = app.buttons["Close Sidebar"]
+        guard close.exists else { throw XCTSkip("A compact sidebar is required") }
+        let pinHint = app.staticTexts["Drag tabs here to pin"]
+        XCTAssertTrue(pinHint.isHittable)
+        XCTAssertTrue(app.buttons["Space Settings"].isHittable)
+        XCTAssertTrue(app.buttons["Spaces"].isHittable)
+        closeDrawer(app)
+
+        tap("Page Actions", in: app)
+        tap("Private Browsing", in: app)
+        open("first.html", app: app)
+        tap("Page Actions", in: app)
+        open("second.html", app: app, from: app.buttons["page-actions-new-tab"])
+        tap("Sidebar", in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        let first = app.buttons["First page"]
+        let second = app.buttons["Second page"]
+        XCTAssertTrue(first.isHittable)
+        XCTAssertTrue(second.isSelected)
+        for title in ["Spaces", "Space Settings", "Space Personal", "Space Studio", "Regular Start"] {
+            XCTAssertFalse(app.buttons[title].exists, "Private drawer exposed \(title)")
+        }
+
+        XCTAssertLessThan(first.frame.midY, second.frame.midY)
+        second.press(forDuration: 0.9)
+        let earlier = app.buttons["Move Up"]
+        XCTAssertTrue(earlier.waitForExistence(timeout: 5))
+        for title in ["Pin Tab", "Add to Essentials", "Move to Folder", "Move to Space", "Website Profile"] {
+            XCTAssertFalse(app.buttons[title].exists, "Private tab menu exposed \(title)")
+        }
+        earlier.tap()
+        XCTAssertTrue(waitUntil { second.frame.midY < first.frame.midY })
+        XCTAssertTrue(second.isSelected)
+        let privateDrawer = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        privateDrawer.name = "Private compact drawer after session-local reorder"
+        privateDrawer.lifetime = .keepAlways
+        add(privateDrawer)
+        XCTAssertFalse(pinHint.exists, "Private Browsing offers a pin destination that cannot accept the tab")
+        closeDrawer(app)
+        XCTAssertTrue(app.webViews.staticTexts["Second page"].waitForExistence(timeout: 5))
+
+        tap("Page Actions", in: app)
+        tap("Exit Private Browsing", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Regular Start"].waitForExistence(timeout: 8))
+        showSidebar(app)
+        XCTAssertTrue(app.buttons["Regular Start"].isSelected)
+        XCTAssertFalse(first.exists)
+        XCTAssertFalse(second.exists)
+        XCTAssertTrue(pinHint.isHittable)
+    }
+
+    @MainActor
     func testDeletingSpaceRemovesItsIncomingRoutesAndPreservesRemainingSpaces() throws {
         var seed = Workspace()
         let workProfile = AvenProfile(name: "Work Container")

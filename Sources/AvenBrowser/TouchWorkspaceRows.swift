@@ -26,8 +26,10 @@
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 5) {
-                        if !store.isPrivate { essentialsGrid }
-                        if !space.pinsCollapsed || manager { pinnedRows.transition(.opacity) }
+                        if !store.isPrivate {
+                            essentialsGrid
+                            if !space.pinsCollapsed || manager { pinnedRows.transition(.opacity) }
+                        }
                         if !manager {
                             divider
                             Button {
