@@ -35,7 +35,7 @@
         @Published var error: String?
         @Published var dialog: WebKitDialog?
         @Published var pendingWorkspaceChange: WorkspaceConfirmation?
-        @Published var workspaceChangeMessage: String?
+        @Published var workspaceChangeNotice: (title: String, message: String)?
         @Published var auxiliary: MobileAuxiliarySession?
         @Published var auxiliaryPromotion: MobileAuxiliaryPromotion?
         @Published private(set) var auxiliaryCloseRequest: AuxiliaryCloseRequest?
@@ -60,6 +60,8 @@
         private var activeContentRules: [WKContentRuleList] = []
         private var tabsRestoringAfterBlocking: Set<UUID> = []
         #if DEBUG
+            private var failNextSettingsSave =
+                ProcessInfo.processInfo.environment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] == "once"
             private var failContentBlocking =
                 ProcessInfo.processInfo.environment["AVEN_UI_TEST_WORKSPACE"]
                     .flatMap(UUID.init(uuidString:)) == nil
@@ -179,13 +181,9 @@
                     expireWorkspaceConfirmation()
                     return
                 }
-                for (previous, _) in updated.changeSpaceProfile(at: index, to: profile) {
-                    updated.tabNavigation?.removeValue(forKey: previous)
-                    retire(previous)
-                }
-                workspace = updated
-                prepareVisiblePages()
-                save()
+                let replaced = updated.changeSpaceProfile(at: index, to: profile).map(\.0)
+                for id in replaced { updated.tabNavigation?.removeValue(forKey: id) }
+                _ = commitWorkspaceChange(updated, retiring: replaced)
             }
             if documents.isEmpty {
                 apply()
@@ -217,14 +215,9 @@
                     return
                 }
                 var updated = workspace
-                for id in ids {
-                    updated.tabNavigation?.removeValue(forKey: id)
-                    retire(id)
-                }
+                for id in ids { updated.tabNavigation?.removeValue(forKey: id) }
                 updated.deleteSpace(at: index)
-                workspace = updated
-                prepareVisiblePages()
-                save()
+                _ = commitWorkspaceChange(updated, retiring: ids)
             }
         }
 
@@ -255,8 +248,10 @@
         }
 
         private func expireWorkspaceConfirmation() {
-            workspaceChangeMessage =
+            workspaceChangeNotice = (
+                "Confirmation Expired",
                 "The tabs or destination changed while confirmation was open. Review them and try again."
+            )
         }
 
         var pageState: MenuPageState {
@@ -470,22 +465,37 @@
             try? saveSettings(updated)
         }
 
-        private func saveSettings(_ updated: Workspace) throws {
+        private func saveSettings(_ updated: Workspace, retiring ids: [UUID] = []) throws {
             guard !isPrivate, canSave else { throw SettingsError.unavailable }
             #if DEBUG
                 let environment = ProcessInfo.processInfo.environment
                 if environment["AVEN_UI_TEST_WORKSPACE"].flatMap(UUID.init(uuidString:)) != nil,
-                    environment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] == "1"
+                    environment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] == "1" || failNextSettingsSave
                 {
+                    failNextSettingsSave = false
                     throw SettingsError.saveFailed
                 }
             #endif
             do {
                 try updated.save(to: stateURL, includeSessionHistory: false)
+                for id in ids { retire(id) }
                 workspace = updated
             } catch {
                 throw SettingsError.saveFailed
             }
+        }
+
+        private func commitWorkspaceChange(_ updated: Workspace, retiring ids: [UUID]) -> Bool {
+            do {
+                try saveSettings(updated, retiring: ids)
+            } catch {
+                workspaceChangeNotice = (
+                    "Couldn’t Save Workspace Changes", "Your tabs and Spaces are still in place. Try again."
+                )
+                return false
+            }
+            prepareVisiblePages()
+            return true
         }
 
         func commandProviders(editingCurrent: Bool) -> [SearchProvider] {
@@ -1047,12 +1057,13 @@
                         to: workspace, replacementID: plan.replacesIdentity ? UUID() : id, hasLivePage: page != nil)
                 else { return }
                 if plan.replacesIdentity {
-                    retire(id)
                     updated.tabNavigation?.removeValue(forKey: id)
+                    _ = commitWorkspaceChange(updated, retiring: [id])
+                } else {
+                    workspace = updated
+                    prepareVisiblePages()
+                    save()
                 }
-                workspace = updated
-                prepareVisiblePages()
-                save()
             case .needsUnload(let source):
                 guard let page, let tab = tab(id),
                     let originalPlacement = WorkspacePlacement.source(of: id, in: workspace),
@@ -1160,14 +1171,8 @@
                 else { return false }
                 updated = next
             }
-            if grouping.replacesIdentity {
-                retire(moving)
-                updated.tabNavigation?.removeValue(forKey: moving)
-            }
-            workspace = updated
-            prepareVisiblePages()
-            save()
-            return true
+            if grouping.replacesIdentity { updated.tabNavigation?.removeValue(forKey: moving) }
+            return commitWorkspaceChange(updated, retiring: grouping.replacesIdentity ? [moving] : [])
         }
 
         func toggleFolder(_ id: UUID, in spaceID: UUID) {

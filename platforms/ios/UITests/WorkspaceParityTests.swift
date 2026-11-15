@@ -654,6 +654,142 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testCrossProfileMoveSaveFailureKeepsLivePageAndRetryUsesTargetProfile() throws {
+        var seed = Workspace()
+        let moving = try transferTab("Moving", stage: "write")
+        let source = try transferTab("Source", stage: "note")
+        seed.spaces[0].tabs = [source, moving]
+        seed.spaces[0].selectedTabID = moving.id
+        let profile = AvenProfile(name: "Studio")
+        seed.profiles.append(profile)
+        seed.spaces.append(AvenSpace(name: "Studio", profileID: profile.id))
+        let app = launch(seed, failFirstSettingsSave: true)
+        let text = "Keep this layout and draft"
+        let document = openLiveNote("Moving", text: text, in: app)
+
+        func approveMove() {
+            showSidebar(app)
+            app.buttons["Moving Note"].press(forDuration: 0.9)
+            tap("Move to Space", in: app)
+            tap("Studio", in: app)
+            let approve = app.alerts.firstMatch.buttons["Move Tab"]
+            XCTAssertTrue(approve.waitForExistence(timeout: 8))
+            approve.tap()
+        }
+
+        approveMove()
+        dismissWorkspaceSaveFailure(app)
+        XCTAssertTrue(app.buttons["Space Personal"].isSelected)
+        XCTAssertTrue(app.buttons["Moving Note"].isSelected)
+        XCTAssertTrue(app.buttons["Source Start"].exists)
+        closeDrawer(app)
+        verifyLiveNote("Moving", original: document, text: text, in: app)
+
+        approveMove()
+        XCTAssertTrue(waitUntil { app.buttons["Space Studio"].isSelected })
+        let moved = app.buttons.matching(identifier: "Moving Note")
+        XCTAssertTrue(waitUntil { moved.count == 1 && moved.firstMatch.isSelected })
+        closeDrawer(app)
+        verifyReopenedInFreshProfile("Moving", replacing: document, in: app)
+        showSidebar(app)
+        tap("Space Personal", in: app)
+        XCTAssertTrue(moved.firstMatch.waitForNonExistence(timeout: 5))
+        closeDrawer(app)
+        XCTAssertTrue(app.webViews.staticTexts["Source Note"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.webViews.staticTexts["Original cookie"].exists)
+    }
+
+    @MainActor
+    func testCrossProfileGroupingSaveFailureKeepsBothTabsAndRetryCreatesFolder() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires both manager columns") }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        var seed = Workspace()
+        let moving = try transferTab("Grouping", stage: "write")
+        seed.spaces[0].tabs = [moving]
+        seed.spaces[0].selectedTabID = moving.id
+        let profile = AvenProfile(name: "Studio")
+        var destination = AvenSpace(name: "Studio", profileID: profile.id)
+        var pin = try transferTab("Target", stage: "start")
+        pin.pinned = true
+        pin.customTitle = "Destination pin"
+        destination.tabs = [pin]
+        seed.profiles.append(profile)
+        seed.spaces.append(destination)
+        let app = launch(seed, failFirstSettingsSave: true)
+        let text = "Keep this note until grouping saves"
+        let document = openLiveNote("Grouping", text: text, in: app)
+        let personal = app.otherElements["Personal Space"]
+        let studio = app.otherElements["Studio Space"]
+        let grip = personal.images["Drag Grouping Note"]
+        let destinationPin = studio.buttons["Destination pin"]
+        let folder = studio.buttons["Folder Reading"]
+
+        func openManager() {
+            showSidebar(app)
+            tap("Spaces", in: app)
+            tap("Manage Spaces", in: app)
+        }
+
+        func approveGrouping() {
+            XCTAssertTrue(grip.waitForExistence(timeout: 8))
+            XCTAssertTrue(grip.isHittable)
+            XCTAssertTrue(destinationPin.isHittable)
+            grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.8,
+                thenDragTo: destinationPin.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)),
+                withVelocity: .slow, thenHoldForDuration: 0.5)
+            enterName("Reading", accept: "Create", app: app)
+            let approve = app.alerts.firstMatch.buttons["Move Tab and Create Folder"]
+            XCTAssertTrue(approve.waitForExistence(timeout: 8))
+            approve.tap()
+        }
+
+        openManager()
+        approveGrouping()
+        dismissWorkspaceSaveFailure(app)
+        XCTAssertTrue(app.textFields["workspace-name"].isHittable)
+        tap("Cancel", in: app)
+        XCTAssertTrue(grip.isHittable)
+        XCTAssertTrue(destinationPin.isHittable)
+        XCTAssertFalse(folder.exists)
+        tap("Done", in: app)
+        XCTAssertTrue(app.buttons["Grouping Note"].isSelected)
+        verifyLiveNote("Grouping", original: document, text: text, in: app)
+
+        openManager()
+        approveGrouping()
+        XCTAssertTrue(folder.waitForExistence(timeout: 8))
+        XCTAssertTrue(destinationPin.isHittable)
+        XCTAssertFalse(grip.exists)
+        let moved = studio.buttons["Grouping Note"]
+        XCTAssertTrue(moved.isHittable)
+        moved.tap()
+        verifyReopenedInFreshProfile("Grouping", replacing: document, in: app)
+        XCTAssertTrue(app.buttons["Space Studio"].isSelected)
+    }
+
+    @MainActor
+    private func dismissWorkspaceSaveFailure(_ app: XCUIApplication) {
+        let failure = app.alerts["Couldn’t Save Workspace Changes"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 8))
+        XCTAssertTrue(failure.staticTexts["Your tabs and Spaces are still in place. Try again."].exists)
+        failure.buttons["OK"].tap()
+    }
+
+    @MainActor
+    private func verifyReopenedInFreshProfile(_ role: String, replacing document: String, in app: XCUIApplication) {
+        XCTAssertTrue(app.webViews.staticTexts["\(role) Note"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.webViews.staticTexts["Fresh profile"].exists)
+        XCTAssertNotEqual(livePageMarker(app).label, document)
+        let note = app.webViews.textFields["Live note"]
+        XCTAssertTrue(note.isHittable)
+        XCTAssertTrue((note.value as? String ?? "").isEmpty)
+        XCTAssertFalse(app.buttons["Back"].isEnabled)
+        XCTAssertFalse(app.buttons["Forward"].isEnabled)
+    }
+
+    @MainActor
     func testCrossProfileMoveRequiresConsentAndKeepsCookieStoresSeparate() throws {
         let app = launch()
         showSidebar(app)
@@ -1271,10 +1407,11 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
-    private func launch(_ seed: Workspace? = nil) -> XCUIApplication {
+    private func launch(_ seed: Workspace? = nil, failFirstSettingsSave: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["AVEN_UI_TEST_WORKSPACE"] = UUID().uuidString
+        if failFirstSettingsSave { app.launchEnvironment["AVEN_UI_TEST_FAIL_SETTINGS_SAVE"] = "once" }
         if let seed, let encoded = try? JSONEncoder().encode(seed) {
             app.launchEnvironment["AVEN_UI_TEST_WORKSPACE_SEED"] = encoded.base64EncodedString()
         }

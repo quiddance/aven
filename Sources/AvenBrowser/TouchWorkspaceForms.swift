@@ -155,9 +155,9 @@
 
         func body(content: Content) -> some View {
             let change = enabled ? store.pendingWorkspaceChange : nil
-            let notice = enabled ? store.workspaceChangeMessage : nil
+            let notice = enabled ? store.workspaceChangeNotice : nil
             content.alert(
-                change?.title ?? "Confirmation Expired",
+                change?.title ?? notice?.title ?? "",
                 isPresented: Binding(
                     get: { change != nil || notice != nil },
                     set: { presented in
@@ -165,7 +165,7 @@
                         if let change, store.pendingWorkspaceChange?.id == change.id {
                             store.pendingWorkspaceChange = nil
                         }
-                        if notice != nil { store.workspaceChangeMessage = nil }
+                        if notice != nil { store.workspaceChangeNotice = nil }
                     })
             ) {
                 if let change {
@@ -175,10 +175,10 @@
                         change.apply()
                     }
                 } else {
-                    Button("OK") { store.workspaceChangeMessage = nil }
+                    Button("OK") { store.workspaceChangeNotice = nil }
                 }
             } message: {
-                if let message = change?.message ?? notice { Text(message) }
+                if let message = change?.message ?? notice?.message { Text(message) }
             }
         }
     }

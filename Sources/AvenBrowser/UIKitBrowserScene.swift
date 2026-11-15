@@ -110,7 +110,7 @@
         private var showsBrowserPanel: Bool {
             command != nil || library != nil || workspacePanel != nil || article != nil
                 || migrationPresented || store.dialog != nil || store.pendingWorkspaceChange != nil
-                || store.workspaceChangeMessage != nil
+                || store.workspaceChangeNotice != nil
                 || store.error != nil || connectionDetails || exportingPage
                 || store.selectedPage?.mediaPermission != nil || store.auxiliary != nil || glancesPresented
         }
