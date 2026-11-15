@@ -147,6 +147,8 @@ On iPadOS 26.5 with a real 375 × 615-point window and Accessibility XXXL, the o
 
 An exact `13bd6ce` narrow iPadOS 26.5 diagnostic at standard text size enabled native Reduce Transparency while the Lagoon editor was open. The opaque drawer stayed readable and the selected Lagoon page, document identifier and typed note survived. Settings verified the original value after teardown. A separate maximum-text Grain attempt touched the visible 100% thumb and resized the window instead of changing the value. The slider sat beside the system resize corner at the bottom of the scroll view. Maximum-text Settings attempts stopped before changing transparency and verified the text size returned to Large. [Space appearance cases](../platforms/ios/UITests/SpaceAppearanceUITests.swift)
 
+With the `d3bbc63` clearance fix, the narrow iPad kept its 375 × 615 window while a real drag changed Grain from 100% to 39%. Saving and reopening preserved 39%, selection, the live Saffron document and its form. The original text size returned to Large. A separate scratch sequence enabled native Reduce Transparency before raising text to Accessibility XXXL. UIKit reported it enabled throughout the same passing Grain and live-page workflow. Native Settings then verified Reduce Transparency Off and the shell verified text size Large. A durable compact-iPad opacity change through relaunch still needs evidence. [Grain regression](../platforms/ios/UITests/SpaceAppearanceUITests.swift)
+
 ### Next individual workspace and keyboard checks
 
 Each row remains open for the listed device or input. Use a fixture with distinct page identity and live input when a check moves, hides or replaces a page.
