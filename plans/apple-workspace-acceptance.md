@@ -19,7 +19,7 @@ Simulators are identified by their guest iOS or iPadOS version. Forwarded keys, 
 | W3.1 | Automatic previews follow system appearance. Fixed Light or Dark stays fixed. The other Space and live page remain intact. | Pending | Pass 26 | Pass 17 and 26 | Pending | Native system appearance and live form receipts |
 | W3.2 | Default, solid and gradient choices update the visible browser surface. An opaque system fallback preserves readable controls and page selection. | Pending | Pending | Pass 26 | Pending | Light and dark Space material case |
 | W3.3 | Real drags move the gradient handles under their two- and three-color rules. Opacity and grain preview and reopen with the saved Space. | Pending | Pass 26 | Pending | Pass 26 for all gradient handles and persisted theme. Pending persisted slider changes. | Compact theme gesture and relaunch cases |
-| W3.4 | The editor remains usable with maximum text size and Reduce Transparency. | Pending | Pending | Pending | Pass 26 for maximum text size. Pending Reduce Transparency in the same narrow editor. | Exact narrow-iPad theme and full-width Grain cases |
+| W3.4 | The editor remains usable with maximum text size and Reduce Transparency. | Pending | Pending | Pending | Pass 26 for maximum-text gradient controls, and for native Reduce Transparency at standard text. Pending the combined settings. | Exact narrow-iPad theme and native Settings cases |
 | W4.1 | Drop a tab on the empty Essentials target, select the tile, then demote it to a pin. | Pending | Pass 26 | Pass 26 | Pass 26 | Workspace Essentials placement cases |
 | W4.2 | The full grid rejects a thirteenth tab with an explanation. Existing tiles reorder and keep exact order across relaunch. | Pending | Pass 26 | Pass 17 and 26 | Pass 26 | Essentials capacity and ordering cases |
 | W4.3 | Each tile exposes a name and selection. VoiceOver reorder refreshes actions and retains a usable focus target. | Pending | Pending | Pending | Pending | Native iPad XCTest proved names and selected traits. Spoken focus and action refresh stay open |
@@ -58,9 +58,10 @@ The Mac defaults and supported mobile bindings are described in [Aven keyboard s
 | ID | Observable result | Docked iPad | Compact iPad | Physical iPad |
 | --- | --- | --- | --- | --- |
 | K1.1 | Forward Command-T from a live page. Escape dismisses the editor and the next typed key reaches the prior field. | Pass 17 | Pending | Pending |
-| K1.2 | Command-L opens the selected page’s address in expanded or collapsed chrome. Command-W closes only the intended tab. | Pending. Host intercepted both in earlier attempts. | Pending | Pending |
+| K1.2 | Command-L opens the selected page’s address in expanded or collapsed chrome and the editor accepts typing without a touch. | Pass 26 for the docked address through an app-targeted simulator key. On 17 the editor opened in one run, with typing still pending. | Pending | Pending |
 | K1.3 | Shift-Command-T restores the last eligible tab and its eligible same-session Forward history. | Pass 26 | Pending | Pending |
 | K1.4 | Command-F opens Find. Command-G and Shift-Command-G open it or cycle matches in their respective directions. | Pass 26 | Pending | Pending |
+| K1.5 | Command-W closes only the intended tab. | Pending. Host intercepted earlier attempts. | Pending | Pending |
 | K2.1 | Back, Forward and Reload address the selected pane. Stop applies only while loading. | Pass 26 for Back, Forward and Reload. Pending Stop. | Pending | Pending |
 | K2.2 | Sidebar toggle, numbered tab and Space selection, and cycling work with the expected wrap and private eligibility. | Pass 26 for bracket cycling, last tab and two Space chords. Pending Sidebar and direct tab 1–8. | Pending | Pending |
 | K2.3 | Recent tabs advance and reverse. Return activates the highlighted tab. Escape returns input to the original field. | Pass 17 keys and 26 menu | Pending | Pending |
@@ -68,7 +69,7 @@ The Mac defaults and supported mobile bindings are described in [Aven keyboard s
 | K2.5 | Add Split opens the editor. Unsplit detaches only a selected pane, keeps it live and selects the first remaining pane. | Pass 17 keys and 26 menu | Pending | Pending |
 | K2.6 | Zoom changes only the selected pane. Downloads opens through its shortcut. | Pass 26 | Pending | Pending |
 | K3.1 | Tab, Shift-Tab, native selection, undo and composition stay available in live HTML controls. | Pass 26. Pass 17 for Tab and Shift-Tab. | Pending | Pending |
-| K3.2 | Normal keyboard focus can leave a page and reach an eligible browser control without touch. | Fail for the tested Tab path on 26. No browser control gained focus. | Pending | Pending |
+| K3.2 | Normal keyboard focus can leave a page and reach an eligible browser control without touch. | Fail for the tested Tab path on 26. A temporary native target received keys from another native field. No target received a key after the page’s last field. | Pending | Pending |
 | K3.3 | Full Keyboard Access navigates and activates toolbar, sidebar and sheet controls with visible focus. | Pending. Blue web ring observed without a confirmed key-delivery control. | Pending | Pending |
 | K4.1 | Escape closes native Find and the next key reaches the previous live web field. | Fail 17 and 26. The original field remains unfocused. | Pending | Pending |
 | K4.2 | Escape closes an idle Downloads sheet and resumes same-field typing. Search and Quick Look keep their own keys. | Pass 17 for idle return and search. Pass 26 for Quick Look precedence. | Pending | Pending |
