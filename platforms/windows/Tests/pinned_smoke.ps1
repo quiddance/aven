@@ -96,6 +96,19 @@ class ReportingFixture(fixture.Fixture):
         else:
             super().do_GET()
 
+    def respond(self, page):
+        if self.path == "/work":
+            page = page.replace("</script>", """
+for (const type of ['pointerdown', 'pointerup', 'click']) {
+  save.addEventListener(type, event => {
+    const mouse = event.isTrusted && event.pointerType === 'mouse' &&
+      event.button === 0 && event.target === save && (type !== 'click' || event.detail === 1);
+    record('save-' + type, mouse ? 'trusted-mouse' : 'other');
+  });
+}
+</script>""", 1)
+        super().respond(page)
+
 root = Path(sys.argv[2])
 with ExitStack() as stack:
     server = stack.enter_context(fixture.ThreadingHTTPServer(("127.0.0.1", 0), ReportingFixture))
@@ -114,10 +127,11 @@ with ExitStack() as stack:
     server.serve_forever()
 '@ | Set-Content -LiteralPath $fixtureHost -Encoding ASCII
 
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
-    Add-Type @'
+    Add-Type -AssemblyName @('UIAutomationClient', 'UIAutomationTypes', 'System.Windows.Forms', 'System.Drawing')
+    Add-Type -ReferencedAssemblies @('System.dll', 'System.Drawing.dll') -TypeDefinition @'
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class AvenPinnedInput {
@@ -135,6 +149,11 @@ public static class AvenPinnedInput {
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, NativeInput[] inputs, int size);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPhysicalPoint(Point point);
+    [DllImport("user32.dll")] private static extern bool SetPhysicalCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern bool GetPhysicalCursorPos(out Point point);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr window, EnumWindow callback, IntPtr value);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
@@ -238,6 +257,60 @@ public static class AvenPinnedInput {
             return true;
         }, IntPtr.Zero);
         return children.ToArray();
+    }
+    public static IntPtr PageHit(IntPtr owner, int pid, int x, int y) {
+        if (GetForegroundWindow() != owner || Owner(owner) != pid || !IsWindowEnabled(owner))
+            return IntPtr.Zero;
+        IntPtr target = WindowFromPhysicalPoint(new Point(x, y));
+        IntPtr child = DirectChild(owner, target);
+        return child != IntPtr.Zero && Owner(target) == pid && Owner(child) == pid &&
+            ClassName(child).StartsWith("Chrome_", StringComparison.Ordinal) ? child : IntPtr.Zero;
+    }
+    public static Bitmap CapturePage(IntPtr owner, int pid, IntPtr viewport, Rectangle area) {
+        if (viewport == IntPtr.Zero) throw new InvalidOperationException("An owned Chromium viewport is required.");
+        var points = new[] { new Point(area.Left, area.Top), new Point(area.Right - 1, area.Top),
+            new Point(area.Left, area.Bottom - 1), new Point(area.Right - 1, area.Bottom - 1),
+            new Point(area.Left + area.Width / 2, area.Top + area.Height / 2) };
+        IntPtr savedDpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        if (savedDpi == IntPtr.Zero) throw new InvalidOperationException("Cannot use physical capture coordinates.");
+        Bitmap image = null;
+        try {
+            foreach (var point in points)
+                if (PageHit(owner, pid, point.X, point.Y) != viewport)
+                    throw new InvalidOperationException("The capture is outside the owned Chromium viewport.");
+            image = new Bitmap(area.Width, area.Height);
+            using (var graphics = Graphics.FromImage(image))
+                graphics.CopyFromScreen(area.Location, Point.Empty, area.Size);
+            foreach (var point in points)
+                if (PageHit(owner, pid, point.X, point.Y) != viewport)
+                    throw new InvalidOperationException("Chromium lost ownership during capture.");
+            return image;
+        } catch {
+            if (image != null) image.Dispose();
+            throw;
+        } finally { SetThreadDpiAwarenessContext(savedDpi); }
+    }
+    private static NativeInput Mouse(uint flags) {
+        return new NativeInput { Type = 0, Data = new InputData { Mouse = new MouseInput { Flags = flags } } };
+    }
+    public static void ClickPage(IntPtr owner, int pid, IntPtr viewport, int x, int y) {
+        foreach (int key in new int[] { 1, 2, 4, 0x10, 0x11, 0x12, 0x5B, 0x5C }) {
+            if ((GetAsyncKeyState(key) & 0x8000) != 0)
+                throw new InvalidOperationException("A mouse button or modifier is already held.");
+        }
+        Point cursor;
+        if (viewport == IntPtr.Zero || PageHit(owner, pid, x, y) != viewport || !SetPhysicalCursorPos(x, y) ||
+            !GetPhysicalCursorPos(out cursor) || cursor.X != x || cursor.Y != y ||
+            PageHit(owner, pid, x, y) != viewport)
+            throw new InvalidOperationException("The exact Chromium page lost the pointer target before input.");
+        var events = new[] { Mouse(2), Mouse(4) };
+        int size = Marshal.SizeOf(typeof(NativeInput));
+        uint sent = SendInput((uint)events.Length, events, size);
+        if (sent != events.Length) {
+            int error = Marshal.GetLastWin32Error();
+            if (sent == 1) SendInput(1, new[] { Mouse(4) }, size);
+            throw new InvalidOperationException("Incomplete native mouse input: " + sent + " events, error " + error);
+        }
     }
 }
 '@
@@ -546,6 +619,94 @@ public static class AvenPinnedInput {
         Invoke-RestMethod -UseBasicParsing -Uri ($script:seed.origin + '/smoke-results') -TimeoutSec 2
     }
 
+    function Work-PointerEvents($State) {
+        $State.events | Where-Object { $_ -cmatch '^/event/save-(pointerdown|pointerup|click)/work/' }
+    }
+
+    function Verify-WorkPointer {
+        $before = Fixture-State
+        $requests = @($before.requests | Where-Object { $_ -cne '/favicon.ico' })
+        $tokens = @($before.loads.work)
+        if ($tokens.Count -ne 1 -or $tokens[0] -cnotmatch '^[a-f0-9]{32}$' -or (Work-PointerEvents $before)) {
+            throw 'A single unclicked Work fixture document is required.'
+        }
+        $token = $tokens[0]
+        $owner = [IntPtr]$script:window.Current.NativeWindowHandle
+        $pidOfBrowser = $script:browser.Id
+        $item = UIA-Item 'Save Work marker' ([Windows.Automation.ControlType]::Button)
+        $bounds = $item.Current.BoundingRectangle
+        $dpi = [AvenPinnedInput]::GetDpiForWindow($owner)
+        if ($bounds.IsEmpty -or !$dpi -or $bounds.Width -lt 8 -or $bounds.Width -gt 960 -or
+            $bounds.Height -lt 8 -or $bounds.Height -gt 400) { throw 'Invalid owned Work marker button bounds.' }
+        $x = [int][Math]::Floor($bounds.Left + $bounds.Width / 2)
+        $y = [int][Math]::Floor($bounds.Top + $bounds.Height / 2)
+        $sampleY = [int][Math]::Ceiling($bounds.Bottom + 8 * $dpi / 96)
+        $area = [Drawing.Rectangle]::FromLTRB([int][Math]::Ceiling($bounds.Left), [int][Math]::Ceiling($bounds.Top),
+            [int][Math]::Floor($bounds.Right), $sampleY + 2)
+        $viewport = [AvenPinnedInput]::PageHit($owner, $pidOfBrowser, $x, $y)
+        if ($viewport -eq [IntPtr]::Zero -or
+            $viewport -notin [AvenPinnedInput]::ChromiumChildren($owner, $pidOfBrowser) -or
+            [AvenPinnedInput]::PageHit($owner, $pidOfBrowser, $x, $sampleY) -ne $viewport) {
+            throw 'The visible Work marker and paint sample do not belong to the exact Chromium child.'
+        }
+        $highContrast = [Windows.Forms.SystemInformation]::HighContrast
+        $capture = Join-Path $run 'work-page.png'
+        $image = [AvenPinnedInput]::CapturePage($owner, $pidOfBrowser, $viewport, $area)
+        try {
+            $image.Save($capture, [Drawing.Imaging.ImageFormat]::Png)
+            $paint = [Collections.Generic.List[string]]::new()
+            for ($dy = -1; $dy -le 1; $dy++) {
+                for ($dx = -1; $dx -le 1; $dx++) {
+                    $pixel = $image.GetPixel($x - $area.X + $dx, $sampleY - $area.Y + $dy)
+                    $paint.Add(('{0:X2}{1:X2}{2:X2}' -f $pixel.R, $pixel.G, $pixel.B))
+                }
+            }
+            $report.work_pointer = [ordered]@{
+                document = $token; owner_pid = $pidOfBrowser; owner_hwnd = $owner.ToInt64()
+                viewport_hwnd = $viewport.ToInt64(); viewport_class = [AvenPinnedInput]::ClassName($viewport)
+                dpi = $dpi; click = @($x, $y); sample = @($x, $sampleY); sample_rgb = @($paint.ToArray())
+                capture = 'work-page.png'; capture_bounds = @($area.Left, $area.Top, $area.Width, $area.Height)
+                capture_sha256 = (Get-FileHash -LiteralPath $capture).Hash; high_contrast = $highContrast
+                normal_background = if ($highContrast) { $null } else { 'DCE8F0' }
+            }
+            if (!$highContrast -and ($paint | Where-Object { $_ -cne 'DCE8F0' })) {
+                throw 'The owned Work viewport did not paint its normal loopback background (#DCE8F0).'
+            }
+        } finally { $image.Dispose() }
+        if ($item.Current.IsOffscreen -or $item.Current.BoundingRectangle -ne $bounds) {
+            throw 'The accessible Work marker moved before the physical click.'
+        }
+        [AvenPinnedInput]::ClickPage($owner, $pidOfBrowser, $viewport, $x, $y)
+        $expected = @('click', 'pointerdown', 'pointerup' | ForEach-Object { "/event/save-$_/work/$token/trusted-mouse" })
+        $report.work_pointer.expected_events = $expected
+        $report.work_pointer.events = Wait-For 'one trusted mouse down, up and click on the original Work marker' {
+            $state = Fixture-State
+            if (($state.loads.work -join ',') -cne $token -or $state.events -ccontains "/event/retired/work/$token/") {
+                throw 'The Work marker click changed or retired the original document.'
+            }
+            $events = @(Work-PointerEvents $state)
+            if ($events.Count -gt 3 -or ($events | Where-Object { $expected -cnotcontains $_ })) {
+                throw 'The Work marker reported extra input or input other than a trusted primary mouse event.'
+            }
+            if (($events | Sort-Object) -join ',' -ceq ($expected -join ',')) { $events }
+        }
+        Marker work Work
+        $after = Fixture-State
+        $afterRequests = @($after.requests | Where-Object { $_ -cne '/favicon.ico' })
+        if ([AvenPinnedInput]::PageHit($owner, $pidOfBrowser, $x, $y) -ne $viewport -or
+            (Saved-Workspace).selectedSpaceID -cne $script:seed.spaces.work.id -or
+            ($after.loads.work -join ',') -cne $token -or ($afterRequests -join ',') -cne ($requests -join ',')) {
+            throw 'The Work marker click navigated or changed the selected Space or viewport.'
+        }
+        $report.work_pointer.navigation_requests_before = $requests
+        $report.work_pointer.navigation_requests_after = $afterRequests
+        $report.checks.Add($(if ($highContrast) {
+            'The captured high-contrast Work viewport received one trusted native mouse click without navigating.'
+        } else {
+            'The original Work viewport painted its loopback page and received one trusted native mouse click without navigating.'
+        }))
+    }
+
     function Saved-Workspace { Get-Content -LiteralPath $workspace -Raw | ConvertFrom-Json }
 
     function Show-Space([string]$Key, [int]$Ordinal, [string]$CurrentField) {
@@ -654,6 +815,9 @@ public static class AvenPinnedInput {
             }
             $page = Invoke-WebRequest -UseBasicParsing -Uri $uri -TimeoutSec 2
             if (!$page.Content.Contains($script:seed.spaces.$key.name)) { throw "Missing $key fixture page." }
+            if ($page.Content.Contains("record('save-' + type") -ne ($key -ceq 'work')) {
+                throw "Unexpected Work pointer reporting on $key."
+            }
         }
         $state = Fixture-State
         if (@($state.requests).Count -ne 3 -or @($state.loads.personal).Count -ne 1) {
@@ -701,8 +865,7 @@ public static class AvenPinnedInput {
     Marker personal Personal
     Show-Space work 2 $personal
     Marker work empty
-    Invoke-Item 'Save Work marker' $buttonType
-    Marker work Work
+    Verify-WorkPointer
     Show-Space shared 3 $work
     Marker shared Work
     Show-Space personal 1 $shared
@@ -712,6 +875,10 @@ public static class AvenPinnedInput {
     $before = [IO.File]::ReadAllText($workspace)
     $pages = Fixture-State
     $newer = $pages.loads.work[-1]
+    if ($newer -cne $report.work_pointer.document -or
+        ((Work-PointerEvents $pages | Sort-Object) -join ',') -cne ($report.work_pointer.expected_events -join ',')) {
+        throw 'The original Work page or one-click event count changed before unload.'
+    }
     $older = $pages.loads.personal[-1]
     $newerCheck = "/event/check/work/$newer/"
     $olderCheck = "/event/check/personal/$older/"
