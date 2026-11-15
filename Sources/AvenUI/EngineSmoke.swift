@@ -3087,17 +3087,39 @@ final class EngineSmoke {
         checks.append("media-device-permission")
         var otherOrigin = URLComponents(url: fixture.appendingPathComponent("pip"), resolvingAgainstBaseURL: false)!
         otherOrigin.host = "localhost"
-        page.load(otherOrigin.url!)
-        guard await waitFor({ page.title == "pip-ready" && !page.loading }) else {
-            return fail("Permission isolation fixture did not load")
+        let otherURL = otherOrigin.url!
+        let expectedOrigin = otherURL.deletingLastPathComponent().absoluteString
+        func permissionState() -> String {
+            let request = page.permissionRequest
+            return "title=\(page.title), URL=\(page.url?.absoluteString ?? "nil"), "
+                + "requestOrigin=\(request?.origin ?? "nil"), request=\(request?.message ?? "nil"), "
+                + "quiet=\(request?.quiet == true), denyButton=\(permissionButton("Don't Allow") != nil), "
+                + "key=\(window.isKeyWindow), attached=\(page.nativeView.window === window)"
         }
-        click(410, 30)
-        guard await waitFor({ self.permissionButton("Don't Allow") != nil }),
-            let deny = permissionButton("Don't Allow"), page.permissionRequest?.origin.contains("localhost") == true
-        else { return fail("A different origin inherited device access without permission") }
+        func captureFinished() -> Bool {
+            page.title == "capture-ready" || page.title.hasPrefix("capture-error:")
+        }
+        page.load(otherURL)
+        guard await waitFor({ page.url == otherURL && page.title == "pip-ready" && !page.loading }) else {
+            return fail("Permission isolation fixture did not load: \(permissionState())")
+        }
+        guard await clickWebPage(page, x: 410, y: 30) else {
+            return fail("The second-origin device button was not reachable: \(permissionState())")
+        }
+        guard await waitFor({ page.title == "capture-requested" || captureFinished() }) else {
+            return fail("Use devices did not receive the second-origin click: \(permissionState())")
+        }
+        guard
+            await waitFor({
+                captureFinished()
+                    || (page.permissionRequest?.origin == expectedOrigin && self.permissionButton("Don't Allow") != nil)
+            }),
+            page.title == "capture-requested", let deny = permissionButton("Don't Allow"),
+            page.permissionRequest?.origin == expectedOrigin
+        else { return fail("Second-origin device request did not await a matching permission: \(permissionState())") }
         deny.performClick(nil)
         guard await waitFor({ page.title.hasPrefix("capture-error:NotAllowedError") }) else {
-            return fail("Denied device permission was not enforced: \(page.title)")
+            return fail("Denied device permission was not enforced: \(permissionState())")
         }
         checks.append("media-device-denial")
         return true

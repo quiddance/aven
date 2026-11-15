@@ -30,6 +30,7 @@ video.addEventListener('pause', () => {
 setInterval(() => { context.fillStyle='#286ba0'; context.fillRect(0,0,320,180); context.fillStyle='white'; context.fillText('Aven video '+Date.now(),20,80); }, 50);
 let audio, oscillator, capture, peers = [];
 async function captureDevices() {
+  document.title = 'capture-requested';
   try { capture = await navigator.mediaDevices.getUserMedia({audio:true, video:true}); document.title = 'capture-ready'; }
   catch(error) { document.title = 'capture-error:'+error; }
 }
