@@ -996,6 +996,11 @@ class AvenWindow {
            !settings_.open() && !unload_dialog_ && view_->CanRestorePageFocus();
   }
 
+  bool CanUsePageHistory(HWND owner) const {
+    return owner && owner == hwnd_ && view_ && !settings_.open() &&
+           !unload_dialog_ && view_->CanUsePageHistory();
+  }
+
   bool EnableSpaceEditorAutosave(HWND owner) {
     return owner && owner == hwnd_ && IsPrimaryIsland() && view_ &&
            view_->EnableSpaceEditorAutosave();
@@ -2517,6 +2522,19 @@ extern "C" __declspec(dllexport) bool AvenCanRestorePageFocus1(HWND owner) {
   } catch (const winrt::hresult_error&) {
     return false;
   }
+}
+
+extern "C" __declspec(dllexport) bool AvenCanUsePageHistory1(HWND owner) {
+  try {
+    if (aven::window && aven::window->hwnd() == owner)
+      return aven::window->CanUsePageHistory(owner);
+    for (const auto& [handle, child] : aven::regular_windows) {
+      if (child->hwnd() == owner)
+        return child->CanUsePageHistory(owner);
+    }
+  } catch (const winrt::hresult_error&) {
+  }
+  return false;
 }
 
 extern "C" __declspec(dllexport) const aven::SpaceEditorAutosaveApi*

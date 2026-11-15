@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "../chromium/page_actions_bridge.h"
 #include "../chromium/regular_child_bridge.h"
 #include "include/base/cef_bind.h"
 #include "include/cef_client.h"
@@ -42,6 +43,7 @@ class RegularChild final : public CefClient,
 
   RegularChild(const RegularChildApi& ui,
                const RegularChildIslandApi* island,
+               CanUsePageHistory can_use_page_history,
                desktop::RegularWindow session,
                const desktop::ProfileContexts& profiles,
                bool show_full_url,
@@ -49,6 +51,7 @@ class RegularChild final : public CefClient,
                Closed closed)
       : ui_(ui),
         island_(island),
+        can_use_page_history_(can_use_page_history),
         session_(std::move(session)),
         profiles_(profiles),
         show_full_url_(show_full_url),
@@ -644,12 +647,33 @@ class RegularChild final : public CefClient,
                      const CefKeyEvent& event,
                      CefEventHandle,
                      bool*) override {
-    if (!Matches(browser) || event.type != KEYEVENT_RAWKEYDOWN ||
-        (event.modifiers & (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN |
-                            EVENTFLAG_ALT_DOWN | EVENTFLAG_COMMAND_DOWN |
-                            EVENTFLAG_ALTGR_DOWN)) != EVENTFLAG_CONTROL_DOWN) {
+    if (!Matches(browser) || event.type != KEYEVENT_RAWKEYDOWN)
       return false;
+    const auto modifiers =
+        event.modifiers &
+        (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN | EVENTFLAG_ALT_DOWN |
+         EVENTFLAG_COMMAND_DOWN | EVENTFLAG_ALTGR_DOWN);
+    if (modifiers == EVENTFLAG_ALT_DOWN &&
+        (event.windows_key_code == VK_LEFT ||
+         event.windows_key_code == VK_RIGHT)) {
+      const HWND owner = handle_ ? ui_.hwnd(handle_) : nullptr;
+      const HWND page = browser->GetHost()->GetWindowHandle();
+      const HWND focus = GetFocus();
+      const bool back = event.windows_key_code == VK_LEFT;
+      if ((event.modifiers & EVENTFLAG_IS_REPEAT) || !CanUsePage() ||
+          !visible_ || command_ || !IsAttachedTo(browser, owner) ||
+          GetForegroundWindow() != owner || !IsWindowEnabled(owner) ||
+          !IsWindowVisible(page) || !IsWindowEnabled(page) || !focus ||
+          (focus != page && !IsChild(page, focus)) ||
+          (can_use_page_history_ && !can_use_page_history_(owner)) ||
+          !(back ? browser->CanGoBack() : browser->CanGoForward())) {
+        return false;
+      }
+      Run(back ? Action::kBack : Action::kForward, 0);
+      return true;
     }
+    if (modifiers != EVENTFLAG_CONTROL_DOWN)
+      return false;
     switch (event.windows_key_code) {
       case 'L':
         Run(Action::kLocation, 0);
@@ -858,6 +882,7 @@ class RegularChild final : public CefClient,
 
   const RegularChildApi& ui_;
   const RegularChildIslandApi* island_;
+  const CanUsePageHistory can_use_page_history_;
   desktop::RegularWindow session_;
   const desktop::ProfileContexts& profiles_;
   bool show_full_url_;

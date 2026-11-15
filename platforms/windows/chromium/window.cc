@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "aven_desktop/appearance.h"
+#include "aven_desktop/page_actions_bridge.h"
 #include "aven_desktop/pinned_browser_bridge.h"
 #include "aven_desktop/space_picker_bridge.h"
 #include "base/base_paths.h"
@@ -29,6 +30,7 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/input/native_web_keyboard_event.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/metadata/metadata_header_macros.h"
@@ -193,6 +195,9 @@ class WindowsWindow final : public Desktop {
     focus_empty_page_ = reinterpret_cast<FocusEmptyPageControl>(
         base::GetFunctionPointerFromNativeLibrary(
             library, kFocusEmptyPageControlSymbol));
+    can_use_page_history_ = reinterpret_cast<CanUsePageHistory>(
+        base::GetFunctionPointerFromNativeLibrary(library,
+                                                  kCanUsePageHistorySymbol));
     return true;
   }
 
@@ -599,6 +604,45 @@ class WindowsWindow final : public Desktop {
            pinned_tab_focus_->enter_island(this, host_, viewport, reverse);
   }
 
+  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
+      content::WebContents* page,
+      const input::NativeWebKeyboardEvent& event) override {
+    using Result = content::KeyboardEventProcessingResult;
+    using Key = blink::WebInputEvent;
+    const int key = event.windows_key_code;
+    if (event.GetType() != Key::Type::kRawKeyDown ||
+        (event.GetModifiers() & Key::kKeyModifiers) != Key::kAltKey ||
+        (key != ui::VKEY_LEFT && key != ui::VKEY_RIGHT)) {
+      return Desktop::PreHandleKeyboardEvent(page, event);
+    }
+    if ((event.GetModifiers() & (Key::kIsComposing | Key::kIsAutoRepeat)) ||
+        !page || page != active() || page->GetDelegate() != this ||
+        page->IsBeingDestroyed() || page->IsCrashed() ||
+        page->GetVisibility() != content::Visibility::VISIBLE || !renderer_ ||
+        !host_ || !CanTraversePageFocus() || command_open_ || primary_ready_ ||
+        pinned_close_queued_ || pinned_retire_failed_ ||
+        GetForegroundWindow() != host_ || !IsWindowEnabled(host_) ||
+        (can_use_page_history_ && !can_use_page_history_(host_))) {
+      return Result::NOT_HANDLED;
+    }
+    const HWND viewport = views::HWNDForWidget(renderer_.get());
+    const HWND focus = GetFocus();
+    if (!viewport || GetParent(viewport) != host_ ||
+        !IsWindowVisible(viewport) || !IsWindowEnabled(viewport) || !focus ||
+        (focus != viewport && !IsChild(viewport, focus)) ||
+        std::ranges::none_of(panes_, [page](const Pane& pane) {
+          return pane.frame->IsDrawn() && pane.web->web_contents() == page;
+        })) {
+      return Result::NOT_HANDLED;
+    }
+    auto& navigation = page->GetController();
+    const bool back = key == ui::VKEY_LEFT;
+    if (!(back ? navigation.CanGoBack() : navigation.CanGoForward()))
+      return Result::NOT_HANDLED;
+    Run(back ? Command::kBack : Command::kForward);
+    return Result::HANDLED;
+  }
+
   void OpenCommandBar(bool new_tab) override {
     command_open_ = true;
     new_tab_ = new_tab;
@@ -979,6 +1023,7 @@ class WindowsWindow final : public Desktop {
   UpdateSplitTabs update_split_tabs_ = nullptr;
   UpdateSpacePicker update_space_picker_ = nullptr;
   FocusEmptyPageControl focus_empty_page_ = nullptr;
+  CanUsePageHistory can_use_page_history_ = nullptr;
   std::map<uintptr_t, base::WeakPtr<content::WebContents>> sidebar_tabs_;
   uintptr_t next_sidebar_token_ = 1;
   bool new_tab_ = true;

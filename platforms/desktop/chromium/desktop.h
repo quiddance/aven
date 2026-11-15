@@ -256,6 +256,9 @@ class Desktop : public content::WebContentsDelegate {
                                         std::u16string message);
   virtual void ShowRegularTabCloseError(std::u16string message);
   virtual bool HandlePlatformShortcut(int key, bool shift);
+  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
+      content::WebContents*,
+      const input::NativeWebKeyboardEvent&) override;
   virtual bool IsCommandBarOpen() const = 0;
   virtual bool CanFocusAfterSpaceSwitch() const;
   virtual bool PrepareSpaceSwitch();
@@ -377,10 +380,6 @@ class Desktop : public content::WebContentsDelegate {
                                        bool*) override;
   void CloseContents(content::WebContents*) override;
   void BeforeUnloadFired(content::WebContents*, bool, bool*) override;
-  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
-      content::WebContents*,
-      const input::NativeWebKeyboardEvent&) override;
-
   raw_ptr<Profile> profile_;
   raw_ptr<DesktopParts> parts_ = nullptr;
   raw_ptr<Desktop> primary_ = nullptr;

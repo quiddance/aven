@@ -43,6 +43,9 @@ inline constexpr char kSetPageActionDevToolsSymbol[] =
 using CanRestorePageFocus = bool (*)(HWND owner);
 inline constexpr char kCanRestorePageFocusSymbol[] = "AvenCanRestorePageFocus1";
 
+using CanUsePageHistory = bool (*)(HWND owner);
+inline constexpr char kCanUsePageHistorySymbol[] = "AvenCanUsePageHistory1";
+
 }  // namespace aven
 
 #endif

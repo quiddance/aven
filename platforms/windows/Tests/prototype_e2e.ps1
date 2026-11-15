@@ -26,6 +26,7 @@ param(
     [switch]$SpaceEditorAutosaveOnly,
     [switch]$PrimaryPlacementOnly,
     [switch]$KeyboardFocusOnly,
+    [switch]$HistoryShortcutsOnly,
     [switch]$PinnedReturnOnly,
     [ValidateSet('Current','OldSwift','OldWinUI')][string]$PinnedReturnRuntime = 'Current',
     [switch]$InlineTabRenameOnly,
@@ -70,6 +71,7 @@ $report = [ordered]@{
     space_autosave_enabled = $SpaceEditorAutosaveOnly.IsPresent
     primary_placement_enabled = $PrimaryPlacementOnly.IsPresent
     keyboard_focus_enabled = $KeyboardFocusOnly.IsPresent
+    history_shortcuts_enabled = $HistoryShortcutsOnly.IsPresent
     pinned_return_enabled = $PinnedReturnOnly.IsPresent
     pinned_return_runtime = $PinnedReturnRuntime
     inline_tab_rename_enabled = $InlineTabRenameOnly.IsPresent
@@ -275,6 +277,26 @@ public sealed class AvenTestDesktop : IDisposable {
         return new NativeInput { Type = 1, Data = new InputData {
             Keyboard = new NativeKeyboardInput { Key = key, Flags = up ? 2u : 0u },
         } };
+    }
+
+    public static void HistoryArrow(ushort key, int repeats) {
+        var arrow = KeyInput(key, false);
+        var release = KeyInput(key, true);
+        arrow.Data.Keyboard.Flags |= 1;
+        release.Data.Keyboard.Flags |= 1;
+        var size = Marshal.SizeOf(typeof(NativeInput));
+        try {
+            if (SendInput(2, new[] { KeyInput(0xA4, false), arrow }, size) != 2)
+                throw new InvalidOperationException("Could not send native Alt arrow key-down.");
+            for (var count = 0; count < repeats; ++count) {
+                Thread.Sleep(150);
+                if (SendInput(1, new[] { arrow }, size) != 1)
+                    throw new InvalidOperationException("Could not repeat the held arrow key.");
+            }
+        } finally {
+            if (SendInput(2, new[] { release, KeyInput(0xA4, true) }, size) != 2)
+                throw new InvalidOperationException("Could not release native Alt arrow input.");
+        }
     }
 
     public static void PressPointer() { mouse_event(2, 0, 0, 0, UIntPtr.Zero); }
@@ -603,6 +625,12 @@ public sealed class AvenTestDesktop : IDisposable {
                             "input{font:inherit;padding:.5rem}.marker{position:fixed;bottom:20px;right:20px;width:36px;height:36px;background:#c62e75}.leading{left:20px;right:auto}</style><h1>" + title + "</h1>" +
                             "<label>Draft <input aria-label=Draft></label><span class=marker aria-hidden=true></span>" +
                             "<p>Juniper</p><p>Juniper</p><p>Juniper</p>";
+                        if (path == "/history-first") {
+                            html += "<script>addEventListener('keydown', event => {" +
+                                "if (event.isTrusted && event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey" +
+                                " && (event.key === 'ArrowLeft' || event.key === 'ArrowRight'))" +
+                                " fetch('/history-key-' + event.key); });</script>";
+                        }
                         if (path == "/pin-return-away") {
                             html = html.Replace("aria-label=Draft", "aria-label='Pinned live draft'");
                             html += "<script>const draft = document.querySelector('input');" +
@@ -1334,6 +1362,26 @@ public sealed class AvenTestDesktop : IDisposable {
         [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
+    } elseif ($HistoryShortcutsOnly) {
+        $personal = 'C6000000-0000-0000-0000-000000000001'
+        $personalSpace = 'C6000000-0000-0000-0000-000000000002'
+        $workSpace = 'C6000000-0000-0000-0000-000000000003'
+        $historyTab = 'C6000000-0000-0000-0000-000000000004'
+        $seed = @{
+            version = 1
+            profiles = @(@{ id = $personal; name = 'Personal' })
+            spaces = @(
+                @{ id = $personalSpace; name = 'Personal'; symbol = 'house.fill'; profileID = $personal
+                   selectedTabID = $historyTab
+                   tabs = @(@{ id = $historyTab; url = "$origin/history-first"; title = 'First fixture'; pinned = $false }) },
+                @{ id = $workSpace; name = 'Work'; symbol = 'briefcase.fill'; profileID = $personal; tabs = @() }
+            )
+            selectedSpaceID = $personalSpace
+        }
+        New-Item -ItemType Directory -Path $profile | Out-Null
+        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+            [Text.UTF8Encoding]::new($false))
+        $process = Start-WorkspaceBrowser @()
     } elseif ($InlineTabRenameOnly) {
         $renameProfile = 'C5000000-0000-0000-0000-000000000001'
         $renameSpace = 'C5000000-0000-0000-0000-000000000002'
@@ -1492,7 +1540,7 @@ public sealed class AvenTestDesktop : IDisposable {
     } else { Wait-BrowserWindow $process 'Aven window' }
     $hwnd = if ($WebsiteProfileSettingsOnly -or ($SettingsOnly -and $SettingsAutomationOnly) -or ($ArchiveOnly -and $ArchiveAutomationOnly)) {
         [IntPtr]$window.Current.NativeWindowHandle
-    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly -or $PrimaryPlacementOnly -or $KeyboardFocusOnly -or $PinnedReturnOnly -or $InlineTabRenameOnly -or $OrdinaryReorderOnly -or $DownloadCaptureProbe -or $TestAbsentDownloadRepository) {
+    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly -or $PrimaryPlacementOnly -or $KeyboardFocusOnly -or $HistoryShortcutsOnly -or $PinnedReturnOnly -or $InlineTabRenameOnly -or $OrdinaryReorderOnly -or $DownloadCaptureProbe -or $TestAbsentDownloadRepository) {
         $handle = [IntPtr]$window.Current.NativeWindowHandle
         Wait-For 'natural foreground ownership by the exact disposable Aven window' {
             [AvenTestDesktop]::OwnsExactForeground($handle, $process.Id)
@@ -1501,6 +1549,163 @@ public sealed class AvenTestDesktop : IDisposable {
     } else { Focus-AvenWindow $window }
     $firstTitle = if ($PinnedReturnOnly) { 'Away pinned document, selected' } elseif ($PrimaryPlacementOnly) { 'Unsaved fixture, selected' } elseif ($OrdinaryReorderOnly) { 'Reorder first, selected' } elseif ($InlineTabRenameOnly) { 'Rename source, selected' } else { 'First fixture, selected' }
     Wait-For 'first selected tab' { Find-Named $window $firstTitle } | Out-Null
+    if ($HistoryShortcutsOnly) {
+        $button = [Windows.Automation.ControlType]::Button
+        $edit = [Windows.Automation.ControlType]::Edit
+        $document = [Windows.Automation.ControlType]::Document
+        $value = [Windows.Automation.ValuePattern]::Pattern
+        $workspacePath = Join-Path $profile 'Workspace.json'
+        $renderer = Wait-For 'one visible Chromium history browser' {
+            $child = [AvenTestDesktop]::VisibleChromiumRoot($hwnd)
+            if ($child -ne [IntPtr]::Zero) { $child }
+        }
+        function History-Page([string]$Title, [string]$Path) {
+            Wait-For "owned page $Title at $Path" {
+                $workspace = Read-Workspace
+                $space = $workspace.spaces | Where-Object { $_.id -ceq $personalSpace }
+                $workspace.selectedSpaceID -ceq $personalSpace -and
+                    $space.selectedTabID -ceq $historyTab -and $space.tabs.Count -eq 1 -and
+                    $space.tabs[0].url -ceq "$origin$Path" -and
+                    [AvenTestDesktop]::VisibleChromiumRoot($hwnd) -eq $renderer -and
+                    (Find-PageElement $Title $document)
+            } | Out-Null
+        }
+        function History-Arrow([string]$Keys, [int]$Repeat = 0) {
+            if (![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id)) {
+                throw 'The browser lost its owned keyboard target before Alt arrow input.'
+            }
+            $key = if ($Keys -ceq '%{LEFT}') { 0x25 } else { 0x27 }
+            [AvenTestDesktop]::HistoryArrow($key, $Repeat)
+        }
+        function History-Key([string]$Keys, [bool]$Page, [int]$Repeat = 0) {
+            $target = if ($Page) { Find-PageElement 'Draft' $edit } else { Find-Named $window 'Aven Menu' $button }
+            if (!$target) { throw 'Missing history keyboard focus control.' }
+            $target.SetFocus()
+            Wait-For 'the exact page or WinUI control focused' {
+                $target.Current.HasKeyboardFocus -and
+                    [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -and
+                    [AvenTestDesktop]::ChromiumHasFocus($hwnd) -eq $Page
+            } | Out-Null
+            if ($Keys -ceq '%{LEFT}' -or $Keys -ceq '%{RIGHT}') {
+                History-Arrow $Keys $Repeat
+            } else { Press $Keys }
+        }
+        History-Page 'First fixture' '/history-first'
+        Wait-For 'both native history actions disabled on the initial page' {
+            $back = Find-Named $window 'Back' $button
+            $forward = Find-Named $window 'Forward' $button
+            $back -and $forward -and !$back.Current.IsEnabled -and !$forward.Current.IsEnabled
+        } | Out-Null
+        History-Key '%{LEFT}' $true
+        History-Key '%{RIGHT}' $true
+        Start-Sleep -Milliseconds 600
+        $report.disabled_history_dom_events = @{
+            left=$fixture.RequestCount('/history-key-ArrowLeft')
+            right=$fixture.RequestCount('/history-key-ArrowRight')
+        }
+        History-Page 'First fixture' '/history-first'
+        if ($fixture.RequestCount('/history-first') -ne 1) {
+            throw 'An unavailable history direction requested the page again.'
+        }
+        $report.checks.Add('With both native history directions unavailable, Alt arrows left the same page and request count intact.')
+
+        Navigate-Fixture "$origin/second"
+        History-Page 'Second fixture' '/second'
+        Navigate-Fixture "$origin/protected"
+        History-Page 'Unsaved fixture' '/protected'
+        History-Key '%{LEFT}' $false 2
+        History-Page 'Second fixture' '/second'
+        History-Key '%{LEFT}' $false
+        History-Page 'First fixture' '/history-first'
+        History-Key '%{RIGHT}' $false
+        History-Page 'Second fixture' '/second'
+        $report.checks.Add('One native Alt arrow from WinUI moves exactly one entry in either direction in the same tab.')
+
+        History-Key '%{RIGHT}' $true
+        History-Page 'Unsaved fixture' '/protected'
+        History-Key '%{LEFT}' $true 2
+        History-Page 'Second fixture' '/second'
+        History-Key '%{LEFT}' $true
+        History-Page 'First fixture' '/history-first'
+        History-Key '%{RIGHT}' $true
+        History-Page 'Second fixture' '/second'
+        $report.checks.Add('The current Chromium page performs one-entry Back and Forward through the same browser and tab.')
+
+        $draft = Find-PageElement 'Draft' $edit
+        $draft.SetFocus()
+        $back = Find-Named $window 'Back' $button
+        $bounds = $back.Current.BoundingRectangle
+        $x = [int]($bounds.Left + $bounds.Width / 2)
+        $y = [int]($bounds.Top + $bounds.Height / 2)
+        Move-Pointer ($x + 9) ($y + 70)
+        if (![AvenTestDesktop]::SendPointerMove($x, $y)) { throw 'Could not hover the Back control.' }
+        Wait-For 'the Back hover target and unchanged foreground Chromium keyboard focus' {
+            [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -and
+                [AvenTestDesktop]::ChromiumHasFocus($hwnd) -and
+                [AvenTestDesktop]::VisibleChromiumRoot($hwnd) -eq $renderer -and
+                [AvenTestDesktop]::OwnsPointerTarget($x, $y, $process.Id)
+        } | Out-Null
+        Start-Sleep -Milliseconds 850
+        $report.back_tooltip_uia = [bool](Find-AvenElement 'Back' ([Windows.Automation.ControlType]::ToolTip))
+        Save-Capture 'history-back-hover'
+        History-Arrow '%{LEFT}'
+        History-Page 'First fixture' '/history-first'
+        History-Key '%{RIGHT}' $true
+        History-Page 'Second fixture' '/second'
+        $report.checks.Add('Alt history remained available with the pointer hovering over Back and the same Chromium browser focused.')
+
+        $before = (Get-FileHash -LiteralPath $workspacePath).Hash
+        History-Key '^l' $true
+        $field = Wait-CommandInput
+        $field.GetCurrentPattern($value).SetValue('history keyboard draft')
+        History-Arrow '%{LEFT}'
+        History-Arrow '%{RIGHT}'
+        $field = Wait-CommandInput
+        if ($field.GetCurrentPattern($value).Current.Value -cne 'history keyboard draft' -or
+            (Get-FileHash -LiteralPath $workspacePath).Hash -cne $before) {
+            throw 'Alt arrows disturbed the focused Command Bar or the current document.'
+        }
+        Press '{ESC}'
+        History-Page 'Second fixture' '/second'
+        History-Key '^%{RIGHT}' $true
+        Wait-For 'Ctrl+Alt+Right selected the Work Space' {
+            (Read-Workspace).selectedSpaceID -ceq $workSpace
+        } | Out-Null
+        History-Key '^%{LEFT}' $false
+        History-Page 'Second fixture' '/second'
+        $report.checks.Add('Alt arrows left Command Bar editing intact, and Ctrl+Alt arrows still switched Spaces.')
+
+        History-Key '%{RIGHT}' $true
+        History-Page 'Unsaved fixture' '/protected'
+        $draft = Find-PageElement 'Draft' $edit
+        $draft.SetFocus()
+        Press 'leave modal draft'
+        Wait-For 'native typing armed the page unload prompt' {
+            $draft.GetCurrentPattern($value).Current.Value -ceq 'leave modal draft'
+        } | Out-Null
+        Request-WindowClose
+        Wait-For 'native unload prompt active' { Find-AvenElement 'Stay' $button } | Out-Null
+        if (![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id)) {
+            throw 'The exact browser did not own the native unload prompt.'
+        }
+        History-Arrow '%{LEFT}'
+        History-Arrow '%{RIGHT}'
+        $stay = Wait-For 'the same modal after Alt arrows' { Find-AvenElement 'Stay' $button }
+        $stay.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        History-Page 'Unsaved fixture' '/protected'
+        $draft = Find-PageElement 'Draft' $edit
+        if ($draft.GetCurrentPattern($value).Current.Value -cne 'leave modal draft') {
+            throw 'Alt arrows displaced the document or draft during the unload prompt.'
+        }
+        $report.checks.Add('The native unload prompt kept its decision and the original live draft through both Alt arrows.')
+        Request-WindowClose
+        $leave = Wait-For 'second native unload prompt active' { Find-AvenElement 'Leave' $button }
+        $leave.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-ForExit 'the history shortcut route'
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
     if ($PinnedReturnOnly) {
         $workspacePath = Join-Path $profile 'Workspace.json'
         $button = [Windows.Automation.ControlType]::Button

@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "../chromium/page_actions_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "include/base/cef_bind.h"
 #include "include/base/cef_callback.h"
@@ -47,7 +48,6 @@
 #include "../chromium/download_library_bridge.h"
 #include "../chromium/inline_tab_rename_bridge.h"
 #include "../chromium/ordinary_tab_reorder_bridge.h"
-#include "../chromium/page_actions_bridge.h"
 #include "../chromium/pinned_return_bridge.h"
 #include "../chromium/primary_placement_bridge.h"
 #include "../chromium/space_editor_bridge.h"
@@ -287,6 +287,10 @@ class BrowserShell : public CefClient,
         },
 #endif
     };
+  }
+
+  void SetPageHistoryGate(aven::CanUsePageHistory query) {
+    can_use_page_history_ = query;
   }
 
 #if defined(AVEN_CORE_BRIDGE)
@@ -1030,9 +1034,41 @@ class BrowserShell : public CefClient,
     static_cast<void>(is_keyboard_shortcut);
 #endif
     const auto current = Current();
-    if (!current || !browser->IsSame(current) ||
+    if (!current || !current->IsValid() || !browser->IsSame(current) ||
         event.type != KEYEVENT_RAWKEYDOWN)
       return false;
+    if ((event.windows_key_code == VK_LEFT ||
+         event.windows_key_code == VK_RIGHT) &&
+        (event.modifiers & (EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN |
+                            EVENTFLAG_SHIFT_DOWN | EVENTFLAG_COMMAND_DOWN |
+                            EVENTFLAG_ALTGR_DOWN)) == EVENTFLAG_ALT_DOWN) {
+      const auto* tab = Find(current);
+      const HWND page = current->GetHost()->GetWindowHandle();
+      const HWND focus = GetFocus();
+      const bool back = event.windows_key_code == VK_LEFT;
+      if ((event.modifiers & EVENTFLAG_IS_REPEAT) || !window_ ||
+          GetForegroundWindow() != window_ || !IsWindowEnabled(window_) ||
+          window_close_browser_ || pending_unload_browser_ || !show_page_ ||
+          !tab || !tab->visible || store_.command_bar_presented() || !page ||
+          GetParent(page) != window_ || !IsWindowVisible(page) ||
+          !IsWindowEnabled(page) || !focus ||
+          (focus != page && !IsChild(page, focus)) ||
+          (can_use_page_history_ && !can_use_page_history_(window_)) ||
+          !(back ? current->CanGoBack() : current->CanGoForward())) {
+        return false;
+      }
+#if defined(AVEN_CORE_BRIDGE)
+      if (close_pending_ || primary_parked_ || LibraryOpen() || recent_tabs_ ||
+          !quick_view_.id.empty() || tab->close_requested ||
+          tab->source_input_suspended ||
+          (!can_use_page_history_ && can_restore_page_focus_ &&
+           !can_restore_page_focus_(window_))) {
+        return false;
+      }
+#endif
+      Run(back ? Action::kBack : Action::kForward, 0);
+      return true;
+    }
 #if defined(AVEN_CORE_BRIDGE)
     if (event.windows_key_code == VK_ESCAPE && find_browser_) {
       DismissFind(true);
@@ -2722,8 +2758,8 @@ class BrowserShell : public CefClient,
     }
     const auto opening =
         CefRefPtr<aven::windows::RegularChild>(new aven::windows::RegularChild(
-            *regular_child_api_, regular_child_island_, std::move(session),
-            profiles_,
+            *regular_child_api_, regular_child_island_, can_use_page_history_,
+            std::move(session), profiles_,
             workspace_.GetBrowserPreference(BrowserPreference::kShowFullURL)
                 .value_or(false),
             base::BindRepeating(&BrowserShell::UpdateRegularWorkspace,
@@ -5263,6 +5299,7 @@ class BrowserShell : public CefClient,
   std::vector<Tab> tabs_;
   aven::desktop::AvenStore store_;
   bool show_page_ = false;
+  aven::CanUsePageHistory can_use_page_history_ = nullptr;
 
   int window_close_browser_ = 0;
   int pending_unload_browser_ = 0;
@@ -5473,6 +5510,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif
+  shell->SetPageHistoryGate(reinterpret_cast<aven::CanUsePageHistory>(
+      GetProcAddress(winui, aven::kCanUsePageHistorySymbol)));
   struct Startup {
     BrowserShell* shell;
     const aven::UiApi& ui;

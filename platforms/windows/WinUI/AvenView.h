@@ -31,7 +31,7 @@ class AvenView {
  public:
   AvenView(const UiCallbacks& callbacks, HWND native)
       : callbacks_(callbacks),
-        native_(native != nullptr),
+        native_(native),
         address_(background_.style()),
         title_bar_(background_.style()),
         page_actions_(background_.style(), native),
@@ -261,6 +261,31 @@ class AvenView {
     Shortcut(VirtualKey::L, VirtualKeyModifiers::Control, Action::kLocation);
     Shortcut(VirtualKey::W, VirtualKeyModifiers::Control, Action::kClose);
     Shortcut(VirtualKey::R, VirtualKeyModifiers::Control, Action::kReload);
+    Automation::AutomationProperties::SetAcceleratorKey(back_, L"Alt+Left");
+    Automation::AutomationProperties::SetAcceleratorKey(forward_, L"Alt+Right");
+    root_.PreviewKeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
+      const auto key = args.OriginalKey();
+      if ((key != VirtualKey::Left && key != VirtualKey::Right) ||
+          args.KeyStatus().WasKeyDown || !(GetKeyState(VK_MENU) & 0x8000) ||
+          ((GetKeyState(VK_CONTROL) | GetKeyState(VK_SHIFT) |
+            GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) &
+           0x8000) ||
+          (native_ &&
+           (GetForegroundWindow() != native_ || !IsWindowEnabled(native_))) ||
+          !CanUsePageHistory()) {
+        return;
+      }
+      const bool back = key == VirtualKey::Left;
+      if (!(back ? back_ : forward_).IsEnabled())
+        return;
+      const auto focus = FocusManager::GetFocusedElement(root_.XamlRoot());
+      if (!focus || focus.try_as<TextBox>() || focus.try_as<PasswordBox>() ||
+          focus.try_as<RichEditBox>()) {
+        return;
+      }
+      args.Handled(true);
+      Perform(back ? Action::kBack : Action::kForward);
+    });
     Shortcut(VirtualKey::S, VirtualKeyModifiers::Control,
              Action::kToggleSidebar);
     Shortcut(VirtualKey::F12, VirtualKeyModifiers::None, Action::kDevTools);
@@ -325,7 +350,7 @@ class AvenView {
   }
 
   void ApplyTheme() {
-    background_.Apply(root_, sidebar_, native_);
+    background_.Apply(root_, sidebar_, native_ != nullptr);
     title_bar_.ApplyTheme(CaptionForeground());
     page_actions_.Theme(background_.command_surface(), root_.ActualTheme(),
                         Windows::UI::ViewManagement::AccessibilitySettings()
@@ -392,14 +417,11 @@ class AvenView {
 
   bool PageActionsOpen() const { return page_actions_.open(); }
 
-  bool CanRestorePageFocus() const {
-    if (!has_page_ || !CanShowRecentTabs() || recent_tabs_.open() ||
-        library_.open() || page_actions_.open()) {
-      return false;
-    }
-    const auto root = root_.XamlRoot();
-    return root &&
-           Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root).Size() == 0;
+  bool CanRestorePageFocus() const { return PageFocusAvailable(false); }
+
+  bool CanUsePageHistory() const {
+    return !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
+           PageFocusAvailable(true);
   }
   void ClosePageActions() { page_actions_.Close(); }
 
@@ -1153,6 +1175,21 @@ class AvenView {
            !naming_presented_ && !editing_presented_ && !quick_view_.open();
   }
 
+  bool PageFocusAvailable(bool allow_tooltips) const {
+    const auto root = root_.XamlRoot();
+    if (!root || !has_page_ || !CanShowRecentTabs() || recent_tabs_.open() ||
+        library_.open() || page_actions_.open()) {
+      return false;
+    }
+    for (const auto& popup :
+         Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root)) {
+      const auto child = popup.Child();
+      if (!allow_tooltips || !child || !child.try_as<ToolTip>())
+        return false;
+    }
+    return true;
+  }
+
   void SetBrowsingInputBlocked(bool blocked) {
     if (blocked) {
       spaces_.CancelDrag();
@@ -1260,7 +1297,7 @@ class AvenView {
   }
 
   const UiCallbacks& callbacks_;
-  bool native_;
+  const HWND native_;
   bool regular_child_ = false;
   bool menu_workspace_ = false;
   bool naming_presented_ = false;
