@@ -6,7 +6,7 @@
 
     @MainActor
     public struct UIKitBrowserScene: View {
-        @StateObject private var store = WebKitWorkspace()
+        @ObservedObject private var store: WebKitWorkspace
         @Environment(\.dynamicTypeSize) private var typeSize
         @Environment(\.horizontalSizeClass) private var sizeClass
         @Environment(\.layoutDirection) private var layoutDirection
@@ -41,7 +41,9 @@
         @State private var exportingPage = false
         @State private var pageExportTask: Task<Void, Never>?
 
-        public init() {}
+        public init(workspace: WebKitWorkspace) {
+            store = workspace
+        }
 
         private enum DrawerFocus: Hashable { case open, close }
 

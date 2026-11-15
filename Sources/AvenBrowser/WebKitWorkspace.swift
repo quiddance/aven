@@ -5,7 +5,7 @@
     import WebKit
 
     @MainActor
-    final class WebKitWorkspace: ObservableObject {
+    public final class WebKitWorkspace: ObservableObject {
         struct WorkspaceConfirmation: Identifiable {
             let id = UUID()
             let title: String
@@ -111,7 +111,7 @@
                 ? nil : ProcessInfo.processInfo.environment["AVEN_UI_TEST_FAIL_BLOCKING"]
         #endif
 
-        init() {
+        public init() {
             let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             #if DEBUG
                 let testID = ProcessInfo.processInfo.environment["AVEN_UI_TEST_WORKSPACE"].flatMap(

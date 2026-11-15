@@ -1268,6 +1268,150 @@ final class WorkspaceParityTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactIPadMovesLivePinAcrossSidebarSectionsAtLargestTextSize() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires an iPad window.")
+        guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }
+        try XCTSkipUnless(
+            UIApplication.shared.preferredContentSizeCategory == .accessibilityExtraExtraExtraLarge,
+            "Choose Accessibility XXXL before running the check.")
+
+        var red = AvenFolder(name: "Quarterly release briefing RED")
+        red.collapsed = true
+        var blue = AvenFolder(name: "Quarterly release briefing BLUE")
+        blue.collapsed = true
+        func tab(_ role: String, essential: Bool = false, folder: UUID? = nil) throws -> AvenTab {
+            var tab = try transferTab(role, stage: role == "Live" ? "write" : "start")
+            tab.customTitle = role
+            tab.pinned = true
+            tab.essential = essential ? true : nil
+            tab.folderID = folder
+            return tab
+        }
+
+        var seed = Workspace()
+        seed.spaces[0].folders = [blue, red]
+        let live = try tab("Live")
+        seed.spaces[0].tabs = [
+            try tab("One", essential: true), try tab("Two", essential: true), live,
+            try tab("Peer", folder: blue.id),
+        ]
+        seed.spaces[0].selectedTabID = live.id
+        let app = launch(seed)
+        resizeIPadWindow(app)
+        let window = app.windows.firstMatch
+        print("Native Reduce Motion is \(UIAccessibility.isReduceMotionEnabled)")
+        XCTAssertLessThan(window.frame.width, 500)
+        let draft = "Keep this note through all placements"
+        let marker = openLiveNote("Live", text: draft, in: app)
+        showSidebar(app)
+        let list = app.scrollViews.firstMatch
+        let viewport = list.frame
+        let liveRow = app.buttons["Live"]
+        let peer = app.buttons["Peer"]
+        let first = app.buttons["Essential One"]
+        let second = app.buttons["Essential Two"]
+        let redRow = app.buttons["Folder \(red.name)"]
+        let blueRow = app.buttons["Folder \(blue.name)"]
+
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        func scroll(_ distance: CGFloat) {
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.50))
+            start.press(
+                forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        func drag(_ title: String, onto target: XCUIElement, at y: CGFloat, earlier: Bool, atTop: Bool = false) {
+            let grip = app.images["Drag \(title)"]
+            let clearance: CGFloat = atTop ? 0 : 50
+            for _ in 0..<7 {
+                if !target.exists {
+                    scroll(earlier ? 95 : -95)
+                } else if !grip.exists {
+                    scroll(earlier ? -85 : 85)
+                } else {
+                    let gripY = grip.frame.midY
+                    let dropY = target.frame.minY + target.frame.height * y
+                    let lowerShift = max(viewport.minY + 8 - gripY, viewport.minY + clearance + 3 - dropY)
+                    let upperShift = min(viewport.maxY - 8 - gripY, viewport.maxY - 53 - dropY)
+                    if lowerShift <= 0, upperShift >= 0, grip.isHittable, target.isHittable { break }
+                    let shift = lowerShift > 0 ? lowerShift + 6 : upperShift - 6
+                    scroll(min(max(shift, -80), 80))
+                }
+            }
+            XCTAssertTrue(grip.isHittable)
+            XCTAssertEqual(grip.frame.size, CGSize(width: 44, height: 44))
+            XCTAssertTrue(target.isHittable)
+            XCTAssertTrue(viewport.contains(CGPoint(x: grip.frame.midX, y: grip.frame.midY)))
+            let dropY = target.frame.minY + target.frame.height * y
+            XCTAssertGreaterThanOrEqual(dropY, viewport.minY + clearance)
+            XCTAssertLessThanOrEqual(dropY, viewport.maxY - 50)
+            let destination = target.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: y))
+            print(
+                "Section drag \(title): window=\(window.frame) viewport=\(viewport) source=\(grip.frame) target=\(target.frame) dropY=\(dropY)"
+            )
+            capture("Before \(title) placement")
+            grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.8, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 1.1)
+        }
+
+        XCTAssertTrue(first.isHittable)
+        XCTAssertTrue(second.isHittable)
+        XCTAssertLessThan(first.frame.minX, second.frame.minX)
+        drag("Two", onto: first, at: 0.85, earlier: true, atTop: true)
+        XCTAssertTrue(waitUntil { first.exists && second.exists && second.frame.minX < first.frame.minX })
+        capture("Essentials after logical reorder")
+
+        drag("Live", onto: blueRow, at: 0.35, earlier: false)
+        XCTAssertTrue(liveRow.waitForNonExistence(timeout: 5))
+        for _ in 0..<4 {
+            if blueRow.exists, redRow.exists {
+                let top = blueRow.frame.minY
+                if top >= viewport.minY && redRow.frame.maxY <= viewport.maxY { break }
+                scroll(max(min(viewport.minY + 7 - top, 65), -65))
+            } else {
+                scroll(blueRow.exists ? -65 : 65)
+            }
+        }
+        XCTAssertEqual(redRow.value as? String, "Collapsed")
+        XCTAssertEqual(blueRow.value as? String, "Collapsed")
+        XCTAssertTrue(redRow.isHittable)
+        XCTAssertTrue(blueRow.isHittable)
+        capture("Collapsed folders after native drop")
+        blueRow.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.5)).tap()
+        XCTAssertEqual(blueRow.value as? String, "Expanded")
+
+        // Bring the appended child into view before checking its original relative order.
+        for _ in 0..<5 where !liveRow.isHittable || !peer.isHittable { scroll(-75) }
+        XCTAssertTrue(liveRow.isSelected)
+        XCTAssertLessThan(peer.frame.minY, liveRow.frame.minY)
+        drag("Live", onto: peer, at: 0.25, earlier: true)
+        XCTAssertTrue(waitUntil { liveRow.exists && peer.exists && liveRow.frame.minY < peer.frame.minY })
+        XCTAssertTrue(liveRow.isSelected)
+        capture("Folder after child reorder")
+        closeDrawer(app)
+        verifyLiveNote("Live", original: marker, text: draft, in: app)
+        tap("Back", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Live Start"].waitForExistence(timeout: 8))
+        tap("Forward", in: app)
+        XCTAssertTrue(app.webViews.staticTexts["Live Note"].waitForExistence(timeout: 8))
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "AVEN_UI_TEST_WORKSPACE_SEED")
+        app.launch()
+        showSidebar(app)
+        XCTAssertLessThan(second.frame.minX, first.frame.minX)
+        for _ in 0..<7 where !liveRow.isHittable || !peer.isHittable { scroll(-80) }
+        XCTAssertTrue(liveRow.isSelected)
+        XCTAssertLessThan(liveRow.frame.minY, peer.frame.minY)
+        XCTAssertEqual(blueRow.value as? String, "Expanded")
+    }
+
+    @MainActor
     func testCompactIPadReordersALivePinAtLargestTextSize() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires an iPad window.")
         guard #available(iOS 26, *) else { throw XCTSkip("Use iPadOS 26 with Windowed Apps.") }

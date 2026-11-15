@@ -286,7 +286,7 @@
         private func folderLabel(_ folder: AvenFolder) -> some View {
             HStack(spacing: 10) {
                 FolderIcon(icon: folder.icon, expanded: !folder.collapsed)
-                Text(folder.name).lineLimit(1)
+                sidebarRowTitle(folder.name)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
                     .rotationEffect(.degrees(folder.collapsed ? 0 : 90))
@@ -340,17 +340,21 @@
                 if tab.isAwayFromPinnedURL {
                     Text("/").foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
-                Text(tab.displayTitle)
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    .truncationMode(typeSize.isAccessibilitySize ? .head : .tail)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+                sidebarRowTitle(tab.displayTitle)
                 Spacer(minLength: 0)
             }
             .padding(.leading, 12)
             .padding(.vertical, typeSize.isAccessibilitySize ? 6 : 0)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
+        }
+
+        private func sidebarRowTitle(_ title: String) -> some View {
+            Text(title)
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                .truncationMode(typeSize.isAccessibilitySize ? .head : .tail)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
         }
 
         private func splitRow(_ split: AvenSplit) -> some View {
