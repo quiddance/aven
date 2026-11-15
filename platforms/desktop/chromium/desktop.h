@@ -154,6 +154,7 @@ class Desktop : public content::WebContentsDelegate {
   ~Desktop() override;
 
   virtual bool Show() = 0;
+  virtual void ShowPrimary(base::OnceCallback<void(bool)> ready);
   void OpenSwiftWorkspace(base::OnceCallback<void(std::string)> ready);
   void RestoreTabs();
   Destination Resolve(std::u16string_view input, bool new_tab) const;

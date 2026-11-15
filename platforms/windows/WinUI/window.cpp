@@ -5,6 +5,7 @@
 #include "../chromium/page_actions_bridge.h"
 #include "../chromium/primary_placement_bridge.h"
 #include "../chromium/space_editor_bridge.h"
+#include "../chromium/pinned_browser_bridge.h"
 
 #include <algorithm>
 #include <atomic>
@@ -71,6 +72,7 @@ Launch launch;
 void* launch_context;
 thread_local bool regular_window_application_active;
 thread_local bool regular_window_application_quitting;
+thread_local bool pinned_browser_application;
 
 void ReportStartupError(const hresult_error& error) {
   wchar_t message[1024];
@@ -445,6 +447,19 @@ class AvenWindow {
   }
 
   bool IsPrimaryIsland() const { return !!primary_lifetime_; }
+
+  void UsePinnedBrowserLifetime() { pinned_browser_owner_ = true; }
+
+  bool RetirePinnedBrowser(void* context, HWND owner, bool notify) {
+    if (!pinned_browser_owner_ || callbacks_.context != context ||
+        (notify && (!owner || hwnd_ != owner))) {
+      return false;
+    }
+    if (!notify)
+      primary_ready_ = false;
+    Close();
+    return !hwnd_;
+  }
 
   void Update(const TabDisplay* tabs,
               size_t count,
@@ -944,6 +959,9 @@ class AvenWindow {
         regular_callbacks_armed_ = false;
       } else if (notify) {
         callbacks_.closed(callbacks_.context);
+        // Chromium releases the outer App loop after its own loop returns.
+        if (pinned_browser_owner_)
+          return;
         const auto queue =
             Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
         if (queue)
@@ -1499,6 +1517,7 @@ class AvenWindow {
   std::shared_ptr<int> primary_lifetime_;
   HRESULT primary_open_error_ = S_OK;
   bool primary_ready_ = false;
+  bool pinned_browser_owner_ = false;
   bool primary_close_queued_ = false;
   bool island_initialized_ = false;
   void* placement_context_ = nullptr;
@@ -1677,6 +1696,56 @@ bool QueuePrimaryIsland(UiCallbacks callbacks,
       owner = api.open(callbacks);
     opened(context, owner);
   });
+}
+
+struct PinnedPrimaryOpen {
+  UiCallbacks callbacks;
+  void* context;
+  PinnedBrowserUiApi::Opened opened;
+};
+
+static_assert(
+    std::is_same_v<PinnedBrowserUiApi::Opened, PrimaryIslandApi::Opened>);
+
+thread_local std::shared_ptr<PinnedPrimaryOpen> pinned_primary_open;
+
+bool QueuePinnedPrimary(UiCallbacks callbacks,
+                        void* context,
+                        PinnedBrowserUiApi::Opened opened) {
+  if (!pinned_browser_application || !regular_window_application_active ||
+      !opened || window || pinned_primary_open || !regular_windows.empty()) {
+    return false;
+  }
+  const auto queue =
+      Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+  if (!queue)
+    return false;
+  pinned_primary_open = std::make_shared<PinnedPrimaryOpen>(
+      PinnedPrimaryOpen{callbacks, context, opened});
+  const std::weak_ptr<PinnedPrimaryOpen> ticket = pinned_primary_open;
+  if (queue.TryEnqueue([ticket] {
+        const auto request = ticket.lock();
+        if (!request || request != pinned_primary_open)
+          return;
+        pinned_primary_open.reset();
+        HWND owner = nullptr;
+        try {
+          window = std::make_unique<AvenWindow>(request->callbacks);
+          window->UsePinnedBrowserLifetime();
+          owner = window->OpenBrowserIsland();
+        } catch (const hresult_error& error) {
+          OutputDebugStringW(error.message().c_str());
+          if (window)
+            window->RetirePinnedBrowser(request->callbacks.context, nullptr,
+                                        false);
+          window.reset();
+        }
+        request->opened(request->context, owner);
+      })) {
+    return true;
+  }
+  pinned_primary_open.reset();
+  return false;
 }
 
 const PrimaryIslandApi primary_island_api = {
@@ -2363,6 +2432,81 @@ extern "C" __declspec(dllexport) int AvenRunApplication(aven::Launch callback,
   if (initialized)
     uninit_apartment();
   return result;
+}
+
+namespace aven {
+namespace {
+
+bool RunPinnedApplication(PinnedBrowserUiApi::RunChromium chromium,
+                          void* context,
+                          int* chromium_result) {
+  if (!chromium || !chromium_result || launch || pinned_browser_application)
+    return false;
+  struct Entry {
+    PinnedBrowserUiApi::RunChromium chromium;
+    void* context;
+    bool scheduled = false;
+    bool returned = false;
+    int result = 0;
+  };
+  auto entry = std::make_shared<Entry>(Entry{chromium, context});
+
+  pinned_browser_application = true;
+  const int host_result = AvenRunApplication(
+      [](void* context) {
+        const auto state = *static_cast<std::shared_ptr<Entry>*>(context);
+        if (std::exchange(state->scheduled, true))
+          return;
+        const auto queue =
+            Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+        // Let OnLaunched return before entering Chromium's message loop.
+        if (queue && queue.TryEnqueue([ticket = std::weak_ptr(state), queue] {
+              const auto state = ticket.lock();
+              if (!state)
+                return;
+              state->result = state->chromium(state->context);
+              state->returned = true;
+              pinned_primary_open.reset();
+              queue.EnqueueEventLoopExit();
+            })) {
+          return;
+        }
+        if (queue)
+          queue.EnqueueEventLoopExit();
+        else
+          Application::Current().Exit();
+      },
+      &entry);
+  pinned_primary_open.reset();
+  pinned_browser_application = false;
+  if (host_result != 0 || !entry->returned)
+    return false;
+  *chromium_result = entry->result;
+  return true;
+}
+
+const PinnedBrowserUiApi pinned_browser_api = {
+    RunPinnedApplication,
+    QueuePinnedPrimary,
+    [](void* context) {
+      if (pinned_primary_open && pinned_primary_open->context == context)
+        pinned_primary_open.reset();
+    },
+    [](void* context, HWND owner, bool notify) {
+      return window &&
+             (!window->hwnd() ||
+              GetWindowThreadProcessId(window->hwnd(), nullptr) ==
+                  GetCurrentThreadId()) &&
+             window->RetirePinnedBrowser(context, owner, notify);
+    },
+};
+
+}  // namespace
+}  // namespace aven
+
+extern "C" __declspec(dllexport) const aven::PinnedBrowserUiApi*
+AvenGetPinnedBrowserUiApi1() {
+  return &aven::pinned_browser_api;
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {

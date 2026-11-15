@@ -36,6 +36,45 @@ cl /nologo /EHsc /std:c++20 $smoke user32.lib /Fe:winui_smoke.exe
 Pop-Location
 ```
 
+### Experimental WinUI Island startup
+
+The pinned browser can opt into a same-thread WinUI Island for the primary
+window. Use a private runtime built from matching Chromium and WinUI sources.
+The app-local WinUI DLL must export `AvenGetPinnedBrowserUiApi1`. Use a fresh
+profile for this experimental startup.
+
+```powershell
+$profile = Join-Path $env:TEMP ("AvenPinnedWinUI-" + [guid]::NewGuid())
+& "$out\chrome.exe" --aven-desktop --aven-winui-island "--user-data-dir=$profile"
+```
+
+Add `--aven-desktop-swift` with the matching Swift bridge and runtime to test
+workspace restore. The browser waits for native layout and page attachment
+before restoring. An unavailable or failed Island ends the opt-in startup.
+The linked browser's WinUI activation, page interaction and shutdown still
+need an end-to-end run.
+
+To verify the WinUI lifetime independently, compile the
+[native fixture](Tests/pinned_winui_lifetime.cpp) in the matching Release
+output from a Developer PowerShell. Use the generated Windows App SDK
+manifest and keep the fixture beside the app-local SDK resources.
+
+```powershell
+$source = (Resolve-Path platforms/windows/Tests/pinned_winui_lifetime.cpp).Path
+Push-Location platforms/windows/WinUI/out/ARM64
+try {
+    $fixture = Join-Path $PWD 'pinned_winui_lifetime.exe'
+    cl /nologo /EHsc /std:c++20 /utf-8 $source user32.lib gdi32.lib ole32.lib "/Fe:$fixture"
+    if ($LASTEXITCODE -ne 0) { throw 'WinUI fixture compilation failed.' }
+    mt.exe -nologo -manifest 'obj\Manifests\WindowsAppSDK.manifest' "-outputresource:$fixture;#1"
+    if ($LASTEXITCODE -ne 0) { throw 'WinUI fixture manifest embedding failed.' }
+    & $fixture (Join-Path $PWD 'AvenWinUI.dll')
+    if ($LASTEXITCODE -ne 0) { throw 'WinUI fixture failed.' }
+} finally {
+    Pop-Location
+}
+```
+
 ### Pinned Chromium smoke
 
 Run the [pinned smoke test](Tests/pinned_smoke.ps1) from the signed-in Windows

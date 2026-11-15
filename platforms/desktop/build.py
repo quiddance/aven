@@ -43,6 +43,8 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
     patches = [DESKTOP / "chromium" / name for name in ("desktop.patch", "navigation.patch", "download_index.patch")]
     if platform == "linux":
         patches.append(client / "chromium/dialog_parent.patch")
+    else:
+        patches.append(client / "chromium/pinned_winui_startup.patch")
     pending = []
     for patch in patches:
         applied = subprocess.run(

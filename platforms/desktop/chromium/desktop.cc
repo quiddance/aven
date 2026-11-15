@@ -254,7 +254,14 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
               weak_.GetWeakPtr()));
       return;
     }
-    if (!window_->Show()) {
+    window_->ShowPrimary(
+        base::BindOnce(&DesktopParts::NativePrimaryReady, weak_.GetWeakPtr()));
+  }
+
+  void NativePrimaryReady(bool ready) {
+    if (primary_closed_)
+      return;
+    if (!ready) {
       WindowClosed();
       return;
     }
@@ -268,7 +275,8 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
   }
 
   void WindowClosed() {
-    primary_closed_ = true;
+    if (std::exchange(primary_closed_, true))
+      return;
     if (!child_)
       keep_alive_.reset();
   }
@@ -1532,6 +1540,10 @@ Desktop::Desktop(Profile* profile) : profile_(profile) {
 }
 
 Desktop::~Desktop() = default;
+
+void Desktop::ShowPrimary(base::OnceCallback<void(bool)> ready) {
+  std::move(ready).Run(Show());
+}
 
 bool Desktop::CanOpenRegularWindow() const {
 #if BUILDFLAG(IS_LINUX)

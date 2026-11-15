@@ -1,0 +1,112 @@
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -420,11 +420,19 @@
+ }  # !is_android && !is_mac
+ 
+ if (is_win) {
++  source_set("aven_pinned_winui_abi") {
++    sources = [
++      "//aven_desktop/pinned_browser_bridge.h",
++      "//aven_desktop/ui_bridge.h",
++    ]
++    public_deps = [ "//base" ]
++  }
++
+   shared_library("chrome_dll") {
+     configs -= [ "//build/config/compiler:thinlto_optimize_default" ]
+     configs += [ "//build/config/compiler:thinlto_optimize_max" ]
+ 
+-    defines = []
++    defines = [ "AVEN_PINNED_WINUI" ]
+ 
+     sources = [
+       "//base/win/dllmain.cc",
+@@ -438,6 +446,7 @@
+     output_name = "chrome"
+ 
+     deps = [
++      ":aven_pinned_winui_abi",
+       ":chrome_dll_manifest",
+       ":chrome_dll_version",
+       ":dependencies",
+diff --git a/chrome/app/chrome_main.cc b/chrome/app/chrome_main.cc
+--- a/chrome/app/chrome_main.cc
++++ b/chrome/app/chrome_main.cc
+@@ -57,6 +57,13 @@
+ #include "chrome/install_static/initialize_from_primary_module.h"
+ #include "chrome/install_static/install_details.h"
+ 
++#if defined(AVEN_PINNED_WINUI)
++#include "aven_desktop/pinned_browser_bridge.h"
++#include "base/files/file_path.h"
++#include "base/path_service.h"
++#include "base/scoped_native_library.h"
++#endif
++
+ #define DLLEXPORT __declspec(dllexport)
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+@@ -68,6 +75,32 @@
+       initial_command_line;
+   return *initial_command_line;
+ }
++
++#if BUILDFLAG(IS_WIN) && defined(AVEN_PINNED_WINUI)
++int RunAvenBrowser(content::ContentMainParams& params) {
++  base::FilePath path;
++  if (base::PathService::Get(base::DIR_EXE, &path)) {
++    base::ScopedNativeLibrary winui(path.AppendASCII("AvenWinUI.dll"));
++    if (winui.is_valid()) {
++      const auto get_api = reinterpret_cast<aven::GetPinnedBrowserUiApi>(
++          winui.GetFunctionPointer(aven::kGetPinnedBrowserUiApiSymbol));
++      const auto* api = get_api ? get_api() : nullptr;
++      int result = 0;
++      if (api && api->run &&
++          api->run(
++              [](void* context) {
++                return content::ContentMain(std::move(
++                    *static_cast<content::ContentMainParams*>(context)));
++              },
++              &params, &result)) {
++        return result;
++      }
++    }
++  }
++  LOG(ERROR) << "Could not start the opt-in Aven WinUI browser host";
++  return CHROME_RESULT_CODE_MISSING_DATA;
++}
++#endif
+ 
+ }  // namespace
+ 
+@@ -221,7 +254,17 @@
+   }
+ #endif
+ 
+-  int rv = content::ContentMain(std::move(params));
++  int rv;
++#if BUILDFLAG(IS_WIN) && defined(AVEN_PINNED_WINUI)
++  if (!command_line->HasSwitch(switches::kProcessType) &&
++      !headless_mode_handle && command_line->HasSwitch("aven-desktop") &&
++      command_line->HasSwitch(aven::kPinnedWinUiSwitch)) {
++    rv = RunAvenBrowser(params);
++  } else
++#endif
++  {
++    rv = content::ContentMain(std::move(params));
++  }
+ 
+   if (IsNormalResultCode(static_cast<ResultCode>(rv))) {
+     return content::RESULT_CODE_NORMAL_EXIT;
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1745,6 +1745,7 @@
+     deps += [
+       ":font_prewarmer_tab_helper",
+       ":fullscreen",
++      "//chrome:aven_pinned_winui_abi",
+       "//chrome/app:chrome_exe_main_exports",
+       "//chrome/app/theme:chrome_unscaled_resources_grit",
+       "//chrome/browser/device_reauth",

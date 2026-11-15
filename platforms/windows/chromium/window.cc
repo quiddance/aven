@@ -3,16 +3,20 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "aven_desktop/appearance.h"
+#include "aven_desktop/pinned_browser_bridge.h"
 #include "aven_desktop/space_picker_bridge.h"
 #include "base/base_paths.h"
+#include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
@@ -21,6 +25,8 @@
 #include "base/path_service.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
@@ -87,14 +93,52 @@ class WindowsWindow final : public Desktop {
       : Desktop(profile), profile_(profile), closed_(std::move(closed)) {}
 
   ~WindowsWindow() override {
+    primary_open_timeout_.Stop();
     weak_factory_.InvalidateWeakPtrs();
+    if (pinned_api_)
+      pinned_api_->cancel_primary_open(this);
     EndRankedCommand();
     ResetRenderer();
+    if (pinned_api_)
+      pinned_api_->retire_primary(this, nullptr, false);
     if (api_)
       api_->destroy();
   }
 
   bool Show() override {
+    if (!LoadUi())
+      return false;
+    host_ = api_->open(MakeCallbacks());
+    if (!host_) {
+      LOG(ERROR) << "Could not open the WinUI shell. Error: " << GetLastError();
+      return false;
+    }
+    return AttachRenderer();
+  }
+
+  void ShowPrimary(base::OnceCallback<void(bool)> ready) override {
+    const auto& command = *base::CommandLine::ForCurrentProcess();
+    if (!command.HasSwitch(kPinnedWinUiSwitch) ||
+        command.HasSwitch("headless")) {
+      Desktop::ShowPrimary(std::move(ready));
+      return;
+    }
+    primary_ready_ = std::move(ready);
+    if (!LoadUi() || !pinned_api_ ||
+        !pinned_api_->open_primary(
+            MakeCallbacks(), this, [](void* self, HWND owner) {
+              static_cast<WindowsWindow*>(self)->NativeOwnerReady(owner);
+            })) {
+      FailPrimaryShow();
+      return;
+    }
+    primary_open_timeout_.Start(FROM_HERE, base::Seconds(10),
+                                base::BindOnce(&WindowsWindow::FailPrimaryShow,
+                                               weak_factory_.GetWeakPtr()));
+  }
+
+ private:
+  bool LoadUi() {
     base::FilePath directory;
     if (!base::PathService::Get(base::DIR_EXE, &directory))
       return false;
@@ -110,6 +154,24 @@ class WindowsWindow final : public Desktop {
     if (!get_api)
       return false;
     api_ = get_api();
+    if (!api_)
+      return false;
+    if (primary_ready_) {
+      const auto get_pinned = reinterpret_cast<GetPinnedBrowserUiApi>(
+          base::GetFunctionPointerFromNativeLibrary(
+              library, kGetPinnedBrowserUiApiSymbol));
+      const auto get_island = reinterpret_cast<GetPrimaryIslandApi>(
+          base::GetFunctionPointerFromNativeLibrary(
+              library, kGetPrimaryIslandApiSymbol));
+      pinned_api_ = get_pinned ? get_pinned() : nullptr;
+      island_api_ = get_island ? get_island() : nullptr;
+      if (!pinned_api_ || !pinned_api_->open_primary ||
+          !pinned_api_->cancel_primary_open || !pinned_api_->retire_primary ||
+          !island_api_ || !island_api_->present_pages) {
+        pinned_api_ = nullptr;
+        return false;
+      }
+    }
     refresh_command_results_ = reinterpret_cast<RefreshCommandResults>(
         base::GetFunctionPointerFromNativeLibrary(
             library, kRefreshCommandResultsSymbol));
@@ -122,6 +184,10 @@ class WindowsWindow final : public Desktop {
     focus_empty_page_ = reinterpret_cast<FocusEmptyPageControl>(
         base::GetFunctionPointerFromNativeLibrary(
             library, kFocusEmptyPageControlSymbol));
+    return true;
+  }
+
+  UiCallbacks MakeCallbacks() {
     UiCallbacks callbacks{
         .context = this,
         .action =
@@ -135,7 +201,9 @@ class WindowsWindow final : public Desktop {
             },
         .submit =
             [](void* self) {
-              static_cast<WindowsWindow*>(self)->SubmitInput();
+              auto* window = static_cast<WindowsWindow*>(self);
+              if (!window->primary_ready_)
+                window->SubmitInput();
             },
         .layout =
             [](void* self, int x, int y, int width, int height, bool visible) {
@@ -163,16 +231,91 @@ class WindowsWindow final : public Desktop {
       };
       callbacks.command_submit = [](void* self, size_t index, bool use_index,
                                     bool provider_only) {
-        return static_cast<WindowsWindow*>(self)->SubmitRankedCommand(
+        auto* window = static_cast<WindowsWindow*>(self);
+        if (window->primary_ready_)
+          return CommandResult::kNone;
+        return window->SubmitRankedCommand(
             use_index ? std::optional(index) : std::nullopt, provider_only);
       };
     }
-    host_ = api_->open(callbacks);
-    if (!host_) {
-      LOG(ERROR) << "Could not open the WinUI shell. Error: " << GetLastError();
-      return false;
-    }
+    return callbacks;
+  }
 
+  static bool IsPrimaryOwner(HWND owner) {
+    DWORD process = 0;
+    wchar_t name[64] = {};
+    return owner &&
+           GetWindowThreadProcessId(owner, &process) == GetCurrentThreadId() &&
+           process == GetCurrentProcessId() &&
+           GetClassNameW(owner, name, static_cast<int>(std::size(name))) &&
+           std::wstring_view(name) == L"AvenPrimaryIslandWindow";
+  }
+
+  void NativeOwnerReady(HWND owner) {
+    if (!primary_ready_)
+      return;
+    if (!IsPrimaryOwner(owner)) {
+      FailPrimaryShow();
+      return;
+    }
+    host_ = owner;
+    QueuePrimaryAttachment();
+  }
+
+  void QueuePrimaryAttachment() {
+    if (!host_ || !primary_ready_ || !initial_layout_ ||
+        primary_attach_queued_ || pinned_close_queued_) {
+      return;
+    }
+    primary_attach_queued_ = true;
+    // Leave the WinUI owner and layout callbacks before attaching Chromium.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&WindowsWindow::AttachPrimary,
+                                  weak_factory_.GetWeakPtr()));
+  }
+
+  void AttachPrimary() {
+    primary_attach_queued_ = false;
+    if (!primary_ready_ || pinned_close_queued_)
+      return;
+    if (!IsPrimaryOwner(host_)) {
+      FailPrimaryShow();
+      return;
+    }
+    if (!initial_layout_ || !LayoutFitsOwner(*initial_layout_))
+      return;
+    if (!AttachRenderer()) {
+      FailPrimaryShow();
+      return;
+    }
+    primary_open_timeout_.Stop();
+    std::move(primary_ready_).Run(true);
+  }
+
+  void FailPrimaryShow() {
+    if (!primary_ready_)
+      return;
+    LOG(ERROR) << "Could not prepare the exact Aven primary WinUI Island";
+    primary_open_timeout_.Stop();
+    if (pinned_api_)
+      pinned_api_->cancel_primary_open(this);
+    ResetRenderer();
+    if (pinned_api_)
+      pinned_api_->retire_primary(this, nullptr, false);
+    host_ = nullptr;
+    PostPrimaryCompletion(false);
+  }
+
+  void PostPrimaryCompletion(bool ready) {
+    if (!primary_ready_)
+      return;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(primary_ready_), ready));
+  }
+
+  bool AttachRenderer() {
+    if (pinned_api_ && (!initial_layout_ || !LayoutFitsOwner(*initial_layout_)))
+      return false;
     renderer_ = std::make_unique<views::Widget>();
     views::Widget::InitParams params(
         views::Widget::InitParams::CLIENT_OWNS_WIDGET,
@@ -203,13 +346,16 @@ class WindowsWindow final : public Desktop {
         child, GWL_STYLE,
         (GetWindowLongPtrW(child, GWL_STYLE) & ~WS_POPUP) | WS_CHILD);
     SetLastError(ERROR_SUCCESS);
-    if (!SetParent(child, host_) && GetLastError() != ERROR_SUCCESS)
+    if ((!SetParent(child, host_) && GetLastError() != ERROR_SUCCESS) ||
+        (pinned_api_ && GetParent(child) != host_)) {
+      return false;
+    }
+    if (pinned_api_ && !ApplyLayout(*initial_layout_))
       return false;
     Update();
     return true;
   }
 
- private:
   void Update() override {
     if (!board_ || !host_)
       return;
@@ -393,7 +539,24 @@ class WindowsWindow final : public Desktop {
 
   void CloseWindow() override {
     EndRankedCommand();
-    api_->close();
+    if (!pinned_api_) {
+      api_->close();
+      return;
+    }
+    if (std::exchange(pinned_close_queued_, true))
+      return;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&WindowsWindow::RetirePinnedOwner,
+                                  weak_factory_.GetWeakPtr()));
+  }
+
+  void RetirePinnedOwner() {
+    ResetRenderer();
+    if (!pinned_api_->retire_primary(this, host_, true)) {
+      pinned_close_queued_ = false;
+      pinned_retire_failed_ = true;
+      LOG(ERROR) << "Could not retire the Aven primary WinUI Island";
+    }
   }
 
   bool SupportsCommandHistory() const override {
@@ -556,16 +719,64 @@ class WindowsWindow final : public Desktop {
     EndCommandBar();
   }
 
+  struct NativeLayout {
+    int x;
+    int y;
+    int width;
+    int height;
+    bool visible;
+  };
+
+  bool LayoutFitsOwner(const NativeLayout& layout) const {
+    RECT client{};
+    return host_ && GetClientRect(host_, &client) && layout.x >= 0 &&
+           layout.y >= 0 && layout.width > 0 && layout.height > 0 &&
+           layout.x < client.right && layout.y < client.bottom &&
+           layout.width <= client.right - layout.x + 1 &&
+           layout.height <= client.bottom - layout.y + 1;
+  }
+
   void Layout(int x, int y, int width, int height, bool visible) {
-    if (!renderer_)
-      return;
-    SetWindowPos(views::HWNDForWidget(renderer_.get()), nullptr, x, y, width,
-                 height,
-                 SWP_NOACTIVATE | SWP_NOZORDER |
-                     (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    const NativeLayout layout{x, y, width, height, visible};
+    if (renderer_) {
+      ApplyLayout(layout);
+    } else if (pinned_api_ && primary_ready_) {
+      if (x < 0 || y < 0 || width <= 0 || height <= 0) {
+        initial_layout_.reset();
+        return;
+      }
+      initial_layout_ = layout;
+      QueuePrimaryAttachment();
+    }
+  }
+
+  bool ApplyLayout(const NativeLayout& layout) {
+    const HWND viewport = views::HWNDForWidget(renderer_.get());
+    const bool positioned = SetWindowPos(
+        viewport, nullptr, layout.x, layout.y, layout.width, layout.height,
+        SWP_NOACTIVATE | SWP_NOZORDER |
+            (layout.visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    if (!pinned_api_)
+      return positioned;
+    const bool visible = positioned && IsWindowVisible(viewport);
+    if (!positioned ||
+        !island_api_->present_pages(host_, visible ? &viewport : nullptr,
+                                    visible ? 1 : 0)) {
+      ShowWindow(viewport, SW_HIDE);
+      island_api_->present_pages(host_, nullptr, 0);
+      return false;
+    }
+    return true;
   }
 
   void OnAction(Action action, size_t index) {
+    if (pinned_close_queued_)
+      return;
+    if (primary_ready_ || pinned_retire_failed_) {
+      if (action == Action::kCloseWindow && host_)
+        CloseWindow();
+      return;
+    }
     switch (action) {
       case Action::kNewTab:
         Run(Command::kNewTab);
@@ -626,10 +837,20 @@ class WindowsWindow final : public Desktop {
   }
 
   void OnClosed() {
+    primary_open_timeout_.Stop();
     EndRankedCommand();
     DismissFind(false);
     ResetRenderer();
     host_ = nullptr;
+    if (pinned_api_) {
+      if (primary_ready_) {
+        PostPrimaryCompletion(false);
+      } else if (closed_) {
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, std::move(closed_));
+      }
+      return;
+    }
     if (closed_)
       std::move(closed_).Run();
   }
@@ -651,6 +872,14 @@ class WindowsWindow final : public Desktop {
   raw_ptr<Profile> profile_;
   base::OnceClosure closed_;
   raw_ptr<const UiApi> api_ = nullptr;
+  raw_ptr<const PinnedBrowserUiApi> pinned_api_ = nullptr;
+  raw_ptr<const PrimaryIslandApi> island_api_ = nullptr;
+  base::OnceCallback<void(bool)> primary_ready_;
+  std::optional<NativeLayout> initial_layout_;
+  base::OneShotTimer primary_open_timeout_;
+  bool primary_attach_queued_ = false;
+  bool pinned_close_queued_ = false;
+  bool pinned_retire_failed_ = false;
   HWND host_ = nullptr;
   std::unique_ptr<views::Widget> renderer_;
   raw_ptr<views::View> board_ = nullptr;
