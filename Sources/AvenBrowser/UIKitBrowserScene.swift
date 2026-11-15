@@ -616,9 +616,15 @@
 
         private func canPerformBrowserCommand(_ command: BrowserCommand) -> Bool {
             guard scenePhase == .active, !showsBrowserPanel, privateIncomingPrompt == nil,
-                !compactSidebar || command == .sidebar
+                !compactSidebar || command == .sidebar, !store.isPrivate || !command.requiresRegularWorkspace
             else {
                 return false
+            }
+            switch store.workspace.navigationShortcut(command, selectedTab: store.space.selectedTabID) {
+            case .tab(let id): return id != nil && id != store.space.selectedTabID
+            case .space(let id, _): return id != store.space.id
+            case .unavailable: return false
+            case .unhandled: break
             }
             return switch command {
             case .newTab, .openLocation, .sidebar: true
@@ -636,6 +642,16 @@
 
         private func performBrowserCommand(_ command: BrowserCommand) {
             guard canPerformBrowserCommand(command) else { return }
+            switch store.workspace.navigationShortcut(command, selectedTab: store.space.selectedTabID) {
+            case .tab(let id):
+                if let id { store.selectTab(id) }
+                return
+            case .space(let id, _):
+                store.selectSpace(id)
+                return
+            case .unavailable: return
+            case .unhandled: break
+            }
             switch command {
             case .newTab: present(.new)
             case .openLocation: present(.edit)

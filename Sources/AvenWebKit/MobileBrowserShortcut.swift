@@ -20,11 +20,16 @@
         }
 
         package static let all: [Self] = {
-            let keys: [(BrowserCommand, String, UIKeyModifierFlags)] = [
+            var keys: [(BrowserCommand, String, UIKeyModifierFlags)] = [
                 (.newTab, "t", .command),
                 (.openLocation, "l", .command),
                 (.closeTab, "w", .command),
                 (.reopenTab, "t", [.command, .shift]),
+                (.nextTab, "]", [.command, .shift]),
+                (.previousTab, "[", [.command, .shift]),
+                (.lastTab, "9", .command),
+                (.nextSpace, "]", [.command, .alternate]),
+                (.previousSpace, "[", [.command, .alternate]),
                 (.back, "[", .command),
                 (.forward, "]", .command),
                 (.reload, "r", .command),
@@ -35,6 +40,11 @@
                 (.history, "y", .command),
                 (.glance, "n", [.command, .alternate]),
             ]
+            keys += BrowserCommand.numberedTabs.enumerated().map { ($0.element, String($0.offset + 1), .command) }
+            // Option-number is printable text on hardware keyboards.
+            keys += BrowserCommand.numberedSpaces.enumerated().map {
+                ($0.element, String($0.offset + 1), [.command, .alternate])
+            }
             let defaults = Dictionary(
                 uniqueKeysWithValues: keys.map { ($0.0, [ShortcutBinding($0.1, modifiers: UInt($0.2.rawValue))]) })
             let resolved = ShortcutCatalog.resolve(nil, defaults: { defaults[$0] ?? [] })
