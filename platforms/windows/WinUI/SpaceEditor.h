@@ -217,7 +217,7 @@ class SpaceEditor {
     open_ = true;
     if (retrying && ValidTint())
       preview_(draft_.Display());
-    if (popup_ && scrim_.Open()) {
+    if (popup_ && scrim_.Open(!autosave())) {
       try {
         if (!popup_.Child()) {
           overlay_.Children().RemoveAtEnd();

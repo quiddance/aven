@@ -113,6 +113,8 @@ public sealed class AvenTestDesktop : IDisposable {
     [DllImport("user32.dll")] private static extern bool GetPhysicalCursorPos(out Point point);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern bool GetLayeredWindowAttributes(
+        IntPtr window, out uint key, out byte alpha, out uint flags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rectangle rect);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr window);
@@ -262,6 +264,13 @@ public sealed class AvenTestDesktop : IDisposable {
         var name = new StringBuilder(128);
         GetClassName(window, name, name.Capacity);
         return name.ToString();
+    }
+
+    public static int PointerTargetAlpha(int x, int y) {
+        var target = WindowFromPoint(new Point { X = x, Y = y });
+        uint key, flags;
+        byte alpha;
+        return GetLayeredWindowAttributes(target, out key, out alpha, out flags) && (flags & 2) != 0 ? alpha : -1;
     }
 
     public static string PointerWindowClass(int x, int y) {
@@ -2334,7 +2343,11 @@ public sealed class AvenTestDesktop : IDisposable {
         $count = $fixture.RequestCount('/overlay-page-pointer')
         Space-Click $false
         Wait-For 'trusted page pointer before editor' { $fixture.RequestCount('/overlay-page-pointer') -eq $count + 1 } | Out-Null
+        Capture-LiveOverlay 'space-barrier-before'
         $field = Open-SpaceEditor 'Escape Space'
+        $alpha = [AvenTestDesktop]::PointerTargetAlpha($x, $y)
+        if ($alpha -ne 1) { throw "The Space input barrier reports alpha $alpha instead of 1." }
+        Capture-LiveOverlay 'space-barrier-covered'
         Set-SpaceDraftName $field 'Outside Space'
         Space-Click $true
         Wait-EditorClosed
@@ -2345,6 +2358,45 @@ public sealed class AvenTestDesktop : IDisposable {
         Space-Click $false
         Wait-For 'trusted page pointer after editor' { $fixture.RequestCount('/overlay-page-pointer') -eq $count + 2 } | Out-Null
         $report.space_autosave_pointer = @{ x = $x; y = $y; before = $count + 1; after = $count + 2 }
+        Capture-LiveOverlay 'space-barrier-after'
+        function Measure-SpacePagePatch($Reference, $Sample, [int]$X, [int]$Y) {
+            $peak = 0
+            for ($dy = -8; $dy -le 8; $dy++) {
+                for ($dx = -8; $dx -le 8; $dx++) {
+                    $before = $Reference.GetPixel($X + $dx, $Y + $dy)
+                    $after = $Sample.GetPixel($X + $dx, $Y + $dy)
+                    foreach ($channel in @('R', 'G', 'B')) {
+                        $peak = [Math]::Max($peak, [Math]::Abs([int]$before.$channel - [int]$after.$channel))
+                    }
+                }
+            }
+            $peak
+        }
+        $beforeFrame = [Drawing.Bitmap]::new((Join-Path $run 'space-barrier-before.png'))
+        $coveredFrame = [Drawing.Bitmap]::new((Join-Path $run 'space-barrier-covered.png'))
+        $afterFrame = [Drawing.Bitmap]::new((Join-Path $run 'space-barrier-after.png'))
+        try {
+            if ($beforeFrame.Size -ne $coveredFrame.Size -or $beforeFrame.Size -ne $afterFrame.Size -or
+                $beforeFrame.Width -ne [int]$bounds.Width -or $beforeFrame.Height -ne [int]$bounds.Height) {
+                throw 'Space editor capture bounds changed between samples.'
+            }
+            $patches = @(
+                @{ x = $x - [int]$bounds.Left; y = $y - [int]$bounds.Top; name = 'page click point' },
+                @{ x = $beforeFrame.Width - 80; y = $beforeFrame.Height - 80; name = 'Chromium paint marker' }
+            )
+            $paint = foreach ($patch in $patches) {
+                @{ name = $patch.name;
+                    covered_max = Measure-SpacePagePatch $beforeFrame $coveredFrame $patch.x $patch.y;
+                    final_max = Measure-SpacePagePatch $beforeFrame $afterFrame $patch.x $patch.y }
+            }
+            $report.space_barrier_paint = @{ alpha = $alpha; patches = $paint }
+            if ($paint | Where-Object { $_.covered_max -gt 1 -or $_.final_max -ne 0 }) {
+                throw 'The Space input barrier changed Chromium page paint.'
+            }
+        } finally {
+            $beforeFrame.Dispose(); $coveredFrame.Dispose(); $afterFrame.Dispose()
+        }
+        $report.checks.Add('Both Chromium sample areas stayed within one RGB level under the outside-click barrier and matched exactly after dismissal.')
         $report.checks.Add('The same physical point reached Chromium before and after editing. Its covered click flushed the draft and did not reach the page.')
 
         $field = Open-SpaceEditor 'Outside Space'

@@ -25,7 +25,7 @@ class CommandScrim {
         opacity_(opacity) {}
   ~CommandScrim() { Close(); }
 
-  bool Open() {
+  bool Open(bool dim = true) {
     if (window_)
       return true;
     const auto instance = GetModuleHandleW(nullptr);
@@ -43,7 +43,10 @@ class CommandScrim {
         WS_POPUP, 0, 0, 0, 0, owner_, nullptr, instance, this);
     if (!window_)
       return false;
-    if (!SetLayeredWindowAttributes(window_, 0, Byte(opacity_), LWA_ALPHA) ||
+    // Zero-alpha layered pixels pass mouse input through.
+    constexpr BYTE kHitTestableAlpha = 1;
+    const BYTE alpha = dim ? Byte(opacity_) : kHitTestableAlpha;
+    if (!SetLayeredWindowAttributes(window_, 0, alpha, LWA_ALPHA) ||
         !Place(true)) {
       Close();
       return false;
