@@ -46,6 +46,10 @@
         @Published private(set) var workspace: Workspace
         @Published private(set) var isPrivate = false
         @Published var error: String?
+        @Published private(set) var onboardingPresented = false
+        @Published private(set) var onboardingInProgress = false
+        private(set) var onboardingShowsIntro = false
+        private var startup = BrowserStartup()
         @Published var dialog: WebKitDialog?
         @Published private(set) var pendingWorkspaceChange: WorkspaceConfirmation?
         @Published var workspaceChangeNotice: (title: String, message: String)?
@@ -104,15 +108,71 @@
                 }
             #endif
             history = WebKitHistory(directory: stateURL.deletingLastPathComponent().appendingPathComponent("History"))
+            let workspaceExists = FileManager.default.fileExists(atPath: stateURL.path)
+            #if DEBUG
+                let bypassOnboarding =
+                    testID != nil
+                    && ProcessInfo.processInfo.environment["AVEN_UI_TEST_SHOW_ONBOARDING"] != "1"
+            #else
+                let bypassOnboarding = false
+            #endif
             do {
                 workspace = try Workspace.load(from: stateURL, migrateURLCredentials: true)
+                if !workspaceExists && !bypassOnboarding { workspace.onboardingPending = true }
                 workspace.applyMobileStartupSelection()
             } catch {
                 workspace = Workspace()
                 canSave = false
                 self.error = "Could not open the saved workspace. Your file was kept. \(error.localizedDescription)"
             }
+            if BrowserStartup.destination(
+                engineAvailable: true, previewUpdate: false, onboardingPending: workspace.onboardingPending == true,
+                startupError: error != nil, smoke: bypassOnboarding) == .onboarding
+            {
+                presentOnboarding()
+            }
             refreshBlocking(restoringWorkspace: true)
+        }
+
+        var canPresentOnboarding: Bool { canSave && !isPrivate && !onboardingInProgress }
+
+        func presentOnboarding() {
+            guard canPresentOnboarding else { return }
+            startup.presentOnboarding()
+            onboardingInProgress = true
+            onboardingShowsIntro = workspace.onboardingPending == true && workspace.onboardingIntroSeen != true
+            if onboardingShowsIntro {
+                var updated = workspace
+                updated.onboardingIntroSeen = true
+                // Completion still requires a successful write if recording the intro fails.
+                try? saveSettings(updated)
+            }
+            onboardingPresented = true
+        }
+
+        func completeOnboarding() throws {
+            guard onboardingPresented else { return }
+            if workspace.onboardingPending == true {
+                var updated = workspace
+                updated.onboardingPending = nil
+                updated.onboardingIntroSeen = nil
+                try saveSettings(updated)
+            }
+            onboardingPresented = false
+        }
+
+        func deferExternalOpen(_ url: URL) -> Bool {
+            startup.deferExternalOpen(.init(url: url, modifiers: 0))
+        }
+
+        func onboardingDidDismiss() { onboardingInProgress = false }
+
+        func takeDeferredExternalOpens() -> [BrowserStartup.ExternalOpen] {
+            // Keep the queue while the browser exposes its normal content blocking retry.
+            guard startup.showingOnboarding, !onboardingInProgress, !isPrivate, allowsNetworkNavigation else {
+                return []
+            }
+            return startup.finishOnboarding()
         }
 
         var spaceIndex: Int { workspace.spaceIndex(workspace.selectedSpaceID) ?? 0 }

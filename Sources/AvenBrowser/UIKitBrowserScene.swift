@@ -131,8 +131,9 @@
         }
         private var showsPresentation: Bool { compactSidebar || showsBrowserPanel }
         private var showsBrowserPanel: Bool {
-            command != nil || !recentTabs.ids.isEmpty || library != nil || workspacePanel != nil || article != nil
-                || migrationPresented || store.dialog != nil || store.pendingWorkspaceChange != nil
+            store.onboardingInProgress || command != nil || !recentTabs.ids.isEmpty || library != nil
+                || workspacePanel != nil || article != nil || migrationPresented || store.dialog != nil
+                || store.pendingWorkspaceChange != nil
                 || store.workspaceChangeNotice != nil
                 || store.error != nil || connectionDetails != nil || exportingPage
                 || store.selectedPage?.mediaPermission != nil || store.auxiliary != nil || glancesPresented
@@ -173,6 +174,12 @@
 
         public var body: some View {
             browserSheets
+                .fullScreenCover(
+                    isPresented: Binding(get: { store.onboardingPresented }, set: { _ in }),
+                    onDismiss: finishOnboarding
+                ) {
+                    MobileOnboarding(store: store)
+                }
                 .task(id: scenePhase) { await archiveInactiveTabs() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background {
@@ -180,7 +187,11 @@
                         store.selectedPage?.answerMediaPermission(allowed: false)
                     }
                 }
-                .onChange(of: store.isPrivate) { _, _ in recentTabs = RecentTabs() }
+                .onChange(of: store.isPrivate) { _, _ in
+                    recentTabs = RecentTabs()
+                    openDeferredLinks()
+                }
+                .onChange(of: store.allowsNetworkNavigation) { _, _ in openDeferredLinks() }
                 .onChange(of: hasPagePrompt) { _, showing in
                     if showing { recentTabs = RecentTabs() }
                 }
@@ -211,7 +222,7 @@
                 .alert(
                     "Aven",
                     isPresented: Binding(
-                        get: { store.error != nil && command == nil },
+                        get: { !store.onboardingInProgress && store.error != nil && command == nil },
                         set: { if !$0 { store.error = nil } }
                     )
                 ) {
@@ -220,7 +231,8 @@
                     Text(store.error ?? "")
                 }
                 .background {
-                    if !compactSidebar, recentTabs.ids.isEmpty, command == nil, library == nil,
+                    if !store.onboardingInProgress, !compactSidebar, recentTabs.ids.isEmpty, command == nil,
+                        library == nil,
                         workspacePanel == nil, article == nil, !migrationPresented, connectionDetails == nil,
                         !exportingPage, store.auxiliary == nil,
                         !glancesPresented,
@@ -245,6 +257,7 @@
                 store.openExternal(url)
                 return
             }
+            guard !store.deferExternalOpen(url) else { return }
             setCompactSidebar(false)
             command = nil
             recentTabs = RecentTabs()
@@ -254,15 +267,26 @@
             store.openExternal(url)
         }
 
+        private func finishOnboarding() {
+            store.onboardingDidDismiss()
+            openDeferredLinks()
+        }
+
+        private func openDeferredLinks() {
+            for open in store.takeDeferredExternalOpens() { openIncomingURL(open.url) }
+        }
+
         #if DEBUG
             private func openTestIncomingURL() {
                 let environment = ProcessInfo.processInfo.environment
                 guard !sentTestIncomingURL,
                     environment["AVEN_UI_TEST_WORKSPACE"].flatMap(UUID.init(uuidString:)) != nil,
-                    let link = environment["AVEN_UI_TEST_INCOMING_URL"].flatMap(URL.init(string:))
+                    let incoming = environment["AVEN_UI_TEST_INCOMING_URL"]
                 else { return }
                 sentTestIncomingURL = true
-                openIncomingURL(link)
+                for value in incoming.components(separatedBy: "\n") {
+                    if let url = URL(string: value) { openIncomingURL(url) }
+                }
             }
 
             private func openTestPrivateIncomingURL() {
@@ -281,6 +305,8 @@
 
         private var browserSheets: some View {
             browserChrome
+                .disabled(store.onboardingInProgress)
+                .accessibilityHidden(store.onboardingInProgress)
                 .onOpenURL(perform: openIncomingURL)
                 #if DEBUG
                     .task { openTestIncomingURL() }
@@ -632,6 +658,10 @@
                     Button("Settings", systemImage: "gearshape") { showLibrary(.settings) }
                         .accessibilityIdentifier("browser-settings")
                     Button("Search Settings", systemImage: "magnifyingglass") { showLibrary(.searchSettings) }
+                    Button("Getting Started with Aven", systemImage: "questionmark.circle") {
+                        afterClosingSidebar { store.presentOnboarding() }
+                    }
+                    .disabled(!store.canPresentOnboarding)
                     glanceActions
                     Button("Workspace Data", systemImage: "externaldrive") {
                         afterClosingSidebar { migrationPresented = true }
@@ -1139,7 +1169,8 @@
                 if let page = store.page(id) {
                     let observesScroll = isCompact && store.space.selectedTabID == id && pageHost != nil
                     MobilePageView(
-                        view: page.view, hidesAccessibility: isCompact && compactSidebar,
+                        view: page.view,
+                        hidesAccessibility: store.onboardingInProgress || (isCompact && compactSidebar),
                         chromeVisibility: observesScroll
                             ? { expanded in
                                 if expanded || !showsPresentation { setBottomChrome(expanded) }

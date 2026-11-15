@@ -1,6 +1,7 @@
+import AvenCore
 import SwiftUI
 
-extension OnboardingFeature {
+package extension OnboardingFeature {
     var title: String {
         switch self {
         case .spaces: "Spaces and profiles"
@@ -52,7 +53,7 @@ extension OnboardingFeature {
     }
 }
 
-struct OnboardingTourPreview: View {
+package struct OnboardingTourPreview: View {
     let feature: OnboardingFeature
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var demonstrated = false
@@ -68,7 +69,9 @@ struct OnboardingTourPreview: View {
         }
     }
 
-    var body: some View {
+    package init(feature: OnboardingFeature) { self.feature = feature }
+
+    package var body: some View {
         ZStack {
             LinearGradient(
                 colors: [accent.opacity(0.30), accent.opacity(0.09), Color.black.opacity(0.14)],
@@ -191,11 +194,13 @@ struct OnboardingTourPreview: View {
     ) -> some View {
         VStack(spacing: 7) {
             HStack(spacing: 7) {
-                HStack(spacing: 3) {
-                    ForEach(0..<3) { _ in
-                        Circle().fill(.white.opacity(0.24)).frame(width: 5, height: 5)
+                #if os(macOS)
+                    HStack(spacing: 3) {
+                        ForEach(0..<3) { _ in
+                            Circle().fill(.white.opacity(0.24)).frame(width: 5, height: 5)
+                        }
                     }
-                }
+                #endif
                 Text(address)
                     .font(.system(size: 9, weight: .medium))
                     .lineLimit(1)

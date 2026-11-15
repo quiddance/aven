@@ -189,6 +189,17 @@ About Aven in `eb95c52` shows installed identity, version and build, WebKit, the
 | Prompts and operating-system surfaces | Native modality, page-origin dialog identity, blocking and dismissal, focus preservation, popover and tooltip equivalents, toasts, native context menus and sharing, compatible app routing, downloads permission and system setting handoffs. |
 | Motion, accessibility, and release evidence | Inspect all changed interactions in normal, reduced-motion, opaque, compact and regular presentations. Check contrast, screen reader selection and focus, Dynamic Type, keyboard navigation, failures/recovery, original behavior on a signed Mac build, and correct engine and app identity on each Apple target. |
 
+### First-run setup
+
+| ID | Observable result | Mac | iPhone | Docked iPad | Compact iPad |
+| --- | --- | --- | --- | --- | --- |
+| F1 | A fresh workspace gets Getting Started. A saved legacy workspace opens the browser and can reopen the tour without losing a live form. | Existing Mac tour, with shared model checks. | Pass iOS 26.5 | Pass iPadOS 26.5 | Pending |
+| F2 | Restore a selected Aven backup through Files during setup. Local setup remains pending through restore and relaunch until completing the tour. | Existing Mac migration and model tests. | Pass iOS 26.5 | Pass iPadOS 26.5 | Pending |
+| F3 | A refused completion save leaves setup visible and defers incoming links. Successful retry dismisses it and opens the pending link. | Existing Mac setup and shared state tests. | Pass iOS 26.5 | Pass iPadOS 26.5 | Pending |
+| F4 | Skip with two queued links. Preserve their order and existing Traffic Control delivery, including when initial content blocking needs a retry. | Existing desktop queue. Pending failed-filter scenario. | Pass iOS 26.5 | Pass iPadOS 26.5 | Pending |
+
+Mobile setup reuses the shared tour artwork, local onboarding flags and Workspace Data flow. On iPhone 17e and docked 11-inch iPad Pro (M5), native runs verified true first launch, Files-based restore, all seven steps, relaunch, a legacy live form, failed-save retry and ordered Glance delivery. A second frozen candidate retained ordered links while the initial filter load paused networking and delivered both after Retry. An artwork-only adjustment kept the illustration at its natural height in a separate final native iPad check. Incoming tests use the existing scene handler with injected loopback URLs. Signed operating-system default-browser delivery and process relaunch while incoming links are deferred stay open. [Onboarding cases](../platforms/ios/UITests/MobileOnboardingUITests.swift) · [Mac startup and setup behavior](../docs/UI_BEHAVIOR.md)
+
 ### Browser history import
 
 | ID | Observable result | Mac | iPhone | Docked iPad | Compact iPad |

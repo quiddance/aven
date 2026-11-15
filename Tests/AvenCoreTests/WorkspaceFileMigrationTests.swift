@@ -14,6 +14,8 @@ final class WorkspaceFileMigrationTests: XCTestCase {
         candidate.preferences?.automaticSiteStyleUpdates = true
         candidate.spaces[0].name = "Imported Space"
         candidate.primaryWindowHidden = true
+        candidate.onboardingPending = true
+        candidate.onboardingIntroSeen = true
         let tab = AvenTab(url: try XCTUnwrap(URL(string: "https://name:secret@example.test/")))
         candidate.spaces[0].tabs = [tab]
         candidate.spaces[0].selectedTabID = tab.id
@@ -26,10 +28,28 @@ final class WorkspaceFileMigrationTests: XCTestCase {
         let restored = try Workspace.load(from: file)
         XCTAssertEqual(restored, result.workspace)
         XCTAssertNil(restored.primaryWindowHidden)
+        XCTAssertNil(restored.onboardingPending)
+        XCTAssertNil(restored.onboardingIntroSeen)
         XCTAssertEqual(restored.spaces[0].name, "Imported Space")
         XCTAssertEqual(restored.spaces[0].tabs[0].url.absoluteString, "https://example.test/")
         XCTAssertNil(restored.spaces[0].selectedTabID)
         XCTAssertEqual(restored.preferences?.automaticSiteStyleUpdates, false)
+    }
+
+    func testRestoreDuringPendingSetupKeepsLocalIntroProgress() throws {
+        let file = try workspaceFile()
+        var current = Workspace()
+        current.onboardingPending = true
+        current.onboardingIntroSeen = true
+        try current.save(to: file)
+        var backup = Workspace()
+        backup.spaces[0].name = "Imported Space"
+
+        _ = try WorkspaceFileMigration.apply(.restore(backup), current: current, file: file, canSave: true)
+        let restored = try Workspace.load(from: file)
+        XCTAssertEqual(restored.spaces[0].name, "Imported Space")
+        XCTAssertEqual(restored.onboardingPending, true)
+        XCTAssertEqual(restored.onboardingIntroSeen, true)
     }
 
     func testInvalidRestoreAndRecoveryWriteFailureLeaveExistingWorkspaceIntact() throws {

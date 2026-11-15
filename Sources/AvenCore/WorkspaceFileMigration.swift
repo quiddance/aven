@@ -23,6 +23,10 @@ package enum WorkspaceFileMigration {
             restored.regularWindowStates = nil
             restored.primaryWindowPlacement = nil
             restored.primaryWindowHidden = nil
+            if canSave, current.onboardingPending == true {
+                restored.onboardingPending = true
+                restored.onboardingIntroSeen = current.onboardingIntroSeen
+            }
             let data = try WorkspaceSnapshot.encode(restored, includeSessionHistory: false)
             let recovery = try makeRecovery(current, file: file, canSave: canSave)
             try data.write(to: file, options: .atomic)
