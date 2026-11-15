@@ -127,16 +127,26 @@ architectures. The runner also preserves the Chromium log when available.
   after Chromium commits the destination. Native **Back** must return to the
   away address in the same saved tab and browsing context. Run this mode
   separately from `-PinnedSidebar`.
+- `-PinnedSidebarPreferences` runs separately with a compatible WinUI
+  preference binding. It starts hidden on the right, shows the sidebar,
+  moves it left through the title button's menu, and hides it again. It
+  checks saved preferences and viewport reflow while keeping the same Work
+  document and draft. Relaunch must restore the sidebar hidden on the left.
+- `-TestRendererSidebarShortcut` adds a physical Ctrl+S from the owned Work
+  page to `-PinnedSidebarPreferences`. It requires Chromium's renderer
+  shortcut binding and verifies a saved visibility change without opening
+  a save dialog or delivering Ctrl+S to the page.
 - `-BeforeUnloadPageOrigin` gives the Personal fixture a separate loopback
   port. The default and sidebar runs verify that each unload prompt shows the
-  committed page's origin. It can also be used with `-PinnedReturn`, whose Work
-  source and destination still share one origin.
+  committed page's origin. The Return source and destination still share one
+  Work origin when this switch is enabled.
 - `-SelfTest -Python $python` checks the Windows input helper, PE parser,
   Workspace seed and loopback reporting for the selected mode without
-  launching Chromium. Setup passed on Windows 11 ARM64 for default, sidebar
-  and Return modes, each with and without `-BeforeUnloadPageOrigin`. Live
-  paint, input, focus, navigation and unload still need the linked Chromium
-  run. [Native architecture API](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2)
+  launching Chromium. All ten setup combinations passed on Windows 11 ARM64.
+  Default, sidebar, Return, preferences, and preferences with the renderer
+  shortcut each ran with and without `-BeforeUnloadPageOrigin`. Live paint,
+  input, focus, navigation and unload still need the linked Chromium run.
+  [Native architecture API](https://learn.microsoft.com/en-us/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2)
 
 Windows 10 1809 x64 (build 17763) is the intended minimum, and the earliest
 working update revision (UBR) remains unverified. Windows 11 ARM64 is a separate
