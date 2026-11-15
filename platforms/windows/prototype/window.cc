@@ -41,6 +41,7 @@
 #if defined(AVEN_CORE_BRIDGE)
 #include "cef_page_actions.h"
 #include "download_path.h"
+#include "../chromium/ordinary_tab_reorder_bridge.h"
 #include "../chromium/page_actions_bridge.h"
 #include "../chromium/primary_placement_bridge.h"
 #include "../chromium/space_editor_bridge.h"
@@ -187,7 +188,9 @@ class BrowserShell : public CefClient,
       const aven::PrimaryPlacementApi* placement,
       decltype(&aven_core_workspace_set_primary_window_placement) set_placement,
       const aven::SpaceEditorAutosaveApi* space_editor,
-      decltype(&aven_core_space_editor_name) space_editor_name)
+      decltype(&aven_core_space_editor_name) space_editor_name,
+      aven::BindOrdinaryTabReorder bind_reorder,
+      decltype(&aven_core_workspace_reorder_ordinary_tab) reorder_ordinary_tab)
       : ui_(ui),
         workspace_(std::move(workspace)),
         data_root_(std::move(profile_root)),
@@ -213,7 +216,9 @@ class BrowserShell : public CefClient,
         placement_(placement),
         set_placement_(set_placement),
         space_editor_(space_editor),
-        space_editor_name_(space_editor_name) {}
+        space_editor_name_(space_editor_name),
+        bind_reorder_(bind_reorder),
+        reorder_ordinary_tab_(reorder_ordinary_tab) {}
 #else
   explicit BrowserShell(const aven::UiApi& ui) : ui_(ui) {}
 #endif
@@ -373,6 +378,18 @@ class BrowserShell : public CefClient,
     }
     if (window_ && primary_island_ && space_editor_ && space_editor_name_)
       space_editor_autosave_ = space_editor_->enable(window_);
+    if (window_ && primary_island_ && bind_reorder_ && reorder_ordinary_tab_) {
+      bind_reorder_(
+          window_,
+          {this,
+           [](void* context) {
+             return static_cast<BrowserShell*>(context)->tab_lifecycle_;
+           },
+           [](void* context, const aven::OrdinaryTabReorder& move) {
+             return static_cast<BrowserShell*>(context)->ReorderOrdinaryTab(
+                 move);
+           }});
+    }
 #endif
   }
 
@@ -597,8 +614,10 @@ class BrowserShell : public CefClient,
                                   TerminationStatus,
                                   int,
                                   const CefString&) override {
-    if (auto* tab = Find(browser))
+    if (auto* tab = Find(browser)) {
+      ++tab_lifecycle_;
       InvalidatePageActions(*tab);
+    }
   }
 
   bool OnPreMouseEvent(CefRefPtr<CefBrowser> browser,
@@ -1250,6 +1269,7 @@ class BrowserShell : public CefClient,
     if (!tab)
       return;
 #if defined(AVEN_CORE_BRIDGE)
+    ++tab_lifecycle_;
     if (find_browser_ && browser->IsSame(find_browser_))
       DismissFind(false);
     const int closed_browser_id = browser->GetIdentifier();
@@ -1542,6 +1562,7 @@ class BrowserShell : public CefClient,
   }
 
   void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
+    ++tab_lifecycle_;
     if (quick_view_.opening)
       quick_view_.browser_id = browser->GetIdentifier();
     if (archive_preparing_page_)
@@ -3324,6 +3345,80 @@ class BrowserShell : public CefClient,
          gradient.second_hue, gradient.third_hue});
   }
 
+  bool ReorderOrdinaryTab(const aven::OrdinaryTabReorder& move) {
+    if (!initialized_ || !window_ || GetForegroundWindow() != window_ ||
+        close_pending_ || window_close_browser_ || pending_unload_browser_ ||
+        primary_parked_ || archive_open_ || pending_archive_ || recent_tabs_ ||
+        !quick_view_.id.empty() || store_.command_bar_presented() ||
+        page_actions_browser_ || move.generation != tab_lifecycle_ ||
+        !move.space || !move.tab || !move.anchor || !move.profile ||
+        !move.anchor_profile || std::string_view(move.tab) == move.anchor) {
+      return false;
+    }
+    const auto rows = workspace_.rows();
+    const auto space = std::ranges::find_if(rows, [&](const auto& row) {
+      return row.kind == WorkspaceRowKind::kSpace && row.selected() &&
+             row.id == move.space;
+    });
+    if (space == rows.end())
+      return false;
+    const auto groups = workspace_.split_groups();
+    const auto valid = [&](std::string_view id, std::string_view profile) {
+      if (id.empty() || profile.empty() || opening_identity_.tab == id ||
+          (regular_child_ && regular_child_->OwnsTab(id)) ||
+          std::ranges::any_of(groups, [&](const auto& group) {
+            return std::ranges::find(group.pane_ids, id) !=
+                   group.pane_ids.end();
+          })) {
+        return false;
+      }
+      const auto matches = [&](const auto& row, WorkspaceRowKind kind) {
+        return row.kind == kind && row.id == id && row.profile_id == profile &&
+               !(row.flags & WorkspaceRow::kPinned);
+      };
+      if (!std::ranges::any_of(rows,
+                               [&](const auto& row) {
+                                 return matches(row,
+                                                WorkspaceRowKind::kRegular);
+                               }) ||
+          !std::ranges::any_of(rows, [&](const auto& row) {
+            return matches(row, WorkspaceRowKind::kTab) &&
+                   row.container_id == space->id &&
+                   !(row.flags & WorkspaceRow::kUnsupportedNavigation);
+          })) {
+        return false;
+      }
+      const auto live = std::ranges::find_if(
+          tabs_, [id](const auto& tab) { return tab.identity.tab == id; });
+      if (live == tabs_.end())
+        return true;
+      const auto& browser = live->browser;
+      if (!browser || !browser->IsValid() || browser->IsLoading() ||
+          live->close_requested || live->identity.profile != profile ||
+          BorrowedBrowserOwner(browser)) {
+        return false;
+      }
+      const auto host = browser->GetHost();
+      const auto hwnd = host->GetWindowHandle();
+      return hwnd && GetParent(hwnd) == window_ && !host->IsReadyToBeClosed() &&
+             profiles_.ProfileFor(host->GetRequestContext()) == profile;
+    };
+    if (!valid(move.tab, move.profile) ||
+        !valid(move.anchor, move.anchor_profile))
+      return false;
+    const auto result = workspace_.ReorderOrdinaryTab(
+        reorder_ordinary_tab_, move.space, move.tab, move.anchor, move.after);
+    if (!result) {
+      const auto error = CefString(result.error).ToWString();
+      ShowWorkspaceStatus(error.empty() ? L"Could not move this tab."
+                                        : error.c_str());
+      return false;
+    }
+    ShowWorkspaceStatus(L"");
+    UpdateWorkspace();
+    return true;
+  }
+
   using DownloadKey = std::pair<std::string, uint32_t>;
   struct NativeDownload {
     uint64_t id;
@@ -4296,6 +4391,10 @@ class BrowserShell : public CefClient,
       set_placement_;
   const aven::SpaceEditorAutosaveApi* space_editor_;
   const decltype(&aven_core_space_editor_name) space_editor_name_;
+  const aven::BindOrdinaryTabReorder bind_reorder_;
+  const decltype(&aven_core_workspace_reorder_ordinary_tab)
+      reorder_ordinary_tab_;
+  uint64_t tab_lifecycle_ = 1;
   bool space_editor_autosave_ = false;
   uint64_t devtools_generation_ = 0;
   int page_actions_browser_ = 0;
@@ -4522,7 +4621,14 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance,
       reinterpret_cast<aven::CanRestorePageFocus>(
           GetProcAddress(winui, aven::kCanRestorePageFocusSymbol)),
       placement, write_frame, get_space_editor ? get_space_editor() : nullptr,
-      space_editor_name);
+      space_editor_name,
+      reinterpret_cast<aven::BindOrdinaryTabReorder>(
+          GetProcAddress(winui, aven::kBindOrdinaryTabReorderSymbol)),
+      core ? reinterpret_cast<
+                 decltype(&aven_core_workspace_reorder_ordinary_tab)>(
+                 GetProcAddress(core,
+                                "aven_core_workspace_reorder_ordinary_tab"))
+           : nullptr);
 #else
   CefRefPtr<BrowserShell> shell = new BrowserShell(*get_ui());
 #endif

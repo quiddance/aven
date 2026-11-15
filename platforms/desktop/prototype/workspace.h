@@ -750,6 +750,18 @@ class Workspace {
     return {{}, TakeString(error), static_cast<WorkspaceStatus>(status)};
   }
 
+  WorkspaceResult ReorderOrdinaryTab(
+      decltype(&aven_core_workspace_reorder_ordinary_tab) reorder,
+      const char* space,
+      const char* tab,
+      const char* anchor,
+      bool after) {
+    char* error = nullptr;
+    const auto status =
+        reorder(handle_.get(), space, tab, anchor, after, &error);
+    return {{}, TakeString(error), static_cast<WorkspaceStatus>(status)};
+  }
+
   std::vector<WebsiteProfileRule> website_profiles() const {
     std::vector<WebsiteProfileRule> rules;
     aven_core_workspace_visit_website_profiles(

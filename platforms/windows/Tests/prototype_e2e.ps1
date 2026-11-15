@@ -19,6 +19,7 @@ param(
     [switch]$SpaceEditorAutosaveOnly,
     [switch]$PrimaryPlacementOnly,
     [switch]$KeyboardFocusOnly,
+    [switch]$OrdinaryReorderOnly,
     [switch]$QuickViewOnly,
     [switch]$TestQuickViewPromotion,
     [switch]$TestQuickViewRail,
@@ -57,6 +58,7 @@ $report = [ordered]@{
     space_autosave_enabled = $SpaceEditorAutosaveOnly.IsPresent
     primary_placement_enabled = $PrimaryPlacementOnly.IsPresent
     keyboard_focus_enabled = $KeyboardFocusOnly.IsPresent
+    ordinary_reorder_enabled = $OrdinaryReorderOnly.IsPresent
     profiles_enabled = $TestProfiles.IsPresent -or $ProfilesOnly.IsPresent
     navigation_shortcuts_enabled = $TestNavigationShortcuts.IsPresent -or $ShortcutsOnly.IsPresent
     find_enabled = $FindOnly.IsPresent
@@ -114,6 +116,7 @@ public sealed class AvenTestDesktop : IDisposable {
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern bool GetPhysicalCursorPos(out Point point);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
@@ -243,6 +246,19 @@ public sealed class AvenTestDesktop : IDisposable {
 
     public static void PressPointer() { mouse_event(2, 0, 0, 0, UIntPtr.Zero); }
     public static void ReleasePointer() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+    public static bool LeftPointerDown() { return (GetAsyncKeyState(1) & 0x8000) != 0; }
+    public static bool SendPointerMove(int x, int y) {
+        var left = GetSystemMetrics(76);
+        var top = GetSystemMetrics(77);
+        var width = GetSystemMetrics(78);
+        var height = GetSystemMetrics(79);
+        if (x < left || x >= left + width || y < top || y >= top + height) return false;
+        var input = new NativeInput { Data = new InputData { Mouse = new NativeMouseInput {
+            X = (int)(((x - left) + 0.5) * 65536 / width),
+            Y = (int)(((y - top) + 0.5) * 65536 / height), Flags = 0xc001,
+        } } };
+        return SendInput(1, new[] { input }, Marshal.SizeOf(typeof(NativeInput))) == 1;
+    }
     public static void RightClick() {
         mouse_event(8, 0, 0, 0, UIntPtr.Zero);
         mouse_event(16, 0, 0, 0, UIntPtr.Zero);
@@ -344,7 +360,7 @@ public sealed class AvenTestDesktop : IDisposable {
             ? root : IntPtr.Zero;
     }
 
-    public static bool QuickViewOwnsControl(IntPtr preview, int x, int y, uint expectedProcess) {
+    public static bool XamlSiteOwnsControl(IntPtr preview, int x, int y, uint expectedProcess) {
         var child = WindowFromPoint(new Point { X = x, Y = y });
         uint owner;
         while (child != IntPtr.Zero &&
@@ -504,6 +520,8 @@ public sealed class AvenTestDesktop : IDisposable {
                         if (path == "/archive-seed?archivemark=work") title = "Archived Work fixture";
                         if (path == "/archive-reopen-key") title = "Keyboard archive fixture";
                         if (path == "/archive-reopen-menu") title = "Menu archive fixture";
+                        if (path == "/reorder-draft") title = "Reorder draft";
+                        if (path == "/reorder-first") title = "Reorder first";
                         if (fourth) title = "Fourth fixture";
                         if (protectedPage) title = "Unsaved fixture";
                         if (storagePage) title = "Profile fixture";
@@ -512,6 +530,11 @@ public sealed class AvenTestDesktop : IDisposable {
                             "input{font:inherit;padding:.5rem}.marker{position:fixed;bottom:20px;right:20px;width:36px;height:36px;background:#c62e75}.leading{left:20px;right:auto}</style><h1>" + title + "</h1>" +
                             "<label>Draft <input aria-label=Draft></label><span class=marker aria-hidden=true></span>" +
                             "<p>Juniper</p><p>Juniper</p><p>Juniper</p>";
+                        if (path == "/reorder-draft") {
+                            html += "<script>document.querySelector('input').oninput = (event) => {" +
+                                "if (event.isTrusted) fetch('/profile-state/reorder-draft/' + encodeURIComponent(event.target.value));" +
+                                "};</script>";
+                        }
                         if (path == "/glance-source") {
                             html += "<script>localStorage.setItem('glance-marker','same-profile');</script>";
                         }
@@ -873,7 +896,7 @@ public sealed class AvenTestDesktop : IDisposable {
             if ($Browser.HasExited) { throw "Aven exited during startup with code $($Browser.ExitCode)." }
             $owner = [Windows.Automation.PropertyCondition]::new(
                 [Windows.Automation.AutomationElement]::ProcessIdProperty, $Browser.Id)
-            if ($SpaceEditorAutosaveOnly -or $KeyboardFocusOnly) {
+            if ($SpaceEditorAutosaveOnly -or $KeyboardFocusOnly -or $OrdinaryReorderOnly) {
                 $desktop.FindAll($children, $owner) | Where-Object {
                     [AvenTestDesktop]::WindowClass([IntPtr]$_.Current.NativeWindowHandle) -ceq 'AvenPrimaryIslandWindow'
                 } | Select-Object -First 1
@@ -1121,6 +1144,29 @@ public sealed class AvenTestDesktop : IDisposable {
         [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
             [Text.UTF8Encoding]::new($false))
         $process = Start-WorkspaceBrowser @()
+    } elseif ($OrdinaryReorderOnly) {
+        $reorderProfile = 'C4000000-0000-0000-0000-000000000001'
+        $reorderSpace = 'C4000000-0000-0000-0000-000000000002'
+        $first = 'C4000000-0000-0000-0000-000000000003'
+        $draftID = 'C4000000-0000-0000-0000-000000000004'
+        $last = 'C4000000-0000-0000-0000-000000000005'
+        $pinned = 'C4000000-0000-0000-0000-000000000006'
+        $seed = @{
+            version = 1
+            profiles = @(@{ id = $reorderProfile; name = 'Personal' })
+            spaces = @(@{ id = $reorderSpace; name = 'Personal'; symbol = 'house.fill'; profileID = $reorderProfile
+                          selectedTabID = $first
+                          tabs = @(
+                            @{ id = $pinned; url = "$origin/reorder-pin"; title = 'Reorder pin'; pinned = $true },
+                            @{ id = $first; url = "$origin/reorder-first"; title = 'Reorder first'; pinned = $false },
+                            @{ id = $draftID; url = "$origin/reorder-draft"; title = 'Reorder draft'; pinned = $false },
+                            @{ id = $last; url = "$origin/reorder-last"; title = 'Reorder last'; pinned = $false }) })
+            selectedSpaceID = $reorderSpace
+        }
+        New-Item -ItemType Directory -Path $profile | Out-Null
+        [IO.File]::WriteAllText((Join-Path $profile 'Workspace.json'), ($seed | ConvertTo-Json -Depth 16),
+            [Text.UTF8Encoding]::new($false))
+        $process = Start-WorkspaceBrowser @()
     } elseif ($PrimaryPlacementOnly) {
         $workArea = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
         $seedFrame = @(($workArea.Left + 100), ($workArea.Top + 100),
@@ -1229,15 +1275,231 @@ public sealed class AvenTestDesktop : IDisposable {
     } else { Wait-BrowserWindow $process 'Aven window' }
     $hwnd = if ($WebsiteProfileSettingsOnly -or ($SettingsOnly -and $SettingsAutomationOnly) -or ($ArchiveOnly -and $ArchiveAutomationOnly)) {
         [IntPtr]$window.Current.NativeWindowHandle
-    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly -or $PrimaryPlacementOnly -or $KeyboardFocusOnly) {
+    } elseif (($QuickViewOnly -and $TestQuickViewRail) -or $TitleBarOnly -or $SpaceEditorAutosaveOnly -or $PrimaryPlacementOnly -or $KeyboardFocusOnly -or $OrdinaryReorderOnly) {
         $handle = [IntPtr]$window.Current.NativeWindowHandle
         Wait-For 'natural foreground ownership by the exact disposable Aven window' {
             [AvenTestDesktop]::OwnsExactForeground($handle, $process.Id)
         } | Out-Null
         $handle
     } else { Focus-AvenWindow $window }
-    $firstTitle = if ($PrimaryPlacementOnly) { 'Unsaved fixture, selected' } else { 'First fixture, selected' }
+    $firstTitle = if ($PrimaryPlacementOnly) { 'Unsaved fixture, selected' } elseif ($OrdinaryReorderOnly) { 'Reorder first, selected' } else { 'First fixture, selected' }
     Wait-For 'first selected tab' { Find-Named $window $firstTitle } | Out-Null
+    if ($OrdinaryReorderOnly) {
+        $workspacePath = Join-Path $profile 'Workspace.json'
+        $button = [Windows.Automation.ControlType]::Button
+        $edit = [Windows.Automation.ControlType]::Edit
+        $menuItem = [Windows.Automation.ControlType]::MenuItem
+        $valuePattern = [Windows.Automation.ValuePattern]::Pattern
+
+        function Reorder-Row([string]$Name) {
+            Wait-For "ordinary sidebar row $Name" { Find-Named $window $Name $button }
+        }
+        function Reorder-Point([string]$Name, [double]$X = 0.38, [double]$Y = 0.5) {
+            $bounds = (Reorder-Row $Name).Current.BoundingRectangle
+            if ($bounds.IsEmpty) { throw "Reorder row $Name has no painted geometry." }
+            @([int]($bounds.Left + $bounds.Width * $X), [int]($bounds.Top + $bounds.Height * $Y))
+        }
+        function Assert-ReorderPointer([int[]]$Point) {
+            if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -or
+                ![AvenTestDesktop]::XamlSiteOwnsControl($hwnd, $Point[0], $Point[1], $process.Id)) {
+                throw "The exact Aven XAML site does not own $($Point -join ',')."
+            }
+        }
+        function Reorder-Key([string]$Keys) {
+            if (![AvenTestDesktop]::OwnsForegroundRoot($hwnd, $process.Id)) {
+                throw 'The disposable Aven window lost keyboard ownership.'
+            }
+            [Windows.Forms.SendKeys]::SendWait($Keys)
+        }
+        function Move-ReorderPointer([int[]]$Point) {
+            Assert-ReorderPointer $Point
+            if (![AvenTestDesktop]::SendPointerMove($Point[0], $Point[1])) { throw 'The native mouse move failed.' }
+            Wait-For 'the verified physical cursor position' {
+                ([AvenTestDesktop]::CursorLocation() -join ',') -ceq ($Point -join ',')
+            } | Out-Null
+            Assert-ReorderPointer $Point
+        }
+        function Reorder-Drag([string]$Source, [string]$Anchor, [bool]$After, [scriptblock]$Held = {}) {
+            $from = Reorder-Point $Source
+            $to = Reorder-Point $Anchor 0.62 $(if ($After) { 0.75 } else { 0.25 })
+            Assert-ReorderPointer $from
+            Assert-ReorderPointer $to
+            Move-ReorderPointer $from
+            if ([AvenTestDesktop]::LeftPointerDown()) { throw 'The pointer was already held.' }
+            [AvenTestDesktop]::PressPointer()
+            try {
+                Wait-For 'the test-held pointer' { [AvenTestDesktop]::LeftPointerDown() } | Out-Null
+                for ($step = 1; $step -le 6; ++$step) {
+                    $point = @([int]($from[0] + ($to[0] - $from[0]) * $step / 6),
+                        [int]($from[1] + ($to[1] - $from[1]) * $step / 6))
+                    Move-ReorderPointer $point
+                    Start-Sleep -Milliseconds 40
+                }
+                & $Held
+                Assert-ReorderPointer $to
+            } finally { [AvenTestDesktop]::ReleasePointer() }
+        }
+        function Saved-Reorder([string[]]$Expected) {
+            $state = Read-Workspace
+            $space = $state.spaces | Where-Object id -ceq $reorderSpace
+            $state.selectedSpaceID -ceq $reorderSpace -and $space.profileID -ceq $reorderProfile -and
+                $space.selectedTabID -ceq $draftID -and ($space.tabs.id -join ',') -ceq ($Expected -join ',')
+        }
+        function Live-ReorderOrder([string[]]$Names) {
+            $top = 0.0
+            foreach ($name in $Names) {
+                $row = Find-Named $window $name $button
+                if (!$row -or $row.Current.IsOffscreen -or $row.Current.BoundingRectangle.Top -le $top) { return $false }
+                $top = $row.Current.BoundingRectangle.Top
+            }
+            $true
+        }
+        function Choose-ReorderMove([string]$Row, [string]$Direction, [string[]]$Expected) {
+            (Reorder-Row $Row).SetFocus()
+            Reorder-Key '+{F10}'
+            Wait-For "native keyboard tab menu $Direction" {
+                $action = Find-AvenElement $Direction $menuItem
+                $action -and $action.Current.IsEnabled
+            } | Out-Null
+            for ($i = 0; $i -lt 12; ++$i) {
+                $focus = [Windows.Automation.AutomationElement]::FocusedElement
+                if ($focus -and $focus.Current.ProcessId -eq $process.Id -and $focus.Current.Name -ceq $Direction) { break }
+                Reorder-Key '{DOWN}'
+            }
+            if ($i -eq 12) { throw "Physical arrows did not focus $Direction." }
+            Reorder-Key '{ENTER}'
+            Wait-For "$Direction order and moved-row focus after refresh" {
+                $focus = [Windows.Automation.AutomationElement]::FocusedElement
+                (Saved-Reorder $Expected) -and $focus -and $focus.Current.ProcessId -eq $process.Id -and
+                    $focus.Current.HasKeyboardFocus -and $focus.Current.Name -ceq $Row
+            } | Out-Null
+        }
+
+        $click = Reorder-Point 'Reorder draft'
+        Assert-ReorderPointer $click
+        Move-Pointer @click
+        Assert-ReorderPointer $click
+        [AvenTestDesktop]::PressPointer()
+        try {
+            $tinyMove = @(($click[0] + 2), $click[1])
+            Assert-ReorderPointer $tinyMove
+            Move-Pointer @tinyMove
+            Assert-ReorderPointer $tinyMove
+        } finally { [AvenTestDesktop]::ReleasePointer() }
+        Reorder-Row 'Reorder draft, selected' | Out-Null
+        $draft = Wait-For 'selected real Chromium draft' { Find-PageElement 'Draft' $edit }
+        $draft.SetFocus()
+        Wait-For 'exact Chromium keyboard ownership' { [AvenTestDesktop]::ChromiumHasFocus($hwnd) } | Out-Null
+        Reorder-Key 'survives sidebar moves'
+        Wait-StorageMarker '/reorder-draft' 'survives sidebar moves'
+        $renderers = @([AvenTestDesktop]::VisibleChromiumChildren($hwnd))
+        if (!$renderers.Count -or $fixture.RequestCount('/reorder-draft') -ne 1) { throw 'The row click did not select one live Chromium document.' }
+        $report.checks.Add('A physical ordinary row click selected its real Chromium document and native keyboard typing reached its form.')
+
+        (Reorder-Row 'Reorder last').SetFocus()
+        Reorder-Key '+{F10}'
+        Wait-For 'native menu exposes an enabled Move Up and an unavailable Move Down at the end' {
+            $up = Find-AvenElement 'Move Up' $menuItem
+            $down = Find-AvenElement 'Move Down' $menuItem
+            $up -and $up.Current.IsEnabled -and $down -and !$down.Current.IsEnabled
+        } | Out-Null
+        Reorder-Key '{ESC}'
+        Wait-For 'native row menu fully dismissed' {
+            [AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id) -and !(Find-AvenElement 'Move Up' $menuItem)
+        } | Out-Null
+        $report.native_reorder_capability = $true
+
+        $initialOrder = @($pinned, $first, $draftID, $last)
+        $afterDrag = @($pinned, $last, $first, $draftID)
+        $afterRetry = @($pinned, $first, $draftID, $last)
+        $afterUp = @($pinned, $first, $last, $draftID)
+        if (!(Saved-Reorder $initialOrder)) { throw 'Unexpected initial order or selection.' }
+        $startBytes = [IO.File]::ReadAllText($workspacePath)
+        $anchorBounds = (Reorder-Row 'Reorder first').Current.BoundingRectangle
+        $ownerBounds = $window.Current.BoundingRectangle
+        $exposedSource = [Windows.Automation.AndCondition]::new(
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Reorder last'),
+            [Windows.Automation.Automation]::ControlViewCondition)
+        $sourceCount = $window.FindAll($descendants, $exposedSource).Count
+        if (!$sourceCount) { throw 'The source row is absent from the control view.' }
+        Save-Capture 'reorder-before'
+        Reorder-Drag 'Reorder last' 'Reorder first' $false {
+            if (![AvenTestDesktop]::LeftPointerDown() -or
+                [IO.File]::ReadAllText($workspacePath) -cne $startBytes -or
+                !(Live-ReorderOrder @('Reorder first', 'Reorder draft, selected', 'Reorder last')) -or
+                $window.FindAll($descendants, $exposedSource).Count -ne $sourceCount) {
+                throw 'The held preview changed the stored or projected order or exposed a duplicate control.'
+            }
+            Save-Capture 'reorder-held'
+        }
+        $before = [Drawing.Bitmap]::new((Join-Path $run 'reorder-before.png'))
+        $held = [Drawing.Bitmap]::new((Join-Path $run 'reorder-held.png'))
+        try {
+            $cueX = [int]($anchorBounds.Left - $ownerBounds.Left + 40)
+            $cueY = [int]($anchorBounds.Top - $ownerBounds.Top)
+            $delta = 0
+            foreach ($y in ($cueY - 3)..($cueY + 3)) {
+                $a = $before.GetPixel($cueX, $y)
+                $b = $held.GetPixel($cueX, $y)
+                $delta = [Math]::Max($delta, [Math]::Abs([int]$a.R - $b.R))
+            }
+            $report.insertion_pixel_delta = $delta
+            if ($delta -lt 50) { throw 'The held screenshot has no visible before-insertion rule at the target edge.' }
+        } finally { $before.Dispose(); $held.Dispose() }
+        Wait-For 'stored and live before-order on native mouse release' {
+            (Saved-Reorder $afterDrag) -and (Live-ReorderOrder @('Reorder last', 'Reorder first', 'Reorder draft, selected'))
+        } | Out-Null
+        $report.checks.Add('A held physical drag showed an insertion cue without a Workspace write. Releasing before the target reordered the sidebar and preserved selection.')
+
+        $reorderedBytes = [IO.File]::ReadAllText($workspacePath)
+        Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true { Reorder-Key '{ESC}' }
+        Reorder-Drag 'Reorder last' 'Reorder pin' $false
+        Reorder-Drag 'Reorder last' 'Reorder first' $false
+        if ([IO.File]::ReadAllText($workspacePath) -cne $reorderedBytes -or !(Saved-Reorder $afterDrag)) {
+            throw 'An Escape, pinned target or equivalent drop affected the durable order.'
+        }
+        $report.checks.Add('Physical Escape, an invalid pinned destination and an equivalent drop preserved the Workspace bytes.')
+
+        # Share reads while denying the replacement required by an atomic save.
+        $denyReplace = [IO.File]::Open($workspacePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        try {
+            Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true
+            Wait-For 'native status for denied persistence' { Find-AvenElement 'Could not read or save the workspace.' } | Out-Null
+            if ([IO.File]::ReadAllText($workspacePath) -cne $reorderedBytes -or
+                !(Live-ReorderOrder @('Reorder last', 'Reorder first', 'Reorder draft, selected'))) {
+                throw 'A failed save changed the saved or projected order.'
+            }
+        } finally { $denyReplace.Dispose() }
+        Reorder-Drag 'Reorder last' 'Reorder draft, selected' $true
+        Wait-For 'successful after-drop retry' { Saved-Reorder $afterRetry } | Out-Null
+        $report.checks.Add('A rejected save left the native order and previous durable bytes intact. Repeating the after-drop saved successfully.')
+
+        Choose-ReorderMove 'Reorder last' 'Move Up' $afterUp
+        Choose-ReorderMove 'Reorder first' 'Move Down' $afterDrag
+        $report.checks.Add('Shift+F10 and native arrow and Enter keys chose Move Up and Move Down. The exact moved row recovered keyboard focus each time.')
+
+        $draft = Wait-For 'original live draft after every move' { Find-PageElement 'Draft' $edit }
+        if ($draft.GetCurrentPattern($valuePattern).Current.Value -cne 'survives sidebar moves' -or
+            (@([AvenTestDesktop]::VisibleChromiumChildren($hwnd)) -join ',') -cne ($renderers -join ',') -or
+            $fixture.RequestCount('/reorder-draft') -ne 1) {
+            throw 'Reordering recreated the selected Chromium child, changed its form, or reloaded its document.'
+        }
+        Save-Capture 'reorder-live'
+        Request-WindowClose
+        Wait-ForExit 'original sidebar reorder session'
+        $process = Start-WorkspaceBrowser @()
+        $window = Wait-BrowserWindow $process 'Aven after reorder relaunch'
+        $hwnd = [IntPtr]$window.Current.NativeWindowHandle
+        Wait-For 'reopened order keeps the same durable selection' {
+            (Saved-Reorder $afterDrag) -and (Live-ReorderOrder @('Reorder last', 'Reorder first', 'Reorder draft, selected'))
+        } | Out-Null
+        Request-WindowClose
+        Wait-ForExit 'reopened sidebar reorder session'
+        $report.checks.Add('The original Chromium child retained its form with one document request. A clean restart restored the new order and the original selected tab.')
+        $report.status = 'passed'
+        $exitCode = 0
+        exit 0
+    }
     if ($GlanceOnly) {
         $glanceTitle = 'Glance ' + [char]0x2014 + ' Aven'
         $buttonType = [Windows.Automation.ControlType]::Button
@@ -1693,12 +1955,12 @@ public sealed class AvenTestDesktop : IDisposable {
                     $preview.GetCurrentPattern($valuePattern).Current.Value -ceq 'keep the preview'
                 } | Out-Null
                 if (![AvenTestDesktop]::OwnsExactForeground($previewHwnd, $process.Id) -or
-                    ![AvenTestDesktop]::QuickViewOwnsControl($previewHwnd, $x, $y, $process.Id)) {
+                    ![AvenTestDesktop]::XamlSiteOwnsControl($previewHwnd, $x, $y, $process.Id)) {
                     throw 'The owned preview rail lost foreground or its native Close hit target.'
                 }
                 Move-Pointer $x $y
                 if (![AvenTestDesktop]::OwnsExactForeground($previewHwnd, $process.Id) -or
-                    ![AvenTestDesktop]::QuickViewOwnsControl($previewHwnd, $x, $y, $process.Id)) {
+                    ![AvenTestDesktop]::XamlSiteOwnsControl($previewHwnd, $x, $y, $process.Id)) {
                     throw 'The preview Close hit target changed before click.'
                 }
                 [AvenTestDesktop]::Click()

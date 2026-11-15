@@ -777,6 +777,14 @@ class AvenWindow {
            view_->EnableSpaceEditorAutosave();
   }
 
+  void BindOrdinaryTabReorder(HWND owner,
+                              OrdinaryTabReorderCallbacks callbacks) {
+    if (owner && owner == hwnd_ && IsPrimaryIsland() && view_ &&
+        callbacks.generation && callbacks.move) {
+      view_->BindOrdinaryTabReorder(owner, callbacks);
+    }
+  }
+
   bool FinishSpaceEdit(HWND owner) {
     return owner && owner == hwnd_ && view_ && view_->FinishSpaceEdit();
   }
@@ -2111,6 +2119,13 @@ extern "C" __declspec(dllexport) void AvenBindShowTabInWindow(
     aven::CanShowTabInWindow can_show) {
   if (aven::window && aven::launch && can_show)
     aven::window->BindShowTabInWindow(context, can_show);
+}
+
+extern "C" __declspec(dllexport) void AvenBindOrdinaryTabReorder1(
+    HWND owner,
+    aven::OrdinaryTabReorderCallbacks callbacks) {
+  if (aven::window && aven::launch)
+    aven::window->BindOrdinaryTabReorder(owner, callbacks);
 }
 
 extern "C" __declspec(dllexport) const aven::PageActionsApi*

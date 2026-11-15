@@ -2,7 +2,9 @@
 #define AVEN_WINDOWS_WINUI_SIDEBAR_SPACES_H_
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -13,6 +15,7 @@
 
 #include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>
 
+#include "../chromium/ordinary_tab_reorder_bridge.h"
 #include "../chromium/ui_bridge.h"
 #include "SpaceEditor.h"
 
@@ -44,6 +47,7 @@ class SidebarSpaces {
     scroll_.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
     scroll_.VerticalScrollBarVisibility(ScrollBarVisibility::Hidden);
     Name(scroll_, L"Space tabs");
+    viewport_.Children().Append(scroll_);
     content_.Spacing(8);
     scroll_.Content(content_);
     essentials_.ColumnSpacing(8);
@@ -172,7 +176,7 @@ class SidebarSpaces {
       name_dialog_.Hide();
   }
 
-  ScrollViewer Root() const { return scroll_; }
+  Grid Root() const { return viewport_; }
   Grid Footer() const { return footer_; }
 
   void BindSettings(std::function<void()> open) {
@@ -196,8 +200,86 @@ class SidebarSpaces {
     can_show_tab_in_window_ = std::move(can_show);
   }
 
+  void BindOrdinaryTabReorder(OrdinaryTabReorderCallbacks callbacks,
+                              std::function<bool()> can_move,
+                              std::function<Windows::UI::Color()> surface) {
+    reorder_ = callbacks;
+    can_reorder_ = std::move(can_move);
+    drag_surface_ = std::move(surface);
+    drag_overlay_.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        drag_overlay_, Automation::Peers::AccessibilityView::Raw);
+    Automation::AutomationProperties::SetAccessibilityView(
+        preview_, Automation::Peers::AccessibilityView::Raw);
+    drag_overlay_.Clip(drag_clip_);
+    drag_overlay_.Children().Append(insertion_);
+    drag_overlay_.Children().Append(preview_);
+    insertion_.Background(style_.primary());
+    insertion_.Height(2);
+    preview_.CornerRadius(Radius(appearance::kTabRowCornerRadius));
+    preview_.BorderThickness({1, 1, 1, 1});
+    preview_.BorderBrush(style_.secondary());
+    preview_.Padding({10, 0, 10, 0});
+    drag_overlay_.Visibility(Visibility::Collapsed);
+    viewport_.Children().Append(drag_overlay_);
+    viewport_.SizeChanged([this](auto&&, const SizeChangedEventArgs& args) {
+      const auto size = args.NewSize();
+      drag_clip_.Rect({0, 0, size.Width, size.Height});
+      CancelDrag();
+    });
+    scroll_.ViewChanged([this](auto&&, auto&&) { CancelDrag(); });
+    using namespace Input;
+    viewport_.AddHandler(
+        UIElement::PointerMovedEvent(),
+        box_value(PointerEventHandler(
+            [this](auto&&, const auto& args) { TrackDrag(args); })),
+        true);
+    viewport_.AddHandler(
+        UIElement::PointerReleasedEvent(),
+        box_value(PointerEventHandler(
+            [this](auto&&, const auto& args) { ReleaseDrag(args); })),
+        true);
+    viewport_.AddHandler(
+        UIElement::PointerCanceledEvent(),
+        box_value(PointerEventHandler([this](auto&&, const auto& args) {
+          if (drag_ && drag_->pointer == args.Pointer().PointerId()) {
+            CancelDrag();
+            EndDrag();
+          }
+        })),
+        true);
+    viewport_.AddHandler(
+        UIElement::PointerCaptureLostEvent(),
+        box_value(PointerEventHandler([this](auto&&, const auto& args) {
+          if (!drag_ || drag_->pointer != args.Pointer().PointerId())
+            return;
+          // Button can release its own capture during the routed release event.
+          viewport_.DispatcherQueue().TryEnqueue(
+              [this, serial = drag_->serial,
+               lifetime = std::weak_ptr<int>(lifetime_)] {
+                if (!lifetime.expired() && drag_ && drag_->serial == serial) {
+                  CancelDrag();
+                  EndDrag();
+                }
+              });
+        })),
+        true);
+  }
+
+  bool CancelDrag() {
+    if (!drag_ || drag_->canceled)
+      return false;
+    drag_->canceled = true;
+    HideDrag();
+    return drag_->started;
+  }
+
   bool active() const { return active_; }
   void SetLeft(bool left) {
+    if (left_ != left) {
+      left_ = left;
+      CancelDrag();
+    }
     Grid::SetColumn(create_, left ? 2 : 0);
     if (downloads_)
       Grid::SetColumn(downloads_, left ? 0 : 2);
@@ -219,7 +301,7 @@ class SidebarSpaces {
 
   void Update(std::span<const SidebarRowDisplay> display) {
     active_ = !display.empty();
-    scroll_.Visibility(active_ ? Visibility::Visible : Visibility::Collapsed);
+    viewport_.Visibility(active_ ? Visibility::Visible : Visibility::Collapsed);
     footer_.Visibility(active_ ? Visibility::Visible : Visibility::Collapsed);
     std::vector<Row> next;
     next.reserve(display.size());
@@ -242,6 +324,10 @@ class SidebarSpaces {
     }
     if (next == last_)
       return;
+    if (!std::ranges::equal(last_, next, SameReorderRows)) {
+      ++reorder_revision_;
+      CancelDrag();
+    }
     split_command_.Visibility(SelectedSplitTab(next).empty()
                                   ? Visibility::Collapsed
                                   : Visibility::Visible);
@@ -251,6 +337,7 @@ class SidebarSpaces {
         Refresh(last_[i], controls_[i]);
       return;
     }
+    EndDrag();
     last_ = std::move(next);
     controls_.clear();
     controls_.resize(last_.size());
@@ -348,10 +435,41 @@ class SidebarSpaces {
   };
 
   struct RowControls {
+    Grid root{nullptr};
     Button button{nullptr};
     Button close{nullptr};
     std::vector<Button> pane_buttons;
   };
+
+  struct Drag {
+    std::string id;
+    uint32_t pointer;
+    Windows::Foundation::Point origin;
+    Windows::Foundation::Rect bounds;
+    uint64_t generation, serial;
+    bool started = false;
+    bool canceled = false;
+  };
+
+  struct MoveIntent {
+    std::string space, tab, profile, anchor, anchor_profile;
+    uint64_t generation, revision;
+    bool after;
+  };
+
+  struct MoveMenu {
+    std::optional<MoveIntent> up, down, chosen;
+  };
+
+  static bool Ordinary(const Row& row) {
+    return row.kind == SidebarRowKind::kRegular && !row.pinned &&
+           row.split_id.empty() && !row.profile_id.empty();
+  }
+
+  static bool SameReorderRows(const Row& left, const Row& right) {
+    return SameStructure(left, right) && left.profile_id == right.profile_id &&
+           left.selected == right.selected;
+  }
 
   static bool SameStructure(const Row& left, const Row& right) {
     return left.kind == right.kind && left.id == right.id &&
@@ -361,6 +479,249 @@ class SidebarSpaces {
            std::ranges::equal(left.panes, right.panes, {}, &Pane::id,
                               &Pane::id) &&
            (left.kind != SidebarRowKind::kFolder || left.title == right.title);
+  }
+
+  Grid RowRoot(std::string_view id) const {
+    const auto row = std::ranges::find(last_, id, &Row::id);
+    return row == last_.end() ? nullptr : controls_[row - last_.begin()].root;
+  }
+
+  Windows::Foundation::Rect RowBounds(const Grid& row) const {
+    return row.TransformToVisual(viewport_).TransformBounds(
+        {0, 0, static_cast<float>(row.ActualWidth()),
+         static_cast<float>(row.ActualHeight())});
+  }
+
+  std::optional<MoveIntent> MakeMove(const Row& source,
+                                     const Row& anchor,
+                                     bool after,
+                                     uint64_t generation) const {
+    const auto space = std::ranges::find_if(last_, [](const auto& row) {
+      return row.kind == SidebarRowKind::kSpace && row.selected;
+    });
+    if (space == last_.end() || !Ordinary(source) || !Ordinary(anchor) ||
+        source.id == anchor.id) {
+      return std::nullopt;
+    }
+    return MoveIntent{
+        space->id,         source.id,  source.profile_id, anchor.id,
+        anchor.profile_id, generation, reorder_revision_, after};
+  }
+
+  void QueueMove(MoveIntent move, bool restore_focus) {
+    viewport_.DispatcherQueue().TryEnqueue([this, move = std::move(move),
+                                            restore_focus,
+                                            lifetime =
+                                                std::weak_ptr<int>(lifetime_)] {
+      if (lifetime.expired() || move.revision != reorder_revision_ ||
+          !can_reorder_()) {
+        return;
+      }
+      if (!reorder_.move(
+              reorder_.context,
+              {move.space.c_str(), move.tab.c_str(), move.profile.c_str(),
+               move.anchor.c_str(), move.anchor_profile.c_str(),
+               move.generation, move.after}) ||
+          !restore_focus) {
+        return;
+      }
+      const auto row = std::ranges::find(last_, move.tab, &Row::id);
+      if (row != last_.end() && can_reorder_()) {
+        viewport_.UpdateLayout();
+        controls_[row - last_.begin()].button.Focus(FocusState::Programmatic);
+      }
+    });
+  }
+
+  void AddMoveMenu(const MenuFlyout& menu, const Row& row) {
+    const auto choices = std::make_shared<MoveMenu>();
+    MenuFlyoutItem up, down;
+    up.Text(L"Move Up");
+    down.Text(L"Move Down");
+    menu.Opening([this, id = row.id, choices, up = make_weak(up),
+                  down = make_weak(down),
+                  lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+      if (lifetime.expired())
+        return;
+      *choices = {};
+      const auto current = std::ranges::find(last_, id, &Row::id);
+      if (current != last_.end() && Ordinary(*current)) {
+        const auto generation = reorder_.generation(reorder_.context);
+        if (current != last_.begin())
+          choices->up =
+              MakeMove(*current, *std::prev(current), false, generation);
+        if (std::next(current) != last_.end())
+          choices->down =
+              MakeMove(*current, *std::next(current), true, generation);
+      }
+      if (const auto item = up.get())
+        item.IsEnabled(choices->up.has_value());
+      if (const auto item = down.get())
+        item.IsEnabled(choices->down.has_value());
+    });
+    up.Click([choices](auto&&, auto&&) { choices->chosen = choices->up; });
+    down.Click([choices](auto&&, auto&&) { choices->chosen = choices->down; });
+    menu.Closed([this, choices, lifetime = std::weak_ptr<int>(lifetime_)](
+                    auto&&, auto&&) {
+      if (!lifetime.expired() && choices->chosen)
+        QueueMove(std::move(*choices->chosen), true);
+      choices->chosen.reset();
+    });
+    menu.Items().Append(up);
+    menu.Items().Append(down);
+  }
+
+  void BeginDrag(std::string_view id,
+                 const Button& button,
+                 const Input::PointerRoutedEventArgs& args) {
+    const auto pointer = args.Pointer();
+    if (drag_ ||
+        pointer.PointerDeviceType() !=
+            Microsoft::UI::Input::PointerDeviceType::Mouse ||
+        args.KeyModifiers() != Windows::System::VirtualKeyModifiers::None ||
+        !can_reorder_()) {
+      return;
+    }
+    const auto point = args.GetCurrentPoint(viewport_);
+    if (!point.Properties().IsLeftButtonPressed())
+      return;
+    const auto row = RowRoot(id);
+    if (!row)
+      return;
+    bool captured = false;
+    if (const auto captures = button.PointerCaptures()) {
+      for (const auto& current : captures)
+        captured |= current.PointerId() == pointer.PointerId();
+    }
+    if (!captured && !button.CapturePointer(pointer)) {
+      return;
+    }
+    drag_ = Drag{std::string(id),
+                 pointer.PointerId(),
+                 point.Position(),
+                 RowBounds(row),
+                 reorder_.generation(reorder_.context),
+                 ++pointer_serial_};
+  }
+
+  const Row* DropRow(Windows::Foundation::Point point,
+                     Windows::Foundation::Rect& bounds) const {
+    if (point.X < 0 || point.Y < 0 || point.X >= viewport_.ActualWidth() ||
+        point.Y >= viewport_.ActualHeight()) {
+      return nullptr;
+    }
+    for (size_t i = 0; i < last_.size(); ++i) {
+      const auto& row = last_[i];
+      if (!Ordinary(row) || row.id == drag_->id)
+        continue;
+      const auto frame = RowBounds(controls_[i].root);
+      if (point.X >= frame.X && point.X < frame.X + frame.Width &&
+          point.Y >= frame.Y - 1.5 && point.Y < frame.Y + frame.Height + 1.5) {
+        bounds = frame;
+        return &row;
+      }
+    }
+    return nullptr;
+  }
+
+  void TrackDrag(const Input::PointerRoutedEventArgs& args) {
+    if (!drag_ || drag_->canceled ||
+        drag_->pointer != args.Pointer().PointerId())
+      return;
+    const auto current = args.GetCurrentPoint(viewport_);
+    if (!current.Properties().IsLeftButtonPressed() || !can_reorder_()) {
+      CancelDrag();
+      return;
+    }
+    const auto point = current.Position();
+    const double dx = point.X - drag_->origin.X;
+    const double dy = point.Y - drag_->origin.Y;
+    if (!drag_->started) {
+      constexpr double kDragThreshold = 5;
+      if (dx * dx + dy * dy < kDragThreshold * kDragThreshold)
+        return;
+      const auto source = std::ranges::find(last_, drag_->id, &Row::id);
+      if (source == last_.end() || !Ordinary(*source)) {
+        CancelDrag();
+        return;
+      }
+      drag_->started = true;
+      RowRoot(drag_->id).Opacity(0.35);
+      preview_.Background(SolidColorBrush(drag_surface_()));
+      const auto label = Label(L"\uE774", source->title, source->icon);
+      Automation::AutomationProperties::SetAccessibilityView(
+          label, Automation::Peers::AccessibilityView::Raw);
+      for (const auto& child : label.as<Grid>().Children()) {
+        Automation::AutomationProperties::SetAccessibilityView(
+            child, Automation::Peers::AccessibilityView::Raw);
+      }
+      preview_.Child(label);
+      preview_.Width(drag_->bounds.Width);
+      preview_.Height(drag_->bounds.Height);
+      drag_overlay_.Visibility(Visibility::Visible);
+    }
+    Canvas::SetLeft(preview_, drag_->bounds.X + dx);
+    Canvas::SetTop(preview_, drag_->bounds.Y + dy);
+    Windows::Foundation::Rect target{};
+    const bool valid = DropRow(point, target) != nullptr;
+    insertion_.Visibility(valid ? Visibility::Visible : Visibility::Collapsed);
+    if (valid) {
+      const bool after = point.Y >= target.Y + target.Height / 2;
+      insertion_.Width(target.Width);
+      Canvas::SetLeft(insertion_, target.X);
+      Canvas::SetTop(insertion_, target.Y + (after ? target.Height : 0) - 1);
+    }
+    args.Handled(true);
+  }
+
+  void ReleaseDrag(const Input::PointerRoutedEventArgs& args) {
+    if (!drag_ || drag_->pointer != args.Pointer().PointerId() ||
+        args.GetCurrentPoint(viewport_).Properties().IsLeftButtonPressed()) {
+      return;
+    }
+    std::optional<MoveIntent> move;
+    bool restore_focus = false;
+    if (drag_->started && !drag_->canceled && can_reorder_()) {
+      const auto point = args.GetCurrentPoint(viewport_).Position();
+      Windows::Foundation::Rect target{};
+      const auto anchor = DropRow(point, target);
+      const auto source = std::ranges::find(last_, drag_->id, &Row::id);
+      if (anchor && source != last_.end()) {
+        move =
+            MakeMove(*source, *anchor, point.Y >= target.Y + target.Height / 2,
+                     drag_->generation);
+        restore_focus = controls_[source - last_.begin()].button.FocusState() !=
+                        FocusState::Unfocused;
+      }
+      args.Handled(true);
+    }
+    EndDrag();
+    if (move)
+      QueueMove(std::move(*move), restore_focus);
+  }
+
+  void HideDrag() {
+    if (drag_->started) {
+      if (const auto row = RowRoot(drag_->id))
+        row.Opacity(1);
+      drag_overlay_.Visibility(Visibility::Collapsed);
+      preview_.Child(nullptr);
+    }
+  }
+
+  void EndDrag() {
+    if (!drag_)
+      return;
+    HideDrag();
+    if (drag_->started || drag_->canceled) {
+      suppressed_click_ = drag_->id;
+      viewport_.DispatcherQueue().TryEnqueue(
+          [this, lifetime = std::weak_ptr<int>(lifetime_)] {
+            if (!lifetime.expired())
+              suppressed_click_.clear();
+          });
+    }
+    drag_.reset();
   }
 
   void Refresh(const Row& row, const RowControls& control) {
@@ -489,6 +850,10 @@ class SidebarSpaces {
     button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
     button.CornerRadius(Radius(appearance::kTabRowCornerRadius));
     button.Click([this, id = row.id](auto&&, auto&&) {
+      if ((drag_ && drag_->id == id && (drag_->started || drag_->canceled)) ||
+          suppressed_click_ == id) {
+        return;
+      }
       send_(WorkspaceCommand::kSelectTab, id.c_str(), L"");
     });
     MenuFlyout menu;
@@ -544,6 +909,17 @@ class SidebarSpaces {
         AskName(L"Rename Tab", WorkspaceCommand::kRenameTab, id, row->title);
     });
     menu.Items().Append(rename);
+    if (reorder_.move && Ordinary(row)) {
+      using namespace Input;
+      button.AddHandler(
+          UIElement::PointerPressedEvent(),
+          box_value(PointerEventHandler(
+              [this, id = row.id](const auto& sender, const auto& args) {
+                BeginDrag(id, sender.template as<Button>(), args);
+              })),
+          true);
+      AddMoveMenu(menu, row);
+    }
     append(L"Close Tab", WorkspaceCommand::kCloseTab);
     button.ContextFlyout(menu);
     return button;
@@ -594,6 +970,7 @@ class SidebarSpaces {
 
   Grid TabRow(const Row& row, RowControls& control) {
     Grid root;
+    control.root = root;
     root.ColumnDefinitions().Append(ColumnDefinition());
     ColumnDefinition trailing;
     trailing.Width({34, GridUnitType::Pixel});
@@ -732,6 +1109,13 @@ class SidebarSpaces {
   std::function<void()> open_settings_;
   std::function<void()> open_archive_;
   std::function<bool(const char*)> can_show_tab_in_window_;
+  OrdinaryTabReorderCallbacks reorder_{};
+  std::function<bool()> can_reorder_;
+  std::function<Windows::UI::Color()> drag_surface_;
+  std::optional<Drag> drag_;
+  std::string suppressed_click_;
+  uint64_t reorder_revision_ = 0;
+  uint64_t pointer_serial_ = 0;
   MenuFlyoutItem settings_;
   MenuFlyoutItem private_;
   std::function<void()> open_private_;
@@ -741,6 +1125,10 @@ class SidebarSpaces {
   ModalVisibility modal_visibility_;
   OpenSpaceEditor edit_space_;
   ScrollViewer scroll_;
+  Grid viewport_;
+  Canvas drag_overlay_;
+  Media::RectangleGeometry drag_clip_;
+  Border insertion_, preview_;
   StackPanel content_, rows_, space_list_;
   Grid essentials_, footer_;
   Button create_{nullptr}, downloads_{nullptr};
@@ -754,6 +1142,7 @@ class SidebarSpaces {
   ContentDialog name_dialog_{nullptr};
   bool edit_after_menu_ = false;
   bool active_ = false;
+  bool left_ = true;
 };
 
 }  // namespace aven::winui

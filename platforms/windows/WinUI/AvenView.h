@@ -62,8 +62,10 @@ class AvenView {
               return true;
             },
             [this](bool presented) {
-              if (presented)
+              if (presented) {
+                spaces_.CancelDrag();
                 downloads_.Close();
+              }
               naming_presented_ = presented;
               LayoutPage();
             },
@@ -434,6 +436,27 @@ class AvenView {
     spaces_.BindShowTabInWindow(std::move(can_show));
   }
 
+  void BindOrdinaryTabReorder(HWND owner,
+                              OrdinaryTabReorderCallbacks callbacks) {
+    spaces_.BindOrdinaryTabReorder(
+        callbacks,
+        [this, owner] {
+          const auto xaml = root_.XamlRoot();
+          return GetForegroundWindow() == owner && xaml &&
+                 CanShowRecentTabs() && !recent_tabs_.open() &&
+                 !library_.open() && !page_actions_.open() &&
+                 Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xaml)
+                         .Size() == 0;
+        },
+        [this] { return background_.command_surface(); });
+    root_.PreviewKeyDown([this](auto&&, const Input::KeyRoutedEventArgs& args) {
+      if (args.Key() == Windows::System::VirtualKey::Escape &&
+          spaces_.CancelDrag()) {
+        args.Handled(true);
+      }
+    });
+  }
+
   void CloseRegularChildCommand() { command_bar_.Dismiss(false); }
 
   void BindPrivate(void* context, void (*open)(void*)) {
@@ -562,6 +585,7 @@ class AvenView {
   }
 
   void Deactivate(bool left_owner = false) {
+    spaces_.CancelDrag();
     title_bar_.Dismiss();
     if (left_owner) {
       page_actions_.Close();
@@ -874,6 +898,7 @@ class AvenView {
 
   void SetUnloadPromptPresented(bool presented) {
     if (presented) {
+      spaces_.CancelDrag();
       page_actions_.Close();
       if (space_editor_.autosave())
         space_editor_.Deactivate();
@@ -886,6 +911,7 @@ class AvenView {
   }
 
   void ResetReveal() {
+    spaces_.CancelDrag();
     CancelReveal();
     if (store_.sidebar_revealed()) {
       store_.SetSidebarRevealed(false);
@@ -1030,6 +1056,8 @@ class AvenView {
   }
 
   void SetBrowsingInputBlocked(bool blocked) {
+    if (blocked)
+      spaces_.CancelDrag();
     browsing_.IsHitTestVisible(!blocked);
     if (regular_child_)
       empty_search_.IsEnabled(!blocked);
