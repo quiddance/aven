@@ -40,6 +40,25 @@ final class WebKitDriverTests: XCTestCase {
         XCTAssertNotNil(first.failure)
     }
 
+    func testArchivedInteractionRequiresABodylessGETOutsideFormSubmission() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/fixture"))
+        let get = URLRequest(url: url)
+        XCTAssertTrue(WebKitPage.isEligibleForArchivedInteraction(get, type: .linkActivated))
+        XCTAssertTrue(WebKitPage.isEligibleForArchivedInteraction(get, type: .backForward))
+        XCTAssertFalse(WebKitPage.isEligibleForArchivedInteraction(get, type: .formSubmitted))
+        XCTAssertFalse(WebKitPage.isEligibleForArchivedInteraction(get, type: .formResubmitted))
+
+        var post = get
+        post.httpMethod = "POST"
+        XCTAssertFalse(WebKitPage.isEligibleForArchivedInteraction(post, type: .other))
+        var body = get
+        body.httpBody = Data("fixture".utf8)
+        XCTAssertFalse(WebKitPage.isEligibleForArchivedInteraction(body, type: .other))
+        var stream = get
+        stream.httpBodyStream = InputStream(data: Data("fixture".utf8))
+        XCTAssertFalse(WebKitPage.isEligibleForArchivedInteraction(stream, type: .other))
+    }
+
     func testMainFrameNavigationAndTerminationChangeDocumentRevision() throws {
         let page = try makePage(WebKitDriver(isPrivate: true), profile: UUID())
         let document = page.documentRevision

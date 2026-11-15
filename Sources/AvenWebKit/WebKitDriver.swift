@@ -315,7 +315,8 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     ) {
         if let attempt = archivedNavigation, action.targetFrame?.isMainFrame != false {
             guard !attempt.rejected, allowsNetworkNavigation, action.targetFrame?.isMainFrame == true,
-                action.request.url == attempt.url, action.request.httpMethod == "GET", !action.shouldPerformDownload
+                action.request.url == attempt.url, !action.shouldPerformDownload,
+                Self.isEligibleForArchivedInteraction(action.request, type: action.navigationType)
             else {
                 decisionHandler(.cancel)
                 rejectArchivedNavigation()
@@ -376,10 +377,17 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         } else {
             // Close the inspector before a new top-level request, including a reload that could redirect.
             if action.targetFrame?.isMainFrame == true { invalidateWebInspection() }
-            // WebKit's opaque history can retain a request even after the page navigates to a GET destination.
-            if action.request.httpMethod != "GET" { canArchiveInteraction = false }
+            // Opaque history can retain a request even after the page navigates away.
+            if !Self.isEligibleForArchivedInteraction(action.request, type: action.navigationType) {
+                canArchiveInteraction = false
+            }
             decisionHandler(.allow)
         }
+    }
+
+    static func isEligibleForArchivedInteraction(_ request: URLRequest, type: WKNavigationType) -> Bool {
+        request.httpMethod == "GET" && request.httpBody == nil && request.httpBodyStream == nil
+            && type != .formSubmitted && type != .formResubmitted
     }
 
     #if os(iOS)

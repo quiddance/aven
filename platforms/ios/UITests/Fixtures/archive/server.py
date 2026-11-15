@@ -33,6 +33,18 @@ class ArchiveFixture(BaseHTTPRequestHandler):
                 f'<form method="post" action="/submitted?{escape(request.query)}">'
                 '<input type="hidden" name="note" value="archive-simulation"><button>Submit fixture form</button></form>'
             )
+        elif request.path == "/get-start":
+            run = parse_qs(request.query).get("run", [""])[0]
+            self.reply(
+                "<title>Form archive start</title><h1>Form archive start</h1>"
+                '<form method="get" action="/get-submitted">'
+                f'<input type="hidden" name="run" value="{escape(run)}"><button>Submit fixture form</button></form>'
+            )
+        elif request.path == "/get-submitted":
+            self.submissions[request.query] = self.submissions.get(request.query, 0) + 1
+            print(f"GET {request.path} {request.query} body-size=0", flush=True)
+            link = f'<a href="/destination?{escape(request.query)}">Continue to saved destination</a>'
+            self.reply(f"<title>Form submitted</title><h1>Form submitted</h1>{link}")
         elif request.path == "/destination":
             self.reply("<title>Saved destination</title><h1>Saved destination</h1>")
         elif request.path == "/submissions":

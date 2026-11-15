@@ -151,19 +151,28 @@ final class MobileArchiveUITests: XCTestCase {
 
     @MainActor
     func testRestoringATabDoesNotReplayAnEarlierFormSubmission() async throws {
-        try await assertFormSubmissionIsNotRestored(redirects: false)
+        try await assertFormSubmissionIsNotRestored(.post)
     }
 
     @MainActor
     func testRestoringATabOpensTheDestinationOfARedirectedFormWithoutReplayingIt() async throws {
-        try await assertFormSubmissionIsNotRestored(redirects: true)
+        try await assertFormSubmissionIsNotRestored(.redirectedPost)
     }
 
-    @MainActor private func assertFormSubmissionIsNotRestored(redirects: Bool) async throws {
+    @MainActor
+    func testRestoringATabDoesNotReplayAnEarlierGETFormSubmission() async throws {
+        try await assertFormSubmissionIsNotRestored(.get)
+    }
+
+    private enum FormSubmission { case get, post, redirectedPost }
+
+    @MainActor private func assertFormSubmissionIsNotRestored(_ submission: FormSubmission) async throws {
         continueAfterFailure = false
+        let redirects = submission == .redirectedPost
+        let path = submission == .get ? "/get-start" : "/start"
         let query = "run=\(UUID().uuidString)" + (redirects ? "&redirect=1" : "")
         let server = "http://127.0.0.1:8894"
-        let start = try XCTUnwrap(URL(string: "\(server)/start?\(query)"))
+        let start = try XCTUnwrap(URL(string: "\(server)\(path)?\(query)"))
         let countURL = try XCTUnwrap(URL(string: "\(server)/submissions?\(query)"))
         var workspace = Workspace()
         let tab = AvenTab(url: start, title: "Form archive start")
@@ -405,9 +414,19 @@ final class MobileArchiveUITests: XCTestCase {
     }
 
     @MainActor private func choose(_ command: String, in app: XCUIApplication) {
-        app.buttons["Page Actions"].tap()
+        let actions = app.buttons["Page Actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 8))
+        if actions.isHittable {
+            actions.tap()
+        } else {
+            actions.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5)).tap()
+        }
         let menuItem = app.collectionViews.cells.buttons[command]
-        let item = menuItem.exists ? menuItem : app.buttons[command]
+        let item =
+            menuItem.exists
+            ? menuItem
+            : app.buttons.matching(identifier: command).allElementsBoundByIndex.first(where: { !$0.frame.isEmpty })
+                ?? app.buttons[command]
         XCTAssertTrue(item.waitForExistence(timeout: 8))
         item.tap()
     }
