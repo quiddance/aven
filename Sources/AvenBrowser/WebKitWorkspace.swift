@@ -42,6 +42,16 @@
             case opened, navigationPaused, saveFailed, glanceUnavailable, unavailable
         }
 
+        private struct HistoryStep {
+            let stagingID: UUID
+            let window: UUID
+            let tab: UUID
+            let source: WebKitPage
+            let revision: UUID
+            let original: WebKitNavigationTrail
+            let destination: WebKitNavigationTrail
+        }
+
         struct PrivateIncomingLink: Identifiable {
             let id = UUID()
             let url: URL
@@ -68,6 +78,7 @@
                 {
                     stopWebInspection(for: page)
                 }
+                cancelObsoleteHistoryStep()
             }
         }
         @Published private(set) var isPrivate = false
@@ -99,6 +110,7 @@
         private var regularWorkspace: Workspace?
         private var regularDriver: WebKitDriver?
         private var pages: [UUID: WebKitPage] = [:]
+        private var pendingHistoryStep: HistoryStep?
         private var auxiliaryPages: [UUID: MobileAuxiliarySession] = [:]
         private var regularAuxiliaryPages: [UUID: MobileAuxiliarySession] = [:]
         private var retainedGlances: [UUID: MobileAuxiliarySession] = [:]
@@ -607,11 +619,141 @@
             let page = selectedPage(in: window)
             var state = MenuPageState()
             let ready = page?.isRestoringArchivedInteraction == false
+            let stepping = pendingHistoryStep?.window == window
             state.exists = ready
-            state.canGoBack = ready && allowsNetworkNavigation && page?.view.canGoBack == true
-            state.canGoForward = ready && allowsNetworkNavigation && page?.view.canGoForward == true
-            state.loading = page?.view.isLoading == true
+            state.canGoBack =
+                ready && allowsNetworkNavigation && !stepping
+                && (page?.view.canGoBack == true || restoredHistory(in: window)?.step(forward: false) != nil)
+            state.canGoForward =
+                ready && allowsNetworkNavigation && !stepping
+                && (page?.view.canGoForward == true || restoredHistory(in: window)?.step(forward: true) != nil)
+            state.loading = stepping || page?.view.isLoading == true
             return state
+        }
+
+        private func restoredHistory(in window: UUID) -> WebKitNavigationTrail? {
+            guard !isPrivate, canSave, allowsNetworkNavigation, !onboardingInProgress, allowsUnscopedPagePresentation,
+                let selected = selectedTab(in: window), let page = pages[selected.id],
+                page.canUseRestoredNavigationTrail, page.pageActionURL == selected.url,
+                let trail = usableWebKitTrail(for: selected, profile: page.profile),
+                page.navigationTrail == trail
+            else { return nil }
+            return trail
+        }
+
+        private func usableWebKitTrail(for tab: AvenTab, profile: UUID) -> WebKitNavigationTrail? {
+            guard let trail = workspace.usableWebKitTrail(for: tab, profile: profile),
+                trail.addresses.allSatisfy({ WebKitHistory.historyAddress($0) == $0 })
+            else { return nil }
+            return trail
+        }
+
+        func travelHistory(forward: Bool) {
+            let window = primaryWindowID
+            guard allowsNetworkNavigation, pendingHistoryStep == nil, let source = selectedPage(in: window),
+                !source.isRestoringArchivedInteraction
+            else { return }
+            if forward, source.view.canGoForward {
+                source.view.goForward()
+                return
+            }
+            if !forward, source.view.canGoBack {
+                source.view.goBack()
+                return
+            }
+            guard let tab = selectedTab(in: window), let trail = restoredHistory(in: window),
+                let destination = trail.step(forward: forward), let url = destination.current
+            else { return }
+
+            let attempt = HistoryStep(
+                stagingID: UUID(), window: window, tab: tab.id, source: source, revision: source.pageActionRevision,
+                original: trail, destination: destination)
+            objectWillChange.send()
+            pendingHistoryStep = attempt
+            let stagingDriver = driver
+            stagingDriver.createPage(attempt.stagingID, profile: trail.profile) {
+                [weak self, weak stagingDriver] page, _ in
+                guard let self, pendingHistoryStep?.stagingID == attempt.stagingID,
+                    selectedPage(in: window) === source, source.pageActionRevision == attempt.revision,
+                    restoredHistory(in: window) == trail
+                else {
+                    stagingDriver?.closePage(attempt.stagingID)
+                    self?.endHistoryStep(attempt.stagingID)
+                    return
+                }
+                guard let page else { endHistoryStep(attempt.stagingID, reportFailure: true); return }
+                page.collectsNavigationTrail = true
+                page.loadSavedHistoryAddress(url) { [weak self, weak page] loaded in
+                    guard let self, let page, pendingHistoryStep?.stagingID == attempt.stagingID else { return }
+                    finishHistoryStep(attempt, page: page, loaded: loaded)
+                }
+            }
+        }
+
+        func reloadSelectedPage() {
+            guard allowsNetworkNavigation, let page = selectedPage, !page.isRestoringArchivedInteraction else { return }
+            if let attempt = pendingHistoryStep { endHistoryStep(attempt.stagingID) }
+            page.view.reload()
+        }
+
+        func stopPageLoading() {
+            if let attempt = pendingHistoryStep {
+                endHistoryStep(attempt.stagingID)
+            } else {
+                selectedPage?.view.stopLoading()
+            }
+        }
+
+        private func cancelObsoleteHistoryStep() {
+            guard let attempt = pendingHistoryStep else { return }
+            if selectedPage(in: attempt.window) !== attempt.source
+                || attempt.source.pageActionRevision != attempt.revision
+                || restoredHistory(in: attempt.window) != attempt.original
+            {
+                endHistoryStep(attempt.stagingID)
+            }
+        }
+
+        private func finishHistoryStep(_ attempt: HistoryStep, page: WebKitPage, loaded: Bool) {
+            guard selectedPage(in: attempt.window) === attempt.source,
+                attempt.source.pageActionRevision == attempt.revision,
+                restoredHistory(in: attempt.window) == attempt.original,
+                pendingWorkspaceChange == nil, dialog == nil, auxiliary == nil
+            else { endHistoryStep(attempt.stagingID); return }
+            guard loaded else { endHistoryStep(attempt.stagingID, reportFailure: true); return }
+            page.completeSavedHistoryLoad()
+            page.restoredNavigationTrail = attempt.destination
+            guard page.navigationTrail == attempt.destination else {
+                endHistoryStep(attempt.stagingID, reportFailure: true)
+                return
+            }
+            var updated = workspace
+            _ = updated.updateNavigation(
+                tab: attempt.tab, from: page.snapshot(), isPrivate: false, restoreSession: false)
+            _ = updated.setWebKitTrail(attempt.destination, for: attempt.tab)
+            do {
+                try writeSettings(updated)
+            } catch {
+                endHistoryStep(attempt.stagingID, reportFailure: true)
+                return
+            }
+
+            pendingHistoryStep = nil
+            retire(attempt.tab)
+            driver.reidentifyPage(attempt.stagingID, as: attempt.tab)
+            installTabPage(page, id: attempt.tab)
+            workspace = updated
+            if let address = attempt.destination.current {
+                page.didFinishVisit?(address, page.view.title ?? "", Date())
+            }
+        }
+
+        private func endHistoryStep(_ stagingID: UUID, reportFailure: Bool = false) {
+            guard pendingHistoryStep?.stagingID == stagingID else { return }
+            objectWillChange.send()
+            pendingHistoryStep = nil
+            driver.closePage(stagingID)
+            if reportFailure { error = "Couldn’t open that saved history page. The current page was kept." }
         }
 
         func commandProfileID(editingCurrent: Bool) -> UUID {
@@ -638,6 +780,13 @@
 
         func clearHistory(profile: UUID) async throws {
             guard !isPrivate, workspace.profiles.contains(where: { $0.id == profile }) else { return }
+            var updated = workspace
+            let retained = updated.webKitNavigation?.filter { $0.value.profile != profile }
+            if updated.webKitNavigation != retained {
+                updated.webKitNavigation = retained
+                try saveSettings(updated)
+            }
+            for page in pages.values where page.profile == profile { page.clearNavigationTrail() }
             try await history.clear(profile: profile)
         }
 
@@ -784,8 +933,15 @@
 
         func updateGeneralPreferences(_ change: (inout BrowserPreferences) -> Void) throws {
             var updated = workspace
+            let restoredSession = preferences.restoreSession
             guard let effects = updated.updateBrowserPreferences(change) else { throw SettingsError.invalidPreference }
             try saveSettings(updated)
+            if preferences.restoreSession != restoredSession {
+                for page in pages.values {
+                    page.collectsNavigationTrail = preferences.restoreSession
+                    page.clearNavigationTrail()
+                }
+            }
             if effects.contentBlockingChanged { refreshBlocking() }
         }
 
@@ -810,6 +966,7 @@
         }
 
         private func refreshBlocking(restoringWorkspace: Bool = false) {
+            if let attempt = pendingHistoryStep { endHistoryStep(attempt.stagingID) }
             if restoringWorkspace {
                 tabsRestoringAfterBlocking = Set(workspace.spaces.flatMap { $0.tabs.map(\.id) })
             }
@@ -982,7 +1139,7 @@
                 }
             #endif
             do {
-                try updated.save(to: stateURL, includeSessionHistory: false)
+                try updated.save(to: stateURL, includeSessionHistory: false, includeWebKitHistory: true)
             } catch {
                 throw SettingsError.saveFailed
             }
@@ -1563,6 +1720,7 @@
 
         @discardableResult
         private func navigate(_ id: UUID, to url: URL, in window: UUID? = nil) -> Bool {
+            if let attempt = pendingHistoryStep, attempt.tab == id { endHistoryStep(attempt.stagingID) }
             let page = pages[id]
             guard page == nil || allowsNetworkNavigation else { return false }
             switch workspace.navigationAction(tab: id, to: url, originatingProfile: page?.profile, isPrivate: isPrivate)
@@ -2180,6 +2338,7 @@
 
         func togglePrivate() {
             guard allowsUnscopedPagePresentation else { return }
+            if let attempt = pendingHistoryStep { endHistoryStep(attempt.stagingID) }
             stopWebInspection()
             if isPrivate { retireAuxiliaryPages() } else { dismissAuxiliaryPresentation() }
             privateIncomingLink = nil
@@ -2230,6 +2389,7 @@
         }
 
         private func prepareVisiblePages() {
+            cancelObsoleteHistoryStep()
             guard allowsNetworkNavigation else { return }
             let visibleSpaces = regularWindowIDs.compactMap { space(in: $0) }
             let focused = Set(visibleSpaces.compactMap(\.selectedTabID))
@@ -2260,13 +2420,20 @@
                             regularDriver?.closePage(id)
                         }
                     }
-                    if !restored { page.load(wanted.tab.url, restoringWorkspace: restoring) }
+                    if !restored {
+                        if !isPrivate {
+                            page.restoredNavigationTrail = usableWebKitTrail(
+                                for: wanted.tab, profile: wanted.profile)
+                        }
+                        page.load(wanted.tab.url, restoringWorkspace: restoring)
+                    }
                 }
             }
         }
 
         private func installTabPage(_ page: WebKitPage, id: UUID) {
             pages[id] = page
+            page.collectsNavigationTrail = !isPrivate && preferences.restoreSession
             page.webInspectionInvalidated = { [weak self, weak page] in
                 guard let page else { return }
                 self?.stopWebInspection(for: page)
@@ -2286,9 +2453,21 @@
             page.didChange = { [weak self, weak page] in
                 guard let self, let page, pages[id] === page else { return }
                 objectWillChange.send()
-                if workspace.updateNavigation(
+                cancelObsoleteHistoryStep()
+                var updated = workspace
+                let changed = updated.updateNavigation(
                     tab: id, from: page.snapshot(), isPrivate: isPrivate, restoreSession: false)
+                var changedTrail = false
+                if !isPrivate, !page.view.isLoading, let selected = tab(id),
+                    page.committedURL == page.view.url, page.committedURL != nil
                 {
+                    let trace = preferences.restoreSession ? page.navigationTrail : nil
+                    if trace != nil || page.restoredNavigationTrail == nil || page.failure != nil {
+                        changedTrail = updated.setWebKitTrail(trace, for: selected.id)
+                    }
+                }
+                if changed || changedTrail {
+                    workspace = updated
                     save()
                 }
             }
@@ -2366,6 +2545,7 @@
         }
 
         private func retire(_ id: UUID) {
+            if let attempt = pendingHistoryStep, attempt.tab == id { endHistoryStep(attempt.stagingID) }
             pendingRoutedForms[id] = nil
             tabsRestoringAfterBlocking.remove(id)
             pages[id]?.requestedClose = nil
@@ -2413,7 +2593,7 @@
 
         private func save() {
             guard !isPrivate, canSave else { return }
-            do { try workspace.save(to: stateURL, includeSessionHistory: false) } catch {
+            do { try workspace.save(to: stateURL, includeSessionHistory: false, includeWebKitHistory: true) } catch {
                 self.error = "Could not save the workspace. \(error.localizedDescription)"
             }
         }

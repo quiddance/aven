@@ -211,6 +211,9 @@ final class AuxiliaryBrowsingUITests: XCTestCase {
         workspace.preferences = BrowserPreferences()
         let app = try launch(workspace, incoming: "first.html?write")
         XCTAssertTrue(app.navigationBars["Glance"].waitForExistence(timeout: 40))
+        let glanceProfile = app.descendants(matching: .any).matching(identifier: "auxiliary-profile")
+        XCTAssertEqual(glanceProfile.count, 1)
+        XCTAssertEqual(glanceProfile.firstMatch.label, "Personal")
         let read = app.webViews.links["Read fixture cookies"]
         XCTAssertTrue(read.waitForExistence(timeout: 10))
         read.tap()

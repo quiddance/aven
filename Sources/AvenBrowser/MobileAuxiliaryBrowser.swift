@@ -157,6 +157,9 @@
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(store.isPrivate ? "Private" : profileName)
+                    .accessibilityIdentifier("auxiliary-profile")
                 }
                 if quickView {
                     Label(

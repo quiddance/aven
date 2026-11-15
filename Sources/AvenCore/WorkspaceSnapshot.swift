@@ -8,7 +8,9 @@ package enum WorkspaceSnapshot {
         return (workspace, changed)
     }
 
-    package static func encode(_ workspace: Workspace, includeSessionHistory: Bool) throws -> Data {
+    package static func encode(
+        _ workspace: Workspace, includeSessionHistory: Bool, includeWebKitHistory: Bool = false
+    ) throws -> Data {
         var snapshot = workspace
         snapshot.removeURLCredentials()
         try snapshot.validate()
@@ -18,6 +20,7 @@ package enum WorkspaceSnapshot {
             snapshot.primaryWindowPlacement = nil
             snapshot.primaryWindowHidden = nil
         }
+        if includeWebKitHistory { snapshot.pruneWebKitTrails() } else { snapshot.webKitNavigation = nil }
         return try JSONEncoder().encode(snapshot)
     }
 }
@@ -39,6 +42,7 @@ package enum WorkspaceRestorePolicy {
         var restored = backup
         restored.preferences?.automaticSiteStyleUpdates = false
         restored.tabNavigation = nil
+        restored.webKitNavigation = nil
         restored.onboardingPending = nil
         restored.onboardingIntroSeen = nil
         for index in restored.spaces.indices {
@@ -80,12 +84,17 @@ extension Workspace {
         guard FileManager.default.fileExists(atPath: url.path) else { return Workspace() }
         let (workspace, changed) = try WorkspaceSnapshot.decode(Data(contentsOf: url))
         // Keep the sanitized workspace usable if the original file cannot be rewritten.
-        if changed && migrateURLCredentials { try? workspace.save(to: url) }
+        if changed && migrateURLCredentials {
+            try? workspace.save(to: url, includeWebKitHistory: true)
+        }
         return workspace
     }
 
-    public func save(to url: URL, includeSessionHistory: Bool = true) throws {
-        let data = try WorkspaceSnapshot.encode(self, includeSessionHistory: includeSessionHistory)
+    public func save(
+        to url: URL, includeSessionHistory: Bool = true, includeWebKitHistory: Bool = false
+    ) throws {
+        let data = try WorkspaceSnapshot.encode(
+            self, includeSessionHistory: includeSessionHistory, includeWebKitHistory: includeWebKitHistory)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
     }

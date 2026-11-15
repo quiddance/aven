@@ -207,6 +207,7 @@ public struct Workspace: Codable, Equatable, Sendable {
     public var websiteProfiles: [String: UUID]?
     public var glances: [GlanceRecord]?
     package var tabNavigation: [UUID: TabNavigation]?
+    package var webKitNavigation: [UUID: WebKitNavigationTrail]?
     public var regularWindowStates: [RegularWindowState]?
     public var primaryWindowPlacement: WindowPlacement?
     public var primaryWindowHidden: Bool?
@@ -222,7 +223,7 @@ public struct Workspace: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, profiles, spaces, selectedSpaceID, archivedTabs, sidebarPosition, sidebarVisible
         case shortcutOverrides, mobileShortcutOverrides, backgroundOpacity, preferences, glances
-        case onboardingPending, onboardingIntroSeen, tabNavigation
+        case onboardingPending, onboardingIntroSeen, tabNavigation, webKitNavigation
         case regularWindowStates, primaryWindowPlacement = "primaryWindowFrame", primaryWindowHidden, websiteProfiles
     }
 
@@ -247,6 +248,8 @@ public struct Workspace: Codable, Equatable, Sendable {
         onboardingIntroSeen = try? values.decode(Bool.self, forKey: .onboardingIntroSeen)
         glances = try values.decodeIfPresent([GlanceRecord].self, forKey: .glances)
         tabNavigation = (try? values.decode([UUID: TabNavigation].self, forKey: .tabNavigation))?
+            .filter { $0.value.isValid }
+        webKitNavigation = (try? values.decode([UUID: WebKitNavigationTrail].self, forKey: .webKitNavigation))?
             .filter { $0.value.isValid }
         regularWindowStates = try? values.decode([RegularWindowState].self, forKey: .regularWindowStates)
         primaryWindowPlacement = try? values.decode(WindowPlacement.self, forKey: .primaryWindowPlacement)

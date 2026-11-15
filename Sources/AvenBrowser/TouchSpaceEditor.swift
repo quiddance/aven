@@ -87,15 +87,18 @@
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @Environment(\.colorScheme) private var colorScheme
         @Environment(\.horizontalSizeClass) private var sizeClass
+        @Environment(\.dynamicTypeSize) private var typeSize
         @State private var section: Section = .identity
         @FocusState private var nameFocused: Bool
 
         private var scrollBottomClearance: CGFloat {
-            if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad,
-                sizeClass == .compact, section == .theme
-            {
+            guard section == .theme else { return 0 }
+            if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad, sizeClass == .compact {
                 // The window resize grip overlaps the lower trailing corner of a compact sheet.
                 return 40
+            }
+            if #unavailable(iOS 18), UIDevice.current.userInterfaceIdiom == .phone, typeSize.isAccessibilitySize {
+                return 16
             }
             return 0
         }

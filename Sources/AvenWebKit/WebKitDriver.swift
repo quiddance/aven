@@ -139,6 +139,14 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         var rejected = false
     }
 
+    private struct SavedHistoryLoad {
+        let address: URL
+        let finish: (Bool) -> Void
+        var allowedRequest = false
+        var acceptedResponse = false
+        var finished = false
+    }
+
     package let view: WKWebView
     package let profile: UUID
     package private(set) var failure: String?
@@ -162,6 +170,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             if !allowsNetworkNavigation {
                 invalidateWebInspection()
                 rejectArchivedNavigation()
+                finishHistoryLoad(false)
                 if view.isLoading { view.stopLoading() }
             }
         }
@@ -181,6 +190,17 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var archivedNavigation: ArchivedNavigation?
     private(set) var canArchiveInteraction = true
     package var isRestoringArchivedInteraction: Bool { archivedNavigation != nil }
+    package var collectsNavigationTrail = false
+    package var restoredNavigationTrail: WebKitNavigationTrail?
+    private var eligibleHistoryItems: [WKBackForwardListItem: URL] = [:]
+    private weak var finishedHistoryItem: WKBackForwardListItem?
+    private var appHistoryAddress: URL?
+    private var proposedHistoryAddress: URL?
+    private var activeHistoryAddress: URL?
+    private var proposedHistoryReusesItem = false
+    private var activeHistoryReusesItem = false
+    private var historyResponseAccepted: Bool?
+    private var savedHistoryLoad: SavedHistoryLoad?
     private var visitStartedAt: Date?
     private var visitMayBeSaved = false
     private var credentialedNavigation = false
@@ -250,10 +270,59 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         pageActionRevision = UUID()
         tlsFailureURL = nil
         failure = nil
+        appHistoryAddress = url
         currentNavigation = view.load(URLRequest(url: url))
         if restoringWorkspace { workspaceRestoration = currentNavigation }
         didChange?()
         return true
+    }
+
+    package func loadSavedHistoryAddress(_ address: URL, finish: @escaping (Bool) -> Void) {
+        guard savedHistoryLoad == nil, WebKitNavigationTrail.supports(address),
+            WebKitHistory.historyAddress(address) == address
+        else { finish(false); return }
+        savedHistoryLoad = SavedHistoryLoad(address: address, finish: finish)
+        if !load(address) { finishHistoryLoad(false) }
+    }
+
+    package func completeSavedHistoryLoad() { savedHistoryLoad = nil }
+
+    private func finishHistoryLoad(_ succeeded: Bool) {
+        guard let load = savedHistoryLoad, !load.finished else { return }
+        savedHistoryLoad?.finished = true
+        if !succeeded { view.stopLoading() }
+        Task { @MainActor in load.finish(succeeded) }
+    }
+
+    package func clearNavigationTrail() {
+        restoredNavigationTrail = nil
+        eligibleHistoryItems.removeAll()
+        finishedHistoryItem = nil
+        proposedHistoryAddress = nil
+        activeHistoryAddress = nil
+    }
+
+    package var canUseRestoredNavigationTrail: Bool {
+        savedHistoryLoad == nil && !isRestoringArchivedInteraction && !view.isLoading && failure == nil
+            && committedURL != nil && committedURL == view.url
+            && finishedHistoryItem === view.backForwardList.currentItem
+            && !view.canGoBack && !view.canGoForward
+    }
+
+    package var navigationTrail: WebKitNavigationTrail? {
+        guard collectsNavigationTrail, canArchiveInteraction, !view.isLoading, failure == nil,
+            let current = view.backForwardList.currentItem, finishedHistoryItem === current,
+            let url = committedURL, view.url == url, eligibleHistoryItems[current] == url
+        else { return nil }
+        if canUseRestoredNavigationTrail, let restoredNavigationTrail, restoredNavigationTrail.current == url {
+            return restoredNavigationTrail
+        }
+        let back = view.backForwardList.backList.suffix(24)
+        let forward = view.backForwardList.forwardList.prefix(24)
+        let items = Array(back) + [current] + Array(forward)
+        let addresses = items.compactMap { eligibleHistoryItems[$0] == $0.url ? $0.url : nil }
+        guard addresses.count == items.count else { return nil }
+        return WebKitNavigationTrail(profile: profile, addresses: addresses, index: back.count)
     }
 
     func restoreInteraction(_ state: Any, at url: URL, retry: @escaping () -> Void) {
@@ -278,6 +347,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     package func close() {
         invalidateWebInspection()
         archivedNavigation = nil
+        savedHistoryLoad = nil
         answerMediaPermission(allowed: false)
         pageActionRevision = UUID()
         documentRevision = UUID()
@@ -319,6 +389,20 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
+        if let load = savedHistoryLoad {
+            guard !load.finished, !load.allowedRequest, allowsNetworkNavigation,
+                action.targetFrame?.isMainFrame == true, action.request.url == load.address,
+                !action.shouldPerformDownload,
+                Self.routedNavigation(action.request, type: action.navigationType) == .ordinaryGET
+            else {
+                decisionHandler(.cancel)
+                if action.targetFrame?.isMainFrame == true { finishHistoryLoad(false) }
+                return
+            }
+            savedHistoryLoad?.allowedRequest = true
+            allowNavigation(action, decisionHandler: decisionHandler)
+            return
+        }
         if let attempt = archivedNavigation, action.targetFrame?.isMainFrame != false {
             guard !attempt.rejected, allowsNetworkNavigation, action.targetFrame?.isMainFrame == true,
                 action.request.url == attempt.url, !action.shouldPerformDownload,
@@ -382,7 +466,10 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             decisionHandler(.download)
         } else {
             // Close the inspector before a new top-level request, including a reload that could redirect.
-            if action.targetFrame?.isMainFrame == true { invalidateWebInspection() }
+            if action.targetFrame?.isMainFrame == true {
+                invalidateWebInspection()
+                observeHistoryRequest(action)
+            }
             // Opaque history can retain a request even after the page navigates away.
             if !Self.isEligibleForArchivedInteraction(action.request, type: action.navigationType) {
                 withholdArchivedInteraction()
@@ -391,7 +478,32 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    package func withholdArchivedInteraction() { canArchiveInteraction = false }
+    private func observeHistoryRequest(_ action: WKNavigationAction) {
+        guard collectsNavigationTrail else { return }
+        let requested = appHistoryAddress
+        appHistoryAddress = nil
+        proposedHistoryAddress = nil
+        proposedHistoryReusesItem = false
+        guard let address = action.request.url, WebKitNavigationTrail.supports(address),
+            WebKitHistory.historyAddress(address) == address,
+            Self.routedNavigation(action.request, type: action.navigationType) == .ordinaryGET
+        else { return }
+        switch action.navigationType {
+        case .linkActivated:
+            proposedHistoryAddress = address
+        case .other where requested == address:
+            proposedHistoryAddress = address
+        case .backForward, .reload:
+            proposedHistoryAddress = address
+            proposedHistoryReusesItem = true
+        default: break
+        }
+    }
+
+    package func withholdArchivedInteraction() {
+        canArchiveInteraction = false
+        clearNavigationTrail()
+    }
 
     static func isEligibleForArchivedInteraction(_ request: URLRequest, type: WKNavigationType) -> Bool {
         routedNavigation(request, type: type) == .ordinaryGET
@@ -452,23 +564,45 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
+        if let load = savedHistoryLoad {
+            guard !load.finished, load.allowedRequest, response.isForMainFrame, response.response.url == load.address,
+                let http = response.response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                response.canShowMIMEType, !Self.isAttachment(http)
+            else {
+                decisionHandler(.cancel)
+                if response.isForMainFrame { finishHistoryLoad(false) }
+                return
+            }
+            savedHistoryLoad?.acceptedResponse = true
+        }
         if response.isForMainFrame, let url = response.response.url, route?(url, .unsupported) == true {
             decisionHandler(.cancel)
         } else {
             let http = response.response as? HTTPURLResponse
-            let headers = http?.value(forHTTPHeaderField: "Content-Disposition")
-            let attachment = headers?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
-            let downloads = !response.canShowMIMEType || attachment == "attachment"
+            let downloads = !response.canShowMIMEType || http.map(Self.isAttachment) == true
             if response.isForMainFrame {
                 visitMayBeSaved = !downloads && http.map { (200..<400).contains($0.statusCode) } == true
+                historyResponseAccepted =
+                    !downloads && http.map { (200..<300).contains($0.statusCode) } == true
+                    && response.response.url == activeHistoryAddress
             }
             decisionHandler(downloads ? .download : .allow)
         }
     }
 
+    private static func isAttachment(_ response: HTTPURLResponse) -> Bool {
+        response.value(forHTTPHeaderField: "Content-Disposition")?.split(separator: ";").first?
+            .trimmingCharacters(in: .whitespaces).lowercased() == "attachment"
+    }
+
     package func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         invalidateWebInspection()
         currentNavigation = navigation
+        activeHistoryAddress = proposedHistoryAddress
+        activeHistoryReusesItem = proposedHistoryReusesItem
+        proposedHistoryAddress = nil
+        historyResponseAccepted = nil
+        if activeHistoryAddress != restoredNavigationTrail?.current { restoredNavigationTrail = nil }
         visitStartedAt = Date()
         finishedVisit = nil
         visitMayBeSaved = true
@@ -482,6 +616,16 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         didChange?()
     }
 
+    package func webView(
+        _ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!
+    ) {
+        guard navigation === currentNavigation else { return }
+        activeHistoryAddress = nil
+        historyResponseAccepted = false
+        restoredNavigationTrail = nil
+        finishHistoryLoad(false)
+    }
+
     package func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         committedDocumentRevision = documentRevision
         committedURL = webView.url
@@ -490,6 +634,12 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     package func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if navigation === currentNavigation {
+            finishHistoryItem()
+            if let load = savedHistoryLoad {
+                finishHistoryLoad(load.acceptedResponse && committedURL == load.address && view.url == load.address)
+            }
+        }
         if let navigation, navigation === currentNavigation, navigation !== workspaceRestoration,
             visitMayBeSaved, !credentialedNavigation, failure == nil,
             let url = committedURL, url == webView.url, let date = visitStartedAt
@@ -498,6 +648,24 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             recordFinishedVisit()
         }
         didChange?()
+    }
+
+    private func finishHistoryItem() {
+        guard collectsNavigationTrail, let current = view.backForwardList.currentItem else { return }
+        let live = Set(view.backForwardList.backList + [current] + view.backForwardList.forwardList)
+        eligibleHistoryItems = eligibleHistoryItems.filter { live.contains($0.key) && $0.key.url == $0.value }
+        finishedHistoryItem = current
+        guard let address = activeHistoryAddress, address == current.url, address == current.initialURL,
+            address == committedURL,
+            activeHistoryReusesItem
+                ? eligibleHistoryItems[current] == address && historyResponseAccepted != false
+                : historyResponseAccepted == true
+        else {
+            eligibleHistoryItems[current] = nil
+            restoredNavigationTrail = nil
+            return
+        }
+        eligibleHistoryItems[current] = address
     }
 
     private func recordFinishedVisit() {
@@ -510,6 +678,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     package func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard navigation === currentNavigation else { return }
+        finishHistoryLoad(false)
         let failure = error as NSError
         if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
         self.failure = error.localizedDescription
@@ -529,6 +698,7 @@ package final class WebKitPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     package func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         invalidateWebInspection()
         rejectArchivedNavigation()
+        finishHistoryLoad(false)
         answerMediaPermission(allowed: false)
         pageActionRevision = UUID()
         documentRevision = UUID()

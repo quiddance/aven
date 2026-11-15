@@ -57,7 +57,7 @@ package enum WorkspaceFileMigration {
             var updated = current
             let summary = bookmarks.addPins(to: &updated.spaces[destination])
             if summary.pins > 0 {
-                try updated.save(to: file, includeSessionHistory: false)
+                try updated.save(to: file, includeSessionHistory: false, includeWebKitHistory: true)
             }
             return (updated, .bookmarks(summary))
         }

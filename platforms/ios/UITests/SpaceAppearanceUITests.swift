@@ -34,7 +34,22 @@ final class SpaceAppearanceUITests: XCTestCase {
         let previousOpacity = opacity.value as? String
         let previousGrain = grain.value as? String
         opacity.adjust(toNormalizedSliderPosition: 0.39)
-        grain.adjust(toNormalizedSliderPosition: 0.28)
+        if UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory {
+            for _ in 0..<4 where !editor.frame.contains(grain.frame) { editor.swipeUp(velocity: .slow) }
+            let track = grain.frame
+            let window = app.windows.firstMatch
+            let bounds = window.frame
+            func onTrack(_ x: CGFloat) -> XCUICoordinate {
+                window.coordinate(
+                    withNormalizedOffset: CGVector(
+                        dx: (x - bounds.minX) / bounds.width, dy: (track.midY - bounds.minY) / bounds.height))
+            }
+            onTrack(track.maxX - 18).press(
+                forDuration: 0.15, thenDragTo: onTrack(track.minX + track.width * 0.28),
+                withVelocity: .slow, thenHoldForDuration: 0.1)
+        } else {
+            grain.adjust(toNormalizedSliderPosition: 0.28)
+        }
         let savedOpacity = try XCTUnwrap(opacity.value as? String)
         let savedGrain = try XCTUnwrap(grain.value as? String)
         XCTAssertNotEqual(savedOpacity, previousOpacity)

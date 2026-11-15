@@ -114,7 +114,7 @@
                 Button("Clear History", role: .destructive) { Task { await clear(profile) } }
             } message: { profile in
                 Text(
-                    "Clear saved visits for \(profile.name). Open tabs, their Back and Forward lists, and website data are kept."
+                    "Clear saved visits and navigation saved for reopening in \(profile.name). Open tabs, live Back and Forward history, and website data are kept."
                 )
             }
             .task(id: lookup) {

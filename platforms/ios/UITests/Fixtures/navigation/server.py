@@ -1,0 +1,105 @@
+"""Serve authored navigation pages and count their actual HTTP methods."""
+
+import json
+import os
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event
+from urllib.parse import urlsplit
+
+
+class NavigationFixture(BaseHTTPRequestHandler):
+    requests: dict[str, Counter[str]] = {}
+    redirected = set()
+    held: dict[str, Event] = {}
+
+    def do_POST(self):
+        run, _, page = urlsplit(self.path).path.strip("/").partition("/")
+        if page != "post":
+            self.send_error(404)
+            return
+        size = int(self.headers["Content-Length"])
+        self.rfile.read(size)
+        self.record(run, f"POST {page} {size}")
+        self.html("Post response", '<a href="get-start">Continue to GET form</a>')
+
+    def do_GET(self):
+        run, _, page = urlsplit(self.path).path.strip("/").partition("/")
+        if page == "counts":
+            self.reply(json.dumps(self.requests.get(run, {})), "application/json")
+            return
+        if page in {"hold-a", "release-a"}:
+            hold = self.held.setdefault(run, Event())
+            if page == "hold-a":
+                hold.clear()
+            else:
+                hold.set()
+            self.reply("OK", "text/plain")
+            return
+        if page in {"block-a", "unblock-a"}:
+            if page == "block-a":
+                self.redirected.add(run)
+            else:
+                self.redirected.discard(run)
+            self.reply("OK", "text/plain")
+            return
+        if page not in {"a", "b", "c", "get-start", "get-form", "redirect", "redirected", "finish", "escape"}:
+            self.send_error(404)
+            return
+
+        self.record(run, f"GET {page} 0")
+        if page == "a" and (hold := self.held.get(run)) is not None and not hold.wait(timeout=90):
+            self.send_error(503)
+            return
+        if page in {"a", "redirect"} and (page == "redirect" or run in self.redirected):
+            target = f"http://localhost:{self.server.server_port}/{run}/escape" if page == "a" else "redirected"
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+
+        pages = {
+            "a": ("Navigation A", '<a href="b">Visit B</a>'),
+            "b": (
+                "Navigation B",
+                '<input aria-label="Live note"><a href="c">Visit C</a>'
+                '<form method="post" action="post"><input type="hidden" name="note" value="synthetic">'
+                "<button>Submit POST</button></form>",
+            ),
+            "c": ("Navigation C", ""),
+            "get-start": (
+                "GET form source",
+                '<form method="get" action="get-form"><input type="hidden" name="sample" value="synthetic">'
+                "<button>Submit GET form</button></form>",
+            ),
+            "get-form": ("GET form result", '<a href="redirect">Visit redirect</a>'),
+            "redirected": ("Redirected result", '<a href="finish">Finish navigation</a>'),
+            "finish": ("Navigation finish", ""),
+            "escape": ("Unexpected redirect target", ""),
+        }
+        self.html(*pages[page])
+
+    def record(self, run, event):
+        self.requests.setdefault(run, Counter())[event] += 1
+        print(f"{run}: {event}", flush=True)
+
+    def html(self, title, body):
+        self.reply(f"<title>{title}</title><h1>{title}</h1>{body}", "text/html")
+
+    def reply(self, page, content_type):
+        payload = page.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        try:
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("AVEN_NAVIGATION_FIXTURE_PORT", "8895"))
+    ThreadingHTTPServer(("127.0.0.1", port), NavigationFixture).serve_forever()

@@ -530,11 +530,11 @@
         }
 
         private func reloadPage() {
-            guard let page = store.selectedPage, !page.isRestoringArchivedInteraction else { return }
-            if page.view.isLoading {
-                page.view.stopLoading()
-            } else if store.allowsNetworkNavigation {
-                page.view.reload()
+            guard store.pageState.exists else { return }
+            if store.pageState.loading {
+                store.stopPageLoading()
+            } else {
+                store.reloadSelectedPage()
             }
         }
 
@@ -687,8 +687,8 @@
                         engineHasPage: store.pageState.exists
                             && (store.allowsNetworkNavigation || store.pageState.loading),
                         keyboardFocus: toolbarFocus.selection,
-                        back: { store.selectedPage?.view.goBack() },
-                        forward: { store.selectedPage?.view.goForward() },
+                        back: { store.travelHistory(forward: false) },
+                        forward: { store.travelHistory(forward: true) },
                         reload: reloadPage)
                     if wrapAddress { Spacer(minLength: 0) } else { address }
                     pageActions
@@ -983,10 +983,10 @@
                 recentTabs.advance(
                     in: store.workspace, selected: store.space.selectedTabID, backward: command == .previousRecentTab)
             case .reopenTab: reopenLastClosedTab()
-            case .back: store.selectedPage?.view.goBack()
-            case .forward: store.selectedPage?.view.goForward()
-            case .reload: store.selectedPage?.view.reload()
-            case .stop: store.selectedPage?.view.stopLoading()
+            case .back: store.travelHistory(forward: false)
+            case .forward: store.travelHistory(forward: true)
+            case .reload: store.reloadSelectedPage()
+            case .stop: store.stopPageLoading()
             case .find: findInSelectedPage()
             case .findNext, .findPrevious:
                 guard let find = store.selectedPage?.view.findInteraction else { return }
