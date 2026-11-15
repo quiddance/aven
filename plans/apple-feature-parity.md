@@ -174,6 +174,19 @@ Three reviewers independently scored the same product. The mobile app keeps its 
 
 The integrated unsigned device and simulator test builds passed. Two first-run and blocker recovery cases passed on iOS 17.0. All three standard setup cases passed on iPadOS 17.0 with the same setup recovery source. Two native diagnostic root-replacement cases also passed. The optional private foreground probe stopped at the same missing fixture field on baseline and candidate before injecting an incoming link. Mac product source is unchanged from the signed 95-check run. The Mac Space-deletion helper timed out during teardown after its assertions passed. A separate seed-free process verified the survivor. The UI reviewer estimated shipped Magic Keyboard readiness at 6.9/10. The same product repeated the compact Page Actions shortcut-discovery and Space Name workflows on iPadOS 26.5. Both passed. At 369 × 688 points, the Name field accepted the first key after opening on both attempts while the original active Space and its live form survived. Production multiwindow, durable history, signed mobile handoff, physical keyboard and trackpad, Full Keyboard Access, and spoken focus remain open. [Workspace and keyboard action ledger](apple-workspace-acceptance.md) · [Native setup cases](../platforms/ios/UITests/MobileOnboardingUITests.swift)
 
+
+### Whole-app review of `89f253b`
+
+The three reviewers independently scored the explicit iPad toolbar keyboard mode against the full Mac inventory. Verified Page Actions entry works from an untouched page and an active HTML editor. The keyboard operates Aven’s actual Back and Address controls. Leaving the mode returns the next Space key to the original interior caret. Tab still reaches the next WebKit field. Touching another field cancels toolbar mode and allows typing there.
+
+| Review | Functional /4 | Integrity /2 | Interaction /2 | Evidence /2 | Total /10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Architecture | 3.71 | 1.95 | 1.89 | 1.95 | 9.50 |
+| UI | 3.73 | 1.95 | 1.93 | 1.94 | 9.55 |
+| Verification | 3.75 | 1.97 | 1.93 | 1.85 | 9.50 |
+
+Untouched-page entry and interior-caret return passed with zero skips on docked iPadOS 17.0, docked iPadOS 26.5, and the integrated compact iPadOS 26.5 build. Both mobile builds passed. The shared shortcut change passed all 328 Swift tests with the local SQLite and WebKit fixtures, and all 95 signed Mac smoke checks on Chromium 158.0.8127.18. The later cold-entry change is iPad-only. The UI reviewer scored Magic Keyboard readiness 7.3/10. The default shortcut trial stopped at its Command delivery control. Native menu entry, keyboard-only activation from the page, Return and Escape, standard Tab traversal into browser controls, Full Keyboard Access, spoken focus, and physical keyboard and trackpad remain open. Production multiwindow, durable Back and Forward and signed mobile handoff remain open. [Keyboard and workspace ledger](apple-workspace-acceptance.md) · [Native toolbar cases](../platforms/ios/UITests/MobileToolbarKeyboardUITests.swift) · [Shortcut reference](../docs/SHORTCUTS.md)
+
 ## Workspace organization
 
 | ID | Acceptance checks on Mac, iPhone, and iPad |
