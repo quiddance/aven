@@ -72,6 +72,25 @@ using GetPinnedRegularChildControlsApi =
 inline constexpr char kGetPinnedRegularChildControlsApiSymbol[] =
     "AvenGetPinnedRegularChildControls1";
 
+struct PinnedRegularChildAppearanceApi {
+  // Applies an optional saved backdrop before showing the child.
+  RegularWindowHandle (*open)(HWND parent,
+                              void* parent_context,
+                              UiCallbacks callbacks,
+                              bool right,
+                              bool sidebar_visible,
+                              const SpaceStyleDisplay* style);
+  // Updates the exact child's backdrop without altering focus or editor state.
+  bool (*set)(RegularWindowHandle child,
+              void* context,
+              const SpaceStyleDisplay& style);
+};
+
+using GetPinnedRegularChildAppearanceApi =
+    const PinnedRegularChildAppearanceApi* (*)();
+inline constexpr char kGetPinnedRegularChildAppearanceApiSymbol[] =
+    "AvenGetPinnedRegularChildAppearance1";
+
 using CanShowTabInWindow = bool (*)(void*, const char*);
 using BindShowTabInWindow = void (*)(void*, CanShowTabInWindow);
 inline constexpr char kBindShowTabInWindowSymbol[] = "AvenBindShowTabInWindow";

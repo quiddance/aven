@@ -117,6 +117,25 @@ CommandRowKind WinUICommandRowKind(CommandRowType type) {
   }
 }
 
+SpaceStyleDisplay WinUISpaceBackdrop(const SpaceBackdropStyle& backdrop,
+                                     const std::wstring& tint) {
+  SpaceStyleDisplay display{};
+  display.tint = tint.c_str();
+  display.appearance = !backdrop.dark   ? SpaceAppearance::kAutomatic
+                       : *backdrop.dark ? SpaceAppearance::kDark
+                                        : SpaceAppearance::kLight;
+  display.opacity = -1;
+  display.effective_opacity = backdrop.opacity;
+  if (const auto& gradient = backdrop.gradient) {
+    display.gradient_count = gradient->third ? 3 : 2;
+    display.hue = gradient->hues[0];
+    display.saturation = gradient->saturation;
+    display.second_hue = gradient->hues[1];
+    display.third_hue = gradient->hues[2];
+  }
+  return display;
+}
+
 class WindowsWindow final : public Desktop {
  public:
   WindowsWindow(Profile* profile, base::OnceClosure closed)
@@ -198,16 +217,29 @@ class WindowsWindow final : public Desktop {
     regular_child_api_ = primary.regular_child_api_;
     regular_child_island_ = primary.regular_child_island_;
     regular_child_controls_ = primary.regular_child_controls_;
+    regular_child_appearance_ = primary.regular_child_appearance_;
     pinned_pretranslate_ = primary.pinned_pretranslate_;
     can_use_page_history_ = primary.can_use_page_history_;
     regular_child_context_ =
         std::make_unique<RegularChildContext>(weak_factory_.GetWeakPtr());
     regular_child_ready_ = std::move(ready);
     const auto preferences = primary.GetSidebarPreferences();
-    regular_child_handle_ = primary.open_regular_child_(
-        primary.host_, &primary, MakeCallbacks(regular_child_context_.get()),
-        preferences && preferences->right,
-        !preferences || preferences->visible);
+    const bool right = preferences && preferences->right;
+    const bool visible = !preferences || preferences->visible;
+    const auto callbacks = MakeCallbacks(regular_child_context_.get());
+    if (regular_child_appearance_) {
+      const auto backdrop = GetActiveSpaceBackdrop();
+      const auto tint = backdrop ? base::UTF8ToWide(backdrop->tint) : L"";
+      const auto display =
+          backdrop ? std::optional(WinUISpaceBackdrop(*backdrop, tint))
+                   : std::nullopt;
+      regular_child_handle_ = regular_child_appearance_->open(
+          primary.host_, &primary, callbacks, right, visible,
+          display ? &*display : nullptr);
+    } else {
+      regular_child_handle_ = primary.open_regular_child_(
+          primary.host_, &primary, callbacks, right, visible);
+    }
     if (!regular_child_handle_) {
       std::move(regular_child_ready_).Run(false);
       return;
@@ -313,6 +345,15 @@ class WindowsWindow final : public Desktop {
           regular_child_api_ = child;
           regular_child_island_ = island;
           regular_child_controls_ = controls;
+          const auto get_child_appearance =
+              reinterpret_cast<GetPinnedRegularChildAppearanceApi>(
+                  base::GetFunctionPointerFromNativeLibrary(
+                      library, kGetPinnedRegularChildAppearanceApiSymbol));
+          const auto* child_appearance =
+              get_child_appearance ? get_child_appearance() : nullptr;
+          if (child_appearance && child_appearance->open &&
+              child_appearance->set)
+            regular_child_appearance_ = child_appearance;
         }
       }
       if (SupportsPrimaryWindowPlacement()) {
@@ -756,6 +797,18 @@ class WindowsWindow final : public Desktop {
     const bool forward = selected && selected->GetController().CanGoForward();
     const bool loading = selected && selected->IsLoading();
     if (regular_child_handle_) {
+      if (regular_child_appearance_ && !regular_child_ready_ &&
+          !pinned_close_queued_) {
+        const auto backdrop = GetActiveSpaceBackdrop().value_or(
+            SpaceBackdropStyle{std::nullopt,
+                               {},
+                               appearance::kDefaultBackgroundOpacity,
+                               std::nullopt});
+        const auto tint = base::UTF8ToWide(backdrop.tint);
+        regular_child_appearance_->set(regular_child_handle_,
+                                       regular_child_context_.get(),
+                                       WinUISpaceBackdrop(backdrop, tint));
+      }
       regular_child_api_->update(regular_child_handle_, rows.data(),
                                  rows.size(), address.c_str(), back, forward,
                                  loading, selected != nullptr);
@@ -1644,20 +1697,13 @@ class WindowsWindow final : public Desktop {
     const auto wide_name = base::UTF16ToWide(name);
     const auto wide_symbol = base::UTF16ToWide(symbol);
     const auto tint = base::UTF8ToWide(backdrop.tint);
-    const auto flags = !backdrop.dark   ? SpaceAppearance::kAutomatic
-                       : *backdrop.dark ? SpaceAppearance::kDark
-                                        : SpaceAppearance::kLight;
-    SpaceStyleDisplay display{
-        id.c_str(), wide_name.c_str(),    wide_symbol.c_str(), tint.c_str(),
-        flags,      opacity.value_or(-1), backdrop.opacity};
-    if (const auto& gradient = backdrop.gradient) {
-      display.gradient_count = gradient->third ? 3 : 2;
-      display.hue = gradient->hues[0];
+    auto display = WinUISpaceBackdrop(backdrop, tint);
+    display.id = id.c_str();
+    display.name = wide_name.c_str();
+    display.symbol = wide_symbol.c_str();
+    display.opacity = opacity.value_or(-1);
+    if (backdrop.gradient)
       display.spread = spread;
-      display.saturation = gradient->saturation;
-      display.second_hue = gradient->hues[1];
-      display.third_hue = gradient->hues[2];
-    }
     api_->space_style(display);
   }
 
@@ -2112,6 +2158,8 @@ class WindowsWindow final : public Desktop {
   raw_ptr<const RegularChildApi> regular_child_api_ = nullptr;
   raw_ptr<const RegularChildIslandApi> regular_child_island_ = nullptr;
   raw_ptr<const PinnedRegularChildControlsApi> regular_child_controls_ =
+      nullptr;
+  raw_ptr<const PinnedRegularChildAppearanceApi> regular_child_appearance_ =
       nullptr;
   RegularWindowHandle regular_child_handle_ = 0;
   std::unique_ptr<RegularChildContext> regular_child_context_;

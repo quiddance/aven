@@ -1057,7 +1057,11 @@ class AvenView {
 
   bool UpdateSpaceStyle(const SpaceStyleDisplay& style) {
     space_editor_.UpdateSaved(style);
-    return space_editor_.presented() ? false : background_.SetSpaceStyle(style);
+    return !space_editor_.presented() && SetSpaceBackdrop(style);
+  }
+
+  bool SetSpaceBackdrop(const SpaceStyleDisplay& style) {
+    return background_.SetSpaceStyle(style);
   }
 
   bool EnableSpaceEditorAutosave() {

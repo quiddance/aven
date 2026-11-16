@@ -189,6 +189,18 @@ std::optional<RECT> FitPrimaryFrame(const RECT& frame, UINT dpi) {
   return RECT{x, y, x + width, y + height};
 }
 
+bool IsChildBackdropStyle(const SpaceStyleDisplay& style) {
+  const auto unit = [](double value) { return value >= 0 && value <= 1; };
+  return style.tint && unit(style.effective_opacity) &&
+         (style.appearance == SpaceAppearance::kAutomatic ||
+          style.appearance == SpaceAppearance::kLight ||
+          style.appearance == SpaceAppearance::kDark) &&
+         (style.gradient_count == 0 || style.gradient_count == 2 ||
+          style.gradient_count == 3) &&
+         unit(style.hue) && unit(style.second_hue) && unit(style.third_hue) &&
+         unit(style.saturation);
+}
+
 class AvenWindow {
  public:
   explicit AvenWindow(UiCallbacks callbacks) : callbacks_(callbacks) {}
@@ -318,7 +330,8 @@ class AvenWindow {
   }
 
   HWND OpenBrowserIsland(HWND regular_parent = nullptr,
-                         const std::optional<RECT>& primary_frame = {}) {
+                         const std::optional<RECT>& primary_frame = {},
+                         const SpaceStyleDisplay* child_style = nullptr) {
     regular_child_parent_ = regular_parent;
     primary_lifetime_ = std::make_shared<int>(0);
     WNDCLASSW type{};
@@ -397,6 +410,8 @@ class AvenWindow {
                       reinterpret_cast<DWORD_PTR>(this));
     if (callbacks_.clip_page)
       sidebar_pointer_timer_ = SetTimer(hwnd_, 1, 25, nullptr);
+    if (child_style)
+      view_->SetSpaceBackdrop(*child_style);
     ApplyTheme();
     ShowWindow(hwnd_, SW_SHOW);
     Resize();
@@ -1268,6 +1283,18 @@ class AvenWindow {
     return context && OwnsPinnedTabFocus(context, owner) &&
            CanUsePinnedChildCommand(owner) &&
            view_->RefreshPinnedChildCommand();
+  }
+
+  bool SetPinnedChildBackdrop(void* context, const SpaceStyleDisplay& style) {
+    if (!context || !OwnsPinnedTabFocus(context, hwnd_) ||
+        !regular_child_parent_ || !regular_callbacks_armed_ ||
+        !primary_ready_ || regular_close_queued_ || primary_close_queued_ ||
+        !view_ || !island_ || !IsChildBackdropStyle(style)) {
+      return false;
+    }
+    if (view_->SetSpaceBackdrop(style))
+      ApplyTheme();
+    return true;
   }
 
   void ActivateRegularChild(const AvenWindow* primary) {
@@ -2242,12 +2269,14 @@ std::shared_ptr<AvenWindow> FindRegularChild(RegularWindowHandle handle) {
   return child && child->hwnd() ? child : nullptr;
 }
 
-RegularWindowHandle OpenRegularChild(HWND parent,
-                                     UiCallbacks callbacks,
-                                     bool right,
-                                     bool sidebar_visible,
-                                     bool use_island,
-                                     bool pinned = false) {
+RegularWindowHandle OpenRegularChild(
+    HWND parent,
+    UiCallbacks callbacks,
+    bool right,
+    bool sidebar_visible,
+    bool use_island,
+    bool pinned = false,
+    const SpaceStyleDisplay* child_style = nullptr) {
   if (!launch || !regular_window_application_active || !window ||
       window->hwnd() != parent || !window->CanOpenPrivate() ||
       !regular_windows.empty() || !callbacks.action || !callbacks.resolve ||
@@ -2261,7 +2290,8 @@ RegularWindowHandle OpenRegularChild(HWND parent,
     if (pinned && !child->UsePinnedBrowserLifetime())
       return 0;
     const HWND child_hwnd =
-        use_island ? child->OpenBrowserIsland(parent) : child->Open(child);
+        use_island ? child->OpenBrowserIsland(parent, {}, child_style)
+                   : child->Open(child);
     if (!child_hwnd)
       return 0;
     child->ConfigureRegularChild(parent, right, sidebar_visible);
@@ -2276,6 +2306,24 @@ RegularWindowHandle OpenRegularChild(HWND parent,
     OutputDebugStringW(error.message().c_str());
     return 0;
   }
+}
+
+RegularWindowHandle OpenPinnedChildWithAppearance(
+    HWND parent,
+    void* parent_context,
+    UiCallbacks callbacks,
+    bool right,
+    bool sidebar_visible,
+    const SpaceStyleDisplay* style) {
+  if (!pinned_browser_application || regular_window_application_quitting ||
+      !window || !parent_context || !callbacks.context ||
+      callbacks.context == parent_context ||
+      !window->OwnsForegroundPinnedPrimary(parent, parent_context)) {
+    return 0;
+  }
+  return OpenRegularChild(
+      parent, callbacks, right, sidebar_visible, true, true,
+      style && IsChildBackdropStyle(*style) ? style : nullptr);
 }
 
 const RegularChildApi regular_child_api = {
@@ -2384,6 +2432,21 @@ const PinnedRegularChildControlsApi pinned_regular_child_controls_api = {
       try {
         const auto child = FindRegularChild(handle);
         return child && child->RefreshPinnedChildCommand(context);
+      } catch (const hresult_error& error) {
+        OutputDebugStringW(error.message().c_str());
+        return false;
+      }
+    },
+};
+
+const PinnedRegularChildAppearanceApi pinned_regular_child_appearance_api = {
+    OpenPinnedChildWithAppearance,
+    [](RegularWindowHandle handle,
+       void* context,
+       const SpaceStyleDisplay& style) {
+      try {
+        const auto child = FindRegularChild(handle);
+        return child && child->SetPinnedChildBackdrop(context, style);
       } catch (const hresult_error& error) {
         OutputDebugStringW(error.message().c_str());
         return false;
@@ -3170,20 +3233,18 @@ AvenOpenPinnedRegularChild1(HWND parent,
                             aven::UiCallbacks callbacks,
                             bool right,
                             bool sidebar_visible) {
-  if (!aven::pinned_browser_application ||
-      aven::regular_window_application_quitting || !aven::window ||
-      !parent_context || !callbacks.context ||
-      callbacks.context == parent_context ||
-      !aven::window->OwnsForegroundPinnedPrimary(parent, parent_context)) {
-    return 0;
-  }
-  return aven::OpenRegularChild(parent, callbacks, right, sidebar_visible, true,
-                                true);
+  return aven::OpenPinnedChildWithAppearance(parent, parent_context, callbacks,
+                                             right, sidebar_visible, nullptr);
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedRegularChildControlsApi*
 AvenGetPinnedRegularChildControls1() {
   return &aven::pinned_regular_child_controls_api;
+}
+
+extern "C" __declspec(dllexport) const aven::PinnedRegularChildAppearanceApi*
+AvenGetPinnedRegularChildAppearance1() {
+  return &aven::pinned_regular_child_appearance_api;
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
