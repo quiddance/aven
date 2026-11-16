@@ -1050,13 +1050,35 @@ public static class AvenPinnedInput {
         $report.unload_prompts.Add([ordered]@{
             page = $Page; label = $prompt.page_label; dialog_hwnd = $prompt.hwnd.ToInt64()
             owner_hwnd = $owner.ToInt64(); browser_pid = $pidOfBrowser; owner_enabled = $false
-            initial_focus = 'Cancel'; input = $(if ($Action -ceq 'Cancel') { 'Enter' } else { $Action })
+            initial_focus = 'Cancel'; input = $(if ($Action -ceq 'Cancel') { 'Enter' } else { 'Space' })
         })
         if ($Action -ceq 'Cancel') {
             if (!$prompt.button.Current.HasKeyboardFocus) { throw 'Cancel lost its initial focus before Enter.' }
             [AvenPinnedInput]::PressEnter($prompt.hwnd, $pidOfBrowser, $prompt.focus)
         } else {
-            $prompt.button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $sameModal = {
+                !$script:browser.HasExited -and [AvenPinnedInput]::GetForegroundWindow() -eq $prompt.hwnd -and
+                    [AvenPinnedInput]::Owner($prompt.hwnd) -eq $pidOfBrowser -and [AvenPinnedInput]::Owner($owner) -eq $pidOfBrowser -and
+                    [AvenPinnedInput]::ModalOwner($prompt.hwnd) -eq $owner -and
+                    [AvenPinnedInput]::IsWindowVisible($owner) -and ![AvenPinnedInput]::IsWindowEnabled($owner) -and
+                    [AvenPinnedInput]::IsWindowVisible($prompt.hwnd) -and [AvenPinnedInput]::IsWindowEnabled($prompt.hwnd)
+            }
+            $identity = $prompt.button.GetRuntimeId() -join ','
+            if (!(& $sameModal) -or !$identity -or $prompt.button.Current.ProcessId -ne $pidOfBrowser -or
+                $prompt.button.Current.IsOffscreen -or !$prompt.button.Current.IsEnabled -or
+                !$prompt.button.Current.IsKeyboardFocusable) { throw 'The exact Leave button is no longer available for Space.' }
+            if (!$prompt.button.Current.HasKeyboardFocus) { $prompt.button.SetFocus() }
+            $focus = Wait-For 'the exact Leave button keyboard focus' {
+                if (!(& $sameModal)) { throw 'The unload dialog lost its modality before Leave.' }
+                $current = Read-OwnedKeyboardFocus $owner
+                if ($current -and $current.foreground -eq $prompt.hwnd.ToInt64() -and
+                    ($current.focus -eq $current.foreground -or [AvenPinnedInput]::DirectChild($prompt.hwnd, [IntPtr]$current.focus)) -and
+                    $current.element.Current.ProcessId -eq $pidOfBrowser -and $current.element.Current.IsEnabled -and
+                    $current.element.Current.Name -ceq 'Leave' -and $current.element.Current.ControlType -eq $buttonType -and
+                    ($current.element.GetRuntimeId() -join ',') -ceq $identity) { $current }
+            }
+            if (!(& $sameModal)) { throw 'The unload dialog lost its modality before Space.' }
+            [AvenPinnedInput]::PressSpace($prompt.hwnd, $pidOfBrowser, [IntPtr]$focus.focus)
         }
         Wait-For "the $Page unload dialog to close" {
             ![AvenPinnedInput]::IsWindowVisible($prompt.hwnd)
