@@ -2061,8 +2061,11 @@ class WindowsWindow final : public Desktop {
         break;
       case Action::kDismiss:
         command_open_ = false;
-        if (active())
+        if (!index && active() && host_ && GetForegroundWindow() == host_ &&
+            IsWindowVisible(host_) && IsWindowEnabled(host_) &&
+            CanTraversePageFocus()) {
           active()->Focus();
+        }
         break;
       case Action::kCloseWindow:
         if (FinishPinnedSpaceEdit() && !HandleRegularChildOnPrimaryClose() &&

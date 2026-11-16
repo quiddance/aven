@@ -1106,6 +1106,8 @@ class AvenView {
     downloads_.Close();
     CancelReveal();
     store_.ShowCommandBar(!new_tab, has_page_);
+    pinned_regular_child_command_ =
+        regular_child_ && native_ && island_owner == native_;
     command_bar_.Open(text, regular_child_ && !has_page_, island_owner);
   }
 
@@ -1442,14 +1444,21 @@ class AvenView {
       store_.DismissCommandBar();
     SetBrowsingInputBlocked(presented || editing_presented_);
     Resize(width_, height_, caption_inset_);
-    if (!presented) {
-      Perform(Action::kDismiss, restore_focus ? 0 : 1);
-      if (restore_focus && !has_page_) {
-        if (store_.sidebar_visible())
-          address_.Control().Focus(FocusState::Programmatic);
-        else
-          empty_search_.Focus(FocusState::Programmatic);
-      }
+    if (presented)
+      return;
+
+    const auto can_restore = [this] {
+      return !pinned_regular_child_command_ ||
+             (GetForegroundWindow() == native_ && IsWindowVisible(native_) &&
+              IsWindowEnabled(native_) && BrowsingFocusAvailable(true));
+    };
+    restore_focus = restore_focus && can_restore();
+    Perform(Action::kDismiss, restore_focus ? 0 : 1);
+    if (restore_focus && !has_page_ && can_restore()) {
+      if (store_.sidebar_visible())
+        address_.Control().Focus(FocusState::Programmatic);
+      else
+        empty_search_.Focus(FocusState::Programmatic);
     }
   }
 
@@ -1539,6 +1548,7 @@ class AvenView {
   const HWND native_;
   const bool pinned_sidebar_pointer_;
   bool regular_child_ = false;
+  bool pinned_regular_child_command_ = false;
   bool pinned_space_editor_ = false;
   bool restoring_pinned_sidebar_ = false;
   void* pinned_sidebar_context_ = nullptr;
