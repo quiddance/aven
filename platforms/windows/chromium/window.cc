@@ -1918,27 +1918,61 @@ class WindowsWindow final : public Desktop {
 
   bool ApplyLayout(const NativeLayout& layout) {
     const HWND viewport = views::HWNDForWidget(renderer_.get());
+    const bool island = pinned_api_ || regular_child_handle_;
+    constexpr UINT position_flags = SWP_NOACTIVATE | SWP_NOZORDER;
+    if (!island) {
+      const UINT visibility = layout.visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW;
+      return SetWindowPos(viewport, nullptr, layout.x, layout.y, layout.width,
+                          layout.height, position_flags | visibility);
+    }
+    const HWND owner = host_;
+    const auto window = weak_factory_.GetWeakPtr();
+    const auto widget = renderer_->GetWeakPtr();
+    const auto owns_viewport = [&] {
+      return window && widget && !widget->IsClosed() && host_ == owner &&
+             renderer_.get() == widget.get() &&
+             (regular_child_handle_ ? IsRegularChildOwner(owner)
+                                    : IsPrimaryOwner(owner)) &&
+             viewport && views::HWNDForWidget(widget.get()) == viewport &&
+             GetParent(viewport) == owner &&
+             GetWindowThreadProcessId(viewport, nullptr) ==
+                 GetCurrentThreadId();
+    };
+    if (!owns_viewport())
+      return false;
     bool positioned = false;
     if (cancel_pinned_sidebar_reveal_) {
-      if (!IsPrimaryOwner(host_) || GetParent(viewport) != host_ ||
-          GetWindowThreadProcessId(viewport, nullptr) != GetCurrentThreadId()) {
-        return false;
-      }
       RECT current{};
       if (!GetWindowRect(viewport, &current))
         return false;
-      MapWindowPoints(nullptr, host_, reinterpret_cast<POINT*>(&current), 2);
+      MapWindowPoints(nullptr, owner, reinterpret_cast<POINT*>(&current), 2);
       const RECT desired{layout.x, layout.y, layout.x + layout.width,
                          layout.y + layout.height};
-      positioned = EqualRect(&current, &desired) &&
-                   !!(GetWindowLongPtrW(viewport, GWL_STYLE) & WS_VISIBLE) ==
-                       layout.visible;
+      positioned = EqualRect(&current, &desired);
     }
     if (!positioned) {
-      positioned = SetWindowPos(
-          viewport, nullptr, layout.x, layout.y, layout.width, layout.height,
-          SWP_NOACTIVATE | SWP_NOZORDER |
-              (layout.visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+      positioned = SetWindowPos(viewport, nullptr, layout.x, layout.y,
+                                layout.width, layout.height, position_flags);
+    }
+    if (!owns_viewport())
+      return false;
+    const auto visibility_matches = [&] {
+      const auto* content = widget->GetNativeWindow();
+      const bool native_visible =
+          (GetWindowLongPtrW(viewport, GWL_STYLE) & WS_VISIBLE) != 0;
+      return content && content->TargetVisibility() == layout.visible &&
+             native_visible == layout.visible;
+    };
+    // Views also changes the Aura content and compositor visibility.
+    if (positioned && !visibility_matches()) {
+      if (!layout.visible) {
+        widget->Hide();
+      } else if (widget->GetFocusManager() && widget->widget_delegate()) {
+        widget->ShowInactive();
+      }
+      if (!owns_viewport())
+        return false;
+      positioned = visibility_matches();
     }
     if (regular_child_handle_) {
       const bool visible = layout.visible && IsWindowVisible(viewport);
@@ -1947,32 +1981,39 @@ class WindowsWindow final : public Desktop {
                                               visible ? viewport : nullptr)) {
         return true;
       }
-      ShowWindow(viewport, SW_HIDE);
+      widget->Hide();
+      if (!owns_viewport())
+        return false;
       regular_child_island_->present_page(regular_child_handle_, nullptr);
       return false;
     }
-    if (!pinned_api_)
-      return positioned;
     const bool visible = positioned && IsWindowVisible(viewport);
     const bool reveal =
         visible && (sidebar_clip_left_ > 0 || sidebar_clip_right_ > 0);
     if (positioned && SetSidebarPageShape(viewport, reveal) &&
-        island_api_->present_pages(host_, visible ? &viewport : nullptr,
+        owns_viewport() &&
+        island_api_->present_pages(owner, visible ? &viewport : nullptr,
                                    visible ? 1 : 0)) {
       return true;
     }
+    if (!owns_viewport())
+      return false;
     if (reveal) {
       // The ordinary viewport survives a failed reveal. Its reset publishes
       // the same layout synchronously, so finish this layout after it returns.
       base::AutoReset resetting(&resetting_sidebar_reveal_, true);
-      if (cancel_pinned_sidebar_reveal_(host_, this) &&
-          SetSidebarPageShape(viewport, false) &&
-          island_api_->present_pages(host_, &viewport, 1)) {
+      if (cancel_pinned_sidebar_reveal_(owner, this) && owns_viewport() &&
+          SetSidebarPageShape(viewport, false) && owns_viewport() &&
+          island_api_->present_pages(owner, &viewport, 1)) {
         return true;
       }
     }
-    ShowWindow(viewport, SW_HIDE);
-    island_api_->present_pages(host_, nullptr, 0);
+    if (!owns_viewport())
+      return false;
+    widget->Hide();
+    if (!owns_viewport())
+      return false;
+    island_api_->present_pages(owner, nullptr, 0);
     return false;
   }
 
