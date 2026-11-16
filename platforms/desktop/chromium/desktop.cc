@@ -213,15 +213,12 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
     child->parts_ = this;
     if (child->OpenRegularWorkspace(*window_)) {
       child_ = std::move(child);
-      if (child_->Show()) {
-        child_published_ = true;
-        child_->OpenCommandBar(true);
-        return;
-      }
-      child_.reset();
+      child_->ShowRegularChild(
+          *window_, base::BindOnce(&DesktopParts::NativeRegularChildReady,
+                                   weak_.GetWeakPtr(), child_generation_));
+      return;
     }
-    chrome::ShowWarningMessageBoxAsync(nullptr, u"Aven",
-                                       u"Could not open a new window.");
+    WarnRegularChildOpenFailed();
   }
 
   bool ParkPrimaryIfChildExists(Desktop& source) {
@@ -234,8 +231,8 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
         !javascript_dialogs::AppModalDialogQueue::GetInstance()
              ->HasActiveDialog()) {
       primary_parked_ = true;
-      source.ParkRegularWindow();
-      child_->ActivateRegularWindow();
+      if (!source.ParkPrimaryForRegularChild(*child_))
+        primary_parked_ = false;
     }
     return true;
   }
@@ -295,6 +292,31 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
     window_->RefreshAfterChildClose();
     if (std::exchange(primary_parked_, false))
       window_->ActivateRegularWindow();
+  }
+
+  void NativeRegularChildReady(unsigned generation, bool ready) {
+    if (!child_ || generation != child_generation_)
+      return;
+    if (ready) {
+      if (primary_closed_) {
+        child_->CloseWindow();
+        return;
+      }
+      child_published_ = true;
+      child_->OpenCommandBar(true);
+      return;
+    }
+    ChildClosed(generation);
+    WarnRegularChildOpenFailed();
+  }
+
+  void WarnRegularChildOpenFailed() {
+#if BUILDFLAG(IS_WIN)
+    if (primary_closed_ || !window_->CanFocusAfterSpaceSwitch())
+      return;
+#endif
+    chrome::ShowWarningMessageBoxAsync(nullptr, u"Aven",
+                                       u"Could not open a new window.");
   }
 
   std::unique_ptr<ScopedKeepAlive> keep_alive_;
@@ -1585,13 +1607,9 @@ void Desktop::ShowPrimary(base::OnceCallback<void(bool)> ready) {
 }
 
 bool Desktop::CanOpenRegularWindow() const {
-#if BUILDFLAG(IS_LINUX)
-  return parts_ && swift_workspace_ &&
-         swift_workspace_->SupportsRegularWindow() && !switching_space_ &&
+  return parts_ && SupportsSwiftRegularWindow() &&
+         CanOpenNativeRegularChild() && !switching_space_ &&
          !retiring_profile_page_ && CanSwitchSpace();
-#else
-  return false;
-#endif
 }
 
 void Desktop::OpenRegularWindow() {
@@ -1607,6 +1625,7 @@ void Desktop::OpenRegularWindow() {
 }
 
 bool Desktop::CanShowTabInNewWindow(content::WebContents* page) const {
+#if BUILDFLAG(IS_LINUX)
   if (!page || page != active_ || !CanOpenRegularWindow() ||
       !parts_->CanBorrowRegularTab(*this) || !InActiveSpace(page)) {
     return false;
@@ -1640,6 +1659,9 @@ bool Desktop::CanShowTabInNewWindow(content::WebContents* page) const {
   return complete && std::ranges::none_of(groups, [&](const auto& split) {
            return std::ranges::contains(split.panes, state->id);
          });
+#else
+  return false;
+#endif
 }
 
 void Desktop::ShowTabInNewWindow(content::WebContents* page) {
@@ -1732,7 +1754,25 @@ bool Desktop::HandleRegularChildOnPrimaryClose() {
   return parts_ && parts_->ParkPrimaryIfChildExists(*this);
 }
 
+bool Desktop::SupportsSwiftRegularWindow() const {
+  return swift_workspace_ && swift_workspace_->SupportsRegularWindow();
+}
+
+bool Desktop::CanOpenNativeRegularChild() const {
+  return BUILDFLAG(IS_LINUX);
+}
+
+void Desktop::ShowRegularChild(Desktop&, base::OnceCallback<void(bool)> ready) {
+  std::move(ready).Run(Show());
+}
+
 void Desktop::ActivateRegularWindow() {}
+
+bool Desktop::ParkPrimaryForRegularChild(Desktop& child) {
+  ParkRegularWindow();
+  child.ActivateRegularWindow();
+  return true;
+}
 
 void Desktop::ParkRegularWindow() {}
 

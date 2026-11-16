@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,7 @@
 #include "aven_desktop/pinned_return_bridge.h"
 #include "aven_desktop/pinned_sidebar_bridge.h"
 #include "aven_desktop/primary_placement_bridge.h"
+#include "aven_desktop/regular_child_bridge.h"
 #include "aven_desktop/space_editor_bridge.h"
 #include "aven_desktop/space_picker_bridge.h"
 #include "base/auto_reset.h"
@@ -124,6 +126,10 @@ class WindowsWindow final : public Desktop {
     primary_open_timeout_.Stop();
     StopPinnedPretranslation();
     weak_factory_.InvalidateWeakPtrs();
+    if (regular_child_handle_ && !regular_child_context_->closed) {
+      // The outer WinUI loop disposes its child after Chromium tears down.
+      regular_child_context_.release()->abandoned = true;
+    }
     if (pinned_api_)
       pinned_api_->cancel_primary_open(this);
     EndRankedCommand();
@@ -137,7 +143,7 @@ class WindowsWindow final : public Desktop {
   bool Show() override {
     if (!LoadUi())
       return false;
-    host_ = api_->open(MakeCallbacks());
+    host_ = api_->open(MakeCallbacks(this));
     if (!host_) {
       LOG(ERROR) << "Could not open the WinUI shell. Error: " << GetLastError();
       return false;
@@ -163,17 +169,75 @@ class WindowsWindow final : public Desktop {
   }
 
  private:
+  struct RegularChildContext {
+    base::WeakPtr<WindowsWindow> window;
+    bool closed = false;
+    bool abandoned = false;
+  };
+
+  bool CanOpenNativeRegularChild() const override {
+    return open_regular_child_ && pinned_pretranslator_installed_ &&
+           regular_child_controls_ && !primary_ready_ &&
+           !pinned_close_queued_ && !pinned_retire_failed_ && renderer_ &&
+           !renderer_->IsClosed() && CanTraversePageFocus() &&
+           CanRankCommands() && IsPrimaryOwner(host_) &&
+           can_use_page_history_ &&
+           (!active() || can_use_page_history_(host_)) &&
+           regular_child_controls_->can_open(host_,
+                                             const_cast<WindowsWindow*>(this));
+  }
+
+  void ShowRegularChild(Desktop& source,
+                        base::OnceCallback<void(bool)> ready) override {
+    auto& primary = static_cast<WindowsWindow&>(source);
+    if (!primary.CanOpenNativeRegularChild()) {
+      std::move(ready).Run(false);
+      return;
+    }
+    regular_primary_ = primary.weak_factory_.GetWeakPtr();
+    regular_child_api_ = primary.regular_child_api_;
+    regular_child_island_ = primary.regular_child_island_;
+    regular_child_controls_ = primary.regular_child_controls_;
+    pinned_pretranslate_ = primary.pinned_pretranslate_;
+    can_use_page_history_ = primary.can_use_page_history_;
+    regular_child_context_ =
+        std::make_unique<RegularChildContext>(weak_factory_.GetWeakPtr());
+    regular_child_ready_ = std::move(ready);
+    const auto preferences = primary.GetSidebarPreferences();
+    regular_child_handle_ = primary.open_regular_child_(
+        primary.host_, &primary, MakeCallbacks(regular_child_context_.get()),
+        preferences && preferences->right,
+        !preferences || preferences->visible);
+    if (!regular_child_handle_) {
+      std::move(regular_child_ready_).Run(false);
+      return;
+    }
+    host_ = regular_child_api_->hwnd(regular_child_handle_);
+    if (!IsRegularChildOwner(host_) || !AttachRenderer()) {
+      CloseWindow();
+      return;
+    }
+    if (GetForegroundWindow() != host_)
+      ActivateRegularWindow();
+    if (GetForegroundWindow() != host_) {
+      CloseWindow();
+      return;
+    }
+    primary.regular_child_ = weak_factory_.GetWeakPtr();
+    std::move(regular_child_ready_).Run(true);
+  }
+
   bool QueuePrimaryOwner() {
     const auto opened = [](void* self, HWND owner) {
       static_cast<WindowsWindow*>(self)->NativeOwnerReady(owner);
     };
     if (!open_primary_with_placement_)
-      return pinned_api_->open_primary(MakeCallbacks(), this, opened);
+      return pinned_api_->open_primary(MakeCallbacks(this), this, opened);
 
     const auto saved = GetPrimaryWindowPlacement();
     const auto frame = saved ? NativePrimaryFrame(*saved) : std::nullopt;
     return open_primary_with_placement_(
-        MakeCallbacks(), this, opened, frame ? &*frame : nullptr,
+        MakeCallbacks(this), this, opened, frame ? &*frame : nullptr,
         [](void* self, HWND owner, RECT frame) {
           auto* window = static_cast<WindowsWindow*>(self);
           if (!window->pinned_close_queued_ && window->CanTraversePageFocus() &&
@@ -222,6 +286,34 @@ class WindowsWindow final : public Desktop {
           !island_api_ || !island_api_->present_pages) {
         pinned_api_ = nullptr;
         return false;
+      }
+      const auto get_child = reinterpret_cast<GetRegularChildApi>(
+          base::GetFunctionPointerFromNativeLibrary(library,
+                                                    kGetRegularChildApiSymbol));
+      const auto get_child_island = reinterpret_cast<GetRegularChildIslandApi>(
+          base::GetFunctionPointerFromNativeLibrary(
+              library, kGetRegularChildIslandApiSymbol));
+      const auto get_child_controls =
+          reinterpret_cast<GetPinnedRegularChildControlsApi>(
+              base::GetFunctionPointerFromNativeLibrary(
+                  library, kGetPinnedRegularChildControlsApiSymbol));
+      const auto open_child = reinterpret_cast<OpenPinnedRegularChild>(
+          base::GetFunctionPointerFromNativeLibrary(
+              library, kOpenPinnedRegularChildSymbol));
+      if (get_child && get_child_island && get_child_controls && open_child) {
+        const auto* child = get_child();
+        const auto* island = get_child_island();
+        const auto* controls = get_child_controls();
+        if (child && child->bind && child->hwnd && child->update &&
+            child->command && child->sidebar && child->request_close &&
+            child->retire && child->activate && island &&
+            island->present_page && controls && controls->can_open &&
+            controls->refresh) {
+          open_regular_child_ = open_child;
+          regular_child_api_ = child;
+          regular_child_island_ = island;
+          regular_child_controls_ = controls;
+        }
       }
       if (SupportsPrimaryWindowPlacement()) {
         const auto open_with_placement =
@@ -284,65 +376,96 @@ class WindowsWindow final : public Desktop {
     return true;
   }
 
-  UiCallbacks MakeCallbacks() {
+  template <typename Context>
+  static WindowsWindow* CallbackWindow(void* self) {
+    if constexpr (std::is_same_v<Context, RegularChildContext>)
+      return static_cast<RegularChildContext*>(self)->window.get();
+    return static_cast<WindowsWindow*>(self);
+  }
+
+  template <typename Context>
+  UiCallbacks MakeCallbacks(Context* context) {
     UiCallbacks callbacks{
-        .context = this,
+        .context = context,
         .action =
             [](void* self, Action action, size_t index) {
-              static_cast<WindowsWindow*>(self)->OnAction(action, index);
+              if (auto* window = CallbackWindow<Context>(self))
+                window->OnAction(action, index);
             },
-        .resolve =
-            [](void* self, const wchar_t* text, bool* valid) {
-              return static_cast<WindowsWindow*>(self)->ResolveInput(text,
-                                                                     valid);
-            },
+        .resolve = [](void* self, const wchar_t* text,
+                      bool* valid) -> const wchar_t* {
+          if (auto* window = CallbackWindow<Context>(self))
+            return window->ResolveInput(text, valid);
+          *valid = false;
+          return L"";
+        },
         .submit =
             [](void* self) {
-              auto* window = static_cast<WindowsWindow*>(self);
-              if (!window->primary_ready_)
+              if (auto* window = CallbackWindow<Context>(self);
+                  window && !window->primary_ready_ &&
+                  !window->regular_child_ready_ &&
+                  !window->pinned_close_queued_)
                 window->SubmitInput();
             },
         .layout =
             [](void* self, int x, int y, int width, int height, bool visible) {
-              static_cast<WindowsWindow*>(self)->Layout(x, y, width, height,
-                                                        visible);
+              if (auto* window = CallbackWindow<Context>(self))
+                window->Layout(x, y, width, height, visible);
             },
         .closed =
-            [](void* self) { static_cast<WindowsWindow*>(self)->OnClosed(); },
+            [](void* self) {
+              if constexpr (std::is_same_v<Context, RegularChildContext>) {
+                auto* child_context = static_cast<RegularChildContext*>(self);
+                child_context->closed = true;
+                if (child_context->abandoned) {
+                  // WinUI destroys the native child and view before this ack.
+                  delete child_context;
+                  return;
+                }
+              }
+              if (auto* window = CallbackWindow<Context>(self))
+                window->OnClosed();
+            },
         .find =
             [](void* self, const wchar_t* query, bool forward, bool next) {
-              static_cast<WindowsWindow*>(self)->FindText(
-                  base::WideToUTF16(query), forward, next);
+              if (auto* window = CallbackWindow<Context>(self))
+                window->FindText(base::WideToUTF16(query), forward, next);
             },
         .dismiss_find =
             [](void* self) {
-              static_cast<WindowsWindow*>(self)->DismissFind(true);
+              if (auto* window = CallbackWindow<Context>(self))
+                window->DismissFind(true);
             },
     };
     if (cancel_pinned_sidebar_reveal_) {
       callbacks.clip_page = [](void* context, double left, double right) {
-        auto* window = static_cast<WindowsWindow*>(context);
-        window->sidebar_clip_left_ = left;
-        window->sidebar_clip_right_ = right;
+        if (auto* window = CallbackWindow<Context>(context)) {
+          window->sidebar_clip_left_ = left;
+          window->sidebar_clip_right_ = right;
+        }
       };
     }
     if (space_editor_) {
       callbacks.edit_space_style = [](void* self,
                                       const SpaceStyleDisplay& edit) {
-        return static_cast<WindowsWindow*>(self)->SavePinnedSpaceEdit(edit);
+        auto* window = CallbackWindow<Context>(self);
+        return window && window->SavePinnedSpaceEdit(edit);
       };
     }
     if (CanRankCommands()) {
       callbacks.command_results = [](void* self, const wchar_t* query, int move,
                                      bool clear_provider, void* sink,
                                      CommandResults results) {
-        static_cast<WindowsWindow*>(self)->GetCommandRows(
-            query, move, clear_provider, sink, results);
+        if (auto* window = CallbackWindow<Context>(self))
+          window->GetCommandRows(query, move, clear_provider, sink, results);
+        else
+          results(sink, nullptr, 0, L"");
       };
       callbacks.command_submit = [](void* self, size_t index, bool use_index,
                                     bool provider_only) {
-        auto* window = static_cast<WindowsWindow*>(self);
-        if (window->primary_ready_)
+        auto* window = CallbackWindow<Context>(self);
+        if (!window || window->primary_ready_ || window->regular_child_ready_ ||
+            window->pinned_close_queued_)
           return CommandResult::kNone;
         return window->SubmitRankedCommand(
             use_index ? std::optional(index) : std::nullopt, provider_only);
@@ -351,14 +474,22 @@ class WindowsWindow final : public Desktop {
     return callbacks;
   }
 
-  static bool IsPrimaryOwner(HWND owner) {
+  static bool IsNativeOwner(HWND owner, std::wstring_view class_name) {
     DWORD process = 0;
     wchar_t name[64] = {};
     return owner &&
            GetWindowThreadProcessId(owner, &process) == GetCurrentThreadId() &&
            process == GetCurrentProcessId() &&
            GetClassNameW(owner, name, static_cast<int>(std::size(name))) &&
-           std::wstring_view(name) == L"AvenPrimaryIslandWindow";
+           name == class_name;
+  }
+
+  static bool IsPrimaryOwner(HWND owner) {
+    return IsNativeOwner(owner, L"AvenPrimaryIslandWindow");
+  }
+
+  static bool IsRegularChildOwner(HWND owner) {
+    return IsNativeOwner(owner, L"AvenRegularChildIslandWindow");
   }
 
   bool IsPrimaryPlacementOwner(HWND owner) const {
@@ -442,20 +573,36 @@ class WindowsWindow final : public Desktop {
             static_cast<WindowsWindow*>(self)->FocusPinnedPage(reverse);
           });
     }
+    if (pinned_pretranslator_installed_ && open_regular_child_ &&
+        can_use_page_history_ && SupportsSwiftRegularWindow() &&
+        CanRankCommands()) {
+      regular_child_api_->bind(this, [](void* context) {
+        static_cast<WindowsWindow*>(context)->OpenRegularWindow();
+      });
+    }
     SetChromeBeforeUnloadParentResolver(base::BindRepeating(
         [](base::WeakPtr<WindowsWindow> primary,
            content::WebContents* page) -> aura::Window* {
-          return primary ? primary->PendingBeforeUnloadParent(page) : nullptr;
+          if (!primary || !page || page->IsBeingDestroyed() ||
+              page->IsCrashed()) {
+            return nullptr;
+          }
+          auto* owner = primary->FindPendingBeforeUnloadWindow(page);
+          if (owner == primary.get())
+            return primary->PendingBeforeUnloadParent();
+          auto* child = primary->regular_child_.get();
+          return child && owner == child ? child->PendingBeforeUnloadParent()
+                                         : nullptr;
         },
         weak_factory_.GetWeakPtr()));
     std::move(primary_ready_).Run(true);
   }
 
-  aura::Window* PendingBeforeUnloadParent(content::WebContents* page) {
-    if (!page || page->IsBeingDestroyed() || page->IsCrashed() ||
-        FindPendingBeforeUnloadWindow(page) != this || primary_ready_ ||
-        pinned_close_queued_ || pinned_retire_failed_ || !renderer_ ||
-        renderer_->IsClosed() || !IsPrimaryOwner(host_) ||
+  aura::Window* PendingBeforeUnloadParent() {
+    if (primary_ready_ || regular_child_ready_ || pinned_close_queued_ ||
+        pinned_retire_failed_ || !renderer_ || renderer_->IsClosed() ||
+        !(IsRegularChild() ? IsRegularChildOwner(host_)
+                           : IsPrimaryOwner(host_)) ||
         GetAncestor(host_, GA_ROOT) != host_ || !IsWindowVisible(host_)) {
       return nullptr;
     }
@@ -476,13 +623,24 @@ class WindowsWindow final : public Desktop {
         base::CurrentUIThread::Get()->SetNativeMessagePretranslator(
             base::BindRepeating(
                 [](base::WeakPtr<WindowsWindow> owner, const MSG& message) {
-                  return owner && owner->renderer_ &&
-                         owner->pinned_pretranslate_(
-                             owner.get(), owner->host_,
-                             views::HWNDForWidget(owner->renderer_.get()),
-                             &message);
+                  return owner &&
+                         ((owner->regular_child_ &&
+                           owner->regular_child_->PreTranslate(message)) ||
+                          owner->PreTranslate(message));
                 },
                 weak_factory_.GetWeakPtr()));
+  }
+
+  bool PreTranslate(const MSG& message) {
+    if (!host_ || !renderer_ || renderer_->IsClosed() || pinned_close_queued_)
+      return false;
+    const HWND viewport = views::HWNDForWidget(renderer_.get());
+    return viewport && GetParent(viewport) == host_ &&
+           pinned_pretranslate_(
+               IsRegularChild()
+                   ? static_cast<void*>(regular_child_context_.get())
+                   : this,
+               host_, viewport, &message);
   }
 
   void StopPinnedPretranslation() {
@@ -514,7 +672,8 @@ class WindowsWindow final : public Desktop {
   }
 
   bool AttachRenderer() {
-    if (pinned_api_ && (!initial_layout_ || !LayoutFitsOwner(*initial_layout_)))
+    const bool island = pinned_api_ || regular_child_handle_;
+    if (island && (!initial_layout_ || !LayoutFitsOwner(*initial_layout_)))
       return false;
     renderer_ = std::make_unique<views::Widget>();
     views::Widget::InitParams params(
@@ -547,10 +706,10 @@ class WindowsWindow final : public Desktop {
         (GetWindowLongPtrW(child, GWL_STYLE) & ~WS_POPUP) | WS_CHILD);
     SetLastError(ERROR_SUCCESS);
     if ((!SetParent(child, host_) && GetLastError() != ERROR_SUCCESS) ||
-        (pinned_api_ && GetParent(child) != host_)) {
+        (island && GetParent(child) != host_)) {
       return false;
     }
-    if (pinned_api_ && !ApplyLayout(*initial_layout_))
+    if (island && !ApplyLayout(*initial_layout_))
       return false;
     Update();
     return true;
@@ -593,13 +752,20 @@ class WindowsWindow final : public Desktop {
         url.has_host() ? base::UTF8ToWide(url.host()) : L"Search or Enter URL…";
     if (url.SchemeIs("http"))
       address = L"Not secure  ·  " + address;
+    const bool back = selected && selected->GetController().CanGoBack();
+    const bool forward = selected && selected->GetController().CanGoForward();
+    const bool loading = selected && selected->IsLoading();
+    if (regular_child_handle_) {
+      regular_child_api_->update(regular_child_handle_, rows.data(),
+                                 rows.size(), address.c_str(), back, forward,
+                                 loading, selected != nullptr);
+      return;
+    }
     PublishPinnedSidebar(groups, complete_splits);
     if (update_split_tabs_)
       UpdateSidebar(rows, pages, groups);
-    api_->update(rows.data(), rows.size(), address.c_str(),
-                 selected && selected->GetController().CanGoBack(),
-                 selected && selected->GetController().CanGoForward(),
-                 selected && selected->IsLoading(), selected != nullptr);
+    api_->update(rows.data(), rows.size(), address.c_str(), back, forward,
+                 loading, selected != nullptr);
   }
 
   struct PinnedRow {
@@ -1165,11 +1331,15 @@ class WindowsWindow final : public Desktop {
     const bool toggle_sidebar = pinned_sidebar_preferences_bound_ &&
                                 shortcut_modifiers == Key::kControlKey &&
                                 key == ui::VKEY_S;
+    const bool new_window = open_regular_child_ &&
+                            shortcut_modifiers == Key::kControlKey &&
+                            key == ui::VKEY_N;
     if (event.GetType() != Key::Type::kRawKeyDown ||
-        (!history && !toggle_sidebar)) {
+        (!history && !toggle_sidebar && !new_window)) {
       return Desktop::PreHandleKeyboardEvent(page, event);
     }
-    if ((modifiers & (Key::kIsComposing | Key::kIsAutoRepeat)) || !page ||
+    if ((modifiers & Key::kIsComposing) ||
+        (!new_window && (modifiers & Key::kIsAutoRepeat)) || !page ||
         page != active() || page->GetDelegate() != this ||
         page->IsBeingDestroyed() || page->IsCrashed() ||
         page->GetVisibility() != content::Visibility::VISIBLE || !renderer_ ||
@@ -1189,6 +1359,13 @@ class WindowsWindow final : public Desktop {
         })) {
       return Result::NOT_HANDLED;
     }
+    if (new_window) {
+      if (!CanOpenRegularWindow())
+        return Result::NOT_HANDLED;
+      if (!(modifiers & Key::kIsAutoRepeat))
+        OpenRegularWindow();
+      return Result::HANDLED;
+    }
     if (toggle_sidebar) {
       OnAction(Action::kToggleSidebar, 0);
       return Result::HANDLED;
@@ -1202,8 +1379,12 @@ class WindowsWindow final : public Desktop {
   }
 
   void OpenCommandBar(bool new_tab) override {
-    if (!FinishPinnedSpaceEdit())
+    if (!FinishPinnedSpaceEdit() ||
+        (IsRegularChild() &&
+         (!IsRegularChildOwner(host_) || GetForegroundWindow() != host_ ||
+          !IsWindowEnabled(host_) || !IsWindowVisible(host_)))) {
       return;
+    }
     command_open_ = true;
     new_tab_ = new_tab;
     last_command_query_.reset();
@@ -1214,10 +1395,36 @@ class WindowsWindow final : public Desktop {
         new_tab || !active()
             ? L""
             : base::UTF8ToWide(active()->GetVisibleURL().spec());
-    api_->command_bar(new_tab, address.c_str());
+    if (regular_child_handle_)
+      regular_child_api_->command(regular_child_handle_, true, address.c_str());
+    else
+      api_->command_bar(new_tab, address.c_str());
   }
 
   void CloseWindow() override {
+    if (IsRegularChild()) {
+      if (!regular_child_handle_ || std::exchange(pinned_close_queued_, true))
+        return;
+      const HWND foreground = GetForegroundWindow();
+      restore_primary_focus_ =
+          IsRegularChildOwner(host_) && foreground &&
+          (foreground == host_ || GetWindow(foreground, GW_OWNER) == host_);
+      if (!regular_child_api_->request_close(regular_child_handle_)) {
+        pinned_close_queued_ = false;
+        LOG(ERROR) << "Could not request close of the Aven regular child";
+        return;
+      }
+      EndRankedCommand();
+      regular_child_island_->present_page(regular_child_handle_, nullptr);
+      ResetRenderer();
+      if (restore_primary_focus_ && regular_primary_ &&
+          regular_primary_->parked_ &&
+          IsPrimaryOwner(regular_primary_->host_)) {
+        // Keep WinUI's native focus handoff eligible before the child retires.
+        ShowWindow(regular_primary_->host_, SW_SHOWNOACTIVATE);
+      }
+      return;
+    }
     EndRankedCommand();
     if (!pinned_api_) {
       api_->close();
@@ -1243,11 +1450,95 @@ class WindowsWindow final : public Desktop {
     }
   }
 
-  bool SupportsCommandHistory() const override {
-    return refresh_command_results_ != nullptr;
+  void RetireRegularChild() {
+    if (!regular_child_api_->retire(regular_child_handle_)) {
+      LOG(ERROR) << "Could not retire the closed Aven regular child";
+      return;
+    }
+    regular_child_handle_ = 0;
+    regular_child_context_.reset();
+    if (regular_child_ready_) {
+      std::move(regular_child_ready_).Run(false);
+      return;
+    }
+    auto primary = regular_primary_;
+    const bool restore_focus = restore_primary_focus_;
+    if (closed_)
+      std::move(closed_).Run();
+    if (primary && restore_focus)
+      primary->RestoreRegularPageFocus();
   }
 
-  bool SupportsSplitView() const override { return true; }
+  void RestoreRegularPageFocus() {
+    if (active() && renderer_ && IsPrimaryOwner(host_) &&
+        GetForegroundWindow() == host_ && IsWindowEnabled(host_) &&
+        can_use_page_history_ && can_use_page_history_(host_) &&
+        CanTraversePageFocus()) {
+      active()->Focus();
+    }
+  }
+
+  void ActivateRegularWindow() override {
+    if (regular_child_handle_) {
+      regular_child_api_->activate(regular_child_handle_);
+    } else if (IsPrimaryOwner(host_) && std::exchange(parked_, false)) {
+      ShowWindow(host_, SW_SHOWNOACTIVATE);
+    }
+  }
+
+  bool ParkPrimaryForRegularChild(Desktop& child) override {
+    auto* regular = regular_child_.get();
+    const HWND primary_owner = host_;
+    const auto owns_primary = [this, primary_owner] {
+      return host_ == primary_owner && IsPrimaryOwner(primary_owner);
+    };
+    if (!regular || regular != &child || !owns_primary() ||
+        !IsWindowEnabled(primary_owner) || !IsWindowVisible(primary_owner) ||
+        parked_) {
+      return false;
+    }
+    const HWND child_owner = regular->host_;
+    HWND foreground = GetForegroundWindow();
+    if (foreground == primary_owner) {
+      regular->ActivateRegularWindow();
+      foreground = child_owner;
+    } else if (!foreground ||
+               GetAncestor(foreground, GA_ROOTOWNER) == primary_owner) {
+      return false;
+    }
+    const auto child_visible = [this, child_owner] {
+      auto* registered = regular_child_.get();
+      return registered && registered->host_ == child_owner &&
+             !registered->pinned_close_queued_ &&
+             IsRegularChildOwner(child_owner) && IsWindowVisible(child_owner) &&
+             IsWindowEnabled(child_owner) && !IsIconic(child_owner);
+    };
+    if (!owns_primary() || !child_visible() ||
+        GetForegroundWindow() != foreground) {
+      return false;
+    }
+    constexpr UINT position_flags =
+        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE;
+    const bool hide_requested = SetWindowPos(primary_owner, nullptr, 0, 0, 0, 0,
+                                             position_flags | SWP_HIDEWINDOW);
+    if (!owns_primary())
+      return false;
+    if ((!hide_requested || GetForegroundWindow() != foreground ||
+         !child_visible()) &&
+        !IsWindowVisible(primary_owner)) {
+      SetWindowPos(primary_owner, nullptr, 0, 0, 0, 0,
+                   position_flags | SWP_SHOWWINDOW);
+    }
+    parked_ = owns_primary() && !IsWindowVisible(primary_owner);
+    return parked_;
+  }
+
+  bool SupportsCommandHistory() const override {
+    return IsRegularChild() ? regular_child_controls_ != nullptr
+                            : refresh_command_results_ != nullptr;
+  }
+
+  bool SupportsSplitView() const override { return !IsRegularChild(); }
 
   bool SupportsSpaceSwitching() const override {
     return update_split_tabs_ && Desktop::SupportsSpaceSwitching();
@@ -1431,16 +1722,16 @@ class WindowsWindow final : public Desktop {
   }
 
   bool ShowFind(bool focus) override {
-    return host_ && FinishPinnedSpaceEdit() && api_->show_find(focus);
+    return host_ && api_ && FinishPinnedSpaceEdit() && api_->show_find(focus);
   }
 
   void HideFind() override {
-    if (host_)
+    if (host_ && api_)
       api_->hide_find();
   }
 
   void UpdateFindCount(int total, int ordinal, bool final) override {
-    if (host_)
+    if (host_ && api_)
       api_->find_result(total, ordinal);
   }
 
@@ -1519,8 +1810,14 @@ class WindowsWindow final : public Desktop {
   }
 
   void RefreshRankedCommand() {
-    if (host_ && ranked_command_open_)
+    if (!host_ || !ranked_command_open_)
+      return;
+    if (regular_child_handle_) {
+      regular_child_controls_->refresh(regular_child_handle_,
+                                       regular_child_context_.get());
+    } else {
       refresh_command_results_();
+    }
   }
 
   void EndRankedCommand() {
@@ -1552,13 +1849,14 @@ class WindowsWindow final : public Desktop {
     const NativeLayout layout{x, y, width, height, visible};
     if (renderer_) {
       ApplyLayout(layout);
-    } else if (pinned_api_ && primary_ready_) {
+    } else if (primary_ready_ || regular_child_ready_) {
       if (x < 0 || y < 0 || width <= 0 || height <= 0) {
         initial_layout_.reset();
         return;
       }
       initial_layout_ = layout;
-      QueuePrimaryAttachment();
+      if (primary_ready_)
+        QueuePrimaryAttachment();
     }
   }
 
@@ -1585,6 +1883,17 @@ class WindowsWindow final : public Desktop {
           viewport, nullptr, layout.x, layout.y, layout.width, layout.height,
           SWP_NOACTIVATE | SWP_NOZORDER |
               (layout.visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    }
+    if (regular_child_handle_) {
+      const bool visible = layout.visible && IsWindowVisible(viewport);
+      if (positioned &&
+          regular_child_island_->present_page(regular_child_handle_,
+                                              visible ? viewport : nullptr)) {
+        return true;
+      }
+      ShowWindow(viewport, SW_HIDE);
+      regular_child_island_->present_page(regular_child_handle_, nullptr);
+      return false;
     }
     if (!pinned_api_)
       return positioned;
@@ -1670,8 +1979,8 @@ class WindowsWindow final : public Desktop {
   void OnAction(Action action, size_t index) {
     if (pinned_close_queued_)
       return;
-    if (primary_ready_ || pinned_retire_failed_) {
-      if (action == Action::kCloseWindow && host_)
+    if (primary_ready_ || regular_child_ready_ || pinned_retire_failed_) {
+      if (action == Action::kCloseWindow && (host_ || regular_child_handle_))
         CloseWindow();
       return;
     }
@@ -1710,11 +2019,16 @@ class WindowsWindow final : public Desktop {
           active()->Focus();
         break;
       case Action::kCloseWindow:
-        if (FinishPinnedSpaceEdit() && RequestClose())
+        if (FinishPinnedSpaceEdit() && !HandleRegularChildOnPrimaryClose() &&
+            RequestClose()) {
           CloseWindow();
+        }
         break;
       case Action::kToggleSidebar:
-        api_->toggle_sidebar();
+        if (regular_child_handle_)
+          regular_child_api_->sidebar(regular_child_handle_);
+        else
+          api_->toggle_sidebar();
         break;
       case Action::kFind:
         Run(Command::kFind);
@@ -1743,6 +2057,12 @@ class WindowsWindow final : public Desktop {
     DismissFind(false);
     ResetRenderer();
     host_ = nullptr;
+    if (regular_child_handle_) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&WindowsWindow::RetireRegularChild,
+                                    weak_factory_.GetWeakPtr()));
+      return;
+    }
     if (pinned_api_) {
       if (primary_ready_) {
         PostPrimaryCompletion(false);
@@ -1788,6 +2108,18 @@ class WindowsWindow final : public Desktop {
   base::OnceClosure closed_;
   raw_ptr<const UiApi> api_ = nullptr;
   raw_ptr<const PinnedBrowserUiApi> pinned_api_ = nullptr;
+  OpenPinnedRegularChild open_regular_child_ = nullptr;
+  raw_ptr<const RegularChildApi> regular_child_api_ = nullptr;
+  raw_ptr<const RegularChildIslandApi> regular_child_island_ = nullptr;
+  raw_ptr<const PinnedRegularChildControlsApi> regular_child_controls_ =
+      nullptr;
+  RegularWindowHandle regular_child_handle_ = 0;
+  std::unique_ptr<RegularChildContext> regular_child_context_;
+  base::OnceCallback<void(bool)> regular_child_ready_;
+  base::WeakPtr<WindowsWindow> regular_primary_;
+  base::WeakPtr<WindowsWindow> regular_child_;
+  bool restore_primary_focus_ = false;
+  bool parked_ = false;
   OpenPinnedPrimaryWithPlacement open_primary_with_placement_ = nullptr;
   decltype(PrimaryPlacementApi::normal_frame) normal_primary_frame_ = nullptr;
   raw_ptr<const PinnedTabFocusApi> pinned_tab_focus_ = nullptr;

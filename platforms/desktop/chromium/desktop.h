@@ -257,7 +257,12 @@ class Desktop : public content::WebContentsDelegate {
   virtual void Update() = 0;
   virtual void OpenCommandBar(bool new_tab) = 0;
   virtual void CloseWindow() = 0;
+  bool SupportsSwiftRegularWindow() const;
+  virtual bool CanOpenNativeRegularChild() const;
+  virtual void ShowRegularChild(Desktop& primary,
+                                base::OnceCallback<void(bool)> ready);
   virtual void ActivateRegularWindow();
+  virtual bool ParkPrimaryForRegularChild(Desktop& child);
   virtual void ParkRegularWindow();
   virtual bool PrepareRegularTabHost();
   virtual void PresentPreparedRegularTab();
