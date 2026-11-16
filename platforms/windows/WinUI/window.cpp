@@ -447,11 +447,17 @@ class AvenWindow {
     const auto delete_region = [](HRGN region) { DeleteObject(region); };
     using Region =
         std::unique_ptr<std::remove_pointer_t<HRGN>, decltype(delete_region)>;
+    Region page_region(CreateRectRgn(0, 0, 0, 0), delete_region);
+    if (!page_region)
+      return false;
+    if (!count) {
+      return GetWindowRgn(site, page_region.get()) == ERROR ||
+             SetWindowRgn(site, nullptr, TRUE) != 0;
+    }
     Region chrome(CreateRectRgn(0, 0, island.right - island.left,
                                 island.bottom - island.top),
                   delete_region);
-    Region page_region(CreateRectRgn(0, 0, 0, 0), delete_region);
-    if (!chrome || !page_region)
+    if (!chrome)
       return false;
     for (size_t i = 0; i < count; ++i) {
       const HWND page = pages[i];
