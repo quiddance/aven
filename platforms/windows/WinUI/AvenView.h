@@ -580,6 +580,11 @@ class AvenView {
     return CanShowRecentTabs() && !recent_tabs_.open() && !library_.open();
   }
 
+  bool CanOpenPinnedChildCommand() const {
+    return regular_child_ && !HasCompetingCommandSurface() &&
+           !recent_tabs_.open() && !library_.open() && !page_actions_.open();
+  }
+
   void BindArchive(void* context, ArchiveActionCallback action) {
     library_.Bind(context, action);
     spaces_.BindArchive(
@@ -1100,6 +1105,11 @@ class AvenView {
     command_bar_.Open(text, regular_child_ && !has_page_, island_owner);
   }
 
+  void FocusPinnedChildCommand(std::function<bool()> can_focus) {
+    if (regular_child_ && !has_page_)
+      command_bar_.FocusInlineInput(std::move(can_focus));
+  }
+
   void RefreshCommandResults() { command_bar_.RefreshResults(); }
   void UpdateSplitCommandPreview(bool adding,
                                  double x,
@@ -1371,9 +1381,13 @@ class AvenView {
     space_editor_.Open(anchor);
   }
 
+  bool HasCompetingCommandSurface() const {
+    return unload_prompt_presented_ || naming_presented_ ||
+           editing_presented_ || quick_view_.open();
+  }
+
   bool CanShowRecentTabs() const {
-    return !command_bar_.presented() && !unload_prompt_presented_ &&
-           !naming_presented_ && !editing_presented_ && !quick_view_.open();
+    return !command_bar_.presented() && !HasCompetingCommandSurface();
   }
 
   bool PageFocusAvailable(bool allow_tooltips) const {

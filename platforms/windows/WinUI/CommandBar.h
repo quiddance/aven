@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
@@ -231,6 +232,7 @@ class CommandBar {
   ~CommandBar() { Close(); }
 
   void Close() {
+    CancelPendingInlineFocus();
     popup_opened_.revoke();
     StopTransition();
     if (popup_ && popup_.IsOpen())
@@ -288,6 +290,7 @@ class CommandBar {
   void Open(const wchar_t* text,
             bool inline_overlay = false,
             HWND island_owner = nullptr) {
+    CancelPendingInlineFocus();
     const bool was_presented = presented_;
     StopTransition();
     presented_ = true;
@@ -314,7 +317,9 @@ class CommandBar {
     if (inline_overlay) {
       input_.UpdateLayout();
     }
-    if ((!opening_island_popup || !covers_page()) &&
+    // The pinned child enters its own Island after this field is laid out.
+    if (!(inline_overlay && island_owner) &&
+        (!opening_island_popup || !covers_page()) &&
         (!island_owner || GetForegroundWindow() == island_owner)) {
       FocusInput();
     }
@@ -322,9 +327,53 @@ class CommandBar {
       Animate(true);
   }
 
+  void FocusInlineInput(std::function<bool()> can_focus) {
+    if (!presented_ || covers_page() || !can_focus())
+      return;
+    if (input_.IsLoaded()) {
+      FocusInput();
+      return;
+    }
+    using Microsoft::UI::Xaml::Input::FocusManager;
+    const auto root = input_.XamlRoot();
+    if (!root)
+      return;
+    const auto focused = FocusManager::GetFocusedElement(root);
+    const auto previous = focused
+                              ? make_weak(focused)
+                              : weak_ref<Windows::Foundation::IInspectable>{};
+    inline_focus_ticket_ = std::make_shared<int>(0);
+    const auto ticket = std::weak_ptr<int>(inline_focus_ticket_);
+    inline_loaded_ = input_.Loaded(
+        auto_revoke,
+        [this, ticket, had_focus = static_cast<bool>(focused), previous,
+         can_focus = std::move(can_focus)](auto&&, auto&&) {
+          if (ticket.expired())
+            return;
+          CancelPendingInlineFocus();
+          try {
+            if (!presented_ || covers_page() || !can_focus() ||
+                !input_.IsLoaded()) {
+              return;
+            }
+            const auto root = input_.XamlRoot();
+            if (!root)
+              return;
+            const auto current = FocusManager::GetFocusedElement(root);
+            if (static_cast<bool>(current) == had_focus &&
+                current == previous.get()) {
+              FocusInput();
+            }
+          } catch (const hresult_error& error) {
+            OutputDebugStringW(error.message().c_str());
+          }
+        });
+  }
+
   void Dismiss(bool animate = true) {
     if (!presented_)
       return;
+    CancelPendingInlineFocus();
     StopTransition();
     presented_ = false;
     composing_ = false;
@@ -339,6 +388,11 @@ class CommandBar {
   }
 
  private:
+  void CancelPendingInlineFocus() {
+    inline_focus_ticket_.reset();
+    inline_loaded_.revoke();
+  }
+
   void FocusInput() {
     input_.Focus(FocusState::Programmatic);
     input_.SelectAll();
@@ -622,6 +676,8 @@ class CommandBar {
       popup_opened_;
   Border scrim_, panel_;
   TextBox input_;
+  FrameworkElement::Loaded_revoker inline_loaded_;
+  std::shared_ptr<int> inline_focus_ticket_;
   TextBlock hint_, query_, action_, provider_;
   StackPanel ranked_;
   ScrollViewer ranked_scroll_;

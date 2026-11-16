@@ -51,6 +51,16 @@ using GetRegularChildIslandApi = const RegularChildIslandApi* (*)();
 inline constexpr char kGetRegularChildIslandApiSymbol[] =
     "AvenGetRegularChildIslandApi1";
 
+// Opens a child Island for the exact foreground pinned primary. The returned
+// handle uses the existing regular-child operations and retirement contract.
+using OpenPinnedRegularChild = RegularWindowHandle (*)(HWND parent,
+                                                       void* parent_context,
+                                                       UiCallbacks callbacks,
+                                                       bool right,
+                                                       bool sidebar_visible);
+inline constexpr char kOpenPinnedRegularChildSymbol[] =
+    "AvenOpenPinnedRegularChild1";
+
 using CanShowTabInWindow = bool (*)(void*, const char*);
 using BindShowTabInWindow = void (*)(void*, CanShowTabInWindow);
 inline constexpr char kBindShowTabInWindowSymbol[] = "AvenBindShowTabInWindow";

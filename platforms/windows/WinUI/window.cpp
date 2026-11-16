@@ -479,7 +479,7 @@ class AvenWindow {
 
   bool IsPrimaryIsland() const { return !!primary_lifetime_; }
 
-  void UsePinnedBrowserLifetime() {
+  bool UsePinnedBrowserLifetime() {
     pinned_browser_owner_ = true;
     pinned_input_module_ =
         LoadLibraryExW(L"Microsoft.UI.Windowing.Core.dll", nullptr,
@@ -488,6 +488,13 @@ class AvenWindow {
       pinned_pretranslate_ = reinterpret_cast<decltype(pinned_pretranslate_)>(
           GetProcAddress(pinned_input_module_, "ContentPreTranslateMessage"));
     }
+    return pinned_pretranslate_ != nullptr;
+  }
+
+  bool OwnsForegroundPinnedPrimary(HWND owner, void* context) const {
+    return primary_ready_ && !regular_child_parent_ && !primary_close_queued_ &&
+           OwnsPinnedTabFocus(context, owner) &&
+           GetForegroundWindow() == owner && IsWindowEnabled(owner);
   }
 
   bool CancelPinnedSidebarReveal(HWND owner, void* context) {
@@ -510,13 +517,19 @@ class AvenWindow {
         !message->hwnd) {
       return false;
     }
+    const DWORD ui_thread = GetCurrentThreadId();
+    if (regular_child_parent_ &&
+        (!regular_callbacks_armed_ || regular_close_queued_ ||
+         GetWindowThreadProcessId(viewport, nullptr) != ui_thread ||
+         !(GetWindowLongPtrW(viewport, GWL_STYLE) & WS_CHILD))) {
+      return false;
+    }
     HWND target = message->hwnd;
     if (target == owner) {
       if (message->message < WM_KEYFIRST || message->message > WM_KEYLAST)
         return false;
       target = GetFocus();
     }
-    const DWORD ui_thread = GetCurrentThreadId();
     DWORD process = 0;
     if (!target || target == viewport || IsChild(viewport, target) ||
         GetWindowThreadProcessId(target, &process) != ui_thread ||
@@ -525,7 +538,7 @@ class AvenWindow {
     }
     try {
       const HWND site = Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
-      if (!site || GetParent(site) != owner ||
+      if (!site || viewport == site || GetParent(site) != owner ||
           GetWindowThreadProcessId(site, nullptr) != ui_thread) {
         return false;
       }
@@ -1191,13 +1204,97 @@ class AvenWindow {
   void SetRegularChildCommand(bool open, const wchar_t* address) {
     if (!view_ || !hwnd_)
       return;
-    if (open)
-      view_->OpenCommandBar(true, address);
-    else
+    if (!open) {
       view_->CloseRegularChildCommand();
+      return;
+    }
+    if (!pinned_browser_owner_) {
+      view_->OpenCommandBar(true, address);
+      return;
+    }
+    const HWND owner = hwnd_;
+    try {
+      if (!CanFocusPinnedChild(owner))
+        return;
+      const bool blank = !view_->HasPage();
+      view_->OpenCommandBar(true, address, owner);
+      if (!blank || !CanFocusPinnedChild(owner) || view_->HasPage())
+        return;
+
+      // The inline TextBox must participate in layout before entering XAML.
+      const HWND site = Microsoft::UI::GetWindowFromWindowId(site_.WindowId());
+      if (!site || GetParent(site) != owner ||
+          GetWindowThreadProcessId(site, nullptr) != GetCurrentThreadId() ||
+          !IsWindowVisible(site) || !IsWindowEnabled(site)) {
+        return;
+      }
+      const auto owns_site_focus = [owner, site] {
+        const HWND focus = GetFocus();
+        return GetParent(site) == owner &&
+               (focus == site || IsChild(site, focus));
+      };
+      if (!owns_site_focus()) {
+        const auto root = view_->Root().XamlRoot();
+        const auto content = root ? root.ContentIsland() : nullptr;
+        if (!content)
+          return;
+        using Microsoft::UI::Input::InputFocusController;
+        const auto focus_controller =
+            InputFocusController::GetForIsland(content);
+        if (!focus_controller || !focus_controller.TrySetFocus() ||
+            !focus_controller.HasFocus()) {
+          return;
+        }
+      }
+      if (!CanFocusPinnedChild(owner) || !owns_site_focus())
+        return;
+      const HWND native_focus = GetFocus();
+      const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
+      view_->FocusPinnedChildCommand(
+          [this, lifetime, owner, site, native_focus] {
+            return !lifetime.expired() && CanFocusPinnedChild(owner) &&
+                   !view_->HasPage() && GetParent(site) == owner &&
+                   (native_focus == site || IsChild(site, native_focus)) &&
+                   GetFocus() == native_focus && IsWindowVisible(site) &&
+                   IsWindowEnabled(site);
+          });
+    } catch (const hresult_error& error) {
+      OutputDebugStringW(error.message().c_str());
+    }
   }
 
-  void ActivateRegularChild() {
+  void ActivateRegularChild(const AvenWindow* primary) {
+    if (pinned_browser_owner_) {
+      const HWND owner = hwnd_;
+      const HWND parent = regular_child_parent_;
+      const auto child_ready = [this, owner] {
+        return owner && hwnd_ == owner && primary_ready_ &&
+               regular_callbacks_armed_ && !regular_close_queued_ &&
+               !primary_close_queued_ && IsWindowEnabled(owner);
+      };
+      const DWORD thread = GetCurrentThreadId();
+      if (!parent || !primary || primary->hwnd_ != parent ||
+          !primary->pinned_browser_owner_ || !primary->primary_ready_ ||
+          primary->primary_close_queued_ || !child_ready() ||
+          GetWindowThreadProcessId(parent, nullptr) != thread ||
+          GetWindowThreadProcessId(owner, nullptr) != thread) {
+        return;
+      }
+      const HWND foreground = GetForegroundWindow();
+      if (foreground != owner &&
+          (foreground != parent || !IsWindowEnabled(parent))) {
+        return;
+      }
+      if (IsIconic(owner))
+        ShowWindow(owner, SW_RESTORE);
+      else if (!IsWindowVisible(owner))
+        ShowWindow(owner, SW_SHOWNOACTIVATE);
+      if (child_ready() && IsWindowVisible(owner) && !IsIconic(owner) &&
+          GetForegroundWindow() == parent && IsWindowEnabled(parent)) {
+        SetActiveWindow(owner);
+      }
+      return;
+    }
     if (native_ && hwnd_)
       native_.Activate();
     else if (primary_lifetime_ && hwnd_)
@@ -1303,6 +1400,15 @@ class AvenWindow {
   }
 
  private:
+  bool CanFocusPinnedChild(HWND owner) const {
+    return regular_child_parent_ && regular_callbacks_armed_ &&
+           !regular_close_queued_ && !primary_close_queued_ && primary_ready_ &&
+           view_ && island_ && site_ && hwnd_ == owner &&
+           GetForegroundWindow() == owner && IsWindowVisible(owner) &&
+           IsWindowEnabled(owner) && !settings_.open() &&
+           view_->CanOpenPinnedChildCommand();
+  }
+
   bool OwnsPinnedTabFocus(void* context, HWND owner) const {
     return pinned_browser_owner_ && callbacks_.context == context && owner &&
            owner == hwnd_ &&
@@ -2130,7 +2236,8 @@ RegularWindowHandle OpenRegularChild(HWND parent,
                                      UiCallbacks callbacks,
                                      bool right,
                                      bool sidebar_visible,
-                                     bool use_island) {
+                                     bool use_island,
+                                     bool pinned = false) {
   if (!launch || !regular_window_application_active || !window ||
       window->hwnd() != parent || !window->CanOpenPrivate() ||
       !regular_windows.empty() || !callbacks.action || !callbacks.resolve ||
@@ -2141,6 +2248,8 @@ RegularWindowHandle OpenRegularChild(HWND parent,
   }
   try {
     auto child = std::make_shared<AvenWindow>(callbacks);
+    if (pinned && !child->UsePinnedBrowserLifetime())
+      return 0;
     const HWND child_hwnd =
         use_island ? child->OpenBrowserIsland(parent) : child->Open(child);
     if (!child_hwnd)
@@ -2221,7 +2330,7 @@ const RegularChildApi regular_child_api = {
     },
     [](RegularWindowHandle handle) {
       if (const auto child = FindRegularChild(handle))
-        child->ActivateRegularChild();
+        child->ActivateRegularChild(window.get());
     },
     [](const wchar_t* message) {
       if (window)
@@ -3013,8 +3122,29 @@ extern "C" __declspec(dllexport) bool AvenPreTranslatePinnedBrowserMessage1(
     HWND owner,
     HWND viewport,
     const MSG* message) {
+  if (auto child = aven::FindRegularChild(aven::regular_child_handle);
+      child && child->hwnd() == owner) {
+    return child->PreTranslatePinnedMessage(context, owner, viewport, message);
+  }
   return aven::window && aven::window->PreTranslatePinnedMessage(
                              context, owner, viewport, message);
+}
+
+extern "C" __declspec(dllexport) aven::RegularWindowHandle
+AvenOpenPinnedRegularChild1(HWND parent,
+                            void* parent_context,
+                            aven::UiCallbacks callbacks,
+                            bool right,
+                            bool sidebar_visible) {
+  if (!aven::pinned_browser_application ||
+      aven::regular_window_application_quitting || !aven::window ||
+      !parent_context || !callbacks.context ||
+      callbacks.context == parent_context ||
+      !aven::window->OwnsForegroundPinnedPrimary(parent, parent_context)) {
+    return 0;
+  }
+  return aven::OpenRegularChild(parent, callbacks, right, sidebar_visible, true,
+                                true);
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
