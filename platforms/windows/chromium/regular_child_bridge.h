@@ -61,6 +61,17 @@ using OpenPinnedRegularChild = RegularWindowHandle (*)(HWND parent,
 inline constexpr char kOpenPinnedRegularChildSymbol[] =
     "AvenOpenPinnedRegularChild1";
 
+struct PinnedRegularChildControlsApi {
+  // Checks the primary's current eligibility to open or reuse its child.
+  bool (*can_open)(HWND owner, void* context);
+  bool (*refresh)(RegularWindowHandle child, void* context);
+};
+
+using GetPinnedRegularChildControlsApi =
+    const PinnedRegularChildControlsApi* (*)();
+inline constexpr char kGetPinnedRegularChildControlsApiSymbol[] =
+    "AvenGetPinnedRegularChildControls1";
+
 using CanShowTabInWindow = bool (*)(void*, const char*);
 using BindShowTabInWindow = void (*)(void*, CanShowTabInWindow);
 inline constexpr char kBindShowTabInWindowSymbol[] = "AvenBindShowTabInWindow";

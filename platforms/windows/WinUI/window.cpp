@@ -1263,6 +1263,13 @@ class AvenWindow {
     }
   }
 
+  bool RefreshPinnedChildCommand(void* context) {
+    const HWND owner = hwnd_;
+    return context && OwnsPinnedTabFocus(context, owner) &&
+           CanUsePinnedChildCommand(owner) &&
+           view_->RefreshPinnedChildCommand();
+  }
+
   void ActivateRegularChild(const AvenWindow* primary) {
     if (pinned_browser_owner_) {
       const HWND owner = hwnd_;
@@ -1401,12 +1408,15 @@ class AvenWindow {
 
  private:
   bool CanFocusPinnedChild(HWND owner) const {
+    return GetForegroundWindow() == owner && CanUsePinnedChildCommand(owner);
+  }
+
+  bool CanUsePinnedChildCommand(HWND owner) const {
     return regular_child_parent_ && regular_callbacks_armed_ &&
            !regular_close_queued_ && !primary_close_queued_ && primary_ready_ &&
            view_ && island_ && site_ && hwnd_ == owner &&
-           GetForegroundWindow() == owner && IsWindowVisible(owner) &&
-           IsWindowEnabled(owner) && !settings_.open() &&
-           view_->CanOpenPinnedChildCommand();
+           IsWindowVisible(owner) && IsWindowEnabled(owner) &&
+           !settings_.open() && view_->CanOpenPinnedChildCommand();
   }
 
   bool OwnsPinnedTabFocus(void* context, HWND owner) const {
@@ -2357,6 +2367,30 @@ const RegularChildIslandApi regular_child_island_api = {
     },
 };
 
+const PinnedRegularChildControlsApi pinned_regular_child_controls_api = {
+    [](HWND owner, void* context) {
+      try {
+        return pinned_browser_application &&
+               regular_window_application_active &&
+               !regular_window_application_quitting && launch && context &&
+               window && window->OwnsForegroundPinnedPrimary(owner, context) &&
+               window->CanOpenPrivate();
+      } catch (const hresult_error& error) {
+        OutputDebugStringW(error.message().c_str());
+        return false;
+      }
+    },
+    [](RegularWindowHandle handle, void* context) {
+      try {
+        const auto child = FindRegularChild(handle);
+        return child && child->RefreshPinnedChildCommand(context);
+      } catch (const hresult_error& error) {
+        OutputDebugStringW(error.message().c_str());
+        return false;
+      }
+    },
+};
+
 const PageActionsApi page_actions_api = {
     [](void* context, PageActionCallback action) {
       if (window && launch)
@@ -3145,6 +3179,11 @@ AvenOpenPinnedRegularChild1(HWND parent,
   }
   return aven::OpenRegularChild(parent, callbacks, right, sidebar_visible, true,
                                 true);
+}
+
+extern "C" __declspec(dllexport) const aven::PinnedRegularChildControlsApi*
+AvenGetPinnedRegularChildControls1() {
+  return &aven::pinned_regular_child_controls_api;
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {

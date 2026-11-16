@@ -1110,6 +1110,14 @@ class AvenView {
       command_bar_.FocusInlineInput(std::move(can_focus));
   }
 
+  bool RefreshPinnedChildCommand() {
+    if (!regular_child_ || !command_bar_.presented() ||
+        command_bar_.composing())
+      return false;
+    command_bar_.RefreshResults();
+    return true;
+  }
+
   void RefreshCommandResults() { command_bar_.RefreshResults(); }
   void UpdateSplitCommandPreview(bool adding,
                                  double x,
