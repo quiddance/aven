@@ -169,9 +169,15 @@ architectures. The runner also preserves the Chromium log when available.
   launch and after exit, then uses Ctrl+N from the live primary and **Aven Menu
   → New Window** to check child focus, typing, reuse of the exact HWND, and
   clean retirement. It checks Ctrl+N in Settings when the shell exposes
-  Settings. The original draft, document requests, and Workspace bytes must
-  survive the child actions. Use `-SelfTest -PinnedRegularChild` to exercise the
-  seed and stage verification without launching Chromium.
+  Settings. While the second child holds foreground, the test closes the
+  primary and verifies that it becomes hidden without starting unload. The
+  original viewport, document, request count and Workspace bytes must survive,
+  and the child must keep its focused Edit. The test records the hidden draft
+  if Windows exposes it. Closing that child must restore the same visible
+  primary and renderer focus on the original named Edit with its draft intact,
+  even if Windows gives the restored control a new accessibility ID. Use
+  `-SelfTest -PinnedRegularChild` to exercise the seed and stage verification
+  without launching Chromium.
 - `-BeforeUnloadPageOrigin` gives the Personal fixture a separate loopback
   port. The default and sidebar runs verify that each unload prompt shows the
   committed page's origin. The Return and Space Editor modes still exercise

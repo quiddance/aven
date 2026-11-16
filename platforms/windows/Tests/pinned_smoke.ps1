@@ -283,7 +283,7 @@ public static class AvenPinnedInput {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
-    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr window);
@@ -2265,27 +2265,41 @@ public static class AvenPinnedInput {
         Edit $personal 'original regular child draft'
         $pageFocus = Wait-SidebarPageFocus $primary $personal
         $page = Read-SidebarPage $primary $personal
+        $originalField = UIA-Item $personal $edit
         $before = Fixture-State
         $requests = @($before.requests | Where-Object { $_ -cne '/favicon.ico' })
         if (@($before.loads.personal).Count -ne 1 -or $requests.Count -ne 1 -or
             $requests[0] -cne '/personal' -or $pageFocus.runtime_id -cne $page.runtime_id -or
-            $pageFocus.native_child_hwnd -ne $page.viewport_hwnd) {
+            $pageFocus.native_child_hwnd -ne $page.viewport_hwnd -or
+            $originalField.Current.ProcessId -ne $pageFocus.uia_pid -or
+            ($originalField.GetRuntimeId() -join ',') -cne $page.runtime_id) {
             throw 'The regular-child test requires one original Personal document in the focused primary.'
         }
         $document = $before.loads.personal[0]
+        $unloadCheck = "/event/check/personal/$document/"
         $digest = Saved-Workspace -Digest
         $proof.original = [ordered]@{ primary_hwnd = $primary.ToInt64(); pid = $browserPid
             ui_thread = $primaryThread; page = $page; document = $document
             requests = $requests; workspace_sha256 = $digest; focus = $pageFocus }
 
-        function Assert-RegularChildBaseline {
+        function Assert-RegularChildBaseline([switch]$Parked) {
             $state = Fixture-State
             $navigation = @($state.requests | Where-Object { $_ -cne '/favicon.ico' })
+            $viewport = [IntPtr]$page.viewport_hwnd
+            $attached = if ($Parked) {
+                [AvenPinnedInput]::IsWindow($viewport) -and
+                ![AvenPinnedInput]::IsWindowVisible($viewport) -and
+                [AvenPinnedInput]::GetParent($viewport) -eq $primary -and
+                [AvenPinnedInput]::Owner($viewport) -eq $browserPid -and
+                [AvenPinnedInput]::ClassName($viewport) -ceq $pageFocus.native_child_class
+            } else {
+                [AvenPinnedInput]::DirectChild($primary, $viewport) -eq $viewport
+            }
             if ((Saved-Workspace -Digest) -cne $digest -or
                 ($navigation -join "`n") -cne ($requests -join "`n") -or
                 ($state.loads.personal -join ',') -cne $document -or
                 $state.events -ccontains "/event/retired/personal/$document/" -or
-                [AvenPinnedInput]::DirectChild($primary, [IntPtr]$page.viewport_hwnd) -ne [IntPtr]$page.viewport_hwnd) {
+                !$attached) {
                 throw 'Regular-child activity changed the original document, viewport, requests, or Workspace bytes.'
             }
         }
@@ -2348,7 +2362,7 @@ public static class AvenPinnedInput {
             [ordered]@{ runtime_id = $identity; focus_hwnd = $focus.focus; foreground_hwnd = $focus.foreground }
         }
 
-        function Close-RegularChild([IntPtr]$Child) {
+        function Close-RegularChild([IntPtr]$Child, [switch]$FromPark) {
             if ([AvenPinnedInput]::GetForegroundWindow() -ne $Child -or
                 [AvenPinnedInput]::Owner($Child) -ne $browserPid -or
                 [AvenPinnedInput]::ClassName($Child) -cne 'AvenRegularChildIslandWindow' -or
@@ -2358,17 +2372,24 @@ public static class AvenPinnedInput {
             Wait-For 'child HWND retirement and original primary foreground' {
                 ![AvenPinnedInput]::IsWindow($Child) -and
                 [AvenPinnedInput]::GetForegroundWindow() -eq $primary -and
+                [AvenPinnedInput]::IsWindowVisible($primary) -and
                 [AvenPinnedInput]::IsWindowEnabled($primary)
             } | Out-Null
             $focus = Wait-SidebarPageFocus $primary $personal
-            if ($focus.runtime_id -cne $page.runtime_id -or $focus.native_child_hwnd -ne $page.viewport_hwnd) {
+            if ($focus.native_child_hwnd -ne $page.viewport_hwnd -or
+                (!$FromPark -and $focus.runtime_id -cne $page.runtime_id) -or
+                ($FromPark -and $focus.control_type -cne 'ControlType.Edit')) {
                 throw 'The closed child did not return focus to the original primary field and viewport.'
             }
             Assert-RegularChildBaseline
             $restored = Read-SidebarPage $primary $personal
-            if ($restored.value -cne $page.value -or $restored.runtime_id -cne $page.runtime_id -or
+            if ($restored.value -cne $page.value -or $restored.runtime_id -cne $focus.runtime_id -or
                 $restored.viewport_hwnd -ne $page.viewport_hwnd) { throw 'The original primary draft did not survive.' }
+            if ($FromPark -and (Fixture-State).events -ccontains $unloadCheck) {
+                throw 'Restoring the parked primary started unload.'
+            }
             [ordered]@{ retired_hwnd = $Child.ToInt64(); restored_focus = $focus
+                original_runtime_id = $page.runtime_id; restored_runtime_id = $restored.runtime_id
                 page = $restored; workspace_sha256 = (Saved-Workspace -Digest) }
         }
 
@@ -2444,7 +2465,52 @@ public static class AvenPinnedInput {
         $fresh = Wait-RegularChild
         $field = Wait-RegularChildField $fresh ''
         $proof.openings.Add([ordered]@{ trigger = 'Aven Menu New Window'; hwnd = $fresh.ToInt64(); blank = $field; menu = $menu })
-        $proof.second_child_close = Close-RegularChild $fresh
+        $parkedQuery = 'parkedchild'
+        foreach ($letter in $parkedQuery.ToCharArray()) {
+            [AvenPinnedInput]::PressLowercase($fresh, $browserPid, [IntPtr]$field.focus_hwnd, $letter)
+        }
+        $beforePark = Wait-RegularChildField $fresh $parkedQuery
+        if ($beforePark.runtime_id -cne $field.runtime_id -or $beforePark.focus_hwnd -ne $field.focus_hwnd) {
+            throw 'The park fixture did not type into the original child Edit.'
+        }
+        if ((Fixture-State).events -ccontains $unloadCheck) { throw 'The primary started unload before park.' }
+        if ($script:browser.HasExited -or [AvenPinnedInput]::GetForegroundWindow() -ne $fresh -or
+            [AvenPinnedInput]::Owner($fresh) -ne $browserPid -or
+            [AvenPinnedInput]::ClassName($fresh) -cne 'AvenRegularChildIslandWindow' -or
+            [AvenPinnedInput]::Owner($primary) -ne $browserPid -or
+            [AvenPinnedInput]::ClassName($primary) -cne 'AvenPrimaryIslandWindow' -or
+            ![AvenPinnedInput]::IsWindowVisible($primary) -or
+            ![AvenPinnedInput]::PostMessage($primary, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+            throw 'Could not request park of the exact visible primary while its child held foreground.'
+        }
+        Wait-For 'original primary hidden and alive with the child still foreground' {
+            if ($script:browser.HasExited -or ![AvenPinnedInput]::IsWindow($primary) -or
+                [AvenPinnedInput]::GetForegroundWindow() -ne $fresh) {
+                throw 'Primary park destroyed the window or took foreground from its child.'
+            }
+            ![AvenPinnedInput]::IsWindowVisible($primary)
+        } | Out-Null
+        $hiddenProvider = [ordered]@{ runtime_id = $null; value = $null
+            runtime_id_error = $null; value_error = $null }
+        try { $hiddenProvider.runtime_id = ($originalField.GetRuntimeId() -join ',') }
+        catch { $hiddenProvider.runtime_id_error = $_.Exception.GetBaseException().GetType().FullName }
+        try { $hiddenProvider.value = Field-Value $originalField }
+        catch { $hiddenProvider.value_error = $_.Exception.GetBaseException().GetType().FullName }
+        $duringPark = Wait-RegularChildField $fresh $parkedQuery
+        $unloadStarted = (Fixture-State).events -ccontains $unloadCheck
+        $primaryVisible = [AvenPinnedInput]::IsWindowVisible($primary)
+        $proof.primary_park = [ordered]@{ primary_hwnd = $primary.ToInt64(); visible = $primaryVisible
+            viewport_hwnd = $page.viewport_hwnd; document = $document; hidden_provider = $hiddenProvider
+            requests = $requests; workspace_sha256 = (Saved-Workspace -Digest); unload_started = $unloadStarted
+            child_hwnd = $fresh.ToInt64(); child_query = $parkedQuery; before = $beforePark; parked = $duringPark }
+        Assert-RegularChildBaseline -Parked
+        if ($duringPark.runtime_id -cne $beforePark.runtime_id -or $duringPark.focus_hwnd -ne $beforePark.focus_hwnd -or
+            ($null -ne $hiddenProvider.value -and $hiddenProvider.value -cne $page.value) -or
+            $unloadStarted -or ![AvenPinnedInput]::IsWindow($primary) -or
+            $primaryVisible -or [AvenPinnedInput]::GetForegroundWindow() -ne $fresh) {
+            throw 'Primary park changed the draft, started unload, or disturbed the child Edit or foreground.'
+        }
+        $proof.second_child_close = Close-RegularChild $fresh -FromPark
         $report.processes = @(Process-Roles)
         Request-Close
         Wait-For 'beforeunload on the exact retained Personal document' {
@@ -2460,6 +2526,7 @@ public static class AvenPinnedInput {
         }
         $proof.approved_exit = $script:browser.ExitCode
         $report.checks.Add('Ctrl+N and New Window opened or reactivated one exact blank child without changing the primary draft, requests or Workspace.')
+        $report.checks.Add('Closing the primary parked its original viewport and document without unload, while the child kept foreground and its Edit. Closing the child restored the visible primary, original draft and renderer focus.')
         $report.checks.Add('Both child owners retired independently with foreground restored, and the approved primary close retired the browser and renderer.')
     }
 
