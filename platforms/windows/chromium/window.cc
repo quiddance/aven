@@ -283,12 +283,22 @@ class WindowsWindow final : public Desktop {
     base::FilePath directory;
     if (!base::PathService::Get(base::DIR_EXE, &directory))
       return false;
-    base::NativeLibraryLoadError error;
-    auto library =
-        base::LoadNativeLibrary(directory.AppendASCII("AvenWinUI.dll"), &error);
-    if (!library) {
-      LOG(ERROR) << "Could not load AvenWinUI.dll: " << error.ToString();
-      return false;
+    const auto path = directory.AppendASCII("AvenWinUI.dll");
+    base::NativeLibrary library;
+    if (primary_ready_) {
+      // ChromeMain retains this exact module until ContentMain returns.
+      library = ::GetModuleHandleW(path.value().c_str());
+      if (!library) {
+        PLOG(ERROR) << "Could not find the loaded app-local AvenWinUI.dll";
+        return false;
+      }
+    } else {
+      base::NativeLibraryLoadError error;
+      library = base::LoadNativeLibrary(path, &error);
+      if (!library) {
+        LOG(ERROR) << "Could not load AvenWinUI.dll: " << error.ToString();
+        return false;
+      }
     }
     auto get_api = reinterpret_cast<GetUiApi>(
         base::GetFunctionPointerFromNativeLibrary(library, kGetUiApiSymbol));
