@@ -163,6 +163,15 @@ architectures. The runner also preserves the Chromium log when available.
   the newer normal bounds, and both drafts. Approved quit while maximized
   must save those normal bounds for relaunch. A final launch with Restore
   Session off checks the native default frame and preserves the seed on exit.
+- `-PinnedRegularChild -PinnedStageReceipt $receipt` runs separately with the
+  linked Windows ARM64 regular-child adapter. Pass the reviewed staging
+  receipt for the local executable. The test checks the closure hashes before
+  launch and after exit, then uses Ctrl+N from the live primary and **Aven Menu
+  → New Window** to check child focus, typing, reuse of the exact HWND, and
+  clean retirement. It checks Ctrl+N in Settings when the shell exposes
+  Settings. The original draft, document requests, and Workspace bytes must
+  survive the child actions. Use `-SelfTest -PinnedRegularChild` to exercise the
+  seed and stage verification without launching Chromium.
 - `-BeforeUnloadPageOrigin` gives the Personal fixture a separate loopback
   port. The default and sidebar runs verify that each unload prompt shows the
   committed page's origin. The Return and Space Editor modes still exercise

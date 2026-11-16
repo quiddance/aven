@@ -11,7 +11,9 @@ param(
     [switch]$TestRendererSidebarShortcut,
     [switch]$TestSidebarPointer,
     [switch]$PinnedSpaceEditor,
-    [switch]$PinnedPrimaryPlacement
+    [switch]$PinnedPrimaryPlacement,
+    [switch]$PinnedRegularChild,
+    [string]$PinnedStageReceipt
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +29,14 @@ if ($PinnedPrimaryPlacement) {
         throw 'Run the primary placement check in a separate invocation.'
     }
     $BeforeUnloadPageOrigin = $true
+}
+if ($PinnedRegularChild -and ($PinnedSidebar -or $PinnedReturn -or $PinnedSidebarPreferences -or
+        $PinnedSpaceEditor -or $PinnedPrimaryPlacement -or $Architecture -cne 'ARM64')) {
+    throw 'Run the blank regular-child check separately on Windows ARM64.'
+}
+if (($PinnedRegularChild -and !$SelfTest -and !$PinnedStageReceipt) -or
+    ($PinnedStageReceipt -and !$PinnedRegularChild)) {
+    throw 'Pass the reviewed stage receipt with -PinnedStageReceipt for the linked -PinnedRegularChild run.'
 }
 $fixtureModule = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\linux\Tests\pinned_smoke.py')).ProviderPath
 if (!$SelfTest) {
@@ -55,6 +65,9 @@ if ($TestSidebarPointer) { $report.sidebar_pointer_requested = $true }
 if ($PinnedSpaceEditor) { $report.pinned_space_editor_requested = $true }
 if ($PinnedPrimaryPlacement) {
     $report.pinned_primary_placement = [ordered]@{ openings = [Collections.Generic.List[object]]::new() }
+}
+if ($PinnedRegularChild) {
+    $report.pinned_regular_child = [ordered]@{ openings = [Collections.Generic.List[object]]::new() }
 }
 $browser = $fixture = $window = $null
 $browserModules = @('chrome.dll', 'AvenWinUI.dll', 'AvenCoreDesktopBridge.dll')
@@ -283,6 +296,7 @@ public static class AvenPinnedInput {
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr window, EnumWindow callback, IntPtr value);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, IntPtr value);
@@ -384,6 +398,13 @@ public static class AvenPinnedInput {
     }
     public static void PressControlL(IntPtr owner, int pid, IntPtr focus) {
         PressKey(owner, pid, focus, 0x4C, 0xA2);
+    }
+    public static void PressControlN(IntPtr owner, int pid, IntPtr focus) {
+        PressKey(owner, pid, focus, 0x4E, 0xA2);
+    }
+    public static void PressLowercase(IntPtr owner, int pid, IntPtr focus, char letter) {
+        if (letter < 'a' || letter > 'z') throw new ArgumentException("Expected a lowercase ASCII key.");
+        PressKey(owner, pid, focus, (ushort)Char.ToUpperInvariant(letter), 0);
     }
     public static void PressEscape(IntPtr owner, int pid, IntPtr focus) {
         PressKey(owner, pid, focus, 0x1B, 0);
@@ -560,6 +581,18 @@ public static class AvenPinnedInput {
         }, IntPtr.Zero);
         return found;
     }
+    public static IntPtr[] VisibleRegularChildren(int pid) {
+        var found = new List<IntPtr>();
+        EnumWindows(delegate(IntPtr candidate, IntPtr unused) {
+            if (Owner(candidate) == pid && IsWindowVisible(candidate) &&
+                ClassName(candidate) == "AvenRegularChildIslandWindow" &&
+                GetAncestor(candidate, 2) == candidate) {
+                found.Add(candidate);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found.ToArray();
+    }
     private static IntPtr UsePhysicalCoordinates() {
         IntPtr saved = SetThreadDpiAwarenessContext(new IntPtr(-4));
         if (saved == IntPtr.Zero) throw new InvalidOperationException("Cannot use physical placement coordinates.");
@@ -688,6 +721,68 @@ public static class AvenPinnedInput {
             Start-Sleep -Milliseconds 120
         } while ([DateTime]::UtcNow -lt $deadline)
         throw "Timed out waiting for $Description."
+    }
+
+    function Read-RegularChildStage([string]$ReceiptPath, [string]$StageRoot) {
+        $root = [IO.Path]::GetFullPath($StageRoot).TrimEnd('\')
+        $receiptHash = (Get-FileHash -LiteralPath $ReceiptPath -Algorithm SHA256).Hash
+        $receipt = Get-Content -LiteralPath $ReceiptPath -Raw | ConvertFrom-Json
+        if ($receipt.status -cne 'staged' -or $receipt.target -cne '//chrome:chrome' -or
+            $receipt.architecture -cne 'ARM64' -or !$receipt.stage -or
+            [IO.Path]::GetFullPath($receipt.stage).TrimEnd('\') -ine $root -or
+            $receipt.plan_sha256 -notmatch '^[0-9a-f]{64}$' -or
+            $receipt.reader_sha256 -notmatch '^[0-9a-f]{64}$') {
+            throw 'The reviewed receipt does not identify this local ARM64 pinned stage.'
+        }
+        $records = @{}
+        foreach ($record in $receipt.files) {
+            if (!$record.path -or $records.ContainsKey($record.path) -or
+                $record.sha256 -notmatch '^[0-9a-f]{64}$') {
+                throw 'The staged closure contains a missing or duplicate path or digest.'
+            }
+            $records[$record.path] = $record
+        }
+        $binaries = [ordered]@{}
+        foreach ($name in @('chrome.exe') + $browserModules) {
+            $record = $records[$name]
+            if (!$record -or $record.path -cne $name -or $record.machine -cne 'AA64') {
+                throw "The staged receipt must identify the exact ARM64 $name."
+            }
+            $binaries[$name] = $record.sha256
+        }
+        $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+        $pending.Push((Get-Item -LiteralPath $root))
+        $count = 0
+        $bytes = 0L
+        while ($pending.Count) {
+            $directory = $pending.Pop()
+            if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "A staged directory is a reparse point: $($directory.FullName)."
+            }
+            foreach ($entry in Get-ChildItem -LiteralPath $directory.FullName -Force) {
+                if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    throw "A staged path is a reparse point: $($entry.FullName)."
+                }
+                if ($entry.PSIsContainer) {
+                    $pending.Push($entry)
+                    continue
+                }
+                $relative = $entry.FullName.Substring($root.Length + 1).Replace('\', '/')
+                $record = $records[$relative]
+                if (!$record -or $record.path -cne $relative -or $record.size -ne $entry.Length -or
+                    (Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash -ine $record.sha256) {
+                    throw "Staged closure differs at $relative."
+                }
+                $count++
+                $bytes += $entry.Length
+            }
+        }
+        if ($count -ne $records.Count -or $bytes -ne $receipt.portable_bytes -or
+            (Get-FileHash -LiteralPath $ReceiptPath -Algorithm SHA256).Hash -cne $receiptHash) {
+            throw 'The staged closure is incomplete or its receipt changed.'
+        }
+        [pscustomobject]@{ stage = $root; receipt = $ReceiptPath; receipt_sha256 = $receiptHash
+            plan_sha256 = $receipt.plan_sha256; files = $count; bytes = $bytes; binaries = $binaries }
     }
 
     function Property($ID, $Value) {
@@ -904,7 +999,7 @@ public static class AvenPinnedInput {
         }
     }
 
-    function Unload-Prompt([string]$Page, [string]$Action, [scriptblock]$BeforeDecision) {
+    function Unload-Prompt([string]$Page, [string]$Action, [scriptblock]$BeforeDecision, [string]$DisplayedSpace = 'work') {
         $owner = [IntPtr]$script:window.Current.NativeWindowHandle
         $pidOfBrowser = $script:browser.Id
         $origin = ([Uri]($script:seed.spaces.$Page.tabs[0].url)).GetLeftPart([UriPartial]::Authority)
@@ -949,8 +1044,8 @@ public static class AvenPinnedInput {
             [AvenPinnedInput]::Owner($prompt.hwnd) -ne $pidOfBrowser -or
             [AvenPinnedInput]::ModalOwner($prompt.hwnd) -ne $owner -or
             [AvenPinnedInput]::IsWindowEnabled($owner) -or
-            (Saved-Workspace).selectedSpaceID -cne $script:seed.spaces.work.id) {
-            throw 'The exact dialog lost its owner, modality, or displayed Work Space.'
+            (Saved-Workspace).selectedSpaceID -cne $script:seed.spaces.$DisplayedSpace.id) {
+            throw 'The exact dialog lost its owner, modality, or displayed Space.'
         }
         $report.unload_prompts.Add([ordered]@{
             page = $Page; label = $prompt.page_label; dialog_hwnd = $prompt.hwnd.ToInt64()
@@ -2155,6 +2250,219 @@ public static class AvenPinnedInput {
         }
     }
 
+    function Verify-PinnedRegularChild {
+        $proof = $report.pinned_regular_child
+        $primary = [AvenPinnedInput]::VisiblePrimary($script:browser.Id)
+        $browserPid = $script:browser.Id
+        $primaryThread = [AvenPinnedInput]::GetWindowThreadProcessId($primary, [ref]$browserPid)
+        if (!$primaryThread -or $browserPid -ne $script:browser.Id -or
+            $primary -ne [IntPtr]$script:window.Current.NativeWindowHandle) {
+            throw 'The blank regular-child test requires the exact pinned primary.'
+        }
+        $personal = 'Personal Draft field'
+        $edit = [Windows.Automation.ControlType]::Edit
+        $menuType = [Windows.Automation.ControlType]::MenuItem
+        Edit $personal 'original regular child draft'
+        $pageFocus = Wait-SidebarPageFocus $primary $personal
+        $page = Read-SidebarPage $primary $personal
+        $before = Fixture-State
+        $requests = @($before.requests | Where-Object { $_ -cne '/favicon.ico' })
+        if (@($before.loads.personal).Count -ne 1 -or $requests.Count -ne 1 -or
+            $requests[0] -cne '/personal' -or $pageFocus.runtime_id -cne $page.runtime_id -or
+            $pageFocus.native_child_hwnd -ne $page.viewport_hwnd) {
+            throw 'The regular-child test requires one original Personal document in the focused primary.'
+        }
+        $document = $before.loads.personal[0]
+        $digest = Saved-Workspace -Digest
+        $proof.original = [ordered]@{ primary_hwnd = $primary.ToInt64(); pid = $browserPid
+            ui_thread = $primaryThread; page = $page; document = $document
+            requests = $requests; workspace_sha256 = $digest; focus = $pageFocus }
+
+        function Assert-RegularChildBaseline {
+            $state = Fixture-State
+            $navigation = @($state.requests | Where-Object { $_ -cne '/favicon.ico' })
+            if ((Saved-Workspace -Digest) -cne $digest -or
+                ($navigation -join "`n") -cne ($requests -join "`n") -or
+                ($state.loads.personal -join ',') -cne $document -or
+                $state.events -ccontains "/event/retired/personal/$document/" -or
+                [AvenPinnedInput]::DirectChild($primary, [IntPtr]$page.viewport_hwnd) -ne [IntPtr]$page.viewport_hwnd) {
+                throw 'Regular-child activity changed the original document, viewport, requests, or Workspace bytes.'
+            }
+        }
+
+        function Wait-RegularChild([IntPtr]$Expected = [IntPtr]::Zero) {
+            Wait-For 'one foreground regular-child Island on the pinned UI thread' {
+                $children = @([AvenPinnedInput]::VisibleRegularChildren($browserPid))
+                if ($children.Count -gt 1) { throw 'The pinned browser opened duplicate regular children.' }
+                if ($children.Count -ne 1) { return }
+                $child = $children[0]
+                $childPid = 0
+                if ($child -eq $primary -or
+                    [AvenPinnedInput]::GetWindowThreadProcessId($child, [ref]$childPid) -ne $primaryThread -or
+                    $childPid -ne $browserPid -or
+                    ($Expected -ne [IntPtr]::Zero -and $child -ne $Expected)) {
+                    throw 'The regular-child owner, thread, or reactivated HWND differs.'
+                }
+                if ([AvenPinnedInput]::GetForegroundWindow() -eq $child -and [AvenPinnedInput]::IsWindowEnabled($child)) {
+                    $child
+                }
+            }
+        }
+
+        function Wait-RegularChildField([IntPtr]$Child, [string]$Value) {
+            Wait-For 'the child-owned focused Search or Enter URL Edit and exact input' {
+                if ([AvenPinnedInput]::GetForegroundWindow() -ne $Child) { return }
+                $focus = Read-TabFocus $Child
+                if (!$focus -or $focus.surface -cne 'chrome' -or $focus.name -cne 'Search or Enter URL' -or
+                    $focus.control_type -cne 'ControlType.Edit') { return }
+                $root = [Windows.Automation.AutomationElement]::FromHandle($Child)
+                $field = Find-Named $root 'Search or Enter URL' $edit
+                if ($field -and $field.Current.HasKeyboardFocus -and
+                    ($field.GetRuntimeId() -join ',') -ceq $focus.runtime_id -and
+                    (Field-Value $field) -ceq $Value) { $focus }
+            }
+        }
+
+        function Find-RegularChildMenuItem([string]$Name) {
+            $foreground = [AvenPinnedInput]::GetForegroundWindow()
+            if ([AvenPinnedInput]::Owner($foreground) -ne $browserPid -or
+                [AvenPinnedInput]::GetAncestor($foreground, 3) -ne $primary) { return }
+            $roots = @($script:window)
+            if ($foreground -ne $primary) {
+                $roots = @([Windows.Automation.AutomationElement]::FromHandle($foreground)) + $roots
+            }
+            foreach ($root in $roots) {
+                $item = Find-Named $root $Name $menuType
+                if ($item -and !$item.Current.IsOffscreen -and $item.Current.ProcessId -eq $browserPid) { return $item }
+            }
+        }
+
+        function Press-RegularChildMenuItem($Item) {
+            $identity = $Item.GetRuntimeId() -join ','
+            $Item.SetFocus()
+            $focus = Wait-For 'exact owned Aven menu item focus' {
+                $current = Read-OwnedKeyboardFocus $primary
+                if ($current -and ($current.element.GetRuntimeId() -join ',') -ceq $identity) { $current }
+            }
+            [AvenPinnedInput]::PressEnter([IntPtr]$focus.foreground, $browserPid, [IntPtr]$focus.focus)
+            [ordered]@{ runtime_id = $identity; focus_hwnd = $focus.focus; foreground_hwnd = $focus.foreground }
+        }
+
+        function Close-RegularChild([IntPtr]$Child) {
+            if ([AvenPinnedInput]::GetForegroundWindow() -ne $Child -or
+                [AvenPinnedInput]::Owner($Child) -ne $browserPid -or
+                [AvenPinnedInput]::ClassName($Child) -cne 'AvenRegularChildIslandWindow' -or
+                ![AvenPinnedInput]::PostMessage($Child, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+                throw 'Could not request native close on the exact regular child.'
+            }
+            Wait-For 'child HWND retirement and original primary foreground' {
+                ![AvenPinnedInput]::IsWindow($Child) -and
+                [AvenPinnedInput]::GetForegroundWindow() -eq $primary -and
+                [AvenPinnedInput]::IsWindowEnabled($primary)
+            } | Out-Null
+            $focus = Wait-SidebarPageFocus $primary $personal
+            if ($focus.runtime_id -cne $page.runtime_id -or $focus.native_child_hwnd -ne $page.viewport_hwnd) {
+                throw 'The closed child did not return focus to the original primary field and viewport.'
+            }
+            Assert-RegularChildBaseline
+            $restored = Read-SidebarPage $primary $personal
+            if ($restored.value -cne $page.value -or $restored.runtime_id -cne $page.runtime_id -or
+                $restored.viewport_hwnd -ne $page.viewport_hwnd) { throw 'The original primary draft did not survive.' }
+            [ordered]@{ retired_hwnd = $Child.ToInt64(); restored_focus = $focus
+                page = $restored; workspace_sha256 = (Saved-Workspace -Digest) }
+        }
+
+        [AvenPinnedInput]::PressControlN($primary, $browserPid, [IntPtr]$pageFocus.focus_hwnd)
+        $child = Wait-RegularChild
+        $blank = Wait-RegularChildField $child ''
+        $query = 'avennativechilddraft'
+        foreach ($letter in $query.ToCharArray()) {
+            [AvenPinnedInput]::PressLowercase($child, $browserPid, [IntPtr]$blank.focus_hwnd, $letter)
+        }
+        $typed = Wait-RegularChildField $child $query
+        if ($typed.runtime_id -cne $blank.runtime_id -or $typed.focus_hwnd -ne $blank.focus_hwnd) {
+            throw 'The typed value did not land in the original child Command Bar Edit.'
+        }
+        $proof.openings.Add([ordered]@{ trigger = 'Ctrl+N'; hwnd = $child.ToInt64(); blank = $blank; typed = $typed; query = $query })
+        Assert-RegularChildBaseline
+        if ($script:browser.HasExited -or [AvenPinnedInput]::GetForegroundWindow() -ne $child -or
+            [AvenPinnedInput]::Owner($child) -ne $browserPid -or [AvenPinnedInput]::Owner($primary) -ne $browserPid) {
+            throw 'The exact fixture child lost foreground before returning to its primary.'
+        }
+        if (![AvenPinnedInput]::SetForegroundWindow($primary)) {
+            throw 'Windows did not allow the fixture to reactivate its known primary.'
+        }
+        Wait-For 'the original primary foreground for the Aven menu' {
+            [AvenPinnedInput]::GetForegroundWindow() -eq $primary
+        } | Out-Null
+        $null = Press-SidebarButton $primary 'Aven Menu'
+        $new = Wait-For 'owned Aven Menu New Window' { Find-RegularChildMenuItem 'New Window' }
+        $proof.reused = Press-RegularChildMenuItem $new
+        $same = Wait-RegularChild $child
+        $proof.reused.hwnd = $same.ToInt64()
+        $proof.first_child_close = Close-RegularChild $same
+
+        $null = Press-SidebarButton $primary 'Aven Menu'
+        $new = Wait-For 'owned Aven Menu after child retirement' { Find-RegularChildMenuItem 'New Window' }
+        $settings = Find-RegularChildMenuItem ('Settings' + [char]0x2026)
+        if ($settings -and $settings.Current.IsEnabled) {
+            $proof.settings = Press-RegularChildMenuItem $settings
+            $settingsOwner = Wait-For 'foreground Aven Settings owned by the primary' {
+                $foreground = [AvenPinnedInput]::GetForegroundWindow()
+                if ($foreground -eq $primary -or [AvenPinnedInput]::Owner($foreground) -ne $browserPid -or
+                    [AvenPinnedInput]::ModalOwner($foreground) -ne $primary) { return }
+                $root = [Windows.Automation.AutomationElement]::FromHandle($foreground)
+                if ($root.Current.Name -ceq 'Aven Settings' -and !$root.Current.IsOffscreen) { $foreground }
+            }
+            $settingsFocus = [AvenPinnedInput]::FocusedWindow($settingsOwner)
+            if (!$settingsFocus -or [AvenPinnedInput]::Owner($settingsFocus) -ne $browserPid) {
+                throw 'The Settings window did not own keyboard focus.'
+            }
+            [AvenPinnedInput]::PressControlN($settingsOwner, $browserPid, $settingsFocus)
+            for ($sample = 0; $sample -lt 8; $sample++) {
+                if ([AvenPinnedInput]::GetForegroundWindow() -ne $settingsOwner -or
+                    @([AvenPinnedInput]::VisibleRegularChildren($browserPid)).Count) {
+                    throw 'Ctrl+N while Settings was active changed foreground or opened a regular child.'
+                }
+                Start-Sleep -Milliseconds 100
+            }
+            $proof.settings.hwnd = $settingsOwner.ToInt64()
+            $proof.settings.result = 'Ctrl+N remained in Settings'
+            if (![AvenPinnedInput]::PostMessage($settingsOwner, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+                throw 'Could not close the exact fixture Settings window.'
+            }
+            Wait-For 'Settings retirement and original primary foreground' {
+                ![AvenPinnedInput]::IsWindow($settingsOwner) -and [AvenPinnedInput]::GetForegroundWindow() -eq $primary
+            } | Out-Null
+            $null = Press-SidebarButton $primary 'Aven Menu'
+            $new = Wait-For 'New Window after Settings closed' { Find-RegularChildMenuItem 'New Window' }
+        } else {
+            $proof.settings = [ordered]@{ result = 'Settings unavailable in this pinned shell' }
+        }
+
+        $menu = Press-RegularChildMenuItem $new
+        $fresh = Wait-RegularChild
+        $field = Wait-RegularChildField $fresh ''
+        $proof.openings.Add([ordered]@{ trigger = 'Aven Menu New Window'; hwnd = $fresh.ToInt64(); blank = $field; menu = $menu })
+        $proof.second_child_close = Close-RegularChild $fresh
+        $report.processes = @(Process-Roles)
+        Request-Close
+        Wait-For 'beforeunload on the exact retained Personal document' {
+            (Fixture-State).events -ccontains "/event/check/personal/$document/"
+        } | Out-Null
+        Unload-Prompt personal Leave { Assert-RegularChildBaseline } -DisplayedSpace personal
+        if (!$script:browser.WaitForExit(15000) -or $script:browser.ExitCode -ne 0) {
+            throw 'The pinned browser did not quit after the fresh child and approved primary close.'
+        }
+        foreach ($proc in $report.processes) {
+            $remaining = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.pid)"
+            if ($remaining -and $remaining.CreationDate -eq $proc.created) { throw "Fixture process $($proc.pid) remained." }
+        }
+        $proof.approved_exit = $script:browser.ExitCode
+        $report.checks.Add('Ctrl+N and New Window opened or reactivated one exact blank child without changing the primary draft, requests or Workspace.')
+        $report.checks.Add('Both child owners retired independently with foreground restored, and the approved primary close retired the browser and renderer.')
+    }
+
     $pythonPath = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
     $origins = if ($BeforeUnloadPageOrigin) { 'distinct' } else { 'same' }
     $fixtureArgs = @('"' + $fixtureHost + '"', '"' + $fixtureModule + '"', '"' + $temp + '"', $origins)
@@ -2209,6 +2517,9 @@ public static class AvenPinnedInput {
             }
             $page = Invoke-WebRequest -UseBasicParsing -Uri $uri -TimeoutSec 2
             if (!$page.Content.Contains($script:seed.spaces.$key.name)) { throw "Missing $key fixture page." }
+            if ($PinnedRegularChild -and $key -ceq 'personal' -and !$page.Content.Contains('Personal Draft field')) {
+                throw 'The regular-child fixture is missing its live primary draft field.'
+            }
             if ($page.Content.Contains("record('save-' + type") -ne ($key -ceq 'work')) {
                 throw "Unexpected Work pointer reporting on $key."
             }
@@ -2282,6 +2593,41 @@ public static class AvenPinnedInput {
             Seed-Placement $frame $true
             Seed-Placement $frame $false
         }
+        if ($PinnedRegularChild) {
+            $personal = $saved.spaces | Where-Object { $_.id -ceq $script:seed.spaces.personal.id }
+            if (@($personal.tabs).Count -ne 1 -or $personal.selectedTabID -cne $personal.tabs[0].id) {
+                throw 'The blank regular-child fixture must start with one selected primary Personal tab.'
+            }
+            $mock = Join-Path $temp 'regular-child-stage'
+            New-Item -ItemType Directory -Path $mock | Out-Null
+            $receiptPath = Join-Path $temp 'regular-child-stage.json'
+            $arm64 = [BitConverter]::GetBytes([uint16]0xAA64)
+            $header[0x3C] = 64
+            $arm64.CopyTo($header, 68)
+            $hash = '0' * 64
+            $files = @(foreach ($name in @('chrome.exe') + $browserModules) {
+                $mockFile = Join-Path $mock $name
+                [IO.File]::WriteAllBytes($mockFile, $header)
+                @{ path = $name; size = $header.Length; machine = 'AA64'
+                    sha256 = (Get-FileHash -LiteralPath $mockFile -Algorithm SHA256).Hash }
+            })
+            @{ status = 'staged'; target = '//chrome:chrome'; architecture = 'ARM64'; stage = $mock
+                files = $files; portable_bytes = $files.Count * $header.Length
+                plan_sha256 = $hash; reader_sha256 = $hash } |
+                ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $receiptPath -Encoding UTF8
+            if ((Read-RegularChildStage $receiptPath $mock).files -ne 4) {
+                throw 'The regular-child stage receipt did not verify the four mock inputs.'
+            }
+            $header[-1] = $header[-1] -bxor 1
+            [IO.File]::WriteAllBytes((Join-Path $mock 'AvenWinUI.dll'), $header)
+            $rejected = $false
+            try { $null = Read-RegularChildStage $receiptPath $mock } catch {
+                if ($_.Exception.Message -cne 'Staged closure differs at AvenWinUI.dll.') { throw }
+                $rejected = $true
+            }
+            if (!$rejected) { throw 'The regular-child stage accepted changed WinUI bytes.' }
+            Write-Output 'Blank regular-child setup verified the primary seed and rejects mismatched stage bytes.'
+        }
         Write-Output 'Windows loopback helper, Workspace seed, and request reporting passed without launching Chromium.'
         return
     }
@@ -2291,6 +2637,13 @@ public static class AvenPinnedInput {
         $placementDpi = [AvenPinnedInput]::PrimaryMonitorDpi()
         $placement.seed = Placement-SeedFrame $placementArea $placementDpi
         Seed-Placement $placement.seed $true
+    }
+    if ($PinnedRegularChild) {
+        $receiptPath = (Resolve-Path -LiteralPath $PinnedStageReceipt).ProviderPath
+        $report.pinned_regular_child.stage_before = Read-RegularChildStage $receiptPath $stage
+        if ($report.pinned_regular_child.stage_before.binaries['chrome.exe'] -ine $report.executable_sha256) {
+            throw 'The reviewed stage receipt does not match the verified launcher.'
+        }
     }
     Start-Browser
     if ($PinnedPrimaryPlacement) {
@@ -2312,6 +2665,16 @@ public static class AvenPinnedInput {
     }
     if ($PinnedSpaceEditor) {
         Verify-PinnedSpaceEditor
+        $report.status = 'passed'
+        return
+    }
+    if ($PinnedRegularChild) {
+        Verify-PinnedRegularChild
+        $after = Read-RegularChildStage $receiptPath $stage
+        if ($after.receipt_sha256 -cne $report.pinned_regular_child.stage_before.receipt_sha256) {
+            throw 'The pinned stage receipt changed during the blank regular-child run.'
+        }
+        $report.pinned_regular_child.stage_after = $after
         $report.status = 'passed'
         return
     }
