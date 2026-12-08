@@ -9,11 +9,12 @@
 <p align="center">
   <a href="#how-it-works">How it works</a> ·
   <a href="#build-from-source">Build from source</a> ·
-  <a href="docs/SHORTCUTS.md">Keyboard shortcuts</a>
+  <a href="docs/SHORTCUTS.md">Keyboard shortcuts</a> ·
+  <a href="https://aven.space/discord">Discord</a>
 </p>
 
-<!-- Screenshot source: aven-browser/aven-web, commit 3f5fb56, public/aven-window-1120.webp. Aven 1.0.0 development build with a sample workspace and the Fieldnotes demo page. See that repository's README for artwork provenance. -->
-![Aven's sidebar with a trip-planning folder and a Fieldnotes article about the Dolomites open beside it](assets/readme/aven-window.webp)
+<!-- Screenshot source: the user-supplied Aven capture from 7 December 2026, copied unchanged from aven-web/public/aven-window.webp. See assets/readme/README.md for provenance. -->
+![Aven on macOS with a Travel Space, trip-planning tabs, Booking.com and Airbnb Essentials, and the Kyoto City Official Guide open beside the sidebar](assets/readme/aven-window.webp)
 
 ## How it works
 
@@ -22,6 +23,12 @@ Give a project its own Space. Keep the sites you visit every day in Essentials a
 Shift-click a link to peek at it in Quick View. Use Split View to keep a map next to your itinerary. Press ⌘T to search the web or jump to an open tab in your current Space. [Quick View](docs/UI_BEHAVIOR.md#quick-view) · [Command bar](docs/UI_BEHAVIOR.md#command-bar)
 
 Aven blocks ads and trackers by default. You can allow either on a site that needs it. [Content blocking settings](docs/SITE_FEATURES.md#content-blocking)
+
+## Community
+
+Join us on [Discord](https://aven.space/discord) to ask a question, share your setup, or talk about what you’d like to see in Aven.
+
+Something not working? [Report a problem](https://github.com/quiddance/aven/issues/new?template=bug_report.yml). Include your Aven version, operating system, and the steps that led to it. The form has room for screenshots and logs if they help.
 
 ## Build from source
 
