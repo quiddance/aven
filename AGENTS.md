@@ -28,6 +28,14 @@ This policy governs research and implementation throughout this project. Require
 
 Aven implements its written browsing requirements independently. This policy does not itself establish clean-room provenance or legal clearance.
 
+## Platform development worktrees
+
+Use a dedicated Git worktree and branch for each platform. All Windows implementation, tests and task documentation must live in the Windows worktree, not the common checkout or another platform's worktree. Follow [docs/PLATFORM_DEVELOPMENT.md](docs/PLATFORM_DEVELOPMENT.md) for checkout ownership, synchronization, delivery and shared build resources.
+
+Before each new implementation, fetch `origin/main` and merge it into the platform branch; resolve conflicts and verify the resulting baseline before editing. After the user confirms a feature, update its completion records, commit its scoped changes and push that platform branch. Verify the remote commit before starting the next implementation. Confirmation is standing authorization for that commit and push; it does not authorize merging into `main`. Preserve unrelated work and do not rewrite published history.
+
+This is a platform development requirement from the user's 11 December 2026 instruction, not an optional branch convention.
+
 ## UI behavior and design documentation
 
 Read [docs/UI_BEHAVIOR.md](docs/UI_BEHAVIOR.md) and [DESIGN.md](DESIGN.md) before changing an Aven UI surface or the state, commands, or effects that drive it. Follow the platform-independent design principles in `DESIGN.md`.
@@ -38,7 +46,7 @@ In the same change, update `docs/UI_BEHAVIOR.md` for every observable addition, 
 
 Follow [docs/CODE_STYLE.md](docs/CODE_STYLE.md) and the repository formatter/linter configurations for new and changed code. Install the development tools with `make setup-style`; use `make lint FILES="path ..."` and `make format-check FILES="path ..."` for your task's files. `make fix FILES="path ..."` applies safe Ruff fixes and formatting, then reports remaining lint findings; review all edits and run the relevant behavior tests.
 
-This is a shared workspace with concurrent agents. Do not format or auto-fix another agent's files, run whole-project write commands during feature work, or clean up unrelated existing violations. Full-project read-only checks are available through `make check-style`; existing code has not been reformatted or baselined. Keep formatter changes scoped to files you own for the task, use justified rule-specific exceptions, and do not weaken shared rules to hide findings. No style checks run automatically during builds or commits.
+This is a shared repository with concurrent agents in separate platform worktrees. Do not format or auto-fix another agent's files, run whole-project write commands during feature work, or clean up unrelated existing violations. Full-project read-only checks are available through `make check-style`; existing code has not been reformatted or baselined. Keep formatter changes scoped to files you own for the task, use justified rule-specific exceptions, and do not weaken shared rules to hide findings. No style checks run automatically during builds or commits.
 
 ## Build output retention
 

@@ -6,6 +6,10 @@ The product is named **Aven**, including public branding and our own modules and
 
 Build a native macOS browser with Spaces, vertical tabs, and local profiles. The exclusions below define the product scope. Screenshots are optional examples of how an interface can be, never requirements or acceptance criteria (AC).
 
+## Platform development requirements
+
+Each platform uses its own Git worktree and branch. Windows work must take place in its dedicated worktree. Before starting each new implementation, fetch and merge the latest `origin/main` into that platform branch. After user confirmation, commit and push the confirmed feature, including its tests and documentation, before moving to the next implementation. Mark parity gaps complete only after that confirmation. These requirements apply alongside the existing build, verification and personal-browser isolation rules; see [Platform development](docs/PLATFORM_DEVELOPMENT.md).
+
 ## Required architecture
 
 | Layer | Requirement |

@@ -100,6 +100,7 @@ python3 -m unittest discover -s tools/tests -v
 
 ## Project docs
 
+- [Platform development](docs/PLATFORM_DEVELOPMENT.md) defines dedicated worktrees, required updates from main, and commits and pushes after user confirmation.
 - [Architecture and repository layout](docs/ARCHITECTURE.md) cover the shared core, platform clients, and Chromium integration.
 - [Product requirements](REQUIREMENTS.md) and [UI behavior](docs/UI_BEHAVIOR.md) describe how Aven works.
 - [Desktop feature parity](docs/FEATURE_PARITY.md) maps macOS workflows to the Windows and Linux ports.
