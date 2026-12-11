@@ -185,9 +185,9 @@ The library rail retains Media, Downloads, Spaces, and Archived Tabs, with a ret
 
 ## Protected content
 
-Allow protected-content playback by default using Chromium's encrypted-media setting. Preserve explicit user and managed-policy choices. Retain H.264/AAC support, Aven branding and Chromium's media security checks. Omit Widevine until licensed provisioning is configured.
+Allow protected-content playback by default using Chromium's encrypted-media setting. Preserve explicit user and managed-policy choices. Retain H.264/AAC support, Aven branding and Chromium's media security checks. Omit Widevine from all desktop builds until licensed provisioning is configured.
 
-Widevine is omitted until the owner obtains licensed provisioning. The former local development opt-in was withdrawn on 11 December 2026. Do not acquire a CDM from another browser or enable the former development switch.
+Aven's Widevine product agreement remains pending. The owner withdrew the local development opt-in on 11 December 2026 and requested removal of the Arc-sourced component. Do not acquire a CDM from another browser or enable the former development switch. Reintroducing Widevine requires the owner's licensed provisioning. See [protected-content behavior and limits](docs/SITE_FEATURES.md#media-and-protected-content).
 
 ## Chromium updates
 
