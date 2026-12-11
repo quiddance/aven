@@ -2,6 +2,7 @@
 #define AVEN_WINDOWS_CHROMIUM_PAGE_ACTIONS_BRIDGE_H_
 
 #include <windows.h>
+#include <cstdint>
 
 namespace aven {
 
@@ -12,6 +13,8 @@ enum class PageAction {
   kResetZoom,
   kZoomIn,
   kDevTools,
+  kCertificate,
+  kCopyLink,
 };
 
 struct PageActionDisplay {
@@ -35,6 +38,68 @@ struct PageActionsApi {
 
 using GetPageActionsApi = const PageActionsApi* (*)();
 inline constexpr char kGetPageActionsApiSymbol[] = "AvenGetPageActionsApi1";
+
+struct PinnedPageActionsApi {
+  bool (*bind)(HWND owner, void* context, PageActionCallback action);
+  // The strings in display are borrowed for the duration of update.
+  bool (*update)(HWND owner, void* context, const PageActionDisplay* display);
+  bool (*open)(HWND owner, void* context);
+  bool (*can_act)(HWND owner, void* context);
+  void (*close)(HWND owner, void* context);
+};
+
+using GetPinnedPageActionsApi = const PinnedPageActionsApi* (*)();
+inline constexpr char kGetPinnedPageActionsApiSymbol[] =
+    "AvenGetPinnedPageActionsApi1";
+
+using SetPinnedPageActionDevTools = bool (*)(HWND owner,
+                                             void* context,
+                                             bool available);
+inline constexpr char kSetPinnedPageActionDevToolsSymbol[] =
+    "AvenSetPinnedPageActionDevTools1";
+
+using SetPinnedPageActionCertificate = bool (*)(HWND, void*, bool);
+inline constexpr char kSetPinnedPageActionCertificateSymbol[] =
+    "AvenSetPinnedPageActionCertificate1";
+
+using SetPinnedPageActionCopy = bool (*)(HWND, void*, bool);
+inline constexpr char kSetPinnedPageActionCopySymbol[] =
+    "AvenSetPinnedPageActionCopy1";
+
+enum class SitePermissionDecision { kDismiss, kAllow, kAllowOnce, kBlock };
+struct SitePermissionDisplay {
+  uint64_t token;
+  const wchar_t* origin;
+  const wchar_t* embedding;
+  const wchar_t* message;
+  const wchar_t* allow;
+  const wchar_t* block;
+  bool allows_once;
+  bool can_decide;
+};
+using SitePermissionCallback = void (*)(void*,
+                                        uint64_t,
+                                        SitePermissionDecision);
+using SetPinnedSitePermission = bool (*)(HWND,
+                                         void*,
+                                         const SitePermissionDisplay*,
+                                         SitePermissionCallback);
+inline constexpr char kSetPinnedSitePermissionSymbol[] =
+    "AvenSetPinnedSitePermission1";
+
+struct PasswordPromptDisplay {
+  uint64_t token;
+  const wchar_t* origin;
+  bool update;
+  bool can_save;
+};
+using PasswordPromptCallback = void (*)(void*, uint64_t, bool);
+using SetPinnedPasswordPrompt = bool (*)(HWND,
+                                         void*,
+                                         const PasswordPromptDisplay*,
+                                         PasswordPromptCallback);
+inline constexpr char kSetPinnedPasswordPromptSymbol[] =
+    "AvenSetPinnedPasswordPrompt1";
 
 using SetPageActionDevTools = void (*)(bool available);
 inline constexpr char kSetPageActionDevToolsSymbol[] =

@@ -17,6 +17,7 @@ class PageActions {
   PageActions(const SidebarStyle& style, HWND owner)
       : owner_(owner),
         anchor_(style.MakeButton(L"Page Actions", true)),
+        copy_(style.MakeButton(L"Copy Link", true)),
         scrim_(
             owner,
             this,
@@ -34,6 +35,17 @@ class PageActions {
         Dismiss();
       else if (action_)
         action_(context_, PageAction::kOpen);
+    });
+
+    copy_.Content(NamedGlyph(L"doc.on.doc", 15));
+    copy_.Width(30);
+    copy_.Height(appearance::kSidebarHeaderButtonSize);
+    copy_.IsEnabled(false);
+    copy_.Visibility(Visibility::Collapsed);
+    ToolTipService::SetToolTip(copy_, box_value(L"Copy Link"));
+    copy_.Click([this](auto&&, auto&&) {
+      if (copy_supported_ && copy_.IsEnabled() && !open_ && action_)
+        action_(context_, PageAction::kCopyLink);
     });
 
     panel_.Padding({14, 12, 14, 12});
@@ -58,6 +70,7 @@ class PageActions {
     origin_.VerticalAlignment(VerticalAlignment::Center);
     header.Children().Append(origin_);
     auto close = style.MakeButton(L"Close Page Actions", true);
+    close_ = close;
     close.Content(Glyph(L"\uE711", 12));
     close.Width(26);
     close.Height(24);
@@ -76,7 +89,8 @@ class PageActions {
       if (open_ && action_)
         action_(context_, PageAction::kDevTools);
     });
-    body.Children().Append(devtools_);
+    normal_.Spacing(10);
+    normal_.Children().Append(devtools_);
 
     Grid zoom;
     zoom.ColumnSpacing(6);
@@ -102,20 +116,69 @@ class PageActions {
       Grid::SetColumn(button, i);
       zoom.Children().Append(button);
     }
-    body.Children().Append(zoom);
+    normal_.Children().Append(zoom);
     security_.TextWrapping(TextWrapping::Wrap);
-    body.Children().Append(security_);
+    normal_.Children().Append(security_);
+    certificate_ = style.MakeButton(L"View Certificate");
+    certificate_.Content(box_value(L"View Certificate"));
+    certificate_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    certificate_.Visibility(Visibility::Collapsed);
+    certificate_.Click([this](auto&&, auto&&) {
+      if (open_ && action_)
+        action_(context_, PageAction::kCertificate);
+    });
+    normal_.Children().Append(certificate_);
+    body.Children().Append(normal_);
+    permission_.Spacing(10);
+    permission_.Visibility(Visibility::Collapsed);
+    permission_origin_.TextWrapping(TextWrapping::Wrap);
+    permission_embedding_.TextWrapping(TextWrapping::Wrap);
+    permission_message_.TextWrapping(TextWrapping::Wrap);
+    permission_.Children().Append(permission_origin_);
+    permission_.Children().Append(permission_embedding_);
+    permission_.Children().Append(permission_message_);
+    static constexpr std::array permission_labels{L"Allow", L"Allow This Time",
+                                                  L"Don't Allow"};
+    for (int i = 0; i < 3; ++i) {
+      auto button = style.MakeButton(permission_labels[i]);
+      button.Background(style.address());
+      button.Height(34);
+      button.HorizontalAlignment(HorizontalAlignment::Stretch);
+      button.Content(box_value(permission_labels[i]));
+      button.Click([this, i](auto&&, auto&&) {
+        if (open_ && password_token_ && password_action_) {
+          password_action_(context_, password_token_, i == 0);
+          return;
+        }
+        if (open_ && permission_token_ && permission_action_)
+          permission_action_(context_, permission_token_,
+                             static_cast<SitePermissionDecision>(i + 1));
+      });
+      permission_buttons_[i] = button;
+      permission_.Children().Append(button);
+    }
+    permission_accent_ = style.accent();
+    body.Children().Append(permission_);
     panel_.Child(body);
   }
 
   ~PageActions() { Close(); }
 
   Button Anchor() const { return anchor_; }
+  Button CopyAnchor() const { return copy_; }
   bool open() const { return static_cast<bool>(open_); }
+  bool OwnsPopup(const UIElement& child) const {
+    return open_ && child == panel_;
+  }
 
   void Bind(void* context, PageActionCallback action) {
     context_ = context;
     action_ = action;
+    if (!action) {
+      copy_supported_ = false;
+      copy_.IsEnabled(false);
+      copy_.Visibility(Visibility::Collapsed);
+    }
   }
 
   void Theme(Windows::UI::Color surface, ElementTheme theme, bool contrast) {
@@ -132,6 +195,9 @@ class PageActions {
   void Update(const PageActionDisplay* page) {
     anchor_.IsEnabled(page != nullptr);
     if (!page) {
+      SetPassword(nullptr, nullptr);
+      SetPermission(nullptr, nullptr);
+      SetCertificate(false);
       Close();
       return;
     }
@@ -166,6 +232,102 @@ class PageActions {
                                    : Visibility::Collapsed);
   }
 
+  void SetCopy(bool available) {
+    copy_supported_ = true;
+    copy_.Visibility(Visibility::Visible);
+    copy_.IsEnabled(available);
+  }
+
+  void SetCertificate(bool available) {
+    if (open_ && !available &&
+        certificate_.FocusState() != FocusState::Unfocused)
+      zoom_[1].Focus(FocusState::Programmatic);
+    certificate_.Visibility(available ? Visibility::Visible
+                                      : Visibility::Collapsed);
+  }
+
+  void SetPermission(const SitePermissionDisplay* request,
+                     SitePermissionCallback action) {
+    if (!request && password_token_)
+      return;
+    if (request) {
+      password_token_ = 0;
+      password_action_ = nullptr;
+    }
+    const auto token = request ? request->token : 0;
+    if (token != permission_token_)
+      Close();
+    permission_token_ = token;
+    permission_action_ = action;
+    normal_.Visibility(token ? Visibility::Collapsed : Visibility::Visible);
+    permission_.Visibility(token ? Visibility::Visible : Visibility::Collapsed);
+    const auto label = token ? L"Site Permission Request" : L"Page Actions";
+    Name(anchor_, label);
+    ToolTipService::SetToolTip(anchor_, box_value(label));
+    if (token && !high_contrast_)
+      anchor_.Foreground(permission_accent_);
+    else
+      anchor_.ClearValue(Control::ForegroundProperty());
+    if (!request)
+      return;
+    origin_.Text(L"Site Permission Request");
+    ToolTipService::SetToolTip(origin_, box_value(L"Site Permission Request"));
+    permission_origin_.Text(request->origin);
+    permission_embedding_.Text(request->embedding);
+    permission_embedding_.Visibility(
+        *request->embedding ? Visibility::Visible : Visibility::Collapsed);
+    permission_message_.Text(request->message);
+    permission_buttons_[0].Content(box_value(hstring(request->allow)));
+    Name(permission_buttons_[0], request->allow);
+    permission_buttons_[2].Content(box_value(hstring(request->block)));
+    Name(permission_buttons_[2], request->block);
+    permission_buttons_[1].Visibility(
+        request->allows_once ? Visibility::Visible : Visibility::Collapsed);
+    for (auto& button : permission_buttons_)
+      button.IsEnabled(request->can_decide);
+    if (open_)
+      Place();
+  }
+
+  void SetPassword(const PasswordPromptDisplay* request,
+                   PasswordPromptCallback action) {
+    const auto token = request ? request->token : 0;
+    if (token != password_token_)
+      Close();
+    const bool was_password = password_token_ != 0;
+    password_token_ = token;
+    password_action_ = action;
+    if (!token) {
+      if (was_password && !permission_token_)
+        SetPermission(nullptr, nullptr);
+      return;
+    }
+    normal_.Visibility(Visibility::Collapsed);
+    permission_.Visibility(Visibility::Visible);
+    const auto title =
+        request->update ? L"Update password?" : L"Save password?";
+    Name(anchor_, title);
+    ToolTipService::SetToolTip(anchor_, box_value(title));
+    if (!high_contrast_)
+      anchor_.Foreground(permission_accent_);
+    origin_.Text(title);
+    ToolTipService::SetToolTip(origin_, box_value(title));
+    permission_origin_.Text(request->origin);
+    permission_embedding_.Visibility(Visibility::Collapsed);
+    permission_message_.Text(
+        L"This login will be saved in the current Aven profile.");
+    const auto save = request->update ? L"Update Password" : L"Save Password";
+    permission_buttons_[0].Content(box_value(save));
+    Name(permission_buttons_[0], save);
+    permission_buttons_[0].IsEnabled(request->can_save);
+    permission_buttons_[1].Visibility(Visibility::Collapsed);
+    permission_buttons_[2].Content(box_value(L"Cancel"));
+    Name(permission_buttons_[2], L"Cancel");
+    permission_buttons_[2].IsEnabled(true);
+    if (open_)
+      Place();
+  }
+
   bool Open() {
     if (!owner_ || !anchor_.IsEnabled() || !anchor_.XamlRoot() || open_)
       return false;
@@ -187,7 +349,9 @@ class PageActions {
       }
       open_ = std::make_shared<int>(0);
       panel_.UpdateLayout();
-      if (zoom_[2].IsEnabled())
+      if (permission_token_ || password_token_)
+        close_.Focus(FocusState::Programmatic);
+      else if (zoom_[2].IsEnabled())
         zoom_[2].Focus(FocusState::Programmatic);
       else if (zoom_[0].IsEnabled())
         zoom_[0].Focus(FocusState::Programmatic);
@@ -218,8 +382,7 @@ class PageActions {
       foreground_check_pending_ = false;
       const auto foreground = GetForegroundWindow();
       if (!popup_.IsOpen() ||
-          (foreground != owner_ &&
-           GetAncestor(foreground, GA_ROOTOWNER) != owner_)) {
+          (foreground != owner_ && GetWindow(foreground, GW_OWNER) != owner_)) {
         Close();
       }
     };
@@ -260,9 +423,20 @@ class PageActions {
 
   HWND owner_;
   Button anchor_;
+  Button copy_;
+  bool copy_supported_ = false;
   Border panel_;
   TextBlock origin_, security_;
   Button devtools_{nullptr};
+  Button certificate_{nullptr}, close_{nullptr};
+  StackPanel normal_, permission_;
+  TextBlock permission_origin_, permission_embedding_, permission_message_;
+  std::array<Button, 3> permission_buttons_{{nullptr, nullptr, nullptr}};
+  SolidColorBrush permission_accent_{nullptr};
+  uint64_t permission_token_ = 0;
+  uint64_t password_token_ = 0;
+  PasswordPromptCallback password_action_ = nullptr;
+  SitePermissionCallback permission_action_ = nullptr;
   std::array<Button, 3> zoom_{{nullptr, nullptr, nullptr}};
   Microsoft::UI::Xaml::Controls::Primitives::Popup popup_{nullptr};
   CommandScrim scrim_;

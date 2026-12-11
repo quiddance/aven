@@ -3,12 +3,17 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
+#include <map>
+#include <optional>
 #include <memory>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.Graphics.h>
 
 #include "../../desktop/prototype/aven_menu_mark.h"
 #include "AddressBar.h"
@@ -17,6 +22,35 @@ namespace aven::winui {
 
 class BrowserTitleBar {
  public:
+  static constexpr int kMinimumWindowWidth = 640;
+
+  hstring ShortcutLabel(const char* command,
+                        const wchar_t* fallback = L"") const {
+    if (!shortcut_labels_)
+      return fallback;
+    const auto found = shortcut_labels_->find(command);
+    return found == shortcut_labels_->end() ? hstring()
+                                            : hstring(found->second);
+  }
+  void SetShortcutLabels(std::map<std::string, std::wstring> labels) {
+    shortcut_labels_ = std::move(labels);
+    const std::array<const char*, 4> commands{"sidebar", "back", "forward",
+                                              "reload"};
+    const std::array<const wchar_t*, 4> titles{L"Toggle Sidebar", L"Back",
+                                               L"Forward", L"Reload"};
+    for (size_t i = 0; i < shortcut_controls_.size(); ++i) {
+      const auto label = ShortcutLabel(commands[i]);
+      Automation::AutomationProperties::SetAcceleratorKey(shortcut_controls_[i],
+                                                          label);
+      ToolTipService::SetToolTip(
+          shortcut_controls_[i],
+          box_value(label.empty() ? hstring(titles[i])
+                                  : hstring(titles[i]) + L" (" + label + L")"));
+    }
+  }
+  std::optional<std::map<std::string, std::wstring>> shortcut_labels_;
+  std::vector<Button> shortcut_controls_;
+
   struct Entry {
     std::wstring title;
     bool selected;
@@ -27,40 +61,31 @@ class BrowserTitleBar {
       : menu_button_(style.MakeButton(L"Aven Menu", true)) {
     bar_.Background(style.clear());
     bar_.VerticalAlignment(VerticalAlignment::Top);
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 4; ++i)
       bar_.ColumnDefinitions().Append(ColumnDefinition());
     left_.Orientation(Orientation::Horizontal);
     left_.Spacing(4);
     left_.VerticalAlignment(VerticalAlignment::Center);
     left_.Margin({6, 0, 4, 0});
-    mark_.Width(22);
-    mark_.Height(22);
+    mark_.Width(15);
+    mark_.Height(15);
     Automation::AutomationProperties::SetAccessibilityView(
         mark_, Automation::Peers::AccessibilityView::Raw);
-    StackPanel menu_label;
-    menu_label.Orientation(Orientation::Horizontal);
-    menu_label.Spacing(2);
-    menu_label.Children().Append(mark_);
-    auto chevron = Glyph(L"\uE70D", 8);
-    chevron.VerticalAlignment(VerticalAlignment::Center);
-    chevron.Foreground(style.secondary());
-    Automation::AutomationProperties::SetAccessibilityView(
-        chevron, Automation::Peers::AccessibilityView::Raw);
-    menu_label.Children().Append(chevron);
     menu_button_.Width(kMenuWidth);
-    menu_button_.Content(menu_label);
+    menu_button_.Content(mark_);
     left_.Children().Append(menu_button_);
     Grid::SetColumn(left_, 1);
     bar_.Children().Append(left_);
     navigation_.Orientation(Orientation::Horizontal);
     navigation_.Spacing(4);
     navigation_.VerticalAlignment(VerticalAlignment::Center);
+    navigation_.HorizontalAlignment(HorizontalAlignment::Left);
     Grid::SetColumn(navigation_, 2);
     bar_.Children().Append(navigation_);
-    center_.HorizontalAlignment(HorizontalAlignment::Center);
+    center_.HorizontalAlignment(HorizontalAlignment::Left);
     center_.VerticalAlignment(VerticalAlignment::Center);
-    center_.MaxWidth(440);
-    Grid::SetColumn(center_, 3);
+
+    Grid::SetColumn(center_, 2);
     bar_.Children().Append(center_);
     menu_.Placement(
         Controls::Primitives::FlyoutPlacementMode::BottomEdgeAlignedLeft);
@@ -88,13 +113,19 @@ class BrowserTitleBar {
 
   void SetControls(const std::array<Button, 4>& controls,
                    const AddressBar& address) {
+    shortcut_controls_.assign(controls.begin(), controls.end());
     left_.Children().Append(controls[0]);
     for (size_t i = 1; i < controls.size(); ++i)
       navigation_.Children().Append(controls[i]);
-    address_group_.ColumnDefinitions().Append(ColumnDefinition());
-    ColumnDefinition action;
+    ColumnDefinition copy, action;
+    copy.Width({1, GridUnitType::Auto});
     action.Width({1, GridUnitType::Auto});
+    address_group_.ColumnDefinitions().Append(copy);
+    address_group_.ColumnDefinitions().Append(address_column_);
     address_group_.ColumnDefinitions().Append(action);
+    address.Control().Height(appearance::kSidebarHeaderButtonSize);
+    address.Root().CornerRadius(Radius(appearance::kSidebarButtonCornerRadius));
+    Grid::SetColumn(address.Root(), 1);
     address_group_.Children().Append(address.Root());
     center_.Child(address_group_);
     controls_ = {menu_button_, controls[0], controls[1],
@@ -103,33 +134,92 @@ class BrowserTitleBar {
       controls_[i].TabIndex(i);
   }
 
-  void AttachPageActions(const Button& anchor) {
-    Grid::SetColumn(anchor, 1);
+  void AttachCopy(const Button& copy) {
+    Grid::SetColumn(copy, 0);
+    copy.Margin({0, 0, 4, 0});
+    controls_.insert(controls_.end() - 1, copy);
+    for (int i = 0; i < static_cast<int>(controls_.size()); ++i)
+      controls_[i].TabIndex(i);
+    address_group_.Children().InsertAt(0, copy);
+  }
+
+  void AttachPageActions(const Button& anchor, const Button& copy) {
+    AttachCopy(copy);
+    AttachAction(anchor);
+  }
+
+  void AttachAction(const Button& anchor) {
+    Grid::SetColumn(anchor, 2);
     anchor.Margin({4, 0, 0, 0});
     anchor.TabIndex(static_cast<int>(controls_.size()));
     controls_.push_back(anchor);
     address_group_.Children().Append(anchor);
   }
 
+  std::vector<Windows::Graphics::RectInt32> ControlRegions(
+      const FrameworkElement& root,
+      double scale) const {
+    std::vector<Windows::Graphics::RectInt32> regions;
+    for (const auto& control : controls_) {
+      if (control.Visibility() != Visibility::Visible ||
+          control.ActualWidth() <= 0 || control.ActualHeight() <= 0) {
+        continue;
+      }
+      const auto bounds = control.TransformToVisual(root).TransformBounds(
+          {0, 0, static_cast<float>(control.ActualWidth()),
+           static_cast<float>(control.ActualHeight())});
+      const int left = static_cast<int>(std::floor(bounds.X * scale));
+      const int top = static_cast<int>(std::floor(bounds.Y * scale));
+      regions.push_back(
+          {left, top,
+           static_cast<int>(std::ceil((bounds.X + bounds.Width) * scale)) -
+               left,
+           static_cast<int>(std::ceil((bounds.Y + bounds.Height) * scale)) -
+               top});
+    }
+    return regions;
+  }
+
   void Layout(double width,
               double left,
               double right,
               double height,
-              double page_start) {
+              double page_left,
+              double page_right) {
     bar_.Height(height);
     bar_.ColumnDefinitions().GetAt(0).Width({left, GridUnitType::Pixel});
     bar_.ColumnDefinitions().GetAt(1).Width({1, GridUnitType::Auto});
-    bar_.ColumnDefinitions().GetAt(2).Width({1, GridUnitType::Auto});
-    bar_.ColumnDefinitions().GetAt(4).Width({right, GridUnitType::Pixel});
+    bar_.ColumnDefinitions().GetAt(3).Width({right, GridUnitType::Pixel});
     constexpr double leading =
-        kMenuWidth + 4 * appearance::kSidebarHeaderButtonSize + 3 * 4 + 10;
-    const double available = width - left - right - leading - 12;
-    const double nav_gap =
-        std::clamp(page_start - left -
-                       (kMenuWidth + appearance::kSidebarHeaderButtonSize + 14),
-                   0.0, std::max(0.0, available - 200));
-    navigation_.Margin({nav_gap, 0, 0, 0});
-    center_.Width(std::clamp(available - nav_gap, 0.0, 440.0));
+        kMenuWidth + appearance::kSidebarHeaderButtonSize + 4 + 10;
+    constexpr double address_width = 240;
+    constexpr double gap = 12;
+    const auto unconstrained = Windows::Foundation::Size{
+        std::numeric_limits<float>::infinity(), static_cast<float>(height)};
+    navigation_.Measure(unconstrained);
+    address_column_.Width({address_width, GridUnitType::Pixel});
+    address_group_.Measure(unconstrained);
+    const double navigation_width =
+        navigation_.DesiredSize().Width - navigation_.Margin().Left;
+    const double accessories =
+        address_group_.DesiredSize().Width - address_width;
+    const double start = left + leading + gap;
+    const double end = std::max(start, width - right - gap);
+    const double group_width =
+        std::min(address_width + accessories,
+                 std::max(0.0, end - start - navigation_width - gap));
+    const double navigation_x =
+        std::clamp(page_left, start,
+                   std::max(start, end - navigation_width - gap - group_width));
+    const double group_x = std::clamp(
+        (page_left + page_right - group_width) / 2,
+        navigation_x + navigation_width + gap,
+        std::max(navigation_x + navigation_width + gap, end - group_width));
+    navigation_.Margin({navigation_x - left - leading, 0, 0, 0});
+    address_column_.Width(
+        {std::max(0.0, group_width - accessories), GridUnitType::Pixel});
+    center_.Width(group_width);
+    center_.Margin({group_x - left - leading, 0, 0, 0});
   }
 
   void ApplyTheme(Windows::UI::Color foreground) {
@@ -165,9 +255,12 @@ class BrowserTitleBar {
   }
   void Dismiss() { menu_.Hide(); }
 
-  std::function<void()> new_tab, private_window, glance, settings, close_window;
-  std::function<void()> new_window, reopen_archive, menu_opening;
-  std::function<bool()> archive_available;
+  std::function<void()> new_tab, private_window, glance, settings, close_window, quit;
+  std::function<void()> new_window, reopen_archive, archived_tabs, menu_opening;
+  std::function<bool()> archive_available, private_available;
+  std::function<bool()> pinned_glance_available;
+  std::wstring pinned_glance_shortcut;
+  std::function<std::function<void()>()> duplicate_tab;
   std::vector<Entry> spaces, tabs;
 
  private:
@@ -190,28 +283,44 @@ class BrowserTitleBar {
     items.Clear();
     if (new_tab) {
       auto item = Item(L"New Tab", new_tab);
-      item.KeyboardAcceleratorTextOverride(L"Ctrl+T");
+      item.KeyboardAcceleratorTextOverride(ShortcutLabel("newTab", L"Ctrl+T"));
       items.Append(item);
     }
     if (new_window) {
       auto item = Item(L"New Window", new_window, true);
-      item.KeyboardAcceleratorTextOverride(L"Ctrl+N");
+      item.KeyboardAcceleratorTextOverride(
+          ShortcutLabel("newWindow", L"Ctrl+N"));
       items.Append(item);
     }
     if (reopen_archive) {
       auto reopen = Item(L"Reopen Last Closed Tab", reopen_archive, true);
-      reopen.KeyboardAcceleratorTextOverride(L"Ctrl+Shift+T");
+      reopen.KeyboardAcceleratorTextOverride(
+          ShortcutLabel("reopenTab", L"Ctrl+Shift+T"));
       reopen.IsEnabled(archive_available && archive_available());
       items.Append(reopen);
     }
+    if (archived_tabs)
+      items.Append(Item(L"Archived Tabs", archived_tabs, true));
+    if (duplicate_tab) {
+      const auto action = duplicate_tab();
+      auto item = Item(L"Duplicate Tab", action, true);
+      item.IsEnabled(static_cast<bool>(action));
+      items.Append(item);
+    }
     if (private_window) {
       auto item = Item(L"New Private Window", private_window);
-      item.KeyboardAcceleratorTextOverride(L"Ctrl+Shift+N");
+      item.KeyboardAcceleratorTextOverride(
+          ShortcutLabel("privateWindow", L"Ctrl+Shift+N"));
+      item.IsEnabled(!private_available || private_available());
       items.Append(item);
     }
     if (glance) {
       auto item = Item(L"New Glance", glance, true);
-      item.KeyboardAcceleratorTextOverride(L"Ctrl+Alt+N");
+      item.KeyboardAcceleratorTextOverride(ShortcutLabel(
+          "glance", pinned_glance_available ? pinned_glance_shortcut.c_str()
+                                            : L"Ctrl+Alt+N"));
+      if (pinned_glance_available)
+        item.IsEnabled(pinned_glance_available());
       items.Append(item);
     }
     if (!spaces.empty() || !tabs.empty())
@@ -237,10 +346,18 @@ class BrowserTitleBar {
     items.Append(MenuFlyoutSeparator());
     if (settings) {
       auto item = Item(L"Settings…", settings);
-      item.KeyboardAcceleratorTextOverride(L"Ctrl+,");
+      item.KeyboardAcceleratorTextOverride(
+          ShortcutLabel("settings", L"Ctrl+,"));
       items.Append(item);
     }
-    items.Append(Item(L"Close Window", close_window, true));
+    auto close = Item(L"Close Window", close_window, true);
+    close.KeyboardAcceleratorTextOverride(ShortcutLabel("closeWindow"));
+    items.Append(close);
+    if (quit) {
+      auto item = Item(L"Quit Aven", quit, true);
+      item.KeyboardAcceleratorTextOverride(ShortcutLabel("quit"));
+      items.Append(item);
+    }
   }
 
   Grid bar_;
@@ -248,6 +365,7 @@ class BrowserTitleBar {
   StackPanel navigation_;
   Border center_;
   Grid address_group_;
+  ColumnDefinition address_column_;
   Button menu_button_;
   Image mark_;
   MenuFlyout menu_;

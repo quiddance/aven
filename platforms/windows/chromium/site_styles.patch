@@ -1,0 +1,59 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1721,5 +1721,6 @@
+     if (is_win) {
+       deps += [
++        "//aven_desktop:windows_site_style_mojom",
+         "//components/leveldb_proto",
+         "//components/zoom",
+       ]
+--- a/chrome/renderer/BUILD.gn
++++ b/chrome/renderer/BUILD.gn
+@@ -327,8 +327,13 @@
+   }
+ 
+   if (is_win) {
+-    deps += [ "//third_party/wtl" ]
+-    sources += [
++    deps += [
++      "//aven_desktop:windows_site_style_mojom",
++      "//third_party/wtl",
++    ]
++    sources += [
++      "//aven_desktop/site_style_renderer.cc",
++      "//aven_desktop/site_style_renderer.h",
+       "font_prewarmer.cc",
+       "font_prewarmer.h",
+       "render_frame_font_family_accessor.cc",
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -32,6 +32,9 @@
+ #include "base/values.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/site_style_renderer.h"
++#endif
+ #include "chrome/common/buildflags.h"
+ #include "chrome/common/channel_info.h"
+ #include "chrome/common/chrome_content_client.h"
+@@ -652,6 +655,9 @@
+ 
+ void ChromeContentRendererClient::RenderFrameCreated(
+     content::RenderFrame* render_frame) {
++#if BUILDFLAG(IS_WIN)
++  aven::InstallSiteStyleObserver(render_frame);
++#endif
+   ChromeRenderFrameObserver* render_frame_observer =
+       new ChromeRenderFrameObserver(render_frame, web_cache_impl_.get());
+   service_manager::BinderRegistry* registry = render_frame_observer->registry();
+@@ -1489,6 +1495,9 @@
+ 
+ void ChromeContentRendererClient::RunScriptsAtDocumentStart(
+     content::RenderFrame* render_frame) {
++#if BUILDFLAG(IS_WIN)
++  aven::ApplySiteStyleAtDocumentStart(render_frame);
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   extensions::ExtensionsRendererClient::Get()->RunScriptsAtDocumentStart(
+       render_frame);

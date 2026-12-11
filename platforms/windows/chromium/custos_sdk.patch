@@ -1,0 +1,11 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1745,6 +1745,8 @@
+       "platform_util_win.cc",
+       "process_singleton_win.cc",
+       "shell_integration_win.cc",
++      "//aven_desktop/custos_windows_client.cc",
++      "//aven_desktop/custos_windows_storage.cc",
+     ]
+ 
+     libs = [

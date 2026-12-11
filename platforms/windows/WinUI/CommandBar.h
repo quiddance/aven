@@ -2,17 +2,27 @@
 #define AVEN_WINDOWS_WINUI_COMMAND_BAR_H_
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
+#include <vector>
 
+#include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
+#include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Windows.System.h>
+#include <winrt/Windows.UI.Text.h>
 
 #include "../chromium/ui_bridge.h"
+#include "../../desktop/chromium/prepared_close.h"
+#include "../chromium/command_presentation_bridge.h"
 #include "CommandScrim.h"
+#include "SidebarIcons.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
@@ -34,6 +44,41 @@ class CommandBar {
 
     root_.Visibility(Visibility::Collapsed);
     root_.TabFocusNavigation(KeyboardNavigationMode::Cycle);
+    const auto pointer_lifetime = std::weak_ptr<int>(lifetime_);
+    const auto remember_mouse_position =
+        [this, pointer_lifetime](auto&&, const PointerRoutedEventArgs& args) {
+          if (pointer_lifetime.expired() ||
+              args.Pointer().PointerDeviceType() !=
+                  Microsoft::UI::Input::PointerDeviceType::Mouse)
+            return;
+          mouse_position_ = ReadMouseEventPosition(args);
+          opening_mouse_position_.reset();
+        };
+    // This observer runs after child handlers and only remembers coordinates,
+    // including movements consumed by the native text field.
+    root_.AddHandler(UIElement::PointerMovedEvent(),
+                     box_value(PointerEventHandler(remember_mouse_position)),
+                     true);
+    root_.AddHandler(
+        UIElement::PointerExitedEvent(),
+        box_value(PointerEventHandler(
+            [this, pointer_lifetime, remember_mouse_position](
+                auto&& sender, const PointerRoutedEventArgs& args) {
+              if (pointer_lifetime.expired() ||
+                  args.Pointer().PointerDeviceType() !=
+                      Microsoft::UI::Input::PointerDeviceType::Mouse)
+                return;
+              const auto point = ReadMouseEventPosition(args, root_);
+              if (!point)
+                return;
+              // Ignore child exits inside the root: recording them before the
+              // next row's move would consume a genuine incoming delta.
+              if (point->X < 0 || point->Y < 0 ||
+                  point->X >= root_.ActualWidth() ||
+                  point->Y >= root_.ActualHeight())
+                remember_mouse_position(sender, args);
+            })),
+        true);
     host_.Children().Append(root_);
     if (owner) {
       try {
@@ -54,10 +99,26 @@ class CommandBar {
       Dismiss();
     });
     root_.Children().Append(scrim_);
+    split_preview_layer_.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        split_preview_layer_, Automation::Peers::AccessibilityView::Raw);
+    split_preview_.Background(style.row_hover());
+    split_preview_.BorderBrush(style.divider());
+    split_preview_.BorderThickness({1, 1, 1, 1});
+    split_preview_.CornerRadius(Radius(10));
+    TextBlock split_label;
+    split_label.Text(L"Add a Tab");
+    split_label.Foreground(style.secondary());
+    split_label.HorizontalAlignment(HorizontalAlignment::Center);
+    split_label.VerticalAlignment(VerticalAlignment::Center);
+    split_preview_.Child(split_label);
+    split_preview_.Visibility(Visibility::Collapsed);
+    split_preview_layer_.Children().Append(split_preview_);
+    root_.Children().Append(split_preview_layer_);
     panel_.HorizontalAlignment(HorizontalAlignment::Center);
     panel_.VerticalAlignment(VerticalAlignment::Top);
     panel_.CornerRadius(Radius(appearance::kCommandBarCornerRadius));
-    panel_.BorderBrush(style.address());
+    panel_.BorderBrush(panel_border_);
     panel_.BorderThickness({0.5, 0.5, 0.5, 0.5});
     panel_.Shadow(ThemeShadow());
     panel_.Translation({0, 0, 28});
@@ -69,29 +130,48 @@ class CommandBar {
     panel_.Child(fields);
     Grid entry;
     entry.Height(appearance::kCommandBarInputHeight);
-    entry.Padding({16, 0, 10, 0});
+    entry.Padding({10, 0, 10, 0});
+    entry.ColumnSpacing(10);
     ColumnDefinition icon_column;
-    icon_column.Width({26, GridUnitType::Pixel});
+    icon_column.Width({0, GridUnitType::Auto});
     entry.ColumnDefinitions().Append(icon_column);
     entry.ColumnDefinitions().Append(ColumnDefinition());
-    auto search = Glyph(L"\uE721", 17);
-    search.Foreground(style.secondary());
-    search.HorizontalAlignment(HorizontalAlignment::Left);
-    entry.Children().Append(search);
+    search_ = Glyph(L"\uE721", 17);
+    search_.Foreground(style.secondary());
+    search_.Margin({6, 0, 0, 0});
+    search_.HorizontalAlignment(HorizontalAlignment::Left);
+    leading_.Children().Append(search_);
+    entry.Children().Append(leading_);
     input_.PlaceholderText(L"Search or Enter URL…");
     Name(input_, L"Search or Enter URL");
     input_.FontSize(19);
     input_.VerticalAlignment(VerticalAlignment::Center);
     input_.Padding({0, 8, 4, 8});
-    input_.CornerRadius(Radius(8));
+    input_.CornerRadius(Radius(0));
     input_.BorderThickness({0, 0, 0, 0});
     input_.Background(style.clear());
     input_.Foreground(style.primary());
+    input_.UseSystemFocusVisuals(false);
     for (const auto* resource : {L"TextControlBackgroundPointerOver",
                                  L"TextControlBackgroundFocused"}) {
       input_.Resources().Insert(box_value(resource), style.clear());
     }
+    for (const auto* resource :
+         {L"TextControlBorderBrush", L"TextControlBorderBrushPointerOver",
+          L"TextControlBorderBrushFocused", L"TextControlElevationBorderBrush",
+          L"TextControlElevationBorderFocusedBrush"}) {
+      input_.Resources().Insert(box_value(resource), style.clear());
+    }
+    for (const auto* resource : {L"TextControlPlaceholderForeground",
+                                 L"TextControlPlaceholderForegroundPointerOver",
+                                 L"TextControlPlaceholderForegroundFocused"}) {
+      input_.Resources().Insert(box_value(resource), style.secondary());
+    }
     input_.TextChanged([this](auto&&, auto&&) { Resolve(); });
+    input_.Loaded([field = make_weak(input_)](auto&&, auto&&) {
+      if (const auto input = field.get())
+        HideInputClearButton(input);
+    });
     input_.TextCompositionStarted(
         [this](auto&&, auto&&) { composing_ = true; });
     input_.TextCompositionEnded([this](auto&&, auto&&) { composing_ = false; });
@@ -152,21 +232,63 @@ class CommandBar {
       }
       args.Handled(true);
     });
-    Grid text_field;
-    ColumnDefinition provider_column;
-    provider_column.Width({0, GridUnitType::Auto});
-    text_field.ColumnDefinitions().Append(provider_column);
-    text_field.ColumnDefinitions().Append(ColumnDefinition());
+    provider_badge_.CornerRadius(Radius(8));
+    provider_badge_.Padding({10, 8, 10, 8});
+    provider_badge_.Background(provider_fill_);
+    provider_badge_.VerticalAlignment(VerticalAlignment::Center);
+    provider_badge_.Visibility(Visibility::Collapsed);
+    Grid provider_contents;
+    ColumnDefinition provider_icon_column;
+    provider_icon_column.Width({0, GridUnitType::Auto});
+    provider_contents.ColumnDefinitions().Append(provider_icon_column);
+    provider_contents.ColumnDefinitions().Append(ColumnDefinition());
+    ColumnDefinition provider_remove_column;
+    provider_remove_column.Width({0, GridUnitType::Auto});
+    provider_contents.ColumnDefinitions().Append(provider_remove_column);
+    provider_icon_slot_.Width(16);
+    provider_icon_slot_.Height(16);
+    provider_icon_slot_.Visibility(Visibility::Collapsed);
+    provider_contents.Children().Append(provider_icon_slot_);
     provider_.VerticalAlignment(VerticalAlignment::Center);
-    provider_.FontSize(12);
-    provider_.Margin({0, 0, 10, 0});
-    provider_.Foreground(style_.secondary());
-    provider_.Visibility(Visibility::Collapsed);
-    text_field.Children().Append(provider_);
+    provider_.FontSize(13);
+    provider_.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+    provider_.Foreground(provider_foreground_);
+    provider_.TextTrimming(TextTrimming::CharacterEllipsis);
+    Grid::SetColumn(provider_, 1);
+    provider_contents.Children().Append(provider_);
+    provider_remove_ = style.MakeButton(L"Remove provider", true);
+    provider_remove_.Width(24);
+    provider_remove_.Height(24);
+    provider_remove_.Margin({6, 0, 0, 0});
+    auto remove_mark = Glyph(L"\uE711", 9);
+    remove_mark.Foreground(provider_foreground_);
+    provider_remove_.Content(remove_mark);
+    Grid::SetColumn(provider_remove_, 2);
+    provider_remove_.Click([this](auto&&, auto&&) {
+      if (!presented_ || composing_)
+        return;
+      const auto lifetime = std::weak_ptr<int>(lifetime_);
+      const auto generation = presentation_generation_;
+      const auto binding = binding_generation_;
+      const auto query = input_.Text();
+      const auto start = input_.SelectionStart();
+      const auto length = input_.SelectionLength();
+      Resolve(0, true);
+      if (!lifetime.expired() && presentation_generation_ == generation &&
+          binding_generation_ == binding && presented_ && !composing_ &&
+          input_.Text() == query) {
+        input_.Focus(FocusState::Programmatic);
+        if (!lifetime.expired() && presentation_generation_ == generation &&
+            binding_generation_ == binding && presented_ &&
+            input_.Text() == query)
+          input_.Select(start, length);
+      }
+    });
+    provider_contents.Children().Append(provider_remove_);
+    provider_badge_.Child(provider_contents);
+    leading_.Children().Append(provider_badge_);
     Grid::SetColumn(input_, 1);
-    text_field.Children().Append(input_);
-    Grid::SetColumn(text_field, 1);
-    entry.Children().Append(text_field);
+    entry.Children().Append(input_);
     fields.Children().Append(entry);
 
     Border divider;
@@ -184,11 +306,25 @@ class CommandBar {
     hint_.VerticalAlignment(VerticalAlignment::Center);
     hint_.Foreground(style.secondary());
     results.Children().Append(hint_);
+    empty_ranked_hint_.FontSize(12);
+    empty_ranked_hint_.Height(appearance::kCommandBarRowHeight);
+    empty_ranked_hint_.Margin({14, 0, 14, 0});
+    empty_ranked_hint_.Foreground(style.secondary());
+    empty_ranked_hint_.VerticalAlignment(VerticalAlignment::Center);
+    history_hint_.Text(L"Browsing history is temporarily unavailable.");
+    history_hint_.FontSize(11);
+    history_hint_.Height(appearance::kCommandBarRowHeight);
+    history_hint_.Margin({8, 0, 8, 0});
+    history_hint_.Foreground(style.secondary());
+    history_hint_.VerticalAlignment(VerticalAlignment::Center);
 
     result_ = style.MakeButton(L"Open URL");
     result_.Height(appearance::kCommandBarRowHeight);
     result_.HorizontalAlignment(HorizontalAlignment::Stretch);
     result_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    result_.Padding({12, 0, 12, 0});
+    result_.CornerRadius(Radius(8));
+    ToolTipService::SetToolTip(result_, nullptr);
     result_.Background(style.result());
     result_.Click([this](auto&&, auto&&) { Submit(); });
     Grid row;
@@ -204,17 +340,20 @@ class CommandBar {
     result_glyph_ = Glyph(L"\uE774");
     result_glyph_.Foreground(style.secondary());
     result_glyph_.HorizontalAlignment(HorizontalAlignment::Left);
+    result_glyph_.VerticalAlignment(VerticalAlignment::Center);
     row.Children().Append(result_glyph_);
     query_.TextTrimming(TextTrimming::CharacterEllipsis);
     query_.FontSize(13);
+    query_.VerticalAlignment(VerticalAlignment::Center);
     Grid::SetColumn(query_, 1);
     row.Children().Append(query_);
     action_.FontSize(11);
+    action_.VerticalAlignment(VerticalAlignment::Center);
     action_.Margin({12, 0, 12, 0});
     action_.Foreground(style.secondary());
     Grid::SetColumn(action_, 2);
     row.Children().Append(action_);
-    auto enter = Glyph(L"\uE751", 11);
+    auto enter = Glyph(L"\uE751", 10);
     enter.Foreground(style.secondary());
     Grid::SetColumn(enter, 3);
     row.Children().Append(enter);
@@ -229,9 +368,44 @@ class CommandBar {
     fields.Children().Append(results);
   }
 
-  ~CommandBar() { Close(); }
+  ~CommandBar() {
+    lifetime_.reset();
+    Close();
+  }
+
+  bool SetApplicationQuit(PreparedCloseKey key, bool pending) {
+    if (!key || (quit_key_ && quit_key_ != key) || (pending && composing_))
+      return false;
+    if (pending) {
+      if (quit_key_)
+        return true;
+      quit_key_ = key;
+      quit_root_visibility_ = root_.Visibility();
+      quit_popup_visible_ = popup_ && popup_.IsOpen();
+      input_.IsReadOnly(true);
+      popup_opened_.revoke();
+      if (quit_popup_visible_)
+        popup_.IsOpen(false);
+      native_scrim_.Close();
+      root_.Visibility(Visibility::Collapsed);
+    } else if (quit_key_) {
+      quit_key_ = {};
+      input_.IsReadOnly(false);
+      root_.Visibility(quit_root_visibility_);
+      if (presented_ && quit_popup_visible_)
+        ShowPopup();
+      quit_popup_visible_ = false;
+    }
+    return true;
+  }
 
   void Close() {
+    ++presentation_generation_;
+    ++binding_generation_;
+    presentation_callbacks_ = {};
+    presentation_ticket_ = 0;
+    icons_.Clear();
+    controls_.clear();
     CancelPendingInlineFocus();
     popup_opened_.revoke();
     StopTransition();
@@ -246,6 +420,31 @@ class CommandBar {
 
   bool covers_page() const {
     return popup_ && popup_.IsOpen() && !popup_.IsConstrainedToRootBounds();
+  }
+
+  bool OwnsPopup(const UIElement& child) const {
+    return covers_page() && child == root_;
+  }
+
+  bool BindPresentation(const CommandPresentationCallbacks& callbacks) {
+    const bool empty =
+        !callbacks.query && !callbacks.hover && !callbacks.submit;
+    if (!empty && (!callbacks.query || !callbacks.hover || !callbacks.submit))
+      return false;
+    ++binding_generation_;
+    presentation_callbacks_ = callbacks;
+    presentation_ticket_ = 0;
+    icons_.Clear();
+    controls_.clear();
+    ranked_.Children().Clear();
+    provider_image_ = {};
+    provider_icon_slot_.Children().Clear();
+    provider_color_.reset();
+    provider_.Text(L"");
+    UpdateInputPlaceholder();
+    if (presented_)
+      Resolve();
+    return true;
   }
 
   void RepositionScrim() { native_scrim_.Place(); }
@@ -263,24 +462,57 @@ class CommandBar {
     }
   }
 
+  void PreviewSplit(double x, double y, double width, double height) {
+    const bool visible = adding_split_ && std::isfinite(x) &&
+                         std::isfinite(y) && std::isfinite(width) &&
+                         std::isfinite(height) && x >= 0 && y >= 0 &&
+                         width > 0 && height > 0;
+    split_preview_.Visibility(visible ? Visibility::Visible
+                                      : Visibility::Collapsed);
+    if (!visible)
+      return;
+    Canvas::SetLeft(split_preview_, x);
+    Canvas::SetTop(split_preview_, y);
+    split_preview_.Width(width);
+    split_preview_.Height(height);
+  }
+
   void SetAddingSplit(bool adding) {
     if (adding_split_ == adding)
       return;
     adding_split_ = adding;
-    const auto placeholder =
-        adding ? L"Add a Tab to Split View…" : L"Search or Enter URL…";
-    input_.PlaceholderText(placeholder);
-    Name(input_, adding ? L"Add a Tab to Split View" : L"Search or Enter URL");
+    if (!adding)
+      split_preview_.Visibility(Visibility::Collapsed);
+    UpdateInputPlaceholder();
   }
 
   void ApplyTheme(Windows::UI::Color surface) {
-    panel_.Background(Brush(surface));
+    const bool high_contrast =
+        Windows::UI::ViewManagement::AccessibilitySettings().HighContrast();
+    const auto primary = style_.primary().Color();
+    const bool dark = primary.R > surface.R;
+    root_.RequestedTheme(high_contrast ? ElementTheme::Default
+                         : dark        ? ElementTheme::Dark
+                                       : ElementTheme::Light);
+    // Use the native solid window palette for this independent panel.
+    panel_.Background(Brush(high_contrast ? surface
+                            : dark ? Windows::UI::Color{255, 32, 32, 32}
+                                   : Windows::UI::Color{255, 243, 243, 243}));
+    panel_border_.Color(Brush(primary, high_contrast ? 1 : 0.12).Color());
+    ApplyProviderColors();
+    input_.ApplyTemplate();
+    HideInputClearButton(input_);
   }
 
-  void Resize(double width, double height) {
+  void Resize(double width, double height, int scrim_top_inset = 0) {
+    native_scrim_.SetTopInset(scrim_top_inset);
     const bool resized = width != window_width_ || height != window_height_;
     window_width_ = width;
     panel_.Width(appearance::CommandBarWidth(width));
+    provider_badge_.MaxWidth(
+        std::max(0.0, panel_.Width() - 30 - input_.MinWidth()));
+    for (const auto& entry : controls_)
+      ConstrainRow(entry.second);
     window_height_ = height;
     if (resized)
       LayoutOverlay();
@@ -290,32 +522,91 @@ class CommandBar {
   void Open(const wchar_t* text,
             bool inline_overlay = false,
             HWND island_owner = nullptr) {
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    const auto generation = ++presentation_generation_;
+    const auto current = [&] {
+      return !lifetime.expired() && generation == presentation_generation_ &&
+             presented_;
+    };
+    mouse_position_.reset();
+    opening_mouse_position_ = ReadMousePosition();
     CancelPendingInlineFocus();
     const bool was_presented = presented_;
+    const bool was_transitioning = static_cast<bool>(transition_);
+    const bool was_hidden = root_.Visibility() == Visibility::Collapsed;
     StopTransition();
+    if (was_hidden) {
+      root_.Opacity(0);
+      offset_.Y(Windows::UI::ViewManagement::UISettings().AnimationsEnabled()
+                    ? -6
+                    : 0);
+    }
+    if (inline_overlay && popup_ && popup_.Child())
+      UseInlineOverlay(true);
     presented_ = true;
+    input_.ApplyTemplate();
+    HideInputClearButton(input_);
     input_.Text(text);
+    if (!current())
+      return;
     Resolve();
+    if (!current())
+      return;
     root_.Visibility(Visibility::Visible);
     const bool opening_island_popup =
         island_owner && !inline_overlay && popup_ && !popup_.IsOpen();
     if (opening_island_popup) {
       // The Island's popup TextBox cannot take focus until the popup is loaded.
-      popup_opened_ =
-          popup_.Opened(auto_revoke, [this, island_owner](auto&&, auto&&) {
-            if (!presented_ || !popup_.IsOpen() ||
-                GetForegroundWindow() != island_owner)
+      popup_opened_ = popup_.Opened(
+          auto_revoke, [this, island_owner, lifetime, generation,
+                        opening_popup = make_weak(popup_)](auto&&, auto&&) {
+            const auto current = [&] {
+              return !lifetime.expired() &&
+                     generation == presentation_generation_ && presented_ &&
+                     popup_ && popup_ == opening_popup.get() &&
+                     popup_.IsOpen() && input_.IsLoaded() &&
+                     GetForegroundWindow() == island_owner &&
+                     IsWindowVisible(island_owner) &&
+                     IsWindowEnabled(island_owner) && !IsIconic(island_owner) &&
+                     GetWindowThreadProcessId(island_owner, nullptr) ==
+                         GetCurrentThreadId() &&
+                     !GetCapture();
+            };
+            if (!current())
               return;
-            input_.UpdateLayout();
-            FocusInput();
+            try {
+              input_.UpdateLayout();
+              if (!current())
+                return;
+              const auto root = input_.XamlRoot();
+              const auto island = root ? root.ContentIsland() : nullptr;
+              if (!island)
+                return;
+              const auto focus =
+                  Microsoft::UI::Input::InputFocusController::GetForIsland(
+                      island);
+              // Logical TextBox focus does not enter a native XAML Island.
+              if (!focus || !current() || !focus.TrySetFocus() || !current() ||
+                  input_.XamlRoot() != root)
+                return;
+              FocusInput();
+            } catch (const hresult_error& error) {
+              OutputDebugStringW(error.message().c_str());
+            }
           });
     }
     if (!inline_overlay)
       ShowPopup();
+    if (!current())
+      return;
     root_.IsHitTestVisible(true);
     visibility_changed_(true, false);
+    if (!current())
+      return;
     if (inline_overlay) {
       input_.UpdateLayout();
+      if (!current())
+        return;
     }
     // The pinned child enters its own Island after this field is laid out.
     if (!(inline_overlay && island_owner) &&
@@ -323,7 +614,9 @@ class CommandBar {
         (!island_owner || GetForegroundWindow() == island_owner)) {
       FocusInput();
     }
-    if (!was_presented)
+    if (!current())
+      return;
+    if (!was_presented || was_transitioning)
       Animate(true);
   }
 
@@ -370,9 +663,10 @@ class CommandBar {
         });
   }
 
-  void Dismiss(bool animate = true) {
+  void Dismiss(bool animate = true, bool restore_focus = true) {
     if (!presented_)
       return;
+    ++presentation_generation_;
     CancelPendingInlineFocus();
     StopTransition();
     presented_ = false;
@@ -380,14 +674,98 @@ class CommandBar {
     callbacks_.action(callbacks_.context, Action::kEndCommandSession, 0);
     root_.IsHitTestVisible(covers_page());
     if (!covers_page())
-      visibility_changed_(false, true);
+      visibility_changed_(false, restore_focus);
     if (animate)
       Animate(false);
     else
-      HideOverlay();
+      HideOverlay(restore_focus);
   }
 
  private:
+  static void HideInputClearButton(const DependencyObject& parent) {
+    for (int32_t index = 0; index < VisualTreeHelper::GetChildrenCount(parent);
+         ++index) {
+      const auto child = VisualTreeHelper::GetChild(parent, index);
+      const auto button = child.try_as<Button>();
+      if (button && button.Name() == L"DeleteButton") {
+        button.MinWidth(0);
+        button.MaxWidth(0);
+        button.Width(0);
+        button.Margin({0, 0, 0, 0});
+        button.Padding({0, 0, 0, 0});
+        button.Visibility(Visibility::Collapsed);
+        button.IsHitTestVisible(false);
+        button.IsTabStop(false);
+      } else {
+        HideInputClearButton(child);
+      }
+    }
+  }
+
+  struct RowData {
+    std::string id, icon_id;
+    CommandPresentationKind kind;
+    hstring title, detail, action, custom;
+    bool selected = false;
+    bool enabled = false;
+    uintptr_t icon_token = 0;
+    uint64_t icon_ticket = 0;
+    bool has_image = false;
+  };
+
+  struct RowControl {
+    std::string id;
+    size_t index = 0;
+    uint64_t generation = 0, binding = 0, ticket = 0;
+    hstring query;
+    bool selected = false;
+    Button button{nullptr};
+    Grid row, icon_slot;
+    TextBlock title, detail, action;
+    FontIcon enter{nullptr}, glyph{nullptr};
+    ColumnDefinition return_column;
+    SidebarIcons::Visual image;
+  };
+
+  void ApplyProviderColors() {
+    const bool high_contrast =
+        Windows::UI::ViewManagement::AccessibilitySettings().HighContrast();
+    const auto primary = style_.primary().Color();
+    provider_fill_.Color(Brush(primary, high_contrast ? 0.35 : 0.1).Color());
+    provider_foreground_.Color(primary);
+    if (!provider_color_ || high_contrast)
+      return;
+    provider_fill_.Color(*provider_color_);
+    const auto linear = [](uint8_t byte) {
+      const double value = byte / 255.0;
+      return value <= 0.04045 ? value / 12.92
+                              : std::pow((value + 0.055) / 1.055, 2.4);
+    };
+    const auto color = *provider_color_;
+    const double luminance = 0.2126 * linear(color.R) +
+                             0.7152 * linear(color.G) +
+                             0.0722 * linear(color.B);
+    provider_foreground_.Color(luminance > 0.179
+                                   ? Windows::UI::Color{255, 0, 0, 0}
+                                   : Windows::UI::Color{255, 255, 255, 255});
+  }
+
+  void UpdateInputPlaceholder() {
+    const auto provider = provider_.Text();
+    const auto placeholder =
+        provider.empty() ? hstring(adding_split_ ? L"Add a Tab to Split View…"
+                                                 : L"Search or Enter URL…")
+                         : hstring(L"Search " + std::wstring(provider) + L"…");
+    input_.PlaceholderText(placeholder);
+    Name(input_, provider.empty()
+                     ? hstring(adding_split_ ? L"Add a Tab to Split View"
+                                             : L"Search or Enter URL")
+                     : placeholder);
+    hint_.Text(provider.empty() ? hstring(L"Enter a web address or search.")
+                                : hstring(L"Enter a search for " +
+                                          std::wstring(provider) + L"."));
+  }
+
   void CancelPendingInlineFocus() {
     inline_focus_ticket_.reset();
     inline_loaded_.revoke();
@@ -399,6 +777,8 @@ class CommandBar {
   }
 
   void ShowPopup() {
+    if (quit_key_)
+      return;
     if (!popup_ || popup_.IsOpen() || !host_.XamlRoot())
       return;
     try {
@@ -407,7 +787,7 @@ class CommandBar {
         popup_.XamlRoot(host_.XamlRoot());
         popup_.Child(root_);
       }
-      native_scrim_.Open();
+      native_scrim_.Open(true, root_.Opacity());
       LayoutOverlay();
       popup_.IsOpen(true);
       if (popup_.IsConstrainedToRootBounds())
@@ -417,13 +797,14 @@ class CommandBar {
     }
   }
 
-  void UseInlineOverlay() {
+  void UseInlineOverlay(bool retain_popup = false) {
     popup_opened_.revoke();
     native_scrim_.Close();
     if (popup_.IsOpen())
       popup_.IsOpen(false);
     popup_.Child(nullptr);
-    popup_ = nullptr;
+    if (!retain_popup)
+      popup_ = nullptr;
     root_.ClearValue(FrameworkElement::WidthProperty());
     root_.ClearValue(FrameworkElement::HeightProperty());
     if (host_.Children().Size() == 0)
@@ -432,6 +813,9 @@ class CommandBar {
   }
 
   void HideOverlay(bool restore_focus = true) {
+    if (quit_key_)
+      return;
+    StopTransition();
     popup_opened_.revoke();
     const bool was_popup = covers_page();
     root_.Visibility(Visibility::Collapsed);
@@ -469,25 +853,70 @@ class CommandBar {
   }
 
   void Resolve(int move = 0, bool clear_provider = false) {
-    if (!result_)
+    if (!result_ || !lifetime_)
       return;
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    const auto generation = presentation_generation_;
+    if (presentation_callbacks_.query) {
+      if (presented_) {
+        const auto text = input_.Text();
+        struct Projection {
+          CommandBar* bar;
+          std::weak_ptr<int> lifetime;
+          uint64_t generation, binding;
+          hstring text;
+        } projection{this, lifetime, generation, binding_generation_, text};
+        presentation_callbacks_.query(
+            presentation_callbacks_.context, text.c_str(), move, clear_provider,
+            &projection,
+            [](void* context, const CommandPresentation& presentation) {
+              auto& current = *static_cast<Projection*>(context);
+              if (current.lifetime.expired())
+                return;
+              auto* bar = current.bar;
+              if (bar->presentation_generation_ == current.generation &&
+                  bar->binding_generation_ == current.binding &&
+                  bar->presented_ && bar->input_.Text() == current.text)
+                bar->ShowPresentation(presentation, current.text);
+            });
+      }
+      return;
+    }
     if (callbacks_.command_results) {
       if (presented_) {
         const auto text = input_.Text();
+        struct Projection {
+          CommandBar* bar;
+          std::weak_ptr<int> lifetime;
+          uint64_t generation, binding;
+          hstring text;
+        } projection{this, lifetime, presentation_generation_,
+                     binding_generation_, text};
         callbacks_.command_results(
-            callbacks_.context, text.c_str(), move, clear_provider, this,
+            callbacks_.context, text.c_str(), move, clear_provider, &projection,
             [](void* context, const CommandRowDisplay* rows, size_t count,
                const wchar_t* provider) {
-              static_cast<CommandBar*>(context)->ShowRanked(rows, count,
-                                                            provider);
+              auto& current = *static_cast<Projection*>(context);
+              if (current.lifetime.expired())
+                return;
+              auto* bar = current.bar;
+              if (bar->presentation_generation_ == current.generation &&
+                  bar->binding_generation_ == current.binding &&
+                  bar->presented_ && bar->input_.Text() == current.text) {
+                bar->ShowRanked(rows, count, provider, current.text);
+              }
             });
       }
       return;
     }
     bool valid = false;
     const auto text = input_.Text();
-    const hstring label(
-        callbacks_.resolve(callbacks_.context, text.c_str(), &valid));
+    const auto* raw_label =
+        callbacks_.resolve(callbacks_.context, text.c_str(), &valid);
+    if (lifetime.expired() || presentation_generation_ != generation ||
+        input_.Text() != text)
+      return;
+    const hstring label(raw_label);
     const bool blank = std::wstring_view(text).find_first_not_of(L" \r\n\t") ==
                        std::wstring_view::npos;
     const hstring action(blank   ? L""
@@ -504,115 +933,446 @@ class CommandBar {
     Name(result_, action);
   }
 
-  bool Submit(std::optional<size_t> index = {}, bool provider_only = false) {
-    if (!presented_)
+  bool Submit(std::optional<size_t> index = {},
+              bool provider_only = false,
+              std::optional<hstring> shown_query = {},
+              std::optional<uint64_t> shown_ticket = {}) {
+    if (!presented_ || composing_ || !lifetime_)
       return false;
-    if (callbacks_.command_submit) {
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    const auto generation = presentation_generation_;
+    const auto text = input_.Text();
+    const auto binding = binding_generation_;
+    const auto current = [this, lifetime, generation,
+                          binding](const hstring& query) {
+      return !lifetime.expired() && presentation_generation_ == generation &&
+             binding_generation_ == binding && presented_ && !composing_ &&
+             input_.Text() == query;
+    };
+    // Resolve keyboard text while keeping pointer indices on their shown query.
+    if (!index || !shown_query || *shown_query != text) {
+      Resolve();
+      if (!current(text) || index)
+        return false;
+    }
+    if (presentation_callbacks_.submit || callbacks_.command_submit) {
+      if (presentation_callbacks_.submit &&
+          (!presentation_ticket_ ||
+           (index && (!shown_ticket || *shown_ticket != presentation_ticket_))))
+        return false;
       const auto result =
-          callbacks_.command_submit(callbacks_.context, index.value_or(0),
-                                    index.has_value(), provider_only);
+          presentation_callbacks_.submit
+              ? presentation_callbacks_.submit(
+                    presentation_callbacks_.context, presentation_ticket_,
+                    index.value_or(0), index.has_value(), provider_only)
+              : callbacks_.command_submit(callbacks_.context, index.value_or(0),
+                                          index.has_value(), provider_only);
+      if (!current(text))
+        return false;
       if (result == CommandResult::kDismiss) {
         Dismiss();
         return true;
       }
       if (result == CommandResult::kProvider) {
-        input_.Text(L"");
+        const hstring blank;
+        input_.Text(blank);
+        if (!current(blank))
+          return false;
         input_.Focus(FocusState::Programmatic);
+        if (!current(blank))
+          return false;
         Resolve();
-        return true;
+        return !lifetime.expired() && presentation_generation_ == generation &&
+               presented_;
       }
       Resolve();
-      return !provider_only;
+      return !lifetime.expired() && presentation_generation_ == generation &&
+             !provider_only;
     }
     if (provider_only || !result_.IsEnabled())
       return false;
+    const auto submit = callbacks_.submit;
+    void* const context = callbacks_.context;
     Dismiss();
-    callbacks_.submit(callbacks_.context);
+    if (lifetime.expired() || presented_ ||
+        presentation_generation_ != generation + 1 || input_.Text() != text) {
+      return false;
+    }
+    submit(context);
     return true;
+  }
+
+  static std::optional<POINT> ReadMousePosition() {
+    POINT point{};
+    return GetCursorPos(&point) ? std::optional(point) : std::nullopt;
+  }
+
+  std::optional<Windows::Foundation::Point> ReadMouseEventPosition(
+      const Microsoft::UI::Xaml::Input::PointerRoutedEventArgs& args,
+      const UIElement& relative = nullptr) const {
+    if (!presented_ || !root_.IsLoaded())
+      return std::nullopt;
+    try {
+      return args.GetCurrentPoint(relative).Position();
+    } catch (const hresult_error&) {
+      return std::nullopt;
+    }
+  }
+
+  bool MousePositionChanged(
+      const Microsoft::UI::Xaml::Input::PointerRoutedEventArgs& args) {
+    const auto previous = mouse_position_;
+    mouse_position_ = ReadMouseEventPosition(args);
+    if (!mouse_position_) {
+      opening_mouse_position_.reset();
+      return false;
+    }
+    if (previous)
+      return previous->X != mouse_position_->X ||
+             previous->Y != mouse_position_->Y;
+    // Only the first event needs an opening-screen comparison. From then on,
+    // compare THIS event's window point so queued A→B still selects B even if
+    // the live cursor has already reached B while handling A.
+    const auto opening = opening_mouse_position_;
+    opening_mouse_position_.reset();
+    const auto current = ReadMousePosition();
+    return opening && current &&
+           (opening->x != current->x || opening->y != current->y);
+  }
+
+  bool CurrentRow(const std::shared_ptr<RowControl>& row) const {
+    const auto found = controls_.find(row->id);
+    return presented_ && !composing_ && !rendering_ &&
+           row->generation == presentation_generation_ &&
+           row->binding == binding_generation_ && row->query == input_.Text() &&
+           found != controls_.end() && found->second == row &&
+           (!presentation_callbacks_.query ||
+            row->ticket == presentation_ticket_);
+  }
+
+  std::shared_ptr<RowControl> MakeRow(const std::string& id) {
+    auto control = std::make_shared<RowControl>();
+    control->id = id;
+    control->button = style_.MakeButton(L"");
+    control->button.Height(appearance::kCommandBarRowHeight);
+    control->button.Padding({12, 0, 12, 0});
+    control->button.CornerRadius(Radius(8));
+    control->button.FontWeight(Windows::UI::Text::FontWeights::Normal());
+    control->button.HorizontalAlignment(HorizontalAlignment::Stretch);
+    control->button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    ToolTipService::SetToolTip(control->button, nullptr);
+    control->button.Resources().Insert(
+        box_value(L"ButtonBackgroundPointerOver"), style_.result());
+    control->button.Resources().Insert(box_value(L"ButtonBackgroundPressed"),
+                                       style_.result());
+    ColumnDefinition leading;
+    leading.Width({32, GridUnitType::Pixel});
+    control->row.ColumnDefinitions().Append(leading);
+    control->row.ColumnDefinitions().Append(ColumnDefinition());
+    ColumnDefinition action_column;
+    action_column.Width({0, GridUnitType::Auto});
+    control->row.ColumnDefinitions().Append(action_column);
+    control->row.ColumnDefinitions().Append(control->return_column);
+    control->icon_slot.Width(20);
+    control->icon_slot.Height(20);
+    control->icon_slot.HorizontalAlignment(HorizontalAlignment::Left);
+    control->icon_slot.VerticalAlignment(VerticalAlignment::Center);
+    control->row.Children().Append(control->icon_slot);
+    control->glyph = Glyph(L"\uE774", 14);
+    control->glyph.Foreground(style_.secondary());
+    control->glyph.HorizontalAlignment(HorizontalAlignment::Center);
+    control->glyph.VerticalAlignment(VerticalAlignment::Center);
+    control->glyph.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        control->glyph, Automation::Peers::AccessibilityView::Raw);
+    StackPanel text;
+    text.Spacing(2);
+    text.VerticalAlignment(VerticalAlignment::Center);
+    control->title.FontSize(13);
+    control->title.TextTrimming(TextTrimming::CharacterEllipsis);
+    control->detail.FontSize(11);
+    control->detail.Foreground(style_.secondary());
+    control->detail.TextTrimming(TextTrimming::CharacterEllipsis);
+    text.Children().Append(control->title);
+    text.Children().Append(control->detail);
+    Grid::SetColumn(text, 1);
+    control->row.Children().Append(text);
+    control->action.FontSize(11);
+    control->action.TextTrimming(TextTrimming::CharacterEllipsis);
+    control->action.Foreground(style_.secondary());
+    control->action.Margin({28, 0, 0, 0});
+    control->action.VerticalAlignment(VerticalAlignment::Center);
+    Grid::SetColumn(control->action, 2);
+    control->row.Children().Append(control->action);
+    control->enter = Glyph(L"\uE751", 10);
+    control->enter.Foreground(style_.secondary());
+    control->enter.HorizontalAlignment(HorizontalAlignment::Right);
+    control->enter.VerticalAlignment(VerticalAlignment::Center);
+    control->enter.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        control->enter, Automation::Peers::AccessibilityView::Raw);
+    Grid::SetColumn(control->enter, 3);
+    control->row.Children().Append(control->enter);
+    control->button.Content(control->row);
+    const auto weak = std::weak_ptr<RowControl>(control);
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    control->button.Click([this, weak, lifetime](auto&&, auto&&) {
+      if (lifetime.expired())
+        return;
+      if (const auto current = weak.lock(); current && CurrentRow(current))
+        Submit(current->index, false, current->query, current->ticket);
+    });
+    const auto hover = [this, weak, lifetime](auto&&, auto&&) {
+      if (lifetime.expired())
+        return;
+      const auto current = weak.lock();
+      if (!current || current->selected || !CurrentRow(current) ||
+          !presentation_callbacks_.hover || !current->button.IsEnabled())
+        return;
+      const auto generation = current->generation;
+      const auto binding = current->binding;
+      const auto ticket = current->ticket;
+      const auto query = current->query;
+      const bool changed = presentation_callbacks_.hover(
+          presentation_callbacks_.context, ticket, current->index);
+      if (!lifetime.expired() && changed && presented_ && !composing_ &&
+          presentation_generation_ == generation &&
+          binding_generation_ == binding && presentation_ticket_ == ticket &&
+          input_.Text() == query)
+        Resolve();
+    };
+    // Preserve keyboard/default selection on repeated event positions. Use
+    // event coordinates, not the live cursor, which can run ahead of the queue.
+    control->button.PointerMoved(
+        [this, hover, lifetime](
+            auto&& sender,
+            const Microsoft::UI::Xaml::Input::PointerRoutedEventArgs& args) {
+          if (lifetime.expired())
+            return;
+          const auto pointer = args.Pointer();
+          if (!pointer.IsInContact() &&
+              (pointer.PointerDeviceType() !=
+                   Microsoft::UI::Input::PointerDeviceType::Mouse ||
+               MousePositionChanged(args)))
+            hover(sender, args);
+        });
+    return control;
+  }
+
+  void RenderRows(const std::vector<RowData>& rows,
+                  const hstring& query,
+                  bool history_unavailable) {
+    rendering_ = true;
+    struct Rendering {
+      bool& value;
+      ~Rendering() { value = false; }
+    } rendering{rendering_};
+    hint_.Visibility(rows.empty() && !history_unavailable
+                         ? Visibility::Visible
+                         : Visibility::Collapsed);
+    result_.Visibility(Visibility::Collapsed);
+    ranked_scroll_.Visibility(rows.empty() && !history_unavailable
+                                  ? Visibility::Collapsed
+                                  : Visibility::Visible);
+    row_count_ = std::max<size_t>(1, rows.size()) + history_unavailable;
+    ResizeResults();
+    std::map<std::string, std::shared_ptr<RowControl>> next;
+    std::vector<UIElement> children;
+    std::shared_ptr<RowControl> selected;
+    std::optional<size_t> selected_index;
+    for (size_t index = 0; index < rows.size(); ++index) {
+      const auto& row = rows[index];
+      const auto found = controls_.find(row.id);
+      auto control = found == controls_.end() ? MakeRow(row.id) : found->second;
+      control->index = index;
+      control->generation = presentation_generation_;
+      control->binding = binding_generation_;
+      control->ticket = presentation_ticket_;
+      control->query = query;
+      control->selected = row.selected;
+      const bool details = row.kind == CommandPresentationKind::kHistory ||
+                           row.kind == CommandPresentationKind::kClosedTab;
+      const auto detail = details ? row.detail : hstring();
+      const auto label =
+          row.kind == CommandPresentationKind::kNavigation
+              ? row.action
+              : hstring(std::wstring(row.title) +
+                        (detail.empty() ? L"" : L", " + std::wstring(detail)) +
+                        L", " + std::wstring(row.action));
+      Name(control->button, label);
+      Automation::AutomationProperties::SetHelpText(control->button, row.title);
+      Automation::AutomationProperties::SetItemStatus(
+          control->button, row.selected ? L"Selected" : L"");
+      control->button.IsEnabled(row.enabled);
+      control->button.Background(row.selected ? style_.result()
+                                              : style_.clear());
+      control->title.Text(row.title);
+      control->detail.Text(detail);
+      control->detail.Visibility(detail.empty() ? Visibility::Collapsed
+                                                : Visibility::Visible);
+      control->action.Text(row.action);
+      control->enter.Visibility(row.selected ? Visibility::Visible
+                                             : Visibility::Collapsed);
+      control->return_column.Width(
+          {row.selected ? 22.0 : 0.0, GridUnitType::Pixel});
+      ConstrainRow(control);
+      const bool search =
+          row.kind == CommandPresentationKind::kProvider ||
+          row.kind == CommandPresentationKind::kSuggestion ||
+          (row.kind == CommandPresentationKind::kNavigation &&
+           std::wstring_view(row.action).starts_with(L"Search "));
+      const bool invalid_address =
+          row.kind == CommandPresentationKind::kNavigation &&
+          row.action == L"Cannot Open Address";
+      if (invalid_address || row.icon_id.empty() || (search && !row.has_image)) {
+        control->glyph.Glyph(invalid_address ? L"\uE783"
+                             : search       ? L"\uE721"
+                                            : L"\uE774");
+        ReconcileSidebarChildren(control->icon_slot, {control->glyph});
+      } else {
+        const auto icon = icons_.Refresh(
+            control->image, row.icon_id, row.icon_token, row.icon_ticket,
+            std::wstring(row.custom), 16, style_.secondary());
+        icon.HorizontalAlignment(HorizontalAlignment::Center);
+        icon.VerticalAlignment(VerticalAlignment::Center);
+        if (search && icon.Children().Size()) {
+          if (const auto fallback = icon.Children().GetAt(0).try_as<FontIcon>())
+            fallback.Glyph(L"\uE721");
+        }
+        ReconcileSidebarChildren(control->icon_slot, {icon});
+      }
+      next.emplace(row.id, control);
+      children.push_back(control->button);
+      if (row.selected) {
+        selected = control;
+        selected_index = index;
+      }
+    }
+    if (rows.empty() && history_unavailable) {
+      empty_ranked_hint_.Text(hint_.Text());
+      children.push_back(empty_ranked_hint_);
+    }
+    if (history_unavailable)
+      children.push_back(history_hint_);
+    ReconcileSidebarChildren(ranked_, children);
+    controls_ = std::move(next);
+    if (selected &&
+        (selected_index != selected_index_ || rendered_query_ != query)) {
+      BringIntoViewOptions options;
+      options.AnimationDesired(false);
+      selected->button.StartBringIntoView(options);
+    }
+    selected_index_ = selected_index;
+    rendered_query_ = query;
+  }
+
+  void ShowPresentation(const CommandPresentation& presentation,
+                        const hstring& query) {
+    if (!presentation.ticket || (presentation.count && !presentation.rows))
+      return;
+    std::vector<RowData> rows;
+    std::vector<SidebarFaviconDisplay> images;
+    std::map<std::string, bool> identities;
+    bool has_selection = false;
+    for (size_t index = 0; index < presentation.count; ++index) {
+      const auto& row = presentation.rows[index];
+      if (!row.id || !*row.id || !row.title || !row.detail || !row.action ||
+          !row.icon.id || !*row.icon.id ||
+          std::string_view(row.icon.id) != row.id ||
+          static_cast<unsigned>(row.kind) >
+              static_cast<unsigned>(CommandPresentationKind::kSuggestion) ||
+          (row.selected && std::exchange(has_selection, true)) ||
+          !identities.emplace(row.id, true).second)
+        return;
+      rows.push_back(
+          {row.id, row.icon.id, row.kind, row.title, row.detail, row.action,
+           row.icon.custom_icon ? row.icon.custom_icon : L"", row.selected,
+           row.enabled, row.icon.tab_token, row.icon.ticket,
+           row.icon.live_size || row.icon.saved_size});
+      images.push_back(row.icon);
+    }
+    const auto* provider = presentation.provider;
+    if (provider) {
+      if (!provider->id || !*provider->id || !provider->name ||
+          !provider->icon.id || !*provider->icon.id)
+        return;
+      images.push_back(provider->icon);
+    }
+    if (!icons_.Replace(images, [&](const auto& icon) {
+          return icon.ticket == presentation.ticket;
+        }))
+      return;
+    presentation_ticket_ = presentation.ticket;
+    provider_.Text(provider ? provider->name : L"");
+    provider_color_.reset();
+    const bool provider_image =
+        provider && (provider->icon.live_size || provider->icon.saved_size);
+    provider_icon_slot_.Visibility(provider_image ? Visibility::Visible
+                                                  : Visibility::Collapsed);
+    provider_.Margin({provider_image ? 6.0 : 0.0, 0, 0, 0});
+    if (provider_image) {
+      const auto& icon = provider->icon;
+      const auto image = icons_.Refresh(
+          provider_image_, icon.id, icon.tab_token, icon.ticket,
+          icon.custom_icon ? icon.custom_icon : L"", 16, provider_foreground_);
+      ReconcileSidebarChildren(provider_icon_slot_, {image});
+      if (provider->has_color)
+        provider_color_ = Windows::UI::Color{255, provider->red,
+                                             provider->green, provider->blue};
+    } else {
+      provider_icon_slot_.Children().Clear();
+      provider_image_ = {};
+    }
+    ApplyProviderColors();
+    UpdateProviderHeader();
+    RenderRows(rows, query, presentation.history_unavailable);
+  }
+
+  void UpdateProviderHeader() {
+    const auto provider = provider_.Text();
+    provider_badge_.Visibility(provider.empty() ? Visibility::Collapsed
+                                                : Visibility::Visible);
+    search_.Visibility(provider.empty() ? Visibility::Visible
+                                        : Visibility::Collapsed);
+    Name(provider_remove_,
+         hstring(L"Stop searching with " + std::wstring(provider)));
+    UpdateInputPlaceholder();
+  }
+
+  void ConstrainRow(const std::shared_ptr<RowControl>& control) {
+    const double reserve =
+        32 + 28 + control->title.FontSize() + (control->selected ? 22 : 0);
+    control->action.MaxWidth(std::max(
+        0.0, panel_.Width() - 2 * (appearance::kCommandBarResultsPadding + 12) -
+                 reserve));
   }
 
   void ShowRanked(const CommandRowDisplay* rows,
                   size_t count,
-                  const wchar_t* provider) {
-    provider_.Text(provider);
-    provider_.Visibility(*provider ? Visibility::Visible
-                                   : Visibility::Collapsed);
-    hint_.Visibility(count ? Visibility::Collapsed : Visibility::Visible);
-    result_.Visibility(Visibility::Collapsed);
-    ranked_scroll_.Visibility(count ? Visibility::Visible
-                                    : Visibility::Collapsed);
-    row_count_ = count;
-    ResizeResults();
-    ranked_.Children().Clear();
+                  const wchar_t* provider,
+                  const hstring& query) {
+    if (rendered_query_ != query)
+      controls_.clear();
+    std::vector<RowData> copied;
     for (size_t index = 0; index < count; ++index) {
-      const auto& result = rows[index];
-      const hstring action(result.action);
-      const hstring title(result.title);
-      const auto label =
-          result.kind == CommandRowKind::kNavigation
-              ? action
-              : hstring(std::wstring(title) + L", " + std::wstring(action));
-      auto button = style_.MakeButton(label);
-      button.Height(appearance::kCommandBarRowHeight);
-      button.HorizontalAlignment(HorizontalAlignment::Stretch);
-      button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
-      button.Background(result.selected ? style_.result() : style_.clear());
-      button.IsEnabled(result.enabled);
-      Automation::AutomationProperties::SetItemStatus(
-          button, result.selected ? L"Selected" : L"");
-      Grid row;
-      ColumnDefinition leading;
-      leading.Width({32, GridUnitType::Pixel});
-      row.ColumnDefinitions().Append(leading);
-      row.ColumnDefinitions().Append(ColumnDefinition());
-      ColumnDefinition trailing;
-      trailing.Width({0, GridUnitType::Auto});
-      row.ColumnDefinitions().Append(trailing);
-      const wchar_t* glyph = L"\uE774";
-      if (result.kind == CommandRowKind::kProvider ||
-          (result.kind == CommandRowKind::kNavigation &&
-           action != L"Open URL" && result.enabled))
-        glyph = L"\uE721";
-      else if (result.kind == CommandRowKind::kOpenTab)
-        glyph = L"\uE8A7";
-      else if (result.kind == CommandRowKind::kClosedTab ||
-               result.kind == CommandRowKind::kHistory)
-        glyph = L"\uE81C";
-      auto icon = Glyph(glyph, 14);
-      icon.Foreground(style_.secondary());
-      icon.HorizontalAlignment(HorizontalAlignment::Left);
-      row.Children().Append(icon);
-      StackPanel text;
-      text.VerticalAlignment(VerticalAlignment::Center);
-      TextBlock heading;
-      heading.Text(title);
-      heading.FontSize(13);
-      heading.TextTrimming(TextTrimming::CharacterEllipsis);
-      text.Children().Append(heading);
-      if (*result.detail) {
-        TextBlock detail;
-        detail.Text(result.detail);
-        detail.FontSize(11);
-        detail.TextTrimming(TextTrimming::CharacterEllipsis);
-        detail.Foreground(style_.secondary());
-        text.Children().Append(detail);
-      }
-      Grid::SetColumn(text, 1);
-      row.Children().Append(text);
-      TextBlock trailing_label;
-      trailing_label.Text(action);
-      trailing_label.FontSize(11);
-      trailing_label.Margin({12, 0, 8, 0});
-      trailing_label.VerticalAlignment(VerticalAlignment::Center);
-      trailing_label.Foreground(style_.secondary());
-      Grid::SetColumn(trailing_label, 2);
-      row.Children().Append(trailing_label);
-      button.Content(row);
-      button.Click([this, index](auto&&, auto&&) { Submit(index); });
-      ranked_.Children().Append(button);
-      if (result.selected)
-        button.StartBringIntoView();
+      const auto& row = rows[index];
+      copied.push_back({"legacy:" + std::to_string(index),
+                        {},
+                        static_cast<CommandPresentationKind>(row.kind),
+                        row.title,
+                        row.detail,
+                        row.action,
+                        {},
+                        row.selected,
+                        row.enabled});
     }
+    provider_.Text(provider);
+    provider_color_.reset();
+    provider_icon_slot_.Visibility(Visibility::Collapsed);
+    provider_.Margin({0, 0, 0, 0});
+    ApplyProviderColors();
+    UpdateProviderHeader();
+    RenderRows(copied, query, false);
   }
 
   void ResizeResults() {
@@ -622,63 +1382,108 @@ class CommandBar {
   }
 
   void StopTransition() {
+    // Freeze effective values before Stop removes animation precedence.
+    const double opacity =
+        unbox_value<double>(root_.GetValue(UIElement::OpacityProperty()));
+    const double y =
+        unbox_value<double>(offset_.GetValue(TranslateTransform::YProperty()));
+    ++transition_generation_;
+    transition_rendering_.revoke();
     if (transition_) {
       transition_.Completed(completed_);
       transition_.Stop();
       transition_ = nullptr;
     }
-    root_.Opacity(1);
-    offset_.Y(0);
+    root_.Opacity(opacity);
+    offset_.Y(y);
+    native_scrim_.SetOpacity(opacity);
   }
 
   void Animate(bool showing) {
     using namespace Microsoft::UI::Xaml::Media::Animation;
     using Windows::UI::ViewManagement::UISettings;
-    if (!showing && !UISettings().AnimationsEnabled()) {
-      HideOverlay();
-      return;
-    }
+    const auto lifetime = std::weak_ptr<int>(lifetime_);
+    const auto generation = ++transition_generation_;
     transition_ = Storyboard();
     const auto duration = std::chrono::milliseconds(
         showing ? appearance::kCommandBarOpenMilliseconds
                 : appearance::kCommandBarCloseMilliseconds);
     auto append = [&](const DependencyObject& target, const wchar_t* property,
                       double from, double to) {
-      DoubleAnimation animation;
-      animation.From(
-          box_value(from).as<Windows::Foundation::IReference<double>>());
-      animation.To(box_value(to).as<Windows::Foundation::IReference<double>>());
-      animation.Duration({duration, DurationType::TimeSpan});
-      CubicEase ease;
-      ease.EasingMode(EasingMode::EaseOut);
-      animation.EasingFunction(ease);
+      DoubleAnimationUsingKeyFrames animation;
+      LinearDoubleKeyFrame start;
+      start.Value(from);
+      start.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(0)));
+      SplineDoubleKeyFrame end;
+      end.Value(to);
+      end.KeyTime(KeyTimeHelper::FromTimeSpan(duration));
+      KeySpline curve;
+      curve.ControlPoint1({0.22, 1});
+      curve.ControlPoint2({0.36, 1});
+      end.KeySpline(curve);
+      animation.KeyFrames().Append(start);
+      animation.KeyFrames().Append(end);
       Storyboard::SetTarget(animation, target);
       Storyboard::SetTargetProperty(animation, property);
       transition_.Children().Append(animation);
     };
-    append(root_, L"Opacity", showing ? 0 : 1, showing ? 1 : 0);
-    if (showing && UISettings().AnimationsEnabled())
-      append(offset_, L"Y", -6, 0);
-    completed_ = transition_.Completed([this, showing](auto&&, auto&&) {
-      if (!showing)
-        HideOverlay();
-    });
+    append(root_, L"Opacity", root_.Opacity(), showing ? 1 : 0);
+    if (!UISettings().AnimationsEnabled())
+      offset_.Y(0);
+    else if (showing)
+      append(offset_, L"Y", offset_.Y(), 0);
+    completed_ = transition_.Completed(
+        [this, lifetime, generation, showing](auto&&, auto&&) {
+          if (lifetime.expired() || generation != transition_generation_)
+            return;
+          if (showing)
+            StopTransition();
+          else
+            HideOverlay();
+        });
+    transition_rendering_ = CompositionTarget::Rendering(
+        auto_revoke, [this, lifetime, generation](auto&&, auto&&) {
+          if (lifetime.expired() || generation != transition_generation_)
+            return;
+          native_scrim_.SetOpacity(unbox_value<double>(
+              root_.GetValue(UIElement::OpacityProperty())));
+        });
     transition_.Begin();
   }
 
   const UiCallbacks& callbacks_;
   std::function<void(bool, bool)> visibility_changed_;
+  PreparedCloseKey quit_key_;
+  Visibility quit_root_visibility_ = Visibility::Collapsed;
+  bool quit_popup_visible_ = false;
   const SidebarStyle& style_;
   CommandScrim native_scrim_;
-  Grid host_, root_;
+  Grid host_, root_, leading_, provider_icon_slot_;
   Microsoft::UI::Xaml::Controls::Primitives::Popup popup_{nullptr};
   Microsoft::UI::Xaml::Controls::Primitives::Popup::Opened_revoker
       popup_opened_;
-  Border scrim_, panel_;
+  Border scrim_, panel_, provider_badge_;
+  SolidColorBrush panel_border_ = Brush({255, 0, 0, 0}, 0.12);
+  SolidColorBrush provider_fill_ = Brush({255, 0, 0, 0}, 0.1);
+  SolidColorBrush provider_foreground_ = Brush({255, 0, 0, 0});
+  FontIcon search_{nullptr};
+  Button provider_remove_{nullptr};
+  SidebarIcons icons_;
+  SidebarIcons::Visual provider_image_;
+  std::optional<Windows::UI::Color> provider_color_;
+  CommandPresentationCallbacks presentation_callbacks_;
+  uint64_t binding_generation_ = 0;
+  uint64_t presentation_ticket_ = 0;
+  std::map<std::string, std::shared_ptr<RowControl>> controls_;
+  std::optional<size_t> selected_index_;
+  std::optional<Windows::Foundation::Point> mouse_position_;
+  std::optional<POINT> opening_mouse_position_;
+  hstring rendered_query_;
   TextBox input_;
   FrameworkElement::Loaded_revoker inline_loaded_;
   std::shared_ptr<int> inline_focus_ticket_;
   TextBlock hint_, query_, action_, provider_;
+  TextBlock empty_ranked_hint_, history_hint_;
   StackPanel ranked_;
   ScrollViewer ranked_scroll_;
   Button result_{nullptr};
@@ -686,8 +1491,15 @@ class CommandBar {
   TranslateTransform offset_;
   Microsoft::UI::Xaml::Media::Animation::Storyboard transition_{nullptr};
   event_token completed_{};
+  CompositionTarget::Rendering_revoker transition_rendering_;
+  uint64_t transition_generation_ = 0;
+  std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
+  uint64_t presentation_generation_ = 0;
   bool presented_ = false;
   bool composing_ = false;
+  bool rendering_ = false;
+  Canvas split_preview_layer_;
+  Border split_preview_;
   bool adding_split_ = false;
   double window_height_ = 0;
   double window_width_ = 0;

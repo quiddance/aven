@@ -3,6 +3,8 @@
 
 #include <windows.h>
 
+#include <cstdint>
+
 namespace aven {
 
 struct UiCallbacks;
@@ -40,6 +42,39 @@ using GetPinnedTabFocusApi = const PinnedTabFocusApi* (*)();
 inline constexpr char kGetPinnedTabFocusApiSymbol[] =
     "AvenGetPinnedTabFocusApi1";
 inline constexpr char kPinnedWinUiSwitch[] = "aven-winui-island";
+
+// Optional, copied synchronously on the registered regular owner's UI thread.
+// Informational only: no focus, browser action, persistence or dismissal
+// callback. Missing/rejected presentation must never undo a successful browser
+// operation.
+enum class PinnedToastSymbol : uint32_t {
+  kCheckmark,
+  kLink,
+  kDuplicate,
+  kBackgroundTab,
+  kPage,
+  kGrid,
+  kProfileWarning
+};
+using ShowPinnedToast = bool (*)(HWND owner,
+                                 void* context,
+                                 const wchar_t* message,
+                                 PinnedToastSymbol symbol);
+inline constexpr char kShowPinnedToastSymbol[] = "AvenShowPinnedToast1";
+
+// Optional action toast; strings are copied before returning. Activation must
+// revalidate the registered owner and the exact created tab in its Space.
+using ActivatePinnedToastTab = void (*)(void* context,
+                                        const char* space,
+                                        const char* tab);
+using ShowPinnedTabToast = bool (*)(HWND owner,
+                                    void* context,
+                                    const wchar_t* message,
+                                    PinnedToastSymbol symbol,
+                                    const char* space,
+                                    const char* tab,
+                                    ActivatePinnedToastTab activate);
+inline constexpr char kShowPinnedTabToastSymbol[] = "AvenShowPinnedTabToast1";
 
 }  // namespace aven
 

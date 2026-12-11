@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Aven Site Styles Fixture</title>
+<style>
+  html, body { background: white !important; }
+  body { margin: 24px; font: 16px system-ui; color: #222; }
+  #style-witness { --aven-style-witness: absent; color: rgb(34, 34, 34); }
+  input { display: block; width: 280px; margin: 12px 0; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+<h1 id="style-witness">Site Styles Fixture</h1>
+<label for="style-draft">Retained page draft</label>
+<input id="style-draft" maxlength="64" value="Retain this draft">
+<p>Changing site styles must preserve this document, its profile marker and draft.</p>
+<pre id="style-state" role="status"></pre>
+<script>
+  const documentToken = __AVEN_STYLE_DOCUMENT_TOKEN__;
+  const requestedProfile = new URL(location.href).searchParams.get('profile');
+  if (['personal', 'work'].includes(requestedProfile) && !localStorage.getItem('aven-style-fixture-profile'))
+    localStorage.setItem('aven-style-fixture-profile', requestedProfile);
+  let lastState = '';
+  setTimeout(() => {
+    const sheet = document.createElement('style');
+    sheet.textContent = 'html, body { background: white !important; }';
+    document.head.append(sheet);
+  }, 500);
+  function observeStyle() {
+    const probe = getComputedStyle(document.querySelector('#style-witness'));
+    const state = {
+      document_token: documentToken,
+      profile_marker: localStorage.getItem('aven-style-fixture-profile'),
+      draft: document.querySelector('#style-draft').value,
+      marker: probe.getPropertyValue('--aven-style-witness').trim().slice(0, 64),
+      color: probe.color,
+      root_background: getComputedStyle(document.documentElement).backgroundColor,
+      body_background: getComputedStyle(document.body).backgroundColor,
+      address: location.href.slice(0, 256)
+    };
+    const encoded = JSON.stringify(state);
+    if (encoded !== lastState) {
+      lastState = encoded;
+      document.querySelector('#style-state').textContent = encoded;
+      // The existing fixture collector records URLs, not request bodies.
+      const event = '/event/feature/site-style-state?' + new URLSearchParams({state: encoded});
+      if (event.length <= 1800) fetch(event, {
+        method: 'POST', cache: 'no-store', credentials: 'omit'
+      }).catch(() => {});
+    }
+  }
+  document.querySelector('#style-draft').addEventListener('input', observeStyle);
+  setInterval(observeStyle, 100);
+  observeStyle();
+</script>

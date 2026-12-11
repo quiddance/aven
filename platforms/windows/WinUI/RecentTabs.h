@@ -2,6 +2,7 @@
 #define AVEN_WINDOWS_WINUI_RECENT_TABS_H_
 
 #include <algorithm>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -21,6 +22,7 @@ class RecentTabs {
 
   RecentTabs(const SidebarStyle& style, HWND owner)
       : style_(style),
+        owner_(owner),
         scrim_(
             owner,
             this,
@@ -38,6 +40,8 @@ class RecentTabs {
     panel_.SizeChanged([this](auto&&, auto&&) { Reposition(); });
     panel_.KeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
       using Windows::System::VirtualKey;
+      if (!handle_keys_)
+        return;
       if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
         if (args.Key() == VirtualKey::Tab) {
           Send(GetKeyState(VK_SHIFT) & 0x8000 ? RecentTabsAction::kBackward
@@ -89,6 +93,7 @@ class RecentTabs {
     rows_.Spacing(2);
     list_.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
     list_.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+    Name(list_, L"Recent Tabs choices");
     list_.Content(rows_);
     stack_.Children().Append(list_);
     panel_.Child(stack_);
@@ -106,7 +111,8 @@ class RecentTabs {
 
   bool Open(const XamlRoot& root,
             void* context,
-            RecentTabsActionCallback action) {
+            RecentTabsActionCallback action,
+            bool handle_keys = true) {
     if (open())
       return true;
     if (!popup_ || !root || !scrim_.Open())
@@ -124,6 +130,7 @@ class RecentTabs {
       Close();
       return false;
     }
+    handle_keys_ = handle_keys;
     context_ = context;
     action_ = action;
     return true;
@@ -131,13 +138,16 @@ class RecentTabs {
 
   void Close() {
     ++generation_;
-    rows_.Children().Clear();
-    buttons_.clear();
-    ids_.clear();
     context_ = nullptr;
     action_ = nullptr;
+    rows_.Children().Clear();
     if (popup_ && popup_.IsOpen())
       popup_.IsOpen(false);
+    buttons_.clear();
+    titles_.clear();
+    spaces_.clear();
+    ids_.clear();
+    highlighted_.reset();
     scrim_.Close();
   }
 
@@ -171,6 +181,8 @@ class RecentTabs {
       ++generation_;
       rows_.Children().Clear();
       buttons_.clear();
+      titles_.clear();
+      spaces_.clear();
       ids_.clear();
     }
     Button selected{nullptr};
@@ -182,6 +194,9 @@ class RecentTabs {
         ids_.emplace_back(tab.id);
       }
       const auto& row = buttons_[index];
+      titles_[index].Text(tab.title);
+      spaces_[index].Text(tab.space);
+      Name(row, hstring(std::wstring(tab.title) + L", " + tab.space));
       row.Background(tab.highlighted ? style_.result() : style_.clear());
       Automation::AutomationProperties::SetItemStatus(
           row, tab.highlighted ? L"Selected" : L"");
@@ -191,12 +206,36 @@ class RecentTabs {
       }
     }
     if (selected) {
-      selected.Focus(FocusState::Programmatic);
-      list_.ChangeView(nullptr, std::max(0.0, highlight * 48.0 - 185), nullptr,
-                       true);
+      const std::string next = tabs[highlight].id;
+      if (!same_order || highlighted_ != next) {
+        selected.Focus(FocusState::Programmatic);
+        list_.ChangeView(nullptr, std::max(0.0, highlight * 48.0 - 185),
+                         nullptr, true);
+      }
+      highlighted_ = next;
+    } else {
+      highlighted_.reset();
     }
   }
 
+  UIElement Root() const { return popup_; }
+  void Cancel() { Send(RecentTabsAction::kCancel); }
+  bool OwnsForeground() const {
+    const HWND foreground = GetForegroundWindow();
+    if (foreground == owner_)
+      return true;
+    DWORD process = 0;
+    wchar_t name[96]{};
+    return foreground &&
+           GetWindowThreadProcessId(foreground, &process) ==
+               GetCurrentThreadId() &&
+           process == GetCurrentProcessId() &&
+           GetWindow(foreground, GW_OWNER) == owner_ &&
+           GetClassNameW(foreground, name, 96) &&
+           std::wstring_view(name) ==
+               L"Microsoft.UI.Content.PopupWindowSiteBridge" &&
+           IsWindowVisible(foreground) && IsWindowEnabled(foreground);
+  }
   bool open() const { return action_ != nullptr; }
 
  private:
@@ -223,12 +262,14 @@ class RecentTabs {
     title.FontSize(13);
     title.Foreground(style_.primary());
     text.Children().Append(title);
+    titles_.push_back(title);
     TextBlock space;
     space.Text(tab.space);
     space.TextTrimming(TextTrimming::CharacterEllipsis);
     space.FontSize(11);
     space.Foreground(style_.secondary());
     text.Children().Append(space);
+    spaces_.push_back(space);
     Grid::SetColumn(text, 1);
     content.Children().Append(text);
     row.Content(content);
@@ -246,6 +287,7 @@ class RecentTabs {
   }
 
   const SidebarStyle& style_;
+  HWND owner_ = nullptr;
   CommandScrim scrim_;
   Popup popup_{nullptr};
   Border panel_;
@@ -256,6 +298,9 @@ class RecentTabs {
   void* context_ = nullptr;
   RecentTabsActionCallback action_ = nullptr;
   uint64_t generation_ = 0;
+  bool handle_keys_ = true;
+  std::optional<std::string> highlighted_;
+  std::vector<TextBlock> titles_, spaces_;
   double width_ = 0, height_ = 0;
 };
 

@@ -44,12 +44,39 @@ class PageFindBar {
     input_.PlaceholderText(L"Find in page");
     Name(input_, L"Find in page");
     input_.FontSize(13);
-    input_.Padding({0, 4, 0, 4});
-    input_.MinHeight(24);
+    input_.Padding({8, 4, 8, 4});
+    input_.MinHeight(28);
     input_.MinWidth(24);
     input_.BorderThickness({0, 0, 0, 0});
     input_.Background(style.clear());
     input_.Foreground(style.primary());
+    input_.UseSystemFocusVisuals(false);
+    for (const auto* resource :
+         {L"TextControlBackgroundPointerOver", L"TextControlBackgroundFocused",
+          L"TextControlBorderBrush", L"TextControlBorderBrushPointerOver",
+          L"TextControlBorderBrushFocused", L"TextControlElevationBorderBrush",
+          L"TextControlElevationBorderFocusedBrush"}) {
+      input_.Resources().Insert(box_value(resource), style.clear());
+    }
+    for (const auto* resource : {L"TextControlPlaceholderForeground",
+                                 L"TextControlPlaceholderForegroundPointerOver",
+                                 L"TextControlPlaceholderForegroundFocused"}) {
+      input_.Resources().Insert(box_value(resource), style.secondary());
+    }
+    input_frame_.CornerRadius(Radius(6));
+    input_frame_.BorderThickness({1, 1, 1, 1});
+    input_frame_.BorderBrush(style.clear());
+    input_frame_.Background(style.address());
+    input_.GotFocus([frame = make_weak(input_frame_),
+                     focus = style.secondary()](auto&&, auto&&) {
+      if (const auto border = frame.get())
+        border.BorderBrush(focus);
+    });
+    input_.LostFocus([frame = make_weak(input_frame_), clear = style.clear()](
+                         auto&&, auto&&) {
+      if (const auto border = frame.get())
+        border.BorderBrush(clear);
+    });
     input_.VerticalAlignment(VerticalAlignment::Center);
     input_.TextChanged([this](auto&&, auto&&) {
       ResetCount();
@@ -76,8 +103,9 @@ class PageFindBar {
       }
       args.Handled(true);
     });
-    Grid::SetColumn(input_, 1);
-    row_.Children().Append(input_);
+    input_frame_.Child(input_);
+    Grid::SetColumn(input_frame_, 1);
+    row_.Children().Append(input_frame_);
     count_.FontFamily(FontFamily(L"Consolas"));
     count_.FontSize(11);
     count_.Foreground(style.secondary());
@@ -104,6 +132,19 @@ class PageFindBar {
   }
 
   ~PageFindBar() { Hide(); }
+
+  bool composing() const { return composing_; }
+  bool RestoreRecentFocus() {
+    if (!popup_.IsOpen() || composing_ || !input_.IsLoaded())
+      return false;
+    return input_.Focus(FocusState::Programmatic);
+  }
+  void BlockForRecentTabs(bool blocked) {
+    panel_.IsHitTestVisible(!blocked);
+    Automation::AutomationProperties::SetAccessibilityView(
+        panel_, blocked ? Automation::Peers::AccessibilityView::Raw
+                        : Automation::Peers::AccessibilityView::Content);
+  }
 
   void ApplyTheme(Windows::UI::Color color) { panel_.Background(Brush(color)); }
 
@@ -174,6 +215,7 @@ class PageFindBar {
   Microsoft::UI::Xaml::Controls::Primitives::Popup popup_;
   Border panel_;
   Grid row_;
+  Border input_frame_;
   TextBox input_;
   TextBlock count_;
   Button previous_{nullptr}, next_{nullptr};

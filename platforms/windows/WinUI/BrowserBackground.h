@@ -15,43 +15,50 @@ namespace aven::winui {
 
 inline std::optional<Windows::UI::Color> ParseSpaceTint(
     std::wstring_view tint) {
-  if (tint.size() != 7 || tint.front() != L'#')
-    return std::nullopt;
-  uint32_t rgb = 0;
-  for (const auto digit : tint.substr(1)) {
-    const auto lower = digit >= L'A' && digit <= L'F' ? digit + 32 : digit;
-    if (lower >= L'0' && lower <= L'9')
-      rgb = rgb * 16 + lower - L'0';
-    else if (lower >= L'a' && lower <= L'f')
-      rgb = rgb * 16 + lower - L'a' + 10;
-    else
-      return std::nullopt;
-  }
-  return Windows::UI::Color{255, static_cast<uint8_t>(rgb >> 16),
-                            static_cast<uint8_t>(rgb >> 8),
-                            static_cast<uint8_t>(rgb)};
+  const auto color = appearance::ParseSpaceTint(tint);
+  return color ? std::optional(Color(*color)) : std::nullopt;
 }
 
 inline Windows::UI::Color SpaceHue(double hue,
                                    double saturation,
                                    double value) {
   const auto component = [=](double offset) {
-    const double sector = std::fmod(hue * 12 + offset, 12);
-    return Byte(value *
-                (1 - saturation * std::clamp(std::min(sector - 3, 9 - sector),
-                                             0.0, 1.0)));
+    const double sector = std::fmod(hue * 6 + offset, 6);
+    return Byte(
+        value *
+        (1 - saturation * std::clamp(std::min(sector, 4 - sector), 0.0, 1.0)));
   };
-  return {255, component(0), component(8), component(4)};
+  return {255, component(5), component(3), component(1)};
 }
 
 class BrowserBackground {
  public:
   void Attach(const Grid& root) {
+    // Painting must not make the empty page area an Island input target.
+    base_.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        base_, Automation::Peers::AccessibilityView::Raw);
+    root.Background(nullptr);
+    root.Children().Append(base_);
     bottom_.IsHitTestVisible(false);
     bottom_.Visibility(Visibility::Collapsed);
     Automation::AutomationProperties::SetAccessibilityView(
         bottom_, Automation::Peers::AccessibilityView::Raw);
     root.Children().Append(bottom_);
+  }
+
+  Grid Detach(const Grid& root) {
+    detached_ = Grid();
+    detached_.RequestedTheme(root.RequestedTheme());
+    detached_.IsHitTestVisible(false);
+    for (const auto& element : {base_, bottom_}) {
+      uint32_t index = 0;
+      if (!root.Children().IndexOf(element, index))
+        throw_hresult(E_UNEXPECTED);
+      root.Children().RemoveAt(index);
+      detached_.Children().Append(element);
+    }
+    return detached_;
   }
 
   template <class Host>
@@ -100,6 +107,8 @@ class BrowserBackground {
                                                        : ElementTheme::Default;
     if (root.RequestedTheme() != requested)
       root.RequestedTheme(requested);
+    if (detached_ && detached_.RequestedTheme() != requested)
+      detached_.RequestedTheme(requested);
     const bool dark = root.ActualTheme() == ElementTheme::Dark;
     const auto system = settings.GetColorValue(UIColorType::Background);
     const Windows::UI::Color primary =
@@ -107,9 +116,10 @@ class BrowserBackground {
         : dark        ? Windows::UI::Color{255, 245, 247, 250}
                       : Windows::UI::Color{255, 26, 32, 43};
     caption_foreground_ = primary;
-    const auto surface = high_contrast ? system
-                         : dark        ? Color(appearance::kDarkBackground)
-                                       : Windows::UI::Color{255, 255, 255, 255};
+    surface_ = high_contrast ? system
+               : dark        ? Color(appearance::kDarkBackground)
+                             : Windows::UI::Color{255, 255, 255, 255};
+    const auto surface = surface_;
     const double opacity = native && acrylic_ && !high_contrast &&
                                    settings.AdvancedEffectsEnabled()
                                ? space_opacity_
@@ -119,7 +129,7 @@ class BrowserBackground {
     if (!high_contrast && gradient_count_ > 1) {
       const auto colors = appearance::SpaceGradientColors(
           hues_, saturation_, dark, gradient_count_ == 3);
-      root.Background(TwoColorGradient(
+      base_.Background(TwoColorGradient(
           {0, static_cast<float>(appearance::kSpaceGradientStartY)},
           {1, static_cast<float>(appearance::kSpaceGradientEndY)},
           Overlay(surface, opacity, Color(colors.pair[0]), alphas.gradient),
@@ -136,20 +146,23 @@ class BrowserBackground {
             color, clear);
       }
     } else if (!high_contrast && tint_) {
-      root.Background(SolidColorBrush(
+      base_.Background(SolidColorBrush(
           Overlay(surface, opacity, *tint_, alphas.solid_tint)));
     } else {
-      root.Background(Brush(surface, opacity));
+      base_.Background(Brush(surface, opacity));
     }
     bottom_.Background(bottom_fade);
     bottom_.Visibility(bottom_fade ? Visibility::Visible
                                    : Visibility::Collapsed);
-    sidebar.Background(
-        high_contrast ? Brush(system)
-                      : Brush(dark ? Windows::UI::Color{255, 0, 0, 0}
-                                   : Windows::UI::Color{255, 255, 255, 255},
-                              appearance::kSidebarBackgroundOpacity));
-    style_.Apply(primary, high_contrast);
+    sidebar.Background(style_.clear());
+    const auto tint =
+        tint_ ? std::optional(appearance::RGB{
+                    tint_->R / 255.0, tint_->G / 255.0, tint_->B / 255.0})
+              : std::nullopt;
+    const auto accent = appearance::SpaceAccent(
+        dark, gradient_count_ > 1 ? std::optional(hues_[0]) : std::nullopt,
+        saturation_, tint);
+    style_.Apply(primary, high_contrast, Color(accent));
     command_surface_ = high_contrast ? system
                        : dark        ? Windows::UI::Color{255, 35, 39, 46}
                                      : Windows::UI::Color{255, 248, 249, 252};
@@ -157,6 +170,7 @@ class BrowserBackground {
 
   const SidebarStyle& style() const { return style_; }
   Windows::UI::Color command_surface() const { return command_surface_; }
+  Windows::UI::Color surface() const { return surface_; }
 
  private:
   static LinearGradientBrush TwoColorGradient(Windows::Foundation::Point start,
@@ -191,9 +205,10 @@ class BrowserBackground {
             component(background.B, foreground.B)};
   }
 
-  Border bottom_;
+  Grid detached_{nullptr};
+  Border base_, bottom_;
   SidebarStyle style_;
-  Windows::UI::Color command_surface_{};
+  Windows::UI::Color command_surface_{}, surface_{};
   Windows::UI::Color caption_foreground_{};
   SpaceAppearance style_appearance_ = SpaceAppearance::kAutomatic;
   std::optional<Windows::UI::Color> tint_;

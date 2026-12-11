@@ -12,6 +12,7 @@
 #include <winrt/Windows.UI.Text.h>
 
 #include "CommandScrim.h"
+#include "../chromium/ui_bridge.h"
 
 namespace aven::winui {
 
@@ -27,6 +28,11 @@ class QuickView {
             [](void* context) { static_cast<QuickView*>(context)->Dismiss(); },
             0.40) {
     using namespace Microsoft::UI::Xaml::Input;
+    surface_.HorizontalAlignment(HorizontalAlignment::Left);
+    surface_.VerticalAlignment(VerticalAlignment::Top);
+    surface_.CornerRadius(Radius(appearance::kPageCornerRadius));
+    surface_.Visibility(Visibility::Collapsed);
+    scene_.Children().Append(surface_);
     header_.Height(kHeaderHeight);
     header_.HorizontalAlignment(HorizontalAlignment::Left);
     header_.VerticalAlignment(VerticalAlignment::Top);
@@ -80,10 +86,20 @@ class QuickView {
   HWND Open(void* context,
             RequestClose request,
             const RECT& source,
-            bool external_actions = false) {
+            bool external_actions = false,
+            bool motion = false,
+            const POINT* motion_origin = nullptr) {
     if (!owner_ || window_)
       return nullptr;
     external_actions_ = external_actions;
+    motion_ = motion;
+    motion_origin_ =
+        motion_origin ? std::optional(*motion_origin) : std::nullopt;
+    frame_ = {motion ? 0.0 : 1.0, true, !motion, !motion};
+    if (motion)
+      scene_.RenderTransform(scale_);
+    else
+      scene_.RenderTransform(nullptr);
     context_ = context;
     request_ = request;
     const auto module = GetModuleHandleW(nullptr);
@@ -93,14 +109,15 @@ class QuickView {
     type.lpfnWndProc = Procedure;
     type.lpszClassName = kClass;
     type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    type.hbrBackground = static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
     if (!RegisterClassW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
       return nullptr;
-    if (!scrim_.Open())
+    scrim_.SetClientBounds(source);
+    if (!scrim_.Open(!motion_))
       return nullptr;
-    window_ = CreateWindowExW(WS_EX_TOOLWINDOW, kClass, L"Quick View",
-                              WS_POPUP | WS_CLIPCHILDREN, 0, 0, 0, 0, owner_,
-                              nullptr, module, this);
+    window_ = CreateWindowExW(
+        WS_EX_TOOLWINDOW | (motion_ ? WS_EX_NOREDIRECTIONBITMAP : 0), kClass,
+        L"Quick View", WS_POPUP | WS_CLIPCHILDREN, 0, 0, 0, 0, owner_, nullptr,
+        module, this);
     if (!window_) {
       Close();
       return nullptr;
@@ -111,6 +128,10 @@ class QuickView {
       bridge_ = island_.SiteBridge();
       island_.Content(scene_);
       Position(source);
+      if (motion_ && !Frame(frame_)) {
+        Close();
+        return nullptr;
+      }
       bridge_.Show();
       SetOrigin(L"Quick View");
       UpdatePromotion(false, L"");
@@ -140,10 +161,54 @@ class QuickView {
     viewport_ = {};
     geometry_.reset();
     external_actions_ = false;
+    prompt_hidden_ = false;
+    motion_ = false;
+    motion_origin_.reset();
+    surface_.Visibility(Visibility::Collapsed);
+    scene_.RenderTransform(nullptr);
+    scene_.Opacity(1);
+    scene_.IsHitTestVisible(true);
+    close_.IsEnabled(true);
+    for (const auto& control :
+         {DependencyObject(close_), DependencyObject(maximize_),
+          DependencyObject(origin_)})
+      Automation::AutomationProperties::SetAccessibilityView(
+          control, Automation::Peers::AccessibilityView::Content);
+  }
+
+  void ClosePinned() {
+    request_ = nullptr;
+    context_ = nullptr;
+    promote_ = nullptr;
+    promote_context_ = nullptr;
+    Close();
+  }
+
+  // The native owner controls prompt focus; background updates never activate.
+  bool SetPromptPresentedWithoutActivation(bool presented) {
+    if (!window_)
+      return false;
+    if (presented) {
+      ShowWindow(window_, SW_HIDE);
+      scrim_.Close();
+      prompt_hidden_ = !IsWindowVisible(window_);
+      return prompt_hidden_;
+    }
+    if (!scrim_.Open(!motion_))
+      return false;
+    if (!SetWindowPos(
+            window_, HWND_TOP, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
+      scrim_.Close();
+      return false;
+    }
+    prompt_hidden_ = false;
+    return true;
   }
 
   void Position(const RECT& source) {
     source_ = source;
+    scrim_.SetClientBounds(source);
     Reposition();
   }
 
@@ -165,7 +230,7 @@ class QuickView {
     if (!dpi)
       return;
     const auto px = [dpi](int dips) { return MulDiv(dips, dpi, 96); };
-    const auto dip = [dpi](int pixels) { return pixels * 96.0 / dpi; };
+    const auto dip = [dpi](double pixels) { return pixels * 96.0 / dpi; };
     const int rail_width = px(kActionSize + 2 * kActionInset);
     const int rail_height = px(promote_ ? 2 * kActionSize + 3 * kActionInset
                                         : kActionSize + 2 * kActionInset);
@@ -219,6 +284,13 @@ class QuickView {
         origin.y +
         (vertical ? source_.top + (full_height - card_height) / 2 : top);
     viewport_ = {card_x, header_height, card_x + width, card_height};
+    if (motion_) {
+      surface_.Margin({dip(card_x), 0, 0, 0});
+      surface_.Width(dip(width));
+      surface_.Height(dip(card_height));
+      scale_.CenterX(dip(card_x + width / 2.0));
+      scale_.CenterY(dip(card_height / 2.0));
+    }
     if (layout_changed) {
       ArrangeActions(vertical);
       header_.Margin({dip(card_x), 0, 0, 0});
@@ -230,20 +302,90 @@ class QuickView {
         rail_.Height(dip(rail_height));
       }
     }
-    const RECT outer{outer_x, outer_y, outer_x + outer_width,
-                     outer_y + card_height};
+    int move_x = 0, move_y = 0;
+    if (motion_ && frame_.spatial) {
+      const auto point = motion_origin_.value_or(
+          POINT{source_.left + full_width / 2, source_.top + full_height / 2});
+      move_x = static_cast<int>(
+          std::lround((std::clamp(point.x, source_.left, source_.right) -
+                       (outer_x - origin.x + card_x + width / 2.0)) *
+                      (1 - frame_.progress)));
+      move_y = static_cast<int>(
+          std::lround((std::clamp(point.y, source_.top, source_.bottom) -
+                       (outer_y - origin.y + card_height / 2.0)) *
+                      (1 - frame_.progress)));
+    }
+    const RECT outer{outer_x + move_x, outer_y + move_y,
+                     outer_x + move_x + outer_width,
+                     outer_y + move_y + card_height};
     RECT actual{};
+    bool positioned = true;
     if (GetWindowRect(window_, &actual) && !EqualRect(&outer, &actual)) {
-      SetWindowPos(window_, nullptr, outer_x, outer_y, outer_width, card_height,
-                   SWP_NOACTIVATE | SWP_NOZORDER);
+      positioned =
+          SetWindowPos(window_, nullptr, outer.left, outer.top, outer_width,
+                       card_height, SWP_NOACTIVATE | SWP_NOZORDER) != FALSE;
     }
     scrim_.Place();
     if (layout_changed) {
       bridge_.MoveAndResize(
-          {0, 0, outer_width, vertical ? card_height : header_height});
+          {0, 0, outer_width,
+           vertical || motion_ ? card_height : header_height});
       if (vertical)
         bridge_.MoveInZOrderAtTop();
     }
+    if (motion_) {
+      const double scale = frame_.spatial ? 0.08 + 0.92 * frame_.progress : 1;
+      scale_.ScaleX(scale);
+      scale_.ScaleY(scale);
+      motion_valid_ =
+          positioned &&
+          SetMotionEnvelope(
+              Microsoft::UI::GetWindowFromWindowId(bridge_.WindowId()),
+              candidate, outer_width, card_height, header_height);
+    }
+  }
+
+  bool Frame(PinnedQuickViewMotionFrame frame) {
+    if (!window_ || !motion_ || !std::isfinite(frame.progress) ||
+        frame.progress < 0 || frame.progress > 1 ||
+        (frame.interactive && (!frame.revealed || frame.progress != 1)))
+      return false;
+    frame_ = frame;
+    motion_valid_ = false;
+    // Opacity and scale share XAML's render commit, without an opaque HWND
+    // surface racing ahead of the transformed card.
+    scene_.Opacity(frame.progress);
+    surface_.Visibility(frame.revealed ? Visibility::Collapsed
+                                       : Visibility::Visible);
+    scene_.IsHitTestVisible(frame.interactive);
+    close_.IsEnabled(frame.interactive);
+    maximize_.IsEnabled(frame.interactive && promotion_ready_);
+    const auto access = frame.interactive
+                            ? Automation::Peers::AccessibilityView::Content
+                            : Automation::Peers::AccessibilityView::Raw;
+    Automation::AutomationProperties::SetAccessibilityView(close_, access);
+    Automation::AutomationProperties::SetAccessibilityView(maximize_, access);
+    Automation::AutomationProperties::SetAccessibilityView(origin_, access);
+    if (frame.interactive)
+      bridge_.Enable();
+    else
+      bridge_.Disable();
+    Reposition();
+    return motion_valid_;
+  }
+
+  bool SettleMotion() {
+    if (!window_ || !motion_)
+      return false;
+    // Recover the immediate presentation in the same transparent island/page.
+    if (!Frame({1, false, true, true}))
+      return false;
+    motion_ = false;
+    scene_.RenderTransform(nullptr);
+    geometry_.reset();
+    Reposition();
+    scrim_.SetOpacity(1);
+    return true;
   }
 
   bool Viewport(HWND window, RECT& viewport) const {
@@ -252,6 +394,22 @@ class QuickView {
       return false;
     viewport = viewport_;
     return true;
+  }
+
+  bool OwnsInputSite(HWND target) const {
+    if (!window_ || !bridge_ || !target)
+      return false;
+    const HWND site = Microsoft::UI::GetWindowFromWindowId(bridge_.WindowId());
+    DWORD site_process = 0;
+    DWORD target_process = 0;
+    return site && GetParent(site) == window_ &&
+           GetWindowThreadProcessId(site, &site_process) ==
+               GetCurrentThreadId() &&
+           site_process == GetCurrentProcessId() &&
+           GetWindowThreadProcessId(target, &target_process) ==
+               GetCurrentThreadId() &&
+           target_process == GetCurrentProcessId() &&
+           (target == site || IsChild(site, target));
   }
 
   void SetOrigin(const wchar_t* origin) {
@@ -270,7 +428,8 @@ class QuickView {
   }
 
   void UpdatePromotion(bool ready, const wchar_t* error) {
-    maximize_.IsEnabled(ready);
+    promotion_ready_ = ready;
+    maximize_.IsEnabled(ready && (!motion_ || frame_.interactive));
     promotion_error_ = error;
     RefreshHeader();
   }
@@ -279,25 +438,30 @@ class QuickView {
     scene_.RequestedTheme(theme);
     header_.Background(Brush(surface));
     rail_.Background(Brush(surface));
+    surface_.Background(Brush(surface));
   }
 
   void SetPromptPresented(bool presented) {
     if (!window_)
       return;
     if (presented) {
+      prompt_hidden_ = true;
       ShowWindow(window_, SW_HIDE);
       scrim_.Close();
       SetActiveWindow(owner_);
     } else {
-      scrim_.Open();
+      prompt_hidden_ = false;
+      scrim_.Open(!motion_);
       SetWindowPos(window_, HWND_TOP, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     }
   }
 
   bool open() const { return window_ != nullptr; }
+  bool presented() const { return open() && !prompt_hidden_; }
 
  private:
+  friend struct SidebarSpacesTest;
   static constexpr int kHeaderHeight = 24;
   static constexpr int kMinimumIdentityHeight = 18;
 
@@ -332,6 +496,23 @@ class QuickView {
     const bool site_clipped =
         ApplyRegion(site, MakeRegion(identity, rail, 0, rail_radius));
     return parent_clipped && site_clipped;
+  }
+
+  bool SetMotionEnvelope(HWND site,
+                         const Geometry& geometry,
+                         int width,
+                         int height,
+                         int header) {
+    if (!site || GetParent(site) != window_)
+      return false;
+    if (frame_.interactive && effective_side_ != RailSide::kCompact)
+      return SetShape(site, geometry);
+    // The host contributes no pixels. Keep transforms unclipped while inert;
+    // the XAML card/rail and translucent native page own their visible bounds.
+    return ApplyRegion(window_, CreateRectRgn(0, 0, width, height)) &&
+           ApplyRegion(site,
+                       CreateRectRgn(0, 0, width,
+                                     frame_.interactive ? header : height));
   }
 
   static HRGN MakeRegion(RECT first,
@@ -411,6 +592,20 @@ class QuickView {
     }
     auto* self =
         reinterpret_cast<QuickView*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (self && self->motion_ && !self->frame_.interactive) {
+      // Disabled child sites leave the existing scrim as the mouse target.
+      if (message == WM_NCHITTEST)
+        return HTTRANSPARENT;
+      if (message == WM_KEYDOWN && !(GetKeyState(VK_MENU) & 0x8000) &&
+          !(GetKeyState(VK_SHIFT) & 0x8000) &&
+          !(GetKeyState(VK_LWIN) & 0x8000) &&
+          !(GetKeyState(VK_RWIN) & 0x8000) &&
+          ((wparam == VK_ESCAPE && !(GetKeyState(VK_CONTROL) & 0x8000)) ||
+           (wparam == 'W' && (GetKeyState(VK_CONTROL) & 0x8000)))) {
+        self->Dismiss();
+        return 0;
+      }
+    }
     if (message == WM_CLOSE && self) {
       self->Dismiss();
       return 0;
@@ -424,13 +619,18 @@ class QuickView {
   Microsoft::UI::Xaml::Hosting::DesktopWindowXamlSource island_{nullptr};
   Microsoft::UI::Content::DesktopChildSiteBridge bridge_{nullptr};
   Grid scene_, header_;
-  Border rail_;
+  Border surface_, rail_;
+  ScaleTransform scale_;
   StackPanel actions_;
   RECT viewport_{};
   std::optional<Geometry> geometry_;
   RailSide effective_side_ = RailSide::kCompact;
+  bool prompt_hidden_ = false;
   bool external_actions_ = false;
   bool vertical_ = false;
+  bool motion_ = false, motion_valid_ = true, promotion_ready_ = false;
+  PinnedQuickViewMotionFrame frame_{1, false, true, true};
+  std::optional<POINT> motion_origin_;
   TextBlock origin_;
   Button close_{nullptr};
   Button maximize_{nullptr};

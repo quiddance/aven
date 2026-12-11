@@ -18,41 +18,33 @@
 
 #include "BrowserBackground.h"
 #include "CommandScrim.h"
+#include "../../desktop/icons/space_icons.h"
+#include "../../desktop/chromium/prepared_close.h"
 
 namespace aven::winui {
 
-struct SpaceIconOption {
-  const wchar_t* symbol;
-  const wchar_t* name;
-  const wchar_t* glyph;
-};
-
-inline constexpr std::array kSpaceIcons{
-    SpaceIconOption{L"circle.fill", L"Circle", L"\uE91F"},
-    SpaceIconOption{L"house.fill", L"Home", L"\uE80F"},
-    SpaceIconOption{L"briefcase.fill", L"Briefcase", L"\uE821"},
-    SpaceIconOption{L"terminal", L"Terminal", L"\uE756"},
-    SpaceIconOption{L"globe", L"Globe", L"\uE774"},
-    SpaceIconOption{L"book.closed.fill", L"Book", L"\uE82D"},
-    SpaceIconOption{L"heart.fill", L"Heart", L"\uEB52"},
-    SpaceIconOption{L"star.fill", L"Star", L"\uE735"},
-    SpaceIconOption{L"leaf.fill", L"Leaf", L"\uE8BE"},
-    SpaceIconOption{L"paintpalette.fill", L"Palette", L"\uE790"},
-    SpaceIconOption{L"gamecontroller.fill", L"Game Controller", L"\uE7FC"},
-    SpaceIconOption{L"cup.and.saucer.fill", L"Coffee", L"\uEC32"},
-};
+using SpaceIconOption = icons::WideSpaceIcon;
+inline constexpr auto& kSpaceIcons = icons::kWideSpaceIcons;
 
 inline FrameworkElement SpaceIcon(std::wstring_view symbol,
                                   const SolidColorBrush& foreground,
                                   double size) {
-  const auto option =
-      std::ranges::find(kSpaceIcons, symbol, &SpaceIconOption::symbol);
-  if (option != kSpaceIcons.end() || symbol.empty()) {
-    auto glyph = Glyph(
-        option == kSpaceIcons.end() ? kSpaceIcons[0].glyph : option->glyph,
-        size);
-    glyph.Foreground(foreground);
-    return glyph;
+  const wchar_t* glyph =
+      icons::FontGlyph(symbol.empty() ? L"circle.fill" : symbol);
+  if (!glyph) {
+    const auto option = std::ranges::find_if(
+        kSpaceIcons, [symbol](const SpaceIconOption& candidate) {
+          const std::wstring_view name = candidate.symbol;
+          return name == symbol || (name.starts_with(symbol) &&
+                                    name.substr(symbol.size()) == L".fill");
+        });
+    if (option != kSpaceIcons.end())
+      glyph = icons::FontGlyph(option->symbol);
+  }
+  if (glyph) {
+    auto icon = Glyph(glyph, size);
+    icon.Foreground(foreground);
+    return icon;
   }
   TextBlock custom;
   custom.Text(hstring(symbol));
@@ -68,6 +60,7 @@ class SpaceEditor {
   using Commit = std::function<bool(const SpaceStyleDisplay&)>;
   using Preview = std::function<void(const SpaceStyleDisplay&)>;
   using VisibilityChanged = std::function<void(bool, bool)>;
+  using FirstIconLength = std::function<size_t(const wchar_t*)>;
 
   SpaceEditor(const SidebarStyle& style,
               HWND owner,
@@ -126,7 +119,12 @@ class SpaceEditor {
 
   Grid Root() const { return overlay_; }
   bool presented() const { return open_; }
+  bool composing() const { return composing_; }
   bool autosave() const { return save_timer_ != nullptr; }
+
+  void SetFirstIconLength(FirstIconLength first_icon_length) {
+    first_icon_length_ = std::move(first_icon_length);
+  }
 
   void SetPinnedOwner(HWND owner, std::function<bool()> owns_focus) {
     if (!owner && pinned_owner_) {
@@ -295,6 +293,77 @@ class SpaceEditor {
                                           focus_name);
   }
 
+  bool SetApplicationQuit(PreparedCloseKey key, bool pending) {
+    if (!key || (quit_key_ && quit_key_ != key) || committing_)
+      return false;
+    if (pending) {
+      if (quit_key_)
+        return true;
+      if (composing_)
+        return false;
+      quit_key_ = key;
+      StopTimer();
+      quit_overlay_visible_ = overlay_.Visibility();
+      quit_popup_visible_ = popup_ && popup_.IsOpen();
+      popup_opened_.revoke();
+      if (quit_popup_visible_)
+        popup_.IsOpen(false);
+      scrim_.Close();
+      overlay_.Visibility(Visibility::Collapsed);
+      return true;
+    }
+    if (!quit_key_)
+      return true;
+    quit_key_ = {};
+    if (open_) {
+      overlay_.Visibility(quit_overlay_visible_);
+      if (quit_popup_visible_ && popup_ && scrim_.Open(!autosave())) {
+        Place();
+        popup_.IsOpen(true);
+      }
+      if (dirty_)
+        DraftChanged();
+    }
+    quit_popup_visible_ = false;
+    return true;
+  }
+  bool SnapshotApplicationQuit(PreparedCloseKey key,
+                               void* context,
+                               void (*visit)(void*,
+                                             const SpaceStyleDisplay*,
+                                             const SpaceStyleDisplay*)) const {
+    if (!visit || !key || quit_key_ != key || composing_ || committing_)
+      return false;
+    if ((!open_ && !dirty_) || !saved_) {
+      visit(context, nullptr, nullptr);
+      return true;
+    }
+    auto next = draft_;
+    if (open_) {
+      next.name = name_.Text();
+      auto symbol = std::wstring(symbol_.Text());
+      if (symbol_text_ != symbol) {
+        if (first_icon_length_ && !symbol.empty()) {
+          const auto count = first_icon_length_(symbol.c_str());
+          if (count && count < symbol.size())
+            symbol.resize(count);
+        }
+        next.symbol = symbol.empty() ? L"circle.fill" : std::move(symbol);
+      }
+      const auto tint = std::wstring(tint_.Text());
+      if (!tint.empty() && !ParseSpaceTint(tint))
+        return false;
+      if (tint != next.tint) {
+        next.tint = tint;
+        next.values.gradient_count = 0;
+      }
+    }
+    const auto base = saved_->Display();
+    const auto value = next.Display();
+    visit(context, &base, &value);
+    return true;
+  }
+
   void Close(bool restore = true) {
     if (restore) {
       Finish(true);
@@ -305,6 +374,8 @@ class SpaceEditor {
   }
 
   bool Finish(bool restore_focus) {
+    if (quit_key_)
+      return false;
     StopTimer();
     if (autosave() && !Flush())
       return false;
@@ -313,6 +384,8 @@ class SpaceEditor {
   }
 
   void Deactivate() {
+    if (quit_key_)
+      return;
     if (!autosave() || !open_)
       return;
     StopTimer();
@@ -321,6 +394,7 @@ class SpaceEditor {
   }
 
  private:
+  friend class SpacesManager;
   void Hide(bool restore_focus, bool notify = true) {
     if (!open_)
       return;
@@ -931,10 +1005,27 @@ class SpaceEditor {
   }
 
   bool CollectSymbol() {
-    const auto text = symbol_.Text();
+    auto text = symbol_.Text();
     if (symbol_text_ == text)
       return false;
+    if (first_icon_length_ && !text.empty() &&
+        std::wstring_view(text).find(L'\0') == std::wstring_view::npos) {
+      const auto length = first_icon_length_(text.c_str());
+      if (length && length < text.size())
+        text = hstring(std::wstring_view(text).substr(0, length));
+    }
+    const auto previous = symbol_text_;
+    const bool changed = previous != text;
     symbol_text_ = text;
+    try {
+      if (symbol_.Text() != text)
+        symbol_.Text(text);
+    } catch (const hresult_error&) {
+      symbol_text_ = previous;
+      throw;
+    }
+    if (!changed)
+      return false;
     draft_.symbol = text.empty() ? L"circle.fill" : std::wstring(text);
     return true;
   }
@@ -959,6 +1050,8 @@ class SpaceEditor {
   }
 
   void Save() {
+    if (composing_)
+      return;
     CollectText();
     if (draft_.name.find_first_not_of(L" \t\r\n") == std::wstring::npos)
       draft_.name = saved_->name;
@@ -976,7 +1069,7 @@ class SpaceEditor {
 
   void WatchComposition(const TextBox& field) {
     field.TextCompositionStarted([this](auto&&, auto&&) {
-      if (autosave() && open_) {
+      if ((autosave() || first_icon_length_) && open_) {
         composing_ = true;
         StopTimer();
       }
@@ -998,6 +1091,11 @@ class SpaceEditor {
   }
 
   void DraftChanged() {
+    if (quit_key_) {
+      dirty_ = true;
+      StopTimer();
+      return;
+    }
     if (!autosave() || !open_ || updating_ || committing_)
       return;
     dirty_ = true;
@@ -1011,6 +1109,8 @@ class SpaceEditor {
   }
 
   bool Flush() {
+    if (quit_key_)
+      return false;
     if (!open_ && !dirty_)
       return true;
     if (composing_ || committing_)
@@ -1071,10 +1171,14 @@ class SpaceEditor {
     }
   }
 
+  PreparedCloseKey quit_key_;
+  Visibility quit_overlay_visible_ = Visibility::Collapsed;
+  bool quit_popup_visible_ = false;
   const SidebarStyle& style_;
   Commit commit_;
   Preview preview_;
   VisibilityChanged visibility_changed_;
+  FirstIconLength first_icon_length_;
   CommandScrim scrim_;
   Popup popup_{nullptr};
   Grid overlay_;

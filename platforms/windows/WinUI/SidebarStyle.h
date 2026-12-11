@@ -1,15 +1,25 @@
 #ifndef AVEN_WINDOWS_WINUI_SIDEBAR_STYLE_H_
 #define AVEN_WINDOWS_WINUI_SIDEBAR_STYLE_H_
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 
+#include <winrt/Microsoft.UI.Composition.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
 #include "../../desktop/prototype/appearance.h"
+#include "../../desktop/icons/aven_font_icons.h"
 
 namespace aven::winui {
 
@@ -40,18 +50,215 @@ inline void Name(const DependencyObject& view, const hstring& name) {
   Automation::AutomationProperties::SetName(view, name);
 }
 
+inline FontFamily SharedIconFont() {
+  return FontFamily(L"ms-appx:///AvenIcons.ttf#Aven Interface Icons");
+}
+
 inline FontIcon Glyph(const wchar_t* glyph, double size = 16) {
   FontIcon icon;
   icon.Glyph(glyph);
+  icon.FontFamily(SharedIconFont());
   icon.FontSize(size);
   return icon;
 }
 
+inline FontIcon NamedGlyph(std::wstring_view name,
+                           double size = 16,
+                           bool bold = false) {
+  const auto glyph = icons::FontGlyph(name, bold);
+  return Glyph(glyph ? glyph : icons::FontGlyph(L"questionmark"), size);
+}
+
+inline bool SidebarAnimationsEnabled() {
+  return Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
+}
+
+inline Microsoft::UI::Composition::Vector3KeyFrameAnimation
+SidebarSpringTranslation(
+    const UIElement& element,
+    Windows::Foundation::Numerics::float3 target,
+    double response,
+    float damping,
+    int delay_ms = 0,
+    std::optional<Windows::Foundation::Numerics::float3> initial = {}) {
+  element.TranslationTransition(nullptr);
+  if (SidebarAnimationsEnabled()) {
+    try {
+      const auto compositor =
+          CompositionTarget::GetCompositorForCurrentThread();
+      auto spring = compositor.CreateVector3KeyFrameAnimation();
+      const auto linear = compositor.CreateLinearEasingFunction();
+      const double omega = 2 * 3.14159265358979323846 / response;
+      const double root = std::sqrt(1 - damping * damping);
+      const double duration = -std::log(0.001) / (damping * omega);
+      spring.Target(L"Translation");
+      spring.Duration(std::chrono::duration_cast<Windows::Foundation::TimeSpan>(
+          std::chrono::duration<double>(duration)));
+      spring.DelayTime(std::chrono::milliseconds(delay_ms));
+      spring.SetVector3Parameter(L"endpoint", target);
+      if (initial)
+        spring.SetVector3Parameter(L"origin", *initial);
+      const std::wstring origin = initial ? L"origin" : L"this.StartingValue";
+      // Match Aven's sampled size response while retaining signed translation.
+      for (int index = 0; index < 30; ++index) {
+        const double t = duration * index / 30;
+        const double progress =
+            1 - std::exp(-damping * omega * t) *
+                    (std::cos(omega * root * t) +
+                     damping / root * std::sin(omega * root * t));
+        const auto parameter = L"progress" + std::to_wstring(index);
+        spring.SetScalarParameter(parameter, static_cast<float>(progress));
+        spring.InsertExpressionKeyFrame(
+            static_cast<float>(index) / 30,
+            origin + L" + (endpoint - " + origin + L") * " + parameter, linear);
+      }
+      spring.InsertKeyFrame(1, target, linear);
+      element.StartAnimation(spring);
+      return spring;
+    } catch (const hresult_error&) {
+      // The endpoint remains available when the compositor cannot animate it.
+    }
+  }
+  element.Translation(target);
+  return nullptr;
+}
+
+inline void SidebarRowTransitions(const Panel& panel,
+                                  bool animate = true,
+                                  bool enter = true) {
+  using namespace Microsoft::UI::Xaml::Media::Animation;
+  TransitionCollection transitions;
+  if (animate && SidebarAnimationsEnabled()) {
+    if (enter)
+      transitions.Append(AddDeleteThemeTransition());
+    RepositionThemeTransition reposition;
+    reposition.IsStaggeringEnabled(false);
+    transitions.Append(reposition);
+  }
+  panel.ChildrenTransitions(transitions);
+}
+
+inline void SidebarHoverTransition(const Panel& panel) {
+  BrushTransition transition{nullptr};
+  if (SidebarAnimationsEnabled()) {
+    transition = BrushTransition();
+    transition.Duration(std::chrono::milliseconds(140));
+  }
+  panel.BackgroundTransition(transition);
+}
+
+inline void SidebarOpacity(const UIElement& element,
+                           double opacity,
+                           int milliseconds = 140) {
+  ScalarTransition transition{nullptr};
+  if (SidebarAnimationsEnabled()) {
+    transition = ScalarTransition();
+    transition.Duration(std::chrono::milliseconds(milliseconds));
+  }
+  element.OpacityTransition(transition);
+  element.Opacity(opacity);
+}
+
+namespace detail {
+
+inline std::vector<bool> SidebarOrderedSubsequence(
+    const std::vector<uint32_t>& positions,
+    uint32_t absent,
+    uint32_t focused) {
+  const auto end = static_cast<uint32_t>(positions.size());
+  if (focused < end && positions[focused] == absent)
+    focused = end;
+  std::vector<uint32_t> previous(end, end), tails;
+  for (uint32_t i = 0; i < end; ++i) {
+    if (positions[i] == absent)
+      continue;
+    // Constrain the order around focus, so no LIS tie can detach that child.
+    if (focused < end && ((i < focused && positions[i] > positions[focused]) ||
+                          (i > focused && positions[i] < positions[focused])))
+      continue;
+    const auto at = std::lower_bound(tails.begin(), tails.end(), positions[i],
+                                     [&](uint32_t item, uint32_t position) {
+                                       return positions[item] < position;
+                                     });
+    if (at != tails.begin())
+      previous[i] = *(at - 1);
+    if (at == tails.end())
+      tails.push_back(i);
+    else
+      *at = i;
+  }
+  std::vector<bool> keep(end, false);
+  for (auto i = tails.empty() ? end : tails.back(); i != end; i = previous[i])
+    keep[i] = true;
+  return keep;
+}
+
+}  // namespace detail
+
+// Keep surviving controls mounted: focus, pointer capture and implicit layout
+// transitions belong to the existing element, not a replacement with its label.
+inline void ReconcileSidebarChildren(const Panel& panel,
+                                     const std::vector<UIElement>& next) {
+  const auto children = panel.Children();
+  const auto end = static_cast<uint32_t>(next.size());
+  // Callers supply this panel's retained children or fresh, unparented
+  // elements. Preflight rejects nulls, duplicates and observable foreign
+  // parents. shortcut: unrooted foreign ownership can be opaque; extend this
+  // preflight before accepting arbitrary existing elements from other
+  // collections.
+  for (uint32_t i = 0; i < end; ++i) {
+    if (!next[i] ||
+        std::find(next.begin(), next.begin() + i, next[i]) != next.begin() + i)
+      throw hresult_invalid_argument();
+    const auto parent = VisualTreeHelper::GetParent(next[i]);
+    const auto framework = next[i].try_as<FrameworkElement>();
+    const auto logical = framework ? framework.Parent() : nullptr;
+    if ((parent && parent != panel) || (logical && logical != panel))
+      throw hresult_invalid_argument();
+  }
+  const auto absent = children.Size();
+  std::vector<uint32_t> positions(end, absent);
+  for (uint32_t i = 0; i < end; ++i) {
+    uint32_t current = 0;
+    if (children.IndexOf(next[i], current))
+      positions[i] = current;
+  }
+  uint32_t focused = end;
+  if (const auto root = panel.XamlRoot()) {
+    auto element =
+        Input::FocusManager::GetFocusedElement(root).try_as<DependencyObject>();
+    while (element) {
+      const auto parent = VisualTreeHelper::GetParent(element);
+      if (parent == panel) {
+        const auto child = std::ranges::find(next, element.try_as<UIElement>());
+        if (child != next.end())
+          focused = static_cast<uint32_t>(child - next.begin());
+        break;
+      }
+      element = parent;
+    }
+  }
+  const auto keep =
+      detail::SidebarOrderedSubsequence(positions, absent, focused);
+  for (uint32_t i = children.Size(); i > 0; --i) {
+    const auto desired = std::ranges::find(next, children.GetAt(i - 1));
+    if (desired == next.end() || !keep[desired - next.begin()])
+      children.RemoveAt(i - 1);
+  }
+  for (uint32_t i = 0; i < end; ++i)
+    if (!keep[i])
+      children.InsertAt(i, next[i]);
+}
+
 class SidebarStyle {
  public:
-  void Apply(Windows::UI::Color primary, bool high_contrast) {
+  void Apply(Windows::UI::Color primary,
+             bool high_contrast,
+             std::optional<Windows::UI::Color> space_accent = {}) {
+    high_contrast_ = high_contrast;
     primary_.Color(primary);
     secondary_.Color(Brush(primary, high_contrast ? 1 : 0.72).Color());
+    tertiary_.Color(Brush(primary, high_contrast ? 1 : 0.45).Color());
     address_.Color(
         Brush(primary, appearance::kAddressBackgroundOpacity).Color());
     selected_.Color(Brush(primary, high_contrast
@@ -64,11 +271,29 @@ class SidebarStyle {
         Brush(primary, appearance::kSidebarButtonHoverOpacity).Color());
     header_hover_.Color(Brush(primary, 0.12).Color());
     row_hover_.Color(Brush(primary, appearance::kTabRowHoverOpacity).Color());
+    essential_hover_.Color(
+        Brush(primary, high_contrast ? 0.35 : 0.172).Color());
+    essential_pressed_.Color(
+        Brush(primary, high_contrast ? 0.35 : 0.226).Color());
+    empty_essentials_.Color(Brush(primary, high_contrast ? 0 : 0.035).Color());
+    const auto accent =
+        high_contrast ? primary
+        : space_accent
+            ? *space_accent
+            : Windows::UI::ViewManagement::UISettings().GetColorValue(
+                  Windows::UI::ViewManagement::UIColorType::Accent);
+    accent_.Color(accent);
+    drop_fill_.Color(Brush(accent, high_contrast ? 0 : 0.09).Color());
+    drop_border_.Color(Brush(accent, high_contrast ? 1 : 0.8).Color());
+    drop_dash_.Color(Brush(accent, high_contrast ? 1 : 0.65).Color());
+    ghost_wash_.Color(Brush(primary, high_contrast ? 0 : 0.12).Color());
     pressed_.Color(
         Brush(primary, appearance::kSidebarButtonPressedOpacity).Color());
     result_.Color(Brush(primary, high_contrast ? 0.35 : 0.11).Color());
     divider_.Color(Brush(primary, 0.14).Color());
   }
+
+  bool high_contrast() const { return high_contrast_; }
 
   Button MakeButton(const hstring& label, bool header = false) const {
     Button button;
@@ -93,21 +318,65 @@ class SidebarStyle {
     return button;
   }
 
+  Grid RowLabel(const UIElement& icon, const hstring& title) const {
+    Grid label;
+    ColumnDefinition leading;
+    leading.Width({27, GridUnitType::Pixel});
+    label.ColumnDefinitions().Append(leading);
+    label.ColumnDefinitions().Append(ColumnDefinition());
+    if (icon)
+      label.Children().Append(icon);
+    TextBlock text;
+    text.Text(title);
+    text.FontSize(13);
+    text.TextTrimming(TextTrimming::CharacterEllipsis);
+    Grid::SetColumn(text, 1);
+    label.Children().Append(text);
+    return label;
+  }
+
+  Button NewTabButton() const {
+    auto button = MakeButton(L"New Tab");
+    button.Height(36);
+    button.Foreground(secondary());
+    button.HorizontalAlignment(HorizontalAlignment::Stretch);
+    button.HorizontalContentAlignment(HorizontalAlignment::Left);
+    auto icon = Glyph(L"\uE710", 15);
+    icon.Foreground(secondary());
+    icon.HorizontalAlignment(HorizontalAlignment::Left);
+    button.Content(RowLabel(icon, L"New Tab"));
+    return button;
+  }
+
   SolidColorBrush primary() const { return primary_; }
   SolidColorBrush secondary() const { return secondary_; }
+  SolidColorBrush tertiary() const { return tertiary_; }
+  SolidColorBrush essential_hover() const { return essential_hover_; }
+  SolidColorBrush essential_pressed() const { return essential_pressed_; }
+  SolidColorBrush empty_essentials() const { return empty_essentials_; }
+  SolidColorBrush accent() const { return accent_; }
+  SolidColorBrush drop_fill() const { return drop_fill_; }
+  SolidColorBrush drop_border() const { return drop_border_; }
+  SolidColorBrush drop_dash() const { return drop_dash_; }
+  SolidColorBrush ghost_wash() const { return ghost_wash_; }
   SolidColorBrush address() const { return address_; }
   SolidColorBrush selected() const { return selected_; }
   SolidColorBrush essential_selected() const { return essential_selected_; }
   SolidColorBrush row_hover() const { return row_hover_; }
+  SolidColorBrush hover() const { return hover_; }
+  SolidColorBrush pressed() const { return pressed_; }
   SolidColorBrush result() const { return result_; }
   SolidColorBrush divider() const { return divider_; }
   SolidColorBrush clear() const { return clear_; }
 
  private:
-  SolidColorBrush primary_, secondary_, address_, selected_, hover_,
+  SolidColorBrush primary_, secondary_, tertiary_, address_, selected_, hover_,
       header_hover_;
-  SolidColorBrush essential_selected_;
+  bool high_contrast_ = false;
+  SolidColorBrush essential_selected_, essential_hover_, essential_pressed_,
+      empty_essentials_;
   SolidColorBrush row_hover_, pressed_, result_, divider_;
+  SolidColorBrush accent_, drop_fill_, drop_border_, drop_dash_, ghost_wash_;
   SolidColorBrush clear_ = Brush({0, 0, 0, 0}, 0);
 };
 

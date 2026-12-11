@@ -13,6 +13,7 @@
 
 #include "../chromium/ui_bridge.h"
 #include "SidebarStyle.h"
+#include "SidebarIcons.h"
 
 namespace aven::winui {
 
@@ -50,6 +51,7 @@ class TabSidebar {
   void Update(const TabDisplay* tabs, size_t count) {
     if (split_projection_)
       return;
+    SidebarRowTransitions(list_);
     for (size_t index = rows_.size(); index > 0; --index) {
       const auto id = rows_[index - 1]->id;
       if (id &&
@@ -76,6 +78,7 @@ class TabSidebar {
                     size_t group_count,
                     void* context,
                     SplitTabAction action) {
+    SidebarRowTransitions(list_);
     split_context_ = context;
     split_action_ = action;
     split_tab_count_ = count;
@@ -176,12 +179,41 @@ class TabSidebar {
     }
   }
 
+  bool SetFavicons(std::span<const SidebarFaviconDisplay> rows) {
+    auto owns = [this](uintptr_t id) {
+      for (const auto& row : rows_)
+        if (row->id == id)
+          return true;
+      for (const auto& group : split_rows_)
+        for (const auto& row : group.panes)
+          if (row->id == id)
+            return true;
+      return false;
+    };
+    if (!icons_.Replace(rows, [&](const auto& icon) {
+          return !*icon.id && !icon.ticket && icon.tab_token &&
+                 owns(icon.tab_token);
+        }))
+      return false;
+    auto refresh = [this](Row& row) {
+      row.icon.Children().Clear();
+      row.icon.Children().Append(icons_.Make("", row.id, 0, L"", 16));
+    };
+    for (const auto& row : rows_)
+      refresh(*row);
+    for (const auto& group : split_rows_)
+      for (const auto& row : group.panes)
+        refresh(*row);
+    return true;
+  }
+
  private:
   struct Row {
     Grid root;
     Button select{nullptr};
     Button close{nullptr};
     TextBlock title;
+    Grid icon;
     size_t index = 0;
     uintptr_t id = 0;
     bool selected = false;
@@ -202,6 +234,8 @@ class TabSidebar {
     row.index = index;
     row.id = tab.id;
     row.selected = tab.selected;
+    row.icon.Children().Clear();
+    row.icon.Children().Append(icons_.Make("", row.id, 0, L"", 16));
     row.title.Text(title);
     row.title.FontWeight(Windows::UI::Text::FontWeight{
         static_cast<uint16_t>(row.selected ? 500 : 400)});
@@ -244,10 +278,11 @@ class TabSidebar {
   void Refresh(Row& row) const {
     const bool reveal =
         row.hovered || row.close.FocusState() != FocusState::Unfocused;
+    SidebarHoverTransition(row.root);
     row.root.Background(row.selected  ? style_.selected()
                         : row.hovered ? style_.row_hover()
                                       : style_.clear());
-    row.close.Opacity(reveal ? 1 : 0);
+    SidebarOpacity(row.close, reveal ? 1 : 0);
   }
 
   std::shared_ptr<Row> MakeRow(bool segment) {
@@ -271,14 +306,13 @@ class TabSidebar {
     Grid::SetColumnSpan(row->select, 2);
     Grid label;
     ColumnDefinition icon_column;
-    icon_column.Width({segment ? 0.0 : 27.0, GridUnitType::Pixel});
+    icon_column.Width({segment ? 20.0 : 27.0, GridUnitType::Pixel});
     label.ColumnDefinitions().Append(icon_column);
     label.ColumnDefinitions().Append(ColumnDefinition());
-    auto globe = Glyph(L"\uE774", 16);
-    globe.Foreground(style_.secondary());
-    globe.HorizontalAlignment(HorizontalAlignment::Left);
-    if (!segment)
-      label.Children().Append(globe);
+    row->icon.Width(16);
+    row->icon.Height(16);
+    row->icon.HorizontalAlignment(HorizontalAlignment::Left);
+    label.Children().Append(row->icon);
     row->title.TextTrimming(TextTrimming::CharacterEllipsis);
     row->title.FontSize(13);
     Grid::SetColumn(row->title, 1);
@@ -341,6 +375,7 @@ class TabSidebar {
     rows_.push_back(std::move(row));
   }
 
+  SidebarIcons icons_;
   const SidebarStyle& style_;
   std::function<void(Action, size_t)> perform_;
   ScrollViewer scroll_;

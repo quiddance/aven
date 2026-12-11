@@ -1,11 +1,18 @@
 #ifndef AVEN_WINDOWS_WINUI_SPACE_PICKER_H_
 #define AVEN_WINDOWS_WINUI_SPACE_PICKER_H_
 
+#include <algorithm>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "../chromium/space_picker_bridge.h"
+#include "CommandScrim.h"
 #include "SidebarStyle.h"
 #include "SpaceEditor.h"
 
@@ -13,8 +20,15 @@ namespace aven::winui {
 
 class SpacePicker {
  public:
-  explicit SpacePicker(const SidebarStyle& style)
-      : style_(style), button_(style.MakeButton(L"Switch Space")) {
+  using SpaceSettings = std::function<
+      MenuFlyout(const Button&, const std::string&, std::function<bool()>)>;
+
+  explicit SpacePicker(const SidebarStyle& style, HWND owner = nullptr)
+      : style_(style),
+        button_(style.MakeButton(L"Switch Space")),
+        page_shield_(owner, this, [](void* context) {
+          static_cast<SpacePicker*>(context)->RetireSpaceSettingsMenu();
+        }) {
     button_.Margin({12, 0, 12, 8});
     button_.Height(36);
     button_.HorizontalAlignment(HorizontalAlignment::Stretch);
@@ -31,61 +45,464 @@ class SpacePicker {
     label_.Children().Append(text_);
     button_.Content(label_);
     button_.Visibility(Visibility::Collapsed);
+    space_list_.Orientation(Orientation::Horizontal);
+    space_list_.Spacing(8);
+    space_list_.VerticalAlignment(VerticalAlignment::Center);
+    Grid content;
+    space_list_.HorizontalAlignment(HorizontalAlignment::Center);
+    content.Children().Append(space_list_);
+    strip_.Content(content);
+    // Use at least the viewport width so shorter rows can center.
+    strip_.SizeChanged([content = make_weak(content)](
+                           auto&&, const SizeChangedEventArgs& args) {
+      if (auto grid = content.get())
+        grid.MinWidth(args.NewSize().Width);
+    });
+    strip_.HorizontalScrollMode(ScrollMode::Enabled);
+    strip_.HorizontalScrollBarVisibility(ScrollBarVisibility::Hidden);
+    strip_.VerticalScrollMode(ScrollMode::Disabled);
+    strip_.VerticalScrollBarVisibility(ScrollBarVisibility::Disabled);
+    strip_.IsTabStop(false);
+    strip_.Visibility(Visibility::Collapsed);
+    settings_unloaded_ = strip_.Unloaded(
+        auto_revoke, [this](auto&&, auto&&) { RetireSpaceSettingsMenu(); });
+  }
+
+  ~SpacePicker() {
+    settings_unloaded_.revoke();
+    menu_lifetime_.reset();
+    RetireSpaceSettingsMenu();
   }
 
   Button Control() const { return button_; }
+  ScrollViewer Strip() const { return strip_; }
+  void CloseSpaceSettings() { RetireSpaceSettingsMenu(); }
+
+  void SetPageBounds(RECT bounds, bool visible) {
+    page_visible_ = visible;
+    page_shield_.SetClientBounds(bounds);
+    if ((!visible && page_shield_.visible()) ||
+        (visible && settings_menu_ && settings_menu_.IsOpen() &&
+         !page_shield_.visible()))
+      RetireSpaceSettingsMenu();
+    RepositionPageShield();
+  }
+
+  void RepositionPageShield() {
+    if (page_shield_.visible() && !page_shield_.Place())
+      RetireSpaceSettingsMenu();
+  }
+
+  void BindSpaceSettings(SpaceSettings menu) {
+    space_settings_binding_ = std::make_shared<int>(0);
+    space_settings_menu_ = std::move(menu);
+    RetireSpaceSettingsMenu();
+  }
+
+  void SetSpaceProtection(std::vector<std::string> protected_spaces,
+                          std::vector<std::string> locked_spaces) {
+    protected_spaces_ = std::move(protected_spaces);
+    locked_spaces_ = std::move(locked_spaces);
+    RefreshLocks();
+  }
 
   void Update(std::span<const SidebarRowDisplay> rows,
               void* context,
-              SelectSpaceFromPicker select) {
-    menu_lifetime_.reset();
-    button_.Flyout(nullptr);
-    if (!select) {
-      button_.Visibility(Visibility::Collapsed);
-      return;
+              SelectSpaceFromPicker select,
+              bool show_strip,
+              std::function<bool()> can_select = {}) {
+    if (select) {
+      std::vector<std::string_view> ids;
+      bool selected = false;
+      for (const auto& row : rows) {
+        if (row.kind != SidebarRowKind::kSpace)
+          continue;
+        if (!row.id || !*row.id || (row.selected && selected))
+          throw hresult_invalid_argument();
+        selected |= row.selected;
+        ids.emplace_back(row.id);
+      }
+      std::ranges::sort(ids);
+      if (std::ranges::adjacent_find(ids) != ids.end())
+        throw hresult_invalid_argument();
     }
-    menu_lifetime_ = std::make_shared<int>(0);
-    MenuFlyout menu;
-    bool has_selection = false;
+    // Retire the previous guard on every publish, independently of visuals.
+    admission_ = std::make_shared<int>(0);
+    const auto admission = std::weak_ptr<int>(admission_);
+    can_select_ = std::move(can_select);
+    const bool rebound = context_ != context || select_ != select;
+    if (rebound) {
+      menu_lifetime_ = std::make_shared<int>(0);
+      RetireSpaceSettingsMenu();
+      if (admission.expired())
+        return;
+      context_ = context;
+      select_ = select;
+      controls_.clear();
+      const auto old = std::exchange(menu_, nullptr);
+      if (select_) {
+        menu_ = MenuFlyout();
+        menu_.Opening([this, lifetime = std::weak_ptr<int>(menu_lifetime_)](
+                          const auto& sender, auto&&) {
+          if (!lifetime.expired() && sender == menu_ && menu_dirty_)
+            RefreshChoices();
+        });
+      }
+      button_.Flyout(menu_);
+      if (old)
+        old.Hide();
+      if (admission.expired())
+        return;
+    }
+    std::vector<SpaceControl> next;
+    std::vector<UIElement> buttons;
+    SpaceControl* selected = nullptr;
     for (const auto& row : rows) {
-      if (row.kind != SidebarRowKind::kSpace)
+      if (!select_ || row.kind != SidebarRowKind::kSpace || !row.id || !*row.id)
         continue;
-      MenuFlyoutItem item;
-      item.Text(row.title);
-      if (row.selected) {
-        item.Icon(Glyph(L"\uE73E", 12));
-        Automation::AutomationProperties::SetItemStatus(item, L"Selected");
+      const auto previous =
+          std::ranges::find(controls_, row.id, &SpaceControl::id);
+      auto& control = next.emplace_back(
+          previous == controls_.end() ? SpaceControl{} : *previous);
+      const std::wstring title = row.title ? row.title : L"";
+      const std::wstring symbol = row.icon ? row.icon : L"";
+      const bool created = !control.button;
+      const bool title_changed = created || control.title != title;
+      const bool icon_changed = created || control.symbol != symbol;
+      const bool selection_changed =
+          created || control.selected != row.selected;
+      menu_dirty_ |=
+          created || title_changed || icon_changed || selection_changed;
+      control.id = row.id;
+      control.title = title;
+      control.symbol = symbol;
+      control.selected = row.selected;
+      if (created) {
+        control.button = style_.MakeButton(L"Space", true);
+        control.button.CornerRadius(Radius(7));
+        control.button.Click(ChooseHandler(control.id));
+        control.button.ContextRequested(
+            [this, lifetime = std::weak_ptr<int>(menu_lifetime_),
+             id = control.id](const auto& sender,
+                              const Input::ContextRequestedEventArgs& args) {
+              if (lifetime.expired())
+                return;
+              const auto anchor = sender.template as<Button>();
+              Windows::Foundation::Point point;
+              const bool pointer = args.TryGetPosition(anchor, point);
+              if (OpenSpaceSettings(
+                      id, anchor,
+                      pointer ? std::optional(point) : std::nullopt))
+                args.Handled(true);
+            });
+        control.button.ContextCanceled(
+            [this, lifetime = std::weak_ptr<int>(menu_lifetime_)](
+                const auto& sender, auto&&) {
+              if (!lifetime.expired() && sender == settings_anchor_)
+                RetireSpaceSettingsMenu();
+            });
       }
-      item.Click(
-          [context, select, id = std::string(row.id),
-           lifetime = std::weak_ptr<int>(menu_lifetime_)](auto&&, auto&&) {
-            if (!lifetime.expired())
-              select(context, id.c_str());
-          });
-      menu.Items().Append(item);
-      if (row.selected) {
-        if (label_.Children().Size() > 1)
-          label_.Children().RemoveAt(1);
-        auto symbol = SpaceIcon(row.icon, style_.primary(), 13);
-        symbol.VerticalAlignment(VerticalAlignment::Center);
-        label_.Children().Append(symbol);
-        text_.Text(row.title);
-        Name(button_, hstring(std::wstring(L"Switch Space. Current Space: ") +
-                              row.title));
-        ToolTipService::SetToolTip(button_, box_value(hstring(row.title)));
-        has_selection = true;
+      if (title_changed) {
+        Name(control.button, hstring(L"Space " + title));
+        ToolTipService::SetToolTip(control.button, box_value(hstring(title)));
+      }
+      const auto foreground =
+          row.selected ? style_.primary() : style_.secondary();
+      if (icon_changed && RefreshSymbol(control.icon, symbol, foreground))
+        control.button.Content(control.icon);
+      else if (selection_changed)
+        Tint(control.icon, foreground);
+      if (selection_changed) {
+        control.button.Background(row.selected ? style_.result()
+                                               : style_.clear());
+        Automation::AutomationProperties::SetItemStatus(
+            control.button, row.selected ? L"Selected" : L"");
+      }
+      buttons.push_back(control.button);
+    }
+    menu_dirty_ |= next.size() != controls_.size() ||
+                   !std::ranges::equal(next, controls_, {}, &SpaceControl::id,
+                                       &SpaceControl::id);
+    for (const auto& old : controls_) {
+      if (old.item &&
+          std::ranges::find(next, old.id, &SpaceControl::id) == next.end())
+        old.item.IsEnabled(false);
+    }
+    controls_ = std::move(next);
+    RefreshLocks();
+    ReconcileSidebarChildren(space_list_, buttons);
+    for (auto& control : controls_)
+      if (control.selected)
+        selected = &control;
+    if (selected) {
+      if (displayed_symbol_ != selected->symbol || !selected_icon_) {
+        const auto old = selected_icon_;
+        if (RefreshSymbol(selected_icon_, selected->symbol, style_.primary())) {
+          uint32_t index = 0;
+          if (old && label_.Children().IndexOf(old, index))
+            label_.Children().SetAt(index, selected_icon_);
+          else
+            label_.Children().Append(selected_icon_);
+          selected_icon_.VerticalAlignment(VerticalAlignment::Center);
+        }
+        displayed_symbol_ = selected->symbol;
+      }
+      if (!has_selection_ || displayed_title_ != selected->title) {
+        text_.Text(hstring(selected->title));
+        Name(button_,
+             hstring(L"Switch Space. Current Space: " + selected->title));
+        ToolTipService::SetToolTip(button_,
+                                   box_value(hstring(selected->title)));
+        displayed_title_ = selected->title;
       }
     }
-    button_.Flyout(menu);
-    button_.Visibility(has_selection ? Visibility::Visible
-                                     : Visibility::Collapsed);
+    has_selection_ = selected != nullptr;
+    button_.Visibility(has_selection_ ? Visibility::Visible
+                                      : Visibility::Collapsed);
+    strip_.Visibility(show_strip && has_selection_ ? Visibility::Visible
+                                                   : Visibility::Collapsed);
+    if (settings_anchor_ && !CurrentSource(settings_space_, settings_anchor_))
+      RetireSpaceSettingsMenu();
+    if (!has_selection_ && menu_)
+      menu_.Hide();
   }
 
  private:
+  friend struct SidebarSpacesTest;
+
+  struct SpaceControl {
+    std::string id;
+    std::wstring title, symbol;
+    bool selected = false;
+    Button button{nullptr};
+    FrameworkElement icon{nullptr};
+    MenuFlyoutItem item{nullptr};
+  };
+
+  void RetireSpaceSettingsMenu() {
+    settings_operation_.reset();
+    settings_anchor_ = nullptr;
+    settings_space_.clear();
+    page_shield_.CloseAfterInput();
+    const auto menu = std::exchange(settings_menu_, nullptr);
+    if (menu) {
+      try {
+        menu.Hide();
+      } catch (const hresult_error&) {
+        // The anchor may already be detached during native teardown.
+      }
+    }
+  }
+
+  bool OpenSpaceSettings(
+      const std::string& id,
+      const Button& anchor,
+      std::optional<Windows::Foundation::Point> point = std::nullopt) {
+    const auto lifetime = std::weak_ptr<int>(menu_lifetime_);
+    const auto binding = std::weak_ptr<int>(space_settings_binding_);
+    const auto admission = std::weak_ptr<int>(admission_);
+    const auto factory = space_settings_menu_;
+    const auto can_select = can_select_;
+    const auto available = [&] {
+      return !lifetime.expired() && !binding.expired() &&
+             !admission.expired() && CurrentSource(id, anchor) &&
+             strip_.IsLoaded() && strip_.XamlRoot() && anchor.IsLoaded() &&
+             anchor.XamlRoot();
+    };
+    if (!factory || !available() || (can_select && !can_select()) ||
+        !available())
+      return false;
+    RetireSpaceSettingsMenu();
+    if (!available())
+      return false;
+    settings_operation_ = std::make_shared<int>(0);
+    settings_space_ = id;
+    settings_anchor_ = anchor;
+    const auto operation = std::weak_ptr<int>(settings_operation_);
+    const auto current = [this, lifetime, binding, id,
+                          anchor = make_weak(anchor), operation] {
+      if (lifetime.expired() || binding.expired() || operation.expired() ||
+          operation.lock() != settings_operation_)
+        return false;
+      const auto source = anchor.get();
+      return strip_.IsLoaded() && strip_.XamlRoot() && source &&
+             source == settings_anchor_ && id == settings_space_ &&
+             CurrentSource(id, source) && source.IsLoaded() &&
+             source.XamlRoot();
+    };
+    const auto menu = factory(anchor, id, current);
+    if (!current() || !menu)
+      return false;
+    settings_menu_ = menu;
+    menu.Closed([this, lifetime](const auto& sender, auto&&) {
+      if (!lifetime.expired() && sender == settings_menu_)
+        page_shield_.CloseAfterInput();
+    });
+    if ((page_visible_ && !page_shield_.Open(false)) || !current()) {
+      RetireSpaceSettingsMenu();
+      return false;
+    }
+    try {
+      if (point)
+        menu.ShowAt(anchor, *point);
+      else
+        menu.ShowAt(anchor);
+    } catch (...) {
+      if (!lifetime.expired() && !operation.expired() &&
+          operation.lock() == settings_operation_)
+        RetireSpaceSettingsMenu();
+      throw;
+    }
+    return true;
+  }
+
+  void RefreshLocks() {
+    for (auto& control : controls_) {
+      if (!control.icon || !control.button)
+        continue;
+      const bool locked =
+          std::ranges::find(locked_spaces_, control.id) != locked_spaces_.end();
+      const bool protected_space =
+          locked || std::ranges::find(protected_spaces_, control.id) !=
+                        protected_spaces_.end();
+      control.button.Content(nullptr);
+      if (const auto parent = control.icon.Parent().try_as<Panel>()) {
+        uint32_t index;
+        if (parent.Children().IndexOf(control.icon, index))
+          parent.Children().RemoveAt(index);
+      }
+      if (protected_space) {
+        Grid face;
+        face.Width(20);
+        face.Height(20);
+        face.Children().Append(control.icon);
+        auto lock = NamedGlyph(locked ? L"lock.fill" : L"lock.open.fill", 7);
+        lock.HorizontalAlignment(HorizontalAlignment::Right);
+        lock.VerticalAlignment(VerticalAlignment::Bottom);
+        face.Children().Append(lock);
+        control.button.Content(face);
+      } else {
+        control.button.Content(control.icon);
+      }
+      Name(control.button,
+           hstring(L"Space " + control.title +
+                   (locked            ? L", locked private Space"
+                    : protected_space ? L", unlocked private Space"
+                                      : L"")));
+    }
+  }
+
+  static void Tint(const FrameworkElement& icon, const SolidColorBrush& color) {
+    if (const auto glyph = icon.try_as<FontIcon>())
+      glyph.Foreground(color);
+    else if (const auto text = icon.try_as<TextBlock>())
+      text.Foreground(color);
+  }
+
+  static bool RefreshSymbol(FrameworkElement& icon,
+                            std::wstring_view symbol,
+                            const SolidColorBrush& color) {
+    const auto next = SpaceIcon(symbol, color, 13);
+    if (const auto glyph = icon.try_as<FontIcon>()) {
+      if (const auto replacement = next.try_as<FontIcon>()) {
+        glyph.Glyph(replacement.Glyph());
+        glyph.Foreground(color);
+        return false;
+      }
+    } else if (const auto text = icon.try_as<TextBlock>()) {
+      if (const auto replacement = next.try_as<TextBlock>()) {
+        text.Text(replacement.Text());
+        text.Foreground(color);
+        return false;
+      }
+    }
+    icon = next;
+    return true;
+  }
+
+  bool CurrentSource(const std::string& id,
+                     const Windows::Foundation::IInspectable& sender) const {
+    if (!select_ || !has_selection_)
+      return false;
+    const auto current = std::ranges::find(controls_, id, &SpaceControl::id);
+    if (current == controls_.end())
+      return false;
+    if (const auto button = sender.try_as<Button>())
+      return button == current->button && button.IsEnabled() &&
+             strip_.Visibility() == Visibility::Visible;
+    const auto item = sender.try_as<MenuFlyoutItem>();
+    return item && item == current->item && item.IsEnabled() && menu_ &&
+           menu_.IsOpen();
+  }
+
+  RoutedEventHandler ChooseHandler(std::string id) {
+    return
+        [this, id = std::move(id),
+         lifetime = std::weak_ptr<int>(menu_lifetime_)](auto&& sender, auto&&) {
+          if (!lifetime.expired())
+            Choose(id, sender, lifetime);
+        };
+  }
+
+  void Choose(const std::string& id,
+              const Windows::Foundation::IInspectable& sender,
+              const std::weak_ptr<int>& lifetime) {
+    if (lifetime.expired() || !CurrentSource(id, sender))
+      return;
+    const auto admission = std::weak_ptr<int>(admission_);
+    const auto can_select = can_select_;
+    const auto select = select_;
+    void* const context = context_;
+    if (can_select && !can_select())
+      return;
+    if (lifetime.expired() || admission.expired() || select_ != select ||
+        context_ != context || !CurrentSource(id, sender))
+      return;
+    select(context, id.c_str());
+  }
+
+  void RefreshChoices() {
+    menu_.Items().Clear();
+    for (auto& control : controls_) {
+      if (!control.item) {
+        control.item = MenuFlyoutItem();
+        control.item.Click(ChooseHandler(control.id));
+      }
+      control.item.Text(hstring(control.title));
+      control.item.IsEnabled(true);
+      control.item.Icon(control.selected ? Glyph(L"\uE73E", 12) : nullptr);
+      Automation::AutomationProperties::SetItemStatus(
+          control.item, control.selected ? L"Selected" : L"");
+      menu_.Items().Append(control.item);
+    }
+    menu_dirty_ = false;
+  }
+
   const SidebarStyle& style_;
   Button button_;
+  ScrollViewer strip_;
+  StackPanel space_list_;
   Grid label_;
   TextBlock text_;
+  FrameworkElement selected_icon_{nullptr};
+  std::wstring displayed_title_, displayed_symbol_;
+  std::vector<SpaceControl> controls_;
+  std::vector<std::string> locked_spaces_, protected_spaces_;
+  MenuFlyout menu_{nullptr};
+  void* context_ = nullptr;
+  SelectSpaceFromPicker select_ = nullptr;
+  std::function<bool()> can_select_;
+  SpaceSettings space_settings_menu_;
+  MenuFlyout settings_menu_{nullptr};
+  Button settings_anchor_{nullptr};
+  std::string settings_space_;
+  std::shared_ptr<int> space_settings_binding_, settings_operation_;
+  CommandScrim page_shield_;
+  bool page_visible_ = false;
+  FrameworkElement::Unloaded_revoker settings_unloaded_;
+  bool has_selection_ = false, menu_dirty_ = true;
+  std::shared_ptr<int> admission_;
+  // Declared last so all captured weak bindings expire before other members.
   std::shared_ptr<int> menu_lifetime_;
 };
 

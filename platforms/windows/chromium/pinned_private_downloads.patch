@@ -1,0 +1,344 @@
+diff --git a/chrome/browser/download/download_file_picker.cc b/chrome/browser/download/download_file_picker.cc
+--- a/chrome/browser/download/download_file_picker.cc
++++ b/chrome/browser/download/download_file_picker.cc
+@@ -29,6 +29,17 @@
+ #include "ui/aura/window.h"
+ #endif
+
++#if BUILDFLAG(IS_WIN)
++#include <windows.h>
++
++#include "aven_desktop/pinned_private_download_origin.h"
++#include "aven_desktop/pinned_private_save_file_dialog.h"
++#include "base/logging.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "ui/aura/window_tree_host.h"
++#endif
++
+ using content::DownloadManager;
+ using content::WebContents;
+ using download::DownloadItem;
+@@ -42,6 +53,13 @@
+   const DownloadPrefs* prefs = DownloadPrefs::FromBrowserContext(
+       content::DownloadItemUtils::GetBrowserContext(item));
+   CHECK(prefs, base::NotFatalUntil::M161);
++
++#if BUILDFLAG(IS_WIN)
++  const bool pinned_private = aven::IsPinnedPrivateDownloads(
++      content::DownloadItemUtils::GetBrowserContext(item));
++#else
++  constexpr bool pinned_private = false;
++#endif
+
+   CHECK(item, base::NotFatalUntil::M161);
+   item->AddObserver(this);
+@@ -68,15 +86,19 @@
+     return;
+   }
+
+-  select_file_dialog_ = ui::SelectFileDialog::Create(
+-      this, std::make_unique<ChromeSelectFilePolicy>(web_contents));
+-  // |select_file_dialog_| could be null in Linux. See CreateSelectFileDialog()
+-  // in shell_dialog_linux.cc.
+-  if (!select_file_dialog_.get()) {
++  const auto cancel = [this] {
+     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE, base::BindOnce(&DownloadFilePicker::FileSelectionCanceled,
+                                   base::Unretained(this)));
+-    return;
++  };
++
++  if (!pinned_private) {
++    select_file_dialog_ = ui::SelectFileDialog::Create(
++        this, std::make_unique<ChromeSelectFilePolicy>(web_contents));
++    if (!select_file_dialog_) {
++      cancel();
++      return;
++    }
+   }
+
+   ui::SelectFileDialog::FileTypeInfo file_type_info;
+@@ -102,6 +124,59 @@
+   // the last active browser window below.
+   if (owning_window && !owning_window->GetHost()) {
+     owning_window = gfx::NativeWindow();
++  }
++#endif
++#if BUILDFLAG(IS_WIN)
++  if (pinned_private) {
++    const auto& url = download_item_->GetURL();
++    const auto owner = aven::PinnedPrivateDownloadOwner(
++        web_contents, url, /*chooser_result=*/false);
++    auto* frame = web_contents ? web_contents->GetPrimaryMainFrame() : nullptr;
++    const HWND native_owner = owner ? ::GetParent(owner) : nullptr;
++    if (!native_owner || ::GetAncestor(owner, GA_ROOT) != native_owner ||
++        !frame || !owning_window ||
++        owning_window->GetHost()->GetAcceleratedWidget() != owner ||
++        content::DownloadItemUtils::GetBrowserContext(download_item_) !=
++            web_contents->GetBrowserContext()) {
++      cancel();
++      return;
++    }
++    select_file_dialog_ = aven::CreatePinnedPrivateSaveFileDialog(
++        this, std::make_unique<ChromeSelectFilePolicy>(web_contents),
++        native_owner);
++    if (!select_file_dialog_) {
++      cancel();
++      return;
++    }
++    file_selected_callback_ = base::BindOnce(
++        [](base::WeakPtr<WebContents> page, content::WeakDocumentPtr document,
++           const GURL& url, gfx::AcceleratedWidget owner, HWND native_owner,
++           ConfirmationCallback reply, DownloadConfirmationResult result,
++           const ui::SelectedFileInfo& file) {
++          auto* frame = document.AsRenderFrameHostIfValid();
++          if (result == DownloadConfirmationResult::CONFIRMED &&
++              (!page || !frame || frame != page->GetPrimaryMainFrame() ||
++               ::GetParent(owner) != native_owner ||
++               ::GetAncestor(owner, GA_ROOT) != native_owner ||
++               aven::PinnedPrivateDownloadOwner(page.get(), url,
++                                                /*chooser_result=*/true) !=
++                   owner)) {
++            VLOG(1) << "Aven private chooser result="
++                    << static_cast<int>(result)
++                    << " path_empty=" << file.path().empty()
++                    << " guard_checked=1 guard_refused=1";
++            std::move(reply).Run(DownloadConfirmationResult::CANCELED,
++                                 ui::SelectedFileInfo());
++            return;
++          }
++          VLOG(1) << "Aven private chooser result=" << static_cast<int>(result)
++                  << " path_empty=" << file.path().empty() << " guard_checked="
++                  << (result == DownloadConfirmationResult::CONFIRMED)
++                  << " guard_refused=0";
++          std::move(reply).Run(result, file);
++        },
++        web_contents->GetWeakPtr(), frame->GetWeakDocumentPtr(), url, owner,
++        native_owner, std::move(file_selected_callback_));
+   }
+ #endif
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
+diff --git a/chrome/browser/download/download_request_limiter.cc b/chrome/browser/download/download_request_limiter.cc
+--- a/chrome/browser/download/download_request_limiter.cc
++++ b/chrome/browser/download/download_request_limiter.cc
+@@ -34,9 +34,76 @@
+ #include "ui/base/page_transition_types.h"
+ #include "url/gurl.h"
+
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/pinned_private_download_origin.h"
++#endif
++
+ using content::BrowserThread;
+ using content::NavigationController;
+ using content::NavigationEntry;
++
++#if BUILDFLAG(IS_WIN)
++namespace aven {
++namespace {
++
++constexpr int kPrivateDownloadsContext = 0;
++constexpr int kPrivateDownloadOrigin = 0;
++
++class PrivateDownloadOriginData final : public base::SupportsUserData::Data {
++ public:
++  explicit PrivateDownloadOriginData(PinnedPrivateDownloadOrigin origin);
++  ~PrivateDownloadOriginData() override;
++
++  const PinnedPrivateDownloadOrigin origin;
++};
++
++PrivateDownloadOriginData::PrivateDownloadOriginData(
++    PinnedPrivateDownloadOrigin origin)
++    : origin(std::move(origin)) {}
++
++PrivateDownloadOriginData::~PrivateDownloadOriginData() = default;
++
++}  // namespace
++
++bool MarkPinnedPrivateDownloads(content::BrowserContext& context) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (!context.IsOffTheRecord() || IsPinnedPrivateDownloads(&context))
++    return false;
++  context.SetUserData(&kPrivateDownloadsContext,
++                      std::make_unique<base::SupportsUserData::Data>());
++  return true;
++}
++
++bool IsPinnedPrivateDownloads(content::BrowserContext* context) {
++  return context && context->IsOffTheRecord() &&
++         context->GetUserData(&kPrivateDownloadsContext);
++}
++
++void RegisterPinnedPrivateDownloadOrigin(content::WebContents& page,
++                                         PinnedPrivateDownloadOrigin origin) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (origin && IsPinnedPrivateDownloads(page.GetBrowserContext()) &&
++      !page.GetUserData(&kPrivateDownloadOrigin)) {
++    page.SetUserData(
++        &kPrivateDownloadOrigin,
++        std::make_unique<PrivateDownloadOriginData>(std::move(origin)));
++  }
++}
++
++gfx::AcceleratedWidget PinnedPrivateDownloadOwner(content::WebContents* page,
++                                                  const GURL& url,
++                                                  bool chooser_result) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (!page || !IsPinnedPrivateDownloads(page->GetBrowserContext()))
++    return gfx::kNullAcceleratedWidget;
++  const auto* data = static_cast<const PrivateDownloadOriginData*>(
++      page->GetUserData(&kPrivateDownloadOrigin));
++  return data ? data->origin.Run(url, chooser_result)
++              : gfx::kNullAcceleratedWidget;
++}
++
++}  // namespace aven
++#endif
+
+ namespace {
+
+@@ -571,6 +638,17 @@
+       &DownloadRequestLimiter::OnCanDownloadDecided, factory_.GetWeakPtr(), url,
+       web_contents_getter, request_method, std::move(request_initiator),
+       from_download_cross_origin_redirect, std::move(callback));
++
++#if BUILDFLAG(IS_WIN)
++  if (aven::IsPinnedPrivateDownloads(
++          originating_contents->GetBrowserContext())) {
++    std::move(can_download_callback)
++        .Run(aven::PinnedPrivateDownloadOwner(originating_contents, url,
++                                              /*chooser_result=*/false) !=
++             gfx::kNullAcceleratedWidget);
++    return;
++  }
++#endif
+
+   originating_contents->GetDelegate()->CanDownload(
+       url, request_method, std::move(can_download_callback));
+diff --git a/chrome/browser/win/chrome_select_file_dialog_factory.cc b/chrome/browser/win/chrome_select_file_dialog_factory.cc
+--- a/chrome/browser/win/chrome_select_file_dialog_factory.cc
++++ b/chrome/browser/win/chrome_select_file_dialog_factory.cc
+@@ -7,6 +7,7 @@
+ #include <utility>
+ #include <vector>
+
++#include "aven_desktop/pinned_private_save_file_dialog.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -149,3 +150,12 @@
+   return ui::CreateWinSelectFileDialog(
+       listener, std::move(policy), base::BindRepeating(&ExecuteSelectFileImpl));
+ }
++
++ui::SelectFileDialog* aven::CreatePinnedPrivateSaveFileDialog(
++    ui::SelectFileDialog::Listener* listener,
++    std::unique_ptr<ui::SelectFilePolicy> policy,
++    HWND owner) {
++  return ui::CreateWinSaveFileDialogWithOwner(
++      listener, std::move(policy), base::BindRepeating(&ExecuteSelectFileImpl),
++      owner);
++}
+diff --git a/ui/shell_dialogs/select_file_dialog_win.cc b/ui/shell_dialogs/select_file_dialog_win.cc
+--- a/ui/shell_dialogs/select_file_dialog_win.cc
++++ b/ui/shell_dialogs/select_file_dialog_win.cc
+@@ -157,7 +157,8 @@
+   SelectFileDialogImpl(
+       Listener* listener,
+       std::unique_ptr<ui::SelectFilePolicy> policy,
+-      const ExecuteSelectFileCallback& execute_select_file_callback);
++      const ExecuteSelectFileCallback& execute_select_file_callback,
++      HWND native_save_owner = nullptr);
+
+   SelectFileDialogImpl(const SelectFileDialogImpl&) = delete;
+   SelectFileDialogImpl& operator=(const SelectFileDialogImpl&) = delete;
+@@ -201,16 +202,19 @@
+
+   bool has_multiple_file_type_choices_;
+   ExecuteSelectFileCallback execute_select_file_callback_;
++  const HWND native_save_owner_;
+ };
+
+ SelectFileDialogImpl::SelectFileDialogImpl(
+     Listener* listener,
+     std::unique_ptr<ui::SelectFilePolicy> policy,
+-    const ExecuteSelectFileCallback& execute_select_file_callback)
++    const ExecuteSelectFileCallback& execute_select_file_callback,
++    HWND native_save_owner)
+     : SelectFileDialog(listener, std::move(policy)),
+       BaseShellDialogImpl(),
+       has_multiple_file_type_choices_(false),
+-      execute_select_file_callback_(execute_select_file_callback) {}
++      execute_select_file_callback_(execute_select_file_callback),
++      native_save_owner_(native_save_owner) {}
+
+ SelectFileDialogImpl::~SelectFileDialogImpl() = default;
+
+@@ -250,6 +254,30 @@
+   HWND owner = owning_window && owning_window->GetRootWindow()
+                    ? owning_window->GetHost()->GetAcceleratedWidget()
+                    : nullptr;
++
++  if (native_save_owner_) {
++    DWORD owner_process = 0;
++    if (type != SELECT_SAVEAS_FILE || !owner ||
++        GetParent(owner) != native_save_owner_ ||
++        GetAncestor(owner, GA_ROOT) != native_save_owner_ ||
++        GetWindowThreadProcessId(native_save_owner_, &owner_process) !=
++            GetCurrentThreadId() ||
++        owner_process != GetCurrentProcessId() ||
++        GetForegroundWindow() != native_save_owner_ ||
++        !IsWindowVisible(native_save_owner_) ||
++        !IsWindowEnabled(native_save_owner_) ||
++        IsRunningDialogForOwner(native_save_owner_)) {
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(
++                         [](SelectFileDialogImpl* dialog) {
++                           if (dialog->listener_)
++                             dialog->listener_->FileSelectionCanceled();
++                         },
++                         base::RetainedRef(this)));
++      return;
++    }
++    owner = native_save_owner_;
++  }
+
+   std::unique_ptr<RunState> run_state = BeginRun(owner);
+
+@@ -347,6 +375,16 @@
+                                   execute_select_file_callback);
+ }
+
++SelectFileDialog* CreateWinSaveFileDialogWithOwner(
++    SelectFileDialog::Listener* listener,
++    std::unique_ptr<SelectFilePolicy> policy,
++    const ExecuteSelectFileCallback& execute_select_file_callback,
++    HWND owner) {
++  return owner ? new SelectFileDialogImpl(listener, std::move(policy),
++                                          execute_select_file_callback, owner)
++               : nullptr;
++}
++
+ SelectFileDialog* CreateSelectFileDialog(
+     SelectFileDialog::Listener* listener,
+     std::unique_ptr<SelectFilePolicy> policy) {
+diff --git a/ui/shell_dialogs/select_file_dialog_win.h b/ui/shell_dialogs/select_file_dialog_win.h
+--- a/ui/shell_dialogs/select_file_dialog_win.h
++++ b/ui/shell_dialogs/select_file_dialog_win.h
+@@ -40,6 +40,14 @@
+     std::unique_ptr<SelectFilePolicy> policy,
+     const ExecuteSelectFileCallback& execute_select_file_callback);
+
++// For Save As from an attached Aura child. The native owner is revalidated
++// against that child before running the existing chooser.
++SHELL_DIALOGS_EXPORT SelectFileDialog* CreateWinSaveFileDialogWithOwner(
++    SelectFileDialog::Listener* listener,
++    std::unique_ptr<SelectFilePolicy> policy,
++    const ExecuteSelectFileCallback& execute_select_file_callback,
++    HWND owner);
++
+ }  // namespace ui
+
+ #endif  // UI_SHELL_DIALOGS_SELECT_FILE_DIALOG_WIN_H_

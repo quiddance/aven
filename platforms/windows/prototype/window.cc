@@ -4390,6 +4390,8 @@ class BrowserShell : public CefClient,
     if (row == rows.end())
       return;
     switch (action) {
+      case aven::DownloadAction::kOpen:
+        return;  // This host does not publish the optional open capability.
       case aven::DownloadAction::kPause:
         if (row->can_pause)
           callback->Pause();

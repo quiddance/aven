@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Aven Links owned witness</title>
+<style>body{font:16px system-ui;margin:32px;max-width:720px}a,button,input{display:block;margin:16px 0;padding:8px}output{white-space:pre-wrap}</style>
+<h1>Links settings witness</h1>
+<p>This Aven-owned disposable page preserves a draft while exercising ordinary, modified, and new-page links. Requests and resume counts require the accompanying native/network observer; the page does not infer them.</p>
+<label>Draft <input id="draft" autocomplete="off"></label>
+<a id="current" href="?destination=current">Current-page link</a>
+<a id="new" target="_blank" href="?destination=new">New-page link</a>
+<a id="window" href="?destination=window">Script-created window</a>
+<label><input id="confirm" type="checkbox">Require normal unload consent</label>
+<output id="events"></output>
+<script>
+const events = document.querySelector('#events');
+for (const link of document.querySelectorAll('a')) link.addEventListener('click', event => {
+  events.textContent += `${link.id}: ctrl=${event.ctrlKey} alt=${event.altKey} shift=${event.shiftKey}\n`;
+});
+document.querySelector('#window').addEventListener('click', event => {
+  event.preventDefault(); window.open(event.currentTarget.href, '_blank', 'width=480,height=500');
+});
+document.querySelector('#confirm').addEventListener('change', event => {
+  window.onbeforeunload = event.currentTarget.checked ? e => { e.preventDefault(); e.returnValue = ''; } : null;
+});
+</script>

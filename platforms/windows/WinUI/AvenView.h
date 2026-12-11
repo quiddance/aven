@@ -3,18 +3,27 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <functional>
+#include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Windows.System.h>
 
 #include "../../desktop/prototype/aven_store.h"
+#include "../chromium/pinned_create_new_bridge.h"
 #include "../chromium/pinned_sidebar_bridge.h"
+#include "../chromium/selected_close_bridge.h"
 #include "AddressBar.h"
 #include "BrowserBackground.h"
 #include "CommandBar.h"
+#include "CommandScrim.h"
 #include "DownloadViews.h"
 #include "LibraryView.h"
 #include "PageActions.h"
@@ -23,10 +32,13 @@
 #include "RecentTabs.h"
 #include "SidebarSpaces.h"
 #include "SpaceEditor.h"
+#include "ShortcutUi.h"
 #include "SpacePicker.h"
 #include "SplitBoard.h"
+#include "SplitResizeControls.h"
 #include "TabSidebar.h"
 #include "TitleBar.h"
+#include "Toast.h"
 
 #include "../chromium/space_editor_bridge.h"
 
@@ -36,20 +48,35 @@ class AvenView {
  public:
   AvenView(const UiCallbacks& callbacks,
            HWND native,
-           bool pinned_sidebar_pointer)
+           bool pinned_sidebar_pointer,
+           bool pinned_primary_footer,
+           bool pinned_regular_child_footer)
       : callbacks_(callbacks),
         native_(native),
         pinned_sidebar_pointer_(pinned_sidebar_pointer),
+        pinned_create_page_shield_(
+            native,
+            this,
+            [](void* context) {
+              static_cast<AvenView*>(context)->ClosePinnedCreateMenu(true);
+            }),
         address_(background_.style()),
         title_bar_(background_.style()),
+        toast_(background_.style()),
         page_actions_(background_.style(), native),
         split_board_(background_.style()),
+        split_resize_(background_.style()),
         tabs_(background_.style(),
               [this](Action action, size_t index) { Perform(action, index); }),
-        downloads_(background_.style(),
-                   [this](DownloadAction action, uint64_t id) {
-                     callbacks_.download_action(callbacks_.context, action, id);
-                   }),
+        downloads_(
+            background_.style(),
+            native,
+            [this](DownloadAction action, uint64_t id) {
+              if (callbacks_.download_action &&
+                  (!regular_child_ || CanActOnPinnedRegularChildDownloads())) {
+                callbacks_.download_action(callbacks_.context, action, id);
+              }
+            }),
         spaces_(
             background_.style(),
             [this](auto command, auto id, auto value) {
@@ -84,7 +111,11 @@ class AvenView {
                       [this](const Button& anchor) { OpenSpaceEditor(anchor); })
                 : SidebarSpaces::OpenSpaceEditor(),
             callbacks.workspace_action != nullptr,
-            callbacks.download_action ? downloads_.Control() : nullptr),
+            callbacks.download_action &&
+                    ((!pinned_primary_footer && !pinned_regular_child_footer) ||
+                     callbacks.workspace_action)
+                ? downloads_.Control()
+                : nullptr),
         space_editor_(
             background_.style(),
             native,
@@ -98,7 +129,6 @@ class AvenView {
             [this](bool presented, bool covers_page) {
               editing_presented_ = presented;
               editing_covers_page_ = covers_page;
-              SetBrowsingInputBlocked(presented);
               LayoutPage();
             }),
         quick_view_(background_.style(), native),
@@ -117,6 +147,10 @@ class AvenView {
               callbacks_.find(callbacks_.context, text, forward, next);
             },
             [this] { callbacks_.dismiss_find(callbacks_.context); }) {
+    root_.KeyboardAcceleratorPlacementMode(
+        Input::KeyboardAcceleratorPlacementMode::Hidden);
+    spaces_.BindClearAvailability(
+        [this] { return CanInvokePinnedReturn(native_); });
     using namespace Microsoft::UI::Xaml::Input;
     using Windows::System::VirtualKey;
     using Windows::System::VirtualKeyModifiers;
@@ -146,8 +180,22 @@ class AvenView {
     browsing_.Children().Append(empty_);
 
     sidebar_.HorizontalAlignment(HorizontalAlignment::Left);
+    sidebar_.Background(style.clear());
     Name(sidebar_, L"Sidebar");
-    sidebar_.Padding({0, 0, appearance::kSidebarDividerWidth, 0});
+    sidebar_.PointerEntered(
+        [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_)](auto&&,
+                                                                    auto&&) {
+          if (!life.expired())
+            spaces_.SetControlsHovered(true);
+        });
+    sidebar_.PointerExited(
+        [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_)](auto&&,
+                                                                    auto&&) {
+          if (!life.expired())
+            spaces_.SetControlsHovered(false);
+        });
+    sidebar_.Padding({appearance::kSidebarDividerWidth / 2.0, 0,
+                      appearance::kSidebarDividerWidth / 2.0, 0});
     for (int index = 0; index < 3; ++index) {
       RowDefinition row;
       row.Height(index == 1 ? GridLength{1, GridUnitType::Star}
@@ -157,7 +205,10 @@ class AvenView {
     sidebar_toggle_ = style.MakeButton(L"Hide Sidebar", true);
     sidebar_toggle_.HorizontalAlignment(HorizontalAlignment::Left);
     sidebar_toggle_.VerticalAlignment(VerticalAlignment::Center);
-    sidebar_toggle_.Content(Glyph(L"\uE89F", 15));
+    auto sidebar_icon = Glyph(L"\uE89F", 15);
+    sidebar_icon.RenderTransformOrigin({0.5f, 0.5f});
+    sidebar_icon.RenderTransform(sidebar_icon_scale_);
+    sidebar_toggle_.Content(sidebar_icon);
     sidebar_toggle_.Click([this](auto&&, auto&&) { ToggleSidebar(); });
     MenuFlyout position;
     position.Opening([this](auto&&, auto&&) { pending_pinned_dock_.reset(); });
@@ -229,19 +280,25 @@ class AvenView {
     Grid::SetRow(tab_root, 1);
     sidebar_.Children().Append(tab_root);
     const auto workspace_tabs = spaces_.Root();
-    workspace_tabs.Margin({8, 8, 8, 0});
     Grid::SetRow(workspace_tabs, 1);
     sidebar_.Children().Append(workspace_tabs);
 
     footer_.MinHeight(appearance::kSidebarFooterReservedHeight);
     if (callbacks_.workspace_action) {
       footer_.Child(spaces_.Footer());
+    } else if (pinned_primary_footer) {
+      BuildPinnedFooter(false);
     } else {
       footer_.Child(space_picker_.Control());
     }
     Grid::SetRow(footer_, 2);
     sidebar_.Children().Append(footer_);
-    browsing_.Children().Append(sidebar_);
+    downloads_.MountHover(sidebar_, footer_);
+    sidebar_host_.Content(sidebar_);
+    sidebar_host_.IsTabStop(false);
+    sidebar_host_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    sidebar_host_.VerticalContentAlignment(VerticalAlignment::Stretch);
+    browsing_.Children().Append(sidebar_host_);
 
     divider_.Width(appearance::kSidebarDividerWidth);
     divider_.Background(style.clear());
@@ -259,9 +316,14 @@ class AvenView {
     Automation::AutomationProperties::SetLiveSetting(
         reopen_status_, Automation::Peers::AutomationLiveSetting::Polite);
     root_.Children().Append(reopen_status_);
+    root_.Children().Append(library_.LockedSpaceRoot());
     root_.Children().Append(library_.Root());
+    library_.BindBrowsing({browsing_});
     root_.Children().Append(command_bar_.Root());
     root_.Children().Append(space_editor_.Root());
+    root_.Children().Append(toast_.Root());
+    if (auto recent_root = recent_tabs_.Root())
+      root_.Children().Append(recent_root);
 
     const auto recent_key = [this](VirtualKey key,
                                    VirtualKeyModifiers modifiers,
@@ -277,6 +339,7 @@ class AvenView {
               recent_action_(recent_context_, action, "");
             }
           });
+      shortcut.IsEnabled(!browser_shortcut_routing_);
       root_.KeyboardAccelerators().Append(shortcut);
     };
     const auto ctrl = VirtualKeyModifiers::Control;
@@ -289,10 +352,13 @@ class AvenView {
     Shortcut(VirtualKey::T, VirtualKeyModifiers::Control, Action::kNewTab);
     Shortcut(VirtualKey::L, VirtualKeyModifiers::Control, Action::kLocation);
     Shortcut(VirtualKey::W, VirtualKeyModifiers::Control, Action::kClose);
-    Shortcut(VirtualKey::R, VirtualKeyModifiers::Control, Action::kReload);
+    Shortcut(VirtualKey::R, VirtualKeyModifiers::Control, Action::kReload,
+             kRegularExplicitReloadArgument);
     Automation::AutomationProperties::SetAcceleratorKey(back_, L"Alt+Left");
     Automation::AutomationProperties::SetAcceleratorKey(forward_, L"Alt+Right");
     root_.PreviewKeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
+      if (browser_shortcut_routing_)
+        return;
       const auto key = args.OriginalKey();
       if ((key != VirtualKey::Left && key != VirtualKey::Right) ||
           args.KeyStatus().WasKeyDown || !(GetKeyState(VK_MENU) & 0x8000) ||
@@ -340,6 +406,7 @@ class AvenView {
                 callbacks_.context, WorkspaceCommand::kAddTabToSplit, "", L"");
             args.Handled(true);
           });
+      split.IsEnabled(!browser_shortcut_routing_);
       root_.KeyboardAccelerators().Append(split);
       const auto navigation = [this](
                                   VirtualKey key, VirtualKeyModifiers modifiers,
@@ -350,10 +417,6 @@ class AvenView {
       navigation(VirtualKey::Down, control | alt, SidebarNavigation::kNextTab);
       navigation(VirtualKey::Up, control | alt,
                  SidebarNavigation::kPreviousTab);
-      navigation(VirtualKey::Right, control | alt,
-                 SidebarNavigation::kNextSpace);
-      navigation(VirtualKey::Left, control | alt,
-                 SidebarNavigation::kPreviousSpace);
       for (int number = 1; number <= 9; ++number) {
         const auto key = static_cast<VirtualKey>(
             static_cast<int>(VirtualKey::Number0) + number);
@@ -361,13 +424,243 @@ class AvenView {
                    number == 9 ? SidebarNavigation::kLastTab
                                : SidebarNavigation::kNumberedTab,
                    number == 9 ? 0 : number);
-        navigation(key, alt, SidebarNavigation::kNumberedSpace, number);
       }
     }
+    if (callbacks_.workspace_action || pinned_primary_footer) {
+      const auto control = VirtualKeyModifiers::Control;
+      const auto alt = VirtualKeyModifiers::Menu;
+      Shortcut(VirtualKey::Right, control | alt, Action::kNavigateSidebar,
+               SidebarNavigationArgument(SidebarNavigation::kNextSpace));
+      Shortcut(VirtualKey::Left, control | alt, Action::kNavigateSidebar,
+               SidebarNavigationArgument(SidebarNavigation::kPreviousSpace));
+      for (int number = 1; number <= 9; ++number) {
+        Shortcut(static_cast<VirtualKey>(static_cast<int>(VirtualKey::Number0) +
+                                         number),
+                 alt, Action::kNavigateSidebar,
+                 SidebarNavigationArgument(SidebarNavigation::kNumberedSpace,
+                                           number));
+      }
+    }
+    sidebar_.RenderTransform(sidebar_offset_);
+    sidebar_.Unloaded([this, life = std::weak_ptr<int>(
+                                 sidebar_motion_lifetime_)](auto&&, auto&&) {
+      if (!life.expired()) {
+        spaces_.SetControlsHovered(false);
+        StopSidebarMotion();
+      }
+    });
+    if (Windows::Foundation::Metadata::ApiInformation::IsEventPresent(
+            L"Windows.UI.ViewManagement.UISettings",
+            L"AnimationsEnabledChanged"))
+      sidebar_animations_changed_ =
+          sidebar_motion_settings_.AnimationsEnabledChanged(
+              auto_revoke,
+              [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_),
+               queue = sidebar_.DispatcherQueue()](auto&&, auto&&) {
+                queue.TryEnqueue([this, life] {
+                  if (!life.expired())
+                    StopSidebarMotion();
+                });
+              });
     Update(nullptr, 0, L"Search or Enter URL…", false, false, false, false);
   }
 
+  ~AvenView() {
+    spaces_.FolderDismiss();
+    sidebar_motion_lifetime_.reset();
+    sidebar_animations_changed_.revoke();
+    StopSidebarMotion(false);
+    space_profile_lifetime_.reset();
+    split_resize_.Bind(nullptr, {}, {});
+    split_board_.ClearControls();
+    toast_.Close();
+    pinned_create_lifetime_.reset();
+    pinned_create_unloaded_.revoke();
+    pinned_create_page_shield_.Close();
+    ClosePinnedCreateMenu();
+  }
+
+  bool SetApplicationQuit(PreparedCloseKey key, bool pending) {
+    if (!key || (application_quit_key_ && application_quit_key_ != key))
+      return false;
+    const bool editor = space_editor_.SetApplicationQuit(key, pending);
+    const bool library = library_.SetApplicationQuit(key, pending);
+    const bool command = command_bar_.SetApplicationQuit(key, pending);
+    if (!editor || !library || !command) {
+      if (pending) {
+        space_editor_.SetApplicationQuit(key, false);
+        library_.SetApplicationQuit(key, false);
+        command_bar_.SetApplicationQuit(key, false);
+      }
+      return false;
+    }
+    application_quit_key_ = pending ? key : PreparedCloseKey{};
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    if (pending)
+      split_resize_.Hide();
+    if (life.expired())
+      return false;
+    root_.IsHitTestVisible(!pending);
+    const auto layout_lifetime = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    LayoutPage();
+    return !layout_lifetime.expired();
+  }
+  bool SnapshotApplicationQuit(PreparedCloseKey key,
+                               void* context,
+                               void (*visit)(void*,
+                                             const SpaceStyleDisplay*,
+                                             const SpaceStyleDisplay*)) const {
+    return application_quit_key_ == key &&
+           space_editor_.SnapshotApplicationQuit(key, context, visit) &&
+           library_.SnapshotApplicationQuit(key, context, visit);
+  }
+  void BindApplicationQuit(std::function<void()> request) {
+    title_bar_.quit = std::move(request);
+  }
+
+  Microsoft::UI::Xaml::XamlRoot ApplicationQuitRoot() const {
+    return root_.XamlRoot();
+  }
+
+  void SetBrowserShortcutLabels(std::map<std::string, std::wstring> labels) {
+    title_bar_.SetShortcutLabels(std::move(labels));
+    const auto binding = title_bar_.ShortcutLabel("newTab");
+    const auto title = hstring(L"Search or enter a URL") +
+                       (binding.empty() ? hstring() : L" (" + binding + L")");
+    empty_search_.Content(box_value(title));
+    Name(empty_search_, title);
+  }
+  void BindBrowserShortcutRouting() {
+    browser_shortcut_routing_ = true;
+    DisableLegacyBrowserAccelerators(root_);
+  }
+  bool CanBrowserShortcut(std::string_view command) const {
+    if (command_bar_.presented() &&
+        (command == "zoomIn" || command == "zoomOut" || command == "resetZoom"))
+      return false;
+    if (command == "dismissFeature" && ShortcutMenuOpen(root_))
+      return false;
+    if (application_quit_key_)
+      return false;
+    if (!browser_shortcut_routing_ || !native_ || !root_.IsLoaded() ||
+        GetForegroundWindow() != native_ || !IsWindowVisible(native_) ||
+        !IsWindowEnabled(native_) || GetCapture() || command_bar_.composing() ||
+        find_bar_.composing() || library_.composing())
+      return false;
+    if (IsShortcutEditing(command))
+      return true;
+    if (command == "dismissFeature" || command == "closeTab")
+      return !unload_prompt_presented_ && !naming_presented_;
+    if (HasCompetingCommandSurface() || spaces_.InlineTabRenameActive() ||
+        recent_tabs_.open())
+      return false;
+    if (ShortcutHasTextFocus(root_) &&
+        (command == "back" || command == "forward" || command == "nextTab" ||
+         command == "previousTab" || command == "nextSpace" ||
+         command == "previousSpace" || command.starts_with("space") ||
+         command.starts_with("tab") || command == "lastTab"))
+      return false;
+    return true;
+  }
+  bool PerformBrowserShortcut(std::string_view command) {
+    if (!CanBrowserShortcut(command))
+      return false;
+    if (IsShortcutEditing(command))
+      return PerformShortcutEditing(root_, command);
+    if (command == "newTab") {
+      Perform(Action::kNewTab);
+      return true;
+    }
+    if (command == "openLocation") {
+      Perform(Action::kLocation);
+      return true;
+    }
+    if (command == "closeWindow") {
+      Perform(Action::kCloseWindow);
+      return true;
+    }
+    if (command == "sidebar") {
+      Perform(Action::kToggleSidebar);
+      return true;
+    }
+    if (command == "closeTab") {
+      if (library_.DismissSpacesModal() || library_.DismissMediaPreview())
+        return true;
+      if (selected_close_) {
+        const auto result =
+            selected_close_(command_bar_.presented(), library_.open());
+        if (result == SelectedCloseResult::kCommandBar)
+          command_bar_.Dismiss();
+        else if (result == SelectedCloseResult::kLibrary)
+          library_.Dismiss();
+      } else if (command_bar_.presented())
+        command_bar_.Dismiss();
+      else
+        Perform(Action::kClose, tabs_.SelectedIndex());
+      return true;
+    }
+    if (command == "dismissFeature") {
+      if (quick_view_.presented())
+        quick_view_.Close();
+      else if (command_bar_.presented())
+        command_bar_.Dismiss();
+      else if (library_.open())
+        library_.Dismiss();
+      else if (space_editor_.presented())
+        space_editor_.Close();
+      else if (page_actions_.open())
+        page_actions_.Close();
+      else if (callbacks_.dismiss_find)
+        callbacks_.dismiss_find(callbacks_.context);
+      return true;
+    }
+    if (command == "reopenTab" && title_bar_.reopen_archive &&
+        title_bar_.archive_available && title_bar_.archive_available()) {
+      title_bar_.reopen_archive();
+      return true;
+    }
+    if (command == "newWindow" && title_bar_.new_window) {
+      title_bar_.new_window();
+      return true;
+    }
+    if (command == "privateWindow" && title_bar_.private_window) {
+      title_bar_.private_window();
+      return true;
+    }
+    if (command == "settings" && title_bar_.settings) {
+      title_bar_.settings();
+      return true;
+    }
+    if (command == "glance" && title_bar_.glance) {
+      title_bar_.glance();
+      return true;
+    }
+    if (command == "newFolder" || command == "newSpace" ||
+        command == "newProfile") {
+      if (pinned_create_space_.empty() || !pinned_create_query_)
+        return false;
+      const auto kind = command == "newFolder"  ? PinnedCreateKind::kFolder
+                        : command == "newSpace" ? PinnedCreateKind::kSpace
+                                                : PinnedCreateKind::kProfile;
+      const auto options =
+          pinned_create_query_(pinned_create_context_,
+                               pinned_create_space_.c_str(), nullptr, nullptr);
+      if (!(options & static_cast<uint32_t>(kind)))
+        return false;
+      OpenPinnedCreateDialog(kind, pinned_create_space_,
+                             pinned_create_lifetime_);
+      return true;
+    }
+    if (command == "editSpace" || command == "spaceTheme" ||
+        command == "spaceIcon") {
+      OpenSpaceEditor(spaces_.SpaceEditorAnchor());
+      return true;
+    }
+    return false;
+  }
+
   Grid Root() const { return root_; }
+  Grid TakeBackdrop() { return background_.Detach(root_); }
   Grid TitleBar() const { return title_bar_.Root(); }
   Windows::UI::Color CaptionForeground() const {
     return background_.caption_foreground();
@@ -380,19 +673,44 @@ class AvenView {
 
   void ApplyTheme() {
     background_.Apply(root_, sidebar_, native_ != nullptr);
+    spaces_.ApplyTheme(background_.command_surface());
     title_bar_.ApplyTheme(CaptionForeground());
-    page_actions_.Theme(background_.command_surface(), root_.ActualTheme(),
-                        Windows::UI::ViewManagement::AccessibilitySettings()
-                            .HighContrast());
+    page_actions_.Theme(
+        background_.command_surface(), root_.ActualTheme(),
+        Windows::UI::ViewManagement::AccessibilitySettings().HighContrast());
     command_bar_.ApplyTheme(background_.command_surface());
     find_bar_.ApplyTheme(background_.command_surface());
-    downloads_.ApplyTheme(background_.command_surface());
+    downloads_.ApplyTheme(background_.command_surface(), background_.surface());
+    library_.ApplyTheme(background_.command_surface());
     space_editor_.ApplyTheme(background_.command_surface(),
                              root_.RequestedTheme());
     quick_view_.ApplyTheme(background_.command_surface(),
                            root_.RequestedTheme());
     recent_tabs_.ApplyTheme(background_.command_surface(),
                             root_.RequestedTheme());
+    split_board_.ApplyTheme(
+        background_.command_surface(), root_.RequestedTheme(),
+        Windows::UI::ViewManagement::AccessibilitySettings().HighContrast());
+    toast_.ApplyTheme(
+        background_.command_surface(), root_.RequestedTheme(),
+        Windows::UI::ViewManagement::AccessibilitySettings().HighContrast());
+  }
+
+  bool ShowToast(const wchar_t* message,
+                 PinnedToastSymbol symbol,
+                 std::function<void()> activate = {}) {
+    try {
+      return toast_.Show(root_.XamlRoot(), message, symbol,
+                         std::move(activate));
+    } catch (const hresult_error& error) {
+      toast_.Close();
+      OutputDebugStringW(error.message().c_str());
+      return false;
+    }
+  }
+
+  bool BindCommandPresentation(const CommandPresentationCallbacks& callbacks) {
+    return command_bar_.BindPresentation(callbacks);
   }
 
   void BindRecentTabs(void* context, RecentTabsActionCallback action) {
@@ -402,21 +720,34 @@ class AvenView {
 
   void BindSettings(void* context, void (*open)(void*)) {
     auto show = [context, open] { open(context); };
-    title_bar_.settings = show;
     spaces_.BindSettings(show);
-    Microsoft::UI::Xaml::Input::KeyboardAccelerator shortcut;
-    shortcut.Key(static_cast<Windows::System::VirtualKey>(VK_OEM_COMMA));
-    shortcut.Modifiers(Windows::System::VirtualKeyModifiers::Control);
-    shortcut.Invoked([show](auto&&, const auto& args) {
-      show();
-      args.Handled(true);
-    });
-    root_.KeyboardAccelerators().Append(shortcut);
+    BindSettingsEntry(std::move(show));
   }
 
-  bool PrepareSettings() {
-    if (!CanShowRecentTabs() || recent_tabs_.open())
+  void BindSettingsEntry(std::function<void()> show) {
+    if (show && !settings_shortcut_installed_) {
+      Microsoft::UI::Xaml::Input::KeyboardAccelerator shortcut;
+      shortcut.Key(static_cast<Windows::System::VirtualKey>(VK_OEM_COMMA));
+      shortcut.Modifiers(Windows::System::VirtualKeyModifiers::Control);
+      shortcut.Invoked([this](auto&&, const auto& args) {
+        if (const auto open = title_bar_.settings) {
+          open();
+          args.Handled(true);
+        }
+      });
+      shortcut.IsEnabled(!browser_shortcut_routing_);
+      root_.KeyboardAccelerators().Append(shortcut);
+      settings_shortcut_installed_ = true;
+    }
+    title_bar_.settings = std::move(show);
+  }
+
+  bool PrepareSettings(bool pinned) {
+    if (pinned
+            ? spaces_.InlineTabRenameActive() || !BrowsingFocusAvailable(true)
+            : !CanShowRecentTabs() || recent_tabs_.open()) {
       return false;
+    }
     downloads_.Close();
     ResetReveal();
     return true;
@@ -424,12 +755,43 @@ class AvenView {
 
   void BindPageActions(void* context, PageActionCallback action) {
     page_actions_.Bind(context, action);
-    title_bar_.AttachPageActions(page_actions_.Anchor());
+    title_bar_.AttachPageActions(page_actions_.Anchor(),
+                                 page_actions_.CopyAnchor());
     title_bar_.menu_opening = [this] { page_actions_.Close(); };
+  }
+
+  void BindPinnedPageActions(void* context, PageActionCallback action) {
+    const auto anchor = page_actions_.Anchor();
+    if (action) {
+      if (!anchor.Parent())
+        BindPageActions(nullptr, nullptr);
+      anchor.Visibility(Visibility::Visible);
+      page_actions_.Bind(context, action);
+    } else {
+      page_actions_.Bind(nullptr, nullptr);
+      page_actions_.Update(nullptr);
+      anchor.Visibility(Visibility::Collapsed);
+    }
   }
 
   void UpdatePageActions(const PageActionDisplay* display) {
     page_actions_.Update(display);
+  }
+
+  void SetPasswordPrompt(const PasswordPromptDisplay* request,
+                         PasswordPromptCallback action) {
+    page_actions_.SetPassword(request, action);
+  }
+
+  void SetSitePermission(const SitePermissionDisplay* request,
+                         SitePermissionCallback action) {
+    page_actions_.SetPermission(request, action);
+  }
+
+  void SetPageActionCopy(bool available) { page_actions_.SetCopy(available); }
+
+  void SetPageActionCertificate(bool available) {
+    page_actions_.SetCertificate(available);
   }
 
   void SetPageActionDevTools(bool available) {
@@ -437,7 +799,7 @@ class AvenView {
   }
 
   bool OpenPageActions() {
-    if (!CanShowRecentTabs() || recent_tabs_.open() || library_.open())
+    if (!CanShowRecentTabs() || recent_tabs_.open() || library_.blocks_page())
       return false;
     downloads_.Close();
     ResetReveal();
@@ -452,22 +814,43 @@ class AvenView {
     return !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
            PageFocusAvailable(true);
   }
+  bool CanPresentRegularPages() const {
+    return (!command_bar_.composing() || command_bar_.covers_page()) &&
+           BrowsingSurfaceAvailable(/*allow_tooltips=*/true,
+                                    /*allow_current_quick_view=*/true,
+                                    /*allow_current_folder=*/true,
+                                    /*allow_current_command=*/true,
+                                    /*allow_current_media_preview=*/true,
+                                    /*allow_current_page_actions=*/true);
+  }
   void ClosePageActions() { page_actions_.Close(); }
 
   void BindRegularChild(void* context, void (*open)(void*)) {
-    const auto show = [this, context, open] {
-      if (CanOpenPrivate())
-        open(context);
-    };
-    title_bar_.new_window = show;
-    Input::KeyboardAccelerator shortcut;
-    shortcut.Key(Windows::System::VirtualKey::N);
-    shortcut.Modifiers(Windows::System::VirtualKeyModifiers::Control);
-    shortcut.Invoked([show](auto&&, const auto& args) {
-      show();
-      args.Handled(true);
-    });
-    root_.KeyboardAccelerators().Append(shortcut);
+    regular_window_binding_lifetime_.reset();
+    if (open && !regular_window_shortcut_installed_) {
+      Input::KeyboardAccelerator shortcut;
+      shortcut.Key(Windows::System::VirtualKey::N);
+      shortcut.Modifiers(Windows::System::VirtualKeyModifiers::Control);
+      shortcut.Invoked([this](auto&&, const auto& args) {
+        if (const auto show = title_bar_.new_window) {
+          show();
+          args.Handled(true);
+        }
+      });
+      shortcut.IsEnabled(!browser_shortcut_routing_);
+      root_.KeyboardAccelerators().Append(shortcut);
+      regular_window_shortcut_installed_ = true;
+    }
+    title_bar_.new_window = {};
+    if (open) {
+      regular_window_binding_lifetime_ = std::make_shared<int>(0);
+      const auto lifetime =
+          std::weak_ptr<int>(regular_window_binding_lifetime_);
+      title_bar_.new_window = [this, lifetime, context, open] {
+        if (!lifetime.expired() && CanOpenPrivate())
+          open(context);
+      };
+    }
   }
 
   void ConfigureRegularChild(bool right, bool sidebar_visible) {
@@ -476,11 +859,100 @@ class AvenView {
     title_bar_.new_tab = {};
     footer_.Visibility(Visibility::Collapsed);
     sidebar_toggle_.ContextFlyout(nullptr);
+    ConfigureRegularWindow(right, sidebar_visible);
+  }
+
+  void ConfigureRegularWindow(bool right, bool sidebar_visible) {
     store_.SetSidebarPosition(right ? desktop::SidebarPosition::kRight
                                     : desktop::SidebarPosition::kLeft);
     if (store_.sidebar_visible() != sidebar_visible)
       store_.ToggleSidebar();
     Resize(width_, height_, caption_inset_);
+  }
+
+  void ConfigureDetachedWindow(bool right, bool sidebar_visible) {
+    detached_window_ = true;
+    spaces_.SetTabsOnly(true);
+    space_picker_.Strip().Visibility(Visibility::Collapsed);
+    space_picker_.Control().Visibility(Visibility::Collapsed);
+    title_bar_.spaces.clear();
+    ConfigureRegularWindow(right, sidebar_visible);
+  }
+
+  void UpdatePinnedRegularChildFooter(std::span<const SidebarRowDisplay> rows,
+                                      void* context,
+                                      SelectSpaceFromPicker select) {
+    if (!footer_new_tab_) {
+      BuildPinnedFooter(true);
+      Grid::SetColumn(footer_new_tab_, LeftSidebar() ? 2 : 0);
+      footer_.Visibility(Visibility::Visible);
+      footer_new_tab_.Visibility(has_page_ ? Visibility::Collapsed
+                                           : Visibility::Visible);
+    }
+    UpdatePinnedCreateSpace(rows, !!select);
+    spaces_.SetSpaceOrder(rows);
+    space_picker_.Update(rows, context, select, true, [this] {
+      downloads_.Close();
+      return CanActOnPinnedRegularChildFooter();
+    });
+  }
+
+  bool EnablePinnedRegularChildFooter2() {
+    const auto footer = footer_.Child().try_as<Grid>();
+    if (!regular_child_ || !callbacks_.download_action || !footer ||
+        !footer_new_tab_) {
+      return false;
+    }
+    if (!pinned_regular_child_footer2_) {
+      const auto downloads = downloads_.Control();
+      downloads.VerticalAlignment(VerticalAlignment::Center);
+      Grid::SetColumn(downloads, LeftSidebar() ? 0 : 2);
+      footer.Children().Append(downloads);
+      pinned_regular_child_footer2_ = true;
+      downloads_.BindAvailability([this] {
+        return CanActOnPinnedRegularChildFooter(/*allow_downloads_popup=*/true);
+      });
+      title_bar_.new_tab = [this] { Perform(Action::kNewTab); };
+    }
+    footer_new_tab_.Visibility(Visibility::Visible);
+    return true;
+  }
+
+  void ClosePinnedRegularChildDownloads() { downloads_.Close(); }
+
+  bool UpdatePinnedRegularChildDownloads(const DownloadDisplay* rows,
+                                         size_t count,
+                                         size_t active,
+                                         double progress) {
+    if (!pinned_regular_child_footer2_ || (count && !rows))
+      return false;
+    UpdateDownloads(rows, count, active, progress);
+    return true;
+  }
+
+  bool CanActOnPinnedRegularChildDownloads() const {
+    if (!regular_child_ || !pinned_regular_child_footer2_ ||
+        !callbacks_.download_action || !native_ || !IsWindowVisible(native_) ||
+        !IsWindowEnabled(native_) || !CanOpenPinnedChildCommand()) {
+      return false;
+    }
+    const auto root = root_.XamlRoot();
+    if (!root)
+      return false;
+    for (const auto& popup :
+         Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root)) {
+      const auto child = popup.Child();
+      if (toast_.OwnsPopup(child) || split_resize_.OwnsPopup(child))
+        continue;
+      if (!child || (!child.try_as<ToolTip>() && !downloads_.OwnsPopup(child)))
+        return false;
+    }
+    return true;
+  }
+
+  void FocusPinnedRegularChildEmptyPage() {
+    if (BrowsingFocusAvailable(true))
+      FocusEmptyPage();
   }
 
   void BindShowTabInWindow(std::function<bool(const char*)> can_show) {
@@ -496,26 +968,357 @@ class AvenView {
     });
   }
 
+  void BindPinnedInlineTabRename(HWND owner,
+                                 InlineTabRenameCallbacks callbacks,
+                                 ValidatePinnedInlineTabRename validate,
+                                 std::function<bool()> owns_menu,
+                                 PinnedInlineRenameText text = nullptr) {
+    if (!validate) {
+      spaces_.BindPinnedInlineTabRename({}, nullptr, {}, {});
+      return;
+    }
+    spaces_.BindPinnedInlineTabRename(
+        callbacks, validate,
+        [this, owns_menu] {
+          return owns_menu() &&
+                 (store_.sidebar_visible() || store_.sidebar_revealed()) &&
+                 CanShowRecentTabs() && !recent_tabs_.open() &&
+                 !library_.open() && !page_actions_.open();
+        },
+        [this, owner, owns_menu] {
+          return owns_menu() && GetForegroundWindow() == owner &&
+                 (store_.sidebar_visible() || store_.sidebar_revealed()) &&
+                 BrowsingFocusAvailable(true);
+        },
+        text);
+  }
+
+  void BindPinnedDuplicateTab(HWND owner,
+                              void* context,
+                              PinnedDuplicateTab action,
+                              std::function<bool()> owns_menu) {
+    SidebarSpaces::DuplicateTab send;
+    if (action) {
+      send = [this, owner, context, action, owns_menu](
+                 const std::string& id, uint64_t ticket,
+                 PinnedDuplicateTabAction operation) {
+        if (!owns_menu() || GetForegroundWindow() != owner ||
+            !CanShowRecentTabs() || recent_tabs_.open() || library_.open() ||
+            page_actions_.open() || spaces_.InlineTabRenameActive() ||
+            (operation == PinnedDuplicateTabAction::kDuplicate &&
+             !BrowsingFocusAvailable(true)))
+          return false;
+        return action(context, owner, id.c_str(), ticket, operation);
+      };
+    }
+    spaces_.BindPinnedDuplicateTab(std::move(send));
+    title_bar_.duplicate_tab =
+        action ? std::function<std::function<void()>()>(
+                     [this] { return spaces_.PrepareSelectedDuplicate(); })
+               : std::function<std::function<void()>()>();
+  }
+
+  void BindPinnedSidebarPin(HWND owner,
+                            void* context,
+                            PreparePinnedSidebarPin prepare,
+                            CommitPinnedSidebarPin commit,
+                            std::function<bool()> owns_menu) {
+    if (!prepare) {
+      spaces_.BindPinnedSidebarPin({}, {}, {});
+      return;
+    }
+    spaces_.BindPinnedSidebarPin(
+        [this, context, owner, prepare, owns_menu](const std::string& id,
+                                                   uint64_t ticket) {
+          if (!owns_menu() || !CanShowRecentTabs() || recent_tabs_.open() ||
+              library_.open() || page_actions_.open() ||
+              !(store_.sidebar_visible() || store_.sidebar_revealed())) {
+            return uint64_t{0};
+          }
+          return prepare(context, owner, id.c_str(), ticket);
+        },
+        [context, owner, commit](uint64_t ticket) {
+          return commit(context, owner, ticket);
+        },
+        [this, owner, owns_menu] {
+          return owns_menu() && GetForegroundWindow() == owner &&
+                 BrowsingFocusAvailable(true) &&
+                 (store_.sidebar_visible() || store_.sidebar_revealed());
+        });
+  }
+
+  void BindPinnedSidebarPlacement(HWND owner,
+                                  void* context,
+                                  QueryPinnedSidebarPlacementFolders query,
+                                  PreparePinnedSidebarPlacement prepare,
+                                  CommitPinnedSidebarPlacement commit,
+                                  std::function<bool()> owns_menu) {
+    if (!query || !prepare || !commit) {
+      spaces_.BindPinnedSidebarPlacement({}, {}, {}, {});
+      return;
+    }
+    const auto available = [this, owner, owns_menu] {
+      return owns_menu() && GetForegroundWindow() == owner &&
+             !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
+             BrowsingFocusAvailable(true) &&
+             (store_.sidebar_visible() || store_.sidebar_revealed());
+    };
+    spaces_.BindPinnedSidebarPlacement(
+        [this, owner, context, query, owns_menu](const std::string& id,
+                                                 uint64_t ticket)
+            -> std::optional<
+                std::vector<std::pair<std::string, std::wstring>>> {
+          if (!owns_menu() || !CanShowRecentTabs() || recent_tabs_.open() ||
+              library_.open() || page_actions_.open() ||
+              !(store_.sidebar_visible() || store_.sidebar_revealed()))
+            return std::nullopt;
+          struct Snapshot {
+            bool valid = true;
+            std::vector<std::pair<std::string, std::wstring>> folders;
+          } snapshot;
+          const bool complete = query(
+              context, owner, id.c_str(), ticket, &snapshot,
+              [](void* context, const char* id, const wchar_t* name) {
+                auto& value = *static_cast<Snapshot*>(context);
+                if (!id || !*id || !name ||
+                    std::ranges::any_of(value.folders, [&](const auto& row) {
+                      return row.first == id;
+                    })) {
+                  value.valid = false;
+                  return;
+                }
+                value.folders.emplace_back(id, name);
+              });
+          return complete && snapshot.valid
+                     ? std::optional(std::move(snapshot.folders))
+                     : std::nullopt;
+        },
+        [this, owner, context, prepare, owns_menu](
+            const std::string& id, uint64_t ticket,
+            PinnedTabPlacement placement, const std::string& folder) {
+          if (!owns_menu() || !CanShowRecentTabs() || recent_tabs_.open() ||
+              library_.open() || page_actions_.open() ||
+              !(store_.sidebar_visible() || store_.sidebar_revealed()))
+            return uint64_t{0};
+          return prepare(context, owner, id.c_str(), ticket, placement,
+                         folder.c_str());
+        },
+        [context, owner, commit, available](uint64_t ticket) {
+          return available() && commit(context, owner, ticket);
+        },
+        available);
+  }
+
+  void RefreshClearAvailability() { spaces_.RefreshClearAvailability(); }
+
+  bool FolderAvailable(HWND owner, bool interactive) const {
+    const auto xaml = root_.XamlRoot();
+    const auto foreground = GetForegroundWindow();
+    if (!xaml || !IsWindowVisible(owner) || !IsWindowEnabled(owner) ||
+        (foreground != owner && !spaces_.FolderOwnsFocusedPopup(foreground)) ||
+        !spaces_.pinned() || !spaces_.FolderInputAvailable(interactive) ||
+        command_bar_.presented() || command_bar_.composing() ||
+        HasCompetingCommandSurface() || recent_tabs_.open() ||
+        library_.open() || page_actions_.open() ||
+        !(store_.sidebar_visible() || store_.sidebar_revealed()))
+      return false;
+    for (const auto& popup :
+         Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xaml)) {
+      const auto child = popup.Child();
+      if (toast_.OwnsPopup(child) || split_resize_.OwnsPopup(child) ||
+          spaces_.FolderOwnsPopup(child))
+        continue;
+      if (!child || !child.try_as<ToolTip>())
+        return false;
+    }
+    return true;
+  }
+  bool BindFolder(HWND owner, const PinnedFolderCallbacks& callbacks) {
+    return spaces_.BindFolder(owner, callbacks,
+                              [this, owner](bool interactive) {
+                                return FolderAvailable(owner, interactive);
+                              });
+  }
+  bool FolderCanPresent(const char* id, uint64_t ticket, uint64_t token) const {
+    return spaces_.FolderCanPresent(id, ticket, token);
+  }
+  bool FolderCanInvoke(uint64_t token) const {
+    return spaces_.FolderCanInvoke(token);
+  }
+  bool FolderRetire(uint64_t token) { return spaces_.FolderRetire(token); }
+  bool FolderRefresh(uint64_t old,
+                     uint64_t replacement,
+                     std::span<const PinnedFolderRow> rows) {
+    return spaces_.FolderRefresh(old, replacement, rows);
+  }
+  bool FolderOwnsFocusedPopup(HWND foreground) const {
+    return spaces_.FolderOwnsFocusedPopup(foreground);
+  }
+  void FolderObserveOutside(const MSG& message) {
+    spaces_.FolderObserveOutside(message);
+  }
+
+  bool CanInvokePinnedReturn(HWND owner) const {
+    const auto xaml = root_.XamlRoot();
+    if (GetForegroundWindow() != owner || !IsWindowEnabled(owner) || !xaml ||
+        !CanShowRecentTabs() || recent_tabs_.open() || library_.open() ||
+        page_actions_.open() || !spaces_.PinnedReturnInputAvailable() ||
+        !(store_.sidebar_visible() || store_.sidebar_revealed())) {
+      return false;
+    }
+    for (const auto& popup :
+         Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xaml)) {
+      const auto child = popup.Child();
+      if (toast_.OwnsPopup(child) || split_resize_.OwnsPopup(child))
+        continue;
+      if (!child || !child.try_as<ToolTip>())
+        return false;
+    }
+    return true;
+  }
+
   void UpdatePinnedReturns(HWND owner,
                            std::span<const PinnedReturnDisplay> rows,
                            void* context,
                            RequestPinnedReturn request) {
     spaces_.UpdatePinnedReturns(rows, context, request, [this, owner] {
-      const auto xaml = root_.XamlRoot();
-      if (GetForegroundWindow() != owner || !IsWindowEnabled(owner) || !xaml ||
-          !CanShowRecentTabs() || recent_tabs_.open() || library_.open() ||
-          page_actions_.open() ||
-          !(store_.sidebar_visible() || store_.sidebar_revealed())) {
-        return false;
-      }
-      for (const auto& popup :
-           Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xaml)) {
-        const auto child = popup.Child();
-        if (!child || !child.try_as<ToolTip>())
-          return false;
-      }
-      return true;
+      return CanInvokePinnedReturn(owner);
     });
+  }
+
+  void BindSidebarDragOverlay(SidebarSpaces::DragOverlay present,
+                              std::function<void()> hide) {
+    spaces_.BindDragOverlay(std::move(present), std::move(hide));
+  }
+
+  void BindTabWindowDrag(HWND owner, TabWindowDragCallbacks callbacks) {
+    spaces_.BindTabWindowDrag(
+        owner, callbacks,
+        [this, owner](const UIElement& origin, Windows::Foundation::Point point)
+            -> std::optional<POINT> {
+          if (!origin || origin.XamlRoot() != root_.XamlRoot() ||
+              !IsWindow(owner))
+            return std::nullopt;
+          const auto offset =
+              origin.TransformToVisual(root_).TransformPoint(point);
+          const UINT dpi = GetDpiForWindow(owner);
+          if (!dpi || !std::isfinite(offset.X) || !std::isfinite(offset.Y))
+            return std::nullopt;
+          const double x = offset.X * dpi / 96.0;
+          const double y = offset.Y * dpi / 96.0;
+          if (!std::isfinite(x) || !std::isfinite(y) ||
+              x < std::numeric_limits<LONG>::min() ||
+              x > std::numeric_limits<LONG>::max() ||
+              y < std::numeric_limits<LONG>::min() ||
+              y > std::numeric_limits<LONG>::max())
+            return std::nullopt;
+          POINT screen{static_cast<LONG>(std::lround(x)),
+                       static_cast<LONG>(std::lround(y))};
+          return ClientToScreen(owner, &screen) ? std::optional(screen)
+                                                : std::nullopt;
+        });
+  }
+
+  bool OwnsTabWindowDrag(uint64_t serial, HWND capture, bool released) const {
+    return spaces_.OwnsTabWindowDrag(serial, capture, released);
+  }
+
+  bool TabWindowMenuIdle() const { return spaces_.TabWindowMenuIdle(); }
+
+  bool TabWindowDragOutside() const { return spaces_.TabWindowDragOutside(); }
+
+  bool SetTabWindowSnapshot(uint64_t serial,
+                            const TabWindowDragSnapshot* snapshot) {
+    return spaces_.SetTabWindowSnapshot(serial, snapshot);
+  }
+
+  bool InvalidateTabWindowDrag(uint64_t serial) {
+    return spaces_.InvalidateTabWindowDrag(serial);
+  }
+
+  bool PickTabWindowDrop(POINT screen,
+                         aven::TabWindowDropTarget* output) const {
+    if (!output || !native_ || HasCompetingCommandSurface() ||
+        command_bar_.presented() || library_.blocks_page() ||
+        spaces_.InlineTabRenameActive() || spaces_.DragActive() ||
+        !ScreenToClient(native_, &screen))
+      return false;
+    const double scale = GetDpiForWindow(native_) / 96.0;
+    if (scale <= 0 || screen.x < 0 || screen.y < title_height_ * scale ||
+        screen.x >= width_ * scale || screen.y >= height_ * scale)
+      return false;
+    std::string before;
+    uint64_t ticket = 0;
+    Windows::Foundation::Rect cue;
+    if (!store_.sidebar_visible() && !store_.sidebar_revealed()) {
+      // Keep the append cue in XAML chrome above the native page's airspace.
+      cue = {12, float(std::max(0.0, title_height_ - 3)),
+             float(std::max(1.0, width_ - 24)), 2};
+    } else {
+      const Windows::Foundation::Point root_point{float(screen.x / scale),
+                                                  float(screen.y / scale)};
+      auto local =
+          root_.TransformToVisual(spaces_.Root()).TransformPoint(root_point);
+      if (local.X < 0 || local.X >= spaces_.Root().ActualWidth() ||
+          local.Y < 0 || local.Y >= spaces_.Root().ActualHeight())
+        local.Y = std::numeric_limits<float>::max();
+      if (!spaces_.PickTabWindowDrop(local, before, ticket, cue) ||
+          before.size() >= sizeof(output->before_tab))
+        return false;
+      cue = spaces_.Root().TransformToVisual(root_).TransformBounds(cue);
+    }
+    POINT first{LONG(std::lround(cue.X * scale)),
+                LONG(std::lround(cue.Y * scale))};
+    POINT last{LONG(std::lround((cue.X + cue.Width) * scale)),
+               LONG(std::lround((cue.Y + cue.Height) * scale))};
+    if (!ClientToScreen(native_, &first) || !ClientToScreen(native_, &last))
+      return false;
+    *output = {};
+    std::memcpy(output->before_tab, before.c_str(), before.size() + 1);
+    output->row_ticket = ticket;
+    output->screen_cue = {first.x, first.y, last.x, last.y};
+    return !IsRectEmpty(&output->screen_cue);
+  }
+
+  void PresentForeignTabCue(const RECT* client) {
+    if (!client) {
+      foreign_tab_cue_.Visibility(Visibility::Collapsed);
+      return;
+    }
+    const double scale = GetDpiForWindow(native_) / 96.0;
+    if (scale <= 0 || IsRectEmpty(client))
+      return;
+    if (!foreign_tab_cue_.Parent()) {
+      foreign_tab_cue_.Background(background_.style().drop_border());
+      foreign_tab_cue_.IsHitTestVisible(false);
+      Automation::AutomationProperties::SetAccessibilityView(
+          foreign_tab_cue_, Automation::Peers::AccessibilityView::Raw);
+      foreign_tab_cue_.HorizontalAlignment(HorizontalAlignment::Left);
+      foreign_tab_cue_.VerticalAlignment(VerticalAlignment::Top);
+      Canvas::SetZIndex(foreign_tab_cue_, 100);
+      root_.Children().Append(foreign_tab_cue_);
+    }
+    foreign_tab_cue_.Margin({client->left / scale, client->top / scale, 0, 0});
+    foreign_tab_cue_.Width((client->right - client->left) / scale);
+    foreign_tab_cue_.Height((client->bottom - client->top) / scale);
+    foreign_tab_cue_.Visibility(Visibility::Visible);
+  }
+
+  void BindPinnedOrdinaryTabReorder(HWND owner,
+                                    OrdinaryTabReorderCallbacks callbacks,
+                                    std::function<bool()> owns_sidebar) {
+    spaces_.BindPinnedOrdinaryTabReorder(
+        callbacks,
+        [this, owner, owns_sidebar] {
+          return owns_sidebar() && GetForegroundWindow() == owner &&
+                 spaces_.pinned() &&
+                 (store_.sidebar_visible() || store_.sidebar_revealed()) &&
+                 !spaces_.InlineTabRenameActive() &&
+                 BrowsingFocusAvailable(true);
+        },
+        [this] { return background_.command_surface(); });
+    if (callbacks.move)
+      InstallSidebarDragEscape();
   }
 
   void BindOrdinaryTabReorder(HWND owner,
@@ -531,13 +1334,29 @@ class AvenView {
           for (const auto& popup :
                Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xaml)) {
             const auto child = popup.Child();
+            if (toast_.OwnsPopup(child) || split_resize_.OwnsPopup(child))
+              continue;
             if (!child || !child.try_as<ToolTip>())
               return false;
           }
           return true;
         },
         [this] { return background_.command_surface(); });
+    InstallSidebarDragEscape();
+  }
+
+  void InstallSidebarDragEscape() {
+    if (sidebar_drag_escape_installed_)
+      return;
+    sidebar_drag_escape_installed_ = true;
     root_.PreviewKeyDown([this](auto&&, const Input::KeyRoutedEventArgs& args) {
+      if (args.Key() == Windows::System::VirtualKey::Escape &&
+          library_.HandleLockedSpaceEscape()) {
+        args.Handled(true);
+        return;
+      }
+      if (args.Key() == Windows::System::VirtualKey::Escape)
+        spaces_.CancelMotion();
       if (args.Key() == Windows::System::VirtualKey::Escape &&
           spaces_.CancelDrag()) {
         args.Handled(true);
@@ -548,7 +1367,13 @@ class AvenView {
   void CloseRegularChildCommand() { command_bar_.Dismiss(false); }
 
   void BindPrivate(void* context, void (*open)(void*)) {
-    const auto show = [context, open] { open(context); };
+    title_bar_.private_available = [this] {
+      return library_.PrivateWindowAvailable();
+    };
+    const auto show = [this, context, open] {
+      if (open && library_.PrivateWindowAvailable())
+        open(context);
+    };
     title_bar_.private_window = show;
     spaces_.BindPrivate(show);
     Input::KeyboardAccelerator shortcut;
@@ -559,6 +1384,7 @@ class AvenView {
       show();
       args.Handled(true);
     });
+    shortcut.IsEnabled(!browser_shortcut_routing_);
     root_.KeyboardAccelerators().Append(shortcut);
   }
 
@@ -573,16 +1399,32 @@ class AvenView {
       show();
       args.Handled(true);
     });
+    shortcut.IsEnabled(!browser_shortcut_routing_);
     root_.KeyboardAccelerators().Append(shortcut);
   }
 
-  bool CanOpenPrivate() const {
-    return CanShowRecentTabs() && !recent_tabs_.open() && !library_.open();
+  void BindPinnedGlance(std::function<void()> open,
+                        std::function<bool()> available,
+                        std::wstring shortcut) {
+    title_bar_.glance = std::move(open);
+    title_bar_.pinned_glance_available = std::move(available);
+    title_bar_.pinned_glance_shortcut = std::move(shortcut);
   }
 
-  bool CanOpenPinnedChildCommand() const {
-    return regular_child_ && !HasCompetingCommandSurface() &&
-           !recent_tabs_.open() && !library_.open() && !page_actions_.open();
+  bool CanOpenPrivate() const {
+    return CanShowRecentTabs() && !recent_tabs_.open() && !library_.blocks_page();
+  }
+
+  bool CanOpenPinnedChildCommand(bool full_regular = false) const {
+    return (regular_child_ || full_regular) && !HasCompetingCommandSurface() &&
+           !recent_tabs_.open() && !library_.blocks_page() && !page_actions_.open();
+  }
+
+  void BindPinnedArchive(void* context, ArchiveActionCallback action) {
+    BindArchive(context, action);
+    title_bar_.archived_tabs = [context, action] {
+      action(context, ArchiveAction::kOpen, L"");
+    };
   }
 
   void BindArchive(void* context, ArchiveActionCallback action) {
@@ -602,9 +1444,134 @@ class AvenView {
         });
   }
 
+  void BindMediaLibrary(void* context, MediaLibraryCallback action) {
+    library_.BindMedia(context, action, native_);
+  }
+
+  void BindSpacesManager(void* context, SpacesManagerCallback action,
+                         SpacesManagerCommitStyle save) {
+    if (detached_window_)
+      return;
+    library_.SetSpacesPreview([this](const SpaceStyleDisplay& style) {
+      if (background_.SetSpaceStyle(style))
+        ApplyTheme();
+    });
+    library_.BindSpacesManager(
+        native_, context, action, save,
+        [this, lifetime = std::weak_ptr<int>(sidebar_motion_lifetime_)] {
+          if (!lifetime.expired())
+            LayoutPage();
+        });
+  }
+  bool SpacesManagerBound() const { return library_.SpacesManagerBound(); }
+  bool CanInvokeSpacesManager(uint64_t request) const {
+    return library_.CanInvokeSpacesManager(request);
+  }
+  bool UpdateSpacesManager(const SpacesManagerColumn* columns, size_t count,
+                           const SpacesManagerProfile* profiles, size_t profile_count,
+                           const SpacesManagerProtectionState& protection,
+                           const SpacesManagerResult& result, const wchar_t* status) {
+    const bool updated = library_.UpdateSpacesManager(columns, count, profiles,
+        profile_count, protection, result, status);
+    if (updated) {
+      space_picker_.SetSpaceProtection(library_.ProtectedSpaces(), library_.LockedSpaces());
+      LayoutPage();
+    }
+    return updated;
+  }
+
+  void BindMediaPanel(void* context, MediaPanelCallback action) {
+    library_.BindMediaPanel(
+        native_, context, action,
+        [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_)] {
+          if (!life.expired())
+            LayoutPage();
+        });
+  }
+  bool MediaPanelBound() const { return library_.MediaPanelBound(); }
+  void UpdateMediaPanel(const MediaPanelRow* rows,
+                        size_t count,
+                        bool loading,
+                        bool paused,
+                        bool has_clipboard_entries,
+                        bool private_window,
+                        const wchar_t* notice) {
+    library_.UpdateMediaPanel(rows, count, loading, paused,
+                              has_clipboard_entries, private_window, notice);
+  }
+  bool PreviewMediaPanel(uint64_t token,
+                         MediaPreviewState state,
+                         const wchar_t* name,
+                         const wchar_t* detail,
+                         const wchar_t* mime,
+                         IStream* stream,
+                         bool thumbnail,
+                         bool immediate) {
+    const bool presented = library_.PreviewMediaPanel(
+        token, state, name, detail, mime, stream, thumbnail, immediate);
+    LayoutPage();
+    return presented;
+  }
+
+  void UpdateMediaLibrary(LibrarySection section,
+                          const MediaLibraryRow* rows,
+                          size_t count,
+                          const MediaLibraryProfile* profiles,
+                          size_t profile_count,
+                          const wchar_t* kind,
+                          int32_t state,
+                          const wchar_t* message,
+                          bool more) {
+    library_.UpdateMedia(section, rows, count, profiles, profile_count, kind,
+                         state, message, more);
+  }
+
+  void PreviewMediaLibrary(uint64_t token,
+                           MediaPreviewState state,
+                           const wchar_t* name,
+                           const wchar_t* detail,
+                           const wchar_t* mime,
+                           IStream* stream,
+                           bool thumbnail) {
+    library_.PreviewMedia(token, state, name, detail, mime, stream, thumbnail);
+  }
+
   void SetDownloadLibraryAvailable(bool available) {
     downloads_.SetLibraryAvailable(available);
     library_.SetDownloadsAvailable(available);
+  }
+
+  void BindSpaceProfiles(void* context,
+                         QueryPinnedSpaceProfiles query,
+                         AssignPinnedSpaceProfile assign,
+                         CreateAssignedPinnedProfile create) {
+    space_profile_lifetime_.reset();
+    space_profile_context_ = context;
+    space_profile_query_ = query;
+    space_profile_assign_ = assign;
+    space_profile_create_ = create;
+    if (!query || !assign || !create) {
+      spaces_.BindSpaceSettings({});
+      space_picker_.BindSpaceSettings({});
+      return;
+    }
+    space_profile_lifetime_ = std::make_shared<int>(0);
+    spaces_.BindSpaceSettings(
+        [this, lifetime = std::weak_ptr<int>(space_profile_lifetime_)](
+            const Button& anchor, const std::string& space,
+            std::function<bool()> current) {
+          return MakeSpaceSettingsMenu(anchor, space, lifetime,
+                                       std::move(current));
+        });
+    space_picker_.BindSpaceSettings(
+        [this, lifetime = std::weak_ptr<int>(space_profile_lifetime_)](
+            const Button& anchor, const std::string& space,
+            std::function<bool()> current) -> MenuFlyout {
+          if (lifetime.expired() || !library_.SpacesManagerBound())
+            return nullptr;
+          return MakeSpaceSettingsMenu(anchor, space, lifetime,
+                                       std::move(current));
+        });
   }
 
   void BindLibraryRail(void* context, LibrarySectionCallback action) {
@@ -636,11 +1603,12 @@ class AvenView {
       title_bar_.reopen_archive();
       event.Handled(true);
     });
+    accelerator.IsEnabled(!browser_shortcut_routing_);
     root_.KeyboardAccelerators().Append(accelerator);
   }
 
   bool CanReopenArchive() const {
-    return CanShowRecentTabs() && !recent_tabs_.open() && !library_.open();
+    return CanShowRecentTabs() && !recent_tabs_.open() && !library_.blocks_page();
   }
 
   void ReopenArchiveStatus(const wchar_t* message) {
@@ -655,15 +1623,40 @@ class AvenView {
 
   bool OpenDownloadLibrary() { return OpenLibrary(true); }
 
-  bool OpenLibrary(bool downloads) {
-    if (!CanShowRecentTabs() || recent_tabs_.open() || library_.open())
+  bool OpenLibrarySection(LibrarySection section) {
+    return OpenLibrary(section != LibrarySection::kArchive, section);
+  }
+
+  bool OpenLibrary(bool downloads, std::optional<LibrarySection> initial = {}) {
+    if (!CanShowRecentTabs() || recent_tabs_.open() || library_.open() ||
+        page_actions_.open())
       return false;
     downloads_.Close();
     ResetReveal();
-    browsing_.Visibility(Visibility::Collapsed);
-    library_.Open(downloads);
-    LayoutPage();
-    return true;
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    try {
+      SetBrowsingInputBlocked(true);
+      if (life.expired())
+        return false;
+      const bool opened = library_.Open(
+          downloads, store_.sidebar_visible() ? SidebarWidth() : 0, native_,
+          initial);
+      if (life.expired())
+        return false;
+      LayoutPage();
+      return !life.expired() && opened && library_.open();
+    } catch (const hresult_error& error) {
+      if (life.expired())
+        return false;
+      OutputDebugStringW(error.message().c_str());
+      library_.AbortOpen();
+      LayoutPage();
+      return false;
+    }
+  }
+
+  void BindSelectedClose(std::function<SelectedCloseResult(bool, bool)> close) {
+    selected_close_ = std::move(close);
   }
 
   void CloseArchive() {
@@ -677,12 +1670,20 @@ class AvenView {
   }
 
   void CloseLibrary(bool focus_empty) {
-    if (!library_.open())
+    const bool was_open = library_.open();
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    try {
+      library_.Close();
+    } catch (const hresult_error& error) {
+      if (life.expired())
+        return;
+      OutputDebugStringW(error.message().c_str());
+      library_.AbortOpen();
+    }
+    if (life.expired())
       return;
-    library_.Close();
-    browsing_.Visibility(Visibility::Visible);
     LayoutPage();
-    if (focus_empty)
+    if (!life.expired() && was_open && focus_empty)
       FocusEmptyPage();
   }
 
@@ -709,7 +1710,30 @@ class AvenView {
     if (!CanShowRecentTabs() || !recent_action_ ||
         !recent_tabs_.Open(root_.XamlRoot(), recent_context_, recent_action_))
       return false;
-    SetBrowsingInputBlocked(true);
+    LayoutPage();
+    return true;
+  }
+
+  bool CanOpenPinnedRecentTabs() const {
+    return !command_bar_.composing() && !find_bar_.composing() &&
+           !library_.composing() && !spaces_.InlineTabRenameActive() &&
+           !HasCompetingCommandSurface() && !recent_tabs_.open();
+  }
+
+  bool OpenPinnedRecentTabs(void* context, RecentTabsActionCallback action) {
+    if (!action || command_bar_.composing() || find_bar_.composing() ||
+        library_.composing() || spaces_.InlineTabRenameActive() ||
+        HasCompetingCommandSurface() || recent_tabs_.open())
+      return false;
+    command_bar_.Dismiss(false, false);
+    command_bar_.FinishClosingForMenu();
+    if (!library_.media_open()) CloseLibrary(false);
+    page_actions_.Close();
+    downloads_.Close();
+    if (!CanShowRecentTabs() ||
+        !recent_tabs_.Open(root_.XamlRoot(), context, action, false))
+      return false;
+    find_bar_.BlockForRecentTabs(true);
     LayoutPage();
     return true;
   }
@@ -718,29 +1742,88 @@ class AvenView {
     recent_tabs_.Update(std::span(rows, count));
   }
 
+  bool RestoreRecentFindFocus() {
+    return native_ && GetForegroundWindow() == native_ &&
+           IsWindowVisible(native_) && IsWindowEnabled(native_) &&
+           !IsIconic(native_) && !GetCapture() && !recent_tabs_.open() &&
+           !command_bar_.presented() && !library_.blocks_page() &&
+           !HasCompetingCommandSurface() && find_bar_.RestoreRecentFocus();
+  }
+
   void CloseRecentTabs() {
     if (!recent_tabs_.open())
       return;
     recent_tabs_.Close();
-    SetBrowsingInputBlocked(command_bar_.presented() || editing_presented_ ||
-                            quick_view_.open());
+    find_bar_.BlockForRecentTabs(false);
     LayoutPage();
   }
 
   void Deactivate(bool left_owner = false) {
+    if (application_quit_key_)
+      return;
+    split_resize_.Hide();
+    split_board_.Hide();
+    StopSidebarMotion();
+    spaces_.CancelMotion();
     spaces_.CancelDrag();
     title_bar_.Dismiss();
     if (left_owner) {
+      spaces_.FolderDismiss();
+      ClosePinnedCreateMenu();
       spaces_.CancelInlineTabRename();
       page_actions_.Close();
       space_editor_.Deactivate();
+      downloads_.Close();
     } else {
       page_actions_.OnOwnerDeactivated();
+      downloads_.OnOwnerDeactivated();
+      DeactivatePinnedCreateMenu();
     }
-    if (recent_tabs_.open() && recent_action_)
-      recent_action_(recent_context_, RecentTabsAction::kCancel, "");
+    if (recent_tabs_.open() && (left_owner || !recent_tabs_.OwnsForeground()))
+      recent_tabs_.Cancel();
     ResetReveal();
   }
+
+  bool CanOpenPinnedQuickView() const { return PageFocusAvailable(true); }
+
+  HWND OpenPinnedQuickView(void* context,
+                           void (*close)(void*),
+                           void (*promote)(void*),
+                           const RECT& source,
+                           bool motion = false,
+                           const POINT* origin = nullptr) {
+    if (!CanOpenPinnedQuickView())
+      return nullptr;
+    quick_view_.BindPromotion(context, promote);
+    const auto window =
+        OpenQuickView(context, close, source, true, motion, origin);
+    if (!window)
+      quick_view_.ClosePinned();
+    return window;
+  }
+
+  bool SetPinnedQuickViewPrompt(bool presented) {
+    const bool changed =
+        quick_view_.SetPromptPresentedWithoutActivation(presented);
+    if (changed)
+      LayoutPage();
+    return changed;
+  }
+
+  void ClosePinnedQuickView() {
+    quick_view_.ClosePinned();
+    LayoutPage();
+  }
+
+  bool OwnsPinnedQuickViewInputSite(HWND target) const {
+    return quick_view_.OwnsInputSite(target);
+  }
+
+  bool FrameQuickView(PinnedQuickViewMotionFrame frame) {
+    return quick_view_.Frame(frame);
+  }
+
+  bool SettleQuickViewMotion() { return quick_view_.SettleMotion(); }
 
   bool QuickViewViewport(HWND window, RECT& viewport) const {
     return quick_view_.Viewport(window, viewport);
@@ -749,14 +1832,15 @@ class AvenView {
   HWND OpenQuickView(void* context,
                      void (*close)(void*),
                      const RECT& source,
-                     bool external_actions = false) {
+                     bool external_actions = false,
+                     bool motion = false,
+                     const POINT* origin = nullptr) {
     if (naming_presented_ || editing_presented_ || unload_prompt_presented_ ||
         command_bar_.presented() || recent_tabs_.open())
       return nullptr;
     downloads_.Close();
-    if (const auto window =
-            quick_view_.Open(context, close, source, external_actions)) {
-      SetBrowsingInputBlocked(true);
+    if (const auto window = quick_view_.Open(
+            context, close, source, external_actions, motion, origin)) {
       LayoutPage();
       return window;
     }
@@ -782,13 +1866,12 @@ class AvenView {
   void CloseQuickView() {
     if (quick_view_.open()) {
       quick_view_.Close();
-      SetBrowsingInputBlocked(command_bar_.presented() || editing_presented_);
       LayoutPage();
     }
   }
 
   bool ShowFind(bool focus) {
-    if (quick_view_.open())
+    if (quick_view_.presented())
       return false;
     space_editor_.Close();
     downloads_.Close();
@@ -803,6 +1886,10 @@ class AvenView {
     find_bar_.UpdateCount(total, active);
   }
 
+  void UpdateDownloadOpenability(std::span<const uint64_t> tokens) {
+    downloads_.SetOpenable(tokens);
+  }
+
   void UpdateDownloads(const DownloadDisplay* rows,
                        size_t count,
                        size_t active,
@@ -810,12 +1897,273 @@ class AvenView {
     downloads_.Update(std::span(rows, count), active, progress);
   }
 
+  bool SplitDropSurfaceAvailable() const {
+    return CanShowRecentTabs() && !recent_tabs_.open() &&
+           !library_.blocks_page() && !page_actions_.open() &&
+           !command_bar_.composing() && !spaces_.InlineTabRenameActive();
+  }
+
+  bool SplitSurfaceAvailable() const {
+    return SplitDropSurfaceAvailable() && !spaces_.DragActive() &&
+           !GetCapture();
+  }
+
+  void BindPinnedSplitDrop(HWND owner,
+                           void* context,
+                           PreviewPinnedSplitDrop preview,
+                           CommitPinnedSplitDrop commit,
+                           CancelPinnedSplitDrop cancel) {
+    SplitDropActions actions;
+    if (preview && commit && cancel) {
+      actions.screen =
+          [this, owner](
+              const UIElement& origin,
+              Windows::Foundation::Point point) -> std::optional<POINT> {
+        if (!origin || origin.XamlRoot() != root_.XamlRoot() ||
+            !IsWindow(owner))
+          return std::nullopt;
+        const auto offset =
+            origin.TransformToVisual(root_).TransformPoint(point);
+        const UINT dpi = GetDpiForWindow(owner);
+        if (!dpi || !std::isfinite(offset.X) || !std::isfinite(offset.Y))
+          return std::nullopt;
+        POINT screen{static_cast<LONG>(std::lround(offset.X * dpi / 96.0)),
+                     static_cast<LONG>(std::lround(offset.Y * dpi / 96.0))};
+        return ClientToScreen(owner, &screen) ? std::optional(screen)
+                                              : std::nullopt;
+      };
+      actions.preview = [this, owner, context, preview](
+                            const std::string& id, uint64_t row,
+                            uint64_t serial, POINT point, bool released) {
+        const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+        split_resize_.Hide();
+        if (life.expired())
+          return uint64_t{0};
+        if (!pinned_split_owner_ || !pinned_split_owner_() ||
+            GetForegroundWindow() != owner || !SplitDropSurfaceAvailable())
+          return uint64_t{0};
+        return preview(context, owner, id.c_str(), row, serial, point,
+                       released);
+      };
+      actions.commit = [context, owner, commit](uint64_t serial,
+                                                uint64_t ticket) {
+        return commit(context, owner, serial, ticket);
+      };
+      actions.cancel = [this,
+                        life = std::weak_ptr<int>(sidebar_motion_lifetime_),
+                        context, owner, cancel](uint64_t serial) {
+        cancel(context, owner, serial);
+        if (!life.expired())
+          split_resize_.Refresh();
+      };
+    }
+    pinned_split_drop_actions_ = std::move(actions);
+    ApplySplitDropActions();
+  }
+
+  void ApplySplitDropActions() {
+    spaces_.BindSplitDrop(pinned_split_drop_actions_);
+    split_board_.BindDrop(pinned_split_drop_actions_);
+    SplitGripActions grip;
+    if (pinned_split_drop_actions_.source &&
+        pinned_split_drop_actions_.sidebar) {
+      grip.begin = [this](const std::string& id, const Button& source,
+                          const Input::PointerRoutedEventArgs& args,
+                          uint64_t serial) {
+        if (!store_.sidebar_visible() && !store_.sidebar_revealed())
+          return false;
+        const auto info = pinned_split_drop_actions_.source(id, serial);
+        return info && spaces_.BeginSplitGrip(id, *info, source, args, serial);
+      };
+      grip.move = [this](const Input::PointerRoutedEventArgs& args) {
+        spaces_.TrackSplitGrip(args);
+      };
+      grip.release = [this](const Input::PointerRoutedEventArgs& args) {
+        spaces_.ReleaseSplitGrip(args);
+      };
+      grip.cancel = [this] { spaces_.CancelSplitGrip(); };
+    }
+    split_board_.BindGrip(std::move(grip));
+  }
+
+  void BindPinnedSplitSidebar(HWND owner,
+                              void* context,
+                              ReadPinnedSplitDragSource source,
+                              PreparePinnedSplitSidebarDrop prepare) {
+    auto& actions = pinned_split_drop_actions_;
+    actions.source = {};
+    actions.sidebar = {};
+    actions.finished = [this](uint64_t serial, bool restore_focus) {
+      split_board_.FinishGrip(serial);
+      if (restore_focus && pinned_split_actions_.can_commit &&
+          pinned_split_actions_.can_commit() && pinned_split_actions_.dismiss)
+        pinned_split_actions_.dismiss();
+    };
+    if (source && prepare) {
+      actions.source = [context, owner, source](const std::string& id,
+                                                uint64_t serial) {
+        std::optional<SplitDragSource> result;
+        const bool read = source(
+            context, owner, id.c_str(), serial, &result,
+            [](void* opaque, const PinnedSplitDragSourceDisplay* value) {
+              if (value && value->key && *value->key && value->profile &&
+                  *value->profile && value->ticket)
+                *static_cast<std::optional<SplitDragSource>*>(opaque) =
+                    SplitDragSource{value->key, value->profile, value->ticket};
+            });
+        return read ? result : std::nullopt;
+      };
+      actions.sidebar = [this, context, owner, prepare](
+                            const std::string& id, uint64_t serial,
+                            int32_t placement, const std::string& anchor,
+                            uint64_t ticket, bool released) {
+        return pinned_split_owner_ && pinned_split_owner_() &&
+                       SplitDropSurfaceAvailable()
+                   ? prepare(context, owner, id.c_str(), serial, placement,
+                             anchor.c_str(), ticket, released)
+                   : 0;
+      };
+    }
+    ApplySplitDropActions();
+  }
+
+  bool OwnsSplitDropCapture(uint64_t serial,
+                            HWND capture,
+                            bool released) const {
+    if (!SplitDropSurfaceAvailable())
+      return false;
+    const auto gesture = serial ? serial : split_board_.GestureSerial();
+    if (split_board_.DelegatedGesture(gesture))
+      return spaces_.OwnsSplitDropCapture(gesture, capture, released);
+    return (!serial || (serial & (uint64_t{1} << 63)))
+               ? split_board_.OwnsDropCapture(serial, capture, released)
+               : spaces_.OwnsSplitDropCapture(serial, capture, released);
+  }
+
+  bool CanUsePinnedSplit() const {
+    return pinned_split_owner_ && pinned_split_owner_() &&
+           GetForegroundWindow() == native_ && SplitSurfaceAvailable() &&
+           BrowsingFocusAvailable(true);
+  }
+
+  void BindPinnedSplit(HWND owner,
+                       void* context,
+                       QueryPinnedSplit query,
+                       PreparePinnedSplit prepare,
+                       CommitPinnedSplit commit,
+                       std::function<bool()> owns) {
+    pinned_split_owner_ = std::move(owns);
+    pinned_split_actions_ = {};
+    if (query && prepare && commit) {
+      const auto available = [this] {
+        return pinned_split_owner_ && pinned_split_owner_() &&
+               SplitSurfaceAvailable();
+      };
+      pinned_split_actions_.query =
+          [available, context, owner, query](
+              const std::string& id, uint64_t row_ticket,
+              PinnedSplitAction action, const std::string& layout) {
+            return available() && query(context, owner, id.c_str(), row_ticket,
+                                        action, layout.c_str());
+          };
+      pinned_split_actions_.prepare =
+          [available, context, owner, prepare](
+              const std::string& id, uint64_t row_ticket,
+              PinnedSplitAction action, const std::string& layout) {
+            return available() ? prepare(context, owner, id.c_str(), row_ticket,
+                                         action, layout.c_str())
+                               : uint64_t{0};
+          };
+      pinned_split_actions_.commit = [context, owner, commit](uint64_t ticket) {
+        return commit(context, owner, ticket);
+      };
+      pinned_split_actions_.can_commit = [this, available, owner] {
+        return available() && GetForegroundWindow() == owner;
+      };
+      pinned_split_actions_.dismiss = [this, available, owner] {
+        if (available() && GetForegroundWindow() == owner)
+          Perform(Action::kDismiss);
+      };
+    }
+    split_board_.Bind(pinned_split_actions_);
+    spaces_.BindPinnedSplit(pinned_split_actions_);
+  }
+
+  bool CanUsePinnedSplitResize() const {
+    if (!resize_owner_ || !resize_owner_() || application_quit_key_ || !native_)
+      return false;
+    const HWND foreground = GetForegroundWindow();
+    return (foreground == native_ ||
+            split_resize_.OwnsFocusedPopup(foreground)) &&
+           SplitDropSurfaceAvailable() &&
+           BrowsingSurfaceAvailable(true, false) && !spaces_.DragActive() &&
+           !split_board_.GestureActive() && !split_board_.MenuOpen() &&
+           (!GetCapture() || split_resize_.Active());
+  }
+
+  void BindPinnedSplitResize(HWND owner,
+                             SplitResizeCallbacks callbacks,
+                             std::function<bool()> available) {
+    resize_owner_ = std::move(available);
+    split_resize_.Bind(owner, callbacks,
+                       [this] { return CanUsePinnedSplitResize(); });
+  }
+
+  bool UpdatePinnedSplitResize(uint64_t generation,
+                               std::span<const SplitResizeDisplay> dividers) {
+    return split_resize_.Update(root_.XamlRoot(), generation, dividers);
+  }
+
+  bool OwnsPinnedSplitResizeCapture(uint64_t serial,
+                                    HWND capture,
+                                    bool released) const {
+    return split_resize_.Captured(serial, capture, released);
+  }
+
+  bool InvalidatePinnedSplitResize(uint64_t serial) {
+    return split_resize_.Invalidate(serial);
+  }
+
+  bool UpdatePinnedSplit(std::span<const PinnedSplitPaneDisplay> panes) {
+    return split_board_.UpdateControls(root_.XamlRoot(), native_, panes);
+  }
+
+  bool HoverPinnedSplit(const char* id) {
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    split_resize_.Refresh();
+    if (life.expired())
+      return false;
+    if (split_board_.GestureActive() && SplitDropSurfaceAvailable())
+      return true;
+    if (!id || !pinned_split_owner_ || !pinned_split_owner_() ||
+        !SplitSurfaceAvailable()) {
+      split_board_.Hide();
+      return false;
+    }
+    if (!*id)
+      return split_board_.Hover("");
+    if (split_board_.MenuOpen())
+      return true;
+    if (!CanUsePinnedSplit()) {
+      split_board_.Hide();
+      return false;
+    }
+    return split_board_.Hover(id);
+  }
+
+  void HidePinnedSplit() { split_board_.Hide(); }
+
   void UpdateSplitRing(double x,
                        double y,
                        double width,
                        double height,
                        bool visible) {
     split_board_.Update(x, y, width, height, visible);
+  }
+
+  bool UpdateFavicons(std::span<const SidebarFaviconDisplay> rows) {
+    return spaces_.active() ? spaces_.SetFavicons(rows)
+                            : tabs_.SetFavicons(rows);
   }
 
   void Update(const TabDisplay* tabs,
@@ -842,8 +2190,14 @@ class AvenView {
       tabs_.Update(tabs, count);
     }
     has_page_ = has_page;
-    if (regular_child_)
-      add_.Visibility(has_page ? Visibility::Collapsed : Visibility::Visible);
+    if (regular_child_) {
+      const auto visibility =
+          has_page ? Visibility::Collapsed : Visibility::Visible;
+      add_.Visibility(visibility);
+      if (footer_new_tab_)
+        footer_new_tab_.Visibility(
+            pinned_regular_child_footer2_ ? Visibility::Visible : visibility);
+    }
     LayoutPage();
   }
 
@@ -947,7 +2301,12 @@ class AvenView {
       send = [this, context, dispatch](PinnedSidebarAction action,
                                        uint64_t ticket) {
         if (ticket && native_ && GetForegroundWindow() == native_ &&
-            IsWindowEnabled(native_) && BrowsingFocusAvailable(true)) {
+            IsWindowEnabled(native_) &&
+            (action == PinnedSidebarAction::kClear
+                 ? CanInvokePinnedReturn(native_)
+                 : BrowsingSurfaceAvailable(
+                       true,
+                       /*allow_current_quick_view=*/true))) {
           dispatch(context, action, ticket);
         }
       };
@@ -966,6 +2325,10 @@ class AvenView {
         }
       };
       for (const auto& row : rows) {
+        if (detached_window_ &&
+            (row.pinned || (row.kind != SidebarRowKind::kRegular &&
+                            row.kind != SidebarRowKind::kSplit)))
+          continue;
         switch (row.kind) {
           case SidebarRowKind::kEssential:
           case SidebarRowKind::kPin:
@@ -1013,13 +2376,18 @@ class AvenView {
       if (visible != old_visible)
         store_.ToggleSidebar();
       store_.SetSidebarPosition(side);
-      CancelReveal();
       try {
+        CancelReveal();
         Resize(width_, height_, caption_inset_);
       } catch (...) {
         if (visible != old_visible)
           store_.ToggleSidebar();
         store_.SetSidebarPosition(old_side);
+        try {
+          Resize(width_, height_, caption_inset_);
+        } catch (const hresult_error& error) {
+          OutputDebugStringW(error.message().c_str());
+        }
         restoring_pinned_sidebar_ = false;
         throw;
       }
@@ -1034,8 +2402,15 @@ class AvenView {
                          size_t count,
                          void* context,
                          SelectSpaceFromPicker select) {
+    if (detached_window_) {
+      title_bar_.spaces.clear();
+      return;
+    }
+    spaces_.SetSpaceOrder(std::span(rows, count));
     space_picker_.Update(std::span<const SidebarRowDisplay>(rows, count),
-                         context, select);
+                         context, select, footer_new_tab_ && !regular_child_);
+    if (footer_new_tab_ && !regular_child_)
+      UpdatePinnedCreateSpace(std::span(rows, count), !!select);
     if (!menu_workspace_) {
       title_bar_.spaces.clear();
       for (const auto& row : std::span(rows, count)) {
@@ -1050,7 +2425,142 @@ class AvenView {
     }
   }
 
+  bool BindPinnedCreateMenu(
+      void* context,
+      QueryPinnedCreateNew query,
+      CreatePinnedWorkspaceItem create,
+      std::function<bool()> can_use,
+      std::function<bool()> has_island_focus,
+      CreatePinnedWorkspaceItem2 create_with_icon = nullptr,
+      FirstPinnedProfileIconLength first_icon_length = nullptr) {
+    if (detached_window_ || !footer_new_tab_ ||
+        (regular_child_ && !pinned_regular_child_footer2_) ||
+        (query && !context))
+      return false;
+    void* bound_context = query ? context : nullptr;
+    if (bound_context == pinned_create_context_ &&
+        query == pinned_create_query_ && create == pinned_create_action_ &&
+        create_with_icon == pinned_create_action_with_icon_ &&
+        first_icon_length == pinned_create_first_icon_length_) {
+      return true;
+    }
+    pinned_create_lifetime_.reset();
+    pinned_create_unloaded_.revoke();
+    pinned_create_page_shield_.Close();
+    ClosePinnedCreateMenu();
+    if (pinned_create_dialog_) {
+      const auto dialog = std::exchange(pinned_create_dialog_, nullptr);
+      dialog.Hide();
+      naming_presented_ = false;
+      LayoutPage();
+    }
+    footer_new_tab_.Flyout(nullptr);
+    pinned_create_context_ = bound_context;
+    pinned_create_query_ = query;
+    pinned_create_action_ = create;
+    pinned_create_action_with_icon_ = create_with_icon;
+    pinned_create_first_icon_length_ = first_icon_length;
+    if (query)
+      pinned_create_lifetime_ = std::make_shared<int>(0);
+    const auto lifetime = std::weak_ptr<int>(pinned_create_lifetime_);
+    SpaceEditor::FirstIconLength icon_length;
+    if (first_icon_length) {
+      icon_length = [bound_context, first_icon_length,
+                     lifetime](const wchar_t* text) {
+        return lifetime.expired() ? 0 : first_icon_length(bound_context, text);
+      };
+    }
+    space_editor_.SetFirstIconLength(std::move(icon_length));
+    pinned_create_can_use_ = std::move(can_use);
+    const auto* label = query ? L"Create New" : L"New Tab";
+    Name(footer_new_tab_, label);
+    ToolTipService::SetToolTip(footer_new_tab_, box_value(label));
+    if (!query)
+      return true;
+
+    MenuFlyout menu;
+    menu.Placement(Controls::Primitives::FlyoutPlacementMode::Top);
+    pinned_create_unloaded_ =
+        root_.Unloaded(auto_revoke, [this, lifetime](auto&&, auto&&) {
+          if (!lifetime.expired()) {
+            pinned_create_page_shield_.Close();
+            ClosePinnedCreateMenu();
+          }
+        });
+    menu.Opening([this, lifetime](const auto& sender, auto&&) {
+      if (lifetime.expired())
+        return;
+      command_bar_.FinishClosingForMenu();
+      page_actions_.Close();
+      downloads_.Close();
+      BuildPinnedCreateMenu(sender.template as<MenuFlyout>());
+      if (pinned_create_page_visible_ &&
+          !pinned_create_page_shield_.Open(false)) {
+        ClosePinnedCreateMenu();
+      }
+    });
+    menu.Opened(
+        [this, lifetime, has_island_focus = std::move(has_island_focus)](
+            const auto& sender, auto&&) {
+          if (lifetime.expired())
+            return;
+          const auto opening =
+              std::exchange(pinned_create_opening_serial_, std::nullopt);
+          if (!opening || *opening != pinned_create_serial_)
+            return;
+          try {
+            FocusOpenedPinnedCreateMenu(sender.template as<MenuFlyout>(),
+                                        has_island_focus);
+          } catch (const hresult_error& error) {
+            OutputDebugStringW(error.message().c_str());
+          }
+        });
+    menu.Closed([this, lifetime](auto&&, auto&&) {
+      if (lifetime.expired())
+        return;
+      pinned_create_page_shield_.CloseAfterInput();
+      pinned_create_opening_serial_.reset();
+      const auto choice = std::exchange(pinned_create_choice_, std::nullopt);
+      const auto split =
+          std::exchange(pinned_create_split_ticket_, uint64_t{0});
+      if (split) {
+        footer_new_tab_.DispatcherQueue().TryEnqueue(
+            [this, lifetime, split, serial = pinned_create_serial_] {
+              if (!lifetime.expired() && serial == pinned_create_serial_ &&
+                  pinned_split_actions_.can_commit &&
+                  pinned_split_actions_.can_commit())
+                pinned_split_actions_.commit(split);
+            });
+        return;
+      }
+      if (!choice)
+        return;
+      footer_new_tab_.DispatcherQueue().TryEnqueue(
+          [this, lifetime, kind = *choice, serial = pinned_create_serial_,
+           space = pinned_create_space_] {
+            if (lifetime.expired() || serial != pinned_create_serial_ ||
+                !pinned_create_can_use_() || spaces_.InlineTabRenameActive() ||
+                !BrowsingFocusAvailable(true)) {
+              return;
+            }
+            if (kind == PinnedCreateKind::kNewTab)
+              Perform(Action::kNewTab);
+            else
+              OpenPinnedCreateDialog(kind, space, lifetime);
+          });
+    });
+    footer_new_tab_.Flyout(menu);
+    return true;
+  }
+
   void FocusEmptyPage() {
+    if (!has_page_ &&
+        library_.LockedSpaceRoot().Visibility() == Visibility::Visible) {
+      if (!library_.open() && !space_editor_.presented() &&
+          BrowsingFocusAvailable(true))
+        library_.FocusLockedSpace();
+      return;
+    }
     if (!has_page_)
       empty_search_.Focus(FocusState::Programmatic);
   }
@@ -1100,7 +2610,7 @@ class AvenView {
                       const wchar_t* text,
                       HWND island_owner = nullptr) {
     page_actions_.Close();
-    if (quick_view_.open())
+    if (quick_view_.presented())
       return;
     space_editor_.Close();
     downloads_.Close();
@@ -1116,8 +2626,8 @@ class AvenView {
       command_bar_.FocusInlineInput(std::move(can_focus));
   }
 
-  bool RefreshPinnedChildCommand() {
-    if (!regular_child_ || !command_bar_.presented() ||
+  bool RefreshPinnedChildCommand(bool full_regular = false) {
+    if ((!regular_child_ && !full_regular) || !command_bar_.presented() ||
         command_bar_.composing())
       return false;
     command_bar_.RefreshResults();
@@ -1131,11 +2641,19 @@ class AvenView {
                                  double width,
                                  double height) {
     command_bar_.SetAddingSplit(adding);
-    split_board_.Preview(x, y, width, height);
+    command_bar_.PreviewSplit(x, y, width, height);
   }
   void RepositionCommandScrim() {
+    library_.RepositionPreview();
+    if (native_ && (!IsWindowVisible(native_) || IsIconic(native_)))
+      toast_.Close();
+    else
+      toast_.Reposition();
     page_actions_.Reposition();
     command_bar_.RepositionScrim();
+    downloads_.RepositionPageShield();
+    space_picker_.RepositionPageShield();
+    RepositionPinnedCreatePageShield();
     space_editor_.Reposition();
     quick_view_.Reposition();
     recent_tabs_.Reposition();
@@ -1144,13 +2662,14 @@ class AvenView {
   void CloseCommandOverlay() {
     page_actions_.Close();
     CloseRecentTabs();
-    CloseQuickView();
+    if (quick_view_.presented())
+      CloseQuickView();
     space_editor_.Close(false);
     command_bar_.Close();
   }
 
   void ToggleSidebar() {
-    if (library_.open() || command_bar_.presented() || quick_view_.open() ||
+    if (library_.open() || command_bar_.presented() || quick_view_.presented() ||
         recent_tabs_.open() || restoring_pinned_sidebar_ ||
         (pinned_space_editor_ && editing_presented_))
       return;
@@ -1178,7 +2697,14 @@ class AvenView {
   }
 
   void SetUnloadPromptPresented(bool presented) {
+    if (application_quit_key_) {
+      unload_prompt_presented_ = presented;
+      LayoutPage();
+      return;
+    }
     if (presented) {
+      StopSidebarMotion(false);
+      spaces_.CancelMotion();
       spaces_.CancelDrag();
       spaces_.CancelInlineTabRename();
       page_actions_.Close();
@@ -1187,6 +2713,7 @@ class AvenView {
       else
         space_editor_.Close();
       downloads_.Close();
+      ClosePinnedCreateMenu();
     }
     unload_prompt_presented_ = presented;
     if (presented && pinned_sidebar_pointer_)
@@ -1195,6 +2722,8 @@ class AvenView {
   }
 
   void ResetReveal() {
+    StopSidebarMotion();
+    spaces_.CancelMotion();
     spaces_.CancelDrag();
     CancelReveal();
     if (store_.sidebar_revealed()) {
@@ -1281,28 +2810,40 @@ class AvenView {
   }
 
   void Resize(double width, double height, double caption_inset) {
+    PresentForeignTabCue(nullptr);
     width_ = width;
     height_ = height;
     caption_inset_ = caption_inset;
     const bool left = LeftSidebar();
     const bool shown = store_.sidebar_visible() || store_.sidebar_revealed();
-    if (!shown)
+    spaces_.FolderResize(width, height, left);
+    if (!shown) {
+      spaces_.FolderDismiss();
       spaces_.CancelInlineTabRename();
+      space_picker_.CloseSpaceSettings();
+    }
     const double sidebar_width = SidebarWidth();
     sidebar_.Width(sidebar_width);
-    sidebar_.Padding(
-        left ? Thickness{0, 0, appearance::kSidebarDividerWidth, 0}
-             : Thickness{appearance::kSidebarDividerWidth, 0, 0, 0});
     sidebar_.HorizontalAlignment(left ? HorizontalAlignment::Left
                                       : HorizontalAlignment::Right);
-    sidebar_.Margin({0, title_height_, 0, 0});
-    title_bar_.Layout(width, left_caption_inset_, caption_inset_, title_height_,
-                      left && store_.sidebar_visible() ? sidebar_width : 0);
-    sidebar_.Visibility(shown ? Visibility::Visible : Visibility::Collapsed);
+    sidebar_.Margin({0, 0, 0, 0});
+    sidebar_host_.Width(sidebar_width);
+    sidebar_host_.HorizontalAlignment(left ? HorizontalAlignment::Left
+                                           : HorizontalAlignment::Right);
+    sidebar_host_.Margin({0, title_height_, 0, 0});
+    PresentSidebar(shown, left, sidebar_width);
     spaces_.SetLeft(left);
     downloads_.SetLeft(left);
-    if (!shown)
+    sidebar_icon_scale_.ScaleX(left ? 1 : -1);
+    if (footer_new_tab_) {
+      Grid::SetColumn(footer_new_tab_, left ? 2 : 0);
+      if (callbacks_.download_action)
+        Grid::SetColumn(downloads_.Control(), left ? 0 : 2);
+    }
+    if (!shown) {
       downloads_.Close();
+      ClosePinnedCreateMenu();
+    }
     const auto label =
         store_.sidebar_visible() ? L"Hide Sidebar" : L"Show Sidebar";
     Name(sidebar_toggle_, label);
@@ -1331,7 +2872,134 @@ class AvenView {
   }
 
  private:
+  friend struct SidebarSpacesTest;
+
+  void StopSidebarMotion(bool publish_layout = true) {
+    const bool held = sidebar_closing_inset_.has_value();
+    sidebar_closing_inset_.reset();
+    sidebar_closing_clip_.reset();
+    ++sidebar_motion_generation_;
+    if (sidebar_motion_) {
+      sidebar_motion_.Stop();
+      sidebar_motion_ = nullptr;
+    }
+    sidebar_offset_.X(0);
+    sidebar_.Opacity(1);
+    const bool shown = store_.sidebar_visible() || store_.sidebar_revealed();
+    sidebar_.Visibility(shown ? Visibility::Visible : Visibility::Collapsed);
+    sidebar_.IsHitTestVisible(shown);
+    sidebar_host_.IsEnabled(shown);
+    if (held && publish_layout)
+      LayoutPage();
+  }
+
+  void PresentSidebar(bool shown, bool left, double width) {
+    using namespace Microsoft::UI::Xaml::Media::Animation;
+    const UINT dpi = native_ ? GetDpiForWindow(native_) : 96;
+    const bool geometry =
+        sidebar_motion_left_ != left || sidebar_motion_width_ != width ||
+        sidebar_motion_height_ != height_ || sidebar_motion_dpi_ != dpi;
+    const bool changed =
+        !sidebar_motion_shown_ || *sidebar_motion_shown_ != shown;
+    const bool interrupted = changed && sidebar_motion_;
+    const bool was_pinned = sidebar_motion_pinned_;
+    sidebar_motion_pinned_ = store_.sidebar_visible();
+    sidebar_motion_left_ = left;
+    sidebar_motion_width_ = width;
+    sidebar_motion_height_ = height_;
+    sidebar_motion_dpi_ = dpi;
+    const bool first = !sidebar_motion_shown_;
+    if (changed && !shown && root_.XamlRoot() && native_ &&
+        GetForegroundWindow() == native_ && IsWindowEnabled(native_) &&
+        GetWindowThreadProcessId(native_, nullptr) == GetCurrentThreadId()) {
+      const HWND native_focus = GetFocus();
+      wchar_t name[64]{};
+      const bool sidebar_focus =
+          native_focus && GetAncestor(native_focus, GA_ROOT) == native_ &&
+          GetWindowThreadProcessId(native_focus, nullptr) ==
+              GetCurrentThreadId() &&
+          (native_focus == native_ ||
+           (GetClassNameW(native_focus, name, 64) &&
+            (std::wstring_view(name) == L"InputSiteWindowClass" ||
+             std::wstring_view(name) ==
+                 L"Microsoft.UI.Content.DesktopChildSiteBridge")));
+      if (sidebar_focus) {
+        auto focused = Input::FocusManager::GetFocusedElement(root_.XamlRoot())
+                           .try_as<DependencyObject>();
+        while (focused) {
+          if (focused == sidebar_host_) {
+            sidebar_toggle_.Focus(FocusState::Programmatic);
+            break;
+          }
+          focused = Media::VisualTreeHelper::GetParent(focused);
+        }
+      }
+    }
+    sidebar_motion_shown_ = shown;
+    if (geometry || first || interrupted || !SidebarAnimationsEnabled() ||
+        library_.open() || command_bar_.presented() ||
+        unload_prompt_presented_ || naming_presented_ || editing_presented_) {
+      if (geometry)
+        spaces_.CancelMotion();
+      StopSidebarMotion(false);
+      return;
+    }
+    if (!changed)
+      return;
+    StopSidebarMotion(false);
+    if (!shown)
+      spaces_.CancelMotion();
+    try {
+      if (!shown) {
+        sidebar_closing_inset_ = was_pinned ? width : 0;
+        sidebar_closing_clip_ = !was_pinned && native_ ? width : 0;
+      }
+      sidebar_.Visibility(Visibility::Visible);
+      sidebar_.IsHitTestVisible(shown);
+      sidebar_host_.IsEnabled(shown);
+      const auto generation = sidebar_motion_generation_;
+      const double offset = (left ? -1 : 1) * std::min(width, 48.0);
+      sidebar_motion_ = Storyboard();
+      CubicEase ease;
+      ease.EasingMode(EasingMode::EaseOut);
+      DoubleAnimation slide;
+      slide.From(box_value(shown ? offset : 0.0)
+                     .as<Windows::Foundation::IReference<double>>());
+      slide.To(box_value(shown ? 0.0 : offset)
+                   .as<Windows::Foundation::IReference<double>>());
+      slide.Duration({std::chrono::milliseconds(180), DurationType::TimeSpan});
+      slide.EasingFunction(ease);
+      Storyboard::SetTarget(slide, sidebar_offset_);
+      Storyboard::SetTargetProperty(slide, L"X");
+      sidebar_motion_.Children().Append(slide);
+      DoubleAnimation fade;
+      fade.From(box_value(shown ? 0.0 : 1.0)
+                    .as<Windows::Foundation::IReference<double>>());
+      fade.To(box_value(shown ? 1.0 : 0.0)
+                  .as<Windows::Foundation::IReference<double>>());
+      fade.Duration(slide.Duration());
+      Storyboard::SetTarget(fade, sidebar_);
+      Storyboard::SetTargetProperty(fade, L"Opacity");
+      sidebar_motion_.Children().Append(fade);
+      sidebar_motion_.Completed(
+          [this, generation,
+           life = std::weak_ptr<int>(sidebar_motion_lifetime_)](auto&&,
+                                                                auto&&) {
+            if (!life.expired() && generation == sidebar_motion_generation_)
+              StopSidebarMotion();
+          });
+      sidebar_motion_.Begin();
+    } catch (const hresult_error&) {
+      StopSidebarMotion(false);
+    } catch (...) {
+      StopSidebarMotion(false);
+      throw;
+    }
+  }
+
   void MoveSidebar(desktop::SidebarPosition side) {
+    spaces_.CancelMotion();
+    StopSidebarMotion();
     store_.SetSidebarPosition(side);
     CancelReveal();
     Resize(width_, height_, caption_inset_);
@@ -1356,23 +3024,458 @@ class AvenView {
   }
 
   void Perform(Action action, size_t index = 0) {
+    if (action == Action::kReload && index == kRegularExplicitReloadArgument &&
+        (!CanUsePageHistory() ||
+         (native_ &&
+          (GetForegroundWindow() != native_ || !IsWindowVisible(native_) ||
+           !IsWindowEnabled(native_))))) {
+      return;
+    }
     if (regular_child_ &&
         (action == Action::kDevTools || action == Action::kClose ||
-         (action == Action::kNewTab && has_page_)))
+         (action == Action::kNewTab && has_page_ &&
+          (!pinned_regular_child_footer2_ || !native_ ||
+           GetForegroundWindow() != native_ || !IsWindowVisible(native_) ||
+           !IsWindowEnabled(native_) || !BrowsingFocusAvailable(true)))))
       return;
     callbacks_.action(callbacks_.context, action, index);
   }
 
+  bool CanActOnPinnedRegularChildFooter(
+      bool allow_downloads_popup = false) const {
+    return regular_child_ && native_ && GetForegroundWindow() == native_ &&
+           IsWindowVisible(native_) && IsWindowEnabled(native_) &&
+           (store_.sidebar_visible() || store_.sidebar_revealed()) &&
+           (allow_downloads_popup ? !command_bar_.presented() &&
+                                        CanActOnPinnedRegularChildDownloads()
+                                  : BrowsingFocusAvailable(true));
+  }
+
+  void BuildPinnedFooter(bool regular_child) {
+    Grid pinned_footer;
+    pinned_footer.Height(36);
+    pinned_footer.Margin({12, 0, 12, 8});
+    for (int column = 0; column < 3; ++column) {
+      ColumnDefinition definition;
+      if (column != 1)
+        definition.Width({28, GridUnitType::Pixel});
+      pinned_footer.ColumnDefinitions().Append(definition);
+    }
+    const auto spaces = space_picker_.Strip();
+    Grid::SetColumn(spaces, 1);
+    footer_new_tab_ =
+        NavigationButton(L"New Tab", L"\uE710", Action::kNewTab, regular_child);
+    footer_new_tab_.VerticalAlignment(VerticalAlignment::Center);
+    Grid::SetColumn(footer_new_tab_, 2);
+    if ((!regular_child || pinned_regular_child_footer2_) &&
+        callbacks_.download_action) {
+      const auto downloads = downloads_.Control();
+      downloads.VerticalAlignment(VerticalAlignment::Center);
+      pinned_footer.Children().Append(downloads);
+    }
+    pinned_footer.Children().Append(spaces);
+    pinned_footer.Children().Append(footer_new_tab_);
+    footer_.Child(pinned_footer);
+  }
+
+  void UpdatePinnedCreateSpace(std::span<const SidebarRowDisplay> projection,
+                               bool available) {
+    const auto selected = std::ranges::find_if(projection, [](const auto& row) {
+      return row.kind == SidebarRowKind::kSpace && row.selected && row.id;
+    });
+    std::string space =
+        available && selected != projection.end() ? selected->id : "";
+    if (space != pinned_create_space_) {
+      pinned_create_space_ = std::move(space);
+      ClosePinnedCreateMenu();
+    }
+  }
+
+  void FocusOpenedPinnedCreateMenu(
+      const MenuFlyout& menu,
+      const std::function<bool()>& has_island_focus) {
+    if (!pinned_create_query_ || !pinned_create_context_ ||
+        !pinned_create_can_use_() || !footer_new_tab_ ||
+        footer_new_tab_.Flyout() != menu ||
+        !(store_.sidebar_visible() || store_.sidebar_revealed()) ||
+        !CanShowRecentTabs() || recent_tabs_.open() || library_.open() ||
+        page_actions_.open() || spaces_.InlineTabRenameActive() ||
+        !has_island_focus()) {
+      return;
+    }
+    const auto xaml = footer_new_tab_.XamlRoot();
+    if (!xaml ||
+        Input::FocusManager::GetFocusedElement(xaml) != footer_new_tab_)
+      return;
+
+    for (const auto& entry : menu.Items()) {
+      const auto item = entry.try_as<MenuFlyoutItem>();
+      if (!item || !item.IsEnabled() ||
+          item.Visibility() != Visibility::Visible) {
+        continue;
+      }
+      // The Island can leave logical focus on the button that opened the menu.
+      const auto menu_root = item.XamlRoot();
+      if (item.IsLoaded() && menu_root &&
+          (menu_root == xaml ||
+           !Input::FocusManager::GetFocusedElement(menu_root))) {
+        item.Focus(FocusState::Programmatic);
+      }
+      return;
+    }
+  }
+
+  void ClosePinnedCreateMenu(bool focus = false) {
+    InvalidatePinnedCreateMenu();
+    pinned_create_page_shield_.CloseAfterInput();
+    const auto menu = footer_new_tab_ ? footer_new_tab_.Flyout() : nullptr;
+    if (!menu)
+      return;
+    const auto lifetime = std::weak_ptr<int>(pinned_create_lifetime_);
+    const auto serial = pinned_create_serial_;
+    const bool restore = focus && !lifetime.expired() &&
+                         pinned_create_can_use_ && pinned_create_can_use_();
+    menu.Hide();
+    if (restore && !lifetime.expired() && serial == pinned_create_serial_ &&
+        footer_new_tab_.Flyout() == menu && pinned_create_can_use_()) {
+      footer_new_tab_.Focus(FocusState::Programmatic);
+    }
+  }
+
+  void DeactivatePinnedCreateMenu() {
+    const auto menu = footer_new_tab_ ? footer_new_tab_.Flyout() : nullptr;
+    if (!menu || !menu.IsOpen())
+      return;
+    const auto lifetime = std::weak_ptr<int>(pinned_create_lifetime_);
+    const auto serial = pinned_create_serial_;
+    const auto check = [this, lifetime, serial] {
+      if (lifetime.expired() || serial != pinned_create_serial_)
+        return;
+      const auto foreground = GetForegroundWindow();
+      DWORD process = 0;
+      const auto thread = GetWindowThreadProcessId(foreground, &process);
+      const bool owned =
+          foreground == native_ ||
+          (process == GetCurrentProcessId() && thread == GetCurrentThreadId() &&
+           (GetWindow(foreground, GW_OWNER) == native_ ||
+            GetAncestor(foreground, GA_ROOTOWNER) == native_));
+      if (!owned || !IsWindowVisible(native_) || !IsWindowEnabled(native_))
+        ClosePinnedCreateMenu();
+    };
+    // The existing Activated callback can precede the foreground HWND update.
+    if (!footer_new_tab_.DispatcherQueue().TryEnqueue(check))
+      ClosePinnedCreateMenu();
+  }
+
+  void SetPinnedCreatePageBounds(RECT bounds, bool visible) {
+    space_picker_.SetPageBounds(bounds, visible);
+    pinned_create_page_visible_ = visible;
+    pinned_create_page_shield_.SetClientBounds(bounds);
+    if (!visible && pinned_create_page_shield_.visible()) {
+      ClosePinnedCreateMenu();
+      return;
+    }
+    const auto menu = footer_new_tab_ ? footer_new_tab_.Flyout() : nullptr;
+    if (visible && menu && menu.IsOpen() &&
+        !pinned_create_page_shield_.visible()) {
+      ClosePinnedCreateMenu();
+      return;
+    }
+    RepositionPinnedCreatePageShield();
+  }
+
+  void RepositionPinnedCreatePageShield() {
+    if (pinned_create_page_shield_.visible() &&
+        !pinned_create_page_shield_.Place()) {
+      ClosePinnedCreateMenu();
+    }
+  }
+
+  void InvalidatePinnedCreateMenu() {
+    pinned_create_split_ticket_ = 0;
+    ++pinned_create_serial_;
+    pinned_create_opening_serial_.reset();
+    pinned_create_choice_.reset();
+  }
+
+  void BuildPinnedCreateMenu(const MenuFlyout& menu) {
+    InvalidatePinnedCreateMenu();
+    pinned_create_opening_serial_ = pinned_create_serial_;
+    auto items = menu.Items();
+    items.Clear();
+    const auto append = [&](PinnedCreateKind kind, const wchar_t* title) {
+      MenuFlyoutItem item;
+      item.Text(title);
+      if (kind == PinnedCreateKind::kNewTab)
+        item.KeyboardAcceleratorTextOverride(
+            title_bar_.ShortcutLabel("newTab", L"Ctrl+T"));
+      item.Click([this, kind, serial = pinned_create_serial_,
+                  lifetime = std::weak_ptr<int>(pinned_create_lifetime_)](
+                     auto&&, auto&&) {
+        if (!lifetime.expired() && serial == pinned_create_serial_)
+          pinned_create_choice_ = kind;
+      });
+      items.Append(item);
+    };
+    append(PinnedCreateKind::kNewTab, L"New Tab");
+    if (pinned_split_actions_.query &&
+        pinned_split_actions_.query("", 0, PinnedSplitAction::kAddPane, "")) {
+      MenuFlyoutItem split;
+      split.Text(L"Add a Tab to Split View…");
+      split.Click([this, serial = pinned_create_serial_,
+                   lifetime = std::weak_ptr<int>(pinned_create_lifetime_)](
+                      auto&&, auto&&) {
+        if (!lifetime.expired() && serial == pinned_create_serial_ &&
+            pinned_split_actions_.prepare)
+          pinned_create_split_ticket_ = pinned_split_actions_.prepare(
+              "", 0, PinnedSplitAction::kAddPane, "");
+      });
+      items.Append(split);
+    }
+    if (pinned_create_space_.empty())
+      return;
+    const uint32_t options = pinned_create_query_(
+        pinned_create_context_, pinned_create_space_.c_str(), nullptr, nullptr);
+    if (options & static_cast<uint32_t>(PinnedCreateKind::kFolder))
+      append(PinnedCreateKind::kFolder, L"New Folder…");
+    if (options & static_cast<uint32_t>(PinnedCreateKind::kSpace))
+      append(PinnedCreateKind::kSpace, L"New Space…");
+    if (options & static_cast<uint32_t>(PinnedCreateKind::kProfile))
+      append(PinnedCreateKind::kProfile, L"New Profile…");
+  }
+
+  static bool HasPinnedCreateText(std::wstring_view text) {
+    // Match AvenCore's Foundation whitespacesAndNewlines, including U+200B.
+    constexpr std::wstring_view whitespace =
+        L"\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004"
+        L"\u2005\u2006\u2007\u2008\u2009\u200a\u200b\u2028\u2029\u202f"
+        L"\u205f\u3000";
+    return text.find_first_not_of(whitespace) != std::wstring_view::npos;
+  }
+
+  void OpenPinnedCreateDialog(
+      PinnedCreateKind kind,
+      const std::string& space,
+      const std::weak_ptr<int>& lifetime,
+      std::function<bool(const wchar_t*, const wchar_t*)> assigned_profile =
+          {}) {
+    if (kind == PinnedCreateKind::kSpace && library_.SpacesManagerBound()) {
+      library_.NewSpace(space);
+      return;
+    }
+    if (space.empty() || space != pinned_create_space_)
+      return;
+    const auto bit = static_cast<uint32_t>(kind);
+    const bool new_space = kind == PinnedCreateKind::kSpace;
+    const auto xaml = root_.XamlRoot();
+    if (!xaml)
+      return;
+    struct Profile {
+      std::string id;
+      std::wstring name;
+      bool current;
+    };
+    std::vector<Profile> profiles;
+    VisitPinnedCreateProfile visit = nullptr;
+    if (new_space) {
+      visit = [](void* context, const char* id, const wchar_t* name,
+                 bool current) {
+        if (id && *id && name)
+          static_cast<std::vector<Profile>*>(context)->push_back(
+              {id, name, current});
+      };
+    }
+    const auto options =
+        pinned_create_query_(pinned_create_context_, space.c_str(),
+                             new_space ? &profiles : nullptr, visit);
+    if (!(options & bit) ||
+        (new_space &&
+         std::ranges::count(profiles, true, &Profile::current) != 1))
+      return;
+
+    ContentDialog dialog;
+    dialog.XamlRoot(xaml);
+    dialog.Title(box_value(kind == PinnedCreateKind::kFolder ? L"New Folder"
+                           : new_space                       ? L"New Space"
+                                                             : L"New Profile"));
+    TextBox input;
+    Name(input, L"Name");
+    input.Header(box_value(L"Name"));
+    StackPanel form;
+    form.Spacing(8);
+    form.Children().Append(input);
+    ComboBox picker{nullptr};
+    if (new_space) {
+      picker = ComboBox();
+      Name(picker, L"Profile");
+      picker.Header(box_value(L"Profile"));
+      for (size_t index = 0; index < profiles.size(); ++index) {
+        picker.Items().Append(box_value(hstring(profiles[index].name)));
+        if (profiles[index].current)
+          picker.SelectedIndex(static_cast<int>(index));
+      }
+      form.Children().Append(picker);
+    }
+    const auto icon_bit = static_cast<uint32_t>(PinnedCreateKind::kProfileIcon);
+    TextBox emoji{nullptr};
+    if (kind == PinnedCreateKind::kProfile && (options & icon_bit) &&
+        pinned_create_first_icon_length_) {
+      emoji = TextBox();
+      Name(emoji, L"Emoji (optional)");
+      emoji.Header(box_value(L"Emoji (optional)"));
+      emoji.PlaceholderText(L"\u263a");
+      constexpr auto* emoji_help =
+          L"Press the Windows logo key and period to open the emoji panel.";
+      emoji.Description(box_value(emoji_help));
+      Automation::AutomationProperties::SetHelpText(emoji, emoji_help);
+      const auto composing = std::make_shared<bool>(false);
+      const auto limit = [this, lifetime](const TextBox& field) {
+        if (lifetime.expired())
+          return;
+        const auto text = field.Text();
+        const auto value = std::wstring_view(text);
+        if (value.empty() || value.find(L'\0') != std::wstring_view::npos)
+          return;
+        const auto length = pinned_create_first_icon_length_(
+            pinned_create_context_, text.c_str());
+        if (length && length < value.size())
+          field.Text(hstring(value.substr(0, length)));
+      };
+      emoji.TextCompositionStarted(
+          [composing](auto&&, auto&&) { *composing = true; });
+      emoji.TextCompositionEnded(
+          [composing, limit](const TextBox& field, auto&&) {
+            *composing = false;
+            limit(field);
+          });
+      emoji.TextChanged([composing, limit](const auto& sender, auto&&) {
+        if (!*composing)
+          limit(sender.template as<TextBox>());
+      });
+      emoji.GotFocus([](const auto& sender, auto&&) {
+        sender.template as<TextBox>().SelectAll();
+      });
+      form.Children().Append(emoji);
+    }
+    if (assigned_profile) {
+      TextBlock notice;
+      notice.Text(
+          L"This Space's tabs will reopen in the new Profile, with "
+          L"separate cookies and logins.");
+      notice.TextWrapping(TextWrapping::Wrap);
+      notice.Foreground(background_.style().secondary());
+      form.Children().Append(notice);
+    }
+    dialog.Content(form);
+    dialog.PrimaryButtonText(L"Create");
+    dialog.CloseButtonText(L"Cancel");
+    dialog.DefaultButton(ContentDialogButton::Primary);
+    dialog.IsPrimaryButtonEnabled(false);
+    input.TextChanged([weak = make_weak(dialog)](const auto& sender, auto&&) {
+      if (const auto current = weak.get()) {
+        const auto name = sender.template as<TextBox>().Text();
+        current.IsPrimaryButtonEnabled(
+            std::wstring_view(name).find(L'\0') == std::wstring_view::npos &&
+            HasPinnedCreateText(std::wstring_view(name)));
+      }
+    });
+    dialog.Opened([weak = make_weak(input)](auto&&, auto&&) {
+      if (const auto field = weak.get())
+        field.Focus(FocusState::Programmatic);
+    });
+    downloads_.Close();
+    spaces_.CancelDrag();
+    pinned_create_dialog_ = dialog;
+    naming_presented_ = true;
+    LayoutPage();
+    try {
+      dialog.Closed([this, lifetime, kind, bit, icon_bit, space, input, picker,
+                     serial = pinned_create_serial_, emoji,
+                     assigned_profile = std::move(assigned_profile),
+                     profiles = std::move(profiles)](
+                        auto&&, const ContentDialogClosedEventArgs& args) {
+        if (lifetime.expired())
+          return;
+        pinned_create_dialog_ = nullptr;
+        naming_presented_ = false;
+        LayoutPage();
+        if (lifetime.expired() || !pinned_create_can_use_())
+          return;
+        // A later menu opening owns its focus while this dialog finishes
+        // closing.
+        if (serial == pinned_create_serial_)
+          footer_new_tab_.Focus(FocusState::Programmatic);
+        if (lifetime.expired() || args.Result() != ContentDialogResult::Primary)
+          return;
+        const int index = picker ? picker.SelectedIndex() : -1;
+        if (picker &&
+            (index < 0 || static_cast<size_t>(index) >= profiles.size())) {
+          return;
+        }
+        const auto name = input.Text();
+        const auto icon = emoji ? emoji.Text() : hstring{};
+        const auto name_view = std::wstring_view(name);
+        const auto icon_view = std::wstring_view(icon);
+        const bool has_icon = HasPinnedCreateText(icon_view);
+        bool created = false;
+        if (space == pinned_create_space_ && BrowsingFocusAvailable(true) &&
+            name_view.find(L'\0') == std::wstring_view::npos &&
+            HasPinnedCreateText(name_view)) {
+          const auto options = pinned_create_query_(
+              pinned_create_context_, space.c_str(), nullptr, nullptr);
+          const char* profile = picker ? profiles[index].id.c_str() : nullptr;
+          const bool valid_icon =
+              !has_icon ||
+              ((options & icon_bit) &&
+               icon_view.find(L'\0') == std::wstring_view::npos &&
+               pinned_create_first_icon_length_(pinned_create_context_,
+                                                icon.c_str()) == icon.size());
+          if ((options & bit) && valid_icon) {
+            if (assigned_profile) {
+              created = assigned_profile(name.c_str(),
+                                         has_icon ? icon.c_str() : nullptr);
+            } else if (pinned_create_action_with_icon_) {
+              created = pinned_create_action_with_icon_(
+                  pinned_create_context_, kind, space.c_str(), profile,
+                  name.c_str(), has_icon ? icon.c_str() : nullptr);
+            } else {
+              created =
+                  pinned_create_action_(pinned_create_context_, kind,
+                                        space.c_str(), profile, name.c_str());
+            }
+          }
+        }
+        if (!created && !lifetime.expired() && pinned_create_can_use_())
+          ShowWorkspaceStatus(L"Could not create this item.");
+      });
+      dialog.ShowAsync();
+    } catch (const hresult_error&) {
+      pinned_create_dialog_ = nullptr;
+      naming_presented_ = false;
+      LayoutPage();
+      if (pinned_create_can_use_())
+        footer_new_tab_.Focus(FocusState::Programmatic);
+    }
+  }
+
   Button NavigationButton(const wchar_t* title,
                           const wchar_t* icon,
-                          Action action) {
+                          Action action,
+                          bool child_footer = false) {
     auto button = background_.style().MakeButton(title, true);
     button.Content(Glyph(icon));
     button.IsEnabledChanged([](const auto& sender, const auto&) {
       const auto button = sender.template as<Button>();
       button.Opacity(button.IsEnabled() ? 1 : 0.42);
     });
-    button.Click([this, action](auto&&, auto&&) { Perform(action); });
+    button.Click([this, action, child_footer](const auto& sender, auto&&) {
+      if (pinned_create_query_ && action == Action::kNewTab &&
+          sender.template as<Button>() == footer_new_tab_) {
+        return;
+      }
+      if (!child_footer || CanActOnPinnedRegularChildFooter())
+        Perform(action);
+    });
     return button;
   }
 
@@ -1380,7 +3483,7 @@ class AvenView {
     if (!callbacks_.workspace_action && !spaces_.pinned())
       return;
     if (command_bar_.presented() || unload_prompt_presented_ ||
-        naming_presented_ || quick_view_.open() || recent_tabs_.open())
+        naming_presented_ || quick_view_.presented() || recent_tabs_.open())
       return;
     if (spaces_.pinned() &&
         (!pinned_space_editor_ || !native_ ||
@@ -1395,13 +3498,146 @@ class AvenView {
     space_editor_.Open(anchor);
   }
 
-  bool HasCompetingCommandSurface() const {
+  MenuFlyout MakeSpaceSettingsMenu(const Button& anchor,
+                                   const std::string& space,
+                                   const std::weak_ptr<int>& lifetime,
+                                   std::function<bool()> current) {
+    if (library_.SpacesManagerBound())
+      return library_.SpacesSettingsMenu(
+          space, anchor, [lifetime, current = std::move(current)] {
+            return !lifetime.expired() && current();
+          });
+    MenuFlyout menu;
+    MenuFlyoutItem edit;
+    edit.Text(L"Edit Space…");
+    menu.Items().Append(edit);
+    MenuFlyoutSubItem profiles;
+    profiles.Text(L"Set Profile");
+    menu.Items().Append(profiles);
+    struct Choice {
+      enum class Kind { kEdit, kExisting, kNew } kind;
+      std::string profile;
+    };
+    const auto chosen = std::make_shared<std::optional<Choice>>();
+    const auto ticket = std::make_shared<uint64_t>(0);
+    const auto weak_anchor = make_weak(anchor);
+    const auto weak_menu = make_weak(menu);
+    const auto opening_lifetime = std::make_shared<std::shared_ptr<int>>();
+    edit.Click([lifetime, current, chosen, weak_menu](auto&&, auto&&) {
+      const auto menu = weak_menu.get();
+      if (!lifetime.expired() && menu && menu.IsOpen() && current())
+        *chosen = Choice{Choice::Kind::kEdit, {}};
+    });
+    menu.Opening([this, lifetime, current, chosen, ticket, space,
+                  opening_lifetime, weak_menu, edit = make_weak(edit),
+                  profiles = make_weak(profiles)](auto&&, auto&&) {
+      *opening_lifetime = std::make_shared<int>(0);
+      const auto opening = std::weak_ptr<int>(*opening_lifetime);
+      chosen->reset();
+      *ticket = 0;
+      const bool available = !lifetime.expired() && current();
+      if (const auto item = edit.get())
+        item.IsEnabled(available);
+      const auto submenu = profiles.get();
+      if (!submenu)
+        return;
+      submenu.Items().Clear();
+      submenu.IsEnabled(false);
+      if (!available)
+        return;
+      std::vector<PinnedCreateProfileRow> rows;
+      const uint64_t queried = space_profile_query_(
+          space_profile_context_, native_, space.c_str(), &rows,
+          [](void* context, const char* id, const wchar_t* name,
+             bool selected) {
+            if (id && *id && name)
+              static_cast<std::vector<PinnedCreateProfileRow>*>(context)
+                  ->push_back({id, name, selected});
+          });
+      if (lifetime.expired() || opening.expired() || !current())
+        return;
+      *ticket = queried;
+      const bool valid =
+          *ticket &&
+          std::ranges::count(rows, true, &PinnedCreateProfileRow::current) == 1;
+      submenu.IsEnabled(valid);
+      if (!valid)
+        return;
+      for (const auto& row : rows) {
+        ToggleMenuFlyoutItem item;
+        item.Text(row.name);
+        item.IsChecked(row.current);
+        item.Click([lifetime, current, chosen, opening, weak_menu, id = row.id,
+                    selected = row.current](auto&&, auto&&) {
+          const auto menu = weak_menu.get();
+          if (!lifetime.expired() && !opening.expired() && menu &&
+              menu.IsOpen() && current() && !selected)
+            *chosen = Choice{Choice::Kind::kExisting, id};
+        });
+        submenu.Items().Append(item);
+      }
+      submenu.Items().Append(MenuFlyoutSeparator());
+      MenuFlyoutItem create;
+      create.Text(L"New Profile…");
+      create.IsEnabled(pinned_create_query_ && pinned_create_can_use_);
+      create.Click(
+          [lifetime, current, chosen, opening, weak_menu](auto&&, auto&&) {
+            const auto menu = weak_menu.get();
+            if (!lifetime.expired() && !opening.expired() && menu &&
+                menu.IsOpen() && current())
+              *chosen = Choice{Choice::Kind::kNew, {}};
+          });
+      submenu.Items().Append(create);
+    });
+    menu.Closed([this, lifetime, current, chosen, ticket, space, weak_anchor,
+                 opening_lifetime](auto&&, auto&&) {
+      if (!*chosen)
+        return;
+      const auto action = std::exchange(*chosen, std::nullopt).value();
+      const uint64_t captured = std::exchange(*ticket, 0);
+      const auto opening = std::weak_ptr<int>(*opening_lifetime);
+      if (lifetime.expired() || opening.expired() || !current())
+        return;
+      root_.DispatcherQueue().TryEnqueue(
+          [this, lifetime, current, action, captured, space, weak_anchor,
+           opening] {
+            if (lifetime.expired() || opening.expired() || !current())
+              return;
+            const auto anchor = weak_anchor.get();
+            if (!anchor)
+              return;
+            if (action.kind == Choice::Kind::kEdit) {
+              OpenSpaceEditor(anchor);
+            } else if (action.kind == Choice::Kind::kExisting) {
+              if (!space_profile_assign_(space_profile_context_, native_,
+                                         captured, action.profile.c_str()))
+                ShowWorkspaceStatus(
+                    L"This Space changed. Open its settings and try again.");
+            } else {
+              OpenPinnedCreateDialog(
+                  PinnedCreateKind::kProfile, space, lifetime,
+                  [this, lifetime, current, captured, opening](
+                      const wchar_t* name, const wchar_t* icon) {
+                    return !lifetime.expired() && !opening.expired() &&
+                           current() &&
+                           space_profile_create_(space_profile_context_,
+                                                 native_, captured, name, icon);
+                  });
+            }
+          });
+    });
+    return menu;
+  }
+
+  bool HasCompetingCommandSurface(bool allow_current_quick_view = false) const {
     return unload_prompt_presented_ || naming_presented_ ||
-           editing_presented_ || quick_view_.open();
+           editing_presented_ ||
+           (!allow_current_quick_view && quick_view_.presented());
   }
 
   bool CanShowRecentTabs() const {
-    return !command_bar_.presented() && !HasCompetingCommandSurface();
+    return !command_bar_.presented() && !HasCompetingCommandSurface() &&
+           !spaces_.FolderEditing();
   }
 
   bool PageFocusAvailable(bool allow_tooltips) const {
@@ -1409,14 +3645,39 @@ class AvenView {
   }
 
   bool BrowsingFocusAvailable(bool allow_tooltips) const {
+    return BrowsingSurfaceAvailable(allow_tooltips,
+                                    /*allow_current_quick_view=*/false);
+  }
+
+  bool BrowsingSurfaceAvailable(bool allow_tooltips,
+                                bool allow_current_quick_view,
+                                bool allow_current_folder = false,
+                                bool allow_current_command = false,
+                                bool allow_current_media_preview = false,
+                                bool allow_current_page_actions = false) const {
     const auto root = root_.XamlRoot();
-    if (!root || !CanShowRecentTabs() || recent_tabs_.open() ||
-        library_.open() || page_actions_.open()) {
+    const bool command_popup =
+        allow_current_command && command_bar_.covers_page();
+    if (!root || (command_bar_.presented() && !command_popup) ||
+        HasCompetingCommandSurface(allow_current_quick_view) ||
+        recent_tabs_.open() ||
+        (library_.blocks_page() &&
+         !(allow_current_media_preview && library_.media_open())) ||
+        (!allow_current_page_actions && page_actions_.open()) ||
+        (!allow_current_folder && spaces_.FolderEditing())) {
       return false;
     }
     for (const auto& popup :
          Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root)) {
       const auto child = popup.Child();
+      if (toast_.OwnsPopup(child) || split_board_.OwnsPopup(child) ||
+          split_resize_.OwnsPopup(child) ||
+          (allow_current_page_actions && page_actions_.OwnsPopup(child)) ||
+          (allow_current_folder && spaces_.FolderOwnsPopup(child)) ||
+          (command_popup && command_bar_.OwnsPopup(child)) ||
+          (allow_current_media_preview &&
+           library_.OwnsMediaPreviewPopup(child)))
+        continue;
       if (!allow_tooltips || !child || !child.try_as<ToolTip>())
         return false;
     }
@@ -1424,10 +3685,7 @@ class AvenView {
   }
 
   void SetBrowsingInputBlocked(bool blocked) {
-    if (blocked) {
-      spaces_.CancelDrag();
-      spaces_.CancelInlineTabRename();
-    }
+    const bool entering = blocked && browsing_.IsHitTestVisible();
     browsing_.IsHitTestVisible(!blocked);
     if (regular_child_)
       empty_search_.IsEnabled(!blocked);
@@ -1437,12 +3695,21 @@ class AvenView {
     Automation::AutomationProperties::SetAccessibilityView(
         browsing_, blocked ? Automation::Peers::AccessibilityView::Raw
                            : Automation::Peers::AccessibilityView::Content);
+    if (!entering)
+      return;
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    spaces_.FolderDismiss();
+    if (life.expired())
+      return;
+    spaces_.CancelDrag();
+    if (life.expired())
+      return;
+    spaces_.CancelInlineTabRename();
   }
 
   void CommandBarVisibilityChanged(bool presented, bool restore_focus) {
     if (!presented)
       store_.DismissCommandBar();
-    SetBrowsingInputBlocked(presented || editing_presented_);
     Resize(width_, height_, caption_inset_);
     if (presented)
       return;
@@ -1463,39 +3730,106 @@ class AvenView {
   }
 
   void LayoutPage() {
+    const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
+    SetBrowsingInputBlocked(command_bar_.presented() ||
+                            command_bar_.covers_page() || library_.open() ||
+                            space_editor_.presented() || recent_tabs_.open());
+    if (life.expired())
+      return;
+    if (sidebar_closing_inset_ &&
+        (library_.open() || command_bar_.presented() ||
+         unload_prompt_presented_ || naming_presented_ || editing_presented_))
+      StopSidebarMotion(false);
+    if ((!split_board_.GestureActive() && !SplitSurfaceAvailable()) ||
+        !SplitDropSurfaceAvailable() ||
+        (pinned_split_owner_ && !pinned_split_owner_()))
+      split_board_.Hide();
+    split_resize_.Refresh();
+    if (life.expired())
+      return;
     const bool left = LeftSidebar();
     const bool pinned = store_.sidebar_visible();
-    const double inset = pinned ? SidebarWidth() : 0;
+    const double inset =
+        sidebar_closing_inset_.value_or(pinned ? SidebarWidth() : 0);
     const bool status_visible = !reopen_status_.Text().empty() &&
                                 (regular_child_ || CanReopenArchive());
+    const bool status_reserved =
+        !reopen_status_.Text().empty() &&
+        (regular_child_ || (CanShowRecentTabs() && !recent_tabs_.open()));
     reopen_status_.Margin({12, title_height_ + 3, 12, 0});
     reopen_status_.Visibility(status_visible ? Visibility::Visible
                                              : Visibility::Collapsed);
-    const double top = title_height_ + (status_visible ? 24 : 0);
+    const double top = title_height_ + (status_reserved ? 24 : 0);
+    spaces_.Root().Margin({0, top - title_height_, 0, 0});
     title_bar_.SetBlocked(!CanShowRecentTabs() || recent_tabs_.open() ||
-                          library_.open());
+                          library_.blocks_page());
     library_.Layout(width_, top);
-    find_bar_.Layout(left ? inset : 0, left ? width_ : width_ - inset, height_);
-    empty_.Visibility(has_page_ ? Visibility::Collapsed : Visibility::Visible);
-    empty_.Margin(left ? Thickness{inset, top, 0, 0}
-                       : Thickness{0, top, inset, 0});
-    if (!width_ || !height_)
+    const auto [left_inset, right_inset] =
+        library_.PageInsets(left ? inset : 0, left ? 0 : inset);
+    title_bar_.Layout(width_, left_caption_inset_, caption_inset_,
+                      title_height_, std::round(left_inset),
+                      width_ - std::round(right_inset));
+    find_bar_.Layout(left_inset, width_ - right_inset, height_);
+    toast_.Layout(left_inset, width_ - right_inset, top, height_);
+    const auto locked = library_.LockedSpaceRoot();
+    locked.Margin({left_inset, top, right_inset, 0});
+    empty_.Visibility(has_page_ || locked.Visibility() == Visibility::Visible
+                          ? Visibility::Collapsed : Visibility::Visible);
+    empty_.Margin({left_inset, top, right_inset, 0});
+    const bool page_visible =
+        has_page_ && !library_.takeover() &&
+        (!command_bar_.presented() || command_bar_.covers_page()) &&
+        !unload_prompt_presented_ && !naming_presented_ &&
+        (!editing_presented_ || editing_covers_page_);
+    if (!width_ || !height_) {
+      downloads_.SetPageBounds({}, page_visible);
+      SetPinnedCreatePageBounds({}, page_visible);
       return;
+    }
     const double hidden_edge =
-        !pinned && native_ && store_.sidebar_revealed() ? SidebarWidth() : 0;
+        library_.MediaPresented()
+            ? 0
+            : sidebar_closing_clip_.value_or(!pinned && native_ &&
+                                                     store_.sidebar_revealed()
+                                                 ? SidebarWidth()
+                                                 : 0);
     if (callbacks_.clip_page) {
       callbacks_.clip_page(callbacks_.context, left ? hidden_edge : 0,
                            left ? 0 : hidden_edge);
     }
-    callbacks_.layout(
-        callbacks_.context, static_cast<int>(std::round(left ? inset : 0)),
-        static_cast<int>(std::round(top)),
-        static_cast<int>(std::round(std::max(0.0, width_ - inset))),
-        static_cast<int>(std::round(std::max(0.0, height_ - top))),
-        has_page_ && !library_.open() &&
-            (!command_bar_.presented() || command_bar_.covers_page()) &&
-            !unload_prompt_presented_ && !naming_presented_ &&
-            (!editing_presented_ || editing_covers_page_));
+    // Match the integer-DIP layout callback before its native scale.
+    const int page_x = static_cast<int>(std::round(left_inset));
+    const int page_y = static_cast<int>(std::round(top));
+    const int page_width = static_cast<int>(
+        std::round(std::max(0.0, width_ - left_inset - right_inset)));
+    const int page_height =
+        static_cast<int>(std::round(std::max(0.0, height_ - top)));
+    const double scale = native_ ? GetDpiForWindow(native_) / 96.0 : 1;
+    const auto pixels = [scale](int value) {
+      return static_cast<LONG>(std::lround(value * scale));
+    };
+    RECT page_bounds{}, client{};
+    if (scale > 0 && GetClientRect(native_, &client)) {
+      const LONG x = pixels(page_x), width = pixels(page_width);
+      page_bounds = {x, pixels(page_y), x + width,
+                     pixels(page_y) + pixels(page_height)};
+      if (callbacks_.clip_page && hidden_edge > 0) {
+        const auto clip = static_cast<LONG>(std::ceil(
+            std::clamp(hidden_edge * scale, 0.0, static_cast<double>(width))));
+        if (left)
+          page_bounds.left += clip;
+        else
+          page_bounds.right -= clip;
+      }
+      page_bounds.left = std::clamp(page_bounds.left, 0L, client.right);
+      page_bounds.top = std::clamp(page_bounds.top, 0L, client.bottom);
+      page_bounds.right = std::clamp(page_bounds.right, 0L, client.right);
+      page_bounds.bottom = std::clamp(page_bounds.bottom, 0L, client.bottom);
+    }
+    downloads_.SetPageBounds(page_bounds, page_visible);
+    SetPinnedCreatePageBounds(page_bounds, page_visible);
+    callbacks_.layout(callbacks_.context, page_x, page_y, page_width,
+                      page_height, page_visible);
   }
 
   void ScheduleReveal(bool reveal) {
@@ -1530,10 +3864,45 @@ class AvenView {
     shortcut.Invoked(
         [this, action, argument](
             auto&&, const KeyboardAcceleratorInvokedEventArgs& args) {
+          const auto navigation = static_cast<SidebarNavigation>(argument >> 4);
+          const bool space_shortcut =
+              action == Action::kNavigateSidebar &&
+              (navigation == SidebarNavigation::kNextSpace ||
+               navigation == SidebarNavigation::kPreviousSpace ||
+               navigation == SidebarNavigation::kNumberedSpace);
+          const bool flush_space_editor =
+              space_shortcut && pinned_space_editor_ &&
+              space_editor_.autosave() && space_editor_.presented();
           if (command_bar_.composing() || unload_prompt_presented_ ||
-              naming_presented_ || editing_presented_ || recent_tabs_.open())
+              naming_presented_ ||
+              (editing_presented_ && !flush_space_editor) ||
+              (flush_space_editor && space_editor_.composing()) ||
+              recent_tabs_.open())
             return;
-          if (command_bar_.presented() && action == Action::kClose)
+          if (action == Action::kNavigateSidebar &&
+              !callbacks_.workspace_action &&
+              (!native_ || GetForegroundWindow() != native_ ||
+               !IsWindowVisible(native_) || !IsWindowEnabled(native_) ||
+               spaces_.InlineTabRenameActive() || quick_view_.presented() ||
+               library_.blocks_page() || page_actions_.open() ||
+               (!flush_space_editor &&
+                (command_bar_.presented() || command_bar_.covers_page() ||
+                 !CanPresentRegularPages())))) {
+            return;
+          }
+          if (action == Action::kClose &&
+              (library_.DismissSpacesModal() || library_.DismissMediaPreview())) {
+            args.Handled(true);
+            return;
+          }
+          if (action == Action::kClose && selected_close_) {
+            const auto close =
+                selected_close_(command_bar_.presented(), library_.open());
+            if (close == SelectedCloseResult::kCommandBar)
+              command_bar_.Dismiss();
+            else if (close == SelectedCloseResult::kLibrary)
+              library_.Dismiss();
+          } else if (command_bar_.presented() && action == Action::kClose)
             command_bar_.Dismiss();
           else if (!command_bar_.presented() || action == Action::kNewTab ||
                    action == Action::kLocation || action == Action::kFind)
@@ -1541,6 +3910,7 @@ class AvenView {
                                                      : argument);
           args.Handled(true);
         });
+    shortcut.IsEnabled(!browser_shortcut_routing_);
     root_.KeyboardAccelerators().Append(shortcut);
   }
 
@@ -1548,6 +3918,12 @@ class AvenView {
   const HWND native_;
   const bool pinned_sidebar_pointer_;
   bool regular_child_ = false;
+  bool detached_window_ = false;
+  Border foreign_tab_cue_;
+  PreparedCloseKey application_quit_key_;
+  bool browser_shortcut_routing_ = false;
+  std::function<SelectedCloseResult(bool, bool)> selected_close_;
+  bool pinned_regular_child_footer2_ = false;
   bool pinned_regular_child_command_ = false;
   bool pinned_space_editor_ = false;
   bool restoring_pinned_sidebar_ = false;
@@ -1559,29 +3935,83 @@ class AvenView {
   bool editing_presented_ = false;
   bool editing_covers_page_ = false;
   desktop::AvenStore store_;
+  bool sidebar_drag_escape_installed_ = false;
   BrowserBackground background_;
+  std::shared_ptr<int> sidebar_motion_lifetime_ = std::make_shared<int>(0);
+  Windows::UI::ViewManagement::UISettings sidebar_motion_settings_;
+  Windows::UI::ViewManagement::UISettings::AnimationsEnabledChanged_revoker
+      sidebar_animations_changed_;
+  Microsoft::UI::Xaml::Media::TranslateTransform sidebar_offset_;
+  Microsoft::UI::Xaml::Media::Animation::Storyboard sidebar_motion_{nullptr};
+  uint64_t sidebar_motion_generation_ = 0;
+  std::optional<bool> sidebar_motion_shown_;
+  std::optional<double> sidebar_closing_inset_, sidebar_closing_clip_;
+  bool sidebar_motion_pinned_ = false;
+  bool sidebar_motion_left_ = true;
+  double sidebar_motion_width_ = 0;
+  double sidebar_motion_height_ = 0;
+  UINT sidebar_motion_dpi_ = 0;
+  ContentControl sidebar_host_;
   Grid root_, browsing_, sidebar_;
   Border divider_;
   Border footer_;
+  Button footer_new_tab_{nullptr};
+  CommandScrim pinned_create_page_shield_;
+  bool pinned_create_page_visible_ = false;
+  FrameworkElement::Unloaded_revoker pinned_create_unloaded_;
+  std::string pinned_create_space_;
+  // The bound adapter owns this context. View callbacks use the WinUI owner.
+  void* pinned_create_context_ = nullptr;
+  uint64_t pinned_create_split_ticket_ = 0;
+  QueryPinnedCreateNew pinned_create_query_ = nullptr;
+  CreatePinnedWorkspaceItem pinned_create_action_ = nullptr;
+  CreatePinnedWorkspaceItem2 pinned_create_action_with_icon_ = nullptr;
+  FirstPinnedProfileIconLength pinned_create_first_icon_length_ = nullptr;
+  std::function<bool()> pinned_create_can_use_;
+  uint64_t pinned_create_serial_ = 0;
+  std::optional<uint64_t> pinned_create_opening_serial_;
+  std::optional<PinnedCreateKind> pinned_create_choice_;
+  ContentDialog pinned_create_dialog_{nullptr};
+  std::shared_ptr<int> pinned_create_lifetime_;
+  struct PinnedCreateProfileRow {
+    std::string id;
+    hstring name;
+    bool current;
+  };
+  void* space_profile_context_ = nullptr;
+  QueryPinnedSpaceProfiles space_profile_query_ = nullptr;
+  AssignPinnedSpaceProfile space_profile_assign_ = nullptr;
+  CreateAssignedPinnedProfile space_profile_create_ = nullptr;
+  std::shared_ptr<int> space_profile_lifetime_;
   AddressBar address_;
   BrowserTitleBar title_bar_;
+  Toast toast_;
   PageActions page_actions_;
   TextBlock reopen_status_;
+  SplitActions pinned_split_actions_;
+  SplitDropActions pinned_split_drop_actions_;
+  std::function<bool()> pinned_split_owner_;
   SplitBoard split_board_;
+  SplitResizeControls split_resize_;
+  std::function<bool()> resize_owner_;
   TabSidebar tabs_;
   DownloadViews downloads_;
   SidebarSpaces spaces_;
   SpaceEditor space_editor_;
-  SpacePicker space_picker_{background_.style()};
+  SpacePicker space_picker_{background_.style(), native_};
   QuickView quick_view_;
   RecentTabs recent_tabs_;
   LibraryView library_;
+  bool settings_shortcut_installed_ = false;
+  bool regular_window_shortcut_installed_ = false;
+  std::shared_ptr<int> regular_window_binding_lifetime_;
   void* recent_context_ = nullptr;
   RecentTabsActionCallback recent_action_ = nullptr;
   CommandBar command_bar_;
   PageFindBar find_bar_;
   Button sidebar_toggle_{nullptr}, back_{nullptr}, forward_{nullptr},
       reload_{nullptr};
+  ScaleTransform sidebar_icon_scale_;
   StackPanel empty_;
   Button empty_search_{nullptr}, add_{nullptr};
   std::chrono::steady_clock::time_point pending_reveal_{};

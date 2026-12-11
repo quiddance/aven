@@ -1,0 +1,20 @@
+--- a/dokan/mount.c
++++ b/dokan/mount.c
+@@ -425,7 +425,7 @@
+   wcscat_s(targetDeviceName, MAX_PATH, DeviceName);
+   wcscat_s(targetDeviceName, MAX_PATH, L"\\");
+ 
+-  handle = CreateFile(MountPoint, GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
++  handle = CreateFile(MountPoint, FILE_WRITE_ATTRIBUTES, 0, NULL, OPEN_EXISTING,
+                       FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                       NULL);
+ 
+@@ -490,7 +490,7 @@
+   REPARSE_GUID_DATA_BUFFER reparseData = {0};
+   WCHAR errorMsg[256];
+ 
+-  handle = CreateFile(MountPoint, GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
++  handle = CreateFile(MountPoint, FILE_WRITE_ATTRIBUTES, 0, NULL, OPEN_EXISTING,
+                       FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                       NULL);
+ 

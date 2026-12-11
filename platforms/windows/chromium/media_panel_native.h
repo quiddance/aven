@@ -1,0 +1,1575 @@
+#ifndef AVEN_WINDOWS_CHROMIUM_MEDIA_PANEL_NATIVE_H_
+#define AVEN_WINDOWS_CHROMIUM_MEDIA_PANEL_NATIVE_H_
+
+// Included in WindowsWindow: this keeps native page ownership at the existing
+// host, rather than adding a second browser or persistence model.
+struct NativeMediaDownloadBatch {
+  bool queried = false;
+  size_t count = 0, pending = 0;
+  std::vector<windows::MediaRecord> files;
+};
+struct NativeMediaFocusReturn {
+  uint64_t token, request, input;
+  PinnedLibrarySource source;
+  GURL url;
+};
+struct NativeMediaPageClose {
+  uint64_t token;
+  HWND owner, viewport;
+  raw_ptr<void> context;
+  PrivateWindowKey key;
+  base::WeakPtr<views::Widget> widget;
+  base::WeakPtr<content::WebContents> page;
+};
+struct NativeMediaState {
+  std::vector<windows::MediaRecord> files, downloads;
+  std::wstring query, notice;
+  std::shared_ptr<std::atomic_bool> canceled;
+  std::shared_ptr<NativeMediaDownloadBatch> download_batch;
+  std::optional<NativeMediaFocusReturn> focus_return;
+  std::optional<NativeMediaPageClose> page_close;
+  uint64_t generation = 0, preview = 0, preview_request = 0, published = 0,
+           privacy_preview = 0;
+  double refreshed = 0;
+  bool bound = false, loading = false;
+  double preview_motion = 0, preview_from = 0, preview_to = 0;
+  base::TimeTicks preview_started;
+  base::RepeatingTimer preview_clock;
+  uint64_t validating_preview = 0;
+};
+struct NativePrivateMediaExport {
+  windows::MediaRecord item;
+  std::shared_ptr<WindowsVault> vault;
+  std::shared_ptr<windows::PrivateMediaExportSignal> signal;
+  std::shared_ptr<windows::PreparedPrivateMediaFile> image;
+  std::string profile;
+  bool is_private = false;
+  uint64_t generation = 0, request = 0, gesture_ticket = 0;
+  HWND owner = nullptr;
+  bool failed = false;
+};
+
+void CancelNativePrivateMediaExport() {
+  ++native_private_media_export_request_;
+  if (native_private_media_export_)
+    native_private_media_export_->signal->Cancel();
+  native_private_media_export_.reset();
+}
+
+void RetirePrivateMediaExports(const std::string& profile) {
+  if (native_private_media_export_ &&
+      native_private_media_export_->profile == profile)
+    CancelNativePrivateMediaExport();
+  ++native_clipboard_->capture_generation;
+  if (std::erase_if(native_clipboard_->entries,
+                    [&](const auto& item) { return item.profile == profile; }))
+    ++native_clipboard_->revision;
+  for (const bool is_private : {false, true}) {
+    auto& state = NativeMedia(is_private);
+    for (auto* entries : {&state.files, &state.downloads})
+      std::erase_if(*entries,
+                    [&](const auto& item) { return item.profile == profile; });
+    if (state.privacy_preview &&
+        !FindNativeMedia(is_private, state.privacy_preview))
+      CloseNativeMediaPreview(is_private, true);
+    PublishNativeMedia(is_private);
+  }
+}
+
+void WithdrawPrivateMediaExports(
+    const std::string& profile,
+    const std::shared_ptr<WindowsVault>& expected_vault) {
+  windows::WithdrawPrivateMediaExportRecords(profile, expected_vault);
+  if (native_private_media_export_ &&
+      native_private_media_export_->profile == profile &&
+      native_private_media_export_->vault == expected_vault)
+    CancelNativePrivateMediaExport();
+}
+
+std::shared_ptr<NativePrivateMediaExport> PrepareNativePrivateMediaExport(
+    bool is_private,
+    const windows::MediaRecord& item) {
+  const auto profile =
+      is_private ? EncryptedPrivateParentProfile() : item.profile;
+  if (!IsEncryptedPrivateProfile(profile))
+    return {};
+  const auto vault = PrivateSpaceVault(profile);
+  if (!vault)
+    return {};
+  if (native_private_media_export_ &&
+      !native_private_media_export_->signal->canceled &&
+      native_private_media_export_->is_private == is_private &&
+      native_private_media_export_->vault == vault &&
+      native_private_media_export_->owner == NativeMediaOwner(is_private) &&
+      native_private_media_export_->generation ==
+          NativeMedia(is_private).generation &&
+      native_private_media_export_->item.token == item.token &&
+      native_private_media_export_->item.SameContent(item))
+    return native_private_media_export_;
+  CancelNativePrivateMediaExport();
+  base::ScopedClosureRunner lease(BeginPrivateSpaceFileOperation(profile));
+  if (!lease)
+    return {};
+  auto request = std::make_shared<NativePrivateMediaExport>();
+  request->item = item;
+  request->vault = vault;
+  request->signal = std::make_shared<windows::PrivateMediaExportSignal>();
+  request->profile = profile;
+  request->is_private = is_private;
+  request->generation = NativeMedia(is_private).generation;
+  request->request = native_private_media_export_request_;
+  request->owner = NativeMediaOwner(is_private);
+  if (!request->signal->released)
+    return {};
+  native_private_media_export_ = request;
+  windows::RegisterPrivateMediaExport(profile, vault, request->signal);
+  auto reply = base::BindOnce(
+      [](base::WeakPtr<WindowsWindow> owner,
+         std::shared_ptr<NativePrivateMediaExport> request,
+         std::shared_ptr<windows::PreparedPrivateMediaFile> image) {
+        const auto reject = [&] {
+          request->signal->Cancel();
+          if (owner && owner->native_private_media_export_ == request)
+            owner->CancelNativePrivateMediaExport();
+        };
+        if (!owner || request->signal->canceled ||
+            owner->native_private_media_export_ != request ||
+            owner->native_private_media_export_request_ != request->request ||
+            !owner->NativeMediaCurrent(request->is_private) ||
+            owner->NativeMediaOwner(request->is_private) != request->owner ||
+            owner->NativeMedia(request->is_private).generation !=
+                request->generation ||
+            owner->PrivateSpaceVault(request->profile) != request->vault) {
+          reject();
+          return;
+        }
+        const auto current =
+            owner->FindNativeMedia(request->is_private, request->item.token);
+        if (!current || !current->SameContent(request->item)) {
+          reject();
+          return;
+        }
+        request->image = std::move(image);
+        request->failed = !request->image;
+        owner->NativeMedia(request->is_private).notice =
+            request->failed
+                ? L"This file could not be prepared. Refresh Media to retry."
+                : L"";
+        owner->TraceNativeMediaDrag(8, request->is_private);
+        owner->PublishNativeMedia(request->is_private);
+      },
+      weak_factory_.GetWeakPtr(), request);
+  const auto ui = base::SingleThreadTaskRunner::GetCurrentDefault();
+  // No COM objects live on this blocking worker or depend on its event loop.
+  const bool posted = base::ThreadPool::PostTask(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+      base::BindOnce(
+          [](std::shared_ptr<WindowsVault> vault, windows::MediaRecord item,
+             std::shared_ptr<windows::PrivateMediaExportSignal> signal,
+             base::ScopedClosureRunner lease, base::FilePath fixture_root,
+             scoped_refptr<base::SingleThreadTaskRunner> ui,
+             base::OnceCallback<void(
+                 std::shared_ptr<windows::PreparedPrivateMediaFile>)> reply) {
+            const std::string blocked = "aven-owned-private-media-gate\n";
+            while (!signal->canceled && !fixture_root.empty()) {
+              const auto bytes = ReadMediaFixtureFile(
+                  fixture_root.AppendASCII("private-media.prepare-blocked"),
+                  64);
+              if (std::string(bytes.begin(), bytes.end()) != blocked)
+                break;
+              Sleep(10);
+            }
+            windows::PrivateMediaImage staging;
+            windows::InspectedDownloadPath inspected;
+            std::filesystem::path prepared_path;
+            if (!signal->canceled && item.image.empty()) {
+              auto candidate = item.path;
+              candidate.make_preferred();
+              const auto& path = candidate.native();
+              const auto& root = vault->profile_path().value();
+              const bool inside =
+                  path.size() >= root.size() &&
+                  CompareStringOrdinal(
+                      path.data(), static_cast<int>(root.size()), root.data(),
+                      static_cast<int>(root.size()), TRUE) == CSTR_EQUAL &&
+                  (path.size() == root.size() || path[root.size()] == L'\\');
+              inspected = inside
+                              ? vault->InspectFile(candidate, false)
+                              : windows::InspectDownloadPath(candidate, false);
+              if (!signal->canceled && vault->ValidateProfileRoot() &&
+                  inspected.state == windows::DownloadFileState::kPresent &&
+                  inspected.identity == item.identity)
+                prepared_path = inspected.canonical_path;
+            } else if (!signal->canceled &&
+                       staging.Prepare(
+                           vault->profile_path().value(),
+                           vault->InspectFile(vault->profile_path().value(),
+                                              true),
+                           item,
+                           [vault] { return vault->ValidateProfileRoot(); },
+                           signal->canceled)) {
+              prepared_path = staging.path();
+            }
+            if (!prepared_path.empty()) {
+              auto image =
+                  std::make_shared<windows::PreparedPrivateMediaFile>();
+              image->path = std::move(prepared_path);
+              image->signal = signal;
+              ui->PostTask(FROM_HERE,
+                           base::BindOnce(std::move(reply), std::move(image)));
+              while (!signal->CanRetire())
+                WaitForSingleObject(signal->released.get(), 100);
+            } else {
+              ui->PostTask(FROM_HERE,
+                           base::BindOnce(std::move(reply), nullptr));
+            }
+            // Retain the existing profile lease until held consumers close and
+            // only our identity-checked staging files have been retired.
+            while (!signal->withdrawn && !staging.Retire())
+              Sleep(100);
+            if (signal->withdrawn)
+              staging.CloseWithdrawn();
+            inspected = {};
+            lease.RunAndReset();
+          },
+          vault, item, request->signal, std::move(lease),
+          NativeMediaFixture() ? NativeMediaFixtureRoot() : base::FilePath(),
+          ui, std::move(reply)));
+  if (!posted) {
+    request->signal->Cancel();
+    native_private_media_export_.reset();
+    return {};
+  }
+  return request;
+}
+
+bool NativeMediaOpen() const {
+  return native_media_.bound && pinned_library_ &&
+         pinned_library_->section == LibrarySection::kMedia;
+}
+bool NativePrivateMediaOpen() const {
+  return native_private_media_.bound && private_media_ &&
+         private_media_->open &&
+         private_media_->section == LibrarySection::kMedia;
+}
+NativeMediaState& NativeMedia(bool is_private) {
+  return is_private ? native_private_media_ : native_media_;
+}
+HWND NativeMediaOwner(bool is_private) const {
+  return is_private ? private_key_.window : host_;
+}
+void* NativeMediaContext(bool is_private) const {
+  return is_private ? PrivateLibraryContext() : PinnedLibraryContext();
+}
+bool NativeMediaCurrent(bool is_private) const {
+  return is_private ? NativePrivateMediaOpen() && PrivateLibraryCurrent()
+                    : NativeMediaOpen() && PinnedLibraryCurrent();
+}
+bool NativeMediaPageClosing(bool is_private) const {
+  const auto& close =
+      (is_private ? native_private_media_ : native_media_).page_close;
+  if (!close || close->owner != NativeMediaOwner(is_private) ||
+      close->context != NativeMediaContext(is_private) || !close->widget ||
+      close->widget->IsClosed() ||
+      views::HWNDForWidget(close->widget.get()) != close->viewport ||
+      GetParent(close->viewport) != close->owner)
+    return false;
+  if (is_private
+          ? (!private_page_ || close->key != private_key_ ||
+             private_page_->RecentTabsWidget().get() != close->widget.get() ||
+             private_page_->RecentTabsPage().get() != close->page.get())
+          : (renderer_.get() != close->widget.get() ||
+             active() != close->page.get() || !close->page ||
+             !IsWorkspacePageAccessible(close->page.get())))
+    return false;
+  return !close->page ||
+         (!close->page->IsBeingDestroyed() && !close->page->IsCrashed());
+}
+bool NativeMediaPageCloseAction(bool is_private, bool begin, uint64_t token) {
+  if (!token)
+    return false;
+  auto& close = NativeMedia(is_private).page_close;
+  if (!begin) {
+    if (!close || close->token != token ||
+        close->owner != NativeMediaOwner(is_private) ||
+        close->context != NativeMediaContext(is_private) ||
+        (is_private && close->key != private_key_))
+      return false;
+    close.reset();
+    return true;
+  }
+  if (is_private
+          ? !NativeMediaCurrent(true)
+          : (!native_media_.bound || !pinned_library_closing_ ||
+             !closing_media_source_ || pinned_library_ ||
+             !closing_media_source_->page ||
+             !SamePinnedLibrarySource(*closing_media_source_) ||
+             !IsWorkspacePageAccessible(closing_media_source_->page.get()) ||
+             closing_media_source_->owner != host_ ||
+             closing_media_source_->widget.get() != renderer_.get() ||
+             !renderer_ ||
+             closing_media_source_->viewport !=
+                 views::HWNDForWidget(renderer_.get())))
+    return false;
+  const auto widget =
+      is_private ? private_page_->RecentTabsWidget() : renderer_->GetWeakPtr();
+  const auto page = is_private ? private_page_->RecentTabsPage()
+                               : closing_media_source_->page;
+  if (!widget || widget->IsClosed())
+    return false;
+  const HWND owner = NativeMediaOwner(is_private);
+  const HWND viewport = views::HWNDForWidget(widget.get());
+  if (!viewport || GetParent(viewport) != owner)
+    return false;
+  close = NativeMediaPageClose{token,
+                               owner,
+                               viewport,
+                               NativeMediaContext(is_private),
+                               is_private ? private_key_ : PrivateWindowKey{},
+                               widget,
+                               page};
+  return true;
+}
+bool NativeMediaFixture() const {
+  return base::CommandLine::ForCurrentProcess()->HasSwitch(
+      "aven-media-fixture-root");
+}
+base::FilePath NativeMediaFixtureRoot() const {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  const auto root = command->GetSwitchValuePath("aven-media-fixture-root");
+  const auto profile = command->GetSwitchValuePath("user-data-dir");
+  const auto expected = root.AppendASCII("profile");
+  if (root.empty() ||
+      CompareStringOrdinal(profile.value().c_str(), -1,
+                           expected.value().c_str(), -1, TRUE) != CSTR_EQUAL)
+    return {};
+  const auto marker =
+      ReadMediaFixtureFile(root.AppendASCII(".aven-media-fixture"), 64);
+  const std::string contents(marker.begin(), marker.end());
+  return contents == "aven-owned-media-fixture\n" ? root : base::FilePath();
+}
+static std::vector<uint8_t> ReadMediaFixtureFile(const base::FilePath& path,
+                                                 size_t limit) {
+  auto file = windows::InspectDownloadPath(path.value(), false);
+  LARGE_INTEGER size{};
+  if (file.state != windows::DownloadFileState::kPresent ||
+      !GetFileSizeEx(file.handles.back().get(), &size) || size.QuadPart <= 0 ||
+      static_cast<uint64_t>(size.QuadPart) > limit)
+    return {};
+  std::vector<uint8_t> bytes(static_cast<size_t>(size.QuadPart));
+  DWORD count = 0;
+  if (!ReadFile(file.handles.back().get(), bytes.data(),
+                static_cast<DWORD>(bytes.size()), &count, nullptr) ||
+      count != bytes.size())
+    return {};
+  return bytes;
+}
+static windows::MediaClipboardSnapshot CaptureMediaFixture(
+    base::FilePath root) {
+  windows::MediaClipboardSnapshot snapshot;
+  if (root.empty())
+    return snapshot;
+  const auto sequence =
+      ReadMediaFixtureFile(root.AppendASCII("clipboard.sequence"), 32);
+  unsigned value = 0;
+  if (sequence.empty())
+    return snapshot;
+  const std::string sequence_text(sequence.begin(), sequence.end());
+  if (!base::StringToUint(sequence_text, &value))
+    return snapshot;
+  snapshot.sequence = value;
+  snapshot.captured_at = windows::MediaNow();
+  auto object = Microsoft::WRL::Make<windows::MediaDataObject>();
+  const auto bytes =
+      ReadMediaFixtureFile(root.AppendASCII("clipboard.txt"), 262144);
+  if (!bytes.empty()) {
+    const std::string text(bytes.begin(), bytes.end());
+    if (base::IsStringUTF8(text)) {
+      const auto wide = base::UTF8ToWide(text);
+      object->Add(CF_UNICODETEXT, wide.c_str(),
+                  (wide.size() + 1) * sizeof(wchar_t));
+    }
+  }
+  const auto png =
+      ReadMediaFixtureFile(root.AppendASCII("clipboard.png"), 16 * 1024 * 1024);
+  if (!png.empty())
+    object->Add(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"PNG")),
+                png.data(), png.size());
+  if (!ReadMediaFixtureFile(root.AppendASCII("clipboard.exclude"), 1).empty()) {
+    const char marker = 1;
+    object->Add(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(
+                    L"ExcludeClipboardContentFromMonitorProcessing")),
+                &marker, 1);
+  }
+  const auto file_bytes =
+      ReadMediaFixtureFile(root.AppendASCII("clipboard.files"), 20 * 32768 * 4);
+  if (!file_bytes.empty()) {
+    const std::string text(file_bytes.begin(), file_bytes.end());
+    std::wstring names;
+    size_t start = 0, count = 0;
+    bool valid = base::IsStringUTF8(text);
+    const auto prefix = root.value() + L"\\";
+    while (valid && start < text.size()) {
+      const auto end = text.find('\n', start);
+      auto line = text.substr(
+          start, end == std::string::npos ? text.size() - start : end - start);
+      if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+      if (!line.empty()) {
+        const auto path = base::UTF8ToWide(line);
+        valid =
+            ++count <= 20 && path.size() < 32768 &&
+            path.size() > prefix.size() &&
+            CompareStringOrdinal(
+                path.data(), static_cast<int>(prefix.size()), prefix.c_str(),
+                static_cast<int>(prefix.size()), TRUE) == CSTR_EQUAL;
+        if (valid) {
+          names += path;
+          names.push_back(0);
+        }
+      }
+      if (end == std::string::npos)
+        break;
+      start = end + 1;
+    }
+    if (valid && !names.empty()) {
+      names.push_back(0);
+      std::vector<uint8_t> drop_bytes(sizeof(DROPFILES) +
+                                      names.size() * sizeof(wchar_t));
+      DROPFILES drop{};
+      drop.pFiles = sizeof(drop);
+      drop.fWide = TRUE;
+      const auto header =
+          std::bit_cast<std::array<uint8_t, sizeof(DROPFILES)>>(drop);
+      std::ranges::copy(header, drop_bytes.begin());
+      std::ranges::transform(
+          std::as_bytes(std::span(names)),
+          drop_bytes.begin() + sizeof(DROPFILES),
+          [](std::byte byte) { return std::to_integer<uint8_t>(byte); });
+      object->Add(CF_HDROP, drop_bytes.data(), drop_bytes.size());
+    }
+  }
+  snapshot.items = windows::ReadMediaClipboard(*object.Get());
+  return snapshot;
+}
+DWORD NativeClipboardSequence() const {
+  if (NativeMediaFixture()) {
+    const auto root = NativeMediaFixtureRoot();
+    if (root.empty())
+      return 0;
+    const auto bytes =
+        ReadMediaFixtureFile(root.AppendASCII("clipboard.sequence"), 32);
+    unsigned value = 0;
+    const std::string sequence_text(bytes.begin(), bytes.end());
+    if (!base::StringToUint(sequence_text, &value))
+      return 0;
+    return value;
+  }
+  return GetClipboardSequenceNumber();
+}
+
+template <typename Context>
+void BindNativeMedia(Context* context, bool is_private) {
+  if (!media_panel_api_ ||
+      !media_panel_api_->bind(
+          NativeMediaOwner(is_private), CallbackContext(context),
+          [](void* value, MediaPanelAction action, uint64_t token,
+             const wchar_t* text) {
+            auto* owner = CallbackWindow<Context>(value);
+            return owner && owner->RunNativeMedia(false, action, token, text);
+          }))
+    return;
+  NativeMedia(is_private).bound = true;
+  if (!native_media_timer_.IsRunning())
+    native_media_timer_.Start(FROM_HERE, base::Milliseconds(750), this,
+                              &WindowsWindow::PollNativeMedia);
+}
+template <typename Context>
+void BindNativePrivateMedia() {
+  if (!media_panel_api_ ||
+      !media_panel_api_->bind(
+          private_key_.window, PrivateLibraryContext(),
+          [](void* value, MediaPanelAction action, uint64_t token,
+             const wchar_t* text) {
+            auto* owner = PrivateLibraryOwner<Context>(value);
+            return owner && owner->RunNativeMedia(true, action, token, text);
+          }))
+    return;
+  native_private_media_.bound = true;
+}
+
+void ApplyNativeMediaPreviewMotion(bool is_private, double amount) {
+  auto& state = NativeMedia(is_private);
+  state.preview_motion = amount;
+  const auto apply = [amount](views::WebView* view) {
+    if (!view || !view->layer())
+      return;
+    gfx::Transform transform;
+    transform.Translate(view->width() * 0.02 * amount,
+                        view->height() * 0.02 * amount);
+    transform.Scale(1 - 0.04 * amount, 1 - 0.04 * amount);
+    view->layer()->SetTransform(transform);
+    view->layer()->SetOpacity(1 - 0.4 * amount);
+  };
+  if (is_private) {
+    if (private_page_)
+      apply(private_page_->MediaPreviewView());
+  } else {
+    for (const auto& pane : panes_)
+      apply(pane.web);
+  }
+}
+void AnimateNativeMediaPreview(bool is_private,
+                               bool presented,
+                               bool immediate) {
+  auto& state = NativeMedia(is_private);
+  state.preview_clock.Stop();
+  state.preview_from = state.preview_motion;
+  state.preview_to = presented ? 1 : 0;
+  if (immediate || !gfx::Animation::ShouldRenderRichAnimation()) {
+    ApplyNativeMediaPreviewMotion(is_private, state.preview_to);
+    return;
+  }
+  state.preview_started = base::TimeTicks::Now();
+  state.preview_clock.Start(
+      FROM_HERE, base::Milliseconds(16),
+      base::BindRepeating(
+          [](base::WeakPtr<WindowsWindow> owner, bool is_private) {
+            if (!owner)
+              return;
+            auto& state = owner->NativeMedia(is_private);
+            const double time =
+                std::clamp((base::TimeTicks::Now() - state.preview_started)
+                                   .InMillisecondsF() /
+                               240,
+                           0.0, 1.0);
+            gfx::CubicBezier easing(0.22, 1, 0.36, 1);
+            owner->ApplyNativeMediaPreviewMotion(
+                is_private,
+                state.preview_from + (state.preview_to - state.preview_from) *
+                                         easing.Solve(time));
+            if (time == 1)
+              state.preview_clock.Stop();
+          },
+          weak_factory_.GetWeakPtr(), is_private));
+}
+
+bool SetNativeMediaModal(bool is_private, bool presented) {
+  if (is_private) {
+    if (!private_media_ || !private_page_)
+      return false;
+    private_media_->input.clear();
+    private_media_->accessibility.clear();
+    private_page_->SetRecentTabsPresented(presented);
+    if (presented) {
+      private_media_->input = private_page_->HoldLibraryInput();
+      private_media_->accessibility =
+          private_page_->HoldRecentTabsAccessibility();
+      if (private_page_->RecentTabsPage() &&
+          (private_media_->input.empty() ||
+           private_media_->accessibility.empty())) {
+        private_media_->input.clear();
+        private_media_->accessibility.clear();
+        private_page_->SetRecentTabsPresented(false);
+        return false;
+      }
+    }
+    return true;
+  }
+  if (!pinned_library_)
+    return true;
+  pinned_library_->input.clear();
+  pinned_library_->ax.clear();
+  if (presented) {
+    for (const auto& pane : panes_) {
+      if (pane.web && pane.web->web_contents()) {
+        pinned_library_->input.push_back(
+            pane.web->web_contents()->IgnoreInputEvents(std::nullopt));
+        pinned_library_->ax.push_back(
+            pane.web->DisconnectWebContentsAccessibility());
+      }
+    }
+  }
+  return true;
+}
+std::optional<PinnedLibrarySource> CaptureNativeMediaFocus(bool is_private) {
+  if (!is_private)
+    return CapturePinnedLibrarySource();
+  if (!NativeMediaCurrent(true))
+    return std::nullopt;
+  const auto page = private_page_->RecentTabsPage();
+  const auto widget = private_page_->RecentTabsWidget();
+  auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
+  if (!frame || !widget || widget->IsClosed())
+    return std::nullopt;
+  const HWND viewport = views::HWNDForWidget(widget.get());
+  if (!viewport || GetParent(viewport) != private_key_.window)
+    return std::nullopt;
+  return PinnedLibrarySource{private_key_.window,
+                             viewport,
+                             widget,
+                             page,
+                             frame->GetWeakDocumentPtr(),
+                             {},
+                             private_media_->policy_profile,
+                             {},
+                             {},
+                             IsWindowEnabled(viewport) != FALSE};
+}
+bool NativeMediaFocusCurrent(bool is_private,
+                             const NativeMediaFocusReturn& saved) const {
+  const auto& state = is_private ? native_private_media_ : native_media_;
+  const auto& source = saved.source;
+  const auto* frame = source.document.AsRenderFrameHostIfValid();
+  if (!NativeMediaCurrent(is_private) || state.preview ||
+      state.preview_request != saved.request ||
+      pinned_create_input_ != saved.input || !source.page || !frame ||
+      source.page->GetPrimaryMainFrame() != frame ||
+      source.page->IsBeingDestroyed() || source.page->IsCrashed() ||
+      !source.widget || source.widget->IsClosed() ||
+      source.page->GetLastCommittedURL() != saved.url ||
+      source.owner != NativeMediaOwner(is_private) ||
+      GetForegroundWindow() != source.owner || GetCapture() ||
+      !IsWindowVisible(source.owner) || !IsWindowEnabled(source.owner) ||
+      !IsWindowVisible(source.viewport) || !IsWindowEnabled(source.viewport) ||
+      GetParent(source.viewport) != source.owner ||
+      views::HWNDForWidget(source.widget.get()) != source.viewport)
+    return false;
+  if (!is_private)
+    return !command_open_ && SamePinnedLibrarySource(source);
+  return private_media_->policy_profile == source.profile &&
+         private_page_->RecentTabsWidget().get() == source.widget.get() &&
+         private_page_->RecentTabsPage().get() == source.page.get() &&
+         source.document.AsRenderFrameHostIfValid() ==
+             source.page->GetPrimaryMainFrame();
+}
+bool RetireNativeMediaFocus(bool is_private, uint64_t token) {
+  auto& state = NativeMedia(is_private);
+  auto saved = std::exchange(state.focus_return, std::nullopt);
+  if (!saved || saved->token != token ||
+      !NativeMediaFocusCurrent(is_private, *saved))
+    return false;
+  if (is_private) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<WindowsWindow> owner,
+               NativeMediaFocusReturn saved) {
+              if (owner && owner->NativeMediaFocusCurrent(true, saved))
+                owner->private_page_->FocusAfterRecentTabs(
+                    saved.source.page, saved.source.document);
+            },
+            weak_factory_.GetWeakPtr(), std::move(*saved)));
+  } else {
+    auto can_restore = base::BindRepeating(
+        [](base::WeakPtr<WindowsWindow> owner, NativeMediaFocusReturn saved) {
+          return owner && owner->NativeMediaFocusCurrent(false, saved);
+        },
+        weak_factory_.GetWeakPtr(), *saved);
+    QueuePinnedPageFocus(*saved->source.page, saved->source.focus, std::nullopt,
+                         std::nullopt, false, false, std::move(can_restore));
+  }
+  return true;
+}
+void CloseNativeMediaPreview(bool is_private,
+                             bool immediate,
+                             bool focus = false) {
+  auto& state = NativeMedia(is_private);
+  state.focus_return.reset();
+  if (focus && !immediate && state.preview) {
+    auto source = CaptureNativeMediaFocus(is_private);
+    if (source && source->page) {
+      const auto url = source->page->GetLastCommittedURL();
+      state.focus_return =
+          NativeMediaFocusReturn{state.preview, state.preview_request + 1,
+                                 pinned_create_input_, std::move(*source), url};
+    }
+  }
+  state.preview = 0;
+  if (immediate)
+    state.privacy_preview = 0;
+  ++state.preview_request;
+  if (!immediate && state.privacy_preview) {
+    const auto token = state.privacy_preview;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<WindowsWindow> owner, bool is_private,
+               uint64_t token) {
+              if (owner && !owner->NativeMedia(is_private).preview &&
+                  owner->NativeMedia(is_private).privacy_preview == token)
+                owner->NativeMedia(is_private).privacy_preview = 0;
+            },
+            weak_factory_.GetWeakPtr(), is_private, token),
+        base::Milliseconds(240));
+  }
+  SetNativeMediaModal(is_private, false);
+  AnimateNativeMediaPreview(is_private, false, immediate);
+  if (state.bound && media_panel_api_)
+    media_panel_api_->preview(
+        NativeMediaOwner(is_private), NativeMediaContext(is_private), 0,
+        MediaPreviewState::kNone, L"", L"", L"", nullptr, false, immediate);
+}
+void RetireNativeMedia(bool is_private) {
+  if (native_private_media_export_ &&
+      native_private_media_export_->is_private == is_private)
+    CancelNativePrivateMediaExport();
+  auto& state = NativeMedia(is_private);
+  if (state.canceled)
+    *state.canceled = true;
+  ++state.generation;
+  state.loading = false;
+  state.files.clear();
+  state.downloads.clear();
+  state.download_batch.reset();
+  state.validating_preview = 0;
+  CloseNativeMediaPreview(is_private, true);
+}
+
+bool NativeMediaProfileAccessible(const std::string& id) const {
+  return id.empty() || IsWorkspaceProfileAccessible(id);
+}
+std::optional<windows::MediaRecord> FindNativeMedia(bool is_private,
+                                                    uint64_t token) const {
+  const auto& state = is_private ? native_private_media_ : native_media_;
+  const double now = windows::MediaNow();
+  if (!is_private) {
+    const auto item = std::ranges::find(native_clipboard_->entries, token,
+                                        &windows::MediaRecord::token);
+    if (item != native_clipboard_->entries.end() &&
+        NativeMediaProfileAccessible(item->profile) &&
+        (!item->expires || item->expires > now))
+      return *item;
+  }
+  for (const auto* files : {&state.files, &state.downloads}) {
+    const auto item =
+        std::ranges::find(*files, token, &windows::MediaRecord::token);
+    if (item != files->end() &&
+        (is_private || NativeMediaProfileAccessible(item->profile)))
+      return *item;
+  }
+  return std::nullopt;
+}
+void PublishNativeMedia(bool is_private) {
+  if (!NativeMediaCurrent(is_private))
+    return;
+  auto& state = NativeMedia(is_private);
+  std::vector<windows::MediaRecord> items;
+  if (!is_private)
+    items = native_clipboard_->entries;
+  const auto merged = windows::MergeMediaFiles(state.downloads, state.files);
+  items.insert(items.end(), merged.begin(), merged.end());
+  if (!is_private)
+    std::erase_if(items, [&](const auto& item) {
+      return !NativeMediaProfileAccessible(item.profile);
+    });
+  std::vector<MediaPanelRow> rows;
+  for (const auto& item : items) {
+    if (!state.query.empty() &&
+        !windows::MediaMatches(item.title, state.query) &&
+        !windows::MediaMatches(item.source, state.query) &&
+        !windows::MediaMatches(item.text, state.query))
+      continue;
+    rows.push_back({item.token, item.title.c_str(), item.source.c_str(),
+                    item.kind.c_str(), item.created, item.expires,
+                    item.clipboard, !item.path.empty()});
+  }
+  const auto notice = state.notice;
+  media_panel_api_->update(
+      NativeMediaOwner(is_private), NativeMediaContext(is_private), rows.data(),
+      rows.size(), state.loading, native_clipboard_->paused,
+      !is_private && !native_clipboard_->entries.empty(), is_private,
+      notice.c_str());
+  state.published = native_clipboard_->revision;
+}
+void CompleteNativeMediaDownloads(
+    const std::shared_ptr<NativeMediaDownloadBatch>& batch) {
+  if (native_media_.download_batch != batch || !batch->queried ||
+      batch->pending || !NativeMediaCurrent(false))
+    return;
+  for (auto& item : batch->files) {
+    const auto old =
+        std::ranges::find_if(native_media_.downloads, [&](const auto& old) {
+          return old.path == item.path && old.identity == item.identity;
+        });
+    item.token = old == native_media_.downloads.end()
+                     ? windows::NextMediaToken()
+                     : old->token;
+  }
+  std::ranges::sort(batch->files, [](const auto& a, const auto& b) {
+    return a.created > b.created;
+  });
+  native_media_.downloads = std::move(batch->files);
+  native_media_.download_batch.reset();
+  PublishNativeMedia(false);
+}
+void ReadNativeMediaDownloads(
+    std::shared_ptr<NativeMediaDownloadBatch> batch,
+    std::optional<DesktopDownloadIndex::Cursor> before = std::nullopt) {
+  auto* index = PinnedLibraryDownloadIndex();
+  if (!index || !index->library_ready())
+    return;
+  DesktopDownloadIndex::LibraryFilter filter;
+  filter.media = true;
+  filter.state = 1;
+  for (const auto& profile : PinnedLibraryProfiles())
+    filter.profiles.push_back(profile.id);
+  if (filter.profiles.empty())
+    return;
+  index->ReadLibrary(
+      std::move(filter), std::move(before),
+      base::BindOnce(
+          [](base::WeakPtr<WindowsWindow> owner,
+             std::shared_ptr<NativeMediaDownloadBatch> batch,
+             DesktopDownloadIndex::LibraryPage page) {
+            if (!owner || !owner->NativeMediaCurrent(false) ||
+                owner->native_media_.download_batch != batch)
+              return;
+            for (auto& row : page.rows) {
+              if (++batch->count > 500)
+                break;
+              if (!owner->NativeMediaProfileAccessible(row.profile) ||
+                  row.state != 1 || (row.flags & 4) ||
+                  (row.kind != "image" && row.kind != "video" &&
+                   row.kind != "audio"))
+                continue;
+              ++batch->pending;
+              auto* index = owner->PinnedLibraryDownloadIndex();
+              index->OpenLibraryFile(
+                  row.profile, row.id, {}, row.name, row.started,
+                  base::BindOnce(
+                      [](base::WeakPtr<WindowsWindow> owner,
+                         std::shared_ptr<NativeMediaDownloadBatch> batch,
+                         DesktopDownloadIndex::LibraryRow row,
+                         DesktopDownloadIndex::LibraryFileResult file) {
+                        if (!owner ||
+                            owner->native_media_.download_batch != batch)
+                          return;
+                        --batch->pending;
+                        if (file.stream && !file.identity.empty() &&
+                            owner->NativeMediaProfileAccessible(row.profile)) {
+                          windows::MediaRecord item;
+                          item.title = base::UTF8ToWide(row.name);
+                          item.source = L"Aven Downloads";
+                          item.kind = base::UTF8ToWide(row.kind);
+                          item.path =
+                              base::FilePath::FromUTF8Unsafe(file.path).value();
+                          item.identity = std::move(file.identity);
+                          item.profile = row.profile;
+                          item.created = row.started;
+                          batch->files.push_back(std::move(item));
+                        }
+                        owner->CompleteNativeMediaDownloads(batch);
+                      },
+                      owner, batch, row));
+            }
+            if (page.status == 0 && page.next && batch->count < 500)
+              owner->ReadNativeMediaDownloads(batch, page.next);
+            else {
+              batch->queried = true;
+              owner->CompleteNativeMediaDownloads(batch);
+            }
+          },
+          weak_factory_.GetWeakPtr(), std::move(batch)));
+}
+void RefreshNativePrivateDownloads() {
+  if (!private_media_ || !private_session_)
+    return;
+  ObservePrivateMediaFiles();
+  content::DownloadManager::DownloadVector transfers;
+  private_session_->profile->GetDownloadManager()->GetAllDownloads(&transfers);
+  std::vector<windows::MediaRecord> files;
+  for (const auto& transfer : transfers) {
+    const auto* item = transfer.get();
+    if (!item || item->GetState() != download::DownloadItem::COMPLETE ||
+        item->IsDangerous() || item->IsInsecure() || item->IsTransient() ||
+        item->IsTemporary() || item->IsSavePackageDownload())
+      continue;
+    const auto token = private_media_->tokens.find(item->GetGuid());
+    if (token == private_media_->tokens.end())
+      continue;
+    const auto identity = private_media_->identities.find(token->second);
+    if (identity == private_media_->identities.end() ||
+        private_media_->unavailable.contains(token->second))
+      continue;
+    windows::MediaRecord record;
+    record.path = item->GetTargetFilePath().value();
+    record.kind = windows::MediaKind(record.path);
+    if (record.kind == L"file")
+      continue;
+    record.identity = identity->second;
+    record.title = item->GetFileNameToReportUser().BaseName().value();
+    record.source = L"Aven Downloads";
+    record.created = item->GetStartTime().InSecondsFSinceUnixEpoch();
+    const auto old = std::ranges::find_if(
+        native_private_media_.downloads, [&](const auto& old) {
+          return old.path == record.path && old.identity == record.identity;
+        });
+    record.token = old == native_private_media_.downloads.end()
+                       ? windows::NextMediaToken()
+                       : old->token;
+    files.push_back(std::move(record));
+    if (files.size() == 500)
+      break;
+  }
+  std::ranges::sort(files, [](const auto& a, const auto& b) {
+    return a.created > b.created;
+  });
+  native_private_media_.downloads = std::move(files);
+}
+
+void RefreshNativeMedia(bool is_private) {
+  if (!NativeMediaCurrent(is_private))
+    return;
+  auto& state = NativeMedia(is_private);
+  if (state.loading)
+    return;
+  state.loading = true;
+  state.refreshed = windows::MediaNow();
+  if (state.canceled)
+    *state.canceled = true;
+  state.canceled = std::make_shared<std::atomic_bool>(false);
+  const auto generation = ++state.generation;
+  if (is_private)
+    RefreshNativePrivateDownloads();
+  else {
+    state.download_batch = std::make_shared<NativeMediaDownloadBatch>();
+    ReadNativeMediaDownloads(state.download_batch);
+  }
+  const bool fixture = NativeMediaFixture();
+  const auto fixture_root = NativeMediaFixtureRoot();
+  PublishNativeMedia(is_private);
+  base::ThreadPool::CreateCOMSTATaskRunner(
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN})
+      ->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(
+              [](bool fixture, base::FilePath root,
+                 std::shared_ptr<std::atomic_bool> canceled) {
+                if (fixture && root.empty())
+                  return windows::MediaScanResult{
+                      {}, L"Media fixture unavailable."};
+                auto roots =
+                    fixture
+                        ? std::vector<std::pair<
+                              std::filesystem::path,
+                              std::wstring>>{{root.AppendASCII("Pictures")
+                                                  .value(),
+                                              L"Pictures"},
+                                             {root.AppendASCII("Videos")
+                                                  .value(),
+                                              L"Videos"},
+                                             {root.AppendASCII("Music").value(),
+                                              L"Music"}}
+                        : windows::MediaKnownFolders();
+                return windows::ScanMediaFolders(roots, *canceled);
+              },
+              fixture, fixture_root, state.canceled),
+          base::BindOnce(
+              [](base::WeakPtr<WindowsWindow> owner, bool is_private,
+                 uint64_t generation, windows::MediaScanResult result) {
+                if (!owner || !owner->NativeMediaCurrent(is_private))
+                  return;
+                auto& state = owner->NativeMedia(is_private);
+                if (state.generation != generation)
+                  return;
+                state.loading = false;
+                for (auto& item : result.files) {
+                  const auto old =
+                      std::ranges::find_if(state.files, [&](const auto& old) {
+                        return old.path == item.path &&
+                               old.identity == item.identity;
+                      });
+                  item.token = old == state.files.end()
+                                   ? windows::NextMediaToken()
+                                   : old->token;
+                }
+                state.files = std::move(result.files);
+                state.notice = std::move(result.notice);
+                owner->PublishNativeMedia(is_private);
+              },
+              weak_factory_.GetWeakPtr(), is_private, generation));
+}
+
+void MarkNativePrivateClipboard() {
+  native_clipboard_->EnterPrivate(NativeClipboardSequence());
+}
+void ReleaseNativePrivateClipboardBarrier() {
+  if (native_failed_private_owner_)
+    native_clipboard_->RemovePrivateBarrier(
+        std::exchange(native_failed_private_owner_, nullptr),
+        NativeClipboardSequence());
+}
+
+void PollNativeMedia() {
+  const double now = windows::MediaNow();
+  native_clipboard_->Expire(now);
+  std::set<std::string> profiles;
+  for (const auto& profile : PinnedLibraryProfiles())
+    profiles.insert(profile.id);
+  native_clipboard_->Prune(profiles);
+  if (native_private_media_export_ &&
+      (native_private_media_export_->signal->canceled ||
+       !NativeMediaCurrent(native_private_media_export_->is_private) ||
+       native_private_media_export_->generation !=
+           NativeMedia(native_private_media_export_->is_private).generation ||
+       PrivateSpaceVault(native_private_media_export_->profile) !=
+           native_private_media_export_->vault ||
+       !FindNativeMedia(native_private_media_export_->is_private,
+                        native_private_media_export_->item.token)))
+    CancelNativePrivateMediaExport();
+  if (NativeMediaCurrent(false) && !native_private_media_export_) {
+    const auto candidate =
+        std::ranges::find_if(native_clipboard_->entries, [&](const auto& item) {
+          return !item.image.empty() &&
+                 IsEncryptedPrivateProfile(item.profile) &&
+                 NativeMediaProfileAccessible(item.profile);
+        });
+    if (candidate != native_clipboard_->entries.end())
+      PrepareNativePrivateMediaExport(false, *candidate);
+  }
+  native_media_exports_->Cleanup(native_clipboard_->entries, now);
+  std::erase_if(native_media_.downloads, [&](const auto& item) {
+    return !profiles.contains(item.profile);
+  });
+  const HWND foreground = GetForegroundWindow();
+  const HWND root =
+      foreground ? GetAncestor(foreground, GA_ROOTOWNER) : nullptr;
+  // A private popup's root owner is the regular window that owns the private
+  // window. Check its direct owner before allowing regular capture to resume.
+  const bool own_private = windows::MediaForegroundIsPrivate(
+      foreground, foreground ? GetWindow(foreground, GW_OWNER) : nullptr, root,
+      private_key_.window);
+  const bool own_regular =
+      foreground == host_ || (root == host_ && !own_private);
+  if (own_private ||
+      (private_key_.window && !native_private_activation_bound_)) {
+    MarkNativePrivateClipboard();
+  } else if (own_regular && NativeMediaOwner(false) && !primary_ready_ &&
+             !regular_child_ready_) {
+    const auto profile = PinnedLibraryProfileID();
+    if (native_clipboard_->active_owner != host_ ||
+        native_clipboard_->active_profile != profile ||
+        native_clipboard_->private_active) {
+      native_clipboard_->ActivateRegular(host_, profile,
+                                         NativeClipboardSequence());
+    }
+  }
+  const auto sequence = NativeClipboardSequence();
+  const bool profile_accessible =
+      !native_clipboard_->active_profile.empty() &&
+      NativeMediaProfileAccessible(native_clipboard_->active_profile);
+  if (native_clipboard_->paused || native_clipboard_->private_active ||
+      !profile_accessible)
+    native_clipboard_->seen = sequence;
+  if (!native_clipboard_->reading && !native_clipboard_->paused &&
+      !native_clipboard_->private_active &&
+      !native_clipboard_->HasPrivateBarrier() &&
+      native_clipboard_->active_owner == host_ && profile_accessible &&
+      sequence && sequence != native_clipboard_->seen) {
+    native_clipboard_->reading = true;
+    const auto profile = native_clipboard_->active_profile;
+    const auto generation = native_clipboard_->capture_generation;
+    base::ThreadPool::CreateCOMSTATaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN})
+        ->PostTaskAndReplyWithResult(
+            FROM_HERE,
+            base::BindOnce(
+                [](bool fixture, base::FilePath root) {
+                  auto snapshot = fixture ? CaptureMediaFixture(root)
+                                          : windows::CaptureMediaClipboard();
+                  const auto core =
+                      GetModuleHandleW(L"AvenCoreDesktopBridge.dll");
+                  const auto policy =
+                      reinterpret_cast<windows::MediaClipboardPolicy>(
+                          core ? GetProcAddress(
+                                     core,
+                                     "aven_core_clipboard_temporary_lifetime")
+                               : nullptr);
+                  windows::ClassifyMediaClipboard(snapshot, policy);
+                  return snapshot;
+                },
+                NativeMediaFixture(), NativeMediaFixtureRoot()),
+            base::BindOnce(
+                [](base::WeakPtr<WindowsWindow> owner,
+                   std::shared_ptr<windows::MediaClipboardHistory> history,
+                   std::string profile, uint64_t generation,
+                   DWORD expected_sequence,
+                   windows::MediaClipboardSnapshot snapshot) {
+                  history->reading = false;
+                  if (!owner || history->capture_generation != generation ||
+                      history->private_active || history->HasPrivateBarrier() ||
+                      snapshot.sequence != expected_sequence ||
+                      !owner->NativeMediaProfileAccessible(profile) ||
+                      snapshot.sequence != owner->NativeClipboardSequence())
+                    return;
+                  history->Accept(std::move(snapshot), profile,
+                                  windows::MediaNow());
+                  owner->PublishNativeMedia(false);
+                },
+                weak_factory_.GetWeakPtr(), native_clipboard_, profile,
+                generation, sequence));
+  }
+  for (const bool is_private : {false, true}) {
+    if (!NativeMediaCurrent(is_private))
+      continue;
+    auto& state = NativeMedia(is_private);
+    if (is_private &&
+        private_page_->RecentTabsPage().get() != private_media_->page.get()) {
+      CloseNativeMediaPreview(true, true);
+      private_media_->page = private_page_->RecentTabsPage();
+      if (private_media_->page && private_media_->page->GetPrimaryMainFrame())
+        private_media_->document =
+            private_media_->page->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    }
+    if (state.privacy_preview &&
+        !FindNativeMedia(is_private, state.privacy_preview))
+      CloseNativeMediaPreview(is_private, true);
+    if (state.privacy_preview &&
+        state.validating_preview != state.privacy_preview) {
+      const auto item = FindNativeMedia(is_private, state.privacy_preview);
+      if (item && !item->path.empty()) {
+        const auto profile =
+            is_private ? EncryptedPrivateParentProfile() : item->profile;
+        std::shared_ptr<WindowsVault> vault;
+        base::OnceClosure private_access;
+        if (IsEncryptedPrivateProfile(profile)) {
+          vault = PrivateSpaceVault(profile);
+          if (!vault) {
+            CloseNativeMediaPreview(is_private, true);
+            continue;
+          }
+          private_access = BeginPrivateSpaceFileOperation(profile);
+          if (!private_access) {
+            CloseNativeMediaPreview(is_private, true);
+            continue;
+          }
+        }
+        state.validating_preview = item->token;
+        DesktopDownloadIndex::OpenSessionLibraryFile(
+            windows::MediaUTF8(item->path.native()), item->identity,
+            base::BindOnce(
+                [](base::WeakPtr<WindowsWindow> owner, bool is_private,
+                   uint64_t token,
+                   DesktopDownloadIndex::LibraryFileResult file) {
+                  if (!owner)
+                    return;
+                  auto& state = owner->NativeMedia(is_private);
+                  if (state.validating_preview != token)
+                    return;
+                  state.validating_preview = 0;
+                  if (state.privacy_preview == token && !file.stream)
+                    owner->CloseNativeMediaPreview(is_private, true);
+                },
+                weak_factory_.GetWeakPtr(), is_private, item->token),
+            std::move(vault), std::move(private_access));
+      }
+    }
+    if (state.published != native_clipboard_->revision)
+      PublishNativeMedia(is_private);
+    if (now - state.refreshed >= 30)
+      RefreshNativeMedia(is_private);
+  }
+}
+
+void NativeMediaError(bool is_private, const wchar_t* message) {
+  NativeMedia(is_private).notice = message;
+  PublishNativeMedia(is_private);
+  if (!is_private && show_pinned_toast_)
+    show_pinned_toast_(host_, PinnedLibraryContext(), message,
+                       PinnedToastSymbol::kPage);
+}
+void TraceNativeMediaDrag(unsigned stage,
+                          bool is_private,
+                          HRESULT result = S_OK,
+                          DWORD effect = 0) const {
+  if (!NativeMediaFixture() || NativeMediaFixtureRoot().empty())
+    return;
+  LOG(INFO) << "AvenMediaDrag stage=" << stage << " private=" << is_private
+            << " current=" << NativeMediaCurrent(is_private)
+            << " left=" << ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)
+            << " capture=" << (GetCapture() != nullptr)
+            << " hr=" << static_cast<int64_t>(result) << " effect=" << effect;
+}
+bool RunNativeMedia(bool is_private,
+                    MediaPanelAction action,
+                    uint64_t token,
+                    const wchar_t* text) {
+  if (action == MediaPanelAction::kDrag)
+    TraceNativeMediaDrag(0, is_private);
+  if (!text)
+    return false;
+  std::optional<uint64_t> gesture_ticket;
+  if (action == MediaPanelAction::kPrepareDrag ||
+      action == MediaPanelAction::kDragReady ||
+      action == MediaPanelAction::kCancelDrag ||
+      action == MediaPanelAction::kDrag) {
+    const auto count = UNSAFE_BUFFERS(wcsnlen(text, 21));
+    if (count <= 20)
+      gesture_ticket = ParseMediaDragTicket(std::wstring_view(text, count));
+  }
+  if (action == MediaPanelAction::kCancelDrag) {
+    const auto prepared = native_private_media_export_;
+    if (!gesture_ticket || !prepared || prepared->is_private != is_private ||
+        prepared->item.token != token ||
+        prepared->gesture_ticket != *gesture_ticket)
+      return false;
+    CancelNativePrivateMediaExport();
+    TraceNativeMediaDrag(9, is_private);
+    return true;
+  }
+  if (action == MediaPanelAction::kPreviewRetired)
+    return RetireNativeMediaFocus(is_private, token);
+  if (action == MediaPanelAction::kPageCloseBegin ||
+      action == MediaPanelAction::kPageCloseEnd)
+    return NativeMediaPageCloseAction(
+        is_private, action == MediaPanelAction::kPageCloseBegin, token);
+  if (!NativeMediaCurrent(is_private) ||
+      !(is_private ? PrivateLibraryCurrent(true)
+                   : OwnsPinnedLibraryForeground())) {
+    if (action == MediaPanelAction::kDrag)
+      TraceNativeMediaDrag(1, is_private);
+    return false;
+  }
+  auto& state = NativeMedia(is_private);
+  if (action == MediaPanelAction::kPrepareDrag) {
+    if (!gesture_ticket)
+      return false;
+    std::string profile = is_private ? EncryptedPrivateParentProfile() : "";
+    if (!is_private) {
+      for (const auto* entries :
+           {&native_clipboard_->entries, &state.files, &state.downloads}) {
+        const auto found =
+            std::ranges::find(*entries, token, &windows::MediaRecord::token);
+        if (found != entries->end()) {
+          profile = found->profile;
+          break;
+        }
+      }
+    }
+    if (!IsEncryptedPrivateProfile(profile))
+      return false;
+    const auto item = FindNativeMedia(is_private, token);
+    if (!item)
+      return true;
+    if (!item->text.empty())
+      return false;
+    const auto prepared = PrepareNativePrivateMediaExport(is_private, *item);
+    if (prepared)
+      prepared->gesture_ticket = *gesture_ticket;
+    TraceNativeMediaDrag(7, is_private);
+    return true;
+  }
+  if (action == MediaPanelAction::kDragReady) {
+    const auto prepared = native_private_media_export_;
+    const auto item = FindNativeMedia(is_private, token);
+    return gesture_ticket && prepared && item && prepared->image &&
+           !prepared->failed && !prepared->signal->canceled &&
+           prepared->is_private == is_private &&
+           prepared->gesture_ticket == *gesture_ticket &&
+           prepared->request == native_private_media_export_request_ &&
+           prepared->generation == state.generation &&
+           prepared->owner == NativeMediaOwner(is_private) &&
+           PrivateSpaceVault(prepared->profile) == prepared->vault &&
+           prepared->item.token == token && item->SameContent(prepared->item);
+  }
+  if (action == MediaPanelAction::kClosePreview) {
+    CloseNativeMediaPreview(is_private, false, true);
+    return true;
+  }
+  if (action == MediaPanelAction::kQuery) {
+    // SAFETY: the synchronous UI contract supplies a valid NUL-terminated
+    // query; this bounded length check stops at its NUL or 513 code units.
+    if (UNSAFE_BUFFERS(wcsnlen(text, 513)) > 512)
+      return false;
+    state.query = text;
+    PublishNativeMedia(is_private);
+    return true;
+  }
+  if (action == MediaPanelAction::kRefresh) {
+    RefreshNativeMedia(is_private);
+    return true;
+  }
+  if (action == MediaPanelAction::kPauseClipboard ||
+      action == MediaPanelAction::kClearClipboard ||
+      action == MediaPanelAction::kRemoveClipboard) {
+    if (is_private ||
+        (action == MediaPanelAction::kPauseClipboard && token > 1))
+      return false;
+    ++native_clipboard_->capture_generation;
+    if (action == MediaPanelAction::kPauseClipboard)
+      native_clipboard_->Pause(token != 0, NativeClipboardSequence());
+    else if (action == MediaPanelAction::kClearClipboard)
+      native_clipboard_->Clear(NativeClipboardSequence());
+    else
+      native_clipboard_->Remove(token);
+    PollNativeMedia();
+    PublishNativeMedia(false);
+    return true;
+  }
+  auto item = FindNativeMedia(is_private, token);
+  if (!item) {
+    if (action == MediaPanelAction::kDrag)
+      TraceNativeMediaDrag(2, is_private);
+    return false;
+  }
+  if (action == MediaPanelAction::kInsertText) {
+    const bool accepted = !is_private && InsertNativeMediaText(*item);
+    if (!accepted)
+      NativeMediaError(
+          is_private,
+          L"Click an input on the page, then double-click the text again.");
+    return accepted;
+  }
+  if (action == MediaPanelAction::kDrag) {
+    if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+      TraceNativeMediaDrag(3, is_private);
+      return false;
+    }
+    const auto owner = weak_factory_.GetWeakPtr();
+    std::shared_ptr<NativePrivateMediaExport> prepared;
+    const auto protected_profile =
+        is_private ? EncryptedPrivateParentProfile() : item->profile;
+    if (item->text.empty() && IsEncryptedPrivateProfile(protected_profile)) {
+      prepared = native_private_media_export_;
+      if (!gesture_ticket || !prepared || prepared->is_private != is_private ||
+          prepared->item.token != token ||
+          prepared->gesture_ticket != *gesture_ticket || !prepared->image ||
+          prepared->failed) {
+        return false;
+      }
+    }
+    auto available = [owner, is_private, token, prepared] {
+      if (prepared &&
+          (!owner || prepared->signal->canceled ||
+           owner->native_private_media_export_request_ != prepared->request ||
+           owner->NativeMediaOwner(prepared->is_private) != prepared->owner ||
+           owner->NativeMedia(prepared->is_private).generation !=
+               prepared->generation ||
+           owner->PrivateSpaceVault(prepared->profile) != prepared->vault))
+        return false;
+      if (!owner || !owner->NativeMediaCurrent(is_private))
+        return false;
+      const auto current = owner->FindNativeMedia(is_private, token);
+      return current && (!prepared || current->SameContent(prepared->item));
+    };
+    if (prepared && (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000) ||
+                     GetForegroundWindow() != prepared->owner || !available()))
+      return false;
+    auto data =
+        windows::CreateMediaDrag(*item, available, native_media_exports_,
+                                 prepared ? prepared->image : nullptr);
+    if (!data) {
+      TraceNativeMediaDrag(4, is_private);
+      NativeMediaError(is_private, L"This file is no longer available.");
+      return false;
+    }
+    auto source = Microsoft::WRL::Make<windows::MediaDropSource>();
+    source->available = std::move(available);
+    DWORD effect = DROPEFFECT_NONE;
+    TraceNativeMediaDrag(5, is_private);
+    const HRESULT result =
+        DoDragDrop(data.Get(), source.Get(), DROPEFFECT_COPY, &effect);
+    if (owner)
+      owner->TraceNativeMediaDrag(6, is_private, result, effect);
+    return true;
+  }
+  const bool thumbnail = action == MediaPanelAction::kThumbnail;
+  if (action != MediaPanelAction::kPreview && !thumbnail &&
+      action != MediaPanelAction::kOpen && action != MediaPanelAction::kReveal)
+    return false;
+  if (!item->text.empty())
+    return false;
+  if (action == MediaPanelAction::kPreview) {
+    state.focus_return.reset();
+    state.preview = token;
+    state.privacy_preview = token;
+    ++state.preview_request;
+    if (!SetNativeMediaModal(is_private, true)) {
+      state.preview = 0;
+      state.privacy_preview = 0;
+      ++state.preview_request;
+      NativeMediaError(is_private, L"Could not open this preview.");
+      return false;
+    }
+    AnimateNativeMediaPreview(is_private, true, false);
+  }
+  const auto request = state.preview_request;
+  const auto mime = NativeMediaMime(*item);
+  if (!item->image.empty()) {
+    if (!thumbnail && action != MediaPanelAction::kPreview)
+      return false;
+    Microsoft::WRL::ComPtr<IStream> stream;
+    stream.Attach(SHCreateMemStream(item->image.data(),
+                                    static_cast<UINT>(item->image.size())));
+    const bool shown = media_panel_api_->preview(
+        NativeMediaOwner(is_private), NativeMediaContext(is_private), token,
+        stream ? MediaPreviewState::kFile : MediaPreviewState::kMissing,
+        item->title.c_str(), item->source.c_str(), mime.c_str(), stream.Get(),
+        thumbnail, false);
+    if (!shown && !thumbnail) {
+      CloseNativeMediaPreview(is_private, true);
+      return false;
+    }
+    return true;
+  }
+  if (action == MediaPanelAction::kPreview &&
+      !media_panel_api_->preview(
+          NativeMediaOwner(is_private), NativeMediaContext(is_private), token,
+          MediaPreviewState::kLoading, item->title.c_str(),
+          item->source.c_str(), mime.c_str(), nullptr, false, false)) {
+    CloseNativeMediaPreview(is_private, true);
+    return false;
+  }
+  // Keep the row intact while file arguments and callback are evaluated.
+  const auto profile =
+      is_private ? EncryptedPrivateParentProfile() : item->profile;
+  std::shared_ptr<WindowsVault> vault;
+  base::OnceClosure private_access;
+  if (IsEncryptedPrivateProfile(profile)) {
+    vault = PrivateSpaceVault(profile);
+    if (!vault) {
+      if (!thumbnail && action == MediaPanelAction::kPreview)
+        CloseNativeMediaPreview(is_private, true);
+      return false;
+    }
+    private_access = BeginPrivateSpaceFileOperation(profile);
+    if (!private_access) {
+      if (!thumbnail && action == MediaPanelAction::kPreview)
+        CloseNativeMediaPreview(is_private, true);
+      return false;
+    }
+  }
+  DesktopDownloadIndex::OpenSessionLibraryFile(
+      windows::MediaUTF8(item->path.native()), item->identity,
+      base::BindOnce(
+          [](base::WeakPtr<WindowsWindow> owner, bool is_private,
+             windows::MediaRecord item, MediaPanelAction action,
+             uint64_t request, std::wstring mime,
+             DesktopDownloadIndex::LibraryFileResult file) {
+            if (!owner || !owner->NativeMediaCurrent(is_private) ||
+                !owner->FindNativeMedia(is_private, item.token))
+              return;
+            auto& state = owner->NativeMedia(is_private);
+            const bool thumbnail = action == MediaPanelAction::kThumbnail;
+            if (!thumbnail && (state.preview_request != request ||
+                               (action == MediaPanelAction::kPreview &&
+                                state.preview != item.token)))
+              return;
+            if (action == MediaPanelAction::kPreview || thumbnail) {
+              const bool shown = owner->media_panel_api_->preview(
+                  owner->NativeMediaOwner(is_private),
+                  owner->NativeMediaContext(is_private), item.token,
+                  file.stream ? MediaPreviewState::kFile
+                              : MediaPreviewState::kMissing,
+                  item.title.c_str(), item.source.c_str(), mime.c_str(),
+                  file.stream.Get(), thumbnail, !file.stream);
+              if (owner && !shown && !thumbnail)
+                owner->CloseNativeMediaPreview(is_private, true);
+            } else if (file.stream && !GetCapture() &&
+                       GetForegroundWindow() ==
+                           owner->NativeMediaOwner(is_private)) {
+              bool succeeded = false;
+              if (action == MediaPanelAction::kReveal)
+                succeeded = file.item && SUCCEEDED(SHOpenFolderAndSelectItems(
+                                             file.item.get(), 0, nullptr, 0));
+              else if (action == MediaPanelAction::kOpen)
+                succeeded = reinterpret_cast<INT_PTR>(ShellExecuteW(
+                                owner->NativeMediaOwner(is_private), L"open",
+                                base::FilePath::FromUTF8Unsafe(file.path)
+                                    .value()
+                                    .c_str(),
+                                nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+              if (owner && !succeeded)
+                owner->NativeMediaError(
+                    is_private,
+                    L"Could not open this file. Select it again to retry.");
+            } else if (action == MediaPanelAction::kOpen ||
+                       action == MediaPanelAction::kReveal) {
+              owner->NativeMediaError(is_private,
+                                      L"This file is no longer available.");
+            }
+          },
+          weak_factory_.GetWeakPtr(), is_private, *item, action, request, mime),
+      std::move(vault), std::move(private_access));
+  return true;
+}
+static std::wstring NativeMediaMime(const windows::MediaRecord& item) {
+  if (!item.image.empty())
+    return L"image/png";
+  std::string mime;
+  if (net::GetMimeTypeFromFile(base::FilePath(item.path.native()), &mime))
+    return base::UTF8ToWide(mime);
+  return L"application/octet-stream";
+}
+bool InsertNativeMediaText(const windows::MediaRecord& item) {
+  auto* page = active();
+  auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
+  if (!frame || !IsWorkspacePageAccessible(page) || item.text.empty() ||
+      windows::MediaUTF8(item.text).size() > 262144 || page->IsLoading() ||
+      command_open_ || native_media_.preview || GetCapture())
+    return false;
+  const auto document = frame->GetWeakDocumentPtr();
+  const auto selected = page->GetWeakPtr();
+  const auto url = page->GetLastCommittedURL();
+  const auto profile = PinnedLibraryProfileID();
+  const auto generation = native_media_.generation;
+  const auto text = base::WideToUTF16(item.text);
+  page->Focus();
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<WindowsWindow> owner,
+             base::WeakPtr<content::WebContents> page,
+             content::WeakDocumentPtr document, GURL url, std::string profile,
+             uint64_t generation, uint64_t token, std::u16string text) {
+            if (!owner || !page || !owner->NativeMediaCurrent(false) ||
+                owner->native_media_.generation != generation ||
+                owner->active() != page.get() ||
+                !owner->IsWorkspacePageAccessible(page.get()) ||
+                document.AsRenderFrameHostIfValid() !=
+                    page->GetPrimaryMainFrame() ||
+                page->GetLastCommittedURL() != url || page->IsLoading() ||
+                owner->PinnedLibraryProfileID() != profile ||
+                owner->command_open_ || owner->native_media_.preview ||
+                GetCapture() || GetForegroundWindow() != owner->host_ ||
+                !owner->FindNativeMedia(false, token))
+              return;
+            auto* view = static_cast<content::RenderWidgetHostViewAura*>(
+                page->GetRenderWidgetHostView());
+            if (!view || !view->HasFocus() ||
+                view->GetTextInputType() == ui::TEXT_INPUT_TYPE_NONE) {
+              if (owner->show_pinned_toast_)
+                owner->show_pinned_toast_(owner->host_,
+                                          owner->PinnedLibraryContext(),
+                                          L"Click an input on the page, then "
+                                          L"double-click the text again.",
+                                          PinnedToastSymbol::kPage);
+              return;
+            }
+            static_cast<content::WebContentsImpl*>(page.get())
+                ->ExecuteEditCommand("InsertText", text);
+          },
+          weak_factory_.GetWeakPtr(), selected, document, url, profile,
+          generation, item.token, text),
+      base::Milliseconds(30));
+  return true;
+}
+
+raw_ptr<const MediaPanelApi> media_panel_api_ = nullptr;
+NativeMediaState native_media_, native_private_media_;
+std::shared_ptr<windows::MediaClipboardHistory> native_clipboard_ =
+    SharedNativeMediaClipboard();
+std::shared_ptr<windows::MediaExports> native_media_exports_ =
+    std::make_shared<windows::MediaExports>();
+std::shared_ptr<NativePrivateMediaExport> native_private_media_export_;
+uint64_t native_private_media_export_request_ = 0;
+base::RepeatingTimer native_media_timer_;
+bool native_private_activation_bound_ = false;
+HWND native_failed_private_owner_ = nullptr;
+
+#endif  // AVEN_WINDOWS_CHROMIUM_MEDIA_PANEL_NATIVE_H_

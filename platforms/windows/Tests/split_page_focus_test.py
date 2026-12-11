@@ -1,0 +1,391 @@
+"""Actual page-press/restore bodies against disposable host ownership peers."""
+
+import importlib.util
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+SPEC = importlib.util.spec_from_file_location("split_focus_peers", Path(__file__).with_name("glance_links_test.py"))
+PEER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PEER)
+
+
+class SplitPageFocusTests(unittest.TestCase):
+    def test_actual_press_handoff_preserves_capture_selection_and_refusal_guards(self):
+        text = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+        # Keep source offsets while ignoring comments/strings, including dismissal's apostrophe.
+        masked = re.sub(
+            r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+            lambda match: " " * len(match[0]),
+            text,
+        )
+
+        def method(signature):
+            start = text.index(signature)
+            end = masked.index("{", start) + 1
+            depth = 1
+            while depth:
+                depth += (masked[end] == "{") - (masked[end] == "}")
+                end += 1
+            return text[start:end]
+
+        # The owning nested type precedes its uses in the peer, as in class-scope lookup.
+        state = method("struct PinnedSplitPagePress {") + ";\n"
+        actual = "\n".join(
+            method(signature)
+            for signature in (
+                "static bool IsNativeOwner(",
+                "static bool IsPrimarySiteFocus(",
+                "bool IsPinnedSplitPagePressOrigin(",
+                "static bool IsRendererFocusChild(",
+                "void ContentsMouseEvent(",
+                "void FocusPinnedSplitAfterCommand(",
+                "void RestorePinnedSplitAfterCommand(",
+            )
+        )
+        source = (
+            r"""
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct HWND{int value=0;constexpr HWND(int n=0):value(n){}constexpr HWND(std::nullptr_t){}
+ explicit operator bool()const{return value!=0;}bool operator==(const HWND&)const=default;};
+using DWORD=unsigned;constexpr unsigned WM_LBUTTONDOWN=0x201;
+constexpr unsigned GA_ROOT=2,GW_OWNER=4;
+struct POINT{int32_t x=0,y=0;};struct CHROME_POINT{int32_t x=0,y=0;};
+constexpr intptr_t Coordinates(int x,int y){return uint16_t(x)|(uint32_t(uint16_t(y))<<16);}
+int GET_X_LPARAM(intptr_t value){return int16_t(value&0xffff);}
+int GET_Y_LPARAM(intptr_t value){return int16_t((value>>16)&0xffff);}
+struct MSG{HWND hwnd=4;unsigned message=WM_LBUTTONDOWN;POINT pt{1221,658};};
+struct CHROME_MSG{HWND hwnd=4;unsigned message=WM_LBUTTONDOWN;CHROME_POINT pt{1221,658};intptr_t lParam=Coordinates(1221,658);};
+static_assert(!std::is_convertible_v<CHROME_POINT,POINT>);
+static_assert(!std::is_same_v<CHROME_MSG,MSG>);
+struct Native{HWND parent,owner;const wchar_t*name=L"Other";unsigned thread=7,process=11;
+ bool visible=true,enabled=true;POINT origin{1137,209};};
+std::array<Native,16>native;
+HWND foreground=1,focus=3,capture=0,hit=4,parent=1,endpoint=4;
+POINT expected_screen{2358,867},last_screen;bool convert=true;unsigned conversions=0,native_focus_calls=0;
+std::function<void()>on_native_focus;
+HWND GetForegroundWindow(){return foreground;}HWND GetFocus(){return focus;}HWND GetCapture(){return capture;}
+HWND GetParent(HWND hwnd){return hwnd==2?parent:native.at(hwnd.value).parent;}
+HWND GetAncestor(HWND hwnd,unsigned flag){assert(flag==GA_ROOT);if(!hwnd)return 0;
+ for(unsigned n=0;n<native.size();++n){auto p=GetParent(hwnd);if(!p)return hwnd;hwnd=p;}return 0;}
+HWND GetWindow(HWND hwnd,unsigned flag){assert(flag==GW_OWNER);return native.at(hwnd.value).owner;}
+bool IsChild(HWND owner,HWND child){for(unsigned n=0;child&&n<native.size();++n){child=GetParent(child);if(child==owner)return true;}return false;}
+bool IsWindowVisible(HWND hwnd){return hwnd&&native.at(hwnd.value).visible;}
+bool IsWindowEnabled(HWND hwnd){return hwnd&&native.at(hwnd.value).enabled;}
+unsigned GetCurrentThreadId(){return 7;}unsigned GetCurrentProcessId(){return 11;}
+unsigned GetWindowThreadProcessId(HWND hwnd,DWORD*process){auto&n=native.at(hwnd.value);if(process)*process=n.process;return n.thread;}
+int GetClassNameW(HWND hwnd,wchar_t*out,int size){auto name=std::wstring_view(native.at(hwnd.value).name);
+ auto count=std::min(size_t(size-1),name.size());name.copy(out,count);out[count]=0;return int(count);}
+bool ClientToScreen(HWND hwnd,POINT*point){++conversions;if(!convert)return false;
+ point->x+=native.at(hwnd.value).origin.x;point->y+=native.at(hwnd.value).origin.y;last_screen=*point;return true;}
+HWND WindowFromPoint(POINT point){return point.x==expected_screen.x&&point.y==expected_screen.y?hit:HWND(0);}
+HWND SetFocus(HWND value){++native_focus_calls;focus=value;auto f=std::exchange(on_native_focus,{});if(f)f();return 0;}
+namespace base {
+template<class T>struct WeakPtr{T*value=nullptr;std::weak_ptr<int>life;
+ WeakPtr()=default;WeakPtr(std::nullptr_t){}WeakPtr(T*p,const std::shared_ptr<int>&l):value(p),life(l){}
+ T*get()const{return life.expired()?nullptr:value;}T*operator->()const{return get();}T&operator*()const{return *get();}
+ explicit operator bool()const{return get();}};
+template<class F,class W,class...A>auto BindOnce(F f,W w,A...a){return [=]()mutable{if(w)(w.get()->*f)(a...);};}
+struct Closure{std::function<void()>f;template<class F>void Reset(F value){f=std::move(value);}auto callback(){return f;}};
+struct SingleThreadTaskRunner{unsigned queued=0;static auto GetCurrentDefault(){static SingleThreadTaskRunner r;return &r;}
+ void PostTask(int,std::function<void()>){++queued;}};
+}
+#define FROM_HERE 0
+namespace aura{
+struct Window{Window*child=nullptr;bool Contains(Window*w)const{return child==w;}};
+struct FocusClient{Window*focused=nullptr;unsigned resets=0;Window*GetFocusedWindow(){return focused;}
+ void ResetFocusWithinActiveWindow(Window*){++resets;focused=nullptr;}};
+FocusClient focus_client;
+namespace client{FocusClient*GetFocusClient(Window*){return &aura::focus_client;}}
+}
+namespace content{
+struct BrowserContext{};struct WeakDocumentPtr;
+struct Frame{bool valid=true;bool IsRenderFrameLive()const{return valid;}WeakDocumentPtr GetWeakDocumentPtr();};
+struct WeakDocumentPtr{Frame*frame=nullptr;Frame*AsRenderFrameHostIfValid()const{return frame&&frame->valid?frame:nullptr;}};
+WeakDocumentPtr Frame::GetWeakDocumentPtr(){return {this};}
+enum class Visibility{VISIBLE,HIDDEN};
+struct RenderWidgetHostViewBase{
+ aura::Window*window=nullptr;aura::Window*GetNativeView(){return window;}
+ HWND override_endpoint=0;
+ HWND AccessibilityGetAcceleratedWidget(){return override_endpoint?override_endpoint:endpoint;}
+};
+struct Controller{bool pending=false;void*GetPendingEntry(){return pending?this:nullptr;}};
+struct WebContents{
+ std::shared_ptr<int>life=std::make_shared<int>(0);void*delegate=nullptr;Frame frame;BrowserContext profile;
+ RenderWidgetHostViewBase view;bool destroyed=false,crashed=false;Visibility visibility=Visibility::VISIBLE;
+ unsigned focuses=0;std::function<void()>on_focus;
+ auto GetWeakPtr(){return base::WeakPtr<WebContents>(this,life);}auto GetPrimaryMainFrame(){return &frame;}
+ auto GetRenderWidgetHostView(){return &view;}auto GetBrowserContext(){return &profile;}
+ void*GetDelegate(){return delegate;}bool IsBeingDestroyed(){return destroyed;}bool IsCrashed(){return crashed;}
+ auto GetVisibility(){return visibility;}
+ void Focus(){++focuses;aura::focus_client.focused=view.window;auto f=std::exchange(on_focus,{});if(f)f();}
+};
+}
+namespace views{
+struct Widget{std::shared_ptr<int>life=std::make_shared<int>(0);bool closed=false;aura::Window root;
+ unsigned layouts=0;auto GetWeakPtr(){return base::WeakPtr<Widget>(this,life);}bool IsClosed(){return closed;}
+ auto GetNativeWindow(){return &root;}void LayoutRootViewIfNecessary(){++layouts;}};
+HWND HWNDForWidget(Widget*){return 2;}
+}
+namespace ui{
+enum class EventType{kMousePressed,kMouseReleased,kMouseMoved};constexpr int EF_LEFT_MOUSE_BUTTON=1;
+struct MouseEvent;
+struct Event{
+ EventType kind=EventType::kMousePressed;bool synthesized=false,native=true,handled=false;CHROME_MSG message;
+ auto type()const{return kind;}bool IsSynthesized()const{return synthesized;}bool HasNativeEvent()const{return native;}
+ const CHROME_MSG&native_event()const{return message;}const MouseEvent*AsMouseEvent()const;
+};
+struct MouseEvent:Event{int changed=EF_LEFT_MOUSE_BUTTON;int changed_button_flags()const{return changed;}};
+const MouseEvent*Event::AsMouseEvent()const{return static_cast<const MouseEvent*>(this);}
+}
+enum class SplitLayout{Columns,Rows};
+struct FrameView{bool drawn=true;bool IsDrawn(){return drawn;}};
+struct WebView{content::WebContents*page=nullptr;auto web_contents(){return page;}};
+struct Pane{FrameView*frame=nullptr;WebView*web=nullptr;};
+struct Split{SplitLayout layout=SplitLayout::Columns;content::WebContents*selected=nullptr;
+ std::vector<content::WebContents*>pages;};
+struct Target{HWND hwnd;};
+struct WindowsWindow{
+ std::shared_ptr<int>life=std::make_shared<int>(0);
+ struct Factory{WindowsWindow*self;auto GetWeakPtr(){return base::WeakPtr<WindowsWindow>(self,self->life);}}weak_factory_{this};
+ std::unique_ptr<views::Widget>renderer_=std::make_unique<views::Widget>();
+ HWND host_=1;std::optional<SplitLayout>split_layout_=SplitLayout::Columns;uint64_t pinned_split_input_=10;
+ bool present=true,accessible=true,target_valid=true,sibling_access=true,sibling_in_group=true;unsigned active_calls=0;
+ std::function<void()>on_available,on_access,on_group,on_sibling_access;
+ content::WebContents page,other;content::WebContents*selected=&page;aura::Window page_window,other_window;
+ FrameView frame,other_frame;WebView web{&page},other_web{&other};std::vector<Pane>panes_{{&frame,&web},{&other_frame,&other_web}};
+ base::Closure page_focus_handoff_;
+ WindowsWindow(){page.delegate=other.delegate=this;page.view.window=&page_window;other.view.window=&other_window;other.view.override_endpoint=9;
+  renderer_->root.child=&page_window;aura::focus_client.focused=&page_window;}
+ virtual~WindowsWindow()=default;
+ auto active(){return selected;}bool CanPresentPinnedSplit(){
+  auto f=std::exchange(on_available,{});bool result=present;if(f)f();return result;}
+ bool CanRunPinnedSplit(){return CanPresentPinnedSplit()&&!capture;}
+ bool IsWorkspacePageAccessible(content::WebContents*p){
+  if(p==&other){auto f=std::exchange(on_sibling_access,{});if(f){const bool result=accessible&&sibling_access;f();return result;}return accessible&&sibling_access;}
+  auto f=std::exchange(on_access,{});bool result=accessible;if(f)f();return result;}
+ auto GetActiveSplit(){auto result=std::optional(Split{*split_layout_,selected,{&page,&other}});
+  if(!sibling_in_group)result->pages.pop_back();
+  auto f=std::exchange(on_group,{});if(f)f();return result;}
+ std::optional<Target>CapturePinnedRendererFocusTarget(content::WebContents&,HWND,HWND hwnd){return target_valid?std::optional(Target{hwnd}):std::nullopt;}
+ bool MatchesPinnedRendererFocusTarget(const Target&t,content::WebContents&,HWND){return target_valid&&t.hwnd==endpoint;}
+"""
+            + state
+            + actual.replace(" override", "")
+            + r"""
+};
+void Reset(){foreground=1;focus=3;capture=0;hit=4;parent=1;endpoint=4;native_focus_calls=0;
+ native.fill(Native{});native[1].name=L"AvenPrimaryIslandWindow";native[2].parent=1;
+ native[3].name=native[6].name=L"InputSiteWindowClass";native[3].parent=7;native[6].parent=5;
+ native[4].parent=native[9].parent=2;native[4].name=native[9].name=L"Chrome_RenderWidgetHostHWND";
+ native[5].name=L"Microsoft.UI.Content.PopupWindowSiteBridge";native[5].owner=1;
+ native[7].name=L"Microsoft.UI.Content.DesktopChildSiteBridge";native[7].parent=1;
+ convert=true;conversions=0;expected_screen={2358,867};last_screen={};
+ aura::focus_client.resets=0;on_native_focus={};base::SingleThreadTaskRunner::GetCurrentDefault()->queued=0;}
+int main(){
+ ui::MouseEvent press;
+ {
+  Reset();WindowsWindow c;focus=9;capture=2;c.other.view.override_endpoint=9;
+  c.ContentsMouseEvent(&c.page,press);
+  assert(focus==4&&capture==2&&c.page.focuses==1&&native_focus_calls==1);
+ }
+ for(unsigned invalid=0;invalid<12;++invalid){
+  Reset();WindowsWindow c;focus=9;c.other.view.override_endpoint=9;
+  if(invalid==0)native[9].parent=8;
+  if(invalid==1)native[9].thread=8;
+  if(invalid==2)native[9].process=12;
+  if(invalid==3)c.sibling_in_group=false;
+  if(invalid==4)c.other_frame.drawn=false;
+  if(invalid==5)c.other.visibility=content::Visibility::HIDDEN;
+  if(invalid==6)c.other.frame.valid=false;
+  if(invalid==7)c.sibling_access=false;
+  if(invalid==8)c.other.view.override_endpoint=8;
+  if(invalid==9)c.other.delegate=nullptr;
+  if(invalid==10)c.other.crashed=true;
+  if(invalid==11)native[9].visible=false;
+  c.ContentsMouseEvent(&c.page,press);
+  assert(focus==9&&c.page.focuses==0&&native_focus_calls==0);
+ }
+ for(unsigned change=0;change<5;++change){
+  Reset();auto*c=new WindowsWindow;focus=9;c->other.view.override_endpoint=9;
+  c->on_sibling_access=[&]{
+   if(change==0)c->other.life.reset();
+   if(change==1)c->other.frame.valid=false;
+   if(change==2)c->renderer_=std::make_unique<views::Widget>();
+   if(change==3)c->sibling_in_group=false;
+   if(change==4){delete c;c=nullptr;}
+  };
+  c->ContentsMouseEvent(&c->page,press);
+  assert(focus==9&&native_focus_calls==0);
+  if(c){assert(c->page.focuses==0);delete c;}
+ }
+
+ // Both direct and Chromium-forwarded presses use signed client lParam pixels, not CHROME_MSG.pt.
+ for(const HWND receiver:{4,2})for(const HWND held:{0,2})for(unsigned origin=0;origin<5;++origin){
+  Reset();capture=held;auto event=press;event.message.hwnd=receiver;
+  if(origin){focus=6;foreground=origin==1?HWND(1):HWND(5);}
+  if(origin==3)native[6].visible=false;
+  if(origin==4)native[6].enabled=false;
+  WindowsWindow c;c.ContentsMouseEvent(&c.page,event);
+  assert(focus==4&&capture==held&&c.page.focuses==1&&native_focus_calls==1);
+  assert(c.renderer_->layouts==0&&aura::focus_client.resets==0&&!press.handled);
+  assert(base::SingleThreadTaskRunner::GetCurrentDefault()->queued==0);
+  // Replayed notification cannot steal focus again after a successful handoff.
+  c.ContentsMouseEvent(&c.page,event);assert(c.page.focuses==1&&native_focus_calls==1);
+ }
+ {
+  Reset();native[2].origin=native[4].origin={-1500,-800};expected_screen={-1600,-820};
+  auto event=press;event.message.hwnd=2;event.message.lParam=Coordinates(-100,-20);
+  WindowsWindow c;c.ContentsMouseEvent(&c.page,event);
+  assert(c.page.focuses==1&&focus==4&&last_screen.x==-1600&&last_screen.y==-820);
+ }
+ for(unsigned invalid=0;invalid<18;++invalid){
+  Reset();WindowsWindow c;auto event=press;auto*source=&c.page;
+  if(invalid==0)event.kind=ui::EventType::kMouseReleased;
+  if(invalid==1)event.kind=ui::EventType::kMouseMoved;
+  if(invalid==2)event.synthesized=true;
+  if(invalid==3)event.native=false;
+  if(invalid==4)event.changed=2;
+  if(invalid==5)source=&c.other; // Refused/unchanged selection is never retried by this path.
+  if(invalid==6)hit=8; // Grip/sidebar/covering modal is not the authenticated page endpoint.
+  if(invalid==7)capture=8;
+  if(invalid==8)parent=8;
+  if(invalid==9)foreground=8;
+  if(invalid==10)c.page.frame.valid=false;
+  if(invalid==11)c.page.delegate=nullptr;
+  if(invalid==12)c.target_valid=false;
+  if(invalid==13)c.present=false;
+  if(invalid==14)focus=8;
+  if(invalid==15)convert=false;
+  if(invalid==16)event.message.hwnd=8;
+  if(invalid==17)event.message.message=0x202;
+  c.ContentsMouseEvent(source,event);
+  assert(native_focus_calls==0&&c.page.focuses==0&&!event.handled);
+ }
+ // The captured popup is direct-owned, live, same PID/TID/class, and still the exact origin root.
+ for(unsigned invalid=0;invalid<10;++invalid){
+  Reset();focus=6;foreground=5;WindowsWindow c;
+  if(invalid==0)native[5].owner=8;
+  if(invalid==1)native[5].parent=8;
+  if(invalid==2)native[5].visible=false;
+  if(invalid==3)native[5].enabled=false;
+  if(invalid==4)native[5].thread=8;
+  if(invalid==5)native[5].process=12;
+  if(invalid==6)native[5].name=L"Other";
+  if(invalid==7)native[6].thread=8;
+  if(invalid==8)native[6].process=12;
+  if(invalid==9)native[6].name=L"Other";
+  c.ContentsMouseEvent(&c.page,press);assert(c.page.focuses==0&&native_focus_calls==0);
+ }
+ for(unsigned race=0;race<8;++race){
+  Reset();focus=6;foreground=5;WindowsWindow c;
+  c.page.on_focus=[&]{
+   if(race==0)native[5].owner=8;
+   if(race==1)native[5].visible=false;
+   if(race==2)native[5].thread=8;
+   if(race==3)native[6].parent=8;
+   if(race==4)foreground=8;
+   if(race==5)focus=3;
+   if(race==6)capture=8;
+   if(race==7)endpoint=9;
+  };
+  c.ContentsMouseEvent(&c.page,press);assert(c.page.focuses==1&&native_focus_calls==0);
+ }
+ for(unsigned race=0;race<7;++race){
+  Reset();WindowsWindow c;
+  c.page.on_focus=[&]{
+   if(race==0)++c.pinned_split_input_;
+   if(race==1)c.page.frame.valid=false;
+   if(race==2)parent=8;
+   if(race==3)capture=8;
+   if(race==4)focus=8;
+   if(race==5)c.split_layout_=SplitLayout::Rows;
+   if(race==6)c.accessible=false;
+  };
+  c.ContentsMouseEvent(&c.page,press);assert(c.page.focuses==1&&native_focus_calls==0);
+ }
+ // Availability/access/Core can return true after retiring or replacing the captured subject.
+ for(unsigned boundary=0;boundary<3;++boundary)for(unsigned change=0;change<6;++change){
+  Reset();auto*c=new WindowsWindow;
+  auto mutation=[&]{
+   if(change==0)c->page.life.reset();
+   if(change==1)c->page.frame.valid=false;
+   if(change==2)c->renderer_=std::make_unique<views::Widget>();
+   if(change==3)c->selected=&c->other;
+   if(change==4)c->host_=8;
+   if(change==5){delete c;c=nullptr;}
+  };
+  if(boundary==0)c->on_available=mutation;
+  if(boundary==1)c->on_access=mutation;
+  if(boundary==2)c->on_group=mutation;
+  c->ContentsMouseEvent(&c->page,press);assert(native_focus_calls==0);
+  if(c){assert(c->page.focuses==0);delete c;}
+ }
+ // Snapshot-before-availability also applies to the helper and restoration's own Core reads.
+ for(unsigned boundary=0;boundary<4;++boundary){
+  Reset();WindowsWindow c;
+  auto mutation=[&]{c.page.frame.valid=false;};
+  if(boundary==0)c.on_available=[&]{c.on_available=mutation;};
+  if(boundary==1)c.on_available=[&]{c.on_available=[&]{c.on_available=mutation;};};
+  if(boundary==2)c.on_group=[&]{c.on_group=mutation;};
+  if(boundary==3)c.on_group=[&]{c.on_group=[&]{c.on_group=mutation;};};
+  c.ContentsMouseEvent(&c.page,press);assert(native_focus_calls==0&&c.page.focuses==0);
+ }
+ {
+  Reset();auto*c=new WindowsWindow;auto*page=&c->page;
+  c->page.on_focus=[&]{delete c;c=nullptr;};
+  // Focus() in this peer retains no state access after its callback; actual owner guards must stop.
+  c->ContentsMouseEvent(page,press);assert(!c&&native_focus_calls==0);
+ }
+ {
+  Reset();WindowsWindow c;auto event=press;endpoint=hit=9;event.message.hwnd=9;
+  // The ordinary guarded activation has already selected the other clicked pane.
+  c.selected=&c.other;c.renderer_->root.child=&c.other_window;aura::focus_client.focused=&c.other_window;
+  c.ContentsMouseEvent(&c.other,event);assert(c.other.focuses==1&&focus==9&&c.page.focuses==0);
+ }
+ for(unsigned boundary=0;boundary<2;++boundary)for(unsigned change=0;change<4;++change){
+  Reset();auto*c=new WindowsWindow;c->FocusPinnedSplitAfterCommand();
+  assert(base::SingleThreadTaskRunner::GetCurrentDefault()->queued==1);
+  auto run=c->page_focus_handoff_.f;
+  auto mutation=[&]{
+   if(change==0)c->page.life.reset();
+   if(change==1)c->page.frame.valid=false;
+   if(change==2)c->renderer_=std::make_unique<views::Widget>();
+   if(change==3){delete c;c=nullptr;}
+  };
+  if(boundary==0)c->on_available=mutation;
+  if(boundary==1)c->on_group=mutation;
+  run();assert(native_focus_calls==0);
+  if(c){assert(c->page.focuses==0);delete c;}
+ }
+ {
+  Reset();auto*c=new WindowsWindow;
+  on_native_focus=[&]{delete c;c=nullptr;};
+  c->ContentsMouseEvent(&c->page,press);assert(!c&&native_focus_calls==1);
+ }
+ // The existing command caller stays deferred and does not run with page capture.
+ Reset();WindowsWindow c;capture=2;c.FocusPinnedSplitAfterCommand();
+ assert(base::SingleThreadTaskRunner::GetCurrentDefault()->queued==0&&native_focus_calls==0);
+ capture=0;c.FocusPinnedSplitAfterCommand();assert(base::SingleThreadTaskRunner::GetCurrentDefault()->queued==1);
+ c.page_focus_handoff_.f();
+ assert(c.renderer_->layouts==1&&aura::focus_client.resets==1);
+ assert(c.page.focuses==1&&native_focus_calls==1&&focus==4&&capture==0);
+}
+"""
+        )
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+
+if __name__ == "__main__":
+    unittest.main()

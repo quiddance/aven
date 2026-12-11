@@ -3258,10 +3258,12 @@ public sealed class AvenTestDesktop : IDisposable {
             }
         }
         function Select-Setting($Settings, [string]$Label) {
+            if ($Label -in @('Left', 'Right')) {
+                $picker = Find-Named $Settings 'Sidebar position' ([Windows.Automation.ControlType]::ComboBox)
+                $picker.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+            }
             $choice = Wait-For "Settings selection $Label" {
-                $type = if ($Label -in @('Left', 'Right')) {
-                    [Windows.Automation.ControlType]::RadioButton
-                } else { [Windows.Automation.ControlType]::ListItem }
+                $type = [Windows.Automation.ControlType]::ListItem
                 $candidate = Find-Named $Settings $Label $type
                 if ($candidate -and !$candidate.Current.IsOffscreen) { $candidate }
             }
@@ -3336,8 +3338,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 Invoke-MenuItem ('Settings' + [char]0x2026)
                 $settings = Wait-For 'Settings from Aven menu' { Find-SettingsWindow }
                 Select-Setting $settings 'Right'
-                $close = Find-Named $settings 'Close Settings' $buttonType
-                $close.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
                 Wait-For 'Settings closed' { !(Find-SettingsWindow) } | Out-Null
                 if (![AvenTestDesktop]::OwnsExactForeground($hwnd, $process.Id)) {
                     throw 'Aven did not regain exact foreground after Settings.'
@@ -3534,7 +3535,7 @@ public sealed class AvenTestDesktop : IDisposable {
                 $field -and [string]::IsNullOrEmpty($field.GetCurrentPattern($valuePattern).Current.Value)
             } | Out-Null
             Invoke-Website 'Done'
-            Invoke-Website 'Close Settings'
+            $websiteSettings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
             Wait-For 'live Chromium draft after leaving Website Profiles' {
                 $field = Find-PageElement 'Draft' $editType
                 $field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'retained while editing website profiles'
@@ -3595,8 +3596,7 @@ public sealed class AvenTestDesktop : IDisposable {
         Test-Switch $settings 'Shift-click opens Quick View' $true
         Test-Switch $settings 'Shift-click opens Quick View' $false -Change
         if ($SettingsAutomationOnly) {
-            $close = Find-Named $settings 'Close Settings' $buttonType
-            $close.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         } else {
             Save-Capture 'settings-links' $settings
             Press '^w'
@@ -3635,8 +3635,9 @@ public sealed class AvenTestDesktop : IDisposable {
         if ($SettingsAutomationOnly) { Open-SettingsMenu } else { Press '^,' }
         $settings = Wait-For 'owned Settings after relaunch' { Find-SettingsWindow }
         Test-Switch $settings 'Show full URL in the address bar' $true
-        $right = Find-Named $settings 'Right' ([Windows.Automation.ControlType]::RadioButton)
-        if (!$right -or !$right.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+        $picker = Find-Named $settings 'Sidebar position' ([Windows.Automation.ControlType]::ComboBox)
+        $selection = $picker.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        if ($selection.Count -ne 1 -or $selection[0].Current.Name -cne 'Right') {
             throw 'Settings did not restore right dock.'
         }
         Select-Setting $settings 'Links'

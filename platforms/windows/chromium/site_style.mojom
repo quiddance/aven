@@ -1,0 +1,8 @@
+module aven.windows.mojom;
+
+// Browser-owned regular-page CSS. The associated channel orders the next
+// document's style before its navigation commit; empty CSS removes the sheet.
+interface SiteStyle {
+  SetStyle(string css, bool for_next_document);
+  SetPlayerAdFilteringForNextDocument(bool enabled);
+};

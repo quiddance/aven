@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_CHROMIUM_REGULAR_CHILD_BRIDGE_H_
 #define AVEN_WINDOWS_CHROMIUM_REGULAR_CHILD_BRIDGE_H_
 
+#include "space_picker_bridge.h"
 #include "ui_bridge.h"
 
 namespace aven {
@@ -90,6 +91,40 @@ using GetPinnedRegularChildAppearanceApi =
     const PinnedRegularChildAppearanceApi* (*)();
 inline constexpr char kGetPinnedRegularChildAppearanceApiSymbol[] =
     "AvenGetPinnedRegularChildAppearance1";
+
+struct PinnedRegularChildFooterApi {
+  // Rows are borrowed for this call. The callback context is the current
+  // child's UiCallbacks context and stays live until that child retires.
+  bool (*update)(RegularWindowHandle child,
+                 void* context,
+                 const SidebarRowDisplay* rows,
+                 size_t count,
+                 SelectSpaceFromPicker select);
+  void (*focus_empty)(RegularWindowHandle child, void* context);
+};
+
+using GetPinnedRegularChildFooterApi = const PinnedRegularChildFooterApi* (*)();
+inline constexpr char kGetPinnedRegularChildFooterApiSymbol[] =
+    "AvenGetPinnedRegularChildFooter1";
+
+// Optional successor. The original footer and UiCallbacks layouts stay frozen.
+// Enable only after the exact child has a live download_action callback. Rows
+// are borrowed synchronously; no function may activate a different owner.
+struct PinnedRegularChildFooter2Api {
+  bool (*enable)(RegularWindowHandle child, void* context);
+  bool (*downloads)(RegularWindowHandle child,
+                    void* context,
+                    const DownloadDisplay* rows,
+                    size_t count,
+                    size_t active,
+                    double progress);
+  void (*close_downloads)(RegularWindowHandle child, void* context);
+};
+
+using GetPinnedRegularChildFooter2Api =
+    const PinnedRegularChildFooter2Api* (*)();
+inline constexpr char kGetPinnedRegularChildFooter2ApiSymbol[] =
+    "AvenGetPinnedRegularChildFooter2";
 
 using CanShowTabInWindow = bool (*)(void*, const char*);
 using BindShowTabInWindow = void (*)(void*, CanShowTabInWindow);

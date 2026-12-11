@@ -58,7 +58,4 @@ if ($SwiftRuntimeDir) {
     }
     $visited | Sort-Object | ForEach-Object { Write-Output "Staged $_" }
 }
-& icacls $bin /grant '*S-1-15-2-2:(OI)(CI)(RX)'
-if ($LASTEXITCODE -ne 0) {
-    throw "Setting Chromium sandbox read permissions failed ($LASTEXITCODE)."
-}
+& (Join-Path $PSScriptRoot '..\install_access.ps1') -AppDirectory $bin

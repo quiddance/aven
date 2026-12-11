@@ -12,9 +12,12 @@
 #include <cstdlib>
 #include <cwchar>
 #include <future>
+#include <functional>
+#include <map>
 #include <string>
 #include <thread>
 #include <utility>
+#include <tuple>
 #include <vector>
 
 #include "../chromium/pinned_browser_bridge.h"
@@ -77,6 +80,15 @@ struct Owner {
   const PrimaryIslandApi* preference_island = nullptr;
   bool preference_layout_ok = true;
   bool sidebar_visible = false;
+  std::map<uint64_t,
+           std::tuple<std::string, aven::PinnedTabPlacement, std::string>>
+      placement_intents;
+  std::function<void()> placement_publish;
+  bool placement_query_available = true;
+  uint64_t placement_ticket = 0;
+  unsigned placement_commits = 0;
+  std::string placement_tab, placement_folder;
+  aven::PinnedTabPlacement placement = aven::PinnedTabPlacement::kPins;
   bool sidebar_right = true;
   bool deny_sidebar_save = false;
   unsigned sidebar_saves = 0;
@@ -97,6 +109,8 @@ struct Fixture {
   UpdatePinnedReturn pin_return;
   ConfigurePinnedSidebarPreferences sidebar_preferences;
   CancelPinnedSidebarReveal cancel_sidebar_reveal;
+  aven::ShowPinnedToast toast;
+  aven::BindPinnedSidebarPlacement placement;
   DWORD main_thread;
   int entries = 0;
   bool chromium_returning = false;
@@ -586,6 +600,7 @@ enum class SidebarQuery {
   kBounds,
   kFocusMenuItem,
   kIdentity,
+  kPolite,
 };
 
 bool QuerySidebar(const Fixture& test,
@@ -664,6 +679,14 @@ bool QuerySidebar(const Fixture& test,
           return SUCCEEDED(
                      element->get_CurrentBoundingRectangle(&match.bounds)) &&
                  !IsRectEmpty(&match.bounds);
+        case SidebarQuery::kPolite: {
+          VARIANT live{};
+          const bool polite = SUCCEEDED(element->GetCurrentPropertyValue(
+                                  UIA_LiveSettingPropertyId, &live)) &&
+                              live.vt == VT_I4 && live.lVal == 1;
+          VariantClear(&live);
+          return polite;
+        }
         case SidebarQuery::kIdentity: {
           SAFEARRAY* ids = nullptr;
           if (FAILED(element->GetRuntimeId(&ids)) || !ids)
@@ -705,6 +728,148 @@ bool QuerySidebar(const Fixture& test,
   if (identity)
     *identity = match.identity;
   return match.found;
+}
+
+bool VerifyToast(const Fixture& test, Owner& owner) {
+  const auto show = [&](const wchar_t* message) {
+    return test.toast(owner.window, &owner, message,
+                      aven::PinnedToastSymbol::kBackgroundTab);
+  };
+  const auto query = [&](const wchar_t* message, SidebarQuery kind) {
+    return QuerySidebar(test, owner, message, kind);
+  };
+  const auto delay = [&](ULONGLONG milliseconds) {
+    const auto until = GetTickCount64() + milliseconds;
+    return PumpUntil([&] { return GetTickCount64() >= until; },
+                     static_cast<unsigned>(milliseconds + 1500), &test, &owner);
+  };
+  const HWND focus = GetFocus();
+  const int original_length = GetWindowTextLengthW(owner.renderer);
+  RECT initial_page{};
+  POINT initial_pointer{};
+  if (!GetWindowRect(owner.renderer, &initial_page))
+    return false;
+  initial_pointer = {initial_page.left + 12, initial_page.top + 12};
+  const HWND initial_hit = WindowFromPoint(initial_pointer);
+  if (!initial_hit || GetAncestor(initial_hit, GA_ROOTOWNER) != owner.window ||
+      GetWindowThreadProcessId(initial_hit, nullptr) != GetCurrentThreadId() ||
+      !SetCursorPos(initial_pointer.x, initial_pointer.y))
+    return false;
+  if (GetForegroundWindow() != owner.window || focus != owner.renderer ||
+      test.toast(owner.window, &test, L"Wrong context",
+                 aven::PinnedToastSymbol::kCheckmark) ||
+      test.toast(owner.window, &owner, L"Invalid symbol",
+                 static_cast<aven::PinnedToastSymbol>(99)) ||
+      show(L"") || !show(L"Typing notification") ||
+      !query(L"Typing notification", SidebarQuery::kPolite) ||
+      GetFocus() != focus || !SendOwnedKey(owner, 'V') ||
+      !PumpUntil(
+          [&] {
+            return GetWindowTextLengthW(owner.renderer) == original_length + 1;
+          },
+          1500, &test, &owner) ||
+      !SendOwnedKey(owner, VK_BACK) ||
+      !PumpUntil(
+          [&] {
+            return GetWindowTextLengthW(owner.renderer) == original_length;
+          },
+          1500, &test, &owner) ||
+      !show(L"First notification") || !delay(2250) ||
+      !query(L"First notification", SidebarQuery::kPresent) ||
+      !show(L"Replacement notification") ||
+      !query(L"First notification", SidebarQuery::kMissing) || !delay(1200) ||
+      !query(L"Replacement notification", SidebarQuery::kPresent) ||
+      GetFocus() != focus) {
+    return false;
+  }
+  RECT close{};
+  if (!show(L"Hover notification") ||
+      !QuerySidebar(test, owner, L"Dismiss notification", SidebarQuery::kBounds,
+                    &close))
+    return false;
+  const auto move = [&](POINT point) {
+    const HWND hit = WindowFromPoint(point);
+    return hit && GetForegroundWindow() == owner.window &&
+           GetAncestor(hit, GA_ROOTOWNER) == owner.window &&
+           GetWindowThreadProcessId(hit, nullptr) == GetCurrentThreadId() &&
+           SetCursorPos(point.x, point.y);
+  };
+  if (!move({(close.left + close.right) / 2, (close.top + close.bottom) / 2}) ||
+      !delay(3500) || !query(L"Hover notification", SidebarQuery::kPresent) ||
+      GetFocus() != focus)
+    return false;
+  RECT page{};
+  if (!GetWindowRect(owner.renderer, &page) ||
+      !move({page.left + 12, page.top + 12}) || !delay(1800) ||
+      !query(L"Hover notification", SidebarQuery::kPresent) ||
+      !PumpUntil(
+          [&] {
+            return query(L"Dismiss notification", SidebarQuery::kMissing);
+          },
+          2500, &test, &owner) ||
+      GetFocus() != focus)
+    return false;
+
+  // The stock EDIT has no Chromium TakeFocus delegate. Explicitly establish a
+  // known chrome starting point, then discover Dismiss using physical Tab only.
+  // This arm never requests UIA focus on Dismiss.
+  if (!show(L"Tab discovery") ||
+      !QuerySidebar(test, owner, L"Dismiss notification", SidebarQuery::kBounds,
+                    &close) ||
+      !move({(close.left + close.right) / 2, (close.top + close.bottom) / 2}) ||
+      GetFocus() != focus || !query(L"Aven Menu", SidebarQuery::kFocus) ||
+      !PumpUntil([&] { return query(L"Aven Menu", SidebarQuery::kFocused); },
+                 1500, &test, &owner)) {
+    return false;
+  }
+  bool tab_found = false;
+  for (unsigned step = 0; step < 64; ++step) {
+    if (!SendOwnedKey(owner, VK_TAB) || !delay(60))
+      return false;
+    if (query(L"Dismiss notification", SidebarQuery::kFocused)) {
+      tab_found = true;
+      break;
+    }
+    if (!query(L"Tab discovery", SidebarQuery::kPresent))
+      return false;
+  }
+  if (!tab_found || !SendOwnedKey(owner, VK_SPACE) ||
+      !PumpUntil(
+          [&] {
+            return query(L"Dismiss notification", SidebarQuery::kMissing);
+          },
+          2000, &test, &owner) ||
+      !OwnerHasKeyboard(owner) || !IsWindowVisible(GetFocus())) {
+    return false;
+  }
+
+  // Separately verify AX-directed focus and the normal Space action. This is
+  // accessibility action coverage, not a substitute for the Tab arm above.
+  RECT frame{};
+  if (!GetWindowRect(owner.window, &frame) || !show(L"AX keyboard dismissal") ||
+      !SetWindowPos(owner.window, nullptr, 0, 0, frame.right - frame.left - 64,
+                    frame.bottom - frame.top - 32,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) ||
+      !QuerySidebar(test, owner, L"Dismiss notification", SidebarQuery::kBounds,
+                    &close) ||
+      !query(L"Dismiss notification", SidebarQuery::kFocus) ||
+      !SendOwnedKey(owner, VK_SPACE) ||
+      !PumpUntil(
+          [&] {
+            return query(L"Dismiss notification", SidebarQuery::kMissing);
+          },
+          2000, &test, &owner) ||
+      !OwnerHasKeyboard(owner) || !IsWindowVisible(GetFocus()) ||
+      !SetWindowPos(owner.window, nullptr, 0, 0, frame.right - frame.left,
+                    frame.bottom - frame.top,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)) {
+    return false;
+  }
+  std::puts(
+      "toast_replacement=1 hover_restart=1 expiry_focus=1 polite_AX=1 "
+      "Tab_discovery_from_chrome=1 AX_focus_Space_dismiss=1 "
+      "live_owner_focus=1 resize=1");
+  return true;
 }
 
 bool RestorePinnedSidebarPreferences(const Fixture& test, Owner& owner) {
@@ -1138,6 +1303,199 @@ bool VerifyPinnedSidebarReturns(const Fixture& test, Owner& owner) {
   return true;
 }
 
+bool VerifyPinnedSidebarPlacement(const Fixture& test, Owner& owner) {
+  using enum aven::SidebarRowKind;
+  using aven::PinnedTabPlacement;
+  const auto query_folders = +[](void* scope, HWND window, const char*,
+                                 uint64_t, void* context,
+                                 aven::VisitPinnedPlacementFolder visitor) {
+    auto& state = *static_cast<Owner*>(scope);
+    if (!visitor || window != state.window || !state.placement_query_available)
+      return false;
+    state.placement_intents.clear();
+    visitor(context, "folder", L"Destination Folder");
+    return true;
+  };
+  const auto prepare =
+      +[](void* scope, HWND window, const char* id, uint64_t row_ticket,
+          PinnedTabPlacement placement, const char* folder) -> uint64_t {
+    auto& state = *static_cast<Owner*>(scope);
+    if (window != state.window || !id || !folder || !row_ticket)
+      return 0;
+    const auto ticket = ++state.placement_ticket;
+    state.placement_intents.emplace(
+        ticket, std::tuple(std::string(id), placement, std::string(folder)));
+    return ticket;
+  };
+  const auto commit = +[](void* scope, HWND window, uint64_t ticket) {
+    auto& state = *static_cast<Owner*>(scope);
+    const auto intent = state.placement_intents.find(ticket);
+    if (window != state.window || !ticket ||
+        intent == state.placement_intents.end())
+      return false;
+    std::tie(state.placement_tab, state.placement, state.placement_folder) =
+        intent->second;
+    state.placement_intents.clear();
+    ++state.placement_commits;
+    const auto publish = state.placement_publish;
+    if (publish)
+      publish();
+    return true;
+  };
+  const aven::SidebarRowDisplay rows[] = {
+      {kEssential, "essential", L"Essential Source", L"", false, false, true},
+      {kSpace, "space", L"Placement Space", L"", true, false, false},
+      {kPin, "pin", L"Pin Source", L"", false, false, true},
+      {kFolder, "folder", L"Destination Folder", L"", false, false, false},
+      {kFolderTab, "folder-pin", L"Folder Source", L"", false, false, true},
+      {kRegular, "ordinary", L"Background Source", L"", false, false, false}};
+  std::vector<aven::PinnedSidebarTarget> targets = {
+      {"essential", 501}, {"space", 502},      {"pin", 503},
+      {"folder", 504},    {"folder-pin", 505}, {"ordinary", 506}};
+  const auto publish = [&] {
+    return test.sidebar(owner.window, rows, std::size(rows), targets.data(),
+                        targets.size(), &owner,
+                        [](void*, aven::PinnedSidebarAction, uint64_t) {});
+  };
+  const auto query = [&](const wchar_t* name, SidebarQuery operation) {
+    return QuerySidebar(test, owner, name, operation);
+  };
+  const auto menu = [&](const wchar_t* row, const wchar_t* action) {
+    return query(row, SidebarQuery::kFocus) &&
+           SendOwnedKey(owner, VK_F10, VK_LSHIFT) &&
+           PumpUntil(
+               [&] { return query(action, SidebarQuery::kFocusMenuItem); },
+               2500, &test, &owner);
+  };
+  const auto choose = [&](const wchar_t* row, const wchar_t* action) {
+    const auto before = owner.placement_commits;
+    return menu(row, action) && SendOwnedKey(owner, VK_SPACE) &&
+           PumpUntil([&] { return owner.placement_commits == before + 1; },
+                     2500, &test, &owner);
+  };
+  Owner wrong;
+  if (!publish() ||
+      test.placement(owner.window, &wrong, query_folders, prepare, commit) ||
+      test.placement(owner.window, &owner, query_folders, prepare, nullptr) ||
+      test.placement(owner.window, &owner, query_folders, nullptr, commit) ||
+      test.placement(owner.window, &owner, nullptr, prepare, commit) ||
+      !test.placement(owner.window, &owner, query_folders, prepare, commit) ||
+      !choose(L"Background Source", L"Pin") ||
+      owner.placement_tab != "ordinary" ||
+      owner.placement != PinnedTabPlacement::kPins ||
+      !choose(L"Pin Source", L"Add to Essentials") ||
+      owner.placement_tab != "pin" ||
+      owner.placement != PinnedTabPlacement::kEssentials ||
+      !choose(L"Essential Essential Source", L"Move to Pins") ||
+      owner.placement_tab != "essential" ||
+      owner.placement != PinnedTabPlacement::kPins ||
+      !choose(L"Folder Source", L"Move to Pins") ||
+      owner.placement_tab != "folder-pin" ||
+      owner.placement != PinnedTabPlacement::kPins) {
+    std::puts("pinned_placement=bind_or_nonselected_menu_failed");
+    return false;
+  }
+  const auto before_folder = owner.placement_commits;
+  if (!menu(L"Pin Source", L"Move to Folder") ||
+      !SendOwnedKey(owner, VK_RIGHT) ||
+      !PumpUntil(
+          [&] {
+            return query(L"Destination Folder", SidebarQuery::kFocusMenuItem);
+          },
+          2500, &test, &owner) ||
+      !SendOwnedKey(owner, VK_SPACE) ||
+      !PumpUntil([&] { return owner.placement_commits == before_folder + 1; },
+                 2500, &test, &owner)) {
+    std::puts("pinned_placement=folder_submenu_failed");
+    return false;
+  }
+  if (owner.placement_tab != "pin" ||
+      owner.placement != PinnedTabPlacement::kFolder ||
+      owner.placement_folder != "folder")
+    return false;
+  // A collapsed pinned section still has destination folders in the query.
+  const aven::SidebarRowDisplay collapsed[] = {
+      {kEssential, "essential", L"Essential Source", L"", false, false, true},
+      {kSpace, "space", L"Placement Space", L"", true, true, false},
+      {kRegular, "ordinary", L"Background Source", L"", false, false, false}};
+  owner.placement_publish = [&] {
+    test.sidebar(owner.window, collapsed, 2, targets.data(), targets.size(),
+                 &owner, [](void*, aven::PinnedSidebarAction, uint64_t) {});
+  };
+  if (!test.sidebar(owner.window, collapsed, std::size(collapsed),
+                    targets.data(), targets.size(), &owner,
+                    [](void*, aven::PinnedSidebarAction, uint64_t) {}) ||
+      !menu(L"Background Source", L"Move to Folder") ||
+      !SendOwnedKey(owner, VK_RIGHT) ||
+      !PumpUntil(
+          [&] {
+            return query(L"Destination Folder", SidebarQuery::kFocusMenuItem);
+          },
+          2500, &test, &owner) ||
+      !SendOwnedKey(owner, VK_SPACE))
+    return false;
+  const auto collapsed_count = before_folder + 2;
+  if (!PumpUntil(
+          [&] {
+            return owner.placement_commits == collapsed_count &&
+                   query(L"Placement Space", SidebarQuery::kFocused);
+          },
+          2500, &test, &owner))
+    return false;
+  owner.placement_publish = {};
+  if (!test.sidebar(owner.window, collapsed, std::size(collapsed),
+                    targets.data(), targets.size(), &owner,
+                    [](void*, aven::PinnedSidebarAction, uint64_t) {}))
+    return false;
+  if (!PumpUntil([&] { return owner.placement_commits == collapsed_count; },
+                 2500, &test, &owner) ||
+      !menu(L"Essential Essential Source", L"Move to Folder") ||
+      !SendOwnedKey(owner, VK_RIGHT) ||
+      !PumpUntil(
+          [&] {
+            return query(L"Destination Folder", SidebarQuery::kFocusMenuItem);
+          },
+          2500, &test, &owner) ||
+      !SendOwnedKey(owner, VK_SPACE) ||
+      !PumpUntil([&] { return owner.placement_commits == collapsed_count + 1; },
+                 2500, &test, &owner))
+    return false;
+  owner.placement_query_available = false;
+  if (!query(L"Background Source", SidebarQuery::kFocus) ||
+      !SendOwnedKey(owner, VK_F10, VK_LSHIFT))
+    return false;
+  const auto hidden_until = GetTickCount64() + 200;
+  if (!PumpUntil([&] { return GetTickCount64() >= hidden_until; }, 1000, &test,
+                 &owner) ||
+      query(L"Pin", SidebarQuery::kFocusMenuItem) ||
+      query(L"Add to Essentials", SidebarQuery::kFocusMenuItem) ||
+      query(L"Move to Folder", SidebarQuery::kFocusMenuItem) ||
+      !SendOwnedKey(owner, VK_ESCAPE))
+    return false;
+  owner.placement_query_available = true;
+  if (!publish())
+    return false;
+  const auto before_stale = owner.placement_commits;
+  if (!menu(L"Background Source", L"Pin"))
+    return false;
+  targets.back().ticket = 606;
+  if (!publish() || !SendOwnedKey(owner, VK_SPACE))
+    return false;
+  const auto deadline = GetTickCount64() + 200;
+  if (!PumpUntil([&] { return GetTickCount64() >= deadline; }, 1000, &test,
+                 &owner) ||
+      owner.placement_commits != before_stale ||
+      !test.placement(owner.window, &owner, nullptr, nullptr, nullptr)) {
+    std::puts("pinned_placement=stale_or_unbind_failed");
+    return false;
+  }
+  std::puts(
+      "pinned_placement=pass controlled_callbacks=1 nonselected=1 "
+      "three_actions=1 submenu=1 collapsed_folders=1 query_failure=1 "
+      "partial_capability=1 wrong_context=1 stale_row=1");
+  return true;
+}
+
 bool VerifyPinnedSidebar(const Fixture& test, Owner& owner) {
   using enum aven::SidebarRowKind;
   using enum PinnedSidebarAction;
@@ -1162,13 +1520,13 @@ bool VerifyPinnedSidebar(const Fixture& test, Owner& owner) {
       {kRegular, "elsewhere", L"Borrowed · In another window", L"", false,
        false, false},
       {kSplit, "split", L"", L"", true, false, false, "", "split", panes, 2}};
-  PinnedSidebarTarget targets[] = {{"space", 101},      {"essential", 102},
-                                   {"pin", 103},        {"folder", 104},
-                                   {"folder-pin", 105}, {"regular", 106},
-                                   {"pane-a", 107},     {"pane-b", 108}};
+  std::vector<PinnedSidebarTarget> targets = {
+      {"space", 101},  {"essential", 102},  {"pin", 103},
+      {"folder", 104}, {"folder-pin", 105}, {"regular", 106},
+      {"pane-a", 107}, {"pane-b", 108}};
   const auto publish = [&](const auto& rows) {
-    return test.sidebar(owner.window, rows.data(), rows.size(), targets,
-                        std::size(targets), &owner, dispatch);
+    return test.sidebar(owner.window, rows.data(), rows.size(), targets.data(),
+                        targets.size(), &owner, dispatch);
   };
   const auto query = [&](const wchar_t* name, SidebarQuery operation) {
     return QuerySidebar(test, owner, name, operation);
@@ -1191,8 +1549,8 @@ bool VerifyPinnedSidebar(const Fixture& test, Owner& owner) {
   constexpr aven::TabDisplay flat[] = {{L"Legacy Flat Tab", true}};
   test.ui->update(flat, 1, L"fixture.invalid", false, false, false, true);
   Owner wrong_owner;
-  if (test.sidebar(owner.window, initial, std::size(initial), targets,
-                   std::size(targets), &wrong_owner, dispatch) ||
+  if (test.sidebar(owner.window, initial, std::size(initial), targets.data(),
+                   targets.size(), &wrong_owner, dispatch) ||
       !publish(std::to_array(initial)) ||
       !query(L"Borrowed · In another window", SidebarQuery::kDisabled) ||
       !query(L"Close Root Pin", SidebarQuery::kMissing) ||
@@ -1230,6 +1588,36 @@ bool VerifyPinnedSidebar(const Fixture& test, Owner& owner) {
       !press(L"Close Split pane Right Document, pane 2 of 2", kClose, 108) ||
       !press(L"Reading Folder", kToggleFolder, 104)) {
     std::puts("pinned_sidebar=action_failed");
+    return false;
+  }
+  const auto reset_pin = aven::PinnedSidebarPinCloseID("pin", false);
+  const auto remove_pin = aven::PinnedSidebarPinCloseID("pin", true);
+  const auto reset_folder = aven::PinnedSidebarPinCloseID("folder-pin", false);
+  const auto reset_essential =
+      aven::PinnedSidebarPinCloseID("essential", false);
+  targets.push_back({reset_pin.c_str(), 301});
+  targets.push_back({reset_folder.c_str(), 302});
+  targets.push_back({reset_essential.c_str(), 303});
+  if (!publish(std::to_array(initial)) ||
+      !press(L"Reset Pin Root Pin", kClose, 301) ||
+      !press(L"Reset Pin Folder Document", kClose, 302) ||
+      !query(L"Reset Pin Essential Document", SidebarQuery::kMissing) ||
+      !query(L"Close Pinned Tab Essential Document", SidebarQuery::kMissing)) {
+    std::puts("pinned_sidebar=pin_reset_capability_failed");
+    return false;
+  }
+  targets[8] = {remove_pin.c_str(), 304};
+  if (!publish(std::to_array(initial)) ||
+      !query(L"Reset Pin Root Pin", SidebarQuery::kMissing) ||
+      !press(L"Close Pinned Tab Root Pin", kClose, 304)) {
+    std::puts("pinned_sidebar=pin_remove_capability_failed");
+    return false;
+  }
+  targets.resize(8);
+  if (!publish(std::to_array(initial)) ||
+      !query(L"Close Pinned Tab Root Pin", SidebarQuery::kMissing) ||
+      !press(L"Reading Folder", kToggleFolder, 104)) {
+    std::puts("pinned_sidebar=pin_close_capability_retirement_failed");
     return false;
   }
   auto changed = std::vector(std::begin(initial), std::end(initial));
@@ -1378,9 +1766,14 @@ int RunOwnedBrowserLoop(void* scope) {
       (directional && VerifyPinnedSidebarPreferences(test, primary));
   const bool sidebar =
       preferences && (!test.sidebar || VerifyPinnedSidebar(test, primary));
+  const bool placement =
+      !test.placement ||
+      (sidebar && VerifyPinnedSidebarPlacement(test, primary));
   const bool sidebar_pointer =
-      !test.cancel_sidebar_reveal ||
-      (sidebar && VerifyPinnedSidebarPointer(test, primary));
+      placement && (!test.cancel_sidebar_reveal ||
+                    (sidebar && VerifyPinnedSidebarPointer(test, primary)));
+  const bool toast =
+      !test.toast || (sidebar_pointer && VerifyToast(test, primary));
   wchar_t sdk_module[MAX_PATH]{};
   const HMODULE sdk = GetModuleHandleW(L"Microsoft.UI.Windowing.Core.dll");
   const DWORD path_length = GetModuleFileNameW(sdk, sdk_module, MAX_PATH);
@@ -1403,6 +1796,12 @@ int RunOwnedBrowserLoop(void* scope) {
   }
 
   // Retire this owner before the next popup's deferred focus can run.
+  if (test.toast && !test.toast(primary.window, &primary, L"Retiring owner",
+                                aven::PinnedToastSymbol::kCheckmark)) {
+    DestroyWindow(primary.renderer);
+    test.api->retire_primary(&primary, nullptr, false);
+    return 35;
+  }
   test.ui->command_bar(false, L"closing seed");
   if (!DestroyWindow(primary.renderer)) {
     test.api->retire_primary(&primary, nullptr, false);
@@ -1424,6 +1823,8 @@ int RunOwnedBrowserLoop(void* scope) {
                                    false) ||
       (test.cancel_sidebar_reveal &&
        test.cancel_sidebar_reveal(primary.window, &primary)) ||
+      (test.toast && test.toast(primary.window, &primary, L"Retired owner",
+                                aven::PinnedToastSymbol::kCheckmark)) ||
       (test.sidebar_preferences &&
        test.sidebar_preferences(primary.window, &primary, false, false,
                                 nullptr))) {
@@ -1438,13 +1839,19 @@ int RunOwnedBrowserLoop(void* scope) {
       "command_open_then_retire=1");
   if (!sidebar_pointer)
     return 33;
-  return !directional ? 22 : !preferences ? 32 : sidebar ? kSentinel : 27;
+  return !toast         ? 35
+         : !directional ? 22
+         : !preferences ? 32
+         : sidebar      ? kSentinel
+                        : 27;
 }
 
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  const bool check_toast = argc == 3 && !wcscmp(argv[2], L"--toast");
+  const bool check_placement = argc == 3 && !wcscmp(argv[2], L"--placement");
   const bool check_pointer =
       argc == 3 && !wcscmp(argv[2], L"--sidebar-pointer");
   const bool check_preferences =
@@ -1452,9 +1859,9 @@ int wmain(int argc, wchar_t** argv) {
       (argc == 3 && !wcscmp(argv[2], L"--sidebar-preferences"));
   const bool check_return =
       check_preferences || (argc == 3 && !wcscmp(argv[2], L"--sidebar-return"));
-  const bool check_sidebar =
-      check_return || (argc == 3 && !wcscmp(argv[2], L"--sidebar"));
-  if (argc != 2 && !check_sidebar)
+  const bool check_sidebar = check_placement || check_return ||
+                             (argc == 3 && !wcscmp(argv[2], L"--sidebar"));
+  if (argc != 2 && !check_sidebar && !check_toast)
     return 11;
   const HMODULE library =
       LoadLibraryExW(argv[1], nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -1500,7 +1907,12 @@ int wmain(int argc, wchar_t** argv) {
     FreeLibrary(library);
     return 23;
   }
-  if ((check_sidebar && !sidebar) || (check_return && !pin_return) ||
+  const auto toast = reinterpret_cast<aven::ShowPinnedToast>(
+      GetProcAddress(library, aven::kShowPinnedToastSymbol));
+  const auto placement = reinterpret_cast<aven::BindPinnedSidebarPlacement>(
+      GetProcAddress(library, aven::kBindPinnedSidebarPlacementSymbol));
+  if ((check_placement && !placement) || (check_toast && !toast) ||
+      (check_sidebar && !sidebar) || (check_return && !pin_return) ||
       (check_preferences && !sidebar_preferences) ||
       (check_pointer && !cancel_sidebar_reveal)) {
     FreeLibrary(library);
@@ -1516,6 +1928,8 @@ int wmain(int argc, wchar_t** argv) {
                check_return ? pin_return : nullptr,
                check_preferences ? sidebar_preferences : nullptr,
                check_pointer ? cancel_sidebar_reveal : nullptr,
+               check_toast ? toast : nullptr,
+               check_placement ? placement : nullptr,
                GetCurrentThreadId()};
   int result = -1;
   const bool returned = api->run(RunOwnedBrowserLoop, &test, &result);
