@@ -206,6 +206,7 @@ class GlanceWindow final : public CefWindowDelegate,
     button->SetFontList("Sans, 13px");
     button->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
     button->SetInsets({});
+    SetSharedControlText(button, title, background_.foreground);
     container->AddChildView(button);
     return button;
   }
@@ -265,6 +266,10 @@ class GlanceWindow final : public CefWindowDelegate,
     for (const auto& button :
          {minimize_, maximize_, close_, back_, forward_, reload_})
       paint(button, background_.sidebar);
+    SetSharedControlIcon(back_, "arrow.left", background_.foreground);
+    SetSharedControlIcon(forward_, "arrow.right", background_.foreground);
+    SetSharedControlIcon(reload_, "arrow.clockwise", background_.foreground);
+    SetSharedControlIcon(close_, "xmark", background_.foreground);
     for (const auto& button : {profile_, location_})
       paint(button, background_.address);
     paint(status_, background_.window);

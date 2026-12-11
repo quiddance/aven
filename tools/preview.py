@@ -7,10 +7,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from engine import AVEN_VERSION, stage_swift_resources
+from engine import AVEN_VERSION, build_custos, stage_swift_resources
 
 root = Path(__file__).resolve().parents[1]
 build = root / ".local/swift-build"
+build_custos()
 subprocess.run(["swift", "build", "--scratch-path", str(build), "--product", "AvenPreview"], cwd=root, check=True)
 binary = Path(
     subprocess.check_output(
@@ -35,7 +36,8 @@ with (contents / "Info.plist").open("wb") as stream:
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": AVEN_VERSION,
             "CFBundleVersion": AVEN_VERSION,
-            "NSHumanReadableCopyright": "Copyright © 2026 Aven LLC. All rights reserved.",
+            "NSHumanReadableCopyright": "Copyright © 2026 Quiddance, LLC. All rights reserved.",
+            "AvenDevelopmentBuild": True,
             "CFBundleIconFile": "app.icns",
             "LSMinimumSystemVersion": "14.0",
             "NSHighResolutionCapable": True,

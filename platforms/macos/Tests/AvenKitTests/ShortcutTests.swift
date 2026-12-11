@@ -7,10 +7,37 @@ private func withShortcutStore(_ body: (AvenStore, URL) throws -> Void) throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let state = directory.appendingPathComponent("workspace.json")
-    try body(AvenStore(engine: nil, stateURL: state), state)
+    let store = AvenStore(engine: nil, stateURL: state)
+    defer { store.shutdown() }
+    try body(store, state)
 }
 
 final class ShortcutTests: XCTestCase {
+    func testRetiredDocumentActionCannotRunOrClaimAnOldShortcut() async throws {
+        try await MainActor.run {
+            try withShortcutStore { store, state in
+                let binding = ShortcutBinding("t")
+                store.workspace.setShortcutOverrides(
+                    [BrowserCommand.newDocument.rawValue: .init(binding: binding)], for: .macOS)
+                let original = store.workspace
+                store.performCommand(.newDocument)
+                XCTAssertEqual(store.workspace, original)
+                XCTAssertFalse(BrowserCommand.newDocument.isAvailableOnMac)
+                XCTAssertTrue(store.shortcuts(for: .newDocument).isEmpty)
+                for scope in [ShortcutScope.regular, .privateWindow] {
+                    XCTAssertEqual(store.shortcutController(scope: scope).command(matching: binding), .newTab)
+                }
+                XCTAssertThrowsError(try store.setShortcut(.newDocument, binding: .init("d")))
+                XCTAssertEqual(store.workspace, original)
+                try store.setShortcut(.newTab, binding: binding)
+                let restored = AvenStore(engine: nil, stateURL: state)
+                defer { restored.shutdown() }
+                XCTAssertTrue(restored.shortcuts(for: .newDocument).isEmpty)
+                XCTAssertEqual(restored.shortcuts(for: .newTab), [binding])
+            }
+        }
+    }
+
     func testDeveloperModeFollowsLoopbackAndCanBeOverriddenPerTab() async throws {
         try await MainActor.run {
             try withShortcutStore { store, state in
@@ -75,18 +102,20 @@ final class ShortcutTests: XCTestCase {
         }
     }
 
-    func testExistingControlWOverrideSurvivesTheNewSwitcherDefault() async throws {
+    func testExistingControlWOverrideAndSwitcherDefaultUseTheirOwnScopes() async throws {
         try await MainActor.run {
             try withShortcutStore { store, _ in
                 let oldBinding = ShortcutBinding("w", .control)
                 store.workspace.shortcutOverrides = [BrowserCommand.newTab.rawValue: .init(binding: oldBinding)]
                 XCTAssertEqual(store.shortcuts(for: .newTab), [oldBinding])
-                XCTAssertTrue(store.shortcuts(for: .closeRecentTab).isEmpty)
+                XCTAssertEqual(store.shortcuts(for: .closeRecentTab), [oldBinding])
+                XCTAssertEqual(store.shortcutController().command(matching: oldBinding), .newTab)
+                XCTAssertEqual(
+                    store.shortcutController(scope: .recentTabs).command(matching: oldBinding), .closeRecentTab)
                 try store.setShortcut(.dismissFeature, binding: .init("x", .control))
                 XCTAssertEqual(store.shortcuts(for: .newTab), [oldBinding])
-                XCTAssertThrowsError(try store.resetShortcut(.closeRecentTab)) {
-                    XCTAssertEqual($0 as? ShortcutError, .conflict(.newTab))
-                }
+                try store.resetShortcut(.closeRecentTab)
+                XCTAssertEqual(store.shortcuts(for: .newTab), [oldBinding])
             }
         }
     }
@@ -99,7 +128,9 @@ final class ShortcutTests: XCTestCase {
                 store.navigate("https://example.com/kept")
                 let spaces = store.workspace.spaces
                 let oldRename = ShortcutBinding("e", [.command, .option, .control])
-                let resolved = ShortcutCatalog.resolve(["renameSpace": .init(binding: oldRename)])
+                let resolved = ShortcutController(
+                    platform: .macOS, overrides: ["renameSpace": .init(binding: oldRename)]
+                ).bindings
                 XCTAssertEqual(resolved[.editSpace], [oldRename])
                 for command in [BrowserCommand.editSpace] + BrowserCommand.legacySpaceEditorCommands {
                     store.performCommand(command)
@@ -118,11 +149,11 @@ final class ShortcutTests: XCTestCase {
         }
     }
     func testDefaultCatalogHasUniqueValidBindingsAndPrimaryArcDefaults() throws {
-        try ShortcutCatalog.validate(nil)
+        try ShortcutCatalog.validate(nil, defaults: \.defaults)
         let bindings = BrowserCommand.allCases.flatMap(\.defaults)
         XCTAssertTrue(bindings.allSatisfy(\.isValid))
         XCTAssertEqual(Set(bindings).count, bindings.count)
-        let resolved = ShortcutCatalog.resolve(nil)
+        let resolved = ShortcutCatalog.resolve(nil, defaults: \.defaults)
         for command in BrowserCommand.allCases {
             XCTAssertEqual(resolved[command], command.defaults, command.rawValue)
         }
@@ -213,6 +244,7 @@ final class ShortcutTests: XCTestCase {
                 XCTAssertEqual(store.shortcuts(for: .newTab), [custom])
                 try store.resetShortcut(.newTab)
                 XCTAssertNil(store.workspace.shortcutOverrides)
+                XCTAssertTrue(store.workspace.shortcutOverrides(for: .macOS)?.isEmpty == true)
                 XCTAssertEqual(AvenStore(engine: nil, stateURL: state).shortcuts(for: .newTab), BrowserCommand.newTab.defaults)
 
                 try store.setShortcut(.newTab, binding: nil)
@@ -223,6 +255,7 @@ final class ShortcutTests: XCTestCase {
                 XCTAssertEqual(try Data(contentsOf: state), savedBeforeReset)
                 store.resetAllShortcuts()
                 XCTAssertNil(store.workspace.shortcutOverrides)
+                XCTAssertTrue(store.workspace.shortcutOverrides(for: .macOS)?.isEmpty == true)
                 XCTAssertEqual(try Workspace.load(from: state), store.workspace)
                 XCTAssertEqual(store.selectedTab?.id, selected)
             }
@@ -251,8 +284,10 @@ final class ShortcutTests: XCTestCase {
                 XCTAssertEqual(restored.shortcuts(for: .closeTab), [])
                 XCTAssertEqual(restored.shortcuts(for: .cut), [])
                 XCTAssertEqual(restored.shortcuts(for: .quit), BrowserCommand.quit.defaults)
-                XCTAssertNotNil(restored.workspace.shortcutOverrides?["futureCommand"])
-                XCTAssertEqual(ShortcutCatalog.resolve(restored.workspace.shortcutOverrides), ShortcutCatalog.resolve(workspace.shortcutOverrides))
+                XCTAssertNotNil(restored.workspace.shortcutOverrides(for: .macOS)?["futureCommand"])
+                XCTAssertEqual(
+                    restored.shortcutController().bindings,
+                    ShortcutController(platform: .macOS, overrides: workspace.shortcutOverrides(for: .macOS)).bindings)
                 XCTAssertEqual(try Data(contentsOf: state), saved)
             }
         }
@@ -283,6 +318,61 @@ final class ShortcutTests: XCTestCase {
                     XCTAssertEqual(restored.shortcuts(for: .newTab), BrowserCommand.newTab.defaults)
                     XCTAssertEqual(try Data(contentsOf: state), data)
                 }
+            }
+        }
+    }
+
+    func testMacShortcutEditsAndResetPreserveOtherPlatformsAcrossRestart() async throws {
+        try await MainActor.run {
+            try withShortcutStore { store, state in
+                let windows = ["newTab": ShortcutOverride(binding: .init("j", .control))]
+                let linux = ["openLocation": ShortcutOverride(binding: nil)]
+                store.workspace.setShortcutOverrides(windows, for: .windows)
+                store.workspace.setShortcutOverrides(linux, for: .linux)
+                let custom = ShortcutBinding("t", [.command, .option])
+                try store.setShortcut(.newTab, binding: custom)
+                try store.setShortcut(.zoomIn, binding: nil)
+                let restored = AvenStore(engine: nil, stateURL: state)
+                defer { restored.shutdown() }
+                XCTAssertEqual(restored.shortcuts(for: .newTab), [custom])
+                XCTAssertEqual(restored.shortcutHelp("New Tab", .newTab), "New Tab (⌥⌘T)")
+                XCTAssertNil(restored.shortcutController().command(matching: .init("t")))
+                XCTAssertNil(restored.shortcutController().command(matching: .init("=")))
+                XCTAssertNil(restored.shortcutController().command(matching: .init("+")))
+                restored.resetAllShortcuts()
+                let saved = try Workspace.load(from: state)
+                XCTAssertEqual(saved.shortcutOverrides(for: .windows), windows)
+                XCTAssertEqual(saved.shortcutOverrides(for: .linux), linux)
+                XCTAssertEqual(saved.shortcutOverrides(for: .macOS), [:])
+                XCTAssertNil(saved.shortcutOverrides)
+                XCTAssertEqual(restored.shortcutController().command(matching: .init("t")), .newTab)
+                XCTAssertEqual(restored.shortcuts(for: .zoomIn), BrowserCommand.zoomIn.defaults)
+            }
+        }
+    }
+
+    func testLegacyMacOverridesMigrateOnEditAndStayRemovedAfterReset() async throws {
+        try await MainActor.run {
+            try withShortcutStore { store, state in
+                let custom = ShortcutBinding("t", [.command, .option])
+                store.workspace.shortcutOverrides = [
+                    "newTab": .init(binding: custom), "glance": .init(binding: nil),
+                    "futureCommand": .init(binding: .init("x", [.control, .option])),
+                ]
+                XCTAssertEqual(store.shortcuts(for: .newTab), [custom])
+                try store.setShortcut(.reload, binding: nil)
+                XCTAssertNil(store.workspace.shortcutOverrides)
+                let saved = try Workspace.load(from: state)
+                XCTAssertEqual(saved.shortcutOverrides(for: .macOS)?["newTab"]?.binding, custom)
+                XCTAssertNotNil(saved.shortcutOverrides(for: .macOS)?["futureCommand"])
+                XCTAssertNil(saved.shortcutOverrides(for: .windows))
+                XCTAssertTrue(store.shortcuts(for: .glance).isEmpty)
+                store.resetAllShortcuts()
+                let restored = AvenStore(engine: nil, stateURL: state)
+                defer { restored.shutdown() }
+                XCTAssertEqual(restored.shortcuts(for: .newTab), BrowserCommand.newTab.defaults)
+                XCTAssertEqual(restored.shortcuts(for: .glance), BrowserCommand.glance.defaults)
+                XCTAssertEqual(restored.workspace.shortcutOverrides(for: .macOS), [:])
             }
         }
     }

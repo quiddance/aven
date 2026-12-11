@@ -13,6 +13,7 @@ video { position: absolute; top: 160px; width: 320px; height: 180px }
 <button style="left:360px" onclick="captureDevices()">Use devices</button>
 <button style="left:0;top:65px" onclick="document.title='meeting-muted'">Mute microphone</button>
 <button style="left:120px;top:65px" onclick="endMeeting()">Hang up</button>
+<button style="left:240px;top:65px" onclick="setMeetingPip(!meetingPipEnabled)">Toggle meeting PiP</button>
 <button style="left:360px;top:65px" onclick="capture.getTracks().forEach(t=>t.stop());document.title='capture-stopped'">Stop devices</button>
 <button style="left:480px;top:65px" onclick="reportSize()">Report size</button>
 <button style="left:600px;top:65px" onclick="video.requestPictureInPicture()">Float video</button>
@@ -28,7 +29,7 @@ video.addEventListener('pause', () => {
   if (document.title === 'video-playing') document.title = 'video-paused';
 });
 setInterval(() => { context.fillStyle='#286ba0'; context.fillRect(0,0,320,180); context.fillStyle='white'; context.fillText('Aven video '+Date.now(),20,80); }, 50);
-let audio, oscillator, capture, peers = [];
+let audio, oscillator, capture, meetingWindow, meetingPipEnabled = false;
 async function captureDevices() {
   try { capture = await navigator.mediaDevices.getUserMedia({audio:true, video:true}); document.title = 'capture-ready'; }
   catch(error) { document.title = 'capture-error:'+error; }
@@ -60,24 +61,69 @@ async function openDocument() {
   } catch (error) { document.title = 'pip-error:'+error; }
 }
 async function joinMeeting() {
+  document.title = 'meeting-joining';
   try {
     navigator.mediaSession.setActionHandler('togglemicrophone', () => document.title='meeting-native-muted');
     navigator.mediaSession.setActionHandler('hangup', endMeeting);
-    video.pause(); video.removeAttribute('src'); video.load();
-    const sender = new RTCPeerConnection(), receiver = new RTCPeerConnection(); peers = [sender,receiver];
-    sender.onicecandidate = event => { if(event.candidate) receiver.addIceCandidate(event.candidate); };
-    receiver.onicecandidate = event => { if(event.candidate) sender.addIceCandidate(event.candidate); };
-    receiver.ontrack = event => { video.srcObject = event.streams[0]; video.play(); };
-    receiver.onconnectionstatechange = () => { if(receiver.connectionState==='connected') document.title='meeting-connected'; };
-    const source = stream(); source.getTracks().forEach(track => sender.addTrack(track, source));
-    await sender.setLocalDescription(await sender.createOffer());
-    await receiver.setRemoteDescription(sender.localDescription);
-    await receiver.setLocalDescription(await receiver.createAnswer());
-    await sender.setRemoteDescription(receiver.localDescription);
+    await playVideo();
+    if(document.title !== 'video-playing') return;
+    setMeetingPip(true);
+    document.title='meeting-connected';
   } catch (error) { document.title = 'pip-error:'+error; }
 }
+function setMeetingPip(enabled) {
+  meetingPipEnabled = enabled;
+  navigator.mediaSession.setActionHandler('enterpictureinpicture', enabled ? openMeetingPip : null);
+}
+async function openMeetingPip(details) {
+  try {
+    const pip = await documentPictureInPicture.requestWindow({width:420,height:480});
+    meetingWindow = pip;
+    pip.document.body.innerHTML = `<style>
+      body { margin:0; font:16px system-ui; color-scheme:light dark }
+      button { position:absolute; top:12px; width:130px; height:40px }
+      #mute, #report { left:12px } #hangup, #back { left:160px }
+      #report, #back { top:160px } p { position:absolute; top:60px; left:12px }
+      input { position:absolute; left:12px; top:110px; height:30px; font:inherit }
+      #previous, #next { top:220px } #previous { left:12px } #next { left:160px }
+      #grid { position:absolute; inset:275px 12px 12px; overflow:auto; display:grid;
+        grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+      #grid div { min-height:120px; background:#30556d; color:white; padding:12px }
+    </style><button id="mute">Microphone</button><button id="hangup">Hang up</button>
+    <p>Aven compact meeting fixture</p><input id="chat" aria-label="Meeting chat" placeholder="Chat">
+    <button id="report">Report size</button><button id="back">Return to meeting</button>
+    <button id="previous" aria-label="Previous participants">Previous</button>
+    <button id="next" aria-label="Next participants">Next</button>
+    <section id="grid" aria-label="Participant grid" tabindex="0"></section>`;
+    let participantPage = 0;
+    const showParticipants = () => {
+      pip.document.getElementById('previous').disabled = participantPage === 0;
+      pip.document.getElementById('next').disabled = participantPage === 2;
+      pip.document.getElementById('grid').innerHTML = Array.from({length:6}, (_, index) =>
+        `<div>Participant ${participantPage * 6 + index + 1}</div>`).join('');
+    };
+    pip.document.getElementById('previous').onclick = () => {
+      participantPage = Math.max(0, participantPage - 1); showParticipants();
+      document.title = 'meeting-grid:'+participantPage;
+    };
+    pip.document.getElementById('next').onclick = () => {
+      participantPage = Math.min(2, participantPage + 1); showParticipants();
+      document.title = 'meeting-grid:'+participantPage;
+    };
+    showParticipants();
+    pip.document.getElementById('mute').onclick = () => document.title = 'meeting-muted';
+    pip.document.getElementById('hangup').onclick = endMeeting;
+    pip.document.getElementById('chat').oninput = event => document.title = 'chat-'+event.target.value;
+    pip.document.getElementById('report').onclick = () => document.title = 'meeting-viewport:'+pip.innerWidth+':'+pip.innerHeight;
+    pip.document.getElementById('back').onclick = () => { window.focus(); pip.close(); };
+    pip.addEventListener('pagehide', () => { if(meetingWindow === pip) meetingWindow = null; });
+    document.title = details.enterPictureInPictureReason === 'contentoccluded' ? 'meeting-auto-pip' : 'meeting-manual-pip';
+  } catch(error) { document.title = 'meeting-pip-error:'+error; }
+}
 function endMeeting() {
-  peers.forEach(peer => peer.close()); video.pause();
+  video.pause();
+  setMeetingPip(false);
+  meetingWindow?.close();
   navigator.mediaSession.setActionHandler('togglemicrophone', null);
   navigator.mediaSession.setActionHandler('hangup', null);
   document.title = 'meeting-ended';

@@ -11,15 +11,21 @@ public enum ExtensionPage: String {
 }
 
 extension AvenStore {
-    public func makeDefaultBrowser() {
+    public func makeDefaultBrowser() { makeDefaultBrowser(completion: nil) }
+    public func makeDefaultBrowser(completion: (@MainActor @Sendable (Bool) -> Void)?) {
         NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpenURLsWithScheme: "https") {
             [weak self] failure in
             if let failure {
-                Task { @MainActor in self?.error = failure.localizedDescription }
+                Task { @MainActor in
+                    self?.error = failure.localizedDescription; completion?(false)
+                }
             } else {
                 NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpenURLsWithScheme: "http") {
                     [weak self] failure in
-                    if let failure { Task { @MainActor in self?.error = failure.localizedDescription } }
+                    Task { @MainActor in
+                        if let failure { self?.error = failure.localizedDescription }
+                        completion?(failure == nil)
+                    }
                 }
             }
         }
@@ -37,9 +43,11 @@ extension AvenStore {
         }
     }
     public func profilePreferences(_ id: UUID) -> ProfilePreferences {
-        workspace.profiles.first { $0.id == id }?.preferences ?? ProfilePreferences()
+        guard isProfileAccessible(id) else { return ProfilePreferences() }
+        return workspace.profiles.first { $0.id == id }?.preferences ?? ProfilePreferences()
     }
     public func updateProfilePreferences(_ id: UUID, _ change: (inout ProfilePreferences) -> Void) {
+        guard isProfileAccessible(id) else { return }
         var updated = workspace
         guard updated.updateProfilePreferences(id, change) else { return }
         workspace = updated
@@ -57,6 +65,7 @@ extension AvenStore {
         editProfile(id, name: name, icon: workspace.profiles.first { $0.id == id }?.icon)
     }
     public func editProfile(_ id: UUID, name: String, icon: String?) {
+        guard isProfileAccessible(id) else { return }
         if applyWorkspace({ $0.editProfile(id, name: name, icon: icon) }) { persist() }
     }
     public func removeProfile(_ id: UUID) -> Bool {
@@ -71,8 +80,18 @@ extension AvenStore {
         guard address.hasPrefix("chrome://"), let url = URL(string: address) else { return }
         openProfileURL(url, profileID: profileID)
     }
+    public func openSiteSettings(forTab id: UUID) {
+        guard let tab = tab(id), let profile = profile(forTab: id),
+            let url = PageActionPresentation.siteSettingsURL(for: tab.url)
+        else { return }
+        librarySection = nil
+        commandBarEditsCurrentTab = false
+        commandBarPresented = false
+        openTab(url, profileID: profile == space.profileID ? nil : profile)
+        focusBrowser()
+    }
     public func clearArchivedTabs(for profileID: UUID) {
-        guard !isPrivate, workspace.profiles.contains(where: { $0.id == profileID }),
+        guard !isPrivate, isProfileAccessible(profileID), workspace.profiles.contains(where: { $0.id == profileID }),
             let archive = workspace.archivedTabs
         else { return }
         let retained = archive.filter { $0.profileID != profileID }
@@ -120,7 +139,8 @@ extension AvenStore {
     ) -> LinkPresentation? {
         let flags = modifiers.intersection(ShortcutBinding.modifierMask)
         return preferences.linkPresentation(
-            url, openerPinned: tab(id)?.pinned == true, glanceChord: flags.isSuperset(of: [.command, .option]),
+            url, openerPinned: tab(id)?.pinned == true, openerEssential: tab(id)?.isEssential == true,
+            glanceChord: flags.isSuperset(of: [.command, .option]),
             shiftOnly: flags == .shift, noModifiers: flags.isEmpty, fromContextMenu: fromContextMenu,
             opensNewPage: opensNewPage)
     }
@@ -132,7 +152,8 @@ extension AvenStore {
         selectSpace(id); librarySection = nil; commandBarEditsCurrentTab = false; navigate(url.absoluteString)
     }
     public func adoptPage(_ page: AVPage, profileID: UUID, inSpace id: UUID) -> Bool {
-        guard let tabID = UUID(uuidString: page.identifier),
+        guard !isSpaceLocked(id), isProfileAccessible(profileID), workspace.canUseProfile(profileID, inSpace: id),
+            let tabID = UUID(uuidString: page.identifier),
             applyWorkspace({
                 $0.adoptAuxiliaryTab(
                     tabID, url: page.url, title: page.title, profile: profileID, inSpace: id, isPrivate: isPrivate,
@@ -154,6 +175,7 @@ extension AvenStore {
         let candidates = workspace.archivableTabs(
             now: now, isSelected: { regularWindows?.isSelected($0) == true },
             hasProtectedMedia: { id in
+                if let profile = workspace.profile(forTab: id), !isProfileAccessible(profile) { return true }
                 let page = pages[id]
                 return page?.audible == true || page?.meeting == true || page?.pictureInPicture == true
             })

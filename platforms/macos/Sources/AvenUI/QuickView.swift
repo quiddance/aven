@@ -10,6 +10,10 @@ struct QuickViewPresentedKey: PreferenceKey {
 }
 
 struct QuickViewLayout {
+    static let animation = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.24)
+    static let originScale: CGFloat = 0.08
+    static let sourceScale: CGFloat = 0.96
+    static let sourceOpacity: CGFloat = 0.6
     let area: CGSize
     var preview: CGSize { CGSize(width: area.width * 0.75, height: area.height * 0.95) }
     var identityHeight: CGFloat { min(24, area.height - preview.height) }
@@ -25,14 +29,15 @@ struct QuickViewHost<Content: View>: View {
     var sourceID: UUID? = nil
     @ViewBuilder var content: Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pageOpacity) private var sourceOpacity
     var body: some View {
         GeometryReader { geometry in
-            let session = coordinator.quickView.flatMap { $0.sourceID == sourceID ? $0 : nil }
+            let session = coordinator.quickView(for: sourceID)
             let presented = session?.phase == .presented
             ZStack(alignment: .topLeading) {
                 content.frame(width: geometry.size.width, height: geometry.size.height)
-                    .scaleEffect(presented && !reduceMotion ? 0.96 : 1)
-                    .environment(\.pageOpacity, presented ? 0.6 : 1)
+                    .scaleEffect(presented && !reduceMotion ? QuickViewLayout.sourceScale : 1)
+                    .environment(\.pageOpacity, presented ? QuickViewLayout.sourceOpacity : sourceOpacity)
                     .allowsHitTesting(session == nil).accessibilityHidden(session != nil)
                 if let session {
                     QuickViewPresentation(session: session, coordinator: coordinator).id(session.id)
@@ -69,7 +74,7 @@ private struct QuickViewPresentation: View {
                         }
                 }
                 .frame(width: size.width)
-                .scaleEffect(collapsed && !reduceMotion ? 0.08 : 1)
+                .scaleEffect(collapsed && !reduceMotion ? QuickViewLayout.originScale : 1)
                 .background {
                     Color(nsColor: .textBackgroundColor)
                         .clipShape(.rect(cornerRadius: BrowserShape.cornerRadius))
@@ -116,7 +121,7 @@ private struct QuickViewPresentation: View {
         let insecure = current && page.connectionSecurity.isInsecure(for: url)
         return HStack(spacing: 6) {
             if secure || insecure {
-                Image(systemName: secure ? "lock.fill" : "exclamationmark.shield")
+                Image(avenSymbol: secure ? "lock.fill" : "exclamationmark.shield")
                     .accessibilityLabel(secure ? "Secure connection" : "Connection not secure")
             }
             Text(verbatim: identity).lineLimit(1).truncationMode(.middle)
@@ -141,14 +146,15 @@ private struct QuickViewPresentation: View {
                     page: page, focused: !session.editingAddress && session.contentRevealed,
                     contentVisible: session.contentRevealed
                 ).id(session.id)
-                if let failure = page.failure { Text(failure).padding(14).background(.regularMaterial) }
-                if page.loading { ProgressView(value: page.loadingProgress).progressViewStyle(.linear).frame(height: 2) }
+                if let failure = page.failureNotice { Text(failure).padding(14).background(.regularMaterial) }
             } else if let error = session.error {
-                Color(nsColor: .textBackgroundColor).clipShape(RoundedRectangle(cornerRadius: BrowserShape.cornerRadius))
-                ContentUnavailableView("Couldn’t open Quick View", systemImage: "exclamationmark.triangle", description: Text(error))
+                Color(nsColor: .textBackgroundColor).clipShape(
+                    RoundedRectangle(cornerRadius: BrowserShape.cornerRadius))
+                AvenUnavailableView(
+                    "Couldn’t open Quick View", avenSymbol: "exclamationmark.triangle", description: Text(error))
             } else {
-                Color(nsColor: .textBackgroundColor).clipShape(RoundedRectangle(cornerRadius: BrowserShape.cornerRadius))
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                Color(nsColor: .textBackgroundColor).clipShape(
+                    RoundedRectangle(cornerRadius: BrowserShape.cornerRadius))
             }
             if let request = session.page?.permissionRequest, session.contentRevealed && !session.closing {
                 PermissionSiteButton(request: request)
@@ -165,9 +171,29 @@ private struct QuickViewPresentation: View {
                     }
                     .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(12)
             }
-        }.alert("Quick View", isPresented: Binding(get: { session.error != nil && session.page != nil }, set: { if !$0 { session.error = nil } })) {
+        }
+        .overlay(alignment: .topTrailing) {
+            if !session.closing, !session.editingAddress {
+                PageStatusControls(
+                    loading: session.page?.failure == nil && session.error == nil && (session.page?.loading ?? true),
+                    progress: session.page?.loadingProgress ?? 0
+                ) {
+                    if coordinator.store.spaceVPN.available {
+                        VPNButton(
+                            store: coordinator.store, vpn: coordinator.store.spaceVPN, spaceID: session.networkSpaceID)
+                    }
+                }.padding(.top, session.page?.permissionRequest == nil ? 0 : 36)
+            }
+        }
+        .alert(
+            "Quick View",
+            isPresented: Binding(
+                get: { session.error != nil && session.page != nil }, set: { if !$0 { session.error = nil } })
+        ) {
             Button("OK") { session.error = nil }
-        } message: { Text(session.error ?? "") }
+        } message: {
+            Text(session.error ?? "")
+        }
     }
     private var closeHint: String {
         if session.closeHighlighted, coordinator.store.shortcuts(for: .dismissFeature).contains(.escape) {
@@ -178,14 +204,14 @@ private struct QuickViewPresentation: View {
     private var controls: some View {
         VStack(spacing: 4) {
             Button { coordinator.close(session.id) } label: {
-                Image(systemName: "xmark").frame(width: 28, height: 28)
+                Image(avenSymbol: "xmark").frame(width: 28, height: 28)
                     .background(
                         .tint.opacity(session.closeHighlighted ? 0.35 : 0), in: RoundedRectangle(cornerRadius: 6))
             }.help(closeHint)
                 .accessibilityLabel("Close Quick View").accessibilityValue(session.closeHighlighted ? closeHint : "")
-            Button { coordinator.maximize(session) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
+            Button { coordinator.maximize(session) } label: { Image(avenSymbol: "arrow.up.left.and.arrow.down.right").frame(width: 28, height: 28) }
                 .disabled(session.page == nil).help("Maximize into a New Tab").accessibilityLabel("Maximize Quick View")
-            Button {} label: { Image(systemName: "rectangle.split.2x1").frame(width: 28, height: 28) }
+            Button {} label: { Image(avenSymbol: "rectangle.split.2x1").frame(width: 28, height: 28) }
                 .disabled(true).help("Open in Split — Coming Soon").accessibilityLabel("Open in Split (Coming Soon)")
         }.font(.system(size: 12, weight: .semibold)).buttonStyle(AvenButtonStyle(layout: .icon(28)))
             .padding(4).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))

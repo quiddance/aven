@@ -21,7 +21,7 @@ struct SearchProviderBadge: View {
         HStack(spacing: 6) {
             if let image { Image(nsImage: image).resizable().frame(width: 16, height: 16) }
             Text(provider.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+            Button(action: remove) { Image(avenSymbol: "xmark", size: 9, weight: .bold) }
                 .buttonStyle(AvenButtonStyle(layout: .icon(24))).accessibilityLabel(
                     "Stop searching with \(provider.name)"
                 )

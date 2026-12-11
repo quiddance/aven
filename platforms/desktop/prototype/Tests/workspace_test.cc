@@ -71,6 +71,856 @@ std::string Read(const std::filesystem::path& path) {
           std::istreambuf_iterator<char>()};
 }
 
+void CheckNativeProfileSearch(const std::filesystem::path& root) {
+  using Owner = std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  using Command = std::unique_ptr<void, decltype(&aven_core_command_close)>;
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  struct Row {
+    int32_t kind;
+    std::string id, title;
+    bool selected, enabled;
+  };
+  const auto path = root / "native-profile-search.json";
+  std::string error;
+  auto seed = Workspace::Open(path, error);
+  Check(seed.has_value(), "Native Search fixture must open");
+  const auto home = Find(*seed, WorkspaceRowKind::kSpace).value();
+  const auto live = Change(*seed, WorkspaceAction::kAddTab, {},
+                           "https://example.test/live", "Retained");
+  const auto home_other = Change(*seed, WorkspaceAction::kAddTab, {},
+                                 "https://example.test/other", "Other");
+  Change(*seed, WorkspaceAction::kSelectTab, live);
+  const auto work = Change(*seed, WorkspaceAction::kAddProfile, {}, "Work");
+  const auto work_space =
+      Change(*seed, WorkspaceAction::kAddSpace, work, "Work");
+  const auto unused = Change(*seed, WorkspaceAction::kAddProfile, {}, "Unused");
+  Change(*seed, WorkspaceAction::kSelectSpace, home.id);
+  seed.reset();
+  Owner owner(aven_core_workspace_open(path.string().c_str(), nullptr, nullptr),
+              aven_core_workspace_close);
+  Check(!!owner, "Native Search owner must open");
+  const auto rows = [](void* bar) {
+    std::vector<Row> result;
+    aven_core_command_visit(
+        bar, &result,
+        [](void* data, int32_t kind, const char* id, const char* title,
+           const char*, const char*, int32_t selected, int32_t enabled) {
+          static_cast<std::vector<Row>*>(data)->push_back(
+              {kind, id, title, selected != 0, enabled != 0});
+        });
+    return result;
+  };
+  const auto submit = [](void* bar, int64_t index = -1, bool split = false) {
+    int32_t kind = -1;
+    String result(split ? aven_core_command_submit_split(bar, index, 0, &kind)
+                        : aven_core_command_submit(bar, index, 0, &kind),
+                  aven_core_dispose_string);
+    return std::pair(kind, result ? std::string(result.get()) : std::string());
+  };
+  const auto project =
+      [](void* bar, const std::string& profile, const std::string& query,
+         const std::vector<std::pair<std::string, std::string>>& values,
+         int32_t state = AVEN_NATIVE_SEARCH_READY,
+         int32_t allow_suggestions = 1, uint64_t epoch = 1) {
+        std::vector<const char*> texts, urls;
+        for (const auto& [text, url] : values) {
+          texts.push_back(text.c_str());
+          urls.push_back(url.c_str());
+        }
+        return aven_core_command_set_native_search(
+            bar, profile.c_str(), query.c_str(),
+            texts.empty() ? nullptr : texts.data(),
+            urls.empty() ? nullptr : urls.data(),
+            static_cast<int32_t>(texts.size()), state, allow_suggestions,
+            epoch);
+      };
+  const auto mirror = [&](const std::string& profile, const char* keyword,
+                          int32_t suggestions) {
+    char* raw_error = nullptr;
+    const auto status = aven_core_workspace_mirror_search_preferences(
+        owner.get(), profile.c_str(), keyword, suggestions, &raw_error);
+    String failure(raw_error, aven_core_dispose_string);
+    Check((status == AVEN_WORKSPACE_OK) == !failure,
+          "Mirror refusal must report an owned error");
+    return status;
+  };
+  Command legacy(aven_core_command_open(owner.get(), 0),
+                 aven_core_command_close);
+  aven_core_command_set_query(legacy.get(), "two words");
+  Check(rows(legacy.get())[0].id.empty(),
+        "Legacy95 default search keeps an empty machine ID");
+  Check(submit(legacy.get()).second == "https://duckduckgo.com/?q=two%20words",
+        "An old95 session must retain its exact fallback-engine submission");
+  Command native(aven_core_command_open(owner.get(), 0),
+                 aven_core_command_close);
+  aven_core_command_set_query(native.get(), "two words");
+  const std::vector<std::pair<std::string, std::string>> actual{
+      {"two words", "https://native.test/?q=two%20words"}};
+  Check(project(native.get(), home.profile_id, "two words", actual),
+        "Native projection must opt in");
+  Check(submit(native.get()).first == AVEN_COMMAND_NONE,
+        "Changed projection requires fresh row publication");
+  Check(rows(native.get())[0].id == AVEN_COMMAND_NATIVE_SEARCH_ID,
+        "Opted-in default search exposes the language-independent machine ID");
+  Check(rows(native.get())[0].enabled &&
+            submit(native.get()).second == actual[0].second,
+        "Existing regular submit must consume the actual native URL");
+  Check(project(native.get(), home.profile_id, "two words", actual) &&
+            submit(native.get()).second == actual[0].second,
+        "Identical projection must preserve selection and shown revision");
+  Command direct(aven_core_command_open(owner.get(), 0),
+                 aven_core_command_close);
+  aven_core_command_set_query(direct.get(), "https://direct.test/exact");
+  Check(
+      project(direct.get(), home.profile_id, "https://direct.test/exact", {}) &&
+          rows(direct.get())[0].id.empty(),
+      "Native opt-in does not mark direct URL navigation as a default search");
+  direct.reset();
+  const auto before_invalid = Read(path);
+  const char bad_utf8[] = {char(0xff), 0};
+  const char* bad_text[] = {bad_utf8};
+  const char* one_url[] = {"https://native.test/"};
+  Check(!aven_core_command_set_native_search(
+            native.get(), home.profile_id.c_str(), "two words", bad_text,
+            one_url, 1, AVEN_NATIVE_SEARCH_READY, 1, 1),
+        "Malformed UTF-8 projection text must refuse unchanged");
+  for (const auto& values : {std::vector<std::pair<std::string, std::string>>{
+                                 {"unknown", "https://native.test/"}},
+                             {{"two words", "https://native.test/a"},
+                              {"two words", "https://native.test/b"}},
+                             {{"two words", "https://user:pass@native.test/"}},
+                             {{"two words", "file:///tmp/no"}},
+                             {{"two words", "javascript:bad"}}}) {
+    Check(!project(native.get(), home.profile_id, "two words", values),
+          "Invalid native batch must refuse unchanged");
+  }
+  Check(!project(native.get(), work, "two words", actual) &&
+            !project(native.get(), home.profile_id, "stale query", actual) &&
+            !project(native.get(), home.profile_id, "two words", actual, 7) &&
+            Read(path) == before_invalid &&
+            submit(native.get()).second == actual[0].second,
+        "Wrong profile/query/state must leave admitted projection and durable "
+        "data unchanged");
+  Check(project(native.get(), home.profile_id, "two words", {},
+                AVEN_NATIVE_SEARCH_LOADING) &&
+            !rows(native.get())[0].enabled &&
+            submit(native.get()).first == AVEN_COMMAND_NONE,
+        "Loading native search must not silently use fallback");
+  Check(project(native.get(), home.profile_id, "two words", {},
+                AVEN_NATIVE_SEARCH_UNAVAILABLE) &&
+            !rows(native.get())[0].enabled,
+        "Unavailable native search must remain disabled");
+  aven_core_command_set_query(native.get(), "new query");
+  Check(!rows(native.get())[0].enabled &&
+            submit(native.get()).first == AVEN_COMMAND_NONE,
+        "Editing must clear stale projection while keeping native opt-in");
+  Check(project(native.get(), home.profile_id, "new query",
+                {{"new query", "https://native.test/new"}}),
+        "Current query must receive a fresh native destination");
+
+  Child child(aven_core_regular_window_open(owner.get(), nullptr),
+              aven_core_regular_window_close);
+  Check(!!child, "Profile-bound Search needs an actual child");
+  Check(aven_core_workspace_set_website_profile(owner.get(), "duckduckgo.com",
+                                                work.c_str(),
+                                                nullptr) == AVEN_WORKSPACE_OK,
+        "Fallback-domain profile rule must save");
+  for (const bool split : {false, true}) {
+    Command bar(split ? aven_core_command_open_split(owner.get())
+                      : aven_core_regular_window_command_open(child.get(), 0),
+                aven_core_command_close);
+    aven_core_command_set_query(bar.get(), "bound query");
+    Check(!rows(bar.get())[0].enabled,
+          "Existing child/split fallback-domain rule must refuse");
+    Check(project(bar.get(), home.profile_id, "bound query",
+                  {{"bound query", "https://allowed-native.test/query"}}) &&
+              rows(bar.get())[0].enabled,
+          "Native URL admission must not inherit fallback-domain refusal");
+    if (!split) {
+      Check(submit(bar.get()).second == "https://allowed-native.test/query",
+            "Child must submit actual allowed URL");
+    } else {
+      const auto saved = Read(path);
+      const auto backup = root / "native-search-backup.json";
+      std::filesystem::rename(path, backup);
+      std::filesystem::create_directory(path);
+      Check(submit(bar.get(), -1, true).first == AVEN_SPLIT_COMMAND_NONE &&
+                Read(backup) == saved,
+            "Native split save refusal must preserve durable state");
+      std::filesystem::remove(path);
+      std::filesystem::rename(backup, path);
+      rows(bar.get());
+      const auto committed = submit(bar.get(), -1, true);
+      Check(committed.first == AVEN_SPLIT_COMMAND_COMMITTED &&
+                !committed.second.empty(),
+            "Existing split transaction must retry and commit the actual "
+            "native URL");
+      int32_t status = -1;
+      String closed(aven_core_workspace_apply(
+                        owner.get(), AVEN_WORKSPACE_CLOSE_TAB,
+                        committed.second.c_str(), "", "", &status, nullptr),
+                    aven_core_dispose_string);
+      String selected(
+          aven_core_workspace_apply(owner.get(), AVEN_WORKSPACE_SELECT_TAB,
+                                    live.c_str(), "", "", &status, nullptr),
+          aven_core_dispose_string);
+      Check(status == AVEN_WORKSPACE_OK,
+            "Split fixture must retain its original live anchor");
+    }
+  }
+  Check(aven_core_workspace_set_website_profile(owner.get(), "duckduckgo.com",
+                                                nullptr,
+                                                nullptr) == AVEN_WORKSPACE_OK &&
+            aven_core_workspace_set_website_profile(
+                owner.get(), "denied-native.test", work.c_str(), nullptr) ==
+                AVEN_WORKSPACE_OK,
+        "Reverse-domain rules must save");
+  for (int mode = 0; mode < 3; ++mode) {
+    Command bar(mode == 0 ? aven_core_command_open(owner.get(), 0)
+                : mode == 1
+                    ? aven_core_regular_window_command_open(child.get(), 0)
+                    : aven_core_command_open_split(owner.get()),
+                aven_core_command_close);
+    aven_core_command_set_query(bar.get(), "reverse query");
+    Check(rows(bar.get())[0].enabled,
+          "Unbound fallback URL should initially be available");
+    Check(project(bar.get(), home.profile_id, "reverse query",
+                  {{"reverse query", "https://denied-native.test/query"}}),
+          "Syntactically valid native URL belongs in projection even if owner "
+          "policy denies it");
+    const auto visible = rows(bar.get());
+    Check(
+        visible[0].enabled == (mode == 0),
+        "Existing primary versus child/split profile policy must be preserved");
+    if (mode != 0)
+      Check(submit(bar.get(), -1, mode == 2).first == 0,
+            "Denied actual native URL must never submit");
+  }
+
+  struct Request {
+    std::string token, profile, query;
+  };
+  const auto begin = [](void* bar) {
+    char* raw_profile = nullptr;
+    char* raw_query = nullptr;
+    String token(
+        aven_core_command_begin_suggestions(bar, &raw_profile, &raw_query),
+        aven_core_dispose_string);
+    String profile(raw_profile, aven_core_dispose_string),
+        query(raw_query, aven_core_dispose_string);
+    return Request{token ? token.get() : "", profile ? profile.get() : "",
+                   query ? query.get() : ""};
+  };
+  const auto finish = [](void* bar, const Request& request,
+                         const char* endpoint, std::string_view body) {
+    return aven_core_command_finish_suggestions(
+        bar, request.token.c_str(), request.profile.c_str(), endpoint,
+        reinterpret_cast<const uint8_t*>(body.data()), body.size(), 1);
+  };
+  Command suggestion(aven_core_command_open(owner.get(), 0),
+                     aven_core_command_close);
+  aven_core_command_set_query(suggestion.get(), "native query");
+  Check(project(suggestion.get(), home.profile_id, "native query",
+                {{"native query", "https://native.test/base"}}),
+        "Suggestion session must opt into native URL consumption");
+  auto request = begin(suggestion.get());
+  Check(request.profile == home.profile_id && request.query == "native query" &&
+            !request.token.empty(),
+        "Suggestion request must own exact profile/query/token");
+  auto wrong = request;
+  wrong.profile = work;
+  constexpr auto* response =
+      "[\"native query\",[\"different text\",\"different text\",\"another "
+      "text\"]]";
+  Check(!project(suggestion.get(), home.profile_id, "native query",
+                 {{"unknown", "https://native.test/base"}},
+                 AVEN_NATIVE_SEARCH_READY, 1, 2),
+        "Refused new epoch must not retire a still-current lookup");
+  Check(
+      !finish(suggestion.get(), wrong, "https://suggest.test/", response) &&
+          !finish(suggestion.get(), request, "http://suggest.test/",
+                  response) &&
+          finish(suggestion.get(), request, "https://suggest.test/",
+                 response) &&
+          !finish(suggestion.get(), request, "https://suggest.test/", response),
+      "Only one matching HTTPS suggestion completion may publish");
+  const auto pending_rows = rows(suggestion.get());
+  Check(pending_rows.size() == 3 &&
+            pending_rows[1].kind == AVEN_COMMAND_SUGGESTION &&
+            !pending_rows[1].enabled,
+        "Core must parse/deduplicate suggestion text without using fallback "
+        "destinations");
+  Check(!project(suggestion.get(), home.profile_id, "native query",
+                 {{"native query", "https://native.test/base"}}),
+        "Ready batch must include actual Core suggestion texts");
+  const std::vector<std::pair<std::string, std::string>> suggestions{
+      {"native query", "https://native.test/base"},
+      {"different text", "https://custom.test/different"},
+      {"another text", "https://custom.test/another"}};
+  Check(
+      project(suggestion.get(), home.profile_id, "native query", suggestions) &&
+          rows(suggestion.get())[1].enabled &&
+          submit(suggestion.get(), 1).second == "https://custom.test/different",
+      "Selected suggestion must consume its own native URL, not the field "
+      "query's URL");
+  request = begin(suggestion.get());
+  Check(
+      project(suggestion.get(), home.profile_id, "native query",
+              {{"native query", "https://native.test/base"}},
+              AVEN_NATIVE_SEARCH_READY, 1, 2) &&
+          !finish(suggestion.get(), request, "https://suggest.test/", response),
+      "Different engine endpoint epoch must retire a pending lookup even with "
+      "unchanged URL/Boolean");
+  request = begin(suggestion.get());
+  Check(finish(suggestion.get(), request, "https://new-suggest.test/",
+               response) &&
+            project(suggestion.get(), home.profile_id, "native query",
+                    {{"native query", "https://native.test/base"}},
+                    AVEN_NATIVE_SEARCH_READY, 1, 3) &&
+            rows(suggestion.get()).size() == 1,
+        "A new engine epoch must discard finished suggestions from the old "
+        "endpoint");
+  Check(!project(suggestion.get(), home.profile_id, "native query",
+                 {{"native query", "https://native.test/base"}},
+                 AVEN_NATIVE_SEARCH_READY, 1, 2),
+        "Late lower engine epoch must refuse");
+  request = begin(suggestion.get());
+  aven_core_command_set_query(suggestion.get(), "changed query");
+  aven_core_command_set_query(suggestion.get(), "native query");
+  Check(!finish(suggestion.get(), request, "https://suggest.test/", response),
+        "Query ABA must reject old suggestions");
+  Check(project(suggestion.get(), home.profile_id, "native query",
+                {{"native query", "https://native.test/base"}},
+                AVEN_NATIVE_SEARCH_READY, 1, 3),
+        "New query needs a new native destination");
+  request = begin(suggestion.get());
+  Check(
+      mirror(home.profile_id, "custom.engine", 0) == AVEN_WORKSPACE_OK &&
+          !finish(suggestion.get(), request, "https://suggest.test/", response),
+      "Changed shared profile revision must reject its old suggestion request");
+  Check(project(suggestion.get(), home.profile_id, "native query",
+                {{"native query", "https://native.test/base"}},
+                AVEN_NATIVE_SEARCH_READY, 0, 4) &&
+            begin(suggestion.get()).token.empty(),
+        "Actual native opt-out must prevent requests");
+  const auto before_mirror_failure = Read(path);
+  const auto backup = root / "native-mirror-backup.json";
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  Check(project(suggestion.get(), home.profile_id, "native query",
+                {{"native query", "https://native.test/base"}},
+                AVEN_NATIVE_SEARCH_READY, 1, 5) &&
+            mirror(home.profile_id, "bing.com", 1) != AVEN_WORKSPACE_OK &&
+            Read(backup) == before_mirror_failure,
+        "Failed mirror save must preserve Workspace without claiming native "
+        "rollback");
+  request = begin(suggestion.get());
+  Check(!request.token.empty() && finish(suggestion.get(), request,
+                                         "https://suggest.test/", response),
+        "Actual native enable must supply suggestions even while saved mirror "
+        "remains false");
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+  Check(mirror(home.profile_id, "bing.com", 1) == AVEN_WORKSPACE_OK,
+        "Fresh effective readback must be retryable after mirror save refusal");
+  Check(project(suggestion.get(), home.profile_id, "native query", {},
+                AVEN_NATIVE_SEARCH_UNAVAILABLE, 0, 6) &&
+            begin(suggestion.get()).token.empty(),
+        "Native off must override a stale true Workspace mirror");
+  auto no_change = Read(path);
+  Check(
+      mirror("00000000-0000-0000-0000-000000000000", "google.com", 1) ==
+              AVEN_WORKSPACE_INVALID &&
+          mirror(home.profile_id, "google.com", 2) == AVEN_WORKSPACE_INVALID &&
+          Read(path) == no_change,
+      "Invalid mirror profile/Boolean must not mutate saved state");
+
+  Command unicode_bar(aven_core_command_open(owner.get(), 0),
+                      aven_core_command_close);
+  const std::string unicode_query = "caf\xC3\xA9 query";
+  aven_core_command_set_query(unicode_bar.get(), unicode_query.c_str());
+  Check(
+      project(unicode_bar.get(), home.profile_id, unicode_query,
+              {{unicode_query, "https://native.test/?q=caf%C3%A9%20query"}}) &&
+          rows(unicode_bar.get())[0].enabled &&
+          submit(unicode_bar.get()).second ==
+              "https://native.test/?q=caf%C3%A9%20query",
+      "Projection must preserve valid UTF-8 query identity");
+  char* alias = nullptr;
+  String refused_alias(
+      aven_core_command_begin_suggestions(unicode_bar.get(), &alias, &alias),
+      aven_core_dispose_string);
+  Check(!refused_alias && alias == nullptr,
+        "Suggestion string outputs must not alias");
+  unicode_bar.reset();
+  Command context_bar(aven_core_command_open(owner.get(), 0),
+                      aven_core_command_close);
+  aven_core_command_set_query(context_bar.get(), "context query");
+  Check(project(context_bar.get(), home.profile_id, "context query",
+                {{"context query", "https://native.test/context"}}),
+        "Current context allowance must be admitted");
+  int32_t action_status = -1;
+  String switched(aven_core_workspace_apply(
+                      owner.get(), AVEN_WORKSPACE_SELECT_TAB,
+                      home_other.c_str(), "", "", &action_status, nullptr),
+                  aven_core_dispose_string);
+  Check(action_status == AVEN_WORKSPACE_OK &&
+            begin(context_bar.get()).token.empty(),
+        "Same-profile context change must block requests until a fresh exact "
+        "projection");
+  Check(project(context_bar.get(), home.profile_id, "context query",
+                {{"context query", "https://native.test/context"}}) &&
+            !begin(context_bar.get()).token.empty(),
+        "Fresh context readback restores allowance");
+  switched.reset(
+      aven_core_workspace_apply(owner.get(), AVEN_WORKSPACE_SELECT_TAB,
+                                live.c_str(), "", "", &action_status, nullptr));
+  using Private = std::unique_ptr<AvenCorePrivateWindow,
+                                  decltype(&aven_core_private_window_close)>;
+  Private privacy(
+      aven_core_private_window_open(owner.get(), child.get(), nullptr, nullptr),
+      aven_core_private_window_close);
+  std::string private_profile;
+  aven_core_private_window_visit(
+      privacy.get(), &private_profile,
+      [](void* context, int32_t kind, const char*, const char*,
+         const char* profile, const char*, const char*, const char*,
+         uint32_t flags) {
+        if (kind == AVEN_WORKSPACE_SPACE && (flags & AVEN_WORKSPACE_SELECTED))
+          *static_cast<std::string*>(context) = profile;
+      });
+  Command private_bar(aven_core_private_window_command_open(privacy.get(), 0),
+                      aven_core_command_close);
+  aven_core_command_set_query(private_bar.get(), "private query");
+  Check(!private_profile.empty() &&
+            project(private_bar.get(), private_profile, "private query",
+                    {{"private query", "https://private-native.test/query"}}) &&
+            begin(private_bar.get()).token.empty(),
+        "Private opt-out must override any native allowance");
+  Check(rows(private_bar.get())[0].enabled &&
+            submit(private_bar.get()).second ==
+                "https://private-native.test/query",
+        "Private search consumes only its exact enrolled native projection");
+  private_bar.reset();
+  privacy.reset();
+  context_bar.reset();
+  Command history_bar(aven_core_command_open(owner.get(), 0),
+                      aven_core_command_close);
+  aven_core_command_set_query(history_bar.get(), "history query");
+  const std::vector<std::pair<std::string, std::string>> history_projection{
+      {"history query", "https://native.test/history"}};
+  Check(project(history_bar.get(), home.profile_id, "history query",
+                history_projection),
+        "History command projection must admit");
+  char* history_profile_raw = nullptr;
+  char* history_query_raw = nullptr;
+  String history_token(
+      aven_core_command_begin_history(history_bar.get(), &history_profile_raw,
+                                      &history_query_raw),
+      aven_core_dispose_string);
+  String history_profile(history_profile_raw, aven_core_dispose_string),
+      history_query(history_query_raw, aven_core_dispose_string);
+  const char* history_urls[] = {"https://history.test/exact"};
+  const char* history_titles[] = {"History query"};
+  const double visits[] = {100};
+  Check(history_token &&
+            aven_core_command_finish_history(
+                history_bar.get(), history_token.get(), history_profile.get(),
+                history_urls, history_titles, visits, 1),
+        "History response must enter existing Core policy");
+  Check(rows(history_bar.get()).size() == 2,
+        "History row must remain alongside native search");
+  aven_core_command_move_selection(history_bar.get(), 1);
+  Check(
+      project(history_bar.get(), home.profile_id, "history query",
+              history_projection) &&
+          submit(history_bar.get()).second == history_urls[0],
+      "Unchanged projection must retain history selection and shown snapshot");
+  history_bar.reset();
+  int32_t provider_status = -1;
+  String custom_provider(
+      aven_core_workspace_add_search_provider(
+          owner.get(), home.profile_id.c_str(), "Docs",
+          "https://provider.test/?q=%s", &provider_status, nullptr),
+      aven_core_dispose_string);
+  Command provider_bar(aven_core_command_open(owner.get(), 0),
+                       aven_core_command_close);
+  aven_core_command_set_query(provider_bar.get(), "Docs");
+  Check(custom_provider && project(provider_bar.get(), home.profile_id, "Docs",
+                                   {{"Docs", "https://native.test/docs"}}),
+        "Native default projection must coexist with actual custom providers");
+  Check(rows(provider_bar.get())[0].kind == AVEN_COMMAND_PROVIDER &&
+            rows(provider_bar.get())[0].id != AVEN_COMMAND_NATIVE_SEARCH_ID,
+        "Custom provider rows retain their UUID identity");
+  String provider_entered(
+      aven_core_command_submit(provider_bar.get(), 0, 1, &provider_status),
+      aven_core_dispose_string);
+  Check(provider_status == AVEN_COMMAND_USE_PROVIDER && provider_entered,
+        "Provider entry keeps its legacy semantics");
+  aven_core_command_set_query(provider_bar.get(), "two words");
+  Check(project(provider_bar.get(), home.profile_id, "two words", {}) &&
+            begin(provider_bar.get()).token.empty(),
+        "Provider mode consumes no default-engine projections or suggestion "
+        "requests");
+  Check(rows(provider_bar.get())[0].id.empty(),
+        "Custom provider navigation never claims native-default identity");
+  Check(submit(provider_bar.get()).second ==
+            "https://provider.test/?q=two%20words",
+        "Core preserves custom provider query encoding");
+  provider_bar.reset();
+  int32_t status = -1;
+  Check(aven_core_regular_window_select(
+            child.get(), AVEN_WORKSPACE_SELECT_SPACE, work_space.c_str(),
+            nullptr) == AVEN_WORKSPACE_OK,
+        "Management setup must use the child's actual current selection");
+  const auto before_management = Read(path);
+  String refused_management(aven_core_workspace_open_profile_search_settings(
+                                owner.get(), child.get(), home.id.c_str(),
+                                nullptr, unused.c_str(), &status, nullptr),
+                            aven_core_dispose_string);
+  Check(!refused_management && status == AVEN_WORKSPACE_INVALID &&
+            Read(path) == before_management,
+        "Management must refuse stale owner selection without changing durable "
+        "state");
+  const auto management_backup = root / "native-management-backup.json";
+  std::filesystem::rename(path, management_backup);
+  std::filesystem::create_directory(path);
+  refused_management.reset(aven_core_workspace_open_profile_search_settings(
+      owner.get(), child.get(), work_space.c_str(), nullptr, unused.c_str(),
+      &status, nullptr));
+  Check(!refused_management && status != AVEN_WORKSPACE_OK &&
+            Read(management_backup) == before_management,
+        "Management save refusal must preserve both old state and selection");
+  std::filesystem::remove(path);
+  std::filesystem::rename(management_backup, path);
+  String managed(aven_core_workspace_open_profile_search_settings(
+                     owner.get(), child.get(), work_space.c_str(), nullptr,
+                     unused.c_str(), &status, nullptr),
+                 aven_core_dispose_string);
+  Check(managed && status == AVEN_WORKSPACE_OK,
+        "Fixed management action must save in the child-selected profile");
+  std::string managed_space;
+  aven_core_regular_window_visit(
+      child.get(), &managed_space,
+      [](void* context, int32_t kind, const char* id, const char*, const char*,
+         const char*, const char*, const char*, uint32_t flags) {
+        if (kind == AVEN_WORKSPACE_SPACE && (flags & AVEN_WORKSPACE_SELECTED))
+          *static_cast<std::string*>(context) = id;
+      });
+  Check(aven_core_regular_window_apply(
+            child.get(), AVEN_WORKSPACE_ADD_TAB, managed_space.c_str(),
+            "chrome://settings/searchEngines", "", unused.c_str(), &status,
+            nullptr) == nullptr &&
+            status == AVEN_WORKSPACE_UNSUPPORTED,
+        "Management action must not widen general internal URL admission");
+  legacy.reset();
+  native.reset();
+  suggestion.reset();
+  child.reset();
+  owner.reset();
+  auto restored = Workspace::Open(path, error);
+  Check(
+      restored && Find(*restored, WorkspaceRowKind::kSpace)->id == home.id &&
+          Find(*restored, WorkspaceRowKind::kTab, managed.get())->profile_id ==
+              unused,
+      "Management must persist its exact profile while primary selection is "
+      "preserved");
+}
+
+void CheckSearchProviderSettings(const std::filesystem::path& root) {
+  using Owner = std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using Private = std::unique_ptr<AvenCorePrivateWindow,
+                                  decltype(&aven_core_private_window_close)>;
+  using Command = std::unique_ptr<void, decltype(&aven_core_command_close)>;
+  using Providers = std::vector<std::array<std::string, 3>>;
+  constexpr auto* absent = "00000000-0000-0000-0000-000000000000";
+  constexpr auto* name = "Caf\xC3\xA9 Docs";
+  const auto path = root / "search-provider-settings.json";
+  std::string error;
+  auto seed = Workspace::Open(path, error);
+  Check(seed.has_value(), "Search provider Workspace must open");
+  const auto home = Find(*seed, WorkspaceRowKind::kSpace).value();
+  Change(*seed, WorkspaceAction::kAddTab, {}, "https://example.com/live",
+         "Retained page");
+  const auto work = Change(*seed, WorkspaceAction::kAddProfile, {}, "Work");
+  const auto work_space =
+      Change(*seed, WorkspaceAction::kAddSpace, work, "Work");
+  Change(*seed, WorkspaceAction::kSelectSpace, home.id);
+  seed.reset();
+  const auto encoded = path.u8string();
+  const auto open = [&] {
+    return Owner(
+        aven_core_workspace_open(reinterpret_cast<const char*>(encoded.c_str()),
+                                 nullptr, nullptr),
+        aven_core_workspace_close);
+  };
+  auto owner = open();
+  Child child(aven_core_regular_window_open(owner.get(), nullptr),
+              aven_core_regular_window_close);
+  Check(owner && child &&
+            aven_core_regular_window_select(
+                child.get(), AVEN_WORKSPACE_SELECT_SPACE, work_space.c_str(),
+                nullptr) == AVEN_WORKSPACE_OK,
+        "Child must independently select the Work profile");
+  Private old_private(
+      aven_core_private_window_open(owner.get(), child.get(), nullptr, nullptr),
+      aven_core_private_window_close);
+  Check(static_cast<bool>(old_private), "Private source snapshot must open");
+  const auto rows = [&](const char* profile) {
+    Providers result;
+    const auto status = aven_core_workspace_visit_search_providers(
+        owner.get(), profile, &result,
+        [](void* context, const char* id, const char* name, const char* url) {
+          static_cast<Providers*>(context)->push_back({id, name, url});
+        });
+    return std::pair(status, result);
+  };
+  const auto validate = [&](const char* profile, const char* title,
+                            const char* url) {
+    std::array<int32_t, 3> result{AVEN_WORKSPACE_INVALID, -1, -1};
+    result[0] = aven_core_workspace_validate_search_provider(
+        owner.get(), profile, title, url, &result[1], &result[2]);
+    return result;
+  };
+  const auto add = [&](const char* profile, const char* title,
+                       const char* url) {
+    int32_t status = -1;
+    char* raw_error = nullptr;
+    const String id(aven_core_workspace_add_search_provider(
+                        owner.get(), profile, title, url, &status, &raw_error),
+                    aven_core_dispose_string);
+    const String message(raw_error, aven_core_dispose_string);
+    Check((status == AVEN_WORKSPACE_OK) == (id && !message),
+          "Add returns an owned UUID only after a successful save");
+    return std::pair(status, id ? std::string(id.get()) : std::string());
+  };
+  const auto remove = [&](const char* profile, const char* id) {
+    char* raw_error = nullptr;
+    const auto status = aven_core_workspace_remove_search_provider(
+        owner.get(), profile, id, &raw_error);
+    const String message(raw_error, aven_core_dispose_string);
+    Check((status == AVEN_WORKSPACE_OK) == !message,
+          "Remove returns a status with an owned error on refusal");
+    return status;
+  };
+  const auto browser_rows = [&] {
+    std::vector<std::array<std::string, 8>> result;
+    aven_core_workspace_visit(
+        owner.get(), &result,
+        [](void* context, int32_t kind, const char* id, const char* container,
+           const char* profile, const char* title, const char* url,
+           const char* icon, uint32_t flags) {
+          static_cast<decltype(result)*>(context)->push_back(
+              {std::to_string(kind), id, container, profile, title, url, icon,
+               std::to_string(flags)});
+        });
+    return result;
+  };
+  const auto selected = browser_rows();
+  const auto initial = Read(path);
+  Check(rows(work.c_str()) == std::pair(AVEN_WORKSPACE_OK, Providers{}) &&
+            rows(absent).first == AVEN_WORKSPACE_INVALID &&
+            rows(nullptr).first == AVEN_WORKSPACE_INVALID &&
+            aven_core_workspace_visit_search_providers(
+                owner.get(), work.c_str(), nullptr, nullptr) ==
+                AVEN_WORKSPACE_INVALID,
+        "An empty provider list must differ from an invalid snapshot");
+  Check(validate(work.c_str(), "", "") ==
+                std::array<int32_t, 3>{AVEN_WORKSPACE_OK, 0, 0} &&
+            validate(work.c_str(), name, "https://example.org/?q=%s") ==
+                std::array<int32_t, 3>{AVEN_WORKSPACE_OK, 1, 0} &&
+            validate(absent, name, "https://example.org/?q=%s") ==
+                std::array<int32_t, 3>{AVEN_WORKSPACE_INVALID, -1, -1} &&
+            Read(path) == initial,
+        "Live draft validation must not save and must qualify the profile");
+  int32_t aliased = 17;
+  Check(aven_core_workspace_validate_search_provider(
+            owner.get(), work.c_str(), name, "https://example.org/?q=%s",
+            &aliased, &aliased) == AVEN_WORKSPACE_INVALID &&
+            aliased == 17,
+        "Aliased output pointers must be rejected without writes");
+  for (const auto* url :
+       {"", "file:///tmp/{query}", "javascript:alert('{query}')",
+        "https://example.org/", "https://{query}.example.org/",
+        "https://user:pass@example.org/?q={query}", "\xFF"}) {
+    Check(add(work.c_str(), name, url).first == AVEN_WORKSPACE_INVALID,
+          "Unsafe or malformed query templates must not save");
+  }
+  Check(add(work.c_str(), "  ", "https://example.org/?q=%s").first ==
+                AVEN_WORKSPACE_INVALID &&
+            add(work.c_str(), "\xFF", "https://example.org/?q=%s").first ==
+                AVEN_WORKSPACE_INVALID &&
+            add(absent, name, "https://example.org/?q=%s").first ==
+                AVEN_WORKSPACE_INVALID &&
+            Read(path) == initial,
+        "Invalid names, UTF-8 and stale profile UUIDs must not mutate");
+  const auto [status, id] =
+      add(work.c_str(), "  Caf\xC3\xA9 Docs  ",
+          "  https://example.org/docs?q=%s&source=aven  ");
+  const Providers saved{
+      {id, name, "https://example.org/docs?q={query}&source=aven"}};
+  Check(status == AVEN_WORKSPACE_OK && id.size() == 36 &&
+            rows(work.c_str()).second == saved &&
+            rows(home.profile_id.c_str()).second.empty(),
+        "Add must return its saved UUID and canonical template in one profile");
+  const auto after_add = Read(path);
+  Check(
+      validate(work.c_str(), " CAFE DOCS ", "invalid") ==
+              std::array<int32_t, 3>{AVEN_WORKSPACE_OK, 0, 1} &&
+          add(work.c_str(), "CAFE DOCS", "https://elsewhere.org/?q=%s").first ==
+              AVEN_WORKSPACE_INVALID &&
+          remove(home.profile_id.c_str(), id.c_str()) ==
+              AVEN_WORKSPACE_INVALID &&
+          remove(work.c_str(), absent) == AVEN_WORKSPACE_INVALID &&
+          remove(work.c_str(), "not-a-uuid") == AVEN_WORKSPACE_INVALID &&
+          Read(path) == after_add,
+      "Duplicate precedence and stale/mismatched IDs must preserve saved "
+      "bytes");
+  const auto personal =
+      add(home.profile_id.c_str(), name, "https://personal.example/?q=%s");
+  Check(personal.first == AVEN_WORKSPACE_OK && personal.second != id &&
+            rows(work.c_str()).second == saved,
+        "The same provider name is independent in another profile");
+  struct Reentry {
+    AvenCoreWorkspaceHandle owner;
+    const char* profile;
+    size_t count = 0;
+  } reentry{owner.get(), work.c_str()};
+  Check(aven_core_workspace_visit_search_providers(
+            owner.get(), work.c_str(), &reentry,
+            [](void* context, const char* id, const char*, const char*) {
+              auto& state = *static_cast<Reentry*>(context);
+              ++state.count;
+              Check(aven_core_workspace_remove_search_provider(
+                        state.owner, state.profile, id, nullptr) ==
+                            AVEN_WORKSPACE_INVALID &&
+                        aven_core_workspace_visit_search_providers(
+                            state.owner, state.profile, nullptr,
+                            [](void*, const char*, const char*, const char*) {
+                              Check(false,
+                                    "Nested provider snapshot must refuse");
+                            }) == AVEN_WORKSPACE_INVALID,
+                    "Provider visitation must reject reentrant mutation/read");
+              int32_t add_status = -1;
+              const String nested_id(
+                  aven_core_workspace_add_search_provider(
+                      state.owner, state.profile, "Nested",
+                      "https://x.org/?q=%s", &add_status, nullptr),
+                  aven_core_dispose_string);
+              Check(!nested_id && add_status == AVEN_WORKSPACE_INVALID,
+                    "Provider visitation must reject a reentrant add");
+              int32_t can_add = 8, duplicate = 9;
+              Check(
+                  aven_core_workspace_validate_search_provider(
+                      state.owner, state.profile, "New", "https://x.org/?q=%s",
+                      &can_add, &duplicate) == AVEN_WORKSPACE_INVALID &&
+                      can_add == 8 && duplicate == 9,
+                  "Refused nested validation must leave outputs untouched");
+            }) == AVEN_WORKSPACE_OK &&
+            reentry.count == 1,
+        "Provider snapshots must visit the unchanged ordered list");
+  const auto before_failure = Read(path);
+  const auto backup = root / "search-provider-settings-backup.json";
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  Check(add(work.c_str(), "Retry", "https://retry.example/?q=%s").first ==
+                AVEN_WORKSPACE_INVALID &&
+            remove(work.c_str(), id.c_str()) == AVEN_WORKSPACE_INVALID &&
+            rows(work.c_str()).second == saved &&
+            Read(backup) == before_failure,
+        "Failed add/removal must not publish changes or replace saved data");
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+  const auto retry = add(work.c_str(), "Retry", "https://retry.example/?q=%s");
+  Check(retry.first == AVEN_WORKSPACE_OK &&
+            rows(work.c_str()).second.size() == 2 &&
+            rows(work.c_str()).second.back()[0] == retry.second &&
+            remove(work.c_str(), retry.second.c_str()) == AVEN_WORKSPACE_OK &&
+            remove(work.c_str(), retry.second.c_str()) ==
+                AVEN_WORKSPACE_INVALID &&
+            rows(work.c_str()).second == saved,
+        "A later retry must save once, retain order and reject a retired UUID");
+  const auto provider_titles = [](AvenCoreCommandBarHandle command) {
+    std::vector<std::string> result;
+    aven_core_command_set_query(command, "docs");
+    aven_core_command_visit(
+        command, &result,
+        [](void* context, int32_t kind, const char*, const char* title,
+           const char*, const char*, int32_t, int32_t) {
+          if (kind == AVEN_COMMAND_PROVIDER)
+            static_cast<std::vector<std::string>*>(context)->push_back(title);
+        });
+    return result;
+  };
+  Command old_command(
+      aven_core_private_window_command_open(old_private.get(), 0),
+      aven_core_command_close);
+  Command child_command(aven_core_regular_window_command_open(child.get(), 0),
+                        aven_core_command_close);
+  Check(old_command && child_command &&
+            provider_titles(old_command.get()).empty() &&
+            provider_titles(child_command.get()) ==
+                std::vector<std::string>{name},
+        "Regular child reads current profile providers; private keeps its "
+        "snapshot");
+  int32_t kind = -1;
+  String activate(aven_core_command_submit(child_command.get(), 0, 1, &kind),
+                  aven_core_dispose_string);
+  Check(kind == AVEN_COMMAND_USE_PROVIDER && activate &&
+            std::string_view(activate.get()) == name,
+        "The child command must activate the actual added provider");
+  aven_core_command_set_query(child_command.get(), "caf\xC3\xA9 & tabs");
+  aven_core_command_visit(child_command.get(), nullptr,
+                          [](void*, int32_t, const char*, const char*,
+                             const char*, const char*, int32_t, int32_t) {});
+  String destination(aven_core_command_submit(child_command.get(), 0, 0, &kind),
+                     aven_core_dispose_string);
+  Check(kind == AVEN_COMMAND_NAVIGATE && destination &&
+            std::string(destination.get()) ==
+                "https://example.org/docs?q=caf%C3%A9%20%26%20tabs&source=aven",
+        "The unchanged command consumer must encode the complete query");
+  old_command.reset();
+  old_private.reset();
+  Private fresh_private(
+      aven_core_private_window_open(owner.get(), child.get(), nullptr, nullptr),
+      aven_core_private_window_close);
+  Command fresh_command(
+      aven_core_private_window_command_open(fresh_private.get(), 0),
+      aven_core_command_close);
+  Check(fresh_private && fresh_command &&
+            provider_titles(fresh_command.get()) ==
+                std::vector<std::string>{name},
+        "A fresh private session inherits the saved source definitions");
+  char* child_space = nullptr;
+  char* child_tab = nullptr;
+  Check(browser_rows() == selected &&
+            aven_core_regular_window_selection(child.get(), &child_space,
+                                               &child_tab) == AVEN_WORKSPACE_OK,
+        "Provider mutations must preserve original primary rows and child "
+        "selection");
+  const String selected_space(child_space, aven_core_dispose_string);
+  const String selected_tab(child_tab, aven_core_dispose_string);
+  Check(selected_space && selected_space.get() == work_space && !selected_tab,
+        "Independent child Work selection must stay unchanged");
+  fresh_command.reset();
+  fresh_private.reset();
+  child_command.reset();
+  child.reset();
+  owner.reset();
+  owner = open();
+  Check(owner && rows(work.c_str()).second == saved &&
+            rows(home.profile_id.c_str()).second.size() == 1 &&
+            remove(work.c_str(), id.c_str()) == AVEN_WORKSPACE_OK &&
+            rows(work.c_str()).second.empty() &&
+            rows(home.profile_id.c_str()).second[0][0] == personal.second,
+        "Reopen and exact removal must preserve another profile's providers");
+}
+
 void CheckCommandProvider(const std::filesystem::path& root) {
   const auto path = root / "provider.json";
   std::ofstream(path) << R"json({
@@ -473,6 +1323,112 @@ void CheckDownloads(const std::filesystem::path& root) {
             downloads.rows(work)[0].status == "Blocked" &&
             Downloads().rows().empty(),
         "A blocked failure can be projected with no path and no persistence");
+#if defined(_WIN32)
+  Downloads network;
+  constexpr std::string_view unc = R"(\\Mac\Home\Downloads\aven-private.txt)";
+  Check(network.Update({.transfer_id = 100,
+                        .profile_id = personal,
+                        .name = "aven-private.txt",
+                        .path = unc,
+                        .received = 10,
+                        .total = 30}) &&
+            network.Update({.transfer_id = 100,
+                            .profile_id = personal,
+                            .state = AVEN_DOWNLOAD_COMPLETE,
+                            .received = 30,
+                            .total = 30}) &&
+            network.rows(personal).size() == 1 &&
+            network.rows(personal)[0].status == "Completed" &&
+            network.rows(personal)[0].progress == 1 &&
+            !network.rows(personal)[0].can_pause &&
+            !network.rows(personal)[0].can_cancel && network.rows(work).empty(),
+        "Normal UNC metadata must retain a completed profile-scoped row");
+  Check(network.Update({.transfer_id = 101,
+                        .profile_id = personal,
+                        .path = R"(\\192.0.2.1\AvenShare\caf)"
+                                "\xC3\xA9.txt",
+                        .state = AVEN_DOWNLOAD_COMPLETE}) &&
+            network.Update({.transfer_id = 102,
+                            .profile_id = personal,
+                            .path = path,
+                            .state = AVEN_DOWNLOAD_COMPLETE,
+                            .blocked = true}) &&
+            network.rows(personal)[0].blocked &&
+            network.rows(personal)[0].status == "Blocked" &&
+            !network.rows(personal)[0].can_resume_now,
+        "UNC metadata must preserve Unicode and existing blocked-local policy");
+  constexpr std::string_view joined_name =
+      "\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x92\xBB.txt";
+  const auto joined_drive =
+      std::string(R"(C:\Aven\)") + std::string(joined_name);
+  const auto joined_unc =
+      std::string(R"(\\server\share\)") + std::string(joined_name);
+  Check(network.Update({.transfer_id = 103,
+                        .profile_id = personal,
+                        .name = joined_name,
+                        .path = joined_drive,
+                        .state = AVEN_DOWNLOAD_COMPLETE}) &&
+            network.Update({.transfer_id = 104,
+                            .profile_id = personal,
+                            .name = joined_name,
+                            .path = joined_unc,
+                            .state = AVEN_DOWNLOAD_COMPLETE}) &&
+            network.rows(personal)[0].name == joined_name &&
+            network.Update({.transfer_id = 105,
+                            .profile_id = personal,
+                            .path = R"(\\server\share\)"
+                                    "\xE2\x80\x8F.txt",
+                            .state = AVEN_DOWNLOAD_COMPLETE}),
+        "Drive and UNC metadata must preserve emoji ZWJ and format characters");
+  Check(network.Update({.transfer_id = 106,
+                        .profile_id = personal,
+                        .path = "C:\\Aven\\legacy\n\xC2\x85\x7F.txt",
+                        .state = AVEN_DOWNLOAD_COMPLETE}),
+        "UNC syntax changes must preserve previously accepted drive metadata");
+  for (const std::string_view invalid : {"",
+                                         "relative",
+                                         R"(\relative)",
+                                         R"(C:relative)",
+                                         R"(\\server)",
+                                         R"(\\server\share)",
+                                         R"(\\server\\file)",
+                                         R"(\\\server\share\file)",
+                                         R"(\\server\share\\file)",
+                                         R"(\\server\share\file\)",
+                                         R"(\\server\share\.\file)",
+                                         R"(\\server\share\..\file)",
+                                         R"(\\?\UNC\server\share\file)",
+                                         R"(\\.\C:\file)",
+                                         R"(\??\C:\file)",
+                                         "//server/share/file",
+                                         R"(\\server/share/file)",
+                                         R"(\\server\share\file:stream)",
+                                         R"(\\server\share\file.)",
+                                         R"(\\server\share\file )",
+                                         R"(\\server\share\NUL.txt)",
+                                         R"(\\server\share\COM1\file)",
+                                         R"(\\server\share\LPT)"
+                                         "\xC2\xB2.txt",
+                                         R"(\\server\share\bad)"
+                                         "\n.txt",
+                                         R"(\\server\share\bad)"
+                                         "\xC2\x85.txt",
+                                         R"(\\server\share\bad)"
+                                         "\x7F.txt"}) {
+    Check(!network.Update({.transfer_id = 200,
+                           .profile_id = personal,
+                           .path = invalid,
+                           .state = AVEN_DOWNLOAD_COMPLETE}),
+          "Malformed, relative, namespace and control paths must be refused");
+  }
+  const auto nul_path = std::string(unc) + std::string("\0hidden", 7);
+  Check(!network.Update({.transfer_id = 200,
+                         .profile_id = personal,
+                         .path = nul_path,
+                         .state = AVEN_DOWNLOAD_COMPLETE}) &&
+            network.rows(personal).size() == 7,
+        "Embedded NUL must be refused without changing accepted metadata");
+#endif
 }
 
 void CheckCommandHistory(const std::filesystem::path& root) {
@@ -1132,6 +2088,300 @@ void CheckQuickViewPromotion(const std::filesystem::path& root) {
             Read(orphan_path) == orphan_source &&
             workspace->DiscardQuickView(orphan, first_page),
         "An absent compatible destination keeps the preview registered");
+}
+
+void CheckWindowQuickView(const std::filesystem::path& root) {
+  using Owner = std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  const auto path = root / "window-quick-view.json";
+  std::string error;
+  auto seed = Workspace::Open(path, error);
+  Check(seed.has_value(), "Scoped Quick View seed did not open");
+  const auto home = Find(*seed, WorkspaceRowKind::kSpace).value();
+  const auto source = Change(*seed, WorkspaceAction::kAddTab, {},
+                             "https://example.org/home", "Home");
+  const auto work_profile =
+      Change(*seed, WorkspaceAction::kAddProfile, {}, "Work");
+  const auto work_space =
+      Change(*seed, WorkspaceAction::kAddSpace, work_profile, "Work");
+  const auto work_source = Change(*seed, WorkspaceAction::kAddTab, {},
+                                  "https://example.org/work", "Work");
+  Change(*seed, WorkspaceAction::kSelectSpace, home.id);
+  seed.reset();
+  const auto open = [](const std::filesystem::path& file) {
+    const auto path = file.u8string();
+    return Owner(
+        aven_core_workspace_open(reinterpret_cast<const char*>(path.c_str()),
+                                 nullptr, nullptr),
+        aven_core_workspace_close);
+  };
+  auto owner = open(path);
+  auto foreign = open(root / "window-quick-view-foreign.json");
+  Child child(aven_core_regular_window_open(owner.get(), nullptr),
+              aven_core_regular_window_close);
+  Child sibling(aven_core_regular_window_open(owner.get(), nullptr),
+                aven_core_regular_window_close);
+  Child outsider(aven_core_regular_window_open(foreign.get(), nullptr),
+                 aven_core_regular_window_close);
+  Check(owner && foreign && child && sibling && outsider,
+        "Scoped Quick View owners did not open");
+  const auto select = [](AvenCoreRegularWindowHandle window, int32_t action,
+                         const std::string& target) {
+    Check(aven_core_regular_window_select(window, action, target.c_str(),
+                                          nullptr) == AVEN_WORKSPACE_OK,
+          "Scoped Quick View child selection failed");
+  };
+  const auto selected = [](AvenCoreRegularWindowHandle window) {
+    char* space = nullptr;
+    char* tab = nullptr;
+    Check(aven_core_regular_window_selection(window, &space, &tab) ==
+              AVEN_WORKSPACE_OK,
+          "Scoped Quick View child selection unavailable");
+    const String owned_space(space, aven_core_dispose_string);
+    const String owned_tab(tab, aven_core_dispose_string);
+    return std::pair(std::string(space ? space : ""),
+                     std::string(tab ? tab : ""));
+  };
+  const auto primary_selected = [&] {
+    std::pair<std::string, std::string> result;
+    aven_core_workspace_visit(
+        owner.get(), &result,
+        [](void* context, int32_t kind, const char* id, const char*,
+           const char*, const char*, const char*, const char*, uint32_t flags) {
+          if (!(flags & AVEN_WORKSPACE_SELECTED))
+            return;
+          auto& result =
+              *static_cast<std::pair<std::string, std::string>*>(context);
+          if (kind == AVEN_WORKSPACE_SPACE)
+            result.first = id;
+          if (kind == AVEN_WORKSPACE_TAB)
+            result.second = id;
+        });
+    return result;
+  };
+  select(child.get(), AVEN_WORKSPACE_SELECT_SPACE, work_space);
+  select(child.get(), AVEN_WORKSPACE_SELECT_TAB, work_source);
+  select(sibling.get(), AVEN_WORKSPACE_SELECT_TAB, source);
+  const auto begin = [&](AvenCoreRegularWindowHandle window,
+                         const std::string& tab, const std::string& profile,
+                         const char* page) {
+    return String(aven_core_workspace_begin_quick_view_in_window(
+                      owner.get(), window, "https://example.org/preview",
+                      tab.c_str(), profile.c_str(), AVEN_LINK_SHIFT_ONLY, page),
+                  aven_core_dispose_string);
+  };
+  const auto request = [&](AvenCoreRegularWindowHandle window, const char* id,
+                           const char* page) {
+    return String(aven_core_workspace_request_quick_view_close_in_window(
+                      owner.get(), window, id, page),
+                  aven_core_dispose_string);
+  };
+  const auto finish = [&](AvenCoreRegularWindowHandle window, const char* id,
+                          const char* page, const char* token, int32_t closed) {
+    return aven_core_workspace_finish_quick_view_close_in_window(
+        owner.get(), window, id, page, token, closed);
+  };
+  const auto discard = [&](AvenCoreRegularWindowHandle window, const char* id,
+                           const char* page) {
+    return aven_core_workspace_discard_quick_view_in_window(owner.get(), window,
+                                                            id, page);
+  };
+  const auto promote = [&](AvenCoreRegularWindowHandle window, const char* id,
+                           const char* page, int32_t expected) {
+    int32_t status = -1;
+    char* error = nullptr;
+    String tab(aven_core_workspace_promote_quick_view_in_window(
+                   owner.get(), window, id, page, work_profile.c_str(),
+                   "https://example.org/promoted", "Retained preview", &status,
+                   &error),
+               aven_core_dispose_string);
+    const String message(error, aven_core_dispose_string);
+    Check(status == expected && bool(tab) == (expected == AVEN_WORKSPACE_OK) &&
+              bool(message) == (expected != AVEN_WORKSPACE_OK),
+          "Scoped Quick View promotion returned an unexpected outcome");
+    return tab;
+  };
+  const auto close_source = [&](AvenCoreRegularWindowHandle window,
+                                const std::string& tab, int32_t expected) {
+    int32_t status = -1;
+    String token(aven_core_regular_window_begin_tab_close(
+                     window, tab.c_str(),
+                     "E0000000-0000-0000-0000-000000000099", &status, nullptr),
+                 aven_core_dispose_string);
+    Check(status == expected && bool(token) == (expected == AVEN_WORKSPACE_OK),
+          "Preview source close conflict changed");
+    return token;
+  };
+  const auto veto_source = [&](AvenCoreRegularWindowHandle window,
+                               const std::string& tab, const char* token) {
+    Check(aven_core_regular_window_finish_tab_close(
+              window, tab.c_str(), "E0000000-0000-0000-0000-000000000099",
+              token, 0, nullptr) == AVEN_WORKSPACE_OK,
+          "Source close veto did not resolve");
+  };
+  constexpr char page1[] = "E0000000-0000-0000-0000-000000000001";
+  constexpr char page2[] = "E0000000-0000-0000-0000-000000000002";
+  constexpr char page3[] = "E0000000-0000-0000-0000-000000000003";
+  constexpr char page4[] = "E0000000-0000-0000-0000-000000000004";
+  constexpr char page5[] = "E0000000-0000-0000-0000-000000000005";
+  constexpr char page6[] = "E0000000-0000-0000-0000-000000000006";
+  constexpr char page7[] = "E0000000-0000-0000-0000-000000000007";
+  const auto initial = Read(path);
+  Check(aven_core_workspace_resolve_link_presentation(
+            owner.get(), "https://example.org/preview", work_source.c_str(),
+            work_profile.c_str(),
+            AVEN_LINK_SHIFT_ONLY) == AVEN_LINK_PRESENTATION_NONE &&
+            aven_core_workspace_resolve_link_presentation_in_window(
+                owner.get(), child.get(), "https://example.org/preview",
+                work_source.c_str(), work_profile.c_str(),
+                AVEN_LINK_SHIFT_ONLY) == AVEN_LINK_PRESENTATION_QUICK_VIEW &&
+            aven_core_workspace_resolve_link_presentation_in_window(
+                owner.get(), outsider.get(), "https://example.org/preview",
+                source.c_str(), home.profile_id.c_str(),
+                AVEN_LINK_SHIFT_ONLY) == AVEN_LINK_PRESENTATION_NONE &&
+            !begin(outsider.get(), source, home.profile_id, page1) &&
+            aven_core_workspace_resolve_link_presentation_in_window(
+                owner.get(), child.get(), "https://example.org/preview",
+                work_source.c_str(), home.profile_id.c_str(),
+                AVEN_LINK_SHIFT_ONLY) ==
+                AVEN_LINK_PRESENTATION_PROFILE_MISMATCH &&
+            !begin(child.get(), work_source, home.profile_id, page2) &&
+            Read(path) == initial,
+        "Scoped resolution must use the exact child, never primary or foreign "
+        "fallback");
+  const auto primary = begin(nullptr, source, home.profile_id, page1);
+  const auto preview = begin(child.get(), work_source, work_profile, page2);
+  Check(primary && preview &&
+            !begin(child.get(), work_source, work_profile, page3) &&
+            !begin(sibling.get(), source, home.profile_id, page1) &&
+            !request(nullptr, preview.get(), page2) &&
+            !request(sibling.get(), preview.get(), page2) &&
+            !request(outsider.get(), preview.get(), page2) &&
+            Read(path) == initial,
+        "Each owner has one independent preview and globally fresh page "
+        "generations");
+  close_source(child.get(), work_source, AVEN_WORKSPACE_BUSY);
+  const auto token = request(child.get(), preview.get(), page2);
+  Check(
+      token && !request(child.get(), preview.get(), page2) &&
+          !finish(child.get(), preview.get(), page3, token.get(), 1) &&
+          !finish(child.get(), preview.get(), page2, page3, 1) &&
+          !finish(sibling.get(), preview.get(), page2, token.get(), 1) &&
+          !discard(child.get(), preview.get(), page2),
+      "Wrong owner/page/token and pending-close discard must refuse unchanged");
+  promote(child.get(), preview.get(), page2, AVEN_WORKSPACE_INVALID);
+  Check(finish(child.get(), preview.get(), page2, token.get(), 0) &&
+            !finish(child.get(), preview.get(), page2, token.get(), 1),
+        "Veto must preserve the preview and invalidate its token");
+  const auto retry = request(child.get(), preview.get(), page2);
+  Check(
+      retry && std::string_view(retry.get()) != token.get() &&
+          finish(child.get(), preview.get(), page2, retry.get(), 1) &&
+          !finish(child.get(), preview.get(), page2, retry.get(), 1) &&
+          !begin(child.get(), work_source, work_profile, page2) &&
+          discard(nullptr, primary.get(), page1),
+      "Close retires only its owner once and page generations remain retired");
+
+  select(child.get(), AVEN_WORKSPACE_SELECT_SPACE, home.id);
+  select(child.get(), AVEN_WORKSPACE_SELECT_TAB, source);
+  const auto shared_saved = Read(path);
+  const auto shared_primary = begin(nullptr, source, home.profile_id, page3);
+  const auto shared_child = begin(child.get(), source, home.profile_id, page4);
+  Check(shared_primary && shared_child,
+        "Two owners may preview the same source with distinct native pages");
+  close_source(sibling.get(), source, AVEN_WORKSPACE_BUSY);
+  Check(discard(nullptr, shared_primary.get(), page3),
+        "Primary preview discard failed");
+  close_source(sibling.get(), source, AVEN_WORKSPACE_BUSY);
+  Check(discard(child.get(), shared_child.get(), page4),
+        "Child preview discard failed");
+  const auto pending = close_source(sibling.get(), source, AVEN_WORKSPACE_OK);
+  Check(!begin(child.get(), source, home.profile_id, page5),
+        "Pending source unload must prevent a new preview");
+  veto_source(sibling.get(), source, pending.get());
+  Check(Read(path) == shared_saved,
+        "Ephemeral reservations and vetoes must not persist");
+
+  select(child.get(), AVEN_WORKSPACE_SELECT_SPACE, work_space);
+  select(child.get(), AVEN_WORKSPACE_SELECT_TAB, work_source);
+  const auto hidden = begin(child.get(), work_source, work_profile, page5);
+  Check(bool(hidden), "Hidden-source cleanup needs a live preview");
+  select(child.get(), AVEN_WORKSPACE_SELECT_SPACE, home.id);
+  promote(child.get(), hidden.get(), page5, AVEN_WORKSPACE_INVALID);
+  const auto hidden_close = request(child.get(), hidden.get(), page5);
+  Check(
+      hidden_close &&
+          finish(child.get(), hidden.get(), page5, hidden_close.get(), 1),
+      "An exact preview must remain closable after its source becomes hidden");
+
+  select(child.get(), AVEN_WORKSPACE_SELECT_SPACE, work_space);
+  const auto adoption = begin(child.get(), work_source, work_profile, page6);
+  Check(bool(adoption), "Child adoption preview did not reserve");
+  const auto primary_selection = primary_selected();
+  const auto sibling_selection = selected(sibling.get());
+  const auto child_selection = selected(child.get());
+  const auto saved = Read(path);
+  const auto backup = root / "window-quick-view-before-save.json";
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  promote(child.get(), adoption.get(), page6, AVEN_WORKSPACE_INVALID);
+  Check(Read(backup) == saved && primary_selected() == primary_selection &&
+            selected(sibling.get()) == sibling_selection &&
+            selected(child.get()) == child_selection &&
+            !begin(child.get(), work_source, work_profile, page7),
+        "Rejected child save must preserve every selection, bytes and preview");
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+  const auto adopted =
+      promote(child.get(), adoption.get(), page6, AVEN_WORKSPACE_OK);
+  Check(adopted && std::string_view(adopted.get()) == adoption.get() &&
+            selected(child.get()) ==
+                std::pair(work_space, std::string(adopted.get())) &&
+            primary_selected() == primary_selection &&
+            selected(sibling.get()) == sibling_selection &&
+            !request(child.get(), adoption.get(), page6),
+        "Successful child retry must adopt its identity without borrowing "
+        "other selections");
+
+  constexpr char page8[] = "E0000000-0000-0000-0000-000000000008";
+  const auto survivor = begin(nullptr, source, home.profile_id, page8);
+  Check(bool(survivor),
+        "Primary preview must survive another owner's retirement");
+  Child retiring(aven_core_regular_window_open(owner.get(), child.get()),
+                 aven_core_regular_window_close);
+  select(retiring.get(), AVEN_WORKSPACE_SELECT_TAB, work_source);
+  const auto abandoned =
+      begin(retiring.get(), work_source, work_profile, page7);
+  Check(bool(abandoned), "Retiring child preview did not reserve");
+  close_source(child.get(), work_source, AVEN_WORKSPACE_BUSY);
+  retiring.reset();
+  Check(
+      !request(nullptr, abandoned.get(), page7) &&
+          !request(child.get(), abandoned.get(), page7) &&
+          !begin(sibling.get(), source, home.profile_id, page7),
+      "Owner retirement removes only its preview and retains page tombstones");
+  const auto survivor_close = request(nullptr, survivor.get(), page8);
+  Check(survivor_close &&
+            finish(nullptr, survivor.get(), page8, survivor_close.get(), 1),
+        "Child retirement must preserve the other owner's exact preview");
+  const auto after_retirement =
+      close_source(child.get(), work_source, AVEN_WORKSPACE_OK);
+  veto_source(child.get(), work_source, after_retirement.get());
+  foreign.reset();
+  Check(!begin(outsider.get(), source, home.profile_id,
+               "E0000000-0000-0000-0000-000000000009"),
+        "A retained child whose Workspace died must not fall back to primary");
+  child.reset();
+  sibling.reset();
+  owner.reset();
+  const auto reopened = Workspace::Open(path, error);
+  Check(
+      reopened && Find(*reopened, WorkspaceRowKind::kTab, adopted.get()) &&
+          Find(*reopened, WorkspaceRowKind::kSpace, home.id)->selected() &&
+          Find(*reopened, WorkspaceRowKind::kTab, source)->selected(),
+      "Child adoption must persist its tab while retaining primary selection");
 }
 
 void CheckRecentTabs(const std::filesystem::path& root) {
@@ -2530,6 +3780,7 @@ void CheckPrivateWindow(const std::filesystem::path& root) {
     std::string title;
     std::string url;
     size_t tabs = 0;
+    bool operator==(const Rows&) const = default;
   };
   const auto rows = [](AvenCorePrivateWindowHandle window) {
     Rows rows;
@@ -2598,11 +3849,23 @@ void CheckPrivateWindow(const std::filesystem::path& root) {
         "Only private tabs receive page updates");
   apply(AVEN_WORKSPACE_UPDATE_TAB, kOrdinaryTab, nullptr, "Leaked");
   Check(status == AVEN_WORKSPACE_INVALID, "Regular tab is unavailable");
-  for (const int32_t action : {AVEN_WORKSPACE_ADD_SPACE, AVEN_WORKSPACE_PIN_TAB,
-                               AVEN_WORKSPACE_CLOSE_TAB}) {
+  const auto before_refusals = rows(window.get());
+  for (const int32_t action :
+       {AVEN_WORKSPACE_ADD_SPACE, AVEN_WORKSPACE_PIN_TAB}) {
     apply(action, nullptr, nullptr);
-    Check(status == AVEN_WORKSPACE_UNSUPPORTED,
-          "Private action allowlist must reject unsupported operations");
+    Check(status == AVEN_WORKSPACE_UNSUPPORTED &&
+              rows(window.get()) == before_refusals && Read(path) == saved,
+          "Unsupported private actions must preserve both private and regular "
+          "state");
+  }
+  for (const auto* target :
+       std::array<const char*, 4>{nullptr, "not-a-uuid", kOrdinaryTab,
+                                  "00000000-0000-0000-0000-000000000000"}) {
+    const auto closed = apply(AVEN_WORKSPACE_CLOSE_TAB, target, nullptr);
+    Check(
+        !closed && status == AVEN_WORKSPACE_INVALID &&
+            rows(window.get()) == before_refusals && Read(path) == saved,
+        "Private close must reject missing, malformed, regular and absent IDs");
   }
   apply(AVEN_WORKSPACE_SET_SIDEBAR_POSITION, nullptr, "left");
   Check(status == AVEN_WORKSPACE_OK &&
@@ -2650,6 +3913,27 @@ void CheckPrivateWindow(const std::filesystem::path& root) {
   Check(submit(AVEN_COMMAND_NAVIGATE) ==
             "https://example.org/docs?q=swift%20core",
         "Only an explicit submission should resolve the provider URL");
+
+  const auto before_close = rows(window.get());
+  const auto temporary = apply(AVEN_WORKSPACE_ADD_TAB, initial.space.c_str(),
+                               "https://transient.invalid/close", "Temporary");
+  Check(temporary && status == AVEN_WORKSPACE_OK &&
+            rows(window.get()).tabs == before_close.tabs + 1 &&
+            rows(window.get()).selected == temporary.get() &&
+            Read(path) == saved,
+        "The close fixture must add only an in-memory private tab");
+  Check(!apply(AVEN_WORKSPACE_CLOSE_TAB, temporary.get(), nullptr) &&
+            status == AVEN_WORKSPACE_OK && rows(window.get()) == before_close &&
+            Read(path) == saved,
+        "Exact private close must restore the retained tab without a regular "
+        "save");
+  Check(
+      !apply(AVEN_WORKSPACE_CLOSE_TAB, temporary.get(), nullptr) &&
+          status == AVEN_WORKSPACE_INVALID &&
+          rows(window.get()) == before_close && Read(path) == saved,
+      "A retired private tab UUID must refuse without changing either session");
+  Check(!visible(command.get()).empty(),
+        "The original private command must remain live before teardown");
 
   window.reset();
   Check(visible(command.get()).empty(), "Closed private command must be inert");
@@ -3353,12 +4637,974 @@ void CheckProfileReplacement(const std::filesystem::path& root) {
 
 }  // namespace
 
+void CheckRegularWindowLayout(const std::filesystem::path& root) {
+  using Owner = std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  using Frame = std::array<double, 4>;
+  struct Record {
+    std::string id;
+    std::optional<Frame> frame;
+    int32_t flags;
+    bool operator==(const Record&) const = default;
+  };
+  const auto path = root / "regular-window-layout.json";
+  std::string error;
+  auto seed = Workspace::Open(path, error);
+  Check(seed.has_value(), "Layout seed must open");
+  const auto home = Find(*seed, WorkspaceRowKind::kSpace)->id;
+  const auto home_tab = Change(*seed, WorkspaceAction::kAddTab, {},
+                               "https://home.example/live", "Home draft");
+  const auto profile = Change(*seed, WorkspaceAction::kAddProfile, {}, "Work");
+  const auto work = Change(*seed, WorkspaceAction::kAddSpace, profile, "Work");
+  const auto work_tab = Change(*seed, WorkspaceAction::kAddTab, {},
+                               "https://work.example/live", "Work draft");
+  Change(*seed, WorkspaceAction::kSelectSpace, home);
+  seed.reset();
+  const auto open = [](const std::filesystem::path& file) {
+    const auto bytes = file.u8string();
+    return Owner(
+        aven_core_workspace_open(reinterpret_cast<const char*>(bytes.c_str()),
+                                 nullptr, nullptr),
+        aven_core_workspace_close);
+  };
+  auto owner = open(path);
+  auto foreign = open(root / "foreign-layout.json");
+  Check(owner && foreign, "Layout owners must open");
+  const auto read = [](void* workspace, int32_t expected = AVEN_WORKSPACE_OK) {
+    std::vector<Record> rows;
+    const auto status = aven_core_workspace_visit_saved_regular_windows(
+        workspace, &rows,
+        [](void* context, const char* id, const double* frame, int32_t flags) {
+          static_cast<std::vector<Record>*>(context)->push_back(
+              {id ? id : "",
+               frame ? std::optional(
+                           Frame{frame[0], frame[1], frame[2], frame[3]})
+                     : std::nullopt,
+               flags});
+        });
+    Check(status == expected, "Unexpected layout visit status");
+    return rows;
+  };
+  const auto select = [](const Child& child, int32_t action,
+                         const std::string& target) {
+    Check(aven_core_regular_window_select(child.get(), action, target.c_str(),
+                                          nullptr) == AVEN_WORKSPACE_OK,
+          "Exact child selection failed");
+  };
+  const auto selection = [](const Child& child) {
+    char *space = nullptr, *tab = nullptr;
+    Check(aven_core_regular_window_selection(child.get(), &space, &tab) ==
+              AVEN_WORKSPACE_OK,
+          "Restored selection unavailable");
+    String first(space, aven_core_dispose_string);
+    String second(tab, aven_core_dispose_string);
+    return std::pair(std::string(space ? space : ""),
+                     std::string(tab ? tab : ""));
+  };
+  std::vector<Child> children;
+  children.emplace_back(aven_core_regular_window_open(owner.get(), nullptr),
+                        aven_core_regular_window_close);
+  select(children[0], AVEN_WORKSPACE_SELECT_SPACE, work);
+  select(children[0], AVEN_WORKSPACE_SELECT_TAB, work_tab);
+  children.emplace_back(
+      aven_core_regular_window_open(owner.get(), children[0].get()),
+      aven_core_regular_window_close);
+  Check(selection(children[1]) == std::pair(work, std::string()),
+        "A new descendant must use its initiating child's Space without a tab");
+  select(children[1], AVEN_WORKSPACE_SELECT_SPACE, home);
+  select(children[1], AVEN_WORKSPACE_SELECT_TAB, home_tab);
+  children.emplace_back(aven_core_regular_window_open(owner.get(), nullptr),
+                        aven_core_regular_window_close);
+  Check(children[2] &&
+            Read(path).find("\"regularWindowStates\"") == std::string::npos,
+        "Legacy runtime windows alone must not pretend to persist a layout");
+  std::vector<AvenCoreRegularWindowHandle> handles;
+  for (const auto& child : children)
+    handles.push_back(child.get());
+  std::vector<int32_t> present{1, 1, 0};
+  std::vector<double> frames{-100.5, 40,  900, 720, 60, 80,
+                             1000,   800, 0,   0,   0,  0};
+  const Frame primary{20, 30, 1100, 850};
+  const auto save = [&](const auto& ids, const auto& has_frame,
+                        const auto& geometry, const double* main_frame,
+                        int32_t hidden, int32_t expected) {
+    char* message = nullptr;
+    const auto status = aven_core_workspace_save_regular_window_layout(
+        owner.get(), ids.data(), has_frame.data(), geometry.data(),
+        static_cast<int32_t>(ids.size()), main_frame, hidden, &message);
+    String text(message, aven_core_dispose_string);
+    Check(status == expected && bool(text) == (expected != AVEN_WORKSPACE_OK),
+          "Layout save status/error ownership mismatch");
+  };
+  save(handles, present, frames, primary.data(), 1, AVEN_WORKSPACE_OK);
+  const auto committed = read(owner.get());
+  Check(committed.size() == 4 && committed[0].id.empty() &&
+            committed[0].flags ==
+                (AVEN_REGULAR_LAYOUT_PRIMARY | AVEN_REGULAR_LAYOUT_HIDDEN) &&
+            committed[0].frame == primary &&
+            committed[1].frame == Frame{-100.5, 40, 900, 720} &&
+            !committed[3].frame,
+        "Layout must project primary metadata and ordered child frames");
+  const auto bytes = Read(path);
+  struct Reentry {
+    void* owner;
+    size_t callbacks = 0;
+  } reentry{owner.get()};
+  Check(aven_core_workspace_visit_saved_regular_windows(
+            owner.get(), &reentry,
+            [](void* context, const char*, const double*, int32_t) {
+              auto& probe = *static_cast<Reentry*>(context);
+              ++probe.callbacks;
+              Check(
+                  !aven_core_regular_window_open(probe.owner, nullptr),
+                  "Layout visitor must not admit a reentrant factory mutation");
+            }) == AVEN_WORKSPACE_OK &&
+            reentry.callbacks == committed.size() && Read(path) == bytes,
+        "Layout callbacks must visit one frozen snapshot without mutation");
+  const auto refuse = [&](auto operation) {
+    operation();
+    Check(Read(path) == bytes && read(owner.get()) == committed,
+          "A refused layout changed memory or saved bytes");
+  };
+  refuse([&] {
+    auto duplicate = handles;
+    duplicate[1] = duplicate[0];
+    save(duplicate, present, frames, primary.data(), 1, AVEN_WORKSPACE_INVALID);
+  });
+  Child outsider(aven_core_regular_window_open(foreign.get(), nullptr),
+                 aven_core_regular_window_close);
+  const auto route = [&](const std::string& tab, const auto& ids,
+                         const std::vector<int32_t>& visibility, int32_t focus,
+                         int32_t expected, int32_t status = AVEN_WORKSPACE_OK) {
+    int32_t host = 99;
+    Check(aven_core_workspace_regular_window_page_host(
+              owner.get(), tab.c_str(), ids.data(),
+              static_cast<int32_t>(ids.size()), visibility.data(), focus,
+              &host) == status &&
+              host == expected,
+          "Shared page-host policy/owner authentication mismatch");
+  };
+  route(home_tab, handles, {1, 1, 1, 1}, 2, 2);
+  route(home_tab, handles, {1, 1, 1, 1}, 0, 0);
+  route(home_tab, handles, {1, 1, 1, 1}, 1, 0);
+  route(home_tab, handles, {0, 1, 1, 1}, 1, 2);
+  route(home_tab, handles, {0, 0, 0, 0}, 2, -1);
+  route(home_tab, handles, {1, 1, 1, 1}, 4, -1, AVEN_WORKSPACE_INVALID);
+  route(home_tab, handles, {1, 1, 2, 1}, 2, -1, AVEN_WORKSPACE_INVALID);
+  Check(selection(children[0]) == std::pair(work, work_tab) &&
+            selection(children[1]) == std::pair(home, home_tab) &&
+            Read(path) == bytes,
+        "Page-host queries must not force deselection or write shared state");
+  auto ordered = handles;
+  std::swap(ordered[0], ordered[1]);
+  route(home_tab, ordered, {0, 1, 1, 1}, -1, 1);
+  auto duplicate_route = handles;
+  duplicate_route[0] = duplicate_route[1];
+  route(home_tab, duplicate_route, {1, 1, 1, 1}, 0, -1, AVEN_WORKSPACE_INVALID);
+  auto foreign_route = handles;
+  foreign_route[0] = outsider.get();
+  route(home_tab, foreign_route, {1, 1, 1, 1}, 0, -1, AVEN_WORKSPACE_INVALID);
+  foreign_route[0] = reinterpret_cast<AvenCoreRegularWindowHandle>(owner.get());
+  route(home_tab, foreign_route, {1, 1, 1, 1}, 0, -1, AVEN_WORKSPACE_INVALID);
+  Child retired(aven_core_regular_window_open(owner.get(), nullptr),
+                aven_core_regular_window_close);
+  auto stale = retired.get();
+  retired.reset();
+  auto stale_route = handles;
+  stale_route[0] = stale;
+  route(home_tab, stale_route, {1, 1, 1, 1}, 0, -1, AVEN_WORKSPACE_INVALID);
+  int32_t refused_host = 99;
+  Check(aven_core_workspace_regular_window_page_host(
+            owner.get(), home_tab.c_str(), nullptr,
+            std::numeric_limits<int32_t>::max(), nullptr, 0,
+            &refused_host) == AVEN_WORKSPACE_INVALID &&
+            refused_host == -1,
+        "Routing count mismatch must refuse before array access");
+  refuse([&] {
+    auto wrong = handles;
+    wrong[0] = outsider.get();
+    save(wrong, present, frames, primary.data(), 1, AVEN_WORKSPACE_INVALID);
+    wrong[0] = reinterpret_cast<AvenCoreRegularWindowHandle>(owner.get());
+    save(wrong, present, frames, primary.data(), 1, AVEN_WORKSPACE_INVALID);
+  });
+  refuse([&] {
+    auto bad_flag = present;
+    bad_flag[0] = 2;
+    save(handles, bad_flag, frames, primary.data(), 1, AVEN_WORKSPACE_INVALID);
+    save(handles, present, frames, primary.data(), 2, AVEN_WORKSPACE_INVALID);
+  });
+  for (const auto invalid : {std::numeric_limits<double>::infinity(),
+                             std::numeric_limits<double>::quiet_NaN()}) {
+    refuse([&] {
+      auto bad = frames;
+      bad[0] = invalid;
+      save(handles, present, bad, primary.data(), 1, AVEN_WORKSPACE_INVALID);
+    });
+  }
+  refuse([&] {
+    auto bad = frames;
+    bad[2] = 0;
+    save(handles, present, bad, primary.data(), 1, AVEN_WORKSPACE_INVALID);
+    Check(aven_core_workspace_save_regular_window_layout(
+              owner.get(), nullptr, nullptr, nullptr,
+              std::numeric_limits<int32_t>::max(), nullptr, 0,
+              nullptr) == AVEN_WORKSPACE_INVALID &&
+              aven_core_workspace_save_regular_window_layout(
+                  owner.get(), nullptr, nullptr, nullptr, -1, nullptr, 0,
+                  nullptr) == AVEN_WORKSPACE_INVALID,
+          "Mismatched/negative count must refuse before reading arrays");
+    Check(aven_core_workspace_save_regular_window_layout(
+              owner.get(), nullptr, nullptr, nullptr, 3, nullptr, 0, nullptr) ==
+                  AVEN_WORKSPACE_INVALID &&
+              aven_core_workspace_save_regular_window_layout(
+                  owner.get(), handles.data(), nullptr, frames.data(), 3,
+                  nullptr, 0, nullptr) == AVEN_WORKSPACE_INVALID,
+          "A matching nonzero count still requires the complete input arrays");
+    const Frame invalid_primary{0, 0, 0, 700};
+    save(handles, present, frames, invalid_primary.data(), 0,
+         AVEN_WORKSPACE_INVALID);
+  });
+  const auto moved = root / "layout-before-save-failure.json";
+  std::filesystem::rename(path, moved);
+  std::filesystem::create_directory(path);
+  const Frame changed{40, 50, 1200, 900};
+  save(handles, present, frames, changed.data(), 1, AVEN_WORKSPACE_INVALID);
+  Check(read(owner.get()) == committed && Read(moved) == bytes,
+        "Failed atomic layout save must retain live and durable state");
+  std::filesystem::remove(path);
+  std::filesystem::rename(moved, path);
+
+  children.clear();
+  owner.reset();
+  owner = open(path);
+  Check(read(owner.get()) == committed, "Saved layout must reopen unchanged");
+  for (size_t i = 1; i < committed.size(); ++i) {
+    int32_t status = -1;
+    children.emplace_back(
+        aven_core_regular_window_restore(owner.get(), committed[i].id.c_str(),
+                                         &status, nullptr),
+        aven_core_regular_window_close);
+    Check(children.back() && status == AVEN_WORKSPACE_OK,
+          "Each saved child must restore with its exact durable ID");
+  }
+  Check(selection(children[0]) == std::pair(work, work_tab) &&
+            selection(children[1]) == std::pair(home, home_tab),
+        "Restoration must retain independent per-window selections/profiles");
+  Check(!aven_core_regular_window_restore(owner.get(), committed[1].id.c_str(),
+                                          nullptr, nullptr) &&
+            Read(path) == bytes,
+        "Restoring an already-live saved ID must refuse without a write");
+  children[0].reset();
+  children[0] =
+      Child(aven_core_regular_window_restore(
+                owner.get(), committed[1].id.c_str(), nullptr, nullptr),
+            aven_core_regular_window_close);
+  Check(children[0] && selection(children[0]) == std::pair(work, work_tab),
+        "A retired runtime may reopen the same stable saved record");
+  while (children.size() < 33)
+    children.emplace_back(aven_core_regular_window_open(owner.get(), nullptr),
+                          aven_core_regular_window_close);
+  handles.clear();
+  for (const auto& child : children) {
+    Check(bool(child), "Core must not introduce a fixture-sized runtime cap");
+    handles.push_back(child.get());
+  }
+  present.assign(33, 0);
+  frames.assign(4 * 33, 0);
+  save(handles, present, frames, primary.data(), 1, AVEN_WORKSPACE_OK);
+  const auto all = Read(path);
+  size_t records = 0, offset = 0;
+  while ((offset = all.find("\"spaceID\"", offset)) != std::string::npos) {
+    ++records;
+    offset += 9;
+  }
+  Check(records == 33 && read(owner.get()).size() == 33,
+        "Save must retain all33 records while restore visit uses first32");
+  children.clear();
+  Check(aven_core_workspace_save_regular_window_layout(
+            owner.get(), nullptr, nullptr, nullptr, 0, nullptr, 1, nullptr) ==
+                AVEN_WORKSPACE_INVALID &&
+            aven_core_workspace_save_regular_window_layout(
+                owner.get(), nullptr, nullptr, nullptr, 0, nullptr, 0,
+                nullptr) == AVEN_WORKSPACE_OK,
+        "Empty layout permits null arrays and cannot hide its sole primary");
+  Check(read(owner.get()).size() == 1 &&
+            read(owner.get())[0].flags == AVEN_REGULAR_LAYOUT_PRIMARY,
+        "Removing final child must retain a visible primary metadata row");
+  owner.reset();
+  auto disabled = all;
+  Check(disabled.find("\"preferences\"") == std::string::npos,
+        "Fixture expects absent browser preferences before disabled restore");
+  disabled.insert(disabled.size() - 1,
+                  ",\"preferences\":{\"restoreSession\":false}");
+  std::ofstream(path) << disabled;
+  owner = open(path);
+  Check(owner && read(owner.get(), AVEN_WORKSPACE_UNSUPPORTED).empty() &&
+            !aven_core_regular_window_restore(
+                owner.get(), committed[1].id.c_str(), nullptr, nullptr) &&
+            aven_core_workspace_save_regular_window_layout(
+                owner.get(), nullptr, nullptr, nullptr, 0, nullptr, 0,
+                nullptr) == AVEN_WORKSPACE_UNSUPPORTED &&
+            Read(path) == disabled,
+        "Disabled restoration must neither expose nor replace saved layout");
+  const auto split_path = root / "split-page-host.json";
+  auto split_seed = Workspace::Open(split_path, error);
+  Check(split_seed.has_value(), "Split page-host seed must open");
+  const auto left = Change(*split_seed, WorkspaceAction::kAddTab, {},
+                           "https://split.example/left", "Left");
+  const auto right = Change(*split_seed, WorkspaceAction::kAddTab, {},
+                            "https://split.example/right", "Right");
+  Change(*split_seed, WorkspaceAction::kAddTabToSplit, right, left);
+  Check(Find(*split_seed, WorkspaceRowKind::kTab, right)->selected(),
+        "Split policy fixture must select the second pane");
+  split_seed.reset();
+  auto split_owner = open(split_path);
+  const int32_t available = 1;
+  int32_t split_host = 99;
+  Check(aven_core_workspace_regular_window_page_host(
+            split_owner.get(), left.c_str(), nullptr, 0, &available, 0,
+            &split_host) == AVEN_WORKSPACE_OK &&
+            split_host == 0,
+        "An unselected visible Split pane must remain logically eligible");
+}
+void CheckRegularWindowSelectionPersistence(const std::filesystem::path& root,
+                                            bool tab_first) {
+  using Owner = std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  using Frame = std::array<double, 4>;
+  struct Record {
+    std::string id;
+    std::optional<Frame> frame;
+    int32_t flags;
+    bool operator==(const Record&) const = default;
+  };
+  const auto path = root / "selection-persistence.json";
+  std::string error;
+  auto seed = Workspace::Open(path, error);
+  Check(seed.has_value(), "Selection persistence seed must open");
+  const auto home = Find(*seed, WorkspaceRowKind::kSpace)->id;
+  const auto home_profile = Find(*seed, WorkspaceRowKind::kProfile)->id;
+  const auto first =
+      Change(*seed, WorkspaceAction::kAddTab, {}, "https://home.example/first");
+  const auto second = Change(*seed, WorkspaceAction::kAddTab, {},
+                             "https://home.example/second");
+  const auto profile = Change(*seed, WorkspaceAction::kAddProfile, {}, "Work");
+  const auto work = Change(*seed, WorkspaceAction::kAddSpace, profile, "Work");
+  const auto work_first =
+      Change(*seed, WorkspaceAction::kAddTab, {}, "https://work.example/first");
+  const auto work_second = Change(*seed, WorkspaceAction::kAddTab, {},
+                                  "https://work.example/second");
+  Change(*seed, WorkspaceAction::kSelectTab, first);
+  seed.reset();
+  const auto open = [](const auto& file) {
+    const auto bytes = file.u8string();
+    return Owner(
+        aven_core_workspace_open(reinterpret_cast<const char*>(bytes.c_str()),
+                                 nullptr, nullptr),
+        aven_core_workspace_close);
+  };
+  const auto read = [](void* owner) {
+    std::vector<Record> records;
+    Check(aven_core_workspace_visit_saved_regular_windows(
+              owner, &records,
+              [](void* context, const char* id, const double* frame,
+                 int32_t flags) {
+                static_cast<std::vector<Record>*>(context)->push_back(
+                    {id ? id : "",
+                     frame ? std::optional(
+                                 Frame{frame[0], frame[1], frame[2], frame[3]})
+                           : std::nullopt,
+                     flags});
+              }) == AVEN_WORKSPACE_OK,
+          "Selection persistence layout read failed");
+    return records;
+  };
+  const auto selection = [](const Child& child) {
+    char *space = nullptr, *tab = nullptr;
+    Check(aven_core_regular_window_selection(child.get(), &space, &tab) ==
+              AVEN_WORKSPACE_OK,
+          "Selection persistence child read failed");
+    String selected_space(space, aven_core_dispose_string);
+    String selected_tab(tab, aven_core_dispose_string);
+    return std::pair(std::string(space ? space : ""),
+                     std::string(tab ? tab : ""));
+  };
+  const auto select = [](const Child& child, int32_t action,
+                         const std::string& id, bool success = true) {
+    char* message = nullptr;
+    const auto status = aven_core_regular_window_select(child.get(), action,
+                                                        id.c_str(), &message);
+    String text(message, aven_core_dispose_string);
+    Check((status == AVEN_WORKSPACE_OK) == success && bool(text) != success,
+          "Selection persistence status/error ownership mismatch");
+  };
+  auto owner = open(path);
+  Check(bool(owner), "Selection persistence owner must open");
+  std::vector<Child> children;
+  for (int i = 0; i < 3; ++i)
+    children.emplace_back(aven_core_regular_window_open(owner.get(), nullptr),
+                          aven_core_regular_window_close);
+  select(children[1], AVEN_WORKSPACE_SELECT_SPACE, work);
+  select(children[1], AVEN_WORKSPACE_SELECT_TAB, work_second);
+  select(children[2], AVEN_WORKSPACE_SELECT_TAB, first);
+  const std::array handles{children[2].get(), children[0].get(),
+                           children[1].get()};
+  const std::array<int32_t, 3> present{1, 0, 1};
+  const std::array<double, 12> frames{-30, 40, 900, 700, 0,    0,
+                                      0,   0,  70,  80,  1000, 800};
+  const Frame primary{20, 30, 1100, 850};
+  Check(aven_core_workspace_save_regular_window_layout(
+            owner.get(), handles.data(), present.data(), frames.data(), 3,
+            primary.data(), 0, nullptr) == AVEN_WORKSPACE_OK,
+        "Initial blank-child complete layout save failed");
+  const auto layout = read(owner.get());
+  Check(layout.size() == 4 && layout[0].frame == primary &&
+            layout[1].frame == Frame{-30, 40, 900, 700} && !layout[2].frame &&
+            layout[3].frame == Frame{70, 80, 1000, 800},
+        "Initial ordered layout/frame fixture mismatch");
+  const auto disk_selection = [&](size_t index) {
+    const auto readback = root / "saved-byte-readback.json";
+    std::filesystem::copy_file(
+        path, readback, std::filesystem::copy_options::overwrite_existing);
+    auto reopened = open(readback);
+    Check(bool(reopened), "Actual saved bytes must reopen independently");
+    Child restored(
+        aven_core_regular_window_restore(
+            reopened.get(), layout[index].id.c_str(), nullptr, nullptr),
+        aven_core_regular_window_close);
+    Check(bool(restored), "Independent saved child must restore");
+    return selection(restored);
+  };
+  // Original live handles stay open: no geometry or owner-close save can help.
+  if (tab_first) {
+    select(children[0], AVEN_WORKSPACE_SELECT_TAB, second);
+    Check(disk_selection(2) == std::pair(home, second),
+          "Child tab selection was not durable without a later layout save");
+    return;
+  }
+  select(children[0], AVEN_WORKSPACE_SELECT_SPACE, work);
+  Check(disk_selection(2) == std::pair(work, std::string()),
+        "Child Space selection was not durable without a later layout save");
+  select(children[0], AVEN_WORKSPACE_SELECT_TAB, work_first);
+  Check(disk_selection(2) == std::pair(work, work_first) &&
+            disk_selection(1) == std::pair(home, first) &&
+            disk_selection(3) == std::pair(work, work_second) &&
+            read(owner.get()) == layout,
+        "Child selection save changed sibling selection, order or frames");
+  const auto committed = Read(path);
+  const auto before = selection(children[0]);
+  const auto moved = root / "before-selection-refusal.json";
+  std::filesystem::rename(path, moved);
+  std::filesystem::create_directory(path);
+  select(children[0], AVEN_WORKSPACE_SELECT_SPACE, home, false);
+  Check(selection(children[0]) == before &&
+            selection(children[1]) == std::pair(work, work_second) &&
+            Read(moved) == committed,
+        "Refused selection save changed live future selection or file bytes");
+  std::filesystem::remove(path);
+  std::filesystem::rename(moved, path);
+  select(children[0], AVEN_WORKSPACE_SELECT_SPACE, home);
+  select(children[0], AVEN_WORKSPACE_SELECT_TAB, second);
+  Check(disk_selection(2) == std::pair(home, second),
+        "Selection save retry did not persist the exact new selection");
+  const auto before_release = Read(path);
+  children.clear();
+  owner.reset();
+  Check(Read(path) == before_release,
+        "Core handle retirement must not supply another layout save");
+  owner = open(path);
+  Child active(aven_core_regular_window_restore(
+                   owner.get(), layout[2].id.c_str(), nullptr, nullptr),
+               aven_core_regular_window_close);
+  int32_t status = -1;
+  String changed(
+      aven_core_workspace_apply(owner.get(), AVEN_WORKSPACE_SET_SIDEBAR_VISIBLE,
+                                "", "false", "", &status, nullptr),
+      aven_core_dispose_string);
+  Check(status == AVEN_WORKSPACE_OK && read(owner.get()) == layout &&
+            disk_selection(1) == std::pair(home, first) &&
+            disk_selection(3) == std::pair(work, work_second) &&
+            disk_selection(2) == std::pair(home, second),
+        "Partial-restore primary save dropped unopened records or metadata");
+  const auto primary_readback = root / "primary-byte-readback.json";
+  std::filesystem::copy_file(path, primary_readback);
+  auto primary_read = Workspace::Open(primary_readback, error);
+  Check(primary_read &&
+            Find(*primary_read, WorkspaceRowKind::kSpace, home)->selected() &&
+            Find(*primary_read, WorkspaceRowKind::kTab, first)->selected(),
+        "Child metadata save borrowed the primary selection");
+  primary_read.reset();
+  Child sibling(aven_core_regular_window_restore(
+                    owner.get(), layout[3].id.c_str(), nullptr, nullptr),
+                aven_core_regular_window_close);
+  select(sibling, AVEN_WORKSPACE_SELECT_TAB, second);
+  Check(aven_core_regular_window_close_unloaded_tab(
+            active.get(), second.c_str(), 0, nullptr) == AVEN_WORKSPACE_OK &&
+            selection(active) == std::pair(home, first) &&
+            selection(sibling) == std::pair(home, std::string()) &&
+            disk_selection(2) == selection(active) &&
+            disk_selection(3) == selection(sibling) &&
+            disk_selection(1) == std::pair(home, first) &&
+            read(owner.get()) == layout,
+        "Shared close saved stale or borrowed outside-window selections");
+  select(active, AVEN_WORKSPACE_SELECT_TAB, work_first);
+  select(sibling, AVEN_WORKSPACE_SELECT_TAB, work_first);
+  Check(aven_core_workspace_set_website_profile(owner.get(), "home.example",
+                                                home_profile.c_str(),
+                                                nullptr) == AVEN_WORKSPACE_OK,
+        "Replacement fixture must use the actual saved profile policy");
+  String verified(
+      aven_core_workspace_prepare_profile_replacement(
+          owner.get(), active.get(), work_first.c_str(), work.c_str(),
+          profile.c_str(), "https://work.example/first",
+          "https://home.example/replaced", &status),
+      aven_core_dispose_string);
+  Check(
+      verified && verified.get() == home_profile && status == AVEN_WORKSPACE_OK,
+      "Actual replacement preparation must resolve the bound profile");
+  String adopted(
+      aven_core_workspace_commit_profile_replacement(
+          owner.get(), active.get(), work_first.c_str(), work.c_str(),
+          profile.c_str(), "https://work.example/first",
+          "https://home.example/replaced", verified.get(), &status, nullptr),
+      aven_core_dispose_string);
+  Check(adopted && status == AVEN_WORKSPACE_OK &&
+            selection(active) == std::pair(work, std::string(adopted.get())) &&
+            selection(sibling) == selection(active) &&
+            disk_selection(2) == selection(active) &&
+            disk_selection(3) == selection(sibling) &&
+            disk_selection(1) == std::pair(home, first) &&
+            read(owner.get()) == layout &&
+            Read(path).find(work_first) == std::string::npos,
+        "Replacement saved stale outside-window identities or changed layout");
+  Child unrecorded(aven_core_regular_window_open(owner.get(), nullptr),
+                   aven_core_regular_window_close);
+  select(unrecorded, AVEN_WORKSPACE_SELECT_TAB, work_second);
+  Check(read(owner.get()) == layout,
+        "Selection refresh invented membership for an unrecorded child");
+  const std::array complete{active.get(), sibling.get(), unrecorded.get()};
+  const std::array<int32_t, 3> no_frames{0, 0, 0};
+  const std::array<double, 12> ignored{};
+  Check(aven_core_workspace_save_regular_window_layout(
+            owner.get(), complete.data(), no_frames.data(), ignored.data(), 3,
+            nullptr, 0, nullptr) == AVEN_WORKSPACE_OK,
+        "Explicit complete layout could not replace the saved owner set");
+  const auto replaced = read(owner.get());
+  Check(
+      replaced.size() == 4 && replaced[1].id == layout[2].id &&
+          replaced[2].id == layout[3].id &&
+          std::none_of(replaced.begin(), replaced.end(),
+                       [&](const auto& row) { return row.id == layout[1].id; }),
+      "Only complete-layout save may add/remove saved owner records");
+}
+
+void CheckRegularWindowSidebar(const std::filesystem::path& root) {
+  using Owner = std::unique_ptr<void, decltype(&aven_core_workspace_close)>;
+  using Child = std::unique_ptr<AvenCoreRegularWindow,
+                                decltype(&aven_core_regular_window_close)>;
+  using String = std::unique_ptr<char, decltype(&aven_core_dispose_string)>;
+  struct Scene {
+    std::string space, folder, profile;
+    std::array<std::string, 3> ordinary;
+    std::array<std::string, 4> pins;
+  };
+  const auto path = root / "regular-sidebar.json";
+  std::string error;
+  auto seed = Workspace::Open(path, error);
+  Check(bool(seed), "Sidebar seed must open");
+  const auto make_scene = [&](const std::string& space) {
+    Change(*seed, WorkspaceAction::kSelectSpace, space);
+    Scene scene;
+    scene.space = space;
+    scene.profile = Find(*seed, WorkspaceRowKind::kSpace, space)->profile_id;
+    scene.folder = Change(*seed, WorkspaceAction::kAddFolder, {}, "Folder");
+    for (size_t i = 0; i < scene.ordinary.size(); ++i)
+      scene.ordinary[i] =
+          Change(*seed, WorkspaceAction::kAddTab, {},
+                 "https://sidebar.example/" + std::to_string(i), "Draft");
+    for (size_t i = 0; i < scene.pins.size(); ++i) {
+      scene.pins[i] = Change(*seed, WorkspaceAction::kAddTab, {},
+                             "https://pin.example/" + std::to_string(i), "Pin");
+      Change(*seed, WorkspaceAction::kPinTab, scene.pins[i]);
+      if (i != 1)
+        Change(*seed, WorkspaceAction::kUpdateTab, scene.pins[i],
+               "https://away.example/" + std::to_string(i), "Away");
+    }
+    Change(*seed, WorkspaceAction::kMakeEssential, scene.pins[2]);
+    const auto member = Change(*seed, WorkspaceAction::kAddTab, {},
+                               "https://split.example/", "Split");
+    Change(*seed, WorkspaceAction::kAddTabToSplit, scene.pins[3], member);
+    Change(*seed, WorkspaceAction::kSelectTab, scene.ordinary[0]);
+    return scene;
+  };
+  const auto home = make_scene(Find(*seed, WorkspaceRowKind::kSpace)->id);
+  const auto work =
+      make_scene(Change(*seed, WorkspaceAction::kAddSpace, {}, "Work"));
+  const auto study =
+      make_scene(Change(*seed, WorkspaceAction::kAddSpace, {}, "Study"));
+  Change(*seed, WorkspaceAction::kSelectSpace, home.space);
+  seed.reset();
+  const auto open = [](const std::filesystem::path& file) {
+    const auto value = file.u8string();
+    return Owner(
+        aven_core_workspace_open(reinterpret_cast<const char*>(value.c_str()),
+                                 nullptr, nullptr),
+        aven_core_workspace_close);
+  };
+  auto owner = open(path);
+  auto foreign = open(root / "foreign-sidebar.json");
+  Child a(aven_core_regular_window_open(owner.get(), nullptr),
+          aven_core_regular_window_close);
+  Child b(aven_core_regular_window_open(owner.get(), nullptr),
+          aven_core_regular_window_close);
+  Child other(aven_core_regular_window_open(foreign.get(), nullptr),
+              aven_core_regular_window_close);
+  const auto select = [](const Child& child, const Scene& scene) {
+    Check(aven_core_regular_window_select(
+              child.get(), AVEN_WORKSPACE_SELECT_SPACE, scene.space.c_str(),
+              nullptr) == AVEN_WORKSPACE_OK &&
+              aven_core_regular_window_select(
+                  child.get(), AVEN_WORKSPACE_SELECT_TAB,
+                  scene.ordinary[0].c_str(), nullptr) == AVEN_WORKSPACE_OK,
+          "Child must select its distinct source Space/tab");
+  };
+  select(a, work);
+  select(b, study);
+  struct Row {
+    int32_t kind;
+    std::string id, container;
+    uint32_t flags;
+    bool operator==(const Row&) const = default;
+  };
+  const auto rows = [&](AvenCoreRegularWindowHandle child) {
+    std::vector<Row> result;
+    const auto visitor = +[](void* context, int32_t kind, const char* id,
+                             const char* container, const char*, const char*,
+                             const char*, const char*, uint32_t flags) {
+      static_cast<std::vector<Row>*>(context)->push_back(
+          {kind, id, container, flags});
+    };
+    if (child)
+      aven_core_regular_window_visit(child, &result, visitor);
+    else
+      aven_core_workspace_visit(owner.get(), &result, visitor);
+    return result;
+  };
+  const auto selection = [&](AvenCoreRegularWindowHandle child) {
+    const auto current = rows(child);
+    const auto space = std::ranges::find_if(current, [](const auto& row) {
+      return row.kind == AVEN_WORKSPACE_SPACE &&
+             (row.flags & AVEN_WORKSPACE_SELECTED);
+    });
+    Check(space != current.end(), "Current source Space is missing");
+    const auto tab = std::ranges::find_if(current, [&](const auto& row) {
+      return row.kind == AVEN_WORKSPACE_TAB && row.container == space->id &&
+             (row.flags & AVEN_WORKSPACE_SELECTED);
+    });
+    return std::pair(space->id, tab == current.end() ? std::string() : tab->id);
+  };
+  const std::array handles{static_cast<AvenCoreRegularWindowHandle>(nullptr),
+                           a.get(), b.get()};
+  const std::array scenes{home, work, study};
+  const auto all_selections = [&] {
+    return std::array{selection(nullptr), selection(a.get()),
+                      selection(b.get())};
+  };
+  const auto initial_selections = all_selections();
+  const auto action = [&](AvenCoreRegularWindowHandle child,
+                          const std::string& space, int32_t kind,
+                          const char* item, const char* anchor,
+                          int32_t expected) {
+    char* raw = nullptr;
+    const auto status = aven_core_workspace_regular_window_sidebar_action(
+        owner.get(), child, space.c_str(), kind, item, anchor, &raw);
+    String message(raw, aven_core_dispose_string);
+    Check(
+        status == expected && bool(message) == (expected != AVEN_WORKSPACE_OK),
+        "Source-scoped sidebar status/error mismatch");
+  };
+  const auto ordinary_order = [&](AvenCoreRegularWindowHandle child,
+                                  const Scene& scene) {
+    std::vector<std::string> result;
+    for (const auto& row : rows(child))
+      if (row.kind == AVEN_WORKSPACE_REGULAR &&
+          std::ranges::find(scene.ordinary, row.id) != scene.ordinary.end())
+        result.push_back(row.id);
+    return result;
+  };
+  for (size_t i = 0; i < handles.size(); ++i) {
+    const auto child = handles[i];
+    const auto& scene = scenes[i];
+    const auto flag = [&](int32_t kind, const std::string& id) {
+      const auto current = rows(child);
+      const auto row = std::ranges::find_if(current, [&](const auto& value) {
+        return value.kind == kind && value.id == id;
+      });
+      Check(row != current.end(), "Expected sidebar row missing");
+      return row->flags & AVEN_WORKSPACE_COLLAPSED;
+    };
+    const auto pins = flag(AVEN_WORKSPACE_SPACE, scene.space);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_TOGGLE_PINS, nullptr,
+           nullptr, AVEN_WORKSPACE_OK);
+    Check(flag(AVEN_WORKSPACE_SPACE, scene.space) != pins,
+          "Pins must change only the intended source Space");
+    // Collapsed pins deliberately omit folder peers from the sidebar
+    // projection.
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_TOGGLE_PINS, nullptr,
+           nullptr, AVEN_WORKSPACE_OK);
+    Check(flag(AVEN_WORKSPACE_SPACE, scene.space) == pins,
+          "Pins must restore before observing the folder peer");
+    const auto folder = flag(AVEN_WORKSPACE_FOLDER, scene.folder);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_TOGGLE_FOLDER,
+           scene.folder.c_str(), nullptr, AVEN_WORKSPACE_OK);
+    Check(flag(AVEN_WORKSPACE_FOLDER, scene.folder) != folder,
+          "Folder must change in its source Space");
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_REORDER_BEFORE,
+           scene.ordinary[2].c_str(), scene.ordinary[0].c_str(),
+           AVEN_WORKSPACE_OK);
+    Check(ordinary_order(child, scene) == std::vector{scene.ordinary[2],
+                                                      scene.ordinary[0],
+                                                      scene.ordinary[1]},
+          "Before reorder must use source selection");
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_REORDER_AFTER,
+           scene.ordinary[2].c_str(), scene.ordinary[1].c_str(),
+           AVEN_WORKSPACE_OK);
+    Check(ordinary_order(child, scene) == std::vector{scene.ordinary[0],
+                                                      scene.ordinary[1],
+                                                      scene.ordinary[2]},
+          "After reorder must use source selection");
+    const auto saved = Read(path);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_REORDER_AFTER,
+           scene.ordinary[2].c_str(), scene.ordinary[1].c_str(),
+           AVEN_WORKSPACE_OK);
+    Check(Read(path) == saved && all_selections() == initial_selections,
+          "No-op must preserve bytes and every source selection");
+    const auto query_before = Read(path);
+    for (size_t pin = 0; pin < scene.pins.size(); ++pin) {
+      String value(
+          aven_core_workspace_regular_window_pinned_return_url(
+              owner.get(), child, scene.space.c_str(), scene.pins[pin].c_str()),
+          aven_core_dispose_string);
+      Check(pin == 0
+                ? value && std::string(value.get()) == "https://pin.example/0"
+                : !value,
+            "Scoped pin return must share away/at-pin/essential/Split policy");
+    }
+    Check(Read(path) == query_before, "Pin return query must be read-only");
+    for (const auto& wrong : scenes)
+      if (wrong.space != scene.space) {
+        action(child, wrong.space, AVEN_REGULAR_SIDEBAR_TOGGLE_PINS, nullptr,
+               nullptr, AVEN_WORKSPACE_INVALID);
+        action(child, scene.space, AVEN_REGULAR_SIDEBAR_TOGGLE_FOLDER,
+               wrong.folder.c_str(), nullptr, AVEN_WORKSPACE_INVALID);
+        action(child, scene.space, AVEN_REGULAR_SIDEBAR_REORDER_BEFORE,
+               scene.ordinary[0].c_str(), wrong.ordinary[1].c_str(),
+               AVEN_WORKSPACE_INVALID);
+        String value(
+            aven_core_workspace_regular_window_pinned_return_url(
+                owner.get(), child, wrong.space.c_str(), wrong.pins[0].c_str()),
+            aven_core_dispose_string);
+        Check(!value, "Pin query must refuse a different selected Space");
+      }
+    action(child, scene.space, -1, nullptr, nullptr, AVEN_WORKSPACE_INVALID);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_TOGGLE_PINS,
+           scene.folder.c_str(), nullptr, AVEN_WORKSPACE_INVALID);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_TOGGLE_FOLDER,
+           scene.folder.c_str(), scene.ordinary[0].c_str(),
+           AVEN_WORKSPACE_INVALID);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_REORDER_BEFORE,
+           scene.ordinary[0].c_str(), scene.ordinary[0].c_str(),
+           AVEN_WORKSPACE_INVALID);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_REORDER_BEFORE,
+           scene.pins[0].c_str(), scene.ordinary[1].c_str(),
+           AVEN_WORKSPACE_INVALID);
+    Check(Read(path) == query_before && all_selections() == initial_selections,
+          "Rejected requests must preserve bytes/selections");
+    const auto drag_before = Read(path);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE,
+           scene.ordinary[0].c_str(), scene.pins[0].c_str(), AVEN_WORKSPACE_OK);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_AFTER,
+           scene.ordinary[0].c_str(), scene.pins[2].c_str(), AVEN_WORKSPACE_OK);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_FOLDER_FIRST,
+           scene.ordinary[0].c_str(), scene.folder.c_str(), AVEN_WORKSPACE_OK);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE,
+           scene.ordinary[0].c_str(), scene.ordinary[0].c_str(),
+           AVEN_WORKSPACE_OK);
+    Check(Read(path) == drag_before && all_selections() == initial_selections,
+          "New drag capability preflight must preserve every byte/selection");
+    const auto contains = [&](int32_t kind, const std::string& id,
+                              const std::string& container = "") {
+      const auto current = rows(child);
+      return std::ranges::any_of(current, [&](const auto& row) {
+        return row.kind == kind && row.id == id &&
+               (container.empty() || row.container == container);
+      });
+    };
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_PLACE_BEFORE,
+           scene.ordinary[0].c_str(), scene.pins[0].c_str(), AVEN_WORKSPACE_OK);
+    Check(contains(AVEN_WORKSPACE_PIN, scene.ordinary[0]),
+          "Anchored ordinary-to-pin transfer must retain its UUID");
+    const auto pinned_bytes = Read(path);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_PLACE_BEFORE,
+           scene.ordinary[0].c_str(), scene.pins[0].c_str(), AVEN_WORKSPACE_OK);
+    Check(Read(path) == pinned_bytes,
+          "Equivalent same-section drag must not rewrite Workspace");
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_PLACE_AFTER,
+           scene.ordinary[0].c_str(), scene.pins[2].c_str(), AVEN_WORKSPACE_OK);
+    Check(contains(AVEN_WORKSPACE_ESSENTIAL, scene.ordinary[0]),
+          "Pin-to-Essential placement must keep the same tab identity");
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST,
+           scene.ordinary[0].c_str(), scene.folder.c_str(), AVEN_WORKSPACE_OK);
+    // Open this existing folder only for its actual row-order projection.
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_TOGGLE_FOLDER,
+           scene.folder.c_str(), nullptr, AVEN_WORKSPACE_OK);
+    Check(contains(AVEN_WORKSPACE_FOLDER_TAB, scene.ordinary[0], scene.folder),
+          "Essential-to-folder placement must use the existing folder");
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_TOGGLE_FOLDER,
+           scene.folder.c_str(), nullptr, AVEN_WORKSPACE_OK);
+    const auto rejected = Read(path);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_PLACE_BEFORE,
+           scene.ordinary[1].c_str(), scene.pins[3].c_str(),
+           AVEN_WORKSPACE_INVALID);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST,
+           scene.ordinary[1].c_str(), scene.pins[0].c_str(),
+           AVEN_WORKSPACE_INVALID);
+    action(child, scene.space, AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE,
+           scene.ordinary[1].c_str(), "not-a-uuid", AVEN_WORKSPACE_INVALID);
+    Check(Read(path) == rejected && all_selections() == initial_selections,
+          "Split/malformed/foreign-folder drops must leave storage unchanged");
+    Check(aven_core_workspace_place_tab_in_window(
+              owner.get(), child, AVEN_TAB_PLACEMENT_VALIDATE,
+              scene.space.c_str(), scene.ordinary[0].c_str(),
+              scene.profile.c_str(), AVEN_WORKSPACE_UNPIN_TAB, "",
+              nullptr) == AVEN_WORKSPACE_OK &&
+              aven_core_workspace_place_tab_in_window(
+                  owner.get(), child, AVEN_TAB_PLACEMENT_COMMIT,
+                  scene.space.c_str(), scene.ordinary[0].c_str(),
+                  scene.profile.c_str(), AVEN_WORKSPACE_UNPIN_TAB, "",
+                  nullptr) == AVEN_WORKSPACE_OK,
+          "Existing placement API must support empty ordinary-area drops");
+    Check(contains(AVEN_WORKSPACE_REGULAR, scene.ordinary[0]) &&
+              all_selections() == initial_selections,
+          "Folder-to-ordinary drop must retain all window selections");
+  }
+  action(other.get(), home.space, 0, nullptr, nullptr, AVEN_WORKSPACE_INVALID);
+  action(other.get(), home.space, AVEN_REGULAR_SIDEBAR_PLACE_BEFORE,
+         home.ordinary[0].c_str(), home.pins[0].c_str(),
+         AVEN_WORKSPACE_INVALID);
+  action(a.get(), home.space, AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE,
+         home.ordinary[0].c_str(), home.pins[0].c_str(),
+         AVEN_WORKSPACE_INVALID);
+  action(a.get(), work.space, AVEN_REGULAR_SIDEBAR_PLACE_BEFORE,
+         study.ordinary[0].c_str(), work.pins[0].c_str(),
+         AVEN_WORKSPACE_INVALID);
+  const auto before_private = Read(path);
+  int32_t private_status = AVEN_WORKSPACE_INVALID;
+  const auto private_window = aven_core_private_window_open(
+      owner.get(), nullptr, &private_status, nullptr);
+  Check(private_window && private_status == AVEN_WORKSPACE_OK,
+        "Private owner must open before regular-drag boundary check");
+  action(reinterpret_cast<AvenCoreRegularWindowHandle>(private_window),
+         home.space, AVEN_REGULAR_SIDEBAR_PLACE_BEFORE,
+         home.ordinary[0].c_str(), home.pins[0].c_str(),
+         AVEN_WORKSPACE_INVALID);
+  aven_core_private_window_close(private_window);
+  Check(Read(path) == before_private,
+        "Private-as-regular refusal must not persist private state");
+  action(reinterpret_cast<AvenCoreRegularWindowHandle>(owner.get()), home.space,
+         0, nullptr, nullptr, AVEN_WORKSPACE_INVALID);
+  String wrong(
+      aven_core_workspace_regular_window_pinned_return_url(
+          owner.get(), other.get(), home.space.c_str(), home.pins[0].c_str()),
+      aven_core_dispose_string);
+  Check(!wrong, "Foreign pin query must refuse before child dereference");
+  constexpr char page[] = "BC000000-0000-0000-0000-000000000001";
+  int32_t status = AVEN_WORKSPACE_INVALID;
+  String lease(aven_core_regular_window_begin_tab_close(
+                   a.get(), work.ordinary[0].c_str(), page, &status, nullptr),
+               aven_core_dispose_string);
+  Check(lease && status == AVEN_WORKSPACE_OK,
+        "Create real competing child close lease");
+  action(a.get(), work.space, AVEN_REGULAR_SIDEBAR_REORDER_BEFORE,
+         work.ordinary[0].c_str(), work.ordinary[1].c_str(),
+         AVEN_WORKSPACE_BUSY);
+  action(a.get(), work.space, AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE,
+         work.ordinary[0].c_str(), work.pins[0].c_str(), AVEN_WORKSPACE_BUSY);
+  action(a.get(), work.space, AVEN_REGULAR_SIDEBAR_PLACE_AFTER,
+         work.pins[0].c_str(), work.ordinary[0].c_str(), AVEN_WORKSPACE_BUSY);
+  Check(aven_core_regular_window_finish_tab_close(
+            a.get(), work.ordinary[0].c_str(), page, lease.get(), 0, nullptr) ==
+            AVEN_WORKSPACE_OK,
+        "Cancel close lease without changing source");
+  const auto before = rows(a.get());
+  const auto bytes = Read(path);
+  const auto backup = root / "sidebar-save-before.json";
+  std::filesystem::rename(path, backup);
+  std::filesystem::create_directory(path);
+  action(a.get(), work.space, AVEN_REGULAR_SIDEBAR_TOGGLE_PINS, nullptr,
+         nullptr, AVEN_WORKSPACE_INVALID);
+  action(a.get(), work.space, AVEN_REGULAR_SIDEBAR_PLACE_BEFORE,
+         work.ordinary[1].c_str(), work.pins[0].c_str(),
+         AVEN_WORKSPACE_INVALID);
+  Check(rows(a.get()) == before && Read(backup) == bytes &&
+            all_selections() == initial_selections,
+        "Save failure must preserve live state, selections and durable bytes");
+  std::filesystem::remove(path);
+  std::filesystem::rename(backup, path);
+  const auto stale = b.get();
+  b.reset();
+  action(stale, study.space, 0, nullptr, nullptr, AVEN_WORKSPACE_INVALID);
+  String closed(
+      aven_core_workspace_regular_window_pinned_return_url(
+          owner.get(), stale, study.space.c_str(), study.pins[0].c_str()),
+      aven_core_dispose_string);
+  Check(!closed, "Closed child must refuse without dereference");
+}
+
 int main(int argc, char** argv) {
-  Check(argc == 2, "Provide a new temporary directory for this test");
+  Check(argc == 2 ||
+            (argc == 3 &&
+             (std::string_view(argv[2]) == "search-providers" ||
+              std::string_view(argv[2]) == "regular-window-layout" ||
+              std::string_view(argv[2]) == "regular-window-sidebar" ||
+              std::string_view(argv[2]) == "regular-window-selection-space" ||
+              std::string_view(argv[2]) == "regular-window-selection-tab")),
+        "Provide an empty temporary directory and optional search-providers "
+        "case");
   const auto root = std::filesystem::absolute(argv[1]);
   Check(std::filesystem::is_directory(root) && std::filesystem::is_empty(root),
         "Use an empty test directory");
+  if (argc == 3 &&
+      (std::string_view(argv[2]) == "regular-window-selection-space" ||
+       std::string_view(argv[2]) == "regular-window-selection-tab")) {
+    CheckRegularWindowSelectionPersistence(
+        root, std::string_view(argv[2]) == "regular-window-selection-tab");
+    std::cout << "Persisted regular-window selection C ABI checks passed\n";
+    return 0;
+  }
+  if (argc == 3 && std::string_view(argv[2]) == "regular-window-layout") {
+    CheckRegularWindowLayout(root);
+    std::cout
+        << "Regular-window layout and shared page-host C ABI checks passed\n";
+    return 0;
+  }
+  if (argc == 3 && std::string_view(argv[2]) == "regular-window-sidebar") {
+    CheckRegularWindowSidebar(root);
+    std::cout << "Source-scoped regular-window sidebar C ABI checks passed\n";
+    return 0;
+  }
   CheckCommandProvider(root);
+  CheckSearchProviderSettings(root);
+  if (argc == 3) {
+    std::cout << "Command provider and search-provider transaction ABI checks "
+                 "passed\n";
+    return 0;
+  }
+  CheckNativeProfileSearch(root);
   CheckNavigationProfiles(root);
   CheckNavigationShortcuts(root);
   CheckFindAction();
@@ -3370,6 +5616,7 @@ int main(int argc, char** argv) {
   CheckLinkPresentation(root);
   CheckQuickViewLifecycle(root);
   CheckQuickViewPromotion(root);
+  CheckWindowQuickView(root);
   CheckBlankGlance(root);
   CheckRecentTabs(root);
   CheckBrowserPreferences(root);

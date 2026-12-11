@@ -10,6 +10,16 @@ final class WindowControlsCoordinator {
     init(window: NSWindow) {
         buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap {
             guard let button = window.standardWindowButton($0) else { return nil }
+            if button.superview != nil,
+                let standalone = NSWindow.standardWindowButton($0, for: window.styleMask)
+            {
+                // AppKit continues positioning its title-bar buttons after reparenting.
+                button.isHidden = true
+                standalone.target = button.target
+                standalone.action = button.action
+                WindowControlsView.enableNativeRollover(for: standalone)
+                return (standalone, nil, standalone.frame)
+            }
             return (button, button.superview, button.frame)
         }
         buttons.forEach { $0.button.isHidden = true }

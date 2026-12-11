@@ -73,8 +73,7 @@ struct SidebarTabReveal: ViewModifier {
 
     private func button(at edge: VerticalEdge, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: edge == .top ? "arrow.up" : "arrow.down")
-                .font(.system(size: 11, weight: .semibold))
+            Image(avenSymbol: edge == .top ? "arrow.up" : "arrow.down", size: 11, weight: .semibold)
         }
         .buttonStyle(AvenButtonStyle(layout: .icon(26), radius: 8))
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))

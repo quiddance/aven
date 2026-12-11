@@ -9,11 +9,12 @@
 <p align="center">
   <a href="#how-it-works">How it works</a> ·
   <a href="#build-from-source">Build from source</a> ·
-  <a href="docs/SHORTCUTS.md">Keyboard shortcuts</a>
+  <a href="docs/SHORTCUTS.md">Keyboard shortcuts</a> ·
+  <a href="https://aven.space/discord">Discord</a>
 </p>
 
-<!-- Screenshot source: aven-browser/aven-web, commit 3f5fb56, public/aven-window-1120.webp. Aven 1.0.0 development build with a sample workspace and the Fieldnotes demo page. See that repository's README for artwork provenance. -->
-![Aven's sidebar with a trip-planning folder and a Fieldnotes article about the Dolomites open beside it](assets/readme/aven-window.webp)
+<!-- Screenshot source: the user-supplied Aven capture from 7 December 2026, copied unchanged from aven-web/public/aven-window.webp. See assets/readme/README.md for provenance. -->
+![Aven on macOS with a Travel Space, trip-planning tabs, Booking.com and Airbnb Essentials, and the Kyoto City Official Guide open beside the sidebar](assets/readme/aven-window.webp)
 
 ## How it works
 
@@ -23,6 +24,12 @@ Shift-click a link to peek at it in Quick View. Use Split View to keep a map nex
 
 Aven blocks ads and trackers by default. You can allow either on a site that needs it. [Content blocking settings](docs/SITE_FEATURES.md#content-blocking)
 
+## Community
+
+Join us on [Discord](https://aven.space/discord) to ask a question, share your setup, or talk about what you’d like to see in Aven.
+
+Something not working? [Report a problem](https://github.com/quiddance/aven/issues/new?template=bug_report.yml). Include your Aven version, operating system, and the steps that led to it. The form has room for screenshots and logs if they help.
+
 ## Build from source
 
 Aven is in development. The current build targets Apple Silicon Macs running macOS 14 or later. You'll need Xcode, Python 3.11 or later, Git, and Rust with Cargo.
@@ -30,10 +37,13 @@ Aven is in development. The current build targets Apple Silicon Macs running mac
 ### Get Chromium after cloning
 
 ```sh
-gh repo clone aven-browser/aven
+gh repo clone quiddance/aven
+gh repo clone quiddance/custos
 cd aven
 python3 tools/engine.py sync
 ```
+
+Keep the private `custos` checkout beside the browser checkout. macOS builds link its Custos Rust library and Swift APFS/Keychain adapter. `tools/engine.py` builds the locked, offline Rust dependencies and records SDK source hashes; populate the Cargo cache explicitly before an offline build. Direct Swift builds/tests first need `MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --locked` in `../custos`.
 
 The first sync requires at least 100 GiB of free space. It downloads Chromium, its dependencies, and depot_tools at the revisions in [platforms/macos/chromium/lock.json](platforms/macos/chromium/lock.json). The engine checkout and build outputs live in the ignored `.local/` directory.
 
@@ -49,6 +59,26 @@ python3 tools/engine.py run
 ```
 
 Once you've accepted a build, `python3 tools/engine.py dev --run` reuses its Chromium runtime for Swift changes. [Engine build and update guide](docs/CHROMIUM_UPDATES.md)
+
+For the current local Mac snapshot:
+
+```sh
+make macos-build  # Build the Swift UI/core, sign, and relaunch with the saved profile
+make macos-run    # Open the latest built snapshot; no browser rebuild
+```
+
+The targets preserve the snapshot's profile and workspace, reopen an existing instance, and keep one rollback. A build failure leaves the running browser intact. Normal quit and unsaved-page confirmations still apply. These are incremental targets for a qualified Chromium/Custos build; native or SDK changes require separate qualification. Installed Homebrew Python is selected when macOS's system Python is too old.
+
+### Windows Custos package
+
+Every Windows runtime bundles the matching `custos.dll`, its Windows adapter, and license/build receipts. Build the private SDK with SQLite enabled from the existing Visual Studio developer environment for the target architecture:
+
+```powershell
+python tools/windows_custos.py build ..\custos --arch arm64 --target-dir ..\custos\target\windows --cargo <rust-toolchain>\bin\cargo.exe
+python platforms/desktop/build.py <chromium-src> windows --arch arm64 --custos-sdk ..\custos\target\windows\aarch64-pc-windows-msvc\package
+```
+
+Use `--arch x64` and the `x86_64-pc-windows-msvc` package for x64. Rust and both target standard libraries must already be installed; the tool does not install dependencies. Package creation checks the actual DLL's architecture, public exports, ABI1, SQLite journal creation/reopen, C ABI fixture, source stability and dependency notices. Staging rejects an incomplete or mismatched package. A missing or damaged installed SDK disables private storage; it is not a supported delivered package. These build checks do not qualify the native storage backend or clear a release for publication.
 
 ### Preview the interface
 

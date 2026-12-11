@@ -192,7 +192,7 @@ public func visitDownloadRepository(
             filter.state = state
         }
         let prefix = profile.uuidString + ":"
-        let rows = try owner.searchRows(filter, before: cursor, limit: Int(limit)).map { row in
+        let rows = try owner.searchRows(filter, before: cursor, limit: Int(limit), captures: false).map { row in
             guard row.record.profile == profile, row.record.id.hasPrefix(prefix), isFileName(row.record.name),
                 let guid = UUID(uuidString: String(row.record.id.dropFirst(prefix.count)))
             else { throw Status.storage }
@@ -224,4 +224,273 @@ private func visit(
             }
         }
     }
+}
+
+public typealias DownloadLibraryVisitor =
+    @convention(c) (
+        UnsafeMutableRawPointer?, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
+        UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
+        Double, Double, Int32, UInt32, UInt32
+    ) -> Void
+
+private func libraryID(_ pointer: UnsafePointer<CChar>?, in profiles: Set<UUID>) -> String? {
+    guard let value = boundedText(pointer, limit: 73) else { return nil }
+    if value.hasPrefix("capture:"), let id = UUID(uuidString: String(value.dropFirst(8))),
+        value == "capture:" + id.uuidString
+    {
+        return value
+    }
+    let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+    guard parts.count == 2, let profile = UUID(uuidString: String(parts[0])), profiles.contains(profile),
+        let guid = UUID(uuidString: String(parts[1])), value == profile.uuidString + ":" + guid.uuidString
+    else { return nil }
+    return value
+}
+
+@c(aven_download_repository_visit_library)
+public func visitDownloadLibrary(
+    _ handle: UnsafeMutableRawPointer?, _ profiles: UnsafePointer<UnsafePointer<CChar>?>?, _ count: UInt32,
+    _ profileFilter: UnsafePointer<CChar>?, _ query: UnsafePointer<CChar>?, _ kind: UnsafePointer<CChar>?,
+    _ state: Int32, _ mediaOnly: Int32, _ beforeStarted: Double, _ beforeID: UnsafePointer<CChar>?,
+    _ limit: Int32, _ context: UnsafeMutableRawPointer?, _ visitor: DownloadLibraryVisitor?
+) -> Int32 {
+    do {
+        let owner = try repository(handle)
+        guard let profiles, (1...256).contains(count), let visitor, mediaOnly == 0 || mediaOnly == 1,
+            (1...Int32(DownloadRepository.pageSize)).contains(limit),
+            let query = query.map({ boundedText($0, limit: 512) }) ?? "",
+            let kind = kind.map({ boundedText($0, limit: 16).flatMap(DownloadKind.init) }) ?? .all
+        else { throw Status.invalid }
+        let allowed = Set(
+            try UnsafeBufferPointer(start: profiles, count: Int(count)).map {
+                guard let id = uuid($0) else { throw Status.invalid }
+                return id
+            })
+        guard allowed.count == count else { throw Status.invalid }
+        var filter = DownloadFilter()
+        if let profileFilter {
+            guard let selected = uuid(profileFilter), allowed.contains(selected) else { throw Status.invalid }
+            filter.profile = selected
+        }
+        filter.query = query
+        filter.kind = kind
+        filter.mediaOnly = mediaOnly != 0
+        guard DownloadKind.visible(mediaOnly: filter.mediaOnly).contains(kind) else { throw Status.invalid }
+        if state != -1 {
+            guard let selected = DownloadState(rawValue: Int(state)) else { throw Status.invalid }
+            filter.state = selected
+        }
+        var cursor: (id: String, started: Date)?
+        if let beforeID {
+            guard let id = libraryID(beforeID, in: allowed), let started = date(beforeStarted) else {
+                throw Status.invalid
+            }
+            cursor = (id, started)
+        }
+        let rows = try owner.searchRows(filter, before: cursor, limit: Int(limit), profiles: allowed)
+        for (record, kind) in rows {
+            guard allowed.contains(record.profile), isFileName(record.name) else { throw Status.storage }
+            let presentation = DownloadPresentation(
+                state: record.state, blocked: record.blocked, paused: record.paused, canResume: record.canResume)
+            let actionOrder: [DownloadPresentation.ContextAction] = [
+                .open, .reveal, .pause, .resume, .cancel, .copyLink, .remove,
+            ]
+            let actions = presentation.contextActions(isScreenshot: record.isScreenshot).reduce(UInt32(0)) {
+                mask, action in
+                guard let index = actionOrder.firstIndex(of: action) else { return mask }
+                return mask | (UInt32(1) << index)
+            }
+            let detail = presentation.detail(
+                received: record.received, total: record.total, type: kind.rawValue, host: record.host)
+            let flags =
+                (record.paused ? paused : 0) | (record.canResume ? canResume : 0) | (record.blocked ? blocked : 0)
+            record.profile.uuidString.withCString { profile in
+                record.id.withCString { id in
+                    record.name.withCString { name in
+                        record.host.withCString { host in
+                            kind.rawValue.withCString { kind in
+                                record.mime.withCString { mime in
+                                    detail.withCString { detail in
+                                        visitor(
+                                            context, profile, id, name, host, kind, mime, detail,
+                                            record.started.timeIntervalSince1970, record.progress ?? -1,
+                                            Int32(record.state.rawValue), flags, actions)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
+public typealias DownloadLibraryRecordVisitor =
+    @convention(c) (
+        UnsafeMutableRawPointer?, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
+        UnsafePointer<CChar>, Double, Int32, UInt32
+    ) -> Void
+
+@c(aven_download_repository_library_record)
+public func downloadLibraryRecord(
+    _ handle: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?, _ id: UnsafePointer<CChar>?,
+    _ context: UnsafeMutableRawPointer?, _ visitor: DownloadLibraryRecordVisitor?
+) -> Int32 {
+    do {
+        let owner = try repository(handle)
+        guard let profile = uuid(profile), let id = libraryID(id, in: [profile]), let visitor,
+            let record = try owner.record(id: id, in: profile, includeUnavailable: true)
+        else { throw Status.invalid }
+        let flags = (record.paused ? paused : 0) | (record.canResume ? canResume : 0) | (record.blocked ? blocked : 0)
+        record.name.withCString { name in
+            record.path.withCString { path in
+                record.source.withCString { source in
+                    record.mime.withCString { mime in
+                        visitor(
+                            context, name, path, source, mime, record.started.timeIntervalSince1970,
+                            Int32(record.state.rawValue), flags)
+                    }
+                }
+            }
+        }
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
+@c(aven_download_repository_check_library_file)
+public func checkDownloadLibraryFile(
+    _ handle: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?, _ id: UnsafePointer<CChar>?,
+    _ path: UnsafePointer<CChar>?, _ observation: Int32, _ identity: UnsafePointer<CChar>?,
+    _ permitted: UnsafeMutablePointer<Int32>?
+) -> Int32 {
+    permitted?.pointee = 0
+    do {
+        let owner = try repository(handle)
+        guard let profile = uuid(profile), let id = libraryID(id, in: [profile]), let path = boundedText(path),
+            let permitted
+        else { throw Status.invalid }
+        let observed: DownloadRepository.FileObservation
+        switch observation {
+        case Int32(AVEN_DOWNLOAD_REPOSITORY_FILE_PRESENT.rawValue):
+            guard let identity = boundedText(identity, limit: 1024), !identity.isEmpty else { throw Status.invalid }
+            observed = .present(identity: identity)
+        case Int32(AVEN_DOWNLOAD_REPOSITORY_FILE_MISSING.rawValue) where identity == nil: observed = .missing
+        case Int32(AVEN_DOWNLOAD_REPOSITORY_FILE_UNVERIFIED.rawValue) where identity == nil: observed = .unverified
+        default: throw Status.invalid
+        }
+        permitted.pointee = try owner.checkLibraryFile(id: id, in: profile, at: path, observation: observed) ? 1 : 0
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
+@c(aven_download_repository_remove_library_record)
+public func removeDownloadLibraryRecord(
+    _ handle: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?, _ id: UnsafePointer<CChar>?
+) -> Int32 {
+    do {
+        let owner = try repository(handle)
+        guard let profile = uuid(profile), let id = libraryID(id, in: [profile]) else { throw Status.invalid }
+        try owner.remove(id: id, in: profile)
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
+@c(aven_download_repository_upsert_capture)
+public func upsertDownloadCapture(
+    _ handle: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?,
+    _ row: UnsafePointer<AvenDownloadRepositorySnapshot>?
+) -> Int32 {
+    do {
+        let owner = try repository(handle)
+        guard let profile = uuid(profile), let row else { throw Status.invalid }
+        let value = try entry(row.pointee, in: profile)
+        var capture = value.record
+        capture.id = "capture:" + capture.id
+        try owner.upsert([.init(capture, kind: value.kind, currentIdentity: value.currentIdentity)], in: profile)
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
+@c(aven_download_repository_drain_and_close)
+public func drainAndCloseDownloadRepository(_ handle: UnsafeMutableRawPointer?) -> Int32 {
+    do {
+        try repository(handle).drainAndClose()
+        if let handle { Unmanaged<DownloadRepository>.fromOpaque(handle).release() }
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
+@c(aven_download_repository_copy_profile)
+public func copyDownloadRepositoryProfile(
+    _ source: UnsafeMutableRawPointer?, _ destination: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?,
+    _ sourceRoot: UnsafePointer<CChar>?, _ destinationRoot: UnsafePointer<CChar>?,
+    _ rebindings: UnsafePointer<AvenDownloadRepositoryFileRebinding>?, _ count: UInt32
+) -> Int32 {
+    do {
+        let source = try repository(source), destination = try repository(destination)
+        guard let profile = uuid(profile), let sourceRoot = boundedText(sourceRoot),
+            let destinationRoot = boundedText(destinationRoot)
+        else { throw Status.invalid }
+        try source.copyProfile(
+            profile, to: destination, sourceRoot: sourceRoot, destinationRoot: destinationRoot,
+            rebindings: fileRebindings(rebindings, count))
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
+@c(aven_download_repository_retire_profile)
+public func retireDownloadRepositoryProfile(
+    _ source: UnsafeMutableRawPointer?, _ destination: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?
+) -> Int32 {
+    do {
+        let source = try repository(source), destination = try repository(destination)
+        guard let profile = uuid(profile) else { throw Status.invalid }
+        try source.retireProfile(profile, copiedTo: destination)
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
+@c(aven_download_repository_rebind_copied_profile)
+public func rebindCopiedDownloadRepositoryProfile(
+    _ source: UnsafeMutableRawPointer?, _ destination: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?,
+    _ sourceRoot: UnsafePointer<CChar>?, _ destinationRoot: UnsafePointer<CChar>?,
+    _ rebindings: UnsafePointer<AvenDownloadRepositoryFileRebinding>?, _ count: UInt32
+) -> Int32 {
+    do {
+        let source = try repository(source), destination = try repository(destination)
+        guard let profile = uuid(profile), let sourceRoot = boundedText(sourceRoot),
+            let destinationRoot = boundedText(destinationRoot)
+        else { throw Status.invalid }
+        try source.rebindCopiedProfile(
+            profile, to: destination, sourceRoot: sourceRoot, destinationRoot: destinationRoot,
+            rebindings: fileRebindings(rebindings, count))
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
+}
+
+private func fileRebindings(
+    _ rebindings: UnsafePointer<AvenDownloadRepositoryFileRebinding>?, _ count: UInt32
+) throws -> [DownloadRepository.FileRebinding] {
+    guard count <= 1_000_000, count == 0 || rebindings != nil else { throw Status.invalid }
+    return try UnsafeBufferPointer(start: rebindings, count: Int(count)).map { binding in
+        guard let sourcePath = boundedText(binding.source_path),
+            let sourceIdentity = boundedText(binding.source_identity, limit: 1024),
+            let destinationPath = boundedText(binding.destination_path),
+            let destinationIdentity = boundedText(binding.destination_identity, limit: 1024)
+        else { throw Status.invalid }
+        return DownloadRepository.FileRebinding(
+            sourcePath: sourcePath, sourceIdentity: sourceIdentity, destinationPath: destinationPath,
+            destinationIdentity: destinationIdentity)
+    }
+}
+
+@c(aven_download_repository_close_unavailable)
+public func closeUnavailableDownloadRepository(_ handle: UnsafeMutableRawPointer?) -> Int32 {
+    do {
+        try repository(handle).closeUnavailable()
+        if let handle { Unmanaged<DownloadRepository>.fromOpaque(handle).release() }
+        return Status.ok.rawValue
+    } catch { return Status(error).rawValue }
 }

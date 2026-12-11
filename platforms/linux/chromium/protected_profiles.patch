@@ -1,0 +1,214 @@
+diff --git a/chrome/browser/ui/views/profiles/profile_picker_view.cc b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+--- a/chrome/browser/ui/views/profiles/profile_picker_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+@@ -8,4 +8,5 @@
+ 
+ #include "base/check_deref.h"
++#include "base/command_line.h"
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/feature_list.h"
+@@ -162,4 +163,9 @@
+ // static
+ void ProfilePicker::Show(Params&& params) {
++#if BUILDFLAG(IS_LINUX)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    return;
++  }
++#endif
+   // Re-open with new params if necessary.
+   if (g_profile_picker_view && g_profile_picker_view->MaybeReopen(params)) {
+diff --git a/chrome/browser/profiles/profile_window.cc b/chrome/browser/profiles/profile_window.cc
+--- a/chrome/browser/profiles/profile_window.cc
++++ b/chrome/browser/profiles/profile_window.cc
+@@ -89,4 +89,9 @@
+     bool always_create,
+     bool open_command_line_urls) {
++#if BUILDFLAG(IS_LINUX)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    return;
++  }
++#endif
+   CHECK(profile, base::NotFatalUntil::M162);
+   TRACE_EVENT1("browser", "FindOrCreateNewWindowForProfile", "profile_path",
+@@ -148,4 +153,9 @@
+     }
+   });
++#if BUILDFLAG(IS_LINUX)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    return;
++  }
++#endif
+   chrome::startup::IsProcessStartup process_startup =
+       chrome::startup::IsProcessStartup::kNo;
+@@ -224,4 +234,12 @@
+                      base::OnceCallback<void(BrowserWindowInterface*)> callback,
+                      bool open_command_line_urls) {
++#if BUILDFLAG(IS_LINUX)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    if (callback) {
++      std::move(callback).Run(nullptr);
++    }
++    return;
++  }
++#endif
+   base::OnceCallback<void(Profile*)> open_browser_callback =
+       base::BindOnce(&profiles::OpenBrowserWindowForProfile,
+diff --git a/chrome/browser/ui/webui/signin/profile_picker_ui.h b/chrome/browser/ui/webui/signin/profile_picker_ui.h
+--- a/chrome/browser/ui/webui/signin/profile_picker_ui.h
++++ b/chrome/browser/ui/webui/signin/profile_picker_ui.h
+@@ -27,4 +27,6 @@
+       : DefaultWebUIConfig(content::kChromeUIScheme,
+                            chrome::kChromeUIProfilePickerHost) {}
++
++  bool IsWebUIEnabled(content::BrowserContext* browser_context) override;
+ };
+ 
+diff --git a/chrome/browser/ui/webui/signin/profile_picker_ui.cc b/chrome/browser/ui/webui/signin/profile_picker_ui.cc
+--- a/chrome/browser/ui/webui/signin/profile_picker_ui.cc
++++ b/chrome/browser/ui/webui/signin/profile_picker_ui.cc
+@@ -6,7 +6,9 @@
+ 
+ #include "base/check_deref.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "build/build_config.h"
+ #include "build/buildflag.h"
+ #include "chrome/browser/browser_process.h"
+@@ -293,4 +295,15 @@
+ }  // namespace
+ 
++bool ProfilePickerUIConfig::IsWebUIEnabled(
++    content::BrowserContext* browser_context) {
++#if BUILDFLAG(IS_LINUX)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    return false;
++  }
++#endif
++  return content::DefaultWebUIConfig<ProfilePickerUI>::IsWebUIEnabled(
++      browser_context);
++}
++
+ ProfilePickerUI::ProfilePickerUI(content::WebUI* web_ui)
+     : TopChromeWebUIController(web_ui, /*enable_chrome_send=*/true) {
+diff --git a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h
+--- a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h
++++ b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h
+@@ -25,4 +25,6 @@
+   ProfileInternalsUIConfig()
+       : DefaultInternalWebUIConfig(chrome::kChromeUIProfileInternalsHost) {}
++
++  bool IsWebUIEnabled(content::BrowserContext* browser_context) override;
+ };
+ 
+diff --git a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc
+--- a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc
++++ b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc
+@@ -5,4 +5,6 @@
+ #include "chrome/browser/ui/webui/profile_internals/profile_internals_ui.h"
+ 
++#include "base/command_line.h"
++#include "build/build_config.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/webui/profile_internals/profile_internals_handler.h"
+@@ -19,4 +21,15 @@
+ #include "ui/webui/webui_util.h"
+ 
++bool ProfileInternalsUIConfig::IsWebUIEnabled(
++    content::BrowserContext* browser_context) {
++#if BUILDFLAG(IS_LINUX)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    return false;
++  }
++#endif
++  return content::DefaultInternalWebUIConfig<
++      ProfileInternalsUI>::IsWebUIEnabled(browser_context);
++}
++
+ ProfileInternalsUI::ProfileInternalsUI(content::WebUI* web_ui)
+     : WebUIController(web_ui) {
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -13,4 +13,5 @@
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/memory/ptr_util.h"
+@@ -271,4 +272,11 @@
+       "worker-src blob: chrome://resources 'self';");
+ 
++  bool aven_manages_profiles = false;
++#if BUILDFLAG(IS_LINUX)
++  aven_manages_profiles =
++      base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop");
++#endif
++  html_source->AddBoolean("avenManagesProfiles", aven_manages_profiles);
++
+   AddSettingsPageUIHandler(std::make_unique<AppearanceHandler>(web_ui));
+ 
+@@ -292,5 +300,7 @@
+   AddSettingsPageUIHandler(std::make_unique<ExtensionControlHandler>());
+   AddSettingsPageUIHandler(std::make_unique<FontHandler>(profile));
+-  AddSettingsPageUIHandler(std::make_unique<ImportDataHandler>());
++  if (!aven_manages_profiles) {
++    AddSettingsPageUIHandler(std::make_unique<ImportDataHandler>());
++  }
+   AddSettingsPageUIHandler(std::make_unique<HatsHandler>());
+ 
+@@ -310,5 +320,7 @@
+   AddSettingsPageUIHandler(std::make_unique<OnStartupHandler>(profile));
+-  AddSettingsPageUIHandler(std::make_unique<PeopleHandler>(profile));
+-  AddSettingsPageUIHandler(std::make_unique<ProfileInfoHandler>(profile));
++  if (!aven_manages_profiles) {
++    AddSettingsPageUIHandler(std::make_unique<PeopleHandler>(profile));
++    AddSettingsPageUIHandler(std::make_unique<ProfileInfoHandler>(profile));
++  }
+   AddSettingsPageUIHandler(std::make_unique<ProtocolHandlersHandler>(profile));
+   AddSettingsPageUIHandler(std::make_unique<SearchEnginesHandler>(profile));
+@@ -336,5 +348,7 @@
+       std::make_unique<CaptionsHandler>(profile->GetPrefs()));
+   AddSettingsPageUIHandler(std::make_unique<DefaultBrowserHandler>());
+-  AddSettingsPageUIHandler(std::make_unique<ManageProfileHandler>(profile));
++  if (!aven_manages_profiles) {
++    AddSettingsPageUIHandler(std::make_unique<ManageProfileHandler>(profile));
++  }
+   AddSettingsPageUIHandler(std::make_unique<SystemHandler>());
+ 
+diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
+--- a/chrome/browser/resources/settings/page_visibility.ts
++++ b/chrome/browser/resources/settings/page_visibility.ts
+@@ -44,4 +44,9 @@
+ 
+ function createPageVisibility(): PageVisibility|undefined {
++  if (loadTimeData.valueExists('avenManagesProfiles') &&
++      loadTimeData.getBoolean('avenManagesProfiles') &&
++      !loadTimeData.getBoolean('isGuest')) {
++    return {people: false};
++  }
+   if (!loadTimeData.getBoolean('isGuest')) {
+     return undefined;
+diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
+--- a/chrome/browser/resources/settings/route.ts
++++ b/chrome/browser/resources/settings/route.ts
+@@ -341,5 +341,6 @@
+ // Returns the "effective" route when at chrome://settings/.
+ export function getTopLevelRoute(): Route {
+-  if (!loadTimeData.getBoolean('isGuest')) {
++  if (!loadTimeData.getBoolean('isGuest') &&
++      pageVisibility?.people !== false) {
+     return routes.PEOPLE;
+   }
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -5807,4 +5807,7 @@
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForCommitWithoutUrlLoader(registry);
++#if defined(AVEN_DESKTOP) && BUILDFLAG(IS_LINUX)
++  aven::AddDesktopNavigationThrottle(registry);
++#endif
+ }

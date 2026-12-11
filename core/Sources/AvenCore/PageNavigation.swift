@@ -86,13 +86,21 @@ extension Workspace {
         tab id: UUID, to url: URL, originatingProfile: UUID?, isPrivate: Bool
     ) -> TabNavigationAction? {
         guard let current = profile(forTab: id) else { return nil }
+        if let position = tabLocation(id),
+            spaces[position.space].tabs[position.tab].liveItem != nil
+                || spaces[position.space].tabs[position.tab].keepsSourceProfile == true
+        {
+            return .load(binding: nil)
+        }
+        if protectedSpace(forProfile: current) != nil { return .load(binding: nil) }
         let binding = websiteProfile(for: url, isPrivate: isPrivate)
         if let binding, binding != (originatingProfile ?? current) { return .replace(binding: binding) }
         return .load(binding: binding)
     }
 
     package func redirectProfile(for url: URL, originatingProfile: UUID, isPrivate: Bool) -> UUID? {
-        guard let target = websiteProfile(for: url, isPrivate: isPrivate), target != originatingProfile else {
+        guard protectedSpace(forProfile: originatingProfile) == nil,
+            let target = websiteProfile(for: url, isPrivate: isPrivate), target != originatingProfile else {
             return nil
         }
         return target
@@ -100,7 +108,7 @@ extension Workspace {
 
     package mutating func appendNavigationTab(_ url: URL, profileID: UUID?, inSpace index: Int) -> UUID {
         var tab = AvenTab(url: url, title: url.host ?? "New Tab")
-        tab.profileID = profileID
+        tab.profileID = navigationProfile(profileID, inSpace: index)
         spaces[index].tabs.append(tab)
         return tab.id
     }
@@ -109,7 +117,7 @@ extension Workspace {
         tab id: UUID, url: URL, binding: UUID?, updatesURL: Bool, visitedAt: Date
     ) {
         guard let position = tabLocation(id) else { return }
-        if let binding { spaces[position.space].tabs[position.tab].profileID = binding }
+        if let binding { spaces[position.space].tabs[position.tab].profileID = navigationProfile(binding, inSpace: position.space) }
         if updatesURL { spaces[position.space].tabs[position.tab].url = url }
         spaces[position.space].tabs[position.tab].pendingWebNavigation = nil
         spaces[position.space].tabs[position.tab].lastVisitedAt = visitedAt
@@ -122,12 +130,14 @@ extension Workspace {
         var tab = spaces[position.space].tabs[position.tab]
         tab.id = UUID()
         tab.pendingWebNavigation = webLink ? true : nil
-        tab.profileID = profile
+        tab.profileID = navigationProfile(profile, inSpace: position.space)
         tab.url = url
         tab.title = url.host ?? "New Tab"
         tab.faviconData = nil
         tab.lastVisitedAt = visitedAt
+        let pinnedOrder = spaces[position.space].pinnedOrder
         spaces[position.space].tabs[position.tab] = tab
+        spaces[position.space].pinnedOrder = pinnedOrder?.map { $0 == .tab(id) ? .tab(tab.id) : $0 }
         spaces[position.space].replaceSplitTab(id, with: tab.id)
         if spaces[position.space].selectedTabID == id { spaces[position.space].selectedTabID = tab.id }
         tabNavigation?.removeValue(forKey: id)
@@ -139,12 +149,17 @@ extension Workspace {
         let space = spaces[position.space]
         let tab = space.tabs[position.tab]
         return CreatedPage(
-            tab: tab, fallbackProfile: tab.profileID ?? space.profileID,
-            binding: websiteProfile(for: tab.url, isPrivate: isPrivate))
+            tab: tab,
+            fallbackProfile: space.protection == nil && tab.liveItem == nil
+                ? tab.profileID ?? space.profileID : space.profileID,
+            binding: space.protection == nil && tab.liveItem == nil && tab.keepsSourceProfile != true
+                ? websiteProfile(for: tab.url, isPrivate: isPrivate) : nil)
     }
 
     package mutating func acceptPageBinding(_ page: CreatedPage) {
-        guard let binding = page.binding, let position = tabLocation(page.tab.id) else { return }
+        guard let binding = page.binding, let position = tabLocation(page.tab.id),
+            navigationProfile(binding, inSpace: position.space) == binding
+        else { return }
         spaces[position.space].tabs[position.tab].profileID = binding
         if page.profile != page.fallbackProfile {
             spaces[position.space].tabs[position.tab].faviconData = nil

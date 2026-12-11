@@ -2,11 +2,11 @@ import AvenCore
 import Foundation
 
 private enum ResultKind: Int32 {
-    case provider, navigation, openTab, closedTab, history
+    case provider, navigation, openTab, closedTab, history, suggestion
 }
 
 private enum Submission: Int32 {
-    case none, provider, navigate, selectTab
+    case none, provider, navigate, selectTab, newDocument
 }
 
 private enum SplitSubmission: Int32 {
@@ -40,8 +40,15 @@ public typealias CommandBarVisitor =
         UnsafePointer<CChar>, Int32, Int32
     ) -> Void
 
+public typealias CommandBarDecorationVisitor =
+    @convention(c) (
+        UnsafeMutableRawPointer?, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
+        UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<UInt8>?, Int32
+    ) -> Void
+
 private final class DesktopCommandBar {
     private static let historyLimit = 20
+    private static let nativeSearchRowID = "native-search"
 
     private weak var workspace: DesktopWorkspace?
     private weak var privateWindow: DesktopPrivateWindow?
@@ -51,16 +58,38 @@ private final class DesktopCommandBar {
     private let profileID: UUID
     private let editTabID: UUID?
     private let splitContextRevision: UInt64?
+    private let scopedSplitPolicy: Bool
+    private let splitAnchor: UUID?
+    private let initialSplit: AvenSplit?
     private var workflow = CommandBarSession()
     private var shownResults: [CommandBarResult] = []
     private var shownRevision: UInt64?
     private var visiting = false
+    private var newDocumentEnabled = false
+    private var shownNewDocument = false
     private var historyContextRevision: UInt64?
     private var pendingHistory: (token: UUID, request: CommandBarSession.HistoryRequest)?
 
+    private struct NativeSearch: Equatable {
+        let query: String
+        let revision: UInt64
+        let state: Int32
+        let suggestions: Bool
+        let epoch: UInt64
+        let urls: [String: URL]
+    }
+
+    private var nativeSearchEnabled = false
+    private var nativeSuggestionsEnabled = false
+    private var nativeEpoch: UInt64?
+    private var nativeContextRevision: UInt64?
+    private var nativeSearch: NativeSearch?
+    private var pendingSuggestions: (token: UUID, lookup: CommandBarSession.Lookup, revision: UInt64)?
+    private var suggestions: (request: CommandBarSession.SuggestionRequest, revision: UInt64)?
+
     init?(
         workspace: DesktopWorkspace? = nil, child: UUID? = nil, privateWindow: DesktopPrivateWindow? = nil,
-        editCurrent: Bool, addingSplit: Bool = false
+        editCurrent: Bool, addingSplit: Bool = false, scopedSplitPolicy: Bool = false
     ) {
         guard let snapshot = privateWindow?.snapshot ?? workspace?.commandSnapshot(in: child),
             let revisions = privateWindow?.commandRevisions ?? workspace?.commandRevisions(in: child),
@@ -80,6 +109,15 @@ private final class DesktopCommandBar {
                 space.tabs.filter({ visible.contains($0.id) }).allSatisfy({
                     snapshot.permitsDesktopSplitPane($0, in: space)
                 })
+            else { return nil }
+        }
+        self.scopedSplitPolicy = scopedSplitPolicy
+        splitAnchor = addingSplit ? space.selectedTabID : nil
+        initialSplit = addingSplit ? space.activeSplit : nil
+        if scopedSplitPolicy {
+            guard addingSplit, let workspace, let selected = space.selectedTabID,
+                (try? workspace.validateSplitCommand(
+                    in: child, space: space.id, selected: selected, split: space.activeSplit)) != nil
             else { return nil }
         }
         spaceID = space.id
@@ -103,6 +141,8 @@ private final class DesktopCommandBar {
         guard !visiting, query != workflow.query else { return }
         workflow.query = query
         workflow.queryChanged()
+        invalidateNativeSearch()
+        clearSuggestions()
         pendingHistory = nil
         historyContextRevision = nil
         shownRevision = nil
@@ -120,6 +160,8 @@ private final class DesktopCommandBar {
     }
 
     private func clearHistory() {
+        invalidateNativeSearch()
+        clearSuggestions()
         pendingHistory = nil
         historyContextRevision = nil
         _ = workflow.beginHistory(for: lookup)
@@ -153,10 +195,127 @@ private final class DesktopCommandBar {
         return true
     }
 
+    private func clearSuggestions() {
+        pendingSuggestions = nil
+        suggestions = nil
+        workflow.clearSuggestions()
+    }
+
+    func beginSuggestions() -> (token: UUID, profile: UUID, query: String)? {
+        guard !visiting else { return nil }
+        guard nativeSearchEnabled, nativeSuggestionsEnabled, !isPrivate, let context = current(),
+            let revisions, nativeContextRevision == revisions.context,
+            lookup.canRequestSuggestions(isPrivate: isPrivate),
+            case .search = desktopNavigation(workflow.query, searchEngine: context.preferences.searchEngine)
+        else { return nil }
+        let hadSuggestions = suggestions != nil
+        clearSuggestions()
+        let token = UUID()
+        pendingSuggestions = (token, lookup, revisions.rows)
+        if hadSuggestions { shownRevision = nil }
+        return (token, profileID, workflow.query)
+    }
+
+    func finishSuggestions(token: UUID, profile: UUID, endpoint: URL?, data: Data?) -> Bool {
+        guard !isPrivate, !visiting, nativeSuggestionsEnabled, current() != nil,
+            let revisions, profile == profileID, let pending = pendingSuggestions,
+            pending.token == token, pending.lookup == lookup, pending.revision == revisions.rows
+        else { return false }
+        invalidateNativeSearch()
+        pendingSuggestions = nil
+        if let endpoint, let data {
+            let request = CommandBarSession.SuggestionRequest(lookup: pending.lookup, url: endpoint)
+            workflow.finishSuggestions(SearchSuggestions.parse(data), request: request, current: request)
+            suggestions = (request, revisions.rows)
+        } else {
+            suggestions = nil
+            workflow.clearSuggestions()
+        }
+        shownRevision = nil
+        return true
+    }
+
+    private func invalidateNativeSearch() {
+        nativeSearch = nil
+        if nativeSearchEnabled { shownRevision = nil }
+    }
+
+    private func searchURL(_ text: String, fallback: URL) -> URL? {
+        guard nativeSearchEnabled else { return fallback }
+        guard let nativeSearch, nativeSearch.state == 1,
+            nativeSearch.query == workflow.query, nativeSearch.revision == revisions?.rows
+        else { return nil }
+        return nativeSearch.urls[text]
+    }
+
+    func setNativeSearch(
+        profile: UUID, query: String, state: Int32, suggestions allowed: Bool, epoch: UInt64, urls: [String: URL]
+    ) -> Bool {
+        guard !visiting, profile == profileID, query == workflow.query,
+            let context = current(), let revisions, (0...2).contains(state),
+            nativeEpoch.map({ epoch >= $0 }) ?? true
+        else { return false }
+        var expected = Set<String>()
+        if workflow.provider == nil {
+            if case .search = desktopNavigation(query, searchEngine: context.preferences.searchEngine) {
+                expected.insert(query)
+            }
+            if allowed, nativeEpoch == epoch {
+                for case .suggestion(let text) in results(
+                    workspace: context.workspace, space: context.space, preferences: context.preferences)
+                {
+                    expected.insert(text)
+                }
+            }
+        }
+        guard state == 1 ? Set(urls.keys) == expected : urls.isEmpty else { return false }
+        let next = NativeSearch(
+            query: query, revision: revisions.rows, state: state, suggestions: allowed, epoch: epoch, urls: urls)
+        if nativeSearchEnabled, nativeSearch == next { return true }
+        if state != 1 || nativeSuggestionsEnabled != allowed || nativeEpoch != epoch { clearSuggestions() }
+        nativeSearchEnabled = true
+        nativeSuggestionsEnabled = allowed
+        nativeEpoch = epoch
+        nativeContextRevision = revisions.context
+        nativeSearch = next
+        shownRevision = nil
+        return true
+    }
+
+    func enableNewDocument() -> Bool {
+        guard !visiting, !addingSplit, current() != nil else { return false }
+        if newDocumentEnabled { return true }
+        newDocumentEnabled = true
+        shownRevision = nil
+        return true
+    }
+
+    private func offersNewDocument(
+        in context: (workspace: Workspace, space: AvenSpace, preferences: ProfilePreferences)
+    ) -> Bool {
+        let query = workflow.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard newDocumentEnabled, !addingSplit, workflow.provider == nil,
+            query.isEmpty || BrowserCommand.newDocument.title.localizedStandardContains(query)
+        else { return false }
+        if isPrivate {
+            guard let privateWindow else { return false }
+            return privateWindow.newDocumentURL(
+                generation: privateWindow.generation,
+                selected: context.space.selectedTabID) != nil
+        }
+        guard workspace?.profileIsAccessible(context.space.profileID) == true,
+            case .openProfileURL(let url, let profile) = context.workspace.commandIntent(
+                .newDocument,
+                context: BrowserCommandContext(selectedTab: context.space.selectedTabID), isPrivate: false)
+        else { return false }
+        return profile == context.space.profileID && isDesktopPage(url)
+    }
+
     func moveSelection(_ offset: Int) {
         guard !visiting, let revisions, shownRevision == revisions.rows else { return }
-        let distance = max(-shownResults.count, min(offset, shownResults.count))
-        workflow.moveSelection(by: distance, rowCount: shownResults.count)
+        let count = shownResults.count + (shownNewDocument ? 1 : 0)
+        let distance = max(-count, min(offset, count))
+        workflow.moveSelection(by: distance, rowCount: count)
     }
 
     private func current() -> (workspace: Workspace, space: AvenSpace, preferences: ProfilePreferences)? {
@@ -166,6 +325,12 @@ private final class DesktopCommandBar {
             let index = snapshot.spaceIndex(spaceID)
         else { return nil }
         let space = snapshot.spaces[index]
+        if scopedSplitPolicy {
+            guard let workspace, let splitAnchor,
+                (try? workspace.validateSplitCommand(
+                    in: child, space: spaceID, selected: splitAnchor, split: initialSplit)) != nil
+            else { return nil }
+        }
         if let editTabID, editTabID != space.selectedTabID || snapshot.profile(forTab: editTabID) != profileID {
             return nil
         }
@@ -194,11 +359,19 @@ private final class DesktopCommandBar {
             providers: CommandBarResult.providers(matching: workflow.query, from: preferences.searchProviders),
             closed: CommandBarResult.closedTabs(
                 matching: workflow.query, in: workspace.archivedTabs ?? [], profileID: profileID),
-            excluding: excluded, suggestions: nil)
+            excluding: excluded,
+            suggestions: (nativeSearchEnabled ? nativeSuggestionsEnabled : preferences.suggestions)
+                && suggestions?.revision == revisions?.rows
+                ? suggestions?.request : nil)
     }
 
     private func canOpen(_ url: URL, workspace: Workspace) -> Bool {
-        isDesktopPage(url)
+        if scopedSplitPolicy {
+            return isDesktopPage(url)
+                && (workspace.websiteProfile(for: url, isPrivate: false)
+                    .map { id in workspace.profiles.contains { $0.id == id } } ?? true)
+        }
+        return isDesktopPage(url)
             && (!(addingSplit || child != nil)
                 || workspace.redirectProfile(for: url, originatingProfile: profileID, isPrivate: false) == nil)
     }
@@ -216,7 +389,9 @@ private final class DesktopCommandBar {
                 kind: .navigation, title: query, action: "Open URL", enabled: canOpen(url, workspace: workspace))
         case .search(let url):
             return CommandRow(
-                kind: .navigation, title: query, action: "Search the Web", enabled: canOpen(url, workspace: workspace))
+                kind: .navigation, id: nativeSearchEnabled ? Self.nativeSearchRowID : "", title: query,
+                action: "Search the Web",
+                enabled: searchURL(query, fallback: url).map { canOpen($0, workspace: workspace) } ?? false)
         case .application, nil:
             return CommandRow(kind: .navigation, title: query, action: "Cannot Open Address", enabled: false)
         }
@@ -226,12 +401,14 @@ private final class DesktopCommandBar {
         guard !visiting else { return }
         shownRevision = nil
         shownResults = []
+        shownNewDocument = false
         guard let revisions, let contextValues = current() else { return }
         if let historyContextRevision, historyContextRevision != revisions.context { clearHistory() }
         shownResults = results(
             workspace: contextValues.workspace, space: contextValues.space, preferences: contextValues.preferences)
         shownRevision = revisions.rows
-        workflow.clampSelection(rowCount: shownResults.count)
+        shownNewDocument = offersNewDocument(in: contextValues)
+        workflow.clampSelection(rowCount: shownResults.count + (shownNewDocument ? 1 : 0))
         visiting = true
         defer { visiting = false }
         for (index, item) in shownResults.enumerated() {
@@ -258,11 +435,94 @@ private final class DesktopCommandBar {
                 row = CommandRow(
                     kind: .history, title: match.displayTitle, detail: CommandBarResult.displayAddress(match.url),
                     action: "History", enabled: canOpen(match.url, workspace: contextValues.workspace))
-            case .suggestion:
-                continue
+            case .suggestion(let text):
+                row = CommandRow(
+                    kind: .suggestion, title: text, action: "Search the Web",
+                    enabled: searchURL(text, fallback: contextValues.preferences.searchEngine.url(text))
+                        .map { canOpen($0, workspace: contextValues.workspace) } ?? false)
             }
             row.visit(visitor, context: context, selected: index == workflow.selectedIndex)
         }
+        if shownNewDocument {
+            CommandRow(
+                kind: .navigation, id: BrowserCommand.newDocument.rawValue,
+                title: BrowserCommand.newDocument.title, action: "New Document"
+            )
+            .visit(visitor, context: context, selected: workflow.selectedIndex == shownResults.count)
+        }
+    }
+
+    func visitDecoration(
+        index: Int, context: UnsafeMutableRawPointer?, visitor: CommandBarDecorationVisitor
+    ) -> Bool {
+        guard !visiting, let revisions, shownRevision == revisions.rows, let values = current(),
+            index >= -1, index < shownResults.count
+        else { return false }
+        let item: CommandBarResult
+        if index == -1 {
+            guard let provider = workflow.provider else { return false }
+            item = .provider(provider)
+        } else {
+            item = shownResults[index]
+        }
+        var id = ""
+        var source: AvenTab?
+        var url: URL?
+        var custom = ""
+        switch item {
+        case .tab(let tab), .closed(let tab):
+            id = tab.id.uuidString
+            source = tab
+            url = tab.url
+            custom = tab.icon ?? ""
+        case .history(let match):
+            url = match.url
+        case .provider(let provider):
+            id = provider.id.uuidString
+            url = provider.faviconURL
+            if index == -1, let host = url?.host {
+                source = values.space.tabs.first {
+                    $0.url.host == host && ($0.profileID ?? values.space.profileID) == profileID
+                }
+            }
+        case .navigation:
+            if workflow.provider == nil,
+                case .page(let address) = desktopNavigation(
+                    workflow.query, searchEngine: values.preferences.searchEngine)
+            {
+                url = address
+            }
+        case .suggestion: break
+        }
+        if index >= 0, source == nil, let url {
+            source = values.workspace.faviconTab(for: url, profile: profileID)
+        }
+        let bytes = isPrivate ? nil : source?.faviconData.flatMap { $0.count <= 1_048_576 ? $0 : nil }
+        let tabID = source?.id.uuidString ?? ""
+        let address = url?.absoluteString ?? ""
+        visiting = true
+        defer { visiting = false }
+        profileID.uuidString.withCString { profile in
+            id.withCString { id in
+                tabID.withCString { tab in
+                    address.withCString { address in
+                        custom.withCString { custom in
+                            if let bytes {
+                                bytes.withUnsafeBytes { buffer in
+                                    visitor(
+                                        context, profile, id, tab, address, custom,
+                                        buffer.bindMemory(to: UInt8.self).baseAddress, Int32(buffer.count))
+                                }
+                            } else {
+                                visitor(context, profile, id, tab, address, custom, nil, 0)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return self.revisions?.rows == revisions.rows && self.revisions?.context == revisions.context
+            && current() != nil
     }
 
     func submit(index: Int?, providerOnly: Bool) -> (Submission, String?) {
@@ -276,6 +536,14 @@ private final class DesktopCommandBar {
         guard let value else { return (.none, nil) }
         if kind == .provider { return (.provider, value) }
         do {
+            if scopedSplitPolicy {
+                guard let splitAnchor else { return (.none, nil) }
+                let tab = kind == .selectTab ? UUID(uuidString: value) : nil
+                let url = kind == .navigate ? URL(string: value) : nil
+                let selected = try workspace.submitScopedSplitCommand(
+                    in: child, space: spaceID, selected: splitAnchor, split: initialSplit, tab: tab, url: url)
+                return (.committed, selected.uuidString)
+            }
             let selected = try workspace.mutate { snapshot in
                 guard let index = snapshot.spaceIndex(spaceID), let anchor = snapshot.spaces[index].selectedTabID
                 else { throw WorkspaceStatus.invalid }
@@ -292,33 +560,105 @@ private final class DesktopCommandBar {
         }
     }
 
-    private func resolveSubmission(index: Int?, providerOnly: Bool) -> (Submission, String?) {
+    func visitSplitSubmission(
+        index: Int?, providerOnly: Bool, context: UnsafeMutableRawPointer?, visitor: DesktopSplitSubmissionVisitor
+    ) -> Bool {
+        guard !visiting, scopedSplitPolicy, addingSplit, let revisions, shownRevision == revisions.rows,
+            let current = current()
+        else { return false }
+        let (kind, value) = resolveSubmission(index: index, providerOnly: providerOnly, preview: true)
+        guard let value, kind != .none else { return false }
+        let url: String
+        let profile: String
+        if kind == .provider {
+            url = ""
+            profile = ""
+        } else if kind == .selectTab,
+            let id = UUID(uuidString: value), let tab = current.space.tabs.first(where: { $0.id == id })
+        {
+            url = tab.url.absoluteString
+            profile = (tab.profileID ?? current.space.profileID).uuidString
+        } else if kind == .navigate, let destination = URL(string: value), isDesktopPage(destination) {
+            url = destination.absoluteString
+            profile =
+                (current.workspace.websiteProfile(for: destination, isPrivate: false)
+                ?? current.space.profileID).uuidString
+        } else {
+            return false
+        }
+        guard profile.isEmpty || current.workspace.profiles.contains(where: { $0.id.uuidString == profile })
+        else { return false }
+        visiting = true
+        defer { visiting = false }
+        value.withCString { value in
+            url.withCString { url in
+                profile.withCString { profile in
+                    workflow.query.withCString { query in
+                        (workflow.provider?.id.uuidString ?? "").withCString { provider in
+                            visitor(
+                                context, kind.rawValue, value, url, profile, revisions.rows,
+                                revisions.context, query, provider)
+                        }
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private func resolveSubmission(
+        index: Int?, providerOnly: Bool, preview: Bool = false
+    ) -> (Submission, String?) {
         guard !visiting, let revisions, shownRevision == revisions.rows, let context = current()
         else { return (.none, nil) }
         let index = index ?? workflow.selectedIndex
+        if index == shownResults.count, shownNewDocument {
+            guard !providerOnly, !preview, offersNewDocument(in: context) else { return (.none, nil) }
+            if isPrivate {
+                guard let privateWindow,
+                    let url = privateWindow.newDocumentURL(
+                        generation: privateWindow.generation,
+                        selected: context.space.selectedTabID)
+                else { return (.none, nil) }
+                return (.newDocument, url.absoluteString)
+            }
+            return (.newDocument, BrowserCommand.newDocument.rawValue)
+        }
         guard shownResults.indices.contains(index) else { return (.none, nil) }
         let item = shownResults[index]
         if providerOnly {
             guard case .provider = item else { return (.none, nil) }
         }
         let canNavigate = navigationRow(preferences: context.preferences, workspace: context.workspace).enabled
-        switch workflow.submit(item, canNavigate: canNavigate, addingSplit: addingSplit) {
+        var resolved = workflow
+        let submission = resolved.submit(item, canNavigate: canNavigate, addingSplit: addingSplit)
+        if !preview { workflow = resolved }
+        switch submission {
         case .none:
             if case .provider(let provider) = item {
-                clearHistory()
-                shownRevision = nil
+                if !preview {
+                    clearHistory()
+                    shownRevision = nil
+                }
                 return (.provider, provider.name)
             }
             return (.none, nil)
         case .navigate(let text, _):
             switch desktopNavigation(text, searchEngine: context.preferences.searchEngine) {
-            case .page(let url), .search(let url):
+            case .page(let url):
                 guard child == nil || canOpen(url, workspace: context.workspace) else { return (.none, nil) }
+                return (.navigate, url.absoluteString)
+            case .search(let fallback):
+                guard let url = searchURL(text, fallback: fallback),
+                    child == nil || canOpen(url, workspace: context.workspace)
+                else { return (.none, nil) }
                 return (.navigate, url.absoluteString)
             default: return (.none, nil)
             }
         case .search(let text, let provider, _):
-            let url = provider.map { $0.url(for: text) } ?? context.preferences.searchEngine.url(text)
+            let url =
+                provider.map { $0.url(for: text) }
+                ?? searchURL(text, fallback: context.preferences.searchEngine.url(text))
             guard let url, isDesktopPage(url), child == nil || canOpen(url, workspace: context.workspace)
             else { return (.none, nil) }
             return (.navigate, url.absoluteString)
@@ -328,6 +668,80 @@ private final class DesktopCommandBar {
             return (.selectTab, tab.id.uuidString)
         }
     }
+}
+
+// Optional Windows command row. Existing clients and split bars keep their
+// existing rows and submission values until explicitly opted in.
+@c(aven_core_command_enable_new_document)
+public func enableDesktopNewDocumentCommand(_ session: UnsafeMutableRawPointer?) -> Int32 {
+    guard let session else { return 0 }
+    return Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().enableNewDocument() ? 1 : 0
+}
+
+@c(aven_core_command_set_native_search)
+public func setDesktopNativeSearch(
+    _ session: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?, _ query: UnsafePointer<CChar>?,
+    _ texts: UnsafePointer<UnsafePointer<CChar>?>?, _ urls: UnsafePointer<UnsafePointer<CChar>?>?,
+    _ count: Int32, _ state: Int32, _ effectiveSuggestions: Int32, _ epoch: UInt64
+) -> Int32 {
+    guard let session, let profile, let id = String(validatingCString: profile).flatMap(UUID.init(uuidString:)),
+        let query, let value = String(validatingCString: query), (0...6).contains(count), (0...2).contains(state),
+        effectiveSuggestions == 0 || effectiveSuggestions == 1,
+        state == 1 ? (count == 0 || (texts != nil && urls != nil)) : (count == 0 && texts == nil && urls == nil)
+    else { return 0 }
+    var destinations = [String: URL]()
+    for index in 0..<Int(count) {
+        guard let text = texts?[index].flatMap(String.init(validatingCString:)),
+            destinations[text] == nil, let address = urls?[index].flatMap(String.init(validatingCString:)),
+            let url = URL(string: address), isDesktopPage(url)
+        else { return 0 }
+        destinations[text] = url
+    }
+    let bar = Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue()
+    return bar.setNativeSearch(
+        profile: id, query: value, state: state, suggestions: effectiveSuggestions != 0, epoch: epoch,
+        urls: destinations) ? 1 : 0
+}
+
+@c(aven_core_command_begin_suggestions)
+public func beginDesktopSuggestions(
+    _ session: UnsafeMutableRawPointer?, _ profile: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,
+    _ query: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let profile, let query, profile != query else { return nil }
+    profile.pointee = nil
+    query.pointee = nil
+    guard let session,
+        let request = Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().beginSuggestions()
+    else { return nil }
+    profile.pointee = copyString(request.profile.uuidString)
+    query.pointee = copyString(request.query)
+    return copyString(request.token.uuidString)
+}
+
+@c(aven_core_command_finish_suggestions)
+public func finishDesktopSuggestions(
+    _ session: UnsafeMutableRawPointer?, _ token: UnsafePointer<CChar>?, _ profile: UnsafePointer<CChar>?,
+    _ endpoint: UnsafePointer<CChar>?, _ response: UnsafePointer<UInt8>?, _ size: UInt, _ success: Int32
+) -> Int32 {
+    guard let session, let token, let id = String(validatingCString: token).flatMap(UUID.init(uuidString:)),
+        let profile, let profileID = String(validatingCString: profile).flatMap(UUID.init(uuidString:)),
+        size <= 1_048_576, success == 0 || success == 1
+    else { return 0 }
+    var url: URL?
+    var data: Data?
+    if success == 1 {
+        guard let endpoint, let address = String(validatingCString: endpoint), let value = URL(string: address),
+            value.scheme?.lowercased() == "https", value.host?.isEmpty == false,
+            value.user == nil, value.password == nil, size == 0 || response != nil
+        else { return 0 }
+        url = value
+        data = response.map { Data(bytes: $0, count: Int(size)) } ?? Data()
+    } else if endpoint != nil || response != nil || size != 0 {
+        return 0
+    }
+    let bar = Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue()
+    return bar.finishSuggestions(token: id, profile: profileID, endpoint: url, data: data) ? 1 : 0
 }
 
 @c(aven_core_command_begin_history)
@@ -389,6 +803,24 @@ public func openSplitCommandBar(_ workspace: UnsafeMutableRawPointer?) -> Unsafe
     return Unmanaged.passRetained(session).toOpaque()
 }
 
+@c(aven_core_command_open_split_in_window)
+public func openSplitCommandBarInWindow(
+    _ workspace: UnsafeMutableRawPointer?, _ child: OpaquePointer?
+) -> UnsafeMutableRawPointer? {
+    guard let workspace else { return nil }
+    let owner = Unmanaged<DesktopWorkspace>.fromOpaque(workspace).takeUnretainedValue()
+    var window: UUID?
+    if let child {
+        guard let requester = owner.regularWindow(for: child) else { return nil }
+        window = requester.id
+    }
+    guard
+        let session = DesktopCommandBar(
+            workspace: owner, child: window, editCurrent: false, addingSplit: true, scopedSplitPolicy: true)
+    else { return nil }
+    return Unmanaged.passRetained(session).toOpaque()
+}
+
 @c(aven_core_regular_window_command_open)
 public func openRegularWindowCommandBar(_ child: OpaquePointer?, _ editCurrent: Int32) -> UnsafeMutableRawPointer? {
     guard let child, editCurrent == 0 || editCurrent == 1 else { return nil }
@@ -446,6 +878,16 @@ public func visitCommandBar(
     Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().visit(visitor, context: context)
 }
 
+@c(aven_core_command_visit_decoration1)
+public func visitCommandBarDecoration(
+    _ session: UnsafeMutableRawPointer?, _ index: Int64, _ context: UnsafeMutableRawPointer?,
+    _ visitor: CommandBarDecorationVisitor?
+) -> Int32 {
+    guard let session, let visitor, let position = Int(exactly: index) else { return 0 }
+    return Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue().visitDecoration(
+        index: position, context: context, visitor: visitor) ? 1 : 0
+}
+
 @c(aven_core_command_submit)
 public func submitCommandBar(
     _ session: UnsafeMutableRawPointer?, _ index: Int64, _ providerOnly: Int32, _ kind: UnsafeMutablePointer<Int32>?
@@ -470,4 +912,23 @@ public func submitSplitCommandBar(
     let (result, text) = bar.submitSplit(index: position == -1 ? nil : position, providerOnly: providerOnly != 0)
     kind.pointee = result.rawValue
     return text.map(copyString)
+}
+
+public typealias DesktopSplitSubmissionVisitor =
+    @convention(c) (
+        UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
+        UInt64, UInt64, UnsafePointer<CChar>, UnsafePointer<CChar>
+    ) -> Void
+
+@c(aven_core_command_prepare_split_submission)
+public func prepareDesktopSplitSubmission(
+    _ session: UnsafeMutableRawPointer?, _ index: Int64, _ providerOnly: Int32,
+    _ context: UnsafeMutableRawPointer?, _ visitor: DesktopSplitSubmissionVisitor?
+) -> Int32 {
+    guard let session, let visitor, index >= -1, index <= Int64(Int.max), providerOnly == 0 || providerOnly == 1
+    else { return 0 }
+    let command = Unmanaged<DesktopCommandBar>.fromOpaque(session).takeUnretainedValue()
+    return command.visitSplitSubmission(
+        index: index == -1 ? nil : Int(index), providerOnly: providerOnly != 0, context: context, visitor: visitor)
+        ? 1 : 0
 }

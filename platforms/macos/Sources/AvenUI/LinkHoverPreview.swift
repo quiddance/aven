@@ -193,14 +193,15 @@ final class LinkHoverPreview: ObservableObject {
 
     private func open(_ url: URL, profile: UUID, anchor: NSPoint) {
         dismiss()
-        guard let engine = store.engine else { return }
+        guard store.isProfileAccessible(profile), let engine = store.engine else { return }
         let pending = Preview(url: url, profile: profile, anchor: anchor)
         let id = pending.id
         store.hoverPreviewPageID = id
         preview = pending
-        engine.createPage(id.uuidString, profile: profile.uuidString) { [weak self] page, failure in
+        let networkSpace = store.workspace.spaces.first(where: { $0.tabs.contains(where: { $0.id == target?.tab }) })?.id ?? store.space.id
+        store.createNetworkPage(id.uuidString, profile: profile, space: networkSpace) { [weak self] page, failure in
             MainActor.assumeIsolated {
-                guard let self, self.preview?.id == id else {
+                guard let self, self.preview?.id == id, self.store.isProfileAccessible(profile) else {
                     engine.closePage(id.uuidString)
                     return
                 }

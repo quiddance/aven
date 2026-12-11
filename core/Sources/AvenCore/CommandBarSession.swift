@@ -46,6 +46,11 @@ package struct CommandBarSession {
 
     package init() {}
 
+    package static func navigationTab(editingCurrent: Bool, selectedTab: AvenTab?) -> UUID? {
+        guard editingCurrent, let selectedTab, !selectedTab.isEssential else { return nil }
+        return selectedTab.id
+    }
+
     package var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     package func lookup(profileID: UUID, addingSplit: Bool) -> Lookup {

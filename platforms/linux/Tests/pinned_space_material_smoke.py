@@ -125,8 +125,9 @@ def exercise(driver, atspi, server, color, personal, report, *, high_contrast):
         capture_pair("material-contrast")
     else:
         capture_pair("material-translucent")
-        driver.focus("Edit Space", "button")
+        driver.focus("Space Settings", "button")
         driver.key("Space")
+        driver.click("Edit Space…", "menu item")
         driver.present("Edit Space", "dialog")
         driver.click("Theme", "button")
         driver.focus("Opacity", "slider")

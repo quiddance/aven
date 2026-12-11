@@ -4,6 +4,7 @@ import Foundation
 struct TabDropLocation: Equatable {
     let placement: TabPlacement
     var before: UUID?
+    var beforeFolder: UUID?
     var groupWith: UUID?
     var split: SidebarSplitDrop?
     var line: CGRect?
@@ -22,14 +23,16 @@ enum TabDropTarget: Equatable {
 
     var isArea: Bool { if case .area = self { true } else { false } }
 
-    func hitFrame(_ frame: CGRect, in space: AvenSpace, moving: UUID?) -> CGRect {
+    func hitFrame(_ frame: CGRect, in space: AvenSpace, moving: UUID?, openTabIDs: Set<UUID> = []) -> CGRect {
         if case .area = self { return frame }
         var hit = frame.insetBy(dx: 0, dy: -1.5)
         guard case .tab(let id) = self else { return hit }
         if let folder = space.tabs.first(where: { $0.id == id })?.folderID,
-            space.tabs.last(where: { $0.folderID == folder && $0.id != moving })?.id == id
+            space.folders.first(where: { $0.id == folder }).flatMap({
+                space.sidebarFolderTabs($0, openTabIDs: openTabIDs).last?.id
+            }) == id
         {
-            // The gap below the final child still belongs to its folder.
+            // Keep the outer boundary reachable even when the final child is the retained source.
             hit.size.height += 12
         }
         return hit
@@ -37,10 +40,26 @@ enum TabDropTarget: Equatable {
 
     func location(
         in space: AvenSpace, moving: UUID, at point: CGPoint, frame: CGRect,
-        allowSplit: Bool = false, groupPinned: Bool = true
+        allowSplit: Bool = false, groupPinned: Bool = true, excluding: Set<UUID> = [], openTabIDs: Set<UUID> = []
     ) -> TabDropLocation? {
         func line(_ y: CGFloat, indent: CGFloat = 0) -> CGRect {
             CGRect(x: frame.minX + indent, y: y - 1, width: max(0, frame.width - indent), height: 2)
+        }
+        func root(before item: AvenSpace.PinnedItem?, y: CGFloat, indent: CGFloat = 0) -> TabDropLocation {
+            var result = TabDropLocation(placement: .pins, line: line(y, indent: indent))
+            switch item {
+            case .tab(let id): result.before = id
+            case .folder(let id): result.beforeFolder = id
+            case nil: break
+            }
+            return result
+        }
+        func next(after item: AvenSpace.PinnedItem) -> AvenSpace.PinnedItem? {
+            let order = space.pinnedItems.filter {
+                if case .tab(let id) = $0 { return id != moving && !excluding.contains(id) }
+                return true
+            }
+            return order.firstIndex(of: item).flatMap { order.dropFirst($0 + 1).first }
         }
         switch self {
         case .area(let placement):
@@ -48,12 +67,32 @@ enum TabDropTarget: Equatable {
         case .end(let placement):
             return TabDropLocation(placement: placement, line: line(frame.midY))
         case .folderHeader(let id):
-            guard space.folders.contains(where: { $0.id == id }) else { return nil }
+            guard let folder = space.folders.first(where: { $0.id == id }) else { return nil }
+            let edge = min(7, frame.height / 4)
+            if point.y < frame.minY + edge {
+                return root(before: .folder(id), y: frame.minY - 1.5)
+            }
+            if point.y > frame.maxY - edge,
+                space.sidebarFolderTabs(folder, openTabIDs: openTabIDs).isEmpty
+            {
+                return root(before: next(after: .folder(id)), y: frame.maxY + 1.5)
+            }
             return TabDropLocation(
-                placement: .folder(id), before: space.dropMembers(in: .folder(id), excluding: moving).first?.id,
+                placement: .folder(id),
+                before: space.dropMembers(in: .folder(id), excluding: moving).first(where: {
+                    !excluding.contains($0.id)
+                })?.id,
                 line: line(frame.maxY + 1.5, indent: 16))
         case .tab(let id):
-            guard id != moving, let tab = space.tabs.first(where: { $0.id == id }) else { return nil }
+            guard let tab = space.tabs.first(where: { $0.id == id }) else { return nil }
+            if let folder = tab.folderID, point.y > frame.maxY + 1.5,
+                space.folders.first(where: { $0.id == folder }).flatMap({
+                    space.sidebarFolderTabs($0, openTabIDs: openTabIDs).last?.id
+                }) == id
+            {
+                return root(before: next(after: .folder(folder)), y: frame.maxY + 1.5, indent: -16)
+            }
+            guard id != moving, !excluding.contains(id) else { return nil }
             let placement = space.dropPlacement(for: tab)
             let fraction = (point.y - frame.minY) / max(1, frame.height)
             let insertionEdge = min(7, frame.height / 4)
@@ -72,7 +111,10 @@ enum TabDropTarget: Equatable {
             if fraction < 0.5 {
                 return TabDropLocation(placement: placement, before: id, line: line(frame.minY - 1.5))
             }
-            let siblings = space.dropMembers(in: placement, excluding: moving)
+            if placement == .pins {
+                return root(before: next(after: .tab(id)), y: frame.maxY + 1.5)
+            }
+            let siblings = space.dropMembers(in: placement, excluding: moving).filter { !excluding.contains($0.id) }
             let next = siblings.firstIndex(where: { $0.id == id }).flatMap { siblings.dropFirst($0 + 1).first?.id }
             return TabDropLocation(placement: placement, before: next, line: line(frame.maxY + 1.5))
         }

@@ -5,6 +5,13 @@ import XCTest
 
 @MainActor
 final class TestPage: NSObject, AVPage {
+    var insertedMediaText = [String]()
+    var acceptsMediaText = true
+    func insertMediaText(_ text: String) -> Bool {
+        if acceptsMediaText { insertedMediaText.append(text) }
+        return acceptsMediaText
+    }
+    var accessLocked = false
     var permissionRequest: AVPermissionRequest? { nil }
     let identifier: String
     let nativeView = NSView()
@@ -32,6 +39,7 @@ final class TestPage: NSObject, AVPage {
     var canGoToNextTrack = false
     var pictureInPicture = false
     var meeting = false
+    var canFloatMeeting = false
     var zoomFactor = 1.0
     var findMatchCount = 0
     var findActiveMatch = 0
@@ -47,6 +55,14 @@ final class TestPage: NSObject, AVPage {
     var readerExtractions = 0
     var postponeReaderExtraction = false
     var readerCallbacks = [@Sendable ([String: Any]?) -> Void]()
+    var essentialSnapshot: String?
+    var essentialExtractions = 0
+    var postponeEssentialExtraction = false
+    var essentialCallbacks = [@Sendable (String?) -> Void]()
+    func extractEssentialPreview(_ completion: @escaping @Sendable (String?) -> Void) {
+        essentialExtractions += 1
+        if postponeEssentialExtraction { essentialCallbacks.append(completion) } else { completion(essentialSnapshot) }
+    }
     var failure: String?
     var extensionActions: [[String: Any]] = []
     func performExtensionAction(
@@ -55,6 +71,7 @@ final class TestPage: NSObject, AVPage {
         completion(nil, "No extension fixture")
     }
     var allowsClose = true
+    var closeRequest: ((@escaping @Sendable (Bool) -> Void) -> Void)?
     init(_ identifier: String) { self.identifier = identifier }
     func load(_ url: URL) { self.url = url }
     private(set) var loadedWebLink = false
@@ -78,22 +95,35 @@ final class TestPage: NSObject, AVPage {
     func screenshotElement(at point: NSPoint, completion: @escaping @Sendable (NSValue?) -> Void) {
         completion(nil)
     }
-    func goBack() {}
+    var backNavigations = 0
+    func goBack() { backNavigations += 1 }
     func goForward() {}
     func reload() {}
     func stop() {}
     func perform(_ action: AVPageAction) { actions.append(action) }
     func findText(_ text: String, forward: Bool, next: Bool) { findRequests.append((text, forward, next)) }
     func stopFinding() { stoppedFind += 1; findMatchCount = 0; findActiveMatch = 0 }
-    func setVisible(_ visible: Bool) { self.visible = visible }
+    var visibilityChanged: ((Bool) -> Void)?
+    func setVisible(_ visible: Bool) { self.visible = visible; visibilityChanged?(visible) }
     func resize(to size: NSSize) {}
     func focus() {}
-    func requestClose(_ completion: @escaping @Sendable (Bool) -> Void) { completion(allowsClose) }
+    func requestClose(_ completion: @escaping @Sendable (Bool) -> Void) {
+        if let closeRequest { closeRequest(completion) } else { completion(allowsClose) }
+    }
 }
 
 @MainActor
-final class TestEngine: NSObject, AVEngine {
+class TestEngine: NSObject, AVEngine {
     let bridgeVersion = AVBridgeVersion
+    var extensionImports = [(id: String, profile: String, data: Bool)]()
+    var importedCookies = [(profile: String, rows: [[String: Any]])]()
+    func importExtension(
+        _ id: String, local: URL?, sync: URL?, disabled: Bool, profile: String,
+        completion: @escaping @Sendable (Int, String?) -> Void
+    ) {
+        extensionImports.append((id, profile, local != nil || sync != nil))
+        completion(2, nil)
+    }
     func createPrivateSession(profile: String, completion: @escaping (AVEngine?, String?) -> Void) {
         completion(nil, "Private sessions require Chromium.")
     }
@@ -134,14 +164,16 @@ final class TestEngine: NSObject, AVEngine {
         completion(rows.count, nil)
     }
     func importCookies(_ rows: [[String: Any]], profile: String, completion: @escaping @Sendable (Int, String?) -> Void) {
+        importedCookies.append((profile, rows))
         completion(rows.count, nil)
     }
     func importPasswords(_ file: URL, profile: String, completion: @escaping @Sendable (Int, Int, String?) -> Void) {
         completion(1, 0, nil)
     }
+    var profileSettingsHandler: ((String, [String: Any]) -> [String: Any]?)?
     func profileSettings(
         _ profileID: String, changes: [String: Any], completion: @escaping @Sendable ([String: Any]?, String?) -> Void
-    ) { completion(nil, nil) }
+    ) { completion(profileSettingsHandler?(profileID, changes), nil) }
     func closePage(_ identifier: String) { closed.append(identifier) }
     var transparencyStyles = [String: String]()
     var transparencyOverrides = [String: String]()
@@ -475,7 +507,7 @@ final class AvenStoreTests: XCTestCase {
             for section in LibrarySection.allCases {
                 store.librarySection = section
                 XCTAssertTrue(store.sidebarShown)
-                XCTAssertFalse(page.visible)
+                XCTAssertEqual(page.visible, section == .media)
                 XCTAssertTrue(store.selectedPage === page)
             }
             store.clearTabs(inSpace: otherSpace)
@@ -926,7 +958,7 @@ final class AvenStoreTests: XCTestCase {
         }
     }
 
-    func testDroppingOntoPinGroupsOnlyAfterNamingAndUnloadApproval() async throws {
+    func testDroppingOntoPinCompletesOnlyAfterValidNamingAndUnloadApproval() async throws {
         try await MainActor.run {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -941,16 +973,19 @@ final class AvenStoreTests: XCTestCase {
             store.renameTab(target, name: "Target")
             store.selectSpace(source)
             store.spacesManagerPresented = true
-            store.groupTabs(moving, withPinned: target, name: " ")
+            var completed: [UUID] = []
+            store.groupTabs(moving, withPinned: target, name: " ") { completed.append($0) }
             XCTAssertTrue(store.workspace.spaces[1].folders.isEmpty)
             page.allowsClose = false
-            store.groupTabs(moving, withPinned: target, name: "Research")
+            store.groupTabs(moving, withPinned: target, name: "Research") { completed.append($0) }
             XCTAssertTrue(store.workspace.spaces[1].folders.isEmpty)
             XCTAssertNotNil(store.tab(moving))
+            XCTAssertTrue(completed.isEmpty)
             page.allowsClose = true
-            store.groupTabs(moving, withPinned: target, name: "Research")
+            store.groupTabs(moving, withPinned: target, name: "Research") { completed.append($0) }
             let destination = store.workspace.spaces[1]
             XCTAssertEqual(destination.folders.count, 1)
+            XCTAssertEqual(completed, [destination.folders[0].id])
             XCTAssertEqual(destination.folders[0].name, "Research")
             XCTAssertEqual(destination.tabs.count, 2)
             XCTAssertTrue(destination.tabs.allSatisfy { $0.pinned && $0.folderID == destination.folders[0].id })

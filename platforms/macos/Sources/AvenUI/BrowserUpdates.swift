@@ -125,7 +125,7 @@ struct SidebarUpdateBadge: View {
                 Button {
                     opened = !opened
                 } label: {
-                    Label("Aven Update Ready", systemImage: "arrow.down.circle")
+                    Label("Aven Update Ready", avenSymbol: "arrow.down.circle")
                         .font(.system(size: 12, weight: .semibold))
                         .frame(maxWidth: .infinity, minHeight: 28)
                 }
@@ -178,7 +178,7 @@ struct SidebarUpdateBadge: View {
                 .font(.system(size: 12))
                 .padding(.vertical, 9)
             Button(action: restart) {
-                Label("Restart to Update", systemImage: "arrow.clockwise")
+                Label("Restart to Update", avenSymbol: "arrow.clockwise")
                     .font(.system(size: 12, weight: .semibold))
                     .frame(maxWidth: .infinity, minHeight: 30)
             }

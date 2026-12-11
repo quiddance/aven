@@ -11,7 +11,7 @@ struct ProfileSettings: View {
     @ObservedObject var store: AvenStore
     @State private var selected: UUID?
     @State private var editor: ProfileEditRequest?
-    private var id: UUID { store.workspace.settingsProfile(selected, fallback: store.space.profileID) }
+    private var id: UUID { store.presentationWorkspace.settingsProfile(selected, fallback: store.space.profileID) }
 
     private var native: [String: Any] { store.engineProfileSettings[id] ?? [:] }
 
@@ -19,6 +19,9 @@ struct ProfileSettings: View {
         VStack(alignment: .leading, spacing: 16) {
             profileControls
                 .padding(.horizontal, 28)
+            if !store.isProfileAccessible(id) {
+                PrivateProfileSettingsLock(store: store, profileID: id)
+            } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     SettingsGroup("Search") {
@@ -77,23 +80,6 @@ struct ProfileSettings: View {
                         ).font(.caption).foregroundStyle(.secondary)
                         Divider()
                         HStack {
-                            Text("New documents"); Spacer()
-                            Picker(
-                                "New documents",
-                                selection: Binding(
-                                    get: { store.profilePreferences(id).newDocument },
-                                    set: { value in
-                                        store.updateProfilePreferences(id) { $0.newDocument = value }
-                                    })
-                            ) {
-                                Text("Google Docs").tag("https://docs.new");
-                                Text("Notion").tag("https://notion.new");
-                                Text("Google Sheets").tag("https://sheets.new");
-                                Text("Google Slides").tag("https://slides.new")
-                            }.labelsHidden().frame(maxWidth: 170, alignment: .trailing)
-                        }
-                        Divider()
-                        HStack {
                             Text("Download location"); Spacer();
                             Button(
                                 (native["downloadPath"] as? String).map {
@@ -129,14 +115,20 @@ struct ProfileSettings: View {
                 .settingsPaneInsets()
             }
             .id(id)
+            }
         }
+        .onChange(of: store.isProfileAccessible(id)) { _, accessible in if !accessible { editor = nil } }
         .onChange(of: id, initial: true) { _, profileID in store.refreshProfileSettings(profileID) }
-        .sheet(item: $editor) { request in
-            ProfileEditor(profile: request.profile) { name, icon in
+        .avenCreationSheet(item: $editor, height: 540) { request, dismiss in
+            ProfileEditor(profile: request.profile, dismiss: dismiss) { name, icon in
                 if let profile = request.profile {
+                    guard store.isProfileAccessible(profile.id) else { return false }
                     store.editProfile(profile.id, name: name, icon: icon)
+                    return true
                 } else {
-                    selected = store.createProfile(name, icon: icon)
+                    guard let id = store.createProfile(name, icon: icon) else { return false }
+                    selected = id
+                    return true
                 }
             }
         }
@@ -146,8 +138,12 @@ struct ProfileSettings: View {
         SettingsGroup {
             HStack(spacing: 12) {
                 Picker("Browsing profile", selection: Binding(get: { id }, set: { selected = $0 })) {
-                    ForEach(store.workspace.profiles) { profile in
-                        Text([profile.icon, profile.name].compactMap { $0 }.joined(separator: " "))
+                    ForEach(store.presentationWorkspace.profiles) { profile in
+                        Label {
+                            Text(profile.name)
+                        } icon: {
+                            SpaceIcon(symbol: profile.icon ?? "person.crop.circle.fill")
+                        }
                             .tag(profile.id)
                     }
                 }
@@ -156,17 +152,17 @@ struct ProfileSettings: View {
                 Menu("Manage Profiles") {
                     Button("New Profile…") { editor = ProfileEditRequest(profile: nil) }
                     Button("Edit Profile…") {
-                        if let profile = store.workspace.profiles.first(where: { $0.id == id }) {
+                        if let profile = store.presentationWorkspace.profiles.first(where: { $0.id == id }) {
                             editor = ProfileEditRequest(profile: profile)
                         }
                     }
                     Divider()
                     Button("Remove Profile…", role: .destructive, action: confirmRemoval)
-                        .disabled(store.workspace.profiles.count <= 1)
+                        .disabled(store.presentationWorkspace.profiles.count <= 1)
                 }
                 .fixedSize()
             }
-            Text("Spaces using this profile: \(store.workspace.spaces.filter { $0.profileID == id }.count)")
+            Text("Spaces using this profile: \(store.presentationWorkspace.spaces.filter { $0.profileID == id }.count)")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -205,47 +201,10 @@ struct ProfileSettings: View {
             open(address)
         } label: {
             HStack {
-                Image(systemName: symbol).frame(width: 24).foregroundStyle(.tint); Text(title); Spacer();
-                Image(systemName: "arrow.right").foregroundStyle(.tint)
+                Image(avenSymbol: symbol).frame(width: 24).foregroundStyle(.tint); Text(title); Spacer();
+                Image(avenSymbol: "arrow.right").foregroundStyle(.tint)
             }.contentShape(Rectangle())
         }.buttonStyle(AvenButtonStyle())
-    }
-}
-
-private struct ProfileEditor: View {
-    let title: String
-    let save: (String, String?) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var name: String
-    @State private var emoji: String
-
-    init(profile: AvenProfile?, save: @escaping (String, String?) -> Void) {
-        title = profile == nil ? "New Profile" : "Edit Profile"
-        self.save = save
-        _name = State(initialValue: profile?.name ?? "")
-        _emoji = State(initialValue: profile?.icon ?? "")
-    }
-
-    private var validName: Bool { !BrowserEditorInput.name(name).isEmpty }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text(title).font(.title2.weight(.semibold))
-            TextField("Name", text: $name).textFieldStyle(.roundedBorder).onSubmit(commit)
-            EmojiField(value: $emoji)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save", action: commit).keyboardShortcut(.defaultAction).disabled(!validName)
-            }
-        }.padding(26).frame(width: 350)
-    }
-
-    private func commit() {
-        guard validName else { return }
-        let icon = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
-        save(name, icon.isEmpty ? nil : icon)
-        dismiss()
     }
 }
 
@@ -253,7 +212,7 @@ struct TrafficSettings: View {
     @ObservedObject var store: AvenStore
     @Environment(\.dismiss) private var dismiss
     @State private var draft = TrafficRulesDraft()
-    private var invalid: Bool { !draft.isValid(in: store.workspace) }
+    private var invalid: Bool { !draft.isValid(in: store.presentationWorkspace) }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
@@ -267,13 +226,13 @@ struct TrafficSettings: View {
                 Button {
                     draft.rules.append(TrafficRule(pattern: "", spaceID: store.space.id))
                 } label: {
-                    Label("Add Rule", systemImage: "plus")
+                    Label("Add Rule", avenSymbol: "plus")
                 }
             }
             Group {
                 if draft.rules.isEmpty {
                     VStack(spacing: 6) {
-                        Image(systemName: "arrow.triangle.branch").font(.title2).foregroundStyle(.tint)
+                        Image(avenSymbol: "arrow.triangle.branch", size: 22).foregroundStyle(.tint)
                             .accessibilityHidden(true)
                         Text("No routing rules").font(.headline)
                         Text("Links use the default destination below.").font(.callout).foregroundStyle(.secondary)
@@ -291,11 +250,11 @@ struct TrafficSettings: View {
                     Picker("Default destination", selection: $draft.fallback) {
                         Text("Glance").tag("glance")
                         Text("Current Space").tag("current")
-                        ForEach(store.workspace.spaces) { Text($0.name).tag($0.id.uuidString) }
+                        ForEach(store.presentationWorkspace.spaces) { Text($0.name).tag($0.id.uuidString) }
                     }.frame(width: 220).labelsHidden()
                 }
                 TextField("Test a URL…", text: $draft.testURL).textFieldStyle(.roundedBorder)
-                if let destination = draft.preview(in: store.workspace) {
+                if let destination = draft.preview(in: store.presentationWorkspace) {
                     Text("Opens in \(destination)").font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -325,26 +284,26 @@ struct TrafficSettings: View {
                     }.labelsHidden().frame(width: 135)
                     TextField(rule.match == .host ? "example.com" : "URL text", text: $rule.pattern)
                         .textFieldStyle(.roundedBorder)
-                    Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                    Image(avenSymbol: "arrow.right").foregroundStyle(.secondary)
                     Picker("Space", selection: $rule.spaceID) {
-                        ForEach(store.workspace.spaces) { Text($0.name).tag($0.id) }
+                        ForEach(store.presentationWorkspace.spaces) { Text($0.name).tag($0.id) }
                     }.labelsHidden().frame(width: 145)
                     VStack(spacing: 0) {
                         Button {
                             draft.move(rule.id, by: -1)
                         } label: {
-                            Image(systemName: "arrow.up")
+                            Image(avenSymbol: "arrow.up")
                         }.accessibilityLabel("Move Rule Up")
                         Button {
                             draft.move(rule.id, by: 1)
                         } label: {
-                            Image(systemName: "arrow.down")
+                            Image(avenSymbol: "arrow.down")
                         }.accessibilityLabel("Move Rule Down")
                     }.buttonStyle(AvenButtonStyle(layout: .icon(20))).font(.system(size: 10))
                     Button {
                         draft.rules.removeAll { $0.id == rule.id }
                     } label: {
-                        Image(systemName: "minus.circle")
+                        Image(avenSymbol: "minus.circle")
                     }.buttonStyle(AvenButtonStyle(layout: .icon(24))).help("Remove Rule").accessibilityLabel(
                         "Remove Rule")
                 }.padding(8).background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))

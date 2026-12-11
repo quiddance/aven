@@ -122,7 +122,7 @@ public struct BrowserCookieImport: Sendable {
         package let expires: Double?
         package let sourceHTTPS: Bool
 
-        init?(
+        package init?(
             domain: String, name: String, value: String, path: String, hostOnly: Bool, secure: Bool,
             httpOnly: Bool, sameSite: Int, expires: Double?, sourceHTTPS: Bool = true, now: Date
         ) {

@@ -13,7 +13,7 @@ struct SpaceHeader: View {
             HStack(spacing: 8) {
                 ZStack {
                     SpaceIcon(symbol: space.symbol).opacity(hovered || focused ? 0 : 1)
-                    Image(systemName: "chevron.right")
+                    Image(avenSymbol: "chevron.right")
                         .rotationEffect(.degrees(space.pinsCollapsed ? 0 : 90))
                         .animation(
                             reduceMotion ? nil : .easeInOut(duration: 0.18), value: space.pinsCollapsed

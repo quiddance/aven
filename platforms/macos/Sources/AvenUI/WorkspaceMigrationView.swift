@@ -62,7 +62,7 @@ struct WorkspaceMigrationView: View {
     private var applying: Bool { activity.applying }
 
     private var selectedSpace: AvenSpace? {
-        store.workspace.spaces.first { $0.id == (destination ?? store.space.id) }
+        store.presentationWorkspace.spaces.first { $0.id == (destination ?? store.space.id) }
     }
 
     private var destinationProfile: UUID { profile ?? store.space.profileID }
@@ -81,7 +81,9 @@ struct WorkspaceMigrationView: View {
                     }
                     Spacer()
                     Button("Done", action: close).keyboardShortcut(.defaultAction)
+                        .onboardingPrimary()
                 }
+                .onboardingButtons()
             } else {
                 if mode == .links {
                     Picker("Data to import", selection: $category) {
@@ -96,9 +98,10 @@ struct WorkspaceMigrationView: View {
                         ? "Choose an Aven workspace JSON export to preview what will be restored."
                         : (category == .links
                             ? source?.exportInstructions ?? category.instructions : category.instructions)
-                ).foregroundStyle(.secondary)
+                ).foregroundStyle(OnboardingStyle.secondary)
                 HStack {
                     Button("Choose File…") { choosingFile = true }
+                        .onboardingButtons()
                         .disabled(reading || applying || (importingProfileData && store.engine == nil))
                     if reading || applying { ProgressView().controlSize(.small) }
                     if let filename {
@@ -110,34 +113,37 @@ struct WorkspaceMigrationView: View {
                         "Destination Profile",
                         selection: Binding(get: { destinationProfile }, set: { profile = $0 })
                     ) {
-                        ForEach(store.workspace.profiles) { Text($0.name).tag($0.id) }
+                        ForEach(store.presentationWorkspace.profiles) { Text($0.name).tag($0.id) }
                     }
                     .disabled(applying)
                     Text("Spaces using this profile share the imported data.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(OnboardingStyle.secondary)
                 } else if mode == .links {
                     Picker(
                         "Destination Space",
                         selection: Binding(get: { destination ?? store.space.id }, set: { destination = $0 })
                     ) {
-                        ForEach(store.workspace.spaces) { Text($0.name).tag($0.id) }
+                        ForEach(store.presentationWorkspace.spaces) { Text($0.name).tag($0.id) }
                     }
                 }
                 if let contents { preview(contents, linkSummary: linkSummary) }
                 if let failure {
-                    Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    Label(failure, avenSymbol: "exclamationmark.triangle").foregroundStyle(.red)
                 }
                 HStack {
                     Spacer()
                     Button("Cancel", action: close).keyboardShortcut(.cancelAction).disabled(applying)
                     Button(mode == .backup ? "Restore on Next Launch" : "Import " + category.rawValue, action: apply)
+                        .onboardingPrimary()
                         .disabled(!canApply(linkSummary) || reading || applying)
                 }
+                .onboardingButtons()
             }
         }
         .padding(24)
         .frame(width: onClose == nil ? 520 : nil, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onboardingSurface()
         .interactiveDismissDisabled(applying)
         .onDisappear { activity.dismiss() }
         .fileImporter(
@@ -160,11 +166,11 @@ struct WorkspaceMigrationView: View {
                     Text(summaryText(summary))
                     if !summary.sampleTitles.isEmpty {
                         Text(summary.sampleTitles.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                            .font(.caption).foregroundStyle(OnboardingStyle.secondary).lineLimit(3)
                     }
                     if summary.flattened {
                         Text("Nested folders appear as single folders named with their full path.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(OnboardingStyle.secondary)
                     }
                 }
             }
@@ -183,7 +189,7 @@ struct WorkspaceMigrationView: View {
                 if cookies.skipped > 0 { Text(counted(cookies.skipped, "unsupported cookie") + " skipped") }
             }
         case .backup(let backup):
-            let summary = RestorePreview(backup: backup, existing: store.workspace)
+            let summary = RestorePreview(backup: backup, existing: store.presentationWorkspace)
             SettingsGroup("Restore preview") {
                 Text(
                     [
@@ -191,11 +197,11 @@ struct WorkspaceMigrationView: View {
                         counted(summary.tabs, "tab"), counted(summary.archived, "archived link"),
                     ].joined(separator: ", "))
                 Text(summary.sampleSpaces.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .font(.caption).foregroundStyle(OnboardingStyle.secondary).lineLimit(2)
                 Text("Replaces your workspace at the next launch. Aven saves a recovery copy first.")
                 Text("Restored tabs stay unloaded. Any Glance links go to Archived Tabs.")
                 Text("\(counted(summary.matching, "matching profile")) will use existing local browsing data.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(OnboardingStyle.secondary)
             }
         }
     }

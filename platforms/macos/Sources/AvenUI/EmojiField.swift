@@ -27,7 +27,7 @@ struct EmojiField: View {
                     NSApp.orderFrontCharacterPalette(nil)
                 }
             } label: {
-                Image(systemName: "face.smiling")
+                Image(avenSymbol: "face.smiling")
             }
             .buttonStyle(AvenButtonStyle(layout: .icon(28)))
             .accessibilityLabel("Choose Emoji")

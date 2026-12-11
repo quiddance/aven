@@ -1,12 +1,14 @@
+import datetime
+import hashlib
 import importlib.util
 import json
-from pathlib import Path
 import plistlib
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("engine", Path(__file__).parents[1] / "engine.py")
@@ -15,6 +17,92 @@ spec.loader.exec_module(engine)
 
 
 class UpdateVerificationTests(unittest.TestCase):
+    def testSecurityProfileMustAuthorizeExactAppCertificateAndKeychainGroup(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary)
+            app = local / "Aven.app"
+            (app / "Contents").mkdir(parents=True)
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "dev.aven.browser"}))
+            profile = local / "fixture.provisionprofile"
+            profile.write_bytes(b"dummy public profile")
+            (local / "signing.json").write_text(json.dumps({"provisioning_profile": str(profile)}))
+            cert = b"dummy public certificate"
+            identity = hashlib.sha1(cert).hexdigest().upper()
+            decoded = {
+                "Platform": ["OSX"],
+                "DeveloperCertificates": [cert],
+                "ExpirationDate": datetime.datetime.now() + datetime.timedelta(days=1),
+                "Entitlements": {
+                    "com.apple.developer.team-identifier": "123456789A",
+                    "com.apple.application-identifier": "123456789A.*",
+                    "keychain-access-groups": ["123456789A.*"],
+                },
+            }
+            with (
+                patch.object(engine, "LOCAL", local),
+                patch.object(engine.subprocess, "check_output", return_value=plistlib.dumps(decoded)),
+            ):
+                result = engine.security_entitlements(app, identity)
+                self.assertEqual(
+                    plistlib.loads(result.read_bytes())["keychain-access-groups"], ["123456789A.dev.aven.browser"]
+                )
+                with self.assertRaises(ValueError):
+                    engine.security_entitlements(app, "A" * 40)
+                decoded["Entitlements"]["com.apple.application-identifier"] = "123456789A.foreign"
+            with (
+                patch.object(engine, "LOCAL", local),
+                patch.object(engine.subprocess, "check_output", return_value=plistlib.dumps(decoded)),
+            ):
+                with self.assertRaises(ValueError):
+                    engine.security_entitlements(app, identity)
+
+    def testProfileStorageHelperIsStagedAsAnIndependentExecutableAndHardened(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "bin"
+            binary.mkdir()
+            source = binary / "CustosGuardian"
+            source.write_bytes(b"fixture executable")
+            legacy = root / "Aven.app/Contents/Helpers/AvenVaultGuardian"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_bytes(b"retired helper")
+            previous = legacy.with_name("AvenCryptoGuardian")
+            previous.write_bytes(b"previous SDK helper")
+            helper = engine.stage_profile_storage_helper(binary, root / "Aven.app")
+            self.assertFalse(legacy.exists())
+            self.assertFalse(previous.exists())
+            self.assertEqual(helper.read_bytes(), source.read_bytes())
+            self.assertNotEqual(helper.stat().st_ino, source.stat().st_ino)
+            self.assertEqual(helper.stat().st_mode & 0o777, 0o755)
+            with patch.object(engine, "run") as run:
+                engine.sign_code([helper], "fixture certificate")
+            self.assertIn("runtime", run.call_args.args)
+            previous.symlink_to(root / "missing-foreign-helper")
+            with self.assertRaisesRegex(ValueError, "aliased legacy guardian"):
+                engine.stage_profile_storage_helper(binary, root / "Aven.app")
+
+    def testCustosIsAnExplicitSourceInput(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(engine, "CUSTOS_ROOT", root):
+                with self.assertRaisesRegex(ValueError, "Clone the shared"):
+                    engine.custos_inputs()
+                for name in (
+                    "Cargo.toml",
+                    "Cargo.lock",
+                    "Package.swift",
+                    "include/custos.h",
+                    "src/vault.rs",
+                    "macos/Sources/Adapter.swift",
+                ):
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("fixture")
+                before = engine.custos_inputs()
+                (root / "src/vault.rs").write_text("changed fixture")
+                self.assertNotEqual(before, engine.custos_inputs())
+                self.assertIn("macos/Sources/Adapter.swift", before)
+
     def testDepotToolsCannotShadowSigningOrOrdinaryBuildCommands(self):
         success = subprocess.CompletedProcess([], 0, stdout="")
         with patch.object(engine.subprocess, "run", return_value=success) as run:
@@ -40,6 +128,7 @@ class UpdateVerificationTests(unittest.TestCase):
             self.assertEqual((packaged / "transparency.json").read_text(), "{}")
             self.assertEqual((packaged / "Zen-Internet-LICENSE.txt").read_text(), "MIT attribution fixture")
             self.assertIn("EasyPrivacy", (app / "Contents/Resources/ContentBlockingNotices.txt").read_text())
+            self.assertIn("MIT", (app / "Contents/Resources/CustosNotices.txt").read_text())
             (resources / "transparency.json").unlink()
             with self.assertRaisesRegex(ValueError, "missing from the Swift build"):
                 engine.stage_swift_resources(binary, app)
@@ -187,6 +276,7 @@ class UpdateVerificationTests(unittest.TestCase):
             binary = local / "swift-bin"
             binary.mkdir()
             (binary / "libAvenUI.dylib").write_bytes(b"updated UI")
+            (binary / "CustosGuardian").write_bytes(b"updated encrypted storage helper")
             resources = binary / "Aven_AvenKit.bundle/Resources"
             resources.mkdir(parents=True)
             (resources / "transparency.json").write_text('{"example.com": "html {}"}')
@@ -218,7 +308,8 @@ class UpdateVerificationTests(unittest.TestCase):
                 patch.object(engine, "signing_identity", return_value="A" * 40),
                 patch.object(engine, "designated_requirement", return_value="stable"),
                 patch.object(engine, "require_stopped"),
-                patch.object(engine, "stage_browser_branding"),
+                patch.object(engine, "stage_browser_branding") as branding,
+                patch.object(engine, "build_custos") as custos_build,
                 patch.object(engine, "signing_targets", side_effect=targets),
                 patch.object(engine, "run", side_effect=run),
             ):
@@ -226,6 +317,7 @@ class UpdateVerificationTests(unittest.TestCase):
                 library = app.parent / "component.dylib"
                 unchanged = (library.stat().st_ino, library.stat().st_mtime_ns, library.read_bytes())
                 engine.develop(self.lock)
+                self.assertEqual(custos_build.call_count, 2)
                 self.assertEqual((library.stat().st_ino, library.stat().st_mtime_ns, library.read_bytes()), unchanged)
                 self.assertEqual(sum(call[0] == "cp" for call in calls), 1)
                 self.assertFalse(any("tools/smoke.py" in call for call in calls))
@@ -238,6 +330,7 @@ class UpdateVerificationTests(unittest.TestCase):
                 )
                 engine.develop(self.lock, smoke=True)
                 self.assertEqual(sum("tools/smoke.py" in call for call in calls), 1)
+                self.assertTrue(all(call.kwargs == {"development": True} for call in branding.call_args_list))
             state = json.loads((local / "development/receipt.json").read_text())
             self.assertTrue(state["passed"])
             self.assertEqual(state["profile"], "development")
@@ -304,7 +397,13 @@ class UpdateVerificationTests(unittest.TestCase):
             info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
             self.assertEqual(info["CFBundleShortVersionString"], "1.0.0")
             self.assertEqual(info["CFBundleVersion"], "1.0.0")
-            self.assertEqual(info["NSHumanReadableCopyright"], "Copyright © 2026 Aven LLC. All rights reserved.")
+            self.assertEqual(info["NSHumanReadableCopyright"], "Copyright © 2026 Quiddance, LLC. All rights reserved.")
+            self.assertFalse(info["AvenDevelopmentBuild"])
+            with patch.object(engine, "ROOT", root):
+                engine.stage_browser_branding(app, development=True)
+                self.assertTrue(plistlib.loads((app / "Contents/Info.plist").read_bytes())["AvenDevelopmentBuild"])
+                engine.stage_browser_branding(app)
+                self.assertFalse(plistlib.loads((app / "Contents/Info.plist").read_bytes())["AvenDevelopmentBuild"])
 
     def testMissingNotificationHelpersCannotSilentlySkipBranding(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -347,7 +446,7 @@ class UpdateVerificationTests(unittest.TestCase):
             self.assertEqual(targets[-3:], [helper, framework, app])
             self.assertEqual(set(targets[:-3]), {library, crashpad})
             identity = "A" * 40
-            with patch.object(engine, "run") as run:
+            with patch.object(engine, "run") as run, patch.object(engine, "security_entitlements", return_value=None):
                 engine.sign_browser(app, identity)
             signing = run.call_args_list[:-1]
             self.assertEqual([call.args[-1] for call in signing], targets)
@@ -397,6 +496,7 @@ class UpdateVerificationTests(unittest.TestCase):
             root = Path(temporary)
             for name in [
                 "Package.swift",
+                "tools/macos_application.swift",
                 "core/Sources/AvenCore/Workspace.swift",
                 "platforms/macos/Sources/AvenUI/AvenWindow.swift",
                 "platforms/macos/chromium/args.gn",
@@ -609,6 +709,10 @@ class DesktopStagingTests(unittest.TestCase):
                 "navigation.patch": "desktop",
                 "download_index.patch": "desktop",
                 "dialog_parent.patch": "linux",
+                "background_blur.patch": "linux",
+                "window_drag.patch": "linux",
+                "protected_profiles.patch": "linux",
+                "profile_cache.patch": "linux",
             }
             for name in patches:
                 (chromium / f"{name}.txt").write_bytes(b"original\n")
@@ -631,11 +735,17 @@ class DesktopStagingTests(unittest.TestCase):
                 "platforms/desktop/chromium/desktop.cc": "shared desktop source",
                 "platforms/linux/chromium/window.cc": "Linux window source",
                 "platforms/linux/chromium/space_editor.h": "Linux Space editor",
+                "platforms/windows/chromium/page_favicon.h": "Shared page favicon observer",
+                "platforms/windows/chromium/protected_profile_ui.h": "Shared profile UI",
                 "platforms/linux/space_icon_paths.h": "authored Linux Space icon paths",
                 "platforms/desktop/prototype/appearance.h": "appearance",
                 "platforms/desktop/prototype/aven_store.h": "Linux store",
                 "platforms/desktop/prototype/aven_menu_mark.h": "canonical Aven menu mark",
                 "platforms/desktop/prototype/aven_core_bridge.h": "core ABI",
+                "platforms/desktop/prototype/traffic_control_core_bridge.h": "traffic ABI",
+                "assets/icons/LICENSE": "MIT icon notice",
+                "assets/licenses/Arc-Import-LICENSE.txt": "import notice",
+                "platforms/desktop/icons/aven_icons.h": "shared icon paths",
                 "core/Sources/AvenDownloadRepositoryABI/aven_download_repository_bridge.h": "canonical Downloads ABI",
             }
             for name, content in sources.items():
@@ -651,7 +761,9 @@ class DesktopStagingTests(unittest.TestCase):
 
             def stage(*options):
                 return subprocess.run(
-                    [sys.executable, str(script), str(chromium), "linux", *options], capture_output=True, text=True
+                    [sys.executable, str(script), str(chromium), "linux", "--custos-sdk", str(root / "sdk"), *options],
+                    capture_output=True,
+                    text=True,
                 )
 
             overlay = chromium / "aven_desktop"
@@ -695,6 +807,7 @@ class DesktopStagingTests(unittest.TestCase):
                     result = stage("--stage-only", *options)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(Path(result.stdout.strip()), args.parent.resolve())
+                    self.assertEqual((args.parent / "AvenIcons-LICENSE.txt").read_text(), "MIT icon notice")
                     self.assertEqual(args.read_bytes(), expected)
                     if options:
                         self.assertEqual(args.stat().st_mtime_ns, before)
@@ -703,6 +816,64 @@ class DesktopStagingTests(unittest.TestCase):
                     for name, content in sources.items():
                         if name.endswith((".cc", ".h")):
                             self.assertEqual((overlay / Path(name).name).read_bytes(), content.encode("utf-8"))
+
+            staged = {overlay / Path(name).name for name in sources if name.endswith((".cc", ".h"))}
+            old_time = 1_600_000_000_000_000_000
+            for target in staged:
+                engine.os.utime(target, ns=(old_time, old_time))
+            window_target = overlay / "window.cc"
+            window_target.chmod(0o640)
+            before = {target: (target.stat().st_mtime_ns, target.stat().st_mode) for target in staged}
+            result = stage("--stage-only", preserve)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(before, {target: (target.stat().st_mtime_ns, target.stat().st_mode) for target in staged})
+
+            source = root / "platforms/linux/chromium/window.cc"
+            source_time = source.stat().st_mtime_ns
+            changed = b"Linux Window source"
+            self.assertEqual(len(changed), source.stat().st_size)
+            source.write_bytes(changed)
+            engine.os.utime(source, ns=(source_time, source_time))
+            result = stage("--stage-only", preserve)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(window_target.read_bytes(), changed)
+            self.assertNotEqual(window_target.stat().st_mtime_ns, before[window_target][0])
+            self.assertEqual(window_target.stat().st_mode, before[window_target][1])
+            for target in staged - {window_target}:
+                self.assertEqual((target.stat().st_mtime_ns, target.stat().st_mode), before[target])
+
+            missing = overlay / "aven_core_bridge.h"
+            missing.unlink()
+            before = {target: (target.stat().st_mtime_ns, target.stat().st_mode) for target in staged - {missing}}
+            result = stage("--stage-only", preserve)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(missing.read_bytes(), b"core ABI")
+            self.assertEqual(before, {target: (target.stat().st_mtime_ns, target.stat().st_mode) for target in before})
+
+    def test_staging_copy_keeps_same_file_and_missing_source_errors(self):
+        spec = importlib.util.spec_from_file_location("desktop_build", engine.ROOT / "platforms/desktop/build.py")
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.cc"
+            source.write_bytes(b"source")
+            with self.assertRaises(shutil.SameFileError):
+                build.copy_if_changed(source, source)
+            with self.assertRaises(FileNotFoundError):
+                build.copy_if_changed(source.with_name("missing.cc"), source)
+            self.assertEqual(source.read_bytes(), b"source")
+            destination = source.with_name("destination.cc")
+            destination.write_bytes(b"previous")
+            read_bytes = Path.read_bytes
+
+            def comparison_read(path):
+                if path == destination:
+                    raise PermissionError("write-only destination")
+                return read_bytes(path)
+
+            with patch.object(Path, "read_bytes", comparison_read):
+                build.copy_if_changed(source, destination)
+            self.assertEqual(destination.read_bytes(), b"source")
 
 
 if __name__ == "__main__":

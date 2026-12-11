@@ -5,7 +5,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <string_view>
 
 namespace aven::desktop::appearance {
 
@@ -48,6 +50,50 @@ inline constexpr RGB kDarkBackground{0.025, 0.045, 0.065};
 inline constexpr RGB kPrivateBackground{0.018, 0.024, 0.033};
 inline constexpr RGB kDarkFallbackAccent{140.0 / 255, 167.0 / 255, 193.0 / 255};
 inline constexpr RGB kLightFallbackAccent{82.0 / 255, 110.0 / 255, 137.0 / 255};
+// Shared by BrowserBackground and native pane selection. Tint is an exact host
+// color; gradients use the first authored hue, matching the browser accent.
+template <typename Char>
+inline std::optional<RGB> ParseSpaceTint(std::basic_string_view<Char> tint) {
+  if (tint.size() != 7 || tint.front() != '#')
+    return std::nullopt;
+  uint32_t rgb = 0;
+  for (const auto digit : tint.substr(1)) {
+    const auto lower = digit >= 'A' && digit <= 'F' ? digit + 32 : digit;
+    if (lower >= '0' && lower <= '9')
+      rgb = rgb * 16 + lower - '0';
+    else if (lower >= 'a' && lower <= 'f')
+      rgb = rgb * 16 + lower - 'a' + 10;
+    else
+      return std::nullopt;
+  }
+  return RGB{double((rgb >> 16) & 255) / 255, double((rgb >> 8) & 255) / 255,
+             double(rgb & 255) / 255};
+}
+inline RGB SpaceAccent(bool dark,
+                       std::optional<double> hue,
+                       double saturation,
+                       std::optional<RGB> tint) {
+  const double brightness = dark ? 0.88 : 0.57;
+  if (hue) {
+    const auto component = [&](double offset) {
+      const double sector = std::fmod(*hue * 6 + offset, 6);
+      return brightness *
+             (1 -
+              saturation * std::clamp(std::min(sector, 4 - sector), 0.0, 1.0));
+    };
+    return {component(5), component(3), component(1)};
+  }
+  if (tint) {
+    const double maximum = std::max({tint->red, tint->green, tint->blue});
+    const auto component = [&](double channel) {
+      return maximum ? brightness * channel / maximum : brightness;
+    };
+    return {component(tint->red), component(tint->green),
+            component(tint->blue)};
+  }
+  return dark ? kDarkFallbackAccent : kLightFallbackAccent;
+}
+
 inline constexpr double kDefaultBackgroundOpacity = 0.45;
 
 // BrowserBackground's gradient geometry in top-down window coordinates.

@@ -2,6 +2,8 @@
 
 The macOS client defines the browsing workflows to carry to Windows and Linux. Preserve what the user can do, how they reach it, what stays live or is saved, and where focus goes. Keep the layout hierarchy, feedback, and direction of transitions recognizable. Use each platform’s window controls, text editing, accessibility, and compositor capabilities. The [macOS UI reference](UI_BEHAVIOR.md) supplies the detailed states, dimensions, colors, timing curves, and test references. The [design principles](../DESIGN.md) apply across clients.
 
+For the current implementation assessment, open the [desktop parity audit and development tracker](DESKTOP_PARITY_AUDIT.md) (1 December 2026). It separates missing/partial features, connected source candidates, runtime qualification gaps, platform differences, and detailed interaction/motion work. This document remains the behavioral contract.
+
 **Port scope agreed 13 November 2026.** The first build has a sidebar with tabs, a live Chromium page, and a command bar for navigation. Full macOS feature parity is the longer-term target. Bring up ARM64 first while designing the clients and build inputs for x86-64 as well. Linux uses Chromium Views on Ozone. WinUI 3 owns Aven’s Windows controls, backdrop, and custom popup windows. Chromium owns the web surface and DevTools. Windows 10 1809 x64 (build 17763) is the compatibility floor to validate. Record actual Windows and Linux verification against the OS, CPU architecture, and, where applicable, Ozone backend.
 
 ## First build

@@ -16,7 +16,7 @@ struct DownloadPreview: View {
                     Spacer(minLength: 0)
                     if item.previewURL != nil {
                         Button { store.downloadAction("reveal", item: item) } label: {
-                            Image(systemName: "magnifyingglass")
+                            Image(avenSymbol: "magnifyingglass")
                         }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Show in Finder").accessibilityLabel("Show Previewed File in Finder")
                     }
                 }.padding(.horizontal, 16).frame(height: 48)
@@ -26,8 +26,8 @@ struct DownloadPreview: View {
                     FilePreview(url: url).id(url).frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityLabel("Preview of \(item.name)")
                 case .blocked:
-                    ContentUnavailableView(
-                        "Preview Unavailable", systemImage: "exclamationmark.shield",
+                    AvenUnavailableView(
+                        "Preview Unavailable", avenSymbol: "exclamationmark.shield",
                         description: Text("Chromium blocked this download."))
                 case .progress(let paused):
                     VStack(spacing: 12) {
@@ -35,16 +35,19 @@ struct DownloadPreview: View {
                         Text(paused ? "Download paused" : "Downloading…").foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .missing:
-                    ContentUnavailableView(
-                        "Preview Unavailable", systemImage: "doc",
+                    AvenUnavailableView(
+                        "Preview Unavailable", avenSymbol: "doc",
                         description: Text("This file is no longer available."))
                 case .incomplete:
-                    ContentUnavailableView(
-                        "Preview Unavailable", systemImage: "doc",
+                    AvenUnavailableView(
+                        "Preview Unavailable", avenSymbol: "doc",
                         description: Text("The download has not completed."))
                 }
             } else {
-                ContentUnavailableView(media ? "Select Media" : "Select a Download", systemImage: media ? "photo.on.rectangle" : "doc.viewfinder", description: Text("Choose an item to preview it here."))
+                AvenUnavailableView(
+                    media ? "Select Media" : "Select a Download",
+                    avenSymbol: media ? "photo.on.rectangle" : "doc.viewfinder",
+                    description: Text("Choose an item to preview it here."))
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }

@@ -1,34 +1,31 @@
 import AppKit
+import AvenCore
 import AvenKit
 import SwiftUI
 
 struct SpaceEditor: View {
-    private enum Section: String, CaseIterable { case identity = "Identity", theme = "Theme" }
+    enum Section: String, CaseIterable { case identity = "Identity", theme = "Theme" }
 
     @Binding var draft: SpaceEditorDraft
     let defaultOpacity: Double
     let defaultGrain: Double
     let dismiss: () -> Void
+    let focusName: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var section = Section.identity
+    @State private var section: Section
+    @FocusState private var nameFocused: Bool
 
-    private var emoji: Binding<String> {
-        Binding(
-            get: { draft.symbol.count == 1 ? draft.symbol : "" },
-            set: { value in
-                guard !value.isEmpty || draft.symbol.count == 1 else { return }
-                draft.symbol = value.isEmpty ? "circle.fill" : value
-            })
+    init(
+        draft: Binding<SpaceEditorDraft>, defaultOpacity: Double, defaultGrain: Double,
+        initialSection: Section = .identity, focusName: Bool = false, dismiss: @escaping () -> Void
+    ) {
+        _draft = draft
+        self.defaultOpacity = defaultOpacity
+        self.defaultGrain = defaultGrain
+        self.dismiss = dismiss
+        self.focusName = focusName
+        _section = State(initialValue: initialSection)
     }
-
-    private static let icons = [
-        (symbol: "circle.fill", name: "Circle"), (symbol: "house.fill", name: "Home"),
-        (symbol: "briefcase.fill", name: "Briefcase"), (symbol: "terminal", name: "Terminal"),
-        (symbol: "globe", name: "Globe"), (symbol: "book.closed.fill", name: "Book"),
-        (symbol: "heart.fill", name: "Heart"), (symbol: "star.fill", name: "Star"),
-        (symbol: "leaf.fill", name: "Leaf"), (symbol: "paintpalette.fill", name: "Palette"),
-        (symbol: "gamecontroller.fill", name: "Game Controller"), (symbol: "cup.and.saucer.fill", name: "Coffee"),
-    ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -58,6 +55,7 @@ struct SpaceEditor: View {
         .modifier(SpaceEditorSurface(dismiss: dismiss))
         .accessibilityAddTraits(.isModal)
         .onExitCommand(perform: dismiss)
+        .task { if focusName { nameFocused = true } }
     }
 
     @ViewBuilder private var sectionContent: some View {
@@ -80,6 +78,7 @@ struct SpaceEditor: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Name").font(.caption.weight(.medium)).foregroundStyle(.secondary).accessibilityHidden(true)
                     TextField("Name", text: $draft.name)
+                        .focused($nameFocused).onSubmit(dismiss)
                         .textFieldStyle(.plain).font(.system(size: 16, weight: .semibold))
                         .padding(.horizontal, 8).frame(height: 26)
                         .background(.primary.opacity(0.06), in: .rect(cornerRadius: 6))
@@ -88,35 +87,7 @@ struct SpaceEditor: View {
             .padding(12)
             .settingsSurface()
 
-            SettingsGroup("Icon") {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 6) {
-                    ForEach(Self.icons, id: \.symbol) { item in
-                        let selected = draft.symbol == item.symbol
-                        Button {
-                            draft.symbol = item.symbol
-                        } label: {
-                            SpaceIcon(symbol: item.symbol)
-                                .font(.system(size: 16, weight: .medium))
-                                .frame(maxWidth: .infinity).frame(height: 34)
-                                .background(
-                                    selected
-                                        ? AnyShapeStyle(.tint.opacity(0.20)) : AnyShapeStyle(.primary.opacity(0.045)),
-                                    in: .rect(cornerRadius: 8)
-                                )
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .strokeBorder(.tint.opacity(selected ? 0.7 : 0))
-                                        .allowsHitTesting(false)
-                                }
-                        }
-                        .buttonStyle(AvenButtonStyle(layout: .row))
-                        .accessibilityLabel(item.name).help(item.name)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
-                Divider()
-                EmojiField(value: emoji)
-            }
+            SettingsGroup { SpaceIconPicker(symbol: $draft.symbol) }
         }
     }
 }

@@ -1,0 +1,63 @@
+# GitHub issue-form syntax checked on 2026-12-08:
+# https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms
+name: Bug report
+description: Tell us about something in Aven that is not working as expected.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the problem below. For questions or help getting started, [join us on Discord](https://aven.space/discord).
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: aven-version
+    attributes:
+      label: Aven version
+      description: Include the version and build number, or the commit if you built Aven yourself.
+    validations:
+      required: true
+  - type: input
+    id: system-version
+    attributes:
+      label: Operating system version
+      description: Include your OS version and, for Linux, the distribution.
+      placeholder: For example, macOS 15.7, Windows 11 24H2, or Ubuntu 24.04
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe what went wrong. Include any error message you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What were you doing when it happened? If you cannot reproduce it, say so and describe what you remember.
+      placeholder: |
+        1. Open…
+        2. Click…
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Screenshots, logs, and other details
+      description: Optional. Attach anything that helps explain the problem. Mention relevant extensions or settings. Remove passwords, cookies, and private browsing information before posting.

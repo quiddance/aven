@@ -61,21 +61,12 @@ extension AvenStore {
     }
 
     public func siteTransparencyRule(for host: String) -> SiteTransparencyRule? {
-        preferences.siteTransparencyRules.filter { host == $0.host || host.hasSuffix("." + $0.host) }
-            .max { $0.host.count < $1.host.count }
+        preferences.siteTransparencyRule(for: host)
     }
 
     func refreshTransparency() {
-        guard !isPrivate else { return }
-        let enabled = preferences.transparentWebContent
-        let catalog = styleUpdates.catalog
-        let overrides = Dictionary(
-            uniqueKeysWithValues: preferences.siteTransparencyRules.map { rule in
-                (rule.host, catalog.resolvedCSS(for: rule, transparent: enabled))
-            }
-        ).filter { enabled || !$0.value.isEmpty }
-        let opaqueHosts = preferences.siteTransparencyRules.filter { !enabled || !$0.enabled }.map(\.host)
-        engine?.setTransparencyStyles(
-            enabled ? catalog.defaultStyles : [:], overrides: overrides, opaqueHosts: opaqueHosts)
+        guard let styles = styleUpdates.catalog.rendererStyles(preferences: preferences, isPrivate: isPrivate)
+        else { return }
+        engine?.setTransparencyStyles(styles.defaults, overrides: styles.overrides, opaqueHosts: styles.opaqueHosts)
     }
 }

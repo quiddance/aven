@@ -40,9 +40,10 @@ public struct RegularWindowState: Codable, Equatable, Sendable, Identifiable {
     public let placement: WindowPlacement?
     package let spaceID: UUID
     package let selections: [UUID: UUID]
+    public var tabIDs: [UUID]?
 
     private enum CodingKeys: String, CodingKey {
-        case id, placement = "frame", spaceID, selections
+        case id, placement = "frame", spaceID, selections, tabIDs
     }
 
     package init(id: UUID, placement: WindowPlacement?, workspace: Workspace, keepSelection: Bool = true) {
@@ -51,22 +52,34 @@ public struct RegularWindowState: Codable, Equatable, Sendable, Identifiable {
             selection: RegularWindowSelection(workspace: workspace, keepSelection: keepSelection))
     }
 
-    private init(id: UUID, placement: WindowPlacement?, selection: RegularWindowSelection) {
+    package init(id: UUID, placement: WindowPlacement?, selection: RegularWindowSelection) {
         self.id = id
         self.placement = placement
         spaceID = selection.spaceID
         selections = selection.tabs
+        tabIDs = nil
     }
 
     package func applying(to workspace: Workspace) -> Workspace {
         RegularWindowSelection(spaceID: spaceID, tabs: selections).applying(to: workspace)
     }
 
+    package func updating(from previous: Workspace, to workspace: Workspace) -> Self {
+        let selection = RegularWindowSelection(spaceID: spaceID, tabs: selections)
+        var result = Self(
+            id: id, placement: placement,
+            selection: selection.updating(from: previous, to: workspace))
+        result.tabIDs = tabIDs
+        return result
+    }
+
     package func replacingSelection(_ tab: UUID, with replacement: UUID) -> Self {
-        guard selections.values.contains(tab) else { return self }
+        guard selections.values.contains(tab) || tabIDs?.contains(tab) == true else { return self }
         var selection = RegularWindowSelection(spaceID: spaceID, tabs: selections)
         selection.replace(tab, with: replacement)
-        return Self(id: id, placement: placement, selection: selection)
+        var result = Self(id: id, placement: placement, selection: selection)
+        result.tabIDs = tabIDs?.map { $0 == tab ? replacement : $0 }
+        return result
     }
 }
 
@@ -87,6 +100,38 @@ package struct RegularWindowSelection {
                 uniqueKeysWithValues: workspace.spaces.compactMap { space in
                     space.selectedTabID.map { (space.id, $0) }
                 }) : [:]
+    }
+
+    package func updating(
+        from previous: Workspace, to workspace: Workspace, incoming: Self? = nil, restorePrimaryDefault: Bool = false
+    ) -> Self {
+        var result = incoming ?? self
+        for space in previous.spaces {
+            guard space.protection?.storageVersion == 1,
+                !previous.unsealedSpaces.contains(space.id) || !workspace.unsealedSpaces.contains(space.id)
+            else { continue }
+            guard let current = workspace.spaces.first(where: { $0.id == space.id }),
+                ProtectedSpaceIdentity(current) == ProtectedSpaceIdentity(space)
+            else {
+                if incoming == nil { result.tabs[space.id] = nil }
+                continue
+            }
+            if let tab = tabs[space.id],
+                !workspace.unsealedSpaces.contains(space.id) || current.tabs.contains(where: { $0.id == tab })
+            {
+                result.tabs[space.id] = tab
+            } else if !previous.unsealedSpaces.contains(space.id), workspace.unsealedSpaces.contains(space.id) {
+                result.tabs[space.id] = nil
+                if restorePrimaryDefault, tabs[space.id] == nil, let tab = current.selectedTabID,
+                    current.tabs.contains(where: { $0.id == tab })
+                {
+                    result.tabs[space.id] = tab
+                }
+            } else if incoming == nil {
+                result.tabs[space.id] = nil
+            }
+        }
+        return result
     }
 
     package func applying(to workspace: Workspace) -> Workspace {

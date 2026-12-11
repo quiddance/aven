@@ -22,10 +22,7 @@ public func resolveWorkspaceLinkPresentation(
     _ handle: UnsafeMutableRawPointer?, _ address: UnsafePointer<CChar>?, _ sourceTab: UnsafePointer<CChar>?,
     _ contextProfile: UnsafePointer<CChar>?, _ flags: UInt32
 ) -> Int32 {
-    guard let handle, let source = quickViewUUID(sourceTab), let profile = quickViewUUID(contextProfile)
-    else { return DesktopLinkPresentation.none.rawValue }
-    let desktop = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
-    return linkPresentation(desktop, address: address, source: source, profile: profile, flags: flags).rawValue
+    resolveWorkspaceLinkPresentationInWindow(handle, nil, address, sourceTab, contextProfile, flags)
 }
 
 @c(aven_core_workspace_begin_quick_view)
@@ -33,23 +30,14 @@ public func beginWorkspaceQuickView(
     _ handle: UnsafeMutableRawPointer?, _ address: UnsafePointer<CChar>?, _ sourceTab: UnsafePointer<CChar>?,
     _ contextProfile: UnsafePointer<CChar>?, _ flags: UInt32, _ pageInstance: UnsafePointer<CChar>?
 ) -> UnsafeMutablePointer<CChar>? {
-    guard let handle, let source = quickViewUUID(sourceTab), let page = quickViewUUID(pageInstance),
-        let profile = quickViewUUID(contextProfile)
-    else { return nil }
-    let desktop = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
-    guard
-        linkPresentation(desktop, address: address, source: source, profile: profile, flags: flags) == .quickView
-    else { return nil }
-    return desktop.beginQuickView(source: source, page: page, profile: profile).map { copyString($0.uuidString) }
+    beginWorkspaceQuickViewInWindow(handle, nil, address, sourceTab, contextProfile, flags, pageInstance)
 }
 
 @c(aven_core_workspace_request_quick_view_close)
 public func requestWorkspaceQuickViewClose(
     _ handle: UnsafeMutableRawPointer?, _ preview: UnsafePointer<CChar>?, _ pageInstance: UnsafePointer<CChar>?
 ) -> UnsafeMutablePointer<CChar>? {
-    guard let handle, let id = quickViewUUID(preview), let page = quickViewUUID(pageInstance) else { return nil }
-    let desktop = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
-    return desktop.requestQuickViewClose(id: id, page: page).map { copyString($0.uuidString) }
+    requestWorkspaceQuickViewCloseInWindow(handle, nil, preview, pageInstance)
 }
 
 @c(aven_core_workspace_finish_quick_view_close)
@@ -57,20 +45,14 @@ public func finishWorkspaceQuickViewClose(
     _ handle: UnsafeMutableRawPointer?, _ preview: UnsafePointer<CChar>?, _ pageInstance: UnsafePointer<CChar>?,
     _ token: UnsafePointer<CChar>?, _ closed: Int32
 ) -> Int32 {
-    guard let handle, let id = quickViewUUID(preview), let page = quickViewUUID(pageInstance),
-        let request = quickViewUUID(token), closed == 0 || closed == 1
-    else { return 0 }
-    let desktop = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
-    return desktop.finishQuickViewClose(id: id, page: page, request: request, closed: closed == 1) ? 1 : 0
+    finishWorkspaceQuickViewCloseInWindow(handle, nil, preview, pageInstance, token, closed)
 }
 
 @c(aven_core_workspace_discard_quick_view)
 public func discardWorkspaceQuickView(
     _ handle: UnsafeMutableRawPointer?, _ preview: UnsafePointer<CChar>?, _ pageInstance: UnsafePointer<CChar>?
 ) -> Int32 {
-    guard let handle, let id = quickViewUUID(preview), let page = quickViewUUID(pageInstance) else { return 0 }
-    let desktop = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
-    return desktop.discardQuickView(id: id, page: page) ? 1 : 0
+    discardWorkspaceQuickViewInWindow(handle, nil, preview, pageInstance)
 }
 
 @c(aven_core_workspace_promote_quick_view)
@@ -79,7 +61,86 @@ public func promoteWorkspaceQuickView(
     _ contextProfile: UnsafePointer<CChar>?, _ committedURL: UnsafePointer<CChar>?, _ title: UnsafePointer<CChar>?,
     _ status: UnsafeMutablePointer<Int32>?, _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
 ) -> UnsafeMutablePointer<CChar>? {
-    guard let handle, let id = quickViewUUID(preview), let page = quickViewUUID(pageInstance),
+    promoteWorkspaceQuickViewInWindow(
+        handle, nil, preview, pageInstance, contextProfile, committedURL, title, status, error)
+}
+
+@c(aven_core_workspace_resolve_link_presentation_in_window)
+public func resolveWorkspaceLinkPresentationInWindow(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ address: UnsafePointer<CChar>?,
+    _ sourceTab: UnsafePointer<CChar>?,
+    _ contextProfile: UnsafePointer<CChar>?, _ flags: UInt32
+) -> Int32 {
+    guard let (desktop, window) = quickViewContext(handle, child), let source = quickViewUUID(sourceTab),
+        let profile = quickViewUUID(contextProfile)
+    else { return DesktopLinkPresentation.none.rawValue }
+    return linkPresentation(desktop, in: window, address: address, source: source, profile: profile, flags: flags)
+        .rawValue
+}
+
+@c(aven_core_workspace_begin_quick_view_in_window)
+public func beginWorkspaceQuickViewInWindow(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ address: UnsafePointer<CChar>?,
+    _ sourceTab: UnsafePointer<CChar>?,
+    _ contextProfile: UnsafePointer<CChar>?, _ flags: UInt32, _ pageInstance: UnsafePointer<CChar>?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let (desktop, window) = quickViewContext(handle, child), let source = quickViewUUID(sourceTab),
+        let page = quickViewUUID(pageInstance),
+        let profile = quickViewUUID(contextProfile)
+    else { return nil }
+    guard
+        linkPresentation(desktop, in: window, address: address, source: source, profile: profile, flags: flags)
+            == .quickView
+    else { return nil }
+    return desktop.beginQuickView(source: source, page: page, profile: profile, in: window).map {
+        copyString($0.uuidString)
+    }
+}
+
+@c(aven_core_workspace_request_quick_view_close_in_window)
+public func requestWorkspaceQuickViewCloseInWindow(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ preview: UnsafePointer<CChar>?,
+    _ pageInstance: UnsafePointer<CChar>?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let (desktop, window) = quickViewContext(handle, child), let id = quickViewUUID(preview),
+        let page = quickViewUUID(pageInstance)
+    else { return nil }
+    return desktop.requestQuickViewClose(id: id, page: page, in: window).map { copyString($0.uuidString) }
+}
+
+@c(aven_core_workspace_finish_quick_view_close_in_window)
+public func finishWorkspaceQuickViewCloseInWindow(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ preview: UnsafePointer<CChar>?,
+    _ pageInstance: UnsafePointer<CChar>?,
+    _ token: UnsafePointer<CChar>?, _ closed: Int32
+) -> Int32 {
+    guard let (desktop, window) = quickViewContext(handle, child), let id = quickViewUUID(preview),
+        let page = quickViewUUID(pageInstance),
+        let request = quickViewUUID(token), closed == 0 || closed == 1
+    else { return 0 }
+    return desktop.finishQuickViewClose(id: id, page: page, request: request, closed: closed == 1, in: window) ? 1 : 0
+}
+
+@c(aven_core_workspace_discard_quick_view_in_window)
+public func discardWorkspaceQuickViewInWindow(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ preview: UnsafePointer<CChar>?,
+    _ pageInstance: UnsafePointer<CChar>?
+) -> Int32 {
+    guard let (desktop, window) = quickViewContext(handle, child), let id = quickViewUUID(preview),
+        let page = quickViewUUID(pageInstance)
+    else { return 0 }
+    return desktop.discardQuickView(id: id, page: page, in: window) ? 1 : 0
+}
+
+@c(aven_core_workspace_promote_quick_view_in_window)
+public func promoteWorkspaceQuickViewInWindow(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ preview: UnsafePointer<CChar>?,
+    _ pageInstance: UnsafePointer<CChar>?,
+    _ contextProfile: UnsafePointer<CChar>?, _ committedURL: UnsafePointer<CChar>?, _ title: UnsafePointer<CChar>?,
+    _ status: UnsafeMutablePointer<Int32>?, _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let (desktop, window) = quickViewContext(handle, child), let id = quickViewUUID(preview),
+        let page = quickViewUUID(pageInstance),
         let profile = quickViewUUID(contextProfile), let committedURL,
         let address = String(validatingCString: committedURL),
         let title, let title = String(validatingCString: title)
@@ -88,8 +149,8 @@ public func promoteWorkspaceQuickView(
         return nil
     }
     do {
-        let desktop = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
-        let tab = try desktop.promoteQuickView(id: id, page: page, profile: profile, address: address, title: title)
+        let tab = try desktop.promoteQuickView(
+            id: id, page: page, profile: profile, address: address, title: title, in: window)
         outcome(.ok, status: status, error: error)
         return copyString(tab.uuidString)
     } catch let failure {
@@ -102,14 +163,27 @@ private func quickViewUUID(_ value: UnsafePointer<CChar>?) -> UUID? {
     value.flatMap(String.init(validatingCString:)).flatMap(UUID.init(uuidString:))
 }
 
+private func quickViewContext(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?
+) -> (DesktopWorkspace, UUID?)? {
+    guard let handle else { return nil }
+    let desktop = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+    let window = child.map(DesktopRegularWindow.fromHandle)
+    guard window == nil || window?.owner === desktop,
+        desktop.commandSnapshot(in: window?.id) != nil
+    else { return nil }
+    return (desktop, window?.id)
+}
+
 private func linkPresentation(
-    _ desktop: DesktopWorkspace, address: UnsafePointer<CChar>?, source: UUID, profile: UUID, flags: UInt32
+    _ desktop: DesktopWorkspace, in window: UUID?, address: UnsafePointer<CChar>?, source: UUID, profile: UUID,
+    flags: UInt32
 ) -> DesktopLinkPresentation {
     let link = LinkFlags(rawValue: flags)
     guard let address, let value = String(validatingCString: address),
         let url = URL(string: value), isDesktopPage(url),
         link.isSubset(of: .known), link.intersection(.modifiers).rawValue.nonzeroBitCount <= 1,
-        let workspace = desktop.snapshot, let index = workspace.spaceIndex(workspace.selectedSpaceID)
+        let workspace = desktop.commandSnapshot(in: window), let index = workspace.spaceIndex(workspace.selectedSpaceID)
     else { return .none }
     let space = workspace.spaces[index]
     guard space.visibleTabIDs.contains(source), let tab = space.tabs.first(where: { $0.id == source }),

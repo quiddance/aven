@@ -152,7 +152,7 @@ struct SpaceThemeControls: View {
                 selectGradient(gradient.settingColorCount(nextCount))
             }
         } label: {
-            Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+            Image(avenSymbol: icon, size: 12, weight: .semibold)
         }
         .buttonStyle(AvenButtonStyle(layout: .icon(26)))
         .opacity(enabled ? 1 : 0.32)
@@ -169,7 +169,7 @@ struct SpaceThemeControls: View {
                 if let hex {
                     Circle().fill(Color(spaceHex: hex)).frame(width: 17, height: 17)
                 } else {
-                    Image(systemName: "circle.lefthalf.filled").foregroundStyle(.secondary)
+                    Image(avenSymbol: "circle.lefthalf.filled").foregroundStyle(.secondary)
                 }
                 Circle().strokeBorder(.primary.opacity(selected ? 0.72 : 0)).frame(width: 24, height: 24)
             }

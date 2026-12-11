@@ -2,11 +2,11 @@
 """Pinned Chromium checkout, build, verification, and local acceptance."""
 
 import argparse
+import datetime
 import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import plistlib
 import re
 import shutil
@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".local"
@@ -53,6 +54,51 @@ def stage_swift_resources(bin_path, app):
             stage_file(resource, target)
     stage_file(ROOT / "chromium/adblock/THIRD_PARTY_NOTICES.txt", app / "Contents/Resources/ContentBlockingNotices.txt")
     stage_file(ROOT / "chromium/adblock/ADGUARD_LICENSE.txt", app / "Contents/Resources/AdGuardScriptletsLicense.txt")
+    notices = app / "Contents/Resources/CustosNotices.txt"
+    notices.parent.mkdir(parents=True, exist_ok=True)
+    notices.write_text(
+        "\n\n".join((CUSTOS_ROOT / name).read_text() for name in ("LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY.md"))
+    )
+
+
+CUSTOS_ROOT = ROOT.parent / "custos"
+
+
+def custos_inputs():
+    required = [CUSTOS_ROOT / name for name in ("Cargo.toml", "Cargo.lock", "Package.swift", "include/custos.h")]
+    if not all(path.is_file() for path in required):
+        raise ValueError("Clone the shared custos repository beside browser before building macOS")
+    files = required[:]
+    for directory in ("src", "include", "macos/Sources"):
+        files.extend(path for path in (CUSTOS_ROOT / directory).rglob("*") if path.is_file())
+    return {str(path.relative_to(CUSTOS_ROOT)): digest(path) for path in sorted(set(files))}
+
+
+def build_custos():
+    before = custos_inputs()
+    command = ["cargo", "build", "--release", "--locked", "--offline"]
+    print("+", " ".join(command), flush=True)
+    env = environment()
+    env["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
+    subprocess.run(command, cwd=CUSTOS_ROOT, env=env, check=True)
+    if custos_inputs() != before:
+        raise ValueError("Custos sources changed during compilation")
+
+
+def stage_profile_storage_helper(bin_path, app):
+    helper = app / "Contents/Helpers/CustosGuardian"
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    stage_file(bin_path / "CustosGuardian", helper)
+    helper.chmod(0o755)
+    for name in ("AvenVaultGuardian", "AvenCryptoGuardian"):
+        legacy = app / "Contents/Helpers" / name
+        if legacy.is_symlink():
+            raise ValueError("Refuse to retire an aliased legacy guardian")
+        if legacy.exists():
+            if legacy.stat().st_nlink != 1:
+                raise ValueError("Refuse to retire an aliased legacy guardian")
+            legacy.unlink()
+    return helper
 
 
 def atomic_json(path, value):
@@ -95,6 +141,7 @@ def signing_identity():
 
 def inputs(lock):
     files = [ROOT / "Package.swift"] + sorted((ROOT / "tools").glob("*.py"))
+    files += [ROOT / "tools/macos_application.swift"]
     for directory in (
         "core/Sources",
         "core/Tests",
@@ -103,6 +150,8 @@ def inputs(lock):
         MAC_CHROMIUM / "bridge",
         MAC_CHROMIUM / "embedder",
         "chromium/adblock",
+        "network/vpn",
+        "assets/icons",
         MAC_CHROMIUM / "patches",
         "tools/tests",
         "tools/fixtures",
@@ -112,8 +161,11 @@ def inputs(lock):
         (ROOT / "assets/aven-icon/fold").glob("*.png")
     )
     manifest = {str(p.relative_to(ROOT)): digest(p) for p in files}
+    manifest["custos"] = custos_inputs()
     manifest["lock"] = lock
     manifest["signing_identity"] = signing_identity()
+    profile = json.loads((LOCAL / "signing.json").read_text()).get("provisioning_profile")
+    manifest["signing_profile"] = digest(Path(profile)) if profile else None
     manifest["toolchain"] = {
         "xcode": subprocess.check_output(["xcodebuild", "-version"], text=True),
         "sdk": subprocess.check_output(["xcrun", "--show-sdk-build-version"], text=True),
@@ -291,7 +343,7 @@ def build_adblock():
         )
 
 
-def stage_browser_branding(app):
+def stage_browser_branding(app, *, development=False):
     bundles = [app]
     for helper in sorted(app.rglob("*.app")):
         info = plistlib.loads((helper / "Contents/Info.plist").read_bytes())
@@ -316,7 +368,8 @@ def stage_browser_branding(app):
             info["LSMinimumSystemVersion"] = "14.0"
             info["CFBundleShortVersionString"] = AVEN_VERSION
             info["CFBundleVersion"] = AVEN_VERSION
-            info["NSHumanReadableCopyright"] = "Copyright © 2026 Aven LLC. All rights reserved."
+            info["NSHumanReadableCopyright"] = "Copyright © 2026 Quiddance, LLC. All rights reserved."
+            info["AvenDevelopmentBuild"] = development
         if info != previous:
             info_path.write_bytes(plistlib.dumps(info))
             bundle_changed = True
@@ -374,9 +427,56 @@ def verify_signatures(app, identity):
     )
 
 
+def security_entitlements(app, identity):
+    """Validate the configured Mac profile before enabling authenticated Keychain custody."""
+    configuration = LOCAL / "signing.json"
+    profile = json.loads(configuration.read_text()).get("provisioning_profile") if configuration.exists() else None
+    if not profile:
+        return None
+    profile = Path(profile)
+    if not profile.is_absolute() or not profile.is_file() or profile.stat().st_size > 1024 * 1024:
+        raise ValueError("Invalid Mac provisioning profile")
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    decoded = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", str(profile)]))
+    allowed = decoded.get("Entitlements", {})
+    team = allowed.get("com.apple.developer.team-identifier", "")
+    identifier = team + "." + info["CFBundleIdentifier"]
+
+    def matches(pattern):
+        return isinstance(pattern, str) and (
+            pattern == identifier or (pattern.endswith(".*") and identifier.startswith(pattern[:-1]))
+        )
+
+    expires = decoded.get("ExpirationDate")
+    if (
+        "OSX" not in decoded.get("Platform", [])
+        or not re.fullmatch(r"[A-Z0-9]{10}", team)
+        or not matches(allowed.get("com.apple.application-identifier"))
+        or not any(matches(group) for group in allowed.get("keychain-access-groups", []))
+        or not isinstance(expires, datetime.datetime)
+        or expires.replace(tzinfo=datetime.timezone.utc) <= datetime.datetime.now(datetime.timezone.utc)
+        or identity.upper()
+        not in {hashlib.sha1(cert).hexdigest().upper() for cert in decoded.get("DeveloperCertificates", [])}
+    ):
+        raise ValueError("Mac profile must authorize this app, signing certificate and Keychain group")
+    stage_file(profile, app / "Contents/embedded.provisionprofile")
+    destination = LOCAL / "security-signing.entitlements"
+    destination.write_bytes(
+        plistlib.dumps(
+            {
+                "com.apple.application-identifier": identifier,
+                "com.apple.developer.team-identifier": team,
+                "keychain-access-groups": [identifier],
+            }
+        )
+    )
+    return destination
+
+
 def sign_code(targets, identity):
     for target in targets:
         # Regenerate the designated requirement: preserving an ad hoc requirement would retain its build hash.
+        entitlements = security_entitlements(target, identity) if target.name == "Aven.app" else None
         run(
             "codesign",
             "--force",
@@ -385,6 +485,8 @@ def sign_code(targets, identity):
             "--timestamp=none",
             "--preserve-metadata=entitlements,flags",
             "--generate-entitlement-der",
+            *(["--entitlements", entitlements] if entitlements else []),
+            *(["--options", "runtime"] if target.name == "CustosGuardian" else []),
             target,
         )
 
@@ -409,13 +511,19 @@ def build(lock):
     relative_out = out.relative_to(src)
     run("gn", "gen", relative_out, "--fail-on-unused-args", cwd=src)
     run("caffeinate", "autoninja", "-C", relative_out, "-j", "16", "chrome", cwd=src)
+    build_custos()
     run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "AvenUI")
+    run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "CustosGuardian")
     bin_path = Path(
         run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--show-bin-path", capture=True).strip()
     )
     app = out / "Aven.app"
     stage_file(bin_path / "libAvenUI.dylib", app / "Contents/Frameworks/AvenUI.dylib")
     stage_swift_resources(bin_path, app)
+    stage_profile_storage_helper(bin_path, app)
+    import vpn
+
+    vpn.stage(app)
     stage_browser_branding(app)
     # Sign a copy so compiler outputs and running accepted builds are not rewritten.
     app = snapshot(app)
@@ -475,7 +583,9 @@ def develop(lock, smoke=False):
         raise ValueError(
             "Native engine, bridge, toolchain, or signing identity changed; run full verify and accept first"
         )
+    build_custos()
     run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "AvenUI")
+    run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "CustosGuardian")
     run("swift", "test", "--scratch-path", str(LOCAL / "swift-build"))
     bin_path = Path(
         run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--show-bin-path", capture=True).strip()
@@ -503,9 +613,19 @@ def develop(lock, smoke=False):
     ui = app / "Contents/Frameworks/AvenUI.dylib"
     stage_file(bin_path / "libAvenUI.dylib", ui)
     stage_swift_resources(bin_path, app)
-    stage_browser_branding(app)
+    helper = stage_profile_storage_helper(bin_path, app)
+    import vpn
+
+    vpn_helper = vpn.stage(app)
+    stage_browser_branding(app, development=True)
     # Keep engine libraries at stable paths and leave their signatures untouched for fast macOS startup.
-    targets = [target for target in signing_targets(app) if target == ui or target.suffix in (".app", ".framework")]
+    targets = [
+        target
+        for target in signing_targets(app)
+        if target in (ui, helper, vpn_helper)
+        or target.is_relative_to(app / "Contents/Frameworks/VPN")
+        or target.suffix in (".app", ".framework")
+    ]
     sign_code(targets, identity)
     run(
         "codesign",
@@ -633,6 +753,7 @@ def verify(lock):
         "designated_requirement": requirement,
         "native_inputs": native_inputs(lock),
         "dependencies": dependencies,
+        "custos_inputs": custos_inputs(),
         "checks": [
             "patch-application",
             "dependency-revisions",

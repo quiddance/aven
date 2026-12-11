@@ -37,7 +37,9 @@ struct ExtensionActions: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Extensions").font(.system(size: 12, weight: .semibold))
-                    if !store.isPrivate, let name = store.workspace.profiles.first(where: { $0.id == profile })?.name {
+                    if !store.isPrivate,
+                        let name = store.presentationWorkspace.profiles.first(where: { $0.id == profile })?.name
+                    {
                         Text(name).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -88,8 +90,7 @@ struct ExtensionActions: View {
     ) -> some View {
         let label = "\(pinned ? "Unpin" : "Pin") \(item.name)"
         return Button(action: action) {
-            Image(systemName: pinned ? "pin.fill" : "pin")
-                .font(.system(size: 9, weight: .semibold))
+            Image(avenSymbol: pinned ? "pin.fill" : "pin", size: 9, weight: .semibold)
                 .foregroundStyle(pinned ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .opacity(canPin ? 1 : 0.45)
         }
@@ -106,7 +107,7 @@ struct ExtensionActions: View {
             Button {
                 open(.webStore)
             } label: {
-                Image(systemName: "plus").font(.system(size: 16, weight: .medium))
+                Image(avenSymbol: "plus", size: 16, weight: .medium)
                     .frame(width: 52, height: 36).contentShape(Rectangle())
             }
             .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
@@ -145,7 +146,7 @@ private struct ExtensionActionButton: View {
                 if let icon = item.icon {
                     Image(nsImage: icon).resizable().scaledToFit()
                 } else {
-                    Image(systemName: "puzzlepiece.extension").resizable().scaledToFit()
+                    Image(avenSymbol: "puzzlepiece.extension").resizable().scaledToFit()
                 }
             }
             .frame(width: compact ? 16 : 20, height: compact ? 16 : 20)
@@ -191,6 +192,7 @@ private struct PinnedExtensionButton: View {
 
     var body: some View {
         ExtensionActionButton(store: store, item: item, compact: true) { popup = $0 }
+            .modifier(SidebarSecondaryControl(presented: popup != nil))
             .avenPopover(
                 isPresented: Binding(get: { popup != nil }, set: { if !$0 { dismiss() } }), edge: .bottom
             ) {
@@ -243,7 +245,7 @@ private struct ExtensionPopupHost: NSViewRepresentable {
     let popup: AVExtensionPopup
 
     func makeNSView(context: Context) -> HostView { HostView(popup: popup) }
-    func updateNSView(_ view: HostView, context: Context) {}
+    func updateNSView(_ view: HostView, context: Context) { view.needsLayout = true }
 
     final class HostView: NSView {
         let popup: AVExtensionPopup
@@ -252,11 +254,28 @@ private struct ExtensionPopupHost: NSViewRepresentable {
             self.popup = popup
             super.init(frame: NSRect(origin: .zero, size: popup.preferredSize))
             popup.nativeView.frame = bounds
-            popup.nativeView.autoresizingMask = [.width, .height]
+            popup.nativeView.autoresizingMask = []
+            wantsLayer = true
+            layer?.masksToBounds = true
             addSubview(popup.nativeView)
         }
 
         required init?(coder: NSCoder) { fatalError("Not used") }
+
+        override func setFrameSize(_ size: NSSize) {
+            super.setFrameSize(size)
+            popup.nativeView.frame = bounds
+        }
+
+        override func setBoundsSize(_ size: NSSize) {
+            super.setBoundsSize(size)
+            popup.nativeView.frame = bounds
+        }
+
+        override func layout() {
+            super.layout()
+            popup.nativeView.frame = bounds
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

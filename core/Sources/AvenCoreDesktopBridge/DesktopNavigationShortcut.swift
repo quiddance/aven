@@ -28,13 +28,28 @@ public func resolveWorkspaceNavigationShortcut(
     _ handle: UnsafeMutableRawPointer?, _ kind: Int32, _ ordinal: Int32, _ closing: Int32,
     _ target: UnsafeMutablePointer<Int32>?, _ focus: UnsafeMutablePointer<Int32>?
 ) -> UnsafeMutablePointer<CChar>? {
+    resolveWorkspaceNavigationShortcutInWindow(handle, nil, kind, ordinal, closing, target, focus)
+}
+
+@c(aven_core_workspace_resolve_navigation_shortcut_in_window)
+public func resolveWorkspaceNavigationShortcutInWindow(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ kind: Int32, _ ordinal: Int32, _ closing: Int32,
+    _ target: UnsafeMutablePointer<Int32>?, _ focus: UnsafeMutablePointer<Int32>?
+) -> UnsafeMutablePointer<CChar>? {
     target?.pointee = NavigationShortcutTarget.none.rawValue
     focus?.pointee = 0
     guard let handle, closing == 0,
-        let command = NavigationShortcut(rawValue: kind)?.command(ordinal: ordinal),
-        let workspace = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue().snapshot,
-        let active = workspace.spaceIndex(workspace.selectedSpaceID)
+        let command = NavigationShortcut(rawValue: kind)?.command(ordinal: ordinal)
     else { return nil }
+    let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+    let snapshot: Workspace?
+    if let child {
+        guard let window = owner.regularWindow(for: child) else { return nil }
+        snapshot = owner.regularWindowSnapshot(window.id)
+    } else {
+        snapshot = owner.snapshot
+    }
+    guard let workspace = snapshot, let active = workspace.spaceIndex(workspace.selectedSpaceID) else { return nil }
     switch workspace.navigationShortcut(command, selectedTab: workspace.spaces[active].selectedTabID) {
     case .tab(let id?):
         target?.pointee = NavigationShortcutTarget.tab.rawValue

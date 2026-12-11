@@ -52,7 +52,8 @@ package enum AuxiliaryBrowsing {
 
 extension BrowserPreferences {
     package func linkPresentation(
-        _ url: URL, openerPinned: Bool, glanceChord: Bool, shiftOnly: Bool, noModifiers: Bool,
+        _ url: URL, openerPinned: Bool, openerEssential: Bool = false,
+        glanceChord: Bool, shiftOnly: Bool, noModifiers: Bool,
         fromContextMenu: Bool, opensNewPage: Bool
     ) -> LinkPresentation? {
         guard !fromContextMenu, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
@@ -60,6 +61,7 @@ extension BrowserPreferences {
         }
         if glanceModifierClick && glanceChord { return .glance }
         if quickViewShiftClick && shiftOnly { return .quickView }
+        if openerEssential && opensNewPage { return .quickView }
         if quickViewPinnedLinks && openerPinned && opensNewPage && noModifiers { return .quickView }
         return nil
     }
@@ -83,7 +85,9 @@ extension Workspace {
         }
         let url = url ?? URL(string: "about:blank")!
         guard NavigationInput.isAllowed(url) else { return .unavailable }
-        let profile = websiteProfile(for: url, isPrivate: isPrivate) ?? profileID ?? spaces[selected].profileID
+        let origin = profileID ?? spaces[selected].profileID
+        let profile = protectedSpace(forProfile: origin) == nil
+            ? websiteProfile(for: url, isPrivate: isPrivate) ?? origin : origin
         if !quickView, url.absoluteString != "about:blank",
             let existing = existingGlances.first(where: { $0.profileID == profile && $0.url == url })
         {
@@ -108,9 +112,9 @@ extension Workspace {
     package mutating func adoptAuxiliaryTab(
         _ tabID: UUID, url: URL?, title: String, profile: UUID, inSpace id: UUID, isPrivate: Bool, visitedAt: Date
     ) -> Bool {
-        guard let index = spaceIndex(id), tabLocation(tabID) == nil else { return false }
+        guard let index = spaceIndex(id), tabLocation(tabID) == nil, canUseProfile(profile, inSpace: id) else { return false }
         let url = url.flatMap { NavigationInput.isAllowed($0) ? $0 : nil } ?? URL(string: "about:blank")!
-        let binding = websiteProfile(for: url, isPrivate: isPrivate)
+        let binding = spaces[index].protection == nil ? websiteProfile(for: url, isPrivate: isPrivate) : nil
         guard profile == (binding ?? spaces[index].profileID) else { return false }
         var tab = AvenTab(id: tabID, url: url, title: title)
         tab.lastVisitedAt = visitedAt

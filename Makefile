@@ -1,8 +1,13 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help setup-style lint format-check check-style format fix test-style
+.PHONY: help setup-style lint format-check check-style format fix test-style linux-build linux-run macos-build macos-run windows-run run-windows
 
 help:
+	@echo 'make linux-build                  Build and relaunch the persistent Linux VM preview'
+	@echo 'make linux-run                    Launch the latest built Linux VM preview'
+	@echo 'make macos-build                  Build and relaunch the local Mac browser'
+	@echo 'make macos-run                    Open the latest Mac build (no browser rebuild)'
+	@echo 'make windows-run                  Open or activate installed Aven in Windows'
 	@echo 'make setup-style                  Install development style tools'
 	@echo 'make lint [FILES="path ..."]       Check Swift and Python lint rules'
 	@echo 'make format-check [FILES="..."]    Check formatting without writing'
@@ -22,3 +27,20 @@ check-style:
 
 test-style:
 	python3 -m unittest discover -s tools/tests -p test_style.py -v
+
+linux-run:
+	python3 tools/linux_run.py
+
+linux-build:
+	python3 tools/linux_run.py --build
+
+macos-build:
+	python3 tools/macos_run.py --build
+
+macos-run:
+	python3 tools/macos_run.py
+
+windows-run:
+	python3 tools/windows_run.py
+
+run-windows: windows-run

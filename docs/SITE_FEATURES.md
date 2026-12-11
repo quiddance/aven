@@ -6,7 +6,9 @@
 
 Aven enables ad and tracker blocking by default. The switches are independent. Site exceptions match the top-level hostname across profiles and ports. Subdomains have separate settings. Reload the page after changing a switch or exception.
 
-The Rust adapter matches bundled EasyList and EasyPrivacy rules against HTTP(S) subresources and redirects. Rules apply to the main document's subresources and embedded frames. Top-level navigation remains available. Counts are per document, may overlap between categories, and count canceled network requests. [Rust adapter](../chromium/adblock/src/lib.rs) · [Chromium request integration](../platforms/macos/chromium/embedder/aven_content_blocking.mm)
+The Rust adapter matches bundled EasyList and EasyPrivacy rules against HTTP(S) subresources and redirects. Rules apply to the main document's subresources and embedded frames. Top-level navigation remains available. Categories can overlap. On macOS, counts are per document and count canceled network requests; Windows does not yet expose those counters. [Rust adapter](../chromium/adblock/src/lib.rs) · [macOS request integration](../platforms/macos/chromium/embedder/aven_content_blocking.mm) · [Windows request integration](../platforms/windows/chromium/content_blocking.cc)
+
+Windows Privacy settings use the same shared preferences and bundled rules, including in private windows. Adding an existing exception preserves its current allowances. Turning off both allowances removes that exception. Invalid entries and failed saves leave the effective settings unchanged. If the packaged blocking engine is unavailable, the controls explain the problem and are disabled. [Windows editor](../platforms/windows/WinUI/ContentBlockingSettings.h) · [Shared bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopContentBlockingTests.swift) · [Windows request fixture](../platforms/windows/Tests/content_blocking_server.py)
 
 When ad blocking is enabled for the host, Aven also runs bundled YouTube player scriptlets at document start on top-level HTTPS pages at `youtube.com`, `www.youtube.com`, and `m.youtube.com`. They filter selected ad fields in player data. That filtering is outside the network counters and covers only the selected player rules. [Generated script](../platforms/macos/chromium/embedder/aven_youtube_player_script.inc) · [Filter sources and licenses](PROVENANCE.md#bundled-content-and-licenses)
 
@@ -34,9 +36,11 @@ Aven runs the active profile's extension actions through Chromium and hosts thei
 
 ## Passwords and autofill
 
-Settings changes password and autofill preferences for the selected Chromium profile. Chromium owns credential matching, storage, autofill, and saved-item management. The Swift bridge carries preference values, management state, and the save prompt's origin and decision. Credentials stay outside workspace exports.
+Settings changes password and autofill preferences for the selected Chromium profile. Chromium owns credential matching, storage, autofill, and saved-item management. The Swift bridge carries preference values, management state, and the save prompt's origin and decision. Credentials stay outside workspace exports. On macOS, **Show built-in password suggestions** independently controls Chromium’s password suggestion menu, including closing a currently open menu when disabled. Saved credentials, automatic filling, save/sign-in preferences, extension permissions and address/payment suggestions are unchanged.
 
 Password fill and save in Aven require a regular profile, secure HTTPS, and a form origin matching the top-level origin. Save also requires a visible eligible page in the key window and a matching credential realm. Aven revalidates the request at acceptance. Automatic sign-in and automatic password leak checks default off. [Passwords and Autofill settings](UI_BEHAVIOR.md#passwords--autofill) · [Prompt behavior](UI_BEHAVIOR.md#browser-owned-and-operating-system-surfaces)
+
+Address save/update uses Aven's custom prompt for regular, secure, visible pages with address autofill enabled. It shows the full proposed address and contacts, and the saved details when updating. Only explicit confirmation permits Chromium to save; cancellation or loss of the requesting document/page resolves without saving. Account migration prompts are suppressed. See [address prompt behavior and verification](UI_BEHAVIOR.md#passwords--autofill).
 
 The native suite checks preference writes and profile isolation. Trusted HTTPS save, update, fill after restart, saved-item management, and OS authentication still need release verification. [Native checks](../platforms/macos/Sources/AvenUI/EngineSmoke.swift)
 

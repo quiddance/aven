@@ -3,6 +3,75 @@ import XCTest
 @testable import AvenUI
 
 final class TabDropLocationTests: XCTestCase {
+    func testFolderEdgesChooseExactRootPositionsAndRetainedLastChildCanLeave() throws {
+        var space = AvenSpace(name: "Test", profileID: UUID())
+        var a = AvenFolder(name: "A")
+        a.collapsed = true
+        let b = AvenFolder(name: "B")
+        var child = AvenTab(url: URL(string: "https://example.test/child")!, pinned: true)
+        child.folderID = a.id
+        space.folders = [a, b]; space.tabs = [child]
+        let frame = CGRect(x: 8, y: 100, width: 300, height: 37)
+        let header = TabDropTarget.folderHeader(a.id)
+        let above = try XCTUnwrap(
+            header.location(in: space, moving: child.id, at: CGPoint(x: 80, y: 102), frame: frame))
+        XCTAssertEqual(above.placement, .pins)
+        XCTAssertEqual(above.beforeFolder, a.id)
+        let below = try XCTUnwrap(
+            header.location(in: space, moving: child.id, at: CGPoint(x: 80, y: 136), frame: frame))
+        XCTAssertEqual(below.placement, .pins)
+        XCTAssertEqual(below.beforeFolder, b.id)
+        let middle = try XCTUnwrap(
+            header.location(in: space, moving: child.id, at: CGPoint(x: 80, y: frame.midY), frame: frame))
+        XCTAssertEqual(middle.placement, .folder(a.id))
+        space.folders[0].collapsed = false
+        let childFrame = CGRect(x: 24, y: 140, width: 284, height: 37)
+        let target = TabDropTarget.tab(child.id)
+        let point = CGPoint(x: 80, y: childFrame.maxY + 6)
+        XCTAssertTrue(target.hitFrame(childFrame, in: space, moving: child.id).contains(point))
+        let gap = try XCTUnwrap(
+            target.location(in: space, moving: child.id, at: point, frame: childFrame, excluding: [child.id]))
+        XCTAssertEqual(gap.placement, .pins)
+        XCTAssertEqual(gap.beforeFolder, b.id)
+        XCTAssertEqual(gap.line?.minX, frame.minX)
+        for drop in [above, below, gap] {
+            XCTAssertEqual(drop.line?.minX, frame.minX)
+            XCTAssertEqual(drop.line?.maxX, frame.maxX)
+        }
+        XCTAssertEqual(middle.line?.minX, childFrame.minX)
+        XCTAssertEqual(middle.line?.maxX, frame.maxX)
+        XCTAssertNil(
+            target.location(in: space, moving: child.id, at: CGPoint(x: 80, y: childFrame.midY), frame: childFrame))
+    }
+
+    func testPartialFolderKeepsRootBoundaryBelowItsLastVisiblePin() throws {
+        var space = AvenSpace(name: "Test", profileID: UUID())
+        var folder = AvenFolder(name: "Folder")
+        folder.collapsed = true
+        let following = AvenFolder(name: "Following")
+        space.folders = [folder, following]
+        space.tabs = (0..<3).map { index in
+            var tab = AvenTab(url: URL(string: "https://example.test/\(index)")!, pinned: true)
+            tab.folderID = folder.id
+            return tab
+        }
+        let open = space.tabs[1].id, moving = UUID()
+        let headerFrame = CGRect(x: 8, y: 100, width: 300, height: 37)
+        let header = try XCTUnwrap(
+            TabDropTarget.folderHeader(folder.id).location(
+                in: space, moving: moving, at: CGPoint(x: 80, y: 136), frame: headerFrame, openTabIDs: [open]))
+        XCTAssertEqual(header.placement, .folder(folder.id))
+        let frame = CGRect(x: 24, y: 140, width: 284, height: 37)
+        let target = TabDropTarget.tab(open), point = CGPoint(x: 80, y: frame.maxY + 6)
+        XCTAssertTrue(target.hitFrame(frame, in: space, moving: moving, openTabIDs: [open]).contains(point))
+        let below = try XCTUnwrap(
+            target.location(
+                in: space, moving: moving, at: point, frame: frame, openTabIDs: [open]))
+        XCTAssertEqual(below.placement, .pins)
+        XCTAssertEqual(below.beforeFolder, following.id)
+        XCTAssertEqual(below.line?.minX, headerFrame.minX)
+    }
+
     func testMovingFourthAfterFifthKeepsSixthAfterFourth() async throws {
         try await MainActor.run {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -98,7 +167,8 @@ final class TabDropLocationTests: XCTestCase {
             TabDropTarget.folderHeader(folder.id).hitFrame(frame, in: space, moving: moving).contains(
                 CGPoint(x: 80, y: frame.maxY + 1)))
         let header = try XCTUnwrap(
-            TabDropTarget.folderHeader(folder.id).location(in: space, moving: moving, at: .zero, frame: frame))
+            TabDropTarget.folderHeader(folder.id).location(
+                in: space, moving: moving, at: CGPoint(x: frame.midX, y: frame.midY), frame: frame))
         let childFrame = CGRect(x: frame.minX + 16, y: frame.minY, width: frame.width - 16, height: frame.height)
         let childLine = try XCTUnwrap(
             TabDropTarget.tab(child.id).location(
@@ -110,6 +180,9 @@ final class TabDropLocationTests: XCTestCase {
         XCTAssertEqual(header.line?.width, try XCTUnwrap(root.line).width - 16)
         XCTAssertEqual(childLine.line?.minX, header.line?.minX)
         XCTAssertEqual(childLine.line?.width, header.line?.width)
+        for drop in [root, header, childLine] {
+            XCTAssertEqual(drop.line?.maxX, frame.maxX)
+        }
         let target = TabDropTarget.tab(pin.id)
         XCTAssertEqual(
             target.location(in: space, moving: moving, at: CGPoint(x: 80, y: frame.midY), frame: frame)?.groupWith,
@@ -120,7 +193,7 @@ final class TabDropLocationTests: XCTestCase {
             target.location(in: space, moving: moving, at: CGPoint(x: 80, y: frame.maxY), frame: frame)?.groupWith)
     }
 
-    func testDroppingBelowTheFinalFolderChildMovesTheRootPinIntoTheFolder() async throws {
+    func testFolderChildBottomStaysInsideButTheGapBelowTargetsTheRoot() async throws {
         try await MainActor.run {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -138,9 +211,13 @@ final class TabDropLocationTests: XCTestCase {
             let below = CGPoint(x: 100, y: frame.maxY + 6)
             XCTAssertTrue(target.hitFrame(frame, in: store.space, moving: first).contains(below))
             let drop = try XCTUnwrap(target.location(in: store.space, moving: first, at: below, frame: frame))
-            XCTAssertEqual(drop.placement, .folder(folder))
+            XCTAssertEqual(drop.placement, .pins)
+            XCTAssertEqual(drop.line?.minX, frame.minX - 16)
             XCTAssertNil(drop.before)
-            XCTAssertTrue(store.placeTab(first, in: drop.placement, before: drop.before))
+            let inside = try XCTUnwrap(
+                target.location(in: store.space, moving: first, at: CGPoint(x: 100, y: frame.maxY - 1), frame: frame))
+            XCTAssertEqual(inside.placement, .folder(folder))
+            XCTAssertTrue(store.placeTab(first, in: inside.placement, before: inside.before))
             XCTAssertEqual(store.space.tabs.filter { $0.folderID == folder }.map(\.id), [second, first])
             XCTAssertEqual(store.tab(first)?.pinnedURL?.path, "/tab1")
             let reorder = try XCTUnwrap(

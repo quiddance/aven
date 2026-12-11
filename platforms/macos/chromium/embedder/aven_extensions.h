@@ -18,4 +18,15 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 NS_ASSUME_NONNULL_END
 
+#ifdef __cplusplus
+class Profile;
+void AVImportExtension(Profile* _Nonnull profile,
+                       NSString* _Nonnull identifier,
+                       NSURL* _Nullable local,
+                       NSURL* _Nullable sync,
+                       bool disabled,
+                       void (^_Nonnull completion)(NSInteger,
+                                                   NSString* _Nullable));
+#endif
+
 #endif

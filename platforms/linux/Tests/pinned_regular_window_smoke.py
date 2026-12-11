@@ -133,11 +133,7 @@ def exercise(driver, atspi, server, spaces, report, *, tab_close=False):
 
     def choose_space(key):
         driver.wait_for_active_window()
-        driver.click("Switch Space", "combo box")
-        item = menu_item({SPACE_NAMES[key]})
-        action = item.get_action_iface()
-        if not action or not action.do_action(0):
-            raise RuntimeError(f"Could not activate the owned Space {item.get_name()!r}.")
+        driver.click(SPACE_NAMES[key], "button")
         driver.wait_for_active_window()
 
     def active_document(key):

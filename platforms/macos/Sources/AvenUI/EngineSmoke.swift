@@ -7,6 +7,32 @@ import SwiftUI
 
 @MainActor
 final class EngineSmoke {
+    static let headlessProtocol = "aven-local-headless-v1"
+    static let headlessVPNProtocol = "aven-local-headless-vpn-v1"
+    static var isHeadless: Bool {
+        headlessEnabled(arguments: ProcessInfo.processInfo.arguments)
+    }
+    static func headlessEnabled(arguments: [String]) -> Bool {
+        let suites = arguments.filter { $0.hasPrefix("--aven-smoke-") && $0.hasSuffix("-only") }
+        let allowed = [
+            "--aven-smoke-headless", "--aven-smoke-arc-import-only", "--aven-smoke-history-only",
+            "--aven-smoke-vpn-only", "--aven-smoke-glance-colors-only",
+        ]
+        let fields = [
+            "--aven-smoke-result=", "--aven-smoke-url=", "--aven-smoke-bad-tls-url=", "--aven-smoke-vpn-gateway=",
+            "--aven-smoke-vpn-direct-url=",
+        ]
+        guard
+            arguments.filter({ $0.hasPrefix("--aven-smoke-") }).allSatisfy({ argument in
+                allowed.contains(argument) || fields.contains(where: argument.hasPrefix)
+            })
+        else { return false }
+        return arguments.contains("--aven-smoke-headless")
+            && arguments.contains { $0.hasPrefix("--aven-smoke-result=") }
+            && (suites == ["--aven-smoke-arc-import-only"] || suites == ["--aven-smoke-history-only"]
+                || suites == ["--aven-smoke-vpn-only"] || suites == ["--aven-smoke-glance-colors-only"])
+    }
+
     let engine: AVEngine
     let window: NSWindow
     let shortcutStore: AvenStore
@@ -14,7 +40,7 @@ final class EngineSmoke {
     let resultURL: URL
     let fixture: URL
     let badTLS: URL
-    let firstProfile = UUID().uuidString
+    let firstProfile: String
     var first: AVPage?
     var second: AVPage?
     var host: NSView?
@@ -24,10 +50,13 @@ final class EngineSmoke {
     var step = 0
     var checks = ["bridge-version"]
     private(set) var isFinishing = false
-    private let splitDrag = TabDragSession()
+    private let splitDrag: TabDragSession
     var deadline = Date().addingTimeInterval(60)
 
-    init?(engine: AVEngine, window: NSWindow, shortcutStore: AvenStore, hoverPreview: LinkHoverPreview) {
+    init?(
+        engine: AVEngine, window: NSWindow, shortcutStore: AvenStore, hoverPreview: LinkHoverPreview,
+        drag: TabDragSession
+    ) {
         let arguments = ProcessInfo.processInfo.arguments
         guard
             let result = arguments.first(where: { $0.hasPrefix("--aven-smoke-result=") })?.split(
@@ -44,7 +73,9 @@ final class EngineSmoke {
         else { return nil }
         self.engine = engine; self.window = window; self.fixture = fixture; self.badTLS = badTLS
         self.shortcutStore = shortcutStore
+        firstProfile = shortcutStore.space.profileID.uuidString
         self.hoverPreview = hoverPreview
+        splitDrag = drag
         resultURL = URL(fileURLWithPath: String(result))
     }
 
@@ -52,12 +83,78 @@ final class EngineSmoke {
         guard engine.bridgeVersion == AVBridgeVersion else { finish(error: "Bridge ABI mismatch"); return }
         // Keep the physical cursor from changing scripted hover states.
         window.ignoresMouseEvents = true
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--aven-smoke-quick-view-hover-only") || arguments.contains("--aven-smoke-tab-media-only")
+            || arguments.contains("--aven-smoke-tab-switch-only") || arguments.contains("--aven-smoke-error-page-only")
+            || arguments.contains("--aven-smoke-extension-actions-only")
+        {
+            // Presentation fixtures need a fixed viewport, including against AX resize requests.
+            window.styleMask.remove(.resizable)
+            window.contentMinSize = NSSize(width: 1180, height: 780)
+            window.contentMaxSize = NSSize(width: 1180, height: 780)
+        }
         window.setContentSize(NSSize(width: 1180, height: 780))
         if let area = NSScreen.screens.first?.visibleFrame {
             window.setFrameOrigin(
                 NSPoint(x: area.midX - window.frame.width / 2, y: area.midY - window.frame.height / 2))
         }
         Task {
+            if arguments.contains("--aven-smoke-glance-colors-only") {
+                await checkGlanceColors()
+                return
+            }
+            if arguments.contains("--aven-smoke-error-page-only") {
+                await checkNetworkErrorPage()
+                return
+            }
+            if arguments.contains("--aven-smoke-extension-actions-only") {
+                shortcutStore.navigate(fixture.absoluteString)
+                guard await waitFor({ self.shortcutStore.selectedPage != nil }),
+                    let page = shortcutStore.selectedPage
+                else { finish(error: "Missing extension source page"); return }
+                if await checkExtensionActions(page: page, store: shortcutStore) { finish(error: nil) }
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--aven-smoke-dock-only") {
+                await checkDockWindows()
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--aven-smoke-fullscreen-only") {
+                await checkContentFullscreen()
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--aven-smoke-glance-focus-only") {
+                await checkGlanceFocus()
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--aven-smoke-tab-switch-only") {
+                await checkWarmTabSwitching()
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--aven-smoke-renderer-stability-only") {
+                await checkRendererStability()
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--aven-smoke-vpn-only") {
+                await checkSpaceVPN()
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--aven-smoke-private-storage-only") {
+                await checkPrivateStorage()
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--aven-smoke-arc-import-only") {
+                await checkArcCredentialImport()
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--aven-smoke-media-panel-only") {
+                await checkMediaPanel()
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--aven-smoke-protected-page-only") {
+                await checkProtectedPage()
+                return
+            }
             if ProcessInfo.processInfo.arguments.contains("--aven-smoke-developer-mode-only") {
                 await checkDeveloperMode()
                 return
@@ -70,12 +167,22 @@ final class EngineSmoke {
                 await checkWebsiteProfileBindings()
                 return
             }
+            if ProcessInfo.processInfo.arguments.contains("--aven-smoke-history-only") {
+                guard shortcutStore.createProfile("History isolation") != nil else {
+                    finish(error: "Could not create the history isolation profile"); return
+                }
+                if await checkCommandBarHistory(shortcutStore) {
+                    if await checkTabOpenerNavigation() { finish(error: nil) }
+                }
+                return
+            }
             if ProcessInfo.processInfo.arguments.contains("--aven-smoke-roadmap-only") {
                 await checkRoadmapFeatures()
                 return
             }
             let tabMediaOnly = ProcessInfo.processInfo.arguments.contains("--aven-smoke-tab-media-only")
-            if tabMediaOnly || ProcessInfo.processInfo.arguments.contains("--aven-smoke-pip-only") {
+            let meetingOnly = ProcessInfo.processInfo.arguments.contains("--aven-smoke-meeting-pip-only")
+            if tabMediaOnly || meetingOnly || ProcessInfo.processInfo.arguments.contains("--aven-smoke-pip-only") {
                 shortcutStore.navigate(fixture.appendingPathComponent("next").absoluteString)
                 guard await waitFor({ shortcutStore.selectedPage?.title.hasPrefix("next-") == true }),
                     let page = shortcutStore.selectedPage
@@ -83,6 +190,8 @@ final class EngineSmoke {
                 let passed =
                     if tabMediaOnly {
                         await checkTabMedia(store: shortcutStore, page: page)
+                    } else if meetingOnly {
+                        await checkMeetingPictureInPicture(store: shortcutStore, page: page, verifyDevices: false)
                     } else {
                         await checkPictureInPicture(store: shortcutStore, page: page, verifyDevices: false)
                     }
@@ -95,6 +204,174 @@ final class EngineSmoke {
             deadline = Date().addingTimeInterval(60)
             startRendererChecks()
         }
+    }
+
+    private func checkArcCredentialImport() async {
+        guard let first = shortcutStore.createProfile("Arc fixture first"),
+            let second = shortcutStore.createProfile("Arc fixture second")
+        else { finish(error: "Could not create Arc fixture profiles"); return }
+        func passwords(_ value: String, profile: UUID) async throws -> (Int, Int, String?) {
+            let csv = Data("url,username,password\r\nhttps://arc-import.example.test/,fixture,\(value)\r\n".utf8)
+            return try await ArcPasswordImport.withAnonymousCSV(csv) { file in
+                await withCheckedContinuation { continuation in
+                    engine.importPasswords(file, profile: profile.uuidString) {
+                        continuation.resume(returning: ($0, $1, $2))
+                    }
+                }
+            }
+        }
+        do {
+            let initial = try await passwords("fixture-original", profile: first)
+            guard initial.0 == 1, initial.2 == nil else {
+                finish(error: "Chromium could not import the anonymous password descriptor"); return
+            }
+            checks.append("arc-password-anonymous-descriptor")
+            let conflict = try await passwords("fixture-replacement", profile: first)
+            guard conflict.0 == 0, conflict.1 == 1, conflict.2 == nil else {
+                finish(error: "Password import did not keep an existing login on conflict"); return
+            }
+            checks.append("arc-password-conflicts-kept")
+            let separate = try await passwords("fixture-original", profile: second)
+            guard separate.0 == 1, separate.2 == nil else {
+                finish(error: "Password import crossed fixture profile boundaries"); return
+            }
+            checks.append("arc-password-profile-isolation")
+            let file = resultURL.deletingLastPathComponent().appendingPathComponent("arc-cookie-fixture.json")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try JSONSerialization.data(withJSONObject: [
+                [
+                    "domain": "arc-import.example.test", "name": "fixture", "value": "fixture-session", "path": "/",
+                    "hostOnly": true, "secure": true, "httpOnly": true, "sameSite": "lax",
+                    "expirationDate": Date().addingTimeInterval(3600).timeIntervalSince1970,
+                ]
+            ]).write(to: file)
+            let cookies = try BrowserCookieImport(file: file)
+            let imported = try await shortcutStore.importCookies(cookies, into: first)
+            let existing = try await shortcutStore.importCookies(cookies, into: first)
+            let isolated = try await shortcutStore.importCookies(cookies, into: second)
+            guard imported.imported == 1, existing.imported == 0, isolated.imported == 1 else {
+                finish(error: "Cookie import did not preserve existing cookies and profile isolation"); return
+            }
+            checks.append("arc-cookie-profile-isolation")
+            var source = LiveFolderSource(service: .feeds)
+            source.feeds = [fixture.appendingPathComponent("live-folder-feed")]
+            try await shortcutStore.liveFolders.configure(source, spaceID: shortcutStore.space.id, secret: "", user: "")
+            guard let folder = shortcutStore.space.folders.first(where: { $0.live?.service == .feeds }),
+                await waitFor({ self.shortcutStore.liveFolders.statuses[folder.id]?.refreshing == false }),
+                shortcutStore.liveFolders.statuses[folder.id]?.error == nil
+            else { finish(error: "Native feed refresh did not finish"); return }
+            let items = shortcutStore.space.tabs.filter { $0.folderID == folder.id }
+            guard items.map(\.title) == ["Aven fixture article"],
+                items.allSatisfy({ shortcutStore.pages[$0.id] == nil })
+            else { finish(error: "Native feed refresh did not create unloaded pins"); return }
+            checks.append("live-folder-native-feed-refresh")
+            finish(error: nil)
+        } catch { finish(error: "Arc native import fixture failed: \(error.localizedDescription)") }
+    }
+
+    private func checkMediaPanel() async {
+        guard ProcessInfo.processInfo.environment["AVEN_MEDIA_FIXTURE_DIR"] != nil else {
+            finish(error: "Missing Media fixture directory"); return
+        }
+        let board = NSPasteboard(name: .init("AvenSmoke-\(ProcessInfo.processInfo.processIdentifier)"))
+        let store = shortcutStore
+        let library = store.mediaLibrary
+        store.navigate(fixture.appendingPathComponent("media-panel").absoluteString)
+        activateTestWindow()
+        guard
+            await waitFor({
+                store.selectedPage?.title == "media-entry-ready"
+                    && store.selectedPage?.screenshotViewport.isEmpty == false
+            }),
+            let page = store.selectedPage
+        else { finish(error: "Media source page did not load"); return }
+        let width = page.screenshotViewport.width
+        board.clearContents()
+        board.setString("Media fixture text", forType: .string)
+        store.clipboard.activate(for: store)
+        store.performCommand(.media)
+        guard
+            await waitFor({
+                store.librarySection == .media && page.screenshotViewport.width < width
+                    && !page.screenshotViewport.isEmpty
+            }),
+            store.selectedPage === page
+        else { finish(error: "Media did not resize and retain the live page"); return }
+        checks += ["media-live-page", "media-page-resize"]
+        guard await store.pasteMediaText("Media fixture text"), await waitFor({ page.title == "media-entry-inserted" })
+        else {
+            finish(error: "Media text did not reach the focused input through a trusted edit"); return
+        }
+        checks.append("media-text-insertion")
+        guard board.string(forType: .string) == "Media fixture text" else {
+            finish(error: "Media text insertion changed the clipboard"); return
+        }
+        checks.append("media-clipboard-preserved")
+        await library.refresh()
+        guard let item = library.files.first, item.title == "media-fixture.svg" else {
+            finish(error: "Media did not discover the isolated file fixture"); return
+        }
+        checks.append("media-file-discovery")
+        library.preview = item
+        guard store.dismissActiveFeature(), library.preview == nil, store.librarySection == .media else {
+            finish(error: "Dismissing the Media preview closed its panel"); return
+        }
+        store.performCommand(.media)
+        guard await waitFor({ store.librarySection == nil && page.screenshotViewport.width == width }),
+            store.selectedPage === page
+        else {
+            finish(error: "Closing Media did not restore the page layout"); return
+        }
+        checks.append("media-preview-dismissal")
+        if ProcessInfo.processInfo.arguments.contains("--aven-smoke-stay-open") {
+            let image = NSImage(size: NSSize(width: 160, height: 100))
+            image.lockFocus()
+            NSColor.systemTeal.setFill(); NSRect(x: 0, y: 0, width: 160, height: 100).fill()
+            image.unlockFocus()
+            if let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
+                let png = bitmap.representation(using: .png, properties: [:])
+            {
+                board.clearContents(); board.setData(png, forType: .png); store.clipboard.capture()
+            }
+        }
+        finish(error: nil)
+    }
+
+    private func checkProtectedPage() async {
+        shortcutStore.navigate(fixture.appendingPathComponent("next").absoluteString)
+        guard await waitFor({ self.shortcutStore.selectedPage?.title.hasPrefix("next-") == true }),
+            let page = shortcutStore.selectedPage
+        else {
+            finish(error: "Protected-page fixture did not load"); return
+        }
+        page.accessLocked = true
+        guard page.accessLocked, page.screenshotViewport.isEmpty, page.audioMuted,
+            cachedFrameID(page) == nil, page.hasDisplayFrame == false,
+            page.nativeView.isAccessibilityHidden()
+        else {
+            finish(error: "Locking did not hide and mute the page"); return
+        }
+        page.setVisible(true)
+        page.focus()
+        page.perform(.developerTools)
+        guard page.screenshotViewport.isEmpty else {
+            finish(error: "A locked page became visible"); return
+        }
+        let image = await withCheckedContinuation { continuation in
+            page.captureScreenshot(in: .zero) { continuation.resume(returning: $0) }
+        }
+        guard image == nil else { finish(error: "A locked page returned a screenshot"); return }
+        page.accessLocked = false
+        page.setVisible(true)
+        guard !page.accessLocked, !page.audioMuted, !page.nativeView.isAccessibilityHidden(),
+            await waitFor({ !page.screenshotViewport.isEmpty }), shortcutStore.selectedPage === page
+        else {
+            finish(error: "Unlocking did not resume the same page"); return
+        }
+        checks += [
+            "protected-page-hidden", "protected-page-muted", "protected-page-capture-denied", "protected-page-resumed",
+        ]
+        finish(error: nil)
     }
 
     private func checkDeveloperMode() async {
@@ -161,9 +438,10 @@ final class EngineSmoke {
         try? await Task.sleep(for: .milliseconds(180))
         let point = page.nativeView.convert(NSPoint(x: view.width * 0.3, y: view.height * 0.3), to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            guard let event = NSEvent.mouseEvent(
-                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            guard
+                let event = NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
             else { finish(error: "Could not click the capture fixture"); return }
             NSApp.sendEvent(event)
         }
@@ -172,16 +450,19 @@ final class EngineSmoke {
         }
         let anchor = page.nativeView.convert(captureRect(element, in: view), to: nil)
         var menuFrame: CGRect?
-        guard await waitFor({
-            guard let region = (self.window as? AvenPopoverWindow)?.popoverRegion,
-                region.dismiss != nil, !region.bounds.isEmpty
-            else { return false }
-            let frame = region.convert(region.bounds, to: nil)
-            menuFrame = frame
-            let sideGap = min(abs(frame.minX - anchor.maxX), abs(frame.maxX - anchor.minX))
-            return sideGap < 64 && abs(frame.midY - anchor.midY) < 100
-        }) else {
-            finish(error: "Region preview did not open next to its capture (\(String(describing: menuFrame)), \(anchor))")
+        guard
+            await waitFor({
+                guard let region = (self.window as? AvenPopoverWindow)?.popoverRegion,
+                    region.dismiss != nil, !region.bounds.isEmpty
+                else { return false }
+                let frame = region.convert(region.bounds, to: nil)
+                menuFrame = frame
+                let sideGap = min(abs(frame.minX - anchor.maxX), abs(frame.maxX - anchor.minX))
+                return sideGap < 64 && abs(frame.midY - anchor.midY) < 100
+            })
+        else {
+            finish(
+                error: "Region preview did not open next to its capture (\(String(describing: menuFrame)), \(anchor))")
             return
         }
         checks.append("developer-region-interaction")
@@ -189,7 +470,8 @@ final class EngineSmoke {
             await waitFor({ (self.window as? AvenPopoverWindow)?.popoverRegion?.dismiss == nil })
         else { finish(error: "Escape did not dismiss the region capture menu"); return }
         shortcutStore.performCommand(.developerMode)
-        guard await waitFor({ !self.shortcutStore.developerMode && page.screenshotViewport.height > view.height }) else {
+        guard await waitFor({ !self.shortcutStore.developerMode && page.screenshotViewport.height > view.height })
+        else {
             finish(error: "Could not dismiss the capture preview"); return
         }
         shortcutStore.performCommand(.developerMode)
@@ -212,7 +494,50 @@ final class EngineSmoke {
         checks.append("developer-tools")
         window.ignoresMouseEvents = false
         guard await checkSitePermissions(store: shortcutStore, page: page) else { return }
+        guard await checkDeveloperSplitPanes(page: page) else { return }
         finish(error: nil)
+    }
+
+    private func checkDeveloperSplitPanes(page: AVPage) async -> Bool {
+        let store = shortcutStore
+        guard let firstID = store.selectedTab?.id else { return false }
+        store.navigate(fixture.appendingPathComponent("next").absoluteString)
+        guard await waitFor({ store.selectedTab?.id != firstID && store.selectedPage?.loading == false }),
+            let secondID = store.selectedTab?.id, let second = store.selectedPage
+        else { finish(error: "Could not open the second developer pane"); return false }
+        store.performCommand(.developerMode)
+        store.applySplit([firstID, secondID], layout: .sideBySide, focus: secondID)
+        guard
+            await waitFor({
+                page.nativeView.window === self.window && second.nativeView.window === self.window
+                    && page.screenshotViewport.width > 100
+                    && page.screenshotViewport.height + 20 < second.screenshotViewport.height
+            })
+        else { finish(error: "Each split did not reserve space for its own developer header"); return false }
+        let developerSize = page.screenshotViewport.size
+        let ordinarySize = second.screenshotViewport.size
+        guard page.nativeView.superview?.layer?.cornerRadius == 0,
+            second.nativeView.superview?.layer?.cornerRadius == 0
+        else { finish(error: "The page still owns rounding inside the pane container"); return false }
+        store.selectTab(firstID)
+        guard
+            await waitFor({
+                page.screenshotViewport.size == developerSize && second.screenshotViewport.size == ordinarySize
+            })
+        else { finish(error: "Focusing a developer pane changed another pane's header"); return false }
+        checks.append("developer-pane-isolation")
+        store.selectTab(secondID)
+        store.performCommand(.developerMode)
+        guard await waitFor({ abs(page.screenshotViewport.height - second.screenshotViewport.height) < 1 })
+        else { finish(error: "The second pane did not show its own developer header"); return false }
+        store.performCommand(.developerMode)
+        guard
+            await waitFor({
+                page.screenshotViewport.size == developerSize && second.screenshotViewport.size == ordinarySize
+            })
+        else { finish(error: "Hiding one developer header changed the other pane"); return false }
+        checks.append("developer-pane-toolbar-layout")
+        return true
     }
 
     private func checkLinkHoverPreview() async {
@@ -239,12 +564,28 @@ final class EngineSmoke {
             return
         }
         store.navigate(links.absoluteString)
-        guard await waitFor({ store.selectedPage?.title == "quick-view-hover" && store.selectedPage?.loading == false }),
+        guard
+            await waitFor({ store.selectedPage?.title == "quick-view-hover" && store.selectedPage?.loading == false }),
             let source = store.selectedPage
         else { finish(error: "Could not load the source links"); return }
         activateTestWindow()
         guard await waitFor({ source.nativeView.window === window && window.isKeyWindow }) else {
             finish(error: "The source links did not mount in the active fixture window")
+            return
+        }
+        let initialFrame = window.frame
+        guard
+            await waitFor({
+                window.frame.size == NSSize(width: 1180, height: 780)
+                    && source.screenshotViewport.width >= 364 && source.screenshotViewport.height >= 252
+            })
+        else {
+            finish(
+                error:
+                    "Quick View fixture could not establish its viewport: \(initialFrame) → \(window.frame), source \(source.screenshotViewport), "
+                    + "limits \(window.minSize)…\(window.maxSize), content limits \(window.contentMinSize)…\(window.contentMaxSize), "
+                    + "aspect \(window.aspectRatio)/\(window.contentAspectRatio), root \(String(describing: window.contentView?.frame))"
+            )
             return
         }
         let initialTabCount = store.space.tabs.count
@@ -302,34 +643,46 @@ final class EngineSmoke {
             let native = source.nativeView
             let point = native.convert(NSPoint(x: 40, y: native.isFlipped ? y : native.bounds.height - y), to: nil)
             return [NSEvent.EventType.leftMouseDown, .leftMouseUp].allSatisfy { type in
-                guard let event = NSEvent.mouseEvent(
-                    with: type, location: point, modifierFlags: modifiers,
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-                ) else { return false }
+                guard
+                    let event = NSEvent.mouseEvent(
+                        with: type, location: point, modifierFlags: modifiers,
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                    )
+                else { return false }
                 return controller.handle(event)
             }
         }
-        guard await waitFor({
-            move(y: 32)
-            return hoveredURL?.path == "/quick-view-style"
-        }) else {
+        guard
+            await waitFor({
+                move(y: 32)
+                return hoveredURL?.path == "/quick-view-style"
+            })
+        else {
             finish(error: "Chromium did not report the first hovered link. Hit view: \(hitView ?? "none").")
             return
         }
         try? await Task.sleep(for: .milliseconds(550))
         guard controller.preview == nil else { finish(error: "Preview opened without a modifier"); return }
-        guard await waitFor({
-            move(y: 32, flags: .shift)
-            return controller.preview?.page?.title == "quick-view-native-style-large-viewport"
-                && controller.preview?.page?.nativeView.window === window
-        }),
+        guard
+            await waitFor({
+                move(y: 32, flags: .shift)
+                return controller.preview?.page?.title == "quick-view-native-style-large-viewport"
+                    && controller.preview?.page?.nativeView.window === window
+            }),
             let previewPage = controller.preview?.page, previewPage.nativeView.window === window,
             previewPage.audioMuted, store.selectedPage === source, store.space.tabs.count == initialTabCount
         else {
             finish(
                 error: "Shift hover did not display a muted preview. "
                     + "Page: \(controller.preview?.page?.title ?? "none"), "
+                    + "viewport: \(String(describing: controller.preview?.page?.screenshotViewport)), "
+                    + "native: \(String(describing: controller.preview?.page?.nativeView.frame)), "
+                    + "zoom: \(String(describing: controller.preview?.page?.zoomFactor)), "
+                    + "window: \(String(describing: window.contentView?.bounds.size)), "
+                    + "frame: \(window.frame), initial frame: \(initialFrame), "
+                    + "source: \(source.screenshotViewport.size), "
+                    + "host: \(String(describing: controller.preview?.page?.nativeView.superview?.bounds.size)), "
                     + "link: \(hoveredURL?.path ?? "none"), hit view: \(hitView ?? "none"). "
                     + "\(trace.suffix(12))")
             return
@@ -355,10 +708,12 @@ final class EngineSmoke {
         }
         checks.append("quick-view-hover-trigger")
 
-        guard await waitFor({
-            move(y: 32, flags: .shift)
-            return controller.preview?.page?.title == "quick-view-native-style-large-viewport"
-        }), let original = controller.preview?.page else {
+        guard
+            await waitFor({
+                move(y: 32, flags: .shift)
+                return controller.preview?.page?.title == "quick-view-native-style-large-viewport"
+            }), let original = controller.preview?.page
+        else {
             finish(error: "Could not reopen the small preview for expansion")
             return
         }
@@ -366,9 +721,10 @@ final class EngineSmoke {
             finish(error: "Shift-click did not activate the small preview")
             return
         }
-        guard await waitFor({
-            quickView.quickView?.page === original && quickView.quickView?.contentRevealed == true
-        }), let expanded = quickView.quickView, !original.audioMuted, controller.preview == nil,
+        guard
+            await waitFor({
+                quickView.quickView?.page === original && quickView.quickView?.contentRevealed == true
+            }), let expanded = quickView.quickView, !original.audioMuted, controller.preview == nil,
             abs(original.zoomFactor - 1) < 0.001,
             store.selectedPage === source, store.space.tabs.count == initialTabCount
         else {
@@ -388,10 +744,12 @@ final class EngineSmoke {
             return
         }
         quickView.open(stylePage, asQuickView: true)
-        guard await waitFor({
-            quickView.quickView?.page?.title.hasPrefix("quick-view-native-style") == true
-                && quickView.quickView?.contentRevealed == true
-        }), let directlyOpened = quickView.quickView else {
+        guard
+            await waitFor({
+                quickView.quickView?.page?.title.hasPrefix("quick-view-native-style") == true
+                    && quickView.quickView?.contentRevealed == true
+            }), let directlyOpened = quickView.quickView
+        else {
             finish(error: "A directly opened Quick View inherited regular-tab styling")
             return
         }
@@ -406,19 +764,22 @@ final class EngineSmoke {
         move(y: 240, overLink: false)
         // Let the settings change and the renderer's mouse-leave notification settle before hovering the next link.
         try? await Task.sleep(for: .milliseconds(150))
-        guard await waitFor({
-            move(y: 82, flags: .shift)
-            return hoveredURL?.path == "/website-profile-redirect"
-        }) else {
+        guard
+            await waitFor({
+                move(y: 82, flags: .shift)
+                return hoveredURL?.path == "/website-profile-redirect"
+            })
+        else {
             finish(error: "Chromium did not report the second hovered link.")
             return
         }
         try? await Task.sleep(for: .milliseconds(550))
         guard controller.preview == nil else { finish(error: "Preview ignored the configured modifier"); return }
-        guard await waitFor({
-            move(y: 82, flags: .option)
-            return controller.preview?.page?.title == "bound-cookie-on-first-request"
-        }), let boundPage = controller.preview?.page,
+        guard
+            await waitFor({
+                move(y: 82, flags: .option)
+                return controller.preview?.page?.title == "bound-cookie-on-first-request"
+            }), let boundPage = controller.preview?.page,
             store.selectedPage === source, store.space.tabs.count == initialTabCount
         else {
             finish(
@@ -479,9 +840,10 @@ final class EngineSmoke {
         checks.append("website-profile-storage-isolation")
 
         store.navigate(fixture.appendingPathComponent("website-profile-redirect").absoluteString)
-        guard await waitFor({
-            store.selectedPage?.title == "bound-cookie-on-first-request" && store.selectedPage?.loading == false
-        }), store.selectedProfileID == work, store.space.id == space.id
+        guard
+            await waitFor({
+                store.selectedPage?.title == "bound-cookie-on-first-request" && store.selectedPage?.loading == false
+            }), store.selectedProfileID == work, store.space.id == space.id
         else { finish(error: "The redirect reached its target in the wrong Chromium profile"); return }
         checks.append("website-profile-redirect-before-request")
 
@@ -520,7 +882,8 @@ final class EngineSmoke {
             finish(error: "Forward-history fixture did not load"); return
         }
         page.goBack()
-        guard await waitFor({ page.url == article && !page.loading && page.canGoForward && store.readerAvailable }) else {
+        guard await waitFor({ page.url == article && !page.loading && page.canGoForward && store.readerAvailable })
+        else {
             finish(error: "Could not set up the saved history position"); return
         }
         activateTestWindow()
@@ -556,9 +919,10 @@ final class EngineSmoke {
         bar.layoutSubtreeIfNeeded()
         click(readerButton)
         bar.removeFromSuperview()
-        guard await waitFor({
-            store.readerArticle?.blocks.contains { $0.text.contains("observatory records") } == true
-        }),
+        guard
+            await waitFor({
+                store.readerArticle?.blocks.contains { $0.text.contains("observatory records") } == true
+            }),
             store.readerArticle?.blocks.contains(where: { $0.text.contains("Unrelated navigation") }) == false
         else { finish(error: "The address bar’s Reader button did not open the article"); return }
         guard await waitFor({ page.nativeView.window == nil && NSApp.keyWindow === self.window }) else {
@@ -630,9 +994,11 @@ final class EngineSmoke {
             finish(error: "The standalone green button did not enter full screen"); return
         }
         window.toggleFullScreen(nil)
-        guard await waitFor({
-            !self.window.styleMask.contains(.fullScreen) && content.layer?.cornerRadius == BrowserShape.cornerRadius
-        }) else {
+        guard
+            await waitFor({
+                !self.window.styleMask.contains(.fullScreen) && content.layer?.cornerRadius == BrowserShape.cornerRadius
+            })
+        else {
             finish(error: "The borderless window did not exit full screen"); return
         }
         activateTestWindow()
@@ -651,7 +1017,9 @@ final class EngineSmoke {
         mirroredWindow.performClose(nil)
         guard await waitFor({ !mirroredWindow.isVisible }),
             await sendShortcut(ShortcutBinding("n"), keyCode: 45),
-            await waitFor({ NSApp.keyWindow !== self.window && NSApp.keyWindow?.windowController is AvenWindowController }),
+            await waitFor({
+                NSApp.keyWindow !== self.window && NSApp.keyWindow?.windowController is AvenWindowController
+            }),
             let newWindow = NSApp.keyWindow, let newBrowser = newWindow.windowController as? AvenWindowController,
             newBrowser.store.commandBarPresented, newBrowser.store.selectedTab == nil,
             await sendShortcut(ShortcutBinding("w"), keyCode: 13, in: newWindow),
@@ -660,7 +1028,8 @@ final class EngineSmoke {
         checks.append("mirrored-windows")
 
         guard let snapshot = page.navigationHistory, let urls = snapshot["urls"] as? [String],
-            let index = snapshot["selectedIndex"] as? Int, urls == [start.absoluteString, article.absoluteString, end.absoluteString],
+            let index = snapshot["selectedIndex"] as? Int,
+            urls == [start.absoluteString, article.absoluteString, end.absoluteString],
             index == 1
         else { finish(error: "Chromium did not expose the expected navigation history"); return }
         let profile = store.space.profileID.uuidString
@@ -670,7 +1039,10 @@ final class EngineSmoke {
         guard let restored else { finish(error: "Could not create a restored page"); return }
         first = restored
         guard restored.restoreNavigation(urls, selectedIndex: index),
-            await waitFor({ restored.title == "Aven Reader Fixture" && restored.canGoBack && restored.canGoForward && !restored.loading })
+            await waitFor({
+                restored.title == "Aven Reader Fixture" && restored.canGoBack && restored.canGoForward
+                    && !restored.loading
+            })
         else { finish(error: "Chromium did not restore the middle history entry"); return }
         restored.goForward()
         guard await waitFor({ restored.url == end && !restored.loading }) else {
@@ -748,7 +1120,9 @@ final class EngineSmoke {
     }
 
     private func startRendererChecks() {
-        engine.createPage(UUID().uuidString, profile: firstProfile) { [self] page, error in
+        shortcutStore.createNetworkPage(
+            UUID().uuidString, profile: shortcutStore.space.profileID, space: shortcutStore.space.id
+        ) { [self] page, error in
             MainActor.assumeIsolated {
                 guard let page else { finish(error: error ?? "Page creation failed"); return }
                 first = page
@@ -937,7 +1311,12 @@ final class EngineSmoke {
             step = 2; first?.goBack()
         case 2 where first?.title == "script-ready" && first?.loading == false:
             checks.append("navigation"); step = 3
-            engine.createPage(UUID().uuidString, profile: UUID().uuidString) { [self] page, error in
+            guard let profile = shortcutStore.createProfile("Renderer isolation fixture") else {
+                finish(error: "Could not register the renderer isolation profile"); return
+            }
+            shortcutStore.createNetworkPage(
+                UUID().uuidString, profile: profile, space: shortcutStore.space.id
+            ) { [self] page, error in
                 MainActor.assumeIsolated {
                     guard let page else { finish(error: error ?? "Second profile failed"); return }
                     second = page; page.load(fixture.appendingPathComponent("next")); step = 4
@@ -957,12 +1336,7 @@ final class EngineSmoke {
                 if let first { engine.closePage(first.identifier) }
                 if let second { engine.closePage(second.identifier) }
                 first = nil; second = nil
-                let store = AvenStore(
-                    engine: engine,
-                    stateURL: resultURL.deletingLastPathComponent().appendingPathComponent("space-profiles.json"))
-                let profile = UUID(uuidString: firstProfile)!
-                store.workspace.profiles[0].id = profile
-                store.workspace.spaces[0].profileID = profile
+                let store = shortcutStore
                 profileStore = store
                 store.navigate(fixture.appendingPathComponent("next").absoluteString)
                 step = 6
@@ -990,7 +1364,7 @@ final class EngineSmoke {
             }
             checks.append("page-audio-muting")
             store.openInSplit(selected.id)
-            window.contentView = NSHostingView(rootView: AvenView(store: store, drag: splitDrag))
+            window.setContentSize(NSSize(width: 1180, height: 780))
             step = 9
         case 9 where profileStore?.visibleTabIDs.count == 2:
             guard let store = profileStore else { break }
@@ -1384,8 +1758,13 @@ final class EngineSmoke {
             menu.items.flatMap { [$0] + ($0.submenu.map(flatten) ?? []) }
         }
         guard let menu = NSApp.mainMenu else { finish(error: "Missing shortcut menu"); return false }
+        guard !flatten(menu).contains(where: { $0.identifier?.rawValue == BrowserCommand.newDocument.rawValue }) else {
+            finish(error: "The removed New Document command is still in the menu"); return false
+        }
         for command in BrowserCommand.allCases
-        where !command.isContextualShortcut && !BrowserCommand.legacySpaceEditorCommands.contains(command) {
+        where command != .newDocument && !command.isContextualShortcut
+            && !BrowserCommand.legacySpaceEditorCommands.contains(command)
+        {
             guard let item = flatten(menu).first(where: { $0.identifier?.rawValue == command.rawValue }),
                 item.keyEquivalent == (command.defaults.first?.key ?? ""),
                 item.keyEquivalentModifierMask == (command.defaults.first?.flags ?? [])
@@ -1417,8 +1796,8 @@ final class EngineSmoke {
         return true
     }
 
-    private func waitFor(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<80 {
+    func waitFor(_ condition: () -> Bool, iterations: Int = 80) async -> Bool {
+        for _ in 0..<iterations {
             if condition() { return true }
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -1481,7 +1860,6 @@ final class EngineSmoke {
             finish(error: "Missing developer tools fixture"); return false
         }
         engine.eventSink = store
-        window.contentView = NSHostingView(rootView: AvenView(store: store, glances: controller.glances))
         store.navigate(fixture.appendingPathComponent("shortcuts").absoluteString)
         guard
             await waitFor({
@@ -1836,9 +2214,9 @@ final class EngineSmoke {
             finish(error: "The native settings API accepted an invalid folder"); return
         }
         checks.append("native-profile-settings")
-        let coordinator = GlanceCoordinator(store: store)
-        coordinator.mainWindow = window
-        window.contentView = NSHostingView(rootView: AvenView(store: store, glances: coordinator))
+        guard let coordinator = (window.windowController as? AvenWindowController)?.glances else {
+            finish(error: "Missing browser Quick View coordinator"); return
+        }
         let count = store.space.tabs.count
         coordinator.open(fixture.appendingPathComponent("next"))
         guard
@@ -1873,7 +2251,7 @@ final class EngineSmoke {
                     && preview.contentRevealed && page.nativeView.window === self.window
                     && coordinator.activeSession === preview
             }),
-            coordinator.quickView?.sourceID == nil
+            coordinator.quickView?.sourceID == store.selectedTab?.id
         else { coordinator.shutdown(); finish(error: "Nested Quick View lost its source window"); return }
         guard
             await waitFor({
@@ -1939,7 +2317,7 @@ final class EngineSmoke {
         guard await checkPictureInPicture(store: store, page: page) else { return }
         guard await checkSitePermissions(store: store, page: page) else { return }
         guard await checkTransparency(page: page) else { return }
-        guard await checkExtensionActions(page: page) else { return }
+        guard await checkExtensionActions(page: page, store: store) else { return }
         guard await checkDeveloperTools() else { return }
         guard await checkSplitShortcuts() else { return }
         finish(error: nil)
@@ -1948,7 +2326,7 @@ final class EngineSmoke {
     private func checkCommandBarHistory(_ store: AvenStore) async -> Bool {
         let profile = store.space.profileID.uuidString
         let url = fixture.appendingPathComponent("command-history")
-        func visitAndClose() async -> Bool {
+        func visitAndClose(_ address: URL, title: String) async -> Bool {
             let created = await withCheckedContinuation { continuation in
                 engine.createPage(UUID().uuidString, profile: profile) { page, _ in
                     continuation.resume(returning: page)
@@ -1960,10 +2338,10 @@ final class EngineSmoke {
             root.addSubview(host)
             defer { host.removeFromSuperview(); engine.closePage(page.identifier) }
             page.setVisible(true)
-            page.load(url)
-            return await waitFor({ page.title == "Aven historical page" && !page.loading && page.favicon != nil })
+            page.load(address)
+            return await waitFor({ page.title == title && !page.loading && page.favicon != nil })
         }
-        guard await visitAndClose() else {
+        guard await visitAndClose(url, title: "Aven historical page") else {
             finish(error: "Command-bar history page did not finish loading"); return false
         }
         func query(_ text: String, profile: String) async -> ([[String: Any]]?, String?) {
@@ -2001,7 +2379,28 @@ final class EngineSmoke {
         guard favicon != nil else {
             finish(error: "A closed page's cached favicon was unavailable"); return false
         }
+        for code in [404, 500] {
+            let path = "command-history-\(code)"
+            let address = fixture.appendingPathComponent(path)
+            guard await visitAndClose(address, title: "Aven history error \(code)") else {
+                finish(error: "HTTP \(code) history fixture did not finish loading"); return false
+            }
+            let (rows, failure) = await query(path, profile: profile)
+            guard failure == nil, rows?.contains(where: { $0["url"] as? String == address.absoluteString }) == false
+            else {
+                finish(error: "HTTP \(code) page appeared in history suggestions"); return false
+            }
+        }
+        guard await visitAndClose(url, title: "Aven historical page") else {
+            finish(error: "Successful navigation after HTTP errors did not load"); return false
+        }
+        let recovered = await query("historic", profile: profile)
+        guard recovered.1 == nil, recovered.0?.contains(where: { $0["url"] as? String == url.absoluteString }) == true
+        else {
+            finish(error: "Successful history recording stopped after HTTP errors"); return false
+        }
         checks += ["command-history-search", "command-history-profile-isolation", "command-history-favicon"]
+        checks += ["command-history-http-errors", "command-history-after-error"]
         return true
     }
 
@@ -2036,7 +2435,32 @@ final class EngineSmoke {
         return true
     }
 
-    private func checkExtensionActions(page: AVPage) async -> Bool {
+    private func checkExtensionActions(page: AVPage, store: AvenStore) async -> Bool {
+        func settings(_ id: String, _ changes: [String: Any] = [:]) async -> [String: Any]? {
+            await withCheckedContinuation { continuation in
+                engine.profileSettings(id, changes: changes) { snapshot, _ in continuation.resume(returning: snapshot) }
+            }
+        }
+        let profile = store.space.profileID.uuidString
+        let original = await settings(profile)
+        let disabled = await settings(profile, ["passwordSuggestions": false])
+        let separate = await settings(UUID().uuidString)
+        let reread = await settings(profile)
+        let invalidPreference = await settings(profile, ["passwordSuggestions": "false"])
+        let restored = await settings(profile, ["passwordSuggestions": true])
+        let disabledAgain = await settings(profile, ["passwordSuggestions": false])
+        guard original?["passwordSuggestions"] as? Bool == true,
+            disabled?["passwordSuggestions"] as? Bool == false,
+            reread?["passwordSuggestions"] as? Bool == false,
+            separate?["passwordSuggestions"] as? Bool == true,
+            invalidPreference == nil, restored?["passwordSuggestions"] as? Bool == true,
+            disabledAgain?["passwordSuggestions"] as? Bool == false,
+            disabled?["offerToSavePasswords"] as? Bool == original?["offerToSavePasswords"] as? Bool,
+            disabled?["automaticSignIn"] as? Bool == original?["automaticSignIn"] as? Bool,
+            disabled?["fillAddresses"] as? Bool == original?["fillAddresses"] as? Bool,
+            disabled?["fillPaymentMethods"] as? Bool == original?["fillPaymentMethods"] as? Bool
+        else { finish(error: "Password suggestion setting failed validation or profile isolation"); return false }
+        checks.append("native-password-suggestion-setting")
         guard
             await waitFor({
                 page.extensionActions.count == 2
@@ -2055,6 +2479,10 @@ final class EngineSmoke {
         }
         guard let comparison else { finish(error: "Could not create the extension profile fixture"); return false }
         defer { engine.closePage(comparison.identifier) }
+        comparison.load(fixture.appendingPathComponent("foreign-profile"))
+        guard await waitFor({ !comparison.loading && comparison.url?.path == "/foreign-profile" }) else {
+            finish(error: "The isolated extension context page did not load"); return false
+        }
         guard
             await waitFor({
                 comparison.extensionActions.first(where: { $0["id"] as? String == buttonID })?["badge"] as? String
@@ -2095,18 +2523,27 @@ final class EngineSmoke {
         guard let popup = result.0, result.1 == nil else {
             finish(error: result.1 ?? "The extension popup was not created"); return false
         }
-        let popupWindow = NSWindow(
-            contentRect: NSRect(origin: .zero, size: popup.preferredSize),
+        let popupWindow = AvenPopoverWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 800, height: 700),
             styleMask: [.titled], backing: .buffered, defer: false)
         popupWindow.isReleasedWhenClosed = false
-        popupWindow.contentView = popup.nativeView
-        popupWindow.orderFront(nil)
-        popup.setVisible(true)
-        defer { popup.close(); popupWindow.close() }
+        func show(_ popup: AVExtensionPopup) {
+            popupWindow.contentView = NSHostingView(
+                rootView: Color.clear.frame(width: 26, height: 28)
+                    .avenPopover(isPresented: .constant(true)) {
+                        ExtensionPopupContent(popup: popup) { popup.close() }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .avenPopoverHost())
+            popupWindow.makeKeyAndOrderFront(nil)
+        }
+        show(popup)
+        defer { popup.close(); popupWindow.contentView = nil; popupWindow.close() }
         guard
             await waitFor({
                 popup.title == "aven-popup-ready-7"
-                    && popup.preferredSize.width >= 240 && popup.preferredSize.height < 400
+                    && popup.preferredSize.width == 240 && popup.preferredSize.height < 400
+                    && popup.nativeView.bounds.size == popup.preferredSize
             })
         else {
             finish(
@@ -2115,8 +2552,96 @@ final class EngineSmoke {
             )
             return false
         }
+        page.accessLocked = true
+        let locked = await waitFor({ popup.title == "aven-popup-hidden-source" })
+        page.accessLocked = false
+        page.setVisible(true)
+        page.focus()
+        guard locked, await waitFor({ popup.title == "aven-popup-ready-7" }) else {
+            finish(error: "Extension frame access did not follow source lock/unlock: \(popup.title)")
+            return false
+        }
+        let selected = store.selectedTab?.id
+        let pagesBefore = Set(store.pages.keys)
+        let sourceProfile = UUID(uuidString: page.identifier).flatMap { store.profile(forTab: $0) }
+        func popupPoint() -> NSPoint {
+            popup.nativeView.convert(
+                NSPoint(x: 170, y: popup.nativeView.isFlipped ? 86 : popup.nativeView.bounds.height - 86), to: nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        popupWindow.makeKeyAndOrderFront(nil)
+        guard
+            await waitFor({
+                guard NSApp.isActive, NSApp.keyWindow === popupWindow,
+                    let root = popupWindow.contentView,
+                    let target = root.hitTest(root.superview?.convert(popupPoint(), from: nil) ?? popupPoint())
+                else { return false }
+                return target === popup.nativeView || target.isDescendant(of: popup.nativeView)
+            })
+        else {
+            let root = popupWindow.contentView
+            let hit = root?.hitTest(root?.superview?.convert(popupPoint(), from: nil) ?? popupPoint())
+            finish(
+                error: "The extension popup did not become ready for pointer input: active=\(NSApp.isActive), "
+                    + "key=\(NSApp.keyWindow === popupWindow), attached=\(popup.nativeView.window === popupWindow), "
+                    + "point=\(popupPoint()), hit=\(hit.map { String(describing: type(of: $0)) } ?? "nil")")
+            return false
+        }
+        let point = popupPoint()
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard
+                let event = NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: popupWindow.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            else { finish(error: "Could not create extension popup input"); return false }
+            popupWindow.sendEvent(event)
+        }
+        guard
+            await waitFor({
+                guard popup.title == "aven-popup-created-tab", !popup.closed,
+                    store.selectedTab?.id == selected,
+                    Set(store.pages.keys).subtracting(pagesBefore).count == 1,
+                    let created = store.pages.first(where: { !pagesBefore.contains($0.key) })
+                else { return false }
+                return created.value.url?.absoluteString == "chrome-extension://\(popupID)/context.html"
+                    && sourceProfile != nil && store.profile(forTab: created.key) == sourceProfile
+            }), let created = store.pages.first(where: { !pagesBefore.contains($0.key) })
+        else {
+            let created = store.pages.filter { !pagesBefore.contains($0.key) }
+            finish(
+                error: "Extension popup click/tab creation failed: \(popup.title), closed=\(popup.closed), "
+                    + "selectionPreserved=\(store.selectedTab?.id == selected), sourceProfile=\(String(describing: sourceProfile)), "
+                    + "newPages=\(created.map { [String(describing: $0.value.url), String(describing: store.profile(forTab: $0.key))] })"
+            )
+            return false
+        }
+        defer { store.closeTab(created.key) }
+        checks.append("extension-popup-click-new-tab")
         popup.close()
         guard popup.closed else { finish(error: "Extension popup close did not release its host"); return false }
+        let reopened = await perform(popupID)
+        guard let secondPopup = reopened.0, reopened.1 == nil else {
+            finish(error: "The extension popup could not reopen"); return false
+        }
+        defer { secondPopup.close() }
+        show(secondPopup)
+        guard
+            await waitFor({
+                secondPopup.title == "aven-popup-ready-7"
+                    && secondPopup.preferredSize == popup.preferredSize
+                    && secondPopup.nativeView.bounds.size == secondPopup.preferredSize
+            })
+        else {
+            finish(error: "First and second extension popup sizes differ"); return false
+        }
+        secondPopup.close()
+        popupWindow.close()
+        store.selectTab(created.key)
+        guard await waitFor({ created.value.title == "aven-contexts-ready" }) else {
+            finish(error: "Extension worker context enumeration failed: \(created.value.title)"); return false
+        }
+        guard await checkExtensionPermissions(page: created.value) else { return false }
+        if let selected { store.selectTab(selected) }
         let clicked = await perform(buttonID)
         guard clicked.0 == nil, clicked.1 == nil,
             await waitFor({
@@ -2128,6 +2653,72 @@ final class EngineSmoke {
             finish(error: "Extension badge state leaked into another profile"); return false
         }
         checks.append("native-extension-actions")
+        return true
+    }
+
+    private func checkExtensionPermissions(page: AVPage) async -> Bool {
+        for (index, choice) in ["Deny", "Escape", "Return", "Allow"].enumerated() {
+            guard await clickWebPage(page, x: 100, y: 40) else {
+                let native = page.nativeView
+                let point = native.convert(
+                    NSPoint(x: 100, y: native.isFlipped ? 40 : native.bounds.height - 40), to: nil)
+                let root = window.contentView
+                let target = root?.hitTest(root?.superview?.convert(point, from: nil) ?? point)
+                finish(
+                    error:
+                        "The extension permission page did not become ready for pointer input: \(choice), \(page.title), "
+                        + "key=\(NSApp.keyWindow === window), attached=\(native.window === window), "
+                        + "bounds=\(native.bounds), point=\(point), "
+                        + "hit=\(target.map { String(describing: type(of: $0)) } ?? "nil")")
+                return false
+            }
+            guard await waitFor({ self.window.attachedSheet != nil }), let sheet = window.attachedSheet,
+                NSStringFromClass(type(of: sheet)).hasSuffix("AvenPromptPanel"),
+                sheet.title.contains("Aven Popup Fixture")
+            else {
+                finish(error: "Extension request did not show the owning window's custom prompt: \(page.title)")
+                return false
+            }
+            // Wait past the consent protection interval before exercising the controls.
+            try? await Task.sleep(for: .milliseconds(800))
+            if choice == "Escape" || choice == "Return" {
+                let key = choice == "Escape" ? "\u{1B}" : "\r"
+                guard
+                    let event = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                        windowNumber: sheet.windowNumber, context: nil, characters: key,
+                        charactersIgnoringModifiers: key, isARepeat: false, keyCode: choice == "Escape" ? 53 : 36),
+                    sheet.performKeyEquivalent(with: event)
+                else { finish(error: "Extension permission \(choice) did not cancel"); return false }
+            } else {
+                let point = NSPoint(x: sheet.frame.width - (choice == "Allow" ? 44 : 125), y: 40)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    guard
+                        let event = NSEvent.mouseEvent(
+                            with: type, location: point, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: sheet.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                    else { finish(error: "Could not create permission button input"); return false }
+                    sheet.sendEvent(event)
+                }
+            }
+            let expected = "aven-permission-\(choice == "Allow" ? "allowed" : "denied")-\(index + 1)"
+            guard await waitFor({ self.window.attachedSheet == nil && page.title == expected }) else {
+                finish(error: "Extension permission response/context check failed: \(page.title), expected \(expected)")
+                return false
+            }
+        }
+        guard let extensionID = page.url?.host,
+            await clickWebPage(page, x: 100, y: 100),
+            await waitFor({ page.title == "aven-permission-reset" }),
+            await clickWebPage(page, x: 100, y: 160),
+            await waitFor({ self.window.attachedSheet != nil }),
+            await waitFor({
+                self.window.attachedSheet == nil
+                    && !page.extensionActions.contains { $0["id"] as? String == extensionID }
+            })
+        else { finish(error: "Uninstalling the fixture did not cancel its permission prompt"); return false }
+        checks.append("extension-permission-prompt-and-contexts")
         return true
     }
 
@@ -2182,8 +2773,13 @@ final class EngineSmoke {
         guard await waitFor({ page.url == fragmentURL }), page.blockedAds == 2, page.blockedTrackers == 4 else {
             finish(error: "A same-document navigation discarded the blocked counts"); return false
         }
+        guard let store = profileStore, let comparisonProfile = store.createProfile("Counter isolation fixture") else {
+            finish(error: "Could not register the counter isolation profile"); return false
+        }
         let comparison: AVPage? = await withCheckedContinuation { continuation in
-            engine.createPage(UUID().uuidString, profile: UUID().uuidString) { page, _ in
+            store.createNetworkPage(
+                UUID().uuidString, profile: comparisonProfile, space: store.space.id
+            ) { page, _ in
                 continuation.resume(returning: page)
             }
         }
@@ -2220,7 +2816,9 @@ final class EngineSmoke {
         engine.setTransparencyStyles(["127.0.0.1": css], overrides: [:], opaqueHosts: [])
         defer { engine.setTransparencyStyles([:], overrides: [:], opaqueHosts: []) }
         let fresh: AVPage? = await withCheckedContinuation { continuation in
-            engine.createPage(UUID().uuidString, profile: firstProfile) { page, _ in
+            shortcutStore.createNetworkPage(
+                UUID().uuidString, profile: shortcutStore.space.profileID, space: shortcutStore.space.id
+            ) { page, _ in
                 continuation.resume(returning: page)
             }
         }
@@ -2241,7 +2839,10 @@ final class EngineSmoke {
             for view in rendererViews(fresh.nativeView) where !view.isHiddenOrHasHiddenAncestor {
                 sawRenderer = true
                 if let color = view.layer?.backgroundColor, color.alpha > 0 {
-                    finish(error: "Fresh transparent page exposed an opaque native backdrop before load completion")
+                    finish(
+                        error: "Fresh transparent page exposed an opaque native backdrop before load completion: "
+                            + "title=\(fresh.title), committed=\(fresh.committedURL?.path ?? "none"), "
+                            + "loading=\(fresh.loading), failure=\(fresh.failure ?? "none"), alpha=\(color.alpha)")
                     return false
                 }
             }
@@ -2332,7 +2933,7 @@ final class EngineSmoke {
         guard
             await waitFor({
                 guard NSApp.keyWindow === self.window, let root = self.window.contentView,
-                    let target = root.hitTest(root.convert(point(), from: nil))
+                    let target = root.hitTest(root.superview?.convert(point(), from: nil) ?? point())
                 else { return false }
                 return target === native || target.isDescendant(of: native)
             })
@@ -2386,14 +2987,16 @@ final class EngineSmoke {
             grip.mouseDown(with: down)
             for step in 1...10 {
                 let fraction = CGFloat(step) / 10
-                let point = NSPoint(x: start.x + fraction * (end.x - start.x), y: start.y + fraction * (end.y - start.y))
+                let point = NSPoint(
+                    x: start.x + fraction * (end.x - start.x), y: start.y + fraction * (end.y - start.y))
                 if let event = mouse(.leftMouseDragged, at: point) {
                     if splitDrag.tabID == nil { grip.mouseDragged(with: event) } else { NSApp.sendEvent(event) }
                 }
                 try? await Task.sleep(for: .milliseconds(16))
             }
             let showedPreview = preview()
-            dragStatus = "previewVerified=\(showedPreview), lifted=\(splitDrag.tabID != nil), "
+            dragStatus =
+                "previewVerified=\(showedPreview), lifted=\(splitDrag.tabID != nil), "
                 + "layout=\(splitDrag.splitPreview?.layout.rawValue ?? "nil"), position=\(splitDrag.location)"
             if let up = mouse(.leftMouseUp, at: end) {
                 NSApp.sendEvent(up)
@@ -2432,12 +3035,16 @@ final class EngineSmoke {
             finish(error: "The split grip remained interactive after leaving the pane"); return false
         }
         checks.append("split-hover-controls")
-        guard await drag(from: start, to: end, preview: {
-            let ghost = point(in: source, x: source.nativeView.bounds.midX, y: 18)
-            let size = source.nativeView.bounds.size
-            return source.nativeView.window === self.window && abs(ghost.x - end.x) < 3 && abs(ghost.y - end.y) < 3
-                && abs(size.width - targetSize.width) < 1 && abs(size.height - targetSize.height) < 1
-        }),
+        guard
+            await drag(
+                from: start, to: end,
+                preview: {
+                    let ghost = point(in: source, x: source.nativeView.bounds.midX, y: 18)
+                    let size = source.nativeView.bounds.size
+                    return source.nativeView.window === self.window && abs(ghost.x - end.x) < 3
+                        && abs(ghost.y - end.y) < 3
+                        && abs(size.width - targetSize.width) < 1 && abs(size.height - targetSize.height) < 1
+                }),
             await waitFor({ store.visibleTabIDs.last == ids[0] })
         else {
             finish(error: "Dragging the split grip did not swap its live tile: \(dragStatus)"); return false
@@ -2445,7 +3052,8 @@ final class EngineSmoke {
         guard
             await waitFor({
                 source.nativeView.window === self.window
-                    && abs(point(in: source, x: source.nativeView.bounds.midX, y: source.nativeView.bounds.midY).x - end.x)
+                    && abs(
+                        point(in: source, x: source.nativeView.bounds.midX, y: source.nativeView.bounds.midY).x - end.x)
                         < 1
             })
         else {
@@ -2486,7 +3094,8 @@ final class EngineSmoke {
             }
             let hit = hitTest(point)
             let visible = (grip.superview as? SplitTileControls.ControlStrip)?.acceptsPointer == true
-            gripFailure = "point=\(point), hit=\(hit.map { String(describing: type(of: $0)) } ?? "nil"), "
+            gripFailure =
+                "point=\(point), hit=\(hit.map { String(describing: type(of: $0)) } ?? "nil"), "
                 + "interactive=\(visible), key=\(window.isKeyWindow)"
             return hit === grip ? point : nil
         }
@@ -2724,6 +3333,14 @@ final class EngineSmoke {
         guard page.mediaKind == .none, !page.mediaPlaying else {
             return fail("Decorative autoplay video exposed sidebar media controls")
         }
+        guard await clickWebPage(page, x: 253, y: 28),
+            await waitFor({ page.title == "effect-playing" || page.title == "effect-ended" }),
+            page.mediaKind == .none, store.mediaTabs.isEmpty
+        else { return fail("A notification sound exposed sidebar media controls") }
+        guard await waitFor({ page.title == "effect-ended" }), page.mediaKind == .none else {
+            return fail("A completed notification sound left stale media controls")
+        }
+        checks.append("tab-incidental-audio-excluded")
         guard await clickWebPage(page, x: 43, y: 28),
             await waitFor({
                 page.mediaKind == .audio && page.mediaPlaying && page.canTogglePlayback && page.canGoToNextTrack
@@ -2740,7 +3357,8 @@ final class EngineSmoke {
         page.perform(.togglePlayback)
         guard await waitFor({ page.mediaKind == .audio && page.mediaPlaying && page.title == "audio-playing" }) else {
             return fail(
-                "Audio did not resume: title=\(page.title), kind=\(page.mediaKind.rawValue), playing=\(page.mediaPlaying)")
+                "Audio did not resume: title=\(page.title), kind=\(page.mediaKind.rawValue), playing=\(page.mediaPlaying)"
+            )
         }
         page.perform(.nextTrack)
         guard await waitFor({ page.title == "next-1" }) else {
@@ -2754,7 +3372,11 @@ final class EngineSmoke {
         checks.append("tab-audio-controls")
         guard await clickWebPage(page, x: 113, y: 28),
             await waitFor({ page.title == "video-playing" && page.mediaKind == .video })
-        else { return fail("Video controls were unavailable: title=\(page.title), kind=\(page.mediaKind.rawValue)") }
+        else {
+            return fail(
+                "Video controls were unavailable: title=\(page.title), kind=\(page.mediaKind.rawValue), "
+                    + "viewport=\(page.screenshotViewport), window=\(window.frame)")
+        }
         checks.append("tab-video-controls")
         guard await clickWebPage(page, x: 183, y: 28),
             await waitFor({ page.title == "media-removed" && page.mediaKind == .none })
@@ -2771,10 +3393,11 @@ final class EngineSmoke {
 
     private func checkPictureInPicture(store: AvenStore, page: AVPage, verifyDevices: Bool = true) async -> Bool {
         func fail(_ message: String) -> Bool { finish(error: message); return false }
-        func click(_ x: CGFloat, _ y: CGFloat) {
-            guard let host = page.nativeView.window else { return }
-            let point = page.nativeView.convert(
-                NSPoint(x: x, y: page.nativeView.isFlipped ? y : page.nativeView.bounds.height - y), to: nil)
+        func click(_ x: CGFloat, _ y: CGFloat, in content: NSView? = nil) {
+            let view = content ?? page.nativeView
+            guard let host = view.window else { return }
+            let point = view.convert(
+                NSPoint(x: x, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 if let event = NSEvent.mouseEvent(
                     with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -2851,6 +3474,9 @@ final class EngineSmoke {
         guard await waitFor({ page.pictureInPicture && videoPopup() != nil }), let videoWindow = videoPopup(),
             !videoWindow.styleMask.contains(.titled)
         else { return fail("Video PiP did not open as a borderless floating window") }
+        guard videoWindow.accessibilitySubrole() == .systemFloatingWindow,
+            videoWindow.collectionBehavior.contains([.canJoinAllSpaces, .fullScreenAuxiliary])
+        else { return fail("Video PiP was exposed as a managed workspace window") }
         guard hasRoundedCorners(videoWindow) else { return fail("Video PiP corners were not clipped") }
         guard await waitFor({ keepsScreenGap(videoWindow) }) else { return fail("Video PiP overlaps the screen gap") }
         checks.append("video-pip")
@@ -2941,82 +3567,156 @@ final class EngineSmoke {
             return fail("Document PiP did not notify its opener on close")
         }
         checks.append("document-pip")
-        click(290, 30)
-        guard await waitFor({ page.meeting && page.title == "meeting-connected" }) else {
-            return fail("Generic WebRTC meeting was not detected")
+        return await checkMeetingPictureInPicture(store: store, page: page, verifyDevices: verifyDevices)
+    }
+
+    private func checkMeetingPictureInPicture(store: AvenStore, page: AVPage, verifyDevices: Bool = true) async -> Bool
+    {
+        func fail(_ message: String) -> Bool { finish(error: message); return false }
+        func videoPopup() -> NSWindow? {
+            NSApp.windows.first { $0.isVisible && $0 !== window && $0.level == .floating }
         }
-        page.nativeView.alphaValue = 0
+        func click(_ x: CGFloat, _ y: CGFloat, in content: NSView? = nil) async {
+            let view = content ?? page.nativeView
+            guard let host = view.window else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            host.makeKeyAndOrderFront(nil)
+            guard
+                await waitFor({
+                    NSApp.isActive && host.isKeyWindow && view.window === host && !view.isHiddenOrHasHiddenAncestor
+                })
+            else { return }
+            let point = view.convert(
+                NSPoint(x: x, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let event = NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                {
+                    NSApp.postEvent(event, atStart: false)
+                }
+            }
+        }
+        page.load(fixture.appendingPathComponent("pip"))
+        guard await waitFor({ page.title == "pip-ready" && !page.loading }) else {
+            return fail("Meeting PiP fixture did not load")
+        }
+        let tab = UUID(uuidString: page.identifier)!, sourceSpace = store.space.id
+        window.ignoresMouseEvents = false
+        activateTestWindow()
+        page.focus()
+        guard
+            await waitFor({
+                guard let responder = self.window.firstResponder as? NSView else { return false }
+                return responder === page.nativeView || responder.isDescendant(of: page.nativeView)
+            })
+        else { return fail("The source renderer did not regain focus after Document PiP") }
+        // Stay below the window's draggable top strip when the page fills its host.
+        await click(290, 45)
+        guard await waitFor({ page.meeting && page.title == "meeting-connected" })
+        else {
+            return fail("Media Session meeting was not detected: title=\(page.title), meeting=\(page.meeting)")
+        }
+        guard await waitFor({ page.canFloatMeeting }) else { return fail("The meeting PiP handler was not exposed") }
+        await click(290, 85)
+        guard await waitFor({ !page.canFloatMeeting }) else { return fail("Removed PiP handler stayed available") }
+        page.perform(.pictureInPicture)
         store.commandBarEditsCurrentTab = false
         store.navigate(fixture.appendingPathComponent("next").absoluteString)
-        guard await waitFor({ page.pictureInPicture && page.nativeView.window !== self.window }),
-            let panel = page.nativeView.window, panel.level == .floating, panel.styleMask.contains(.resizable),
-            !panel.styleMask.contains(.titled),
-            !page.nativeView.isHiddenOrHasHiddenAncestor, page.nativeView.alphaValue == 1
-        else { return fail("The live meeting did not move to a visible resizable floating panel") }
-        guard hasRoundedCorners(panel) else { return fail("Meeting PiP corners were not clipped") }
-        guard await waitFor({ keepsScreenGap(panel) }) else { return fail("The meeting popup overlaps the screen gap") }
-        guard let expand = buttons(panel.contentView).first(where: { $0.title == "Expand or Restore" }),
-            await checkSizeToggle(panel, click: { expand.performClick(nil) })
-        else { return fail("Meeting PiP did not toggle between its original and enlarged sizes") }
+        try? await Task.sleep(for: .milliseconds(700))
+        guard !page.pictureInPicture, page.meeting, videoPopup() == nil else {
+            return fail("An unsupported meeting was floated or treated as a media player")
+        }
+        guard store.mediaTabs.allSatisfy({ $0.id != tab }) else {
+            return fail("The meeting appeared in sidebar playback controls")
+        }
+        checks.append("meeting-pip-unsupported")
+        store.pageRequestedActivation(page.identifier)
+        guard await waitFor({ page.nativeView.window === self.window && !page.nativeView.isHiddenOrHasHiddenAncestor })
+        else { return fail("The unsupported meeting did not keep its source page") }
+        await click(290, 85)
+        guard await waitFor({ page.canFloatMeeting }) else {
+            return fail("The restored PiP handler was not exposed: title=\(page.title), meeting=\(page.meeting)")
+        }
+        store.commandBarEditsCurrentTab = false
+        store.navigate(fixture.appendingPathComponent("next").absoluteString)
+        guard await waitFor({ page.pictureInPicture && page.title == "meeting-auto-pip" }),
+            let panel = videoPopup(), page.nativeView.window !== panel
+        else { return fail("The service's compact Document PiP did not open independently of its source") }
+        guard panel.accessibilitySubrole() == .systemFloatingWindow,
+            panel.collectionBehavior.contains([.canJoinAllSpaces, .fullScreenAuxiliary])
+        else { return fail("Meeting PiP was exposed as a managed workspace window") }
+        func documentView(_ view: NSView) -> NSView? {
+            if NSStringFromClass(type(of: view)).contains("RenderWidgetHostViewCocoa") { return view }
+            return view.subviews.lazy.compactMap { documentView($0) }.first
+        }
+        guard let document = panel.contentView.flatMap({ documentView($0) }) else {
+            return fail("The meeting Document PiP has no interactive Chromium view")
+        }
+        panel.makeKeyAndOrderFront(nil)
+        guard await waitFor({ panel.isKeyWindow }) else { return fail("The compact meeting did not accept focus") }
+        let compactSize = panel.frame.size
+        guard let chrome = panel.contentView else { return fail("Meeting PiP has no window controls") }
+        await click(chrome.bounds.width - 60, 17, in: chrome)
+        guard await waitFor({ panel.frame.width > compactSize.width && panel.frame.height > compactSize.height }),
+            panel.frame.width <= panel.maxSize.width + 1, panel.frame.height <= panel.maxSize.height + 1
+        else { return fail("Meeting PiP's expand control did not respect its size limits") }
+        await click(chrome.bounds.width - 60, 17, in: chrome)
+        guard
+            await waitFor({
+                abs(panel.frame.width - compactSize.width) <= 1 && abs(panel.frame.height - compactSize.height) <= 1
+            })
+        else { return fail("Meeting PiP's restore control did not restore its original size") }
         checks.append("meeting-pip-size-toggle")
         panel.setContentSize(NSSize(width: 720, height: 520))
-        guard await waitFor({ page.nativeView.bounds.width >= 700 }) else {
-            return fail("The floating meeting did not resize")
+        guard await waitFor({ document.bounds.width >= 700 }) else {
+            return fail("Meeting Document PiP did not resize")
         }
-        page.resize(to: NSSize(width: CGFloat.nan, height: 100))
-        page.resize(to: NSSize(width: CGFloat.greatestFiniteMagnitude, height: 100))
-        page.resize(to: NSSize(width: -1, height: 0))
-        click(530, 85)
+        await click(60, 180, in: document)
         let viewport =
-            "pip-viewport:\(Int(page.nativeView.bounds.width.rounded(.up))):\(Int(page.nativeView.bounds.height.rounded(.up)))"
+            "meeting-viewport:\(Int(document.bounds.width.rounded())):\(Int(document.bounds.height.rounded()))"
         guard await waitFor({ page.title == viewport }) else {
             return fail(
-                "The meeting renderer viewport did not follow its native view: \(page.title), expected \(viewport)")
+                "The compact meeting viewport did not follow its own window: \(page.title), expected \(viewport)")
         }
-        click(70, 370)
+        checks.append("meeting-pip-resize")
+        await click(220, 240, in: document)
+        guard await waitFor({ page.title == "meeting-grid:1" }) else {
+            return fail("The compact meeting's next-participants control failed")
+        }
+        await click(60, 240, in: document)
+        guard await waitFor({ page.title == "meeting-grid:0" }) else {
+            return fail("The compact meeting's previous-participants control failed")
+        }
+        checks.append("meeting-pip-participant-navigation")
+        await click(60, 130, in: document)
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             if let event = NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: panel.windowNumber, context: nil, characters: "x", charactersIgnoringModifiers: "x",
                 isARepeat: false, keyCode: 7)
             {
-                panel.sendEvent(event)
+                NSApp.postEvent(event, atStart: false)
             }
         }
         guard await waitFor({ page.title == "chat-x" }) else { return fail("Chat was not interactive in meeting PiP") }
         checks.append("meeting-pip-chat")
-        guard
-            let microphone = panel.contentView.flatMap({
-                buttons($0).first { $0.title == "Toggle Microphone" && !$0.isHidden }
-            })
-        else { return fail("A declared microphone action was not detected") }
-        microphone.performClick(nil)
-        guard await waitFor({ page.title == "meeting-native-muted" }) else {
-            return fail("The native microphone action did not reach the meeting")
-        }
-        click(50, 85)
+        await click(60, 30, in: document)
         guard await waitFor({ page.title == "meeting-muted" }) else {
-            return fail("The live meeting controls were lost")
+            return fail("The service's microphone control failed")
         }
-        guard let back = panel.contentView.flatMap({ buttons($0).first { $0.title == "Return to Tab" } }) else {
-            return fail("Meeting PiP has no Return to Tab action")
-        }
-        back.performClick(nil)
+        await click(220, 180, in: document)
         guard await waitFor({ !page.pictureInPicture && page.nativeView.window === self.window }),
-            store.space.id == sourceSpace, store.selectedTab?.id == tab
-        else {
-            return fail("The native Return to Tab button did not restore its source")
-        }
+            store.space.id == sourceSpace, store.selectedTab?.id == tab, page.meeting
+        else { return fail("The service's return action did not restore its source meeting") }
         store.addSpace(name: "Meeting Close Away", profileID: store.space.profileID)
-        guard await waitFor({ page.pictureInPicture }), let closingPanel = page.nativeView.window,
-            closingPanel !== window
-        else { return fail("Meeting PiP did not reopen after returning to its tab") }
-        guard let close = buttons(closingPanel.contentView).first(where: { $0.title == "Close Meeting Popup" }) else {
-            return fail("The borderless meeting popup has no close button")
+        guard await waitFor({ page.pictureInPicture }), let closingPanel = videoPopup() else {
+            return fail("Meeting Document PiP did not reopen after returning to its tab")
         }
-        close.performClick(nil)
+        closingPanel.close()
         guard await waitFor({ !page.pictureInPicture }), page.meeting else {
-            return fail("Closing meeting PiP ended the call")
+            return fail(
+                "Meeting close state: pip=\(page.pictureInPicture), meeting=\(page.meeting), title=\(page.title)")
         }
         try? await Task.sleep(for: .milliseconds(700))
         guard !page.pictureInPicture else { return fail("Dismissed PiP reopened while still away") }
@@ -3025,47 +3725,37 @@ final class EngineSmoke {
         guard await waitFor({ page.nativeView.window === self.window && !page.nativeView.isHiddenOrHasHiddenAncestor })
         else { return fail("The meeting did not return to its source tab") }
         page.perform(.pictureInPicture)
-        guard await waitFor({ page.pictureInPicture }) else { return fail("Manual meeting PiP did not open") }
+        guard await waitFor({ page.pictureInPicture && page.title == "meeting-manual-pip" }) else {
+            return fail("Manual meeting PiP did not invoke the service's user-action handler")
+        }
         store.commandBarEditsCurrentTab = false
         store.navigate(fixture.appendingPathComponent("next").absoluteString)
-        guard
-            await waitFor({
-                store.selectedPage?.identifier != page.identifier
-                    && store.selectedPage?.title.hasPrefix("next-") == true
-                    && store.selectedPage?.nativeView.window === self.window
-            })
-        else {
-            return fail("Meeting handoff fixture did not show its other tab")
+        guard await waitFor({ store.selectedPage?.identifier != page.identifier }) else {
+            return fail("Meeting fixture did not show its other tab")
         }
         store.selectTab(tab)
-        guard
-            await waitFor({
-                !page.pictureInPicture && page.nativeView.window === self.window
-                    && !page.nativeView.isHiddenOrHasHiddenAncestor
-            })
-        else {
-            return fail("Rehosting a manual meeting left a blank panel or detached its page")
+        guard await waitFor({ page.nativeView.window === self.window && page.pictureInPicture }) else {
+            return fail("Tab switching detached the source page or dismissed manual Document PiP")
         }
+        page.accessLocked = true
+        guard await waitFor({ !page.pictureInPicture && page.nativeView.isHiddenOrHasHiddenAncestor }) else {
+            return fail("Locking the source left the meeting Document PiP exposed")
+        }
+        page.accessLocked = false
+        page.setVisible(true)
         page.perform(.pictureInPicture)
-        guard await waitFor({ page.pictureInPicture }) else {
-            return fail("Meeting PiP did not reopen after rehosting")
-        }
-        guard
-            let hangUp = page.nativeView.window?.contentView.flatMap({
-                buttons($0).first { $0.title == "Hang Up" && !$0.isHidden }
-            })
-        else { return fail("A declared hang-up action was not detected") }
-        hangUp.performClick(nil)
-        guard await waitFor({ !page.meeting && !page.pictureInPicture }) else {
-            return fail("Hanging up did not close the meeting panel")
+        guard await waitFor({ page.pictureInPicture }), let endingPanel = videoPopup(),
+            let endingDocument = endingPanel.contentView.flatMap({ documentView($0) })
+        else { return fail("Meeting Document PiP did not reopen after source unlock") }
+        checks.append("meeting-pip-lock")
+        await click(180, 30, in: endingDocument)
+        guard await waitFor({ !page.meeting && !page.pictureInPicture && page.title == "meeting-ended" }) else {
+            return fail("The service's hang-up action did not end the call and close its PiP")
         }
         checks.append("meeting-pip")
-        store.pageRequestedActivation(page.identifier)
-        guard await waitFor({ page.nativeView.window === self.window && !page.nativeView.isHiddenOrHasHiddenAncestor })
-        else { return fail("The ended call did not restore its page") }
         if !verifyDevices { return true }
         activateTestWindow()
-        click(410, 30)
+        await click(410, 30)
         guard await waitFor({ self.permissionButton("Allow This Time") != nil }),
             page.permissionRequest?.message.localizedCaseInsensitiveContains("camera") == true
                 || page.permissionRequest?.message.localizedCaseInsensitiveContains("microphone") == true,
@@ -3085,7 +3775,7 @@ final class EngineSmoke {
             return fail("Approved fake camera and microphone request failed: \(page.title)")
         }
         guard !page.meeting else { return fail("Device capture alone was mistaken for a meeting") }
-        click(410, 85)
+        await click(410, 85)
         guard await waitFor({ page.title == "capture-stopped" }) else {
             return fail("The fake media devices were not released")
         }
@@ -3096,7 +3786,7 @@ final class EngineSmoke {
         guard await waitFor({ page.title == "pip-ready" && !page.loading }) else {
             return fail("Permission isolation fixture did not load")
         }
-        click(410, 30)
+        await click(410, 30)
         guard await waitFor({ self.permissionButton("Don't Allow") != nil }),
             let deny = permissionButton("Don't Allow"), page.permissionRequest?.origin.contains("localhost") == true
         else { return fail("A different origin inherited device access without permission") }
@@ -3332,17 +4022,29 @@ final class EngineSmoke {
         return true
     }
 
-    private func finish(error: String?) {
+    func finish(error: String?) {
+        let error =
+            error
+            ?? (Self.isHeadless && (NSApp.isActive || NSApp.windows.contains(where: \.isVisible))
+                ? "A local headless fixture activated or showed a window" : nil)
         let result: [String: Any] = [
+            "headless": Self.isHeadless, "headlessProtocol": Self.headlessProtocol,
+            "vpnProtocol": Self.headlessVPNProtocol, "colorProtocol": "aven-local-headless-glance-colors-v1",
             "passed": error == nil, "checks": checks, "error": error ?? "", "chromiumVersion": engine.chromiumVersion,
         ]
         do {
             try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted]).write(
                 to: resultURL, options: .atomic)
         } catch { fputs("Could not save smoke result: \(error)\n", stderr) }
+        if error == nil, ProcessInfo.processInfo.arguments.contains("--aven-smoke-stay-open"),
+            ProcessInfo.processInfo.arguments.contains("--aven-smoke-media-panel-only")
+        {
+            isFinishing = true
+            return
+        }
         if let first { engine.closePage(first.identifier) }
         if let second { engine.closePage(second.identifier) }
-        if let profileStore {
+        if let profileStore, profileStore !== shortcutStore {
             for page in profileStore.pages.values { engine.closePage(page.identifier) }
             profileStore.shutdown()
         }
@@ -3352,4 +4054,100 @@ final class EngineSmoke {
         isFinishing = true
         NSApp.terminate(nil)
     }
+}
+
+extension EngineSmoke {
+    private func checkNetworkErrorPage() async {
+        let address = fixture.appendingPathComponent("error-page-retry")
+        shortcutStore.navigate(address.absoluteString)
+        guard
+            await waitFor({
+                self.shortcutStore.selectedPage?.title == "Page unavailable — Aven"
+                    && self.shortcutStore.selectedPage?.loading == false
+            }), let page = shortcutStore.selectedPage,
+            page.failure?.contains("ERR_EMPTY_RESPONSE") == true, page.url == address
+        else { finish(error: "The native network failure did not show Aven’s error page"); return }
+        func capture(_ name: String) async -> Bool {
+            guard let folder = ProcessInfo.processInfo.environment["AVEN_ERROR_PAGE_RENDERS"] else { return true }
+            guard await waitFor({ page.hasDisplayFrame == true }) else { return false }
+            let image: NSImage? = await withCheckedContinuation { continuation in
+                page.captureScreenshot(in: NSRect(x: 0, y: 0, width: 1, height: 1)) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            guard let data = image?.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data),
+                let png = bitmap.representation(using: .png, properties: [:])
+            else { return false }
+            do {
+                let directory = URL(fileURLWithPath: folder)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try png.write(to: directory.appendingPathComponent(name + ".png"))
+                return true
+            } catch { return false }
+        }
+        guard await capture("connection") else { finish(error: "Could not capture the error page"); return }
+        checks.append("custom-network-error")
+        do {
+            let (_, response) = try await URLSession.shared.data(
+                from: fixture.appendingPathComponent("allow-error-retry"))
+            guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw URLError(.badServerResponse) }
+        } catch { finish(error: "Could not enable the local retry fixture"); return }
+        guard await clickWebPage(page, x: 20, y: 20),
+            await sendShortcut(ShortcutBinding("\t", modifiers: 0), keyCode: 48),
+            await sendShortcut(ShortcutBinding("\r", modifiers: 0), keyCode: 36),
+            await waitFor({ page.title == "aven-error-recovered" && !page.loading && page.failure == nil }),
+            page.url == address
+        else { finish(error: "Keyboard activation of Reload did not recover the failed page"); return }
+        checks.append("error-page-reload")
+        guard let dnsURL = URL(string: "http://error.aven.invalid/") else {
+            finish(error: "Invalid DNS fixture URL"); return
+        }
+        page.load(dnsURL)
+        guard await waitFor({ page.title == "Page unavailable — Aven" && !page.loading }),
+            page.failure?.contains("ERR_NAME_NOT_RESOLVED") == true,
+            await clickWebPage(page, x: 20, y: 20),
+            await sendShortcut(ShortcutBinding("\t", modifiers: 0), keyCode: 48),
+            await sendShortcut(ShortcutBinding("\t", modifiers: 0), keyCode: 48),
+            await sendShortcut(ShortcutBinding("\r", modifiers: 0), keyCode: 36)
+        else { finish(error: "DNS failure or keyboard details disclosure failed"); return }
+        page.findText("_", forward: true, next: false)
+        guard await waitFor({ page.findMatchCount > 0 }), await capture("dns-details") else {
+            finish(error: "DNS diagnostic details were not available in the custom page"); return
+        }
+        page.stopFinding()
+        checks.append("custom-dns-error")
+        page.load(badTLS)
+        guard await waitFor({ !page.loading && page.failure?.contains("ERR_CERT_") == true }),
+            page.title != "Page unavailable — Aven", page.hasCertificate
+        else { finish(error: "The custom page replaced a certificate security error"); return }
+        checks.append("security-error-preserved")
+        finish(error: nil)
+    }
+
+    private func checkRendererStability() async {
+        shortcutStore.navigate(fixture.appendingPathComponent("renderer-stability").absoluteString)
+        guard await waitFor({ shortcutStore.selectedPage?.title.hasPrefix("renderer-stability-running") == true }),
+            let page = shortcutStore.selectedPage
+        else { finish(error: "Renderer stability fixture did not start"); return }
+        window.contentView = page.nativeView
+        for index in 0..<24 {
+            page.resize(to: NSSize(width: index.isMultiple(of: 2) ? 900 : 1100, height: 680))
+            if index.isMultiple(of: 4) { page.setVisible(false) }
+            page.setVisible(true)
+            try? await Task.sleep(for: .milliseconds(30))
+            guard page.failure == nil else { finish(error: "Renderer failed during live resizing"); return }
+        }
+        checks.append("renderer-resize-visibility")
+        guard await waitFor({ page.title == "renderer-stability-ok" || page.failure != nil }, iterations: 300),
+            page.failure == nil, page.title == "renderer-stability-ok"
+        else { finish(error: "DOM move/image decode fixture failed"); return }
+        checks.append("renderer-dom-move-image-decode")
+        let image = await withCheckedContinuation { continuation in
+            page.captureScreenshot(in: NSRect(x: 0, y: 0, width: 1, height: 1)) { continuation.resume(returning: $0) }
+        }
+        guard image != nil else { finish(error: "Renderer did not produce a frame"); return }
+        checks.append("renderer-painted-frame")
+        finish(error: nil)
+    }
+
 }

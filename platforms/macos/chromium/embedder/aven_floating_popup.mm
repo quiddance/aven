@@ -9,8 +9,10 @@
 #include <cmath>
 #include <utility>
 
+#include "ui/base/hit_test.h"
 #include "ui/gfx/mac/coordinate_conversion.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/window/non_client_view.h"
 
 namespace {
 constexpr CGFloat kGap = kAvenFloatingPopupGap;
@@ -19,7 +21,6 @@ constexpr CGFloat kReveal = 20;
 constexpr CGFloat kTuckDistance = 34;
 constexpr CGFloat kFlickSpeed = 480;
 constexpr CGFloat kMaxSpeed = 2600;
-constexpr CGFloat kGestureStripHeight = 40;
 constexpr CGFloat kTrackpadDragGain = 1.6;
 constexpr CGFloat kMaxEdgePull = 2 * kGap;
 constexpr NSTimeInterval kTossDuration = 0.48;
@@ -215,9 +216,8 @@ char popup_key;
   if (NSEqualSizes(current.size, frame.size))
     [_window setFrameOrigin:frame.origin];
   else {
-    auto* widget = _dragOverContent ? views::Widget::GetWidgetForNativeWindow(
-                                          gfx::NativeWindow(_window))
-                                    : nullptr;
+    auto* widget =
+        views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(_window));
     if (widget) {
       // Chromium discards pending live-resize frames when it sets the bounds.
       widget->SetBounds(gfx::ScreenRectFromNSRect(frame));
@@ -493,6 +493,21 @@ char popup_key;
                 screen:screen];
 }
 
+- (BOOL)isWindowDragEvent:(NSEvent*)event {
+  if (event.window != _window)
+    return NO;
+  if (_dragOverContent)
+    return YES;
+  auto* widget =
+      views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(_window));
+  if (!widget || !widget->non_client_view())
+    return NO;
+  gfx::Point point = gfx::ScreenPointFromNSPoint(
+      [_window convertPointToScreen:event.locationInWindow]);
+  views::View::ConvertPointFromScreen(widget->non_client_view(), &point);
+  return widget->non_client_view()->NonClientHitTest(point) == HTCAPTION;
+}
+
 - (NSEvent*)handleScroll:(NSEvent*)event {
   if (!event.hasPreciseScrollingDeltas)
     return event;
@@ -505,10 +520,7 @@ char popup_key;
   if (event.phase == NSEventPhaseBegan) {
     [self finishScrollAt:event.timestamp cancelled:YES];
     _ownsScroll = NO;
-    if (event.window != _window || _tuckedEdge != kNone ||
-        (!_dragOverContent &&
-         event.locationInWindow.y <
-             NSHeight(_window.contentView.bounds) - kGestureStripHeight)) {
+    if (_tuckedEdge != kNone || ![self isWindowDragEvent:event]) {
       return event;
     }
     _scrollScreen = PopupScreen(_window);
@@ -600,6 +612,8 @@ char popup_key;
       return nil;
     }
     case NSEventTypeSwipe:
+      if (![self isWindowDragEvent:event])
+        return event;
       if (_scrollScreen)
         return nil;
       if (event.deltaX != 0 || event.deltaY != 0) {
@@ -622,9 +636,18 @@ char popup_key;
 void AvenInstallFloatingPopup(gfx::NativeWindow native,
                               bool drag_over_content) {
   NSWindow* window = native.GetNativeNSWindow();
-  if (!window || objc_getAssociatedObject(window, &popup_key))
+  if (!window)
     return;
+  // PiP is an app-independent panel, not a floating workspace member.
+  window.accessibilitySubrole = NSAccessibilitySystemFloatingWindowSubrole;
   window.level = NSFloatingWindowLevel;
+  window.collectionBehavior = (window.collectionBehavior &
+                               ~(NSWindowCollectionBehaviorMoveToActiveSpace |
+                                 NSWindowCollectionBehaviorFullScreenPrimary)) |
+                              NSWindowCollectionBehaviorCanJoinAllSpaces |
+                              NSWindowCollectionBehaviorFullScreenAuxiliary;
+  if (objc_getAssociatedObject(window, &popup_key))
+    return;
   NSView* content = window.contentView;
   content.wantsLayer = YES;
   content.layer.backgroundColor = window.backgroundColor.CGColor;
@@ -634,11 +657,6 @@ void AvenInstallFloatingPopup(gfx::NativeWindow native,
   window.opaque = NO;
   window.backgroundColor = NSColor.clearColor;
   [window invalidateShadow];
-  window.collectionBehavior = (window.collectionBehavior &
-                               ~(NSWindowCollectionBehaviorMoveToActiveSpace |
-                                 NSWindowCollectionBehaviorFullScreenPrimary)) |
-                              NSWindowCollectionBehaviorCanJoinAllSpaces |
-                              NSWindowCollectionBehaviorFullScreenAuxiliary;
   if (NSScreen* screen = PopupScreen(window))
     [window setFrameOrigin:KeepGap(window.frame, screen.visibleFrame).origin];
   objc_setAssociatedObject(

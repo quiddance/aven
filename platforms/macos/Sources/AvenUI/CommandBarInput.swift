@@ -4,7 +4,7 @@ import SwiftUI
 struct CommandBarInput: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
-    let command: (Selector) -> Bool
+    let command: (Selector, NSEvent.ModifierFlags) -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -13,6 +13,9 @@ struct CommandBarInput: NSViewRepresentable {
         field.isBordered = false
         field.drawsBackground = false
         field.font = .systemFont(ofSize: 19)
+        field.maximumNumberOfLines = 1
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
         field.focusRingType = .none
         field.delegate = context.coordinator
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -54,7 +57,7 @@ struct CommandBarInput: NSViewRepresentable {
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
             // Let input methods finish composing before interpreting command-bar keys.
             guard !textView.hasMarkedText() else { return false }
-            return parent.command(commandSelector)
+            return parent.command(commandSelector, NSApp?.currentEvent?.modifierFlags ?? [])
         }
     }
 }

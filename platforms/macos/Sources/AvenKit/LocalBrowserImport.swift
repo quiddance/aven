@@ -5,17 +5,17 @@ import Foundation
 public struct LocalBrowserImport: Sendable {
     public enum Source: String, Sendable {
         case arc = "Arc"
+        case dia = "Dia"
         case chrome = "Chrome"
+        case opera = "Opera"
+        case vivaldi = "Vivaldi"
+        case brave = "Brave"
         case firefox = "Firefox"
         case zen = "Zen"
         case safari = "Safari"
     }
 
-    public enum Category: String, CaseIterable, Sendable {
-        case bookmarks = "Bookmarks"
-        case history = "History"
-        case cookies = "Cookies"
-    }
+    public typealias Category = AvenCore.BrowserImportCategory
 
     public enum Contents: Sendable {
         case bookmarks(BookmarkImport)
@@ -27,29 +27,46 @@ public struct LocalBrowserImport: Sendable {
     private static let databaseLimit = 512 * 1024 * 1024
     private let source: Source
     private let files: [Category: URL]
-
-    public var categories: [Category] { Category.allCases.filter { files[$0] != nil } }
-
-    public init(source: Source, includeProfileData: Bool) {
-        let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")
-        self.init(source: source, library: library, includeProfileData: includeProfileData)
+    public let arc: ArcBrowserImport?
+    public let zen: ZenBrowserImport?
+    public let chrome: ArcBrowserImport?
+    public var name: String { source.rawValue }
+    public var credentialKeychainService: String? {
+        (arc ?? chrome)?.keychainService
     }
 
-    init(source: Source, library: URL, includeProfileData: Bool) {
+    public var categories: [Category] {
+        arc?.categories ?? chrome?.categories ?? zen?.categories ?? Category.allCases.filter { files[$0] != nil }
+    }
+    public var defaultCategories: [Category] {
+        categories.filter(\.selectedByDefault)
+    }
+
+    public init(source: Source, includeProfileData: Bool, diaExport: URL? = nil) {
+        let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")
+        self.init(source: source, library: library, includeProfileData: includeProfileData, diaExport: diaExport)
+    }
+
+    init(source: Source, library: URL, includeProfileData: Bool, diaExport: URL? = nil) {
         self.source = source
         let library = library.resolvingSymlinksInPath()
         let support = library.appendingPathComponent("Application Support")
         var files = [Category: URL]()
+        var arc: ArcBrowserImport?
+        var zen: ZenBrowserImport?
+        var chrome: ArcBrowserImport?
         switch source {
-        case .chrome, .arc:
-            let root = support.appendingPathComponent(source == .chrome ? "Google/Chrome" : "Arc/User Data")
-            let profile = Self.chromiumProfile(root)
-            files[.bookmarks] = Self.file(in: profile, named: "Bookmarks", limit: Self.bookmarksLimit)
-            if includeProfileData {
-                files[.history] = Self.file(in: profile, named: "History", limit: Self.databaseLimit)
-            }
-        case .firefox, .zen:
-            let root = support.appendingPathComponent(source == .firefox ? "Firefox" : "zen")
+        case .arc:
+            arc = ArcBrowserImport(library: library, includeProfileData: includeProfileData)
+        case .chrome, .opera, .vivaldi, .brave:
+            chrome = ArcBrowserImport(library: library, includeProfileData: includeProfileData, source: source)
+        case .dia:
+            chrome = ArcBrowserImport(
+                library: library, includeProfileData: includeProfileData, source: .dia, diaExport: diaExport)
+        case .zen:
+            zen = ZenBrowserImport(root: support.appendingPathComponent("zen"), includeProfileData: includeProfileData)
+        case .firefox:
+            let root = support.appendingPathComponent("Firefox")
             if let profile = Self.geckoProfile(root) {
                 let places = Self.file(in: profile, named: "places.sqlite", limit: Self.databaseLimit)
                 files[.bookmarks] = places
@@ -63,6 +80,9 @@ public struct LocalBrowserImport: Sendable {
                 in: library.appendingPathComponent("Safari"), named: "Bookmarks.plist", limit: Self.bookmarksLimit)
         }
         self.files = files
+        self.arc = arc
+        self.zen = zen
+        self.chrome = chrome
     }
 
     public func read(_ category: Category) throws -> Contents {
@@ -70,13 +90,14 @@ public struct LocalBrowserImport: Sendable {
             throw ProfileDataImportError.invalidFile
         }
         switch category {
+        case .spaces, .passwords, .extensions: throw ProfileDataImportError.unsupportedFormat
         case .bookmarks: return .bookmarks(try bookmarks(url))
         case .history: return .history(try BrowserHistoryImport(file: url, live: true))
         case .cookies: return .cookies(try BrowserCookieImport(file: url, live: true))
         }
     }
 
-    private static func file(in folder: URL, named name: String, limit: Int) -> URL? {
+    static func file(in folder: URL, named name: String, limit: Int) -> URL? {
         let url = folder.appendingPathComponent(name)
         return isRegularSource(url, limit: limit) ? url : nil
     }
@@ -89,7 +110,7 @@ public struct LocalBrowserImport: Sendable {
         return FileManager.default.isReadableFile(atPath: url.path)
     }
 
-    private static func read(_ url: URL, limit: Int) throws -> Data {
+    static func read(_ url: URL, limit: Int) throws -> Data {
         guard isRegularSource(url, limit: limit) else { throw ProfileDataImportError.invalidFile }
         let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { throw ProfileDataImportError.invalidFile }
@@ -102,11 +123,6 @@ public struct LocalBrowserImport: Sendable {
         let data = try file.read(upToCount: limit + 1) ?? Data()
         guard data.count <= limit else { throw WorkspaceMigrationError.oversizedFile }
         return data
-    }
-
-    private static func chromiumProfile(_ root: URL) -> URL {
-        let data = try? read(root.appendingPathComponent("Local State"), limit: 8 * 1024 * 1024)
-        return root.appendingPathComponent(BrowserProfileSelection.chromium(data))
     }
 
     private static func geckoProfile(_ root: URL) -> URL? {
@@ -130,7 +146,7 @@ public struct LocalBrowserImport: Sendable {
 
     private func bookmarks(_ file: URL) throws -> BookmarkImport {
         switch source {
-        case .chrome, .arc:
+        case .chrome, .arc, .dia, .opera, .vivaldi, .brave:
             let data = try Self.read(file, limit: Self.bookmarksLimit)
             return try BookmarkImport.chromium(data)
         case .safari:
@@ -141,7 +157,7 @@ public struct LocalBrowserImport: Sendable {
         }
     }
 
-    private static func geckoBookmarks(_ file: URL) throws -> BookmarkImport {
+    static func geckoBookmarks(_ file: URL) throws -> BookmarkImport {
         let database = try ImportDatabase(file, live: true)
         var bookmarks = [BookmarkImport.GeckoBookmark]()
         try database.read(

@@ -51,13 +51,16 @@ extension BrowserCookieImport {
         try self.init(file: file, live: false, now: now)
     }
 
-    init(file: URL, live: Bool, now: Date = Date()) throws {
+    init(file: URL, live: Bool, now: Date = Date(), geckoContext: Int? = nil) throws {
+        guard (0...1_000_000).contains(geckoContext ?? 0) else { throw ProfileDataImportError.invalidFile }
         if file.pathExtension.lowercased() == "json" {
             let data = try WorkspaceMigrationError.read(file, maximumSize: Self.maximumJSONSize)
             try self.init(json: data, now: now)
             return
         }
         var read = [Cookie?]()
+        let attributes = (geckoContext ?? 0) == 0 ? "" : "^userContextId=\(geckoContext ?? 0)"
+        let contextFilter = geckoContext == nil ? "" : "WHERE originAttributes = '\(attributes)'"
         let source = try ImportDatabase(file, live: live)
         guard try source.hasTable("moz_cookies") else { throw ProfileDataImportError.unsupportedFormat }
         var version: Int64 = 0
@@ -67,11 +70,11 @@ extension BrowserCookieImport {
             """
             SELECT host, name, value, path, isSecure, isHttpOnly, sameSite, expiry,
                    originAttributes, isPartitionedAttributeSet, schemeMap
-            FROM moz_cookies LIMIT 10001
+            FROM moz_cookies \(contextFilter) LIMIT 10001
             """
         ) { row in
             guard read.count < Self.maximumRows else { throw WorkspaceMigrationError.oversizedFile }
-            guard row.text(8) == "", row.integer(9) == 0, row.hasIntegers([4, 5, 6, 7, 9, 10]),
+            guard row.text(8) == attributes, row.integer(9) == 0, row.hasIntegers([4, 5, 6, 7, 9, 10]),
                 let host = row.text(0), let name = row.text(1), let value = row.text(2), let path = row.text(3)
             else { read.append(nil); return }
             read.append(
@@ -111,6 +114,15 @@ final class ImportDatabase {
         }
 
         func integer(_ column: Int32) -> Int64 { sqlite3_column_int64(statement, column) }
+
+        func blob(_ column: Int32) -> Data? {
+            guard sqlite3_column_type(statement, column) == SQLITE_BLOB else { return nil }
+            let count = Int(sqlite3_column_bytes(statement, column))
+            guard count <= 32_768 else { return nil }
+            guard count > 0 else { return Data() }
+            guard let bytes = sqlite3_column_blob(statement, column) else { return nil }
+            return Data(bytes: bytes, count: count)
+        }
 
         func hasIntegers(_ columns: [Int32]) -> Bool {
             columns.allSatisfy { sqlite3_column_type(statement, $0) == SQLITE_INTEGER }
@@ -152,12 +164,22 @@ final class ImportDatabase {
         return found
     }
 
-    func read(_ query: String, consume: (Row) throws -> Void) throws {
+    func read(_ query: String, parameters: [String] = [], consume: (Row) throws -> Void) throws {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v3(database, query, -1, UInt32(SQLITE_PREPARE_NO_VTAB), &statement, nil) == SQLITE_OK,
             let statement
         else { throw ProfileDataImportError.unsupportedFormat }
         defer { sqlite3_finalize(statement) }
+        guard sqlite3_bind_parameter_count(statement) == Int32(parameters.count) else {
+            throw ProfileDataImportError.invalidFile
+        }
+        for (index, value) in parameters.enumerated() {
+            let status = value.withCString {
+                sqlite3_bind_text(
+                    statement, Int32(index + 1), $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            }
+            guard status == SQLITE_OK else { throw ProfileDataImportError.invalidFile }
+        }
         var remaining = 20_000
         try withUnsafeMutablePointer(to: &remaining) { remaining in
             sqlite3_progress_handler(
@@ -228,8 +250,27 @@ extension AvenStore {
         return ProfileImportSummary(imported: imported, skipped: skipped)
     }
 
-    private func beginProfileImport(_ id: UUID) throws -> AVEngine {
-        guard let engine else { throw WorkspaceMigrationError.unavailableWorkspace }
+    func importPasswords(_ passwords: ArcPasswordImport, into profile: UUID) async throws -> ProfileImportSummary {
+        let engine = try beginProfileImport(profile)
+        let owner = engineOwner
+        defer { owner.profilesImporting.finish(profile) }
+        var imported = 0
+        for batch in passwords.batches {
+            let result = try await ArcPasswordImport.withAnonymousCSV(batch) { file in
+                await withCheckedContinuation { continuation in
+                    engine.importPasswords(file, profile: profile.uuidString) {
+                        continuation.resume(returning: ($0, $1, $2))
+                    }
+                }
+            }
+            if let error = result.2 { throw ProfileDataImportError.engine(error) }
+            imported += result.0
+        }
+        return ProfileImportSummary(imported: imported, parsed: passwords.count, rejected: passwords.skipped)
+    }
+
+    func beginProfileImport(_ id: UUID) throws -> AVEngine {
+        guard isProfileAccessible(id), let engine else { throw WorkspaceMigrationError.unavailableWorkspace }
         let owner = engineOwner
         try owner.profilesImporting.begin(
             id, in: owner.workspace, privateSession: isPrivate,

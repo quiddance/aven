@@ -7,6 +7,32 @@ import XCTest
 
 final class WindowHoverRegionTests: XCTestCase {
     @MainActor
+    func testTrackingTransitionsUseTheEventPositionInsteadOfResamplingThePhysicalCursor() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: CGRect(x: 100, y: 100, width: 400, height: 400),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = WindowHoverRegion.HoverView(frame: CGRect(x: 0, y: 368, width: 400, height: 32))
+        view.region = .topPanel(revealed: true)
+        window.contentView = NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+        window.contentView?.addSubview(view)
+        var values = [Bool]()
+        view.changed = { values.append($0) }
+        defer { view.stop(); window.contentView = nil; window.close() }
+        func event(y: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: .mouseMoved, location: CGPoint(x: 100, y: y), modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+        }
+        view.mouseEntered(with: try event(y: 380))
+        XCTAssertEqual(values.last, true)
+        view.mouseExited(with: try event(y: 200))
+        XCTAssertEqual(values.last, false)
+    }
+
+    @MainActor
     func testStandaloneButtonsDrawTheirNativeRolloverWithoutChangingPressedState() throws {
         _ = NSApplication.shared
         let bounds = NSRect(x: 0, y: 0, width: 400, height: 400)
@@ -56,6 +82,12 @@ final class WindowHoverRegionTests: XCTestCase {
         window.sendEvent(try mouse(.leftMouseDown, x: 100, y: 200))
         window.sendEvent(try mouse(.leftMouseDragged, x: 120, y: 200))
         XCTAssertNil(window.dragEvent)
+
+        let control = NSControl(frame: NSRect(x: 80, y: 360, width: 100, height: 40))
+        window.contentView?.addSubview(control)
+        window.sendEvent(try mouse(.leftMouseDown, x: 100, y: 390))
+        window.sendEvent(try mouse(.leftMouseDragged, x: 120, y: 390))
+        XCTAssertNil(window.dragEvent, "A control near the top must receive its drag instead of moving the window")
     }
 
     @MainActor

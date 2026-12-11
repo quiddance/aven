@@ -1,12 +1,23 @@
 import AvenCore
 
 private enum DesktopBrowserPreference: Int32 {
-    case showFullURL, quickViewShiftClick
+    case showFullURL = 0, quickViewShiftClick = 1, restoreSession = 2, warnBeforeQuitting = 3, automaticAppUpdates = 4,
+        transparentWebContent = 5, automaticSiteStyleUpdates = 6, blockAds = 7, blockTrackers = 8,
+        quickViewPinnedLinks = 9, externalLinksInGlance = 10
 
     var property: WritableKeyPath<BrowserPreferences, Bool> {
         switch self {
         case .showFullURL: \.showFullURL
         case .quickViewShiftClick: \.quickViewShiftClick
+        case .restoreSession: \.restoreSession
+        case .warnBeforeQuitting: \.warnBeforeQuitting
+        case .automaticAppUpdates: \.automaticAppUpdates
+        case .transparentWebContent: \.transparentWebContent
+        case .automaticSiteStyleUpdates: \.automaticSiteStyleUpdates
+        case .blockAds: \.contentBlocking.blockAds
+        case .blockTrackers: \.contentBlocking.blockTrackers
+        case .quickViewPinnedLinks: \.quickViewPinnedLinks
+        case .externalLinksInGlance: \.externalLinksInGlance
         }
     }
 }
@@ -35,6 +46,20 @@ public func setDesktopBrowserPreference(
                 var options = workspace.preferences ?? BrowserPreferences()
                 let enabled = value == 1
                 guard options[keyPath: preference.property] != enabled else { return }
+                if preference == .restoreSession || preference == .transparentWebContent
+                    || preference == .automaticSiteStyleUpdates || preference == .blockAds
+                    || preference == .blockTrackers || preference == .externalLinksInGlance
+                {
+                    guard
+                        workspace.updateBrowserPreferences({ preferences in
+                            preferences[keyPath: preference.property] = enabled
+                            if preference == .externalLinksInGlance { preferences.defaultLinkSpaceID = nil }
+                        }) != nil
+                    else {
+                        throw WorkspaceStatus.invalid
+                    }
+                    return
+                }
                 options[keyPath: preference.property] = enabled
                 workspace.preferences = options
             }

@@ -1,0 +1,27 @@
+<!doctype html>
+<style>
+  body { margin: 0; background: #456; }
+  button { position: fixed; top: 90px; width: 140px; height: 40px; }
+  #enter { left: 20px; } #exit { left: 180px; }
+</style>
+<main id="child">
+  <button id="enter">Fullscreen child</button>
+  <button id="exit">Exit child fullscreen</button>
+</main>
+<script>
+  const report = event => fetch('/fullscreen-event?' + encodeURIComponent(JSON.stringify({
+    origin: location.origin, event, element: document.fullscreenElement?.id || null
+  })));
+  document.addEventListener('click', event => report('click-' + event.target.id));
+  document.addEventListener('fullscreenchange', () => report('change'));
+  document.querySelector('#enter').onclick = async () => {
+    try {
+      await document.querySelector('main').requestFullscreen();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      parent.postMessage({ type: 'fullscreen-ready', width: innerWidth, height: innerHeight },
+        'http://127.0.0.1:' + location.port);
+      report('ready');
+    } catch (error) { report('error-' + error.name); }
+  };
+  document.querySelector('#exit').onclick = () => document.exitFullscreen();
+</script>

@@ -64,7 +64,9 @@ extension Workspace {
         return tab
     }
 
-    mutating func updateDesktopTab(_ tab: UUID, url: URL?, title: String, isPrivate: Bool) throws {
+    mutating func updateDesktopTab(
+        _ tab: UUID, url: URL?, title: String, isPrivate: Bool, favicon: Data? = nil
+    ) throws {
         guard let position = tabLocation(tab) else { throw WorkspaceStatus.invalid }
         let current = spaces[position.space].tabs[position.tab]
         if current.pendingWebNavigation == true {
@@ -76,7 +78,7 @@ extension Workspace {
             throw WorkspaceStatus.unsupported
         }
         let snapshot = PageNavigationSnapshot(
-            url: url, committedURL: url, title: title, favicon: nil, muted: current.muted ?? false,
+            url: url, committedURL: url, title: title, favicon: favicon, muted: current.muted ?? false,
             loading: false, failed: false, history: nil)
         _ = updateNavigation(tab: tab, from: snapshot, isPrivate: isPrivate, restoreSession: false)
     }
@@ -94,4 +96,67 @@ func copyString(_ value: String) -> UnsafeMutablePointer<CChar> {
 @c(aven_core_dispose_string)
 public func disposeString(_ value: UnsafeMutablePointer<CChar>?) {
     value?.deallocate()
+}
+
+// Existing AvenTab storage is shared with macOS (whose image bytes can be TIFF).
+let desktopFaviconByteLimit = 1_048_576
+public typealias DesktopFaviconVisitor =
+    @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>, UnsafePointer<UInt8>?, Int32) -> Void
+
+@c(aven_core_workspace_visit_tab_favicon_in_window)
+public func visitDesktopTabFavicon(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ tab: UnsafePointer<CChar>?,
+    _ context: UnsafeMutableRawPointer?, _ visitor: DesktopFaviconVisitor?
+) -> Int32 {
+    guard let handle, let tab, let id = String(validatingCString: tab).flatMap(UUID.init(uuidString:)),
+        let visitor
+    else { return WorkspaceStatus.invalid.rawValue }
+    let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+    let window = child.flatMap(owner.regularWindow(for:))
+    guard child == nil || window != nil else { return WorkspaceStatus.invalid.rawValue }
+    var status = WorkspaceStatus.invalid
+    owner.visitSnapshot(in: window?.id) { workspace in
+        guard let position = workspace.tabLocation(id), let profile = workspace.profile(forTab: id),
+            workspace.profiles.contains(where: { $0.id == profile })
+        else { return }
+        let stored = workspace.spaces[position.space].tabs[position.tab].faviconData ?? Data()
+        // Unusable saved image bytes must not hide a valid custom text icon.
+        let data = stored.count <= desktopFaviconByteLimit ? stored : Data()
+        (workspace.spaces[position.space].tabs[position.tab].icon ?? "").withCString { icon in
+            data.withUnsafeBytes { bytes in
+                visitor(context, icon, bytes.bindMemory(to: UInt8.self).baseAddress, Int32(data.count))
+            }
+        }
+        status = .ok
+    }
+    return status.rawValue
+}
+
+@c(aven_core_workspace_update_navigation_favicon)
+public func updateDesktopNavigationFavicon(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ tab: UnsafePointer<CChar>?,
+    _ expectedURL: UnsafePointer<CChar>?, _ address: UnsafePointer<CChar>?, _ title: UnsafePointer<CChar>?,
+    _ profile: UnsafePointer<CChar>?, _ bytes: UnsafePointer<UInt8>?, _ count: Int32,
+    _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
+    var status = WorkspaceStatus.invalid.rawValue
+    do {
+        guard let handle, let tab, let id = String(validatingCString: tab).flatMap(UUID.init(uuidString:)),
+            let expectedURL, let expected = String(validatingCString: expectedURL),
+            let address, let address = String(validatingCString: address),
+            let title, let title = String(validatingCString: title),
+            let profile, let profile = String(validatingCString: profile).flatMap(UUID.init(uuidString:)),
+            let bytes, count > 0, Int(count) <= desktopFaviconByteLimit
+        else { throw WorkspaceStatus.invalid }
+        let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+        let window = child.flatMap(owner.regularWindow(for:))
+        guard child == nil || window != nil else { throw WorkspaceStatus.invalid }
+        try owner.updateNavigationFavicon(
+            in: window?.id, tab: id, expectedURL: expected, address: address, title: title, profile: profile,
+            favicon: Data(bytes: bytes, count: Int(count)))
+        outcome(.ok, status: &status, error: error)
+    } catch let failure {
+        outcome(failure as? WorkspaceStatus ?? .ioError, status: &status, error: error)
+    }
+    return status
 }

@@ -13,15 +13,18 @@ package struct SidebarRows {
     package private(set) var pins: [TabStackItem] = []
     package private(set) var regular: [TabStackItem] = []
 
-    package init(space: AvenSpace, manager: Bool) {
-        let standalone = space.standaloneTabs
+    package init(space: AvenSpace, manager: Bool, openTabIDs: Set<UUID> = []) {
         if manager || !space.pinsCollapsed {
-            pins = standalone.filter { $0.pinned && !$0.isEssential && $0.folderID == nil }.map { .tab($0.id) }
-            pins.append(.pinsEnd)
-            for folder in space.folders {
-                pins.append(.folder(folder.id))
-                if !folder.collapsed { pins += standalone.filter { $0.folderID == folder.id }.map { .tab($0.id) } }
+            for item in space.pinnedItems {
+                switch item {
+                case .tab(let id): pins.append(.tab(id))
+                case .folder(let id):
+                    guard let folder = space.folders.first(where: { $0.id == id }) else { continue }
+                    pins.append(.folder(id))
+                    pins += space.sidebarFolderTabs(folder, openTabIDs: openTabIDs).map { .tab($0.id) }
+                }
             }
+            pins.append(.pinsEnd)
         }
         items = pins
         if !manager || space.tabs.contains(where: \.pinned) || !space.folders.isEmpty { items.append(.divider) }
@@ -30,18 +33,22 @@ package struct SidebarRows {
         items += regular
     }
 
-    package static func distance(after tab: UUID?, to item: TabStackItem, in items: [TabStackItem]) -> Int? {
-        guard let tab, let source = items.firstIndex(of: .tab(tab)),
-            let destination = items.firstIndex(of: item), destination > source
-        else { return nil }
-        return destination - source - 1
-    }
 }
 
 extension AvenSpace {
-    public var sidebarTabIDs: [UUID] {
+    public var sidebarTabIDs: [UUID] { sidebarTabIDs(openTabIDs: []) }
+
+    package func sidebarFolderTabs(
+        _ folder: AvenFolder, openTabIDs: Set<UUID>, collapsed: Bool? = nil
+    ) -> [AvenTab] {
+        standaloneTabs.filter {
+            $0.folderID == folder.id && (!(collapsed ?? folder.collapsed) || openTabIDs.contains($0.id))
+        }
+    }
+
+    package func sidebarTabIDs(openTabIDs: Set<UUID>) -> [UUID] {
         let essentials = standaloneTabs.filter(\.isEssential).map(\.id)
-        let rows = SidebarRows(space: self, manager: false).items.compactMap { item -> UUID? in
+        let rows = SidebarRows(space: self, manager: false, openTabIDs: openTabIDs).items.compactMap { item -> UUID? in
             if case .tab(let id) = item { return id }
             return nil
         }
@@ -68,6 +75,16 @@ extension AvenSpace {
     package func dropPlacement(for tab: AvenTab) -> TabPlacement {
         if split(containing: tab.id) != nil { return .tabs }
         return tab.folderID.map(TabPlacement.folder) ?? (tab.pinned ? .pins : .tabs)
+    }
+
+    package func splitDrop(moving: UUID, beside anchor: UUID, at position: Int) -> SidebarSplitDrop? {
+        guard moving != anchor, split(containing: moving) == nil,
+            tabs.contains(where: { $0.id == moving }), tabs.contains(where: { $0.id == anchor })
+        else { return nil }
+        var ids = split(containing: anchor)?.tabIDs ?? [anchor]
+        guard ids.count < SplitLayout.limit, (0...ids.count).contains(position) else { return nil }
+        ids.insert(moving, at: position)
+        return SidebarSplitDrop(anchor: anchor, ids: ids, layout: .automatic(tileCount: ids.count))
     }
 
     package func splitDrop(moving: UUID, beside anchor: UUID, fraction: Double) -> SidebarSplitDrop? {

@@ -97,6 +97,26 @@ private final class DesktopDownloads {
 
     private static func isAbsolutePath(_ path: String) -> Bool {
         #if os(Windows)
+            if path.hasPrefix("\\\\") {
+                guard !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
+                    return false
+                }
+                let components = path.dropFirst(2).split(separator: "\\", omittingEmptySubsequences: false)
+                let invalid = CharacterSet(charactersIn: "<>:\"/|?*")
+                guard components.count >= 3,
+                    components.allSatisfy({
+                        !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasSuffix(".") && !$0.hasSuffix(" ")
+                            && !$0.unicodeScalars.contains(where: { invalid.contains($0) })
+                    })
+                else { return false }
+                return components.dropFirst(2).allSatisfy {
+                    let stem = $0.prefix { $0 != "." }.uppercased()
+                    let numberedDevice =
+                        stem.count == 4 && (stem.hasPrefix("COM") || stem.hasPrefix("LPT"))
+                        && stem.last.map { "123456789\u{00B9}\u{00B2}\u{00B3}".contains($0) } == true
+                    return !["CON", "PRN", "AUX", "NUL"].contains(stem) && !numberedDevice
+                }
+            }
             let prefix = Array(path.utf16.prefix(3))
             guard prefix.count == 3, (65...90).contains(prefix[0]) || (97...122).contains(prefix[0]),
                 prefix[1] == 58, prefix[2] == 47 || prefix[2] == 92

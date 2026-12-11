@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Aven
+Comment=Web Browser
+Icon=aven
+Exec=/usr/bin/systemctl --user start aven-linux-preview.service
+Terminal=false
+Categories=Network;WebBrowser;
+StartupWMClass=Aven
+StartupNotify=false

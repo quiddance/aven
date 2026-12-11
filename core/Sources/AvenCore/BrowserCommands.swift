@@ -69,7 +69,7 @@ extension Workspace {
         case .sidebar: return .toggleSidebar
         case .library: return .library(context.library == nil ? .downloads : nil)
         case .downloads: return .library(context.library == .downloads ? nil : .downloads)
-        case .media: return .library(.media)
+        case .media: return .library(context.library == .media ? nil : .media)
         case .spaces: return .library(.spaces)
         case .archive: return .library(.archived)
         case .history: return .navigate("chrome://history")
@@ -110,19 +110,21 @@ package enum WorkspaceNavigationShortcut {
 }
 
 extension Workspace {
-    package func navigationShortcut(_ command: BrowserCommand, selectedTab: UUID?) -> WorkspaceNavigationShortcut {
+    package func navigationShortcut(
+        _ command: BrowserCommand, selectedTab: UUID?, openTabIDs: Set<UUID> = []
+    ) -> WorkspaceNavigationShortcut {
         guard let current = spaceIndex(selectedSpaceID) else { return .unavailable }
         if let index = BrowserCommand.numberedSpaces.firstIndex(of: command) {
             return spaces.indices.contains(index) ? .space(spaces[index].id, focus: false) : .unavailable
         }
         let space = spaces[current]
         if let index = BrowserCommand.numberedTabs.firstIndex(of: command) {
-            let ids = space.sidebarTabIDs
+            let ids = space.sidebarTabIDs(openTabIDs: openTabIDs)
             return .tab(ids.indices.contains(index) ? ids[index] : nil)
         }
         switch command {
         case .nextTab, .previousTab:
-            let ids = space.sidebarTabIDs
+            let ids = space.sidebarTabIDs(openTabIDs: openTabIDs)
             guard !ids.isEmpty else { return .unavailable }
             let forward = command == .nextTab
             let current =
@@ -130,7 +132,7 @@ extension Workspace {
                 ?? (forward ? -1 : 0)
             return .tab(ids[(current + (forward ? 1 : -1) + ids.count) % ids.count])
         case .lastTab:
-            return .tab(space.sidebarTabIDs.last)
+            return .tab(space.sidebarTabIDs(openTabIDs: openTabIDs).last)
         case .nextSpace, .previousSpace:
             let index = (current + (command == .nextSpace ? 1 : -1) + spaces.count) % spaces.count
             return .space(spaces[index].id, focus: true)

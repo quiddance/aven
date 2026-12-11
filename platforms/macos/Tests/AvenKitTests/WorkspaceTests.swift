@@ -28,14 +28,15 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(migrated.spaces[0].tabs[0].pinnedURL, expected)
         XCTAssertEqual(migrated.archivedTabs?.first?.tab.url.absoluteString, "view-source:" + expected.absoluteString)
         XCTAssertEqual(migrated.glances?.first?.url, expected)
-        try workspace.save(to: export, includeSessionHistory: false)
+        try workspace.export(to: export)
         for file in [path, export] {
             let contents = try String(contentsOf: file, encoding: .utf8)
             XCTAssertFalse(contents.contains("fixture-secret"))
             XCTAssertFalse(contents.contains("fixture-user"))
         }
         XCTAssertEqual(NavigationInput.resolve(url.absoluteString), .page(url))
-        XCTAssertNil(NavigationInput.resolve("fixture-user:fixture-secret@example.test", applicationForURL: { _ in nil }))
+        XCTAssertNil(
+            NavigationInput.resolve("fixture-user:fixture-secret@example.test", applicationForURL: { _ in nil }))
 
         try JSONEncoder().encode(workspace).write(to: path)
         let manager = FileManager.default
@@ -92,7 +93,8 @@ final class WorkspaceTests: XCTestCase {
         for invalid in ["invalid" as Any, -0.1, 1.1, ["unexpected": true]] {
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
             object["backgroundOpacity"] = invalid
-            let restored = try JSONDecoder().decode(Workspace.self, from: JSONSerialization.data(withJSONObject: object))
+            let restored = try JSONDecoder().decode(
+                Workspace.self, from: JSONSerialization.data(withJSONObject: object))
             XCTAssertNil(restored.backgroundOpacity)
             XCTAssertEqual(restored.spaces, workspace.spaces)
             XCTAssertNoThrow(try restored.validate())
@@ -116,28 +118,43 @@ final class WorkspaceTests: XCTestCase {
             ("devtools://devtools/bundled/inspector.html", "devtools://devtools/bundled/inspector.html"),
             ("file:///tmp/aven.html", "file:///tmp/aven.html"),
             ("view-source:https://example.com", "view-source:https://example.com"),
-            ("about:blank", "about:blank")
+            ("about:blank", "about:blank"),
         ]
         for (input, address) in pages {
-            XCTAssertEqual(NavigationInput.resolve(input, applicationForURL: { _ in nil }), .page(URL(string: address)!), input)
+            XCTAssertEqual(
+                NavigationInput.resolve(input, applicationForURL: { _ in nil }), .page(URL(string: address)!), input)
             XCTAssertTrue(NavigationInput.isAllowed(URL(string: address)!))
         }
-        for query in ["hello", "a question & answer", "site:example.com query", "site:example.com", "why foo.bar fails", "user@example.com", "meaning: words", "/", "?search", "#fragment", ":"] {
+        for query in [
+            "hello", "a question & answer", "site:example.com query", "site:example.com", "why foo.bar fails",
+            "user@example.com", "meaning: words", "/", "?search", "#fragment", ":",
+        ] {
             guard case .search(let url) = NavigationInput.resolve(query, applicationForURL: { _ in nil }) else {
                 XCTFail("Expected a search: \(query)"); continue
             }
             XCTAssertEqual(url.host, "duckduckgo.com")
             XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, query)
         }
-        for address in ["javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "view-source:javascript:alert(1)", "chrome://", "http://", ""] {
-            XCTAssertNil(NavigationInput.resolve(address, applicationForURL: { _ in XCTFail("Unsafe or invalid URL reached system handlers"); return URL(fileURLWithPath: "/Applications/Example.app") }), address)
+        for address in [
+            "javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "view-source:javascript:alert(1)",
+            "chrome://", "http://", "",
+        ] {
+            XCTAssertNil(
+                NavigationInput.resolve(
+                    address,
+                    applicationForURL: { _ in
+                        XCTFail("Unsafe or invalid URL reached system handlers");
+                        return URL(fileURLWithPath: "/Applications/Example.app")
+                    }), address)
         }
     }
 
     func testApplicationSchemesUseTheRegisteredHandlerAndNeverBecomeSavedPages() {
         let app = URL(fileURLWithPath: "/Applications/Spotify.app")
         for address in ["spotify://", "spotify:track:123", "mailto:hello@example.com"] {
-            XCTAssertEqual(NavigationInput.resolve(address, applicationForURL: { _ in app }), .application(URL(string: address)!, handler: app))
+            XCTAssertEqual(
+                NavigationInput.resolve(address, applicationForURL: { _ in app }),
+                .application(URL(string: address)!, handler: app))
             XCTAssertFalse(NavigationInput.isAllowed(URL(string: address)!))
         }
         XCTAssertNil(NavigationInput.resolve("not-installed://item", applicationForURL: { _ in nil }))

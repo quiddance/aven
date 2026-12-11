@@ -6,43 +6,48 @@ struct SplitBoard: View {
     @ObservedObject var store: AvenStore
     let acceptsDrop: Bool
     var developerCapture: DeveloperCapture? = nil
+    var cornerRadius: CGFloat = BrowserShape.cornerRadius
     @EnvironmentObject private var drag: TabDragSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var destination = UUID()
     @State private var vacantTile = UUID()
     @State private var hoveredPane: UUID?
+    @State private var headerHeights: [UUID: CGFloat] = [:]
+    @State private var resizing: SplitResizeSession?
 
     var body: some View {
         GeometryReader { geometry in
             let bounds = CGRect(origin: .zero, size: geometry.size)
             let frame = geometry.frame(in: .global)
             let ids = store.visibleTabIDs
-            let layout = store.space.splitLayout
-            let baseFrames = layout?.frames(in: bounds) ?? [bounds]
+            let split = store.space.activeSplit
+            let layout = split?.layout
+            let sizing = resizing?.sizing ?? split?.sizing
+            let baseFrames = layout?.frames(in: bounds, sizing: sizing) ?? [bounds]
             let preview = drag.splitPreview
-            let adding = store.commandBarAddsSplit
+            let adding = store.commandBarAddsSplit && store.canAddSplit
             let order = preview?.ids ?? (adding ? ids + [vacantTile] : ids)
             let planned = preview?.layout ?? (adding ? .automatic(tileCount: order.count) : layout)
-            let frames = planned?.frames(in: bounds) ?? [bounds]
-            let paneControlsBottom = layout == nil ? 0 : SplitTileControls.centerInset + SplitTileControls.size.height / 2
+            let plannedSizing = preview != nil || adding ? preview?.sizing : sizing
+            let frames = planned?.frames(in: bounds, sizing: plannedSizing) ?? [bounds]
+            let paneControlsBottom =
+                layout == nil ? 0 : SplitTileControls.centerInset + SplitTileControls.size.height / 2
             let splitAnimation = reduceMotion ? nil : Animation.easeOut(duration: 0.16)
             ZStack(alignment: .topLeading) {
-                ForEach(order, id: \.self) { id in
-                    if let index = order.firstIndex(of: id) {
-                        let slot = frames[index]
-                        Group {
-                            if id == vacantTile {
-                                placeholder("Add a Tab")
-                            } else if id == drag.tabID && (preview != nil || drag.isSplitSource) {
-                                placeholder(dropTitle(layout: planned, index: index), dropping: true)
-                            } else {
-                                page(id, width: slot.width, readerInset: paneControlsBottom)
-                            }
+                if order.count == 1, let id = order.first {
+                    tile(id, layout: planned, index: 0, width: bounds.width, readerInset: paneControlsBottom)
+                        .frame(width: bounds.width, height: bounds.height)
+                        .animation(nil, value: id)
+                } else {
+                    ForEach(order, id: \.self) { id in
+                        if let index = order.firstIndex(of: id) {
+                            let slot = frames[index]
+                            tile(id, layout: planned, index: index, width: slot.width, readerInset: paneControlsBottom)
+                                .frame(width: slot.width, height: slot.height)
+                                .position(x: slot.midX, y: slot.midY)
+                                .animation(splitAnimation, value: order)
+                                .animation(splitAnimation, value: planned)
                         }
-                        .frame(width: slot.width, height: slot.height)
-                        .position(x: slot.midX, y: slot.midY)
-                        .animation(splitAnimation, value: order)
-                        .animation(splitAnimation, value: planned)
                     }
                 }
                 if let layout {
@@ -57,7 +62,10 @@ struct SplitBoard: View {
                                 && acceptsDrop
                             SplitTileControls(id: id, frame: absolute, layout: layout, store: store, visible: visible)
                                 .frame(width: SplitTileControls.size.width, height: SplitTileControls.size.height)
-                                .position(x: slot.midX, y: slot.minY + SplitTileControls.centerInset)
+                                .position(
+                                    x: slot.midX,
+                                    y: slot.minY + (headerHeights[id] ?? 0) + SplitTileControls.centerInset
+                                )
                                 .zIndex(1)
                                 .opacity(visible ? 1 : 0)
                                 .accessibilityHidden(!visible)
@@ -65,60 +73,153 @@ struct SplitBoard: View {
                         }
                     }
                 }
+                if let split, preview == nil, !adding, acceptsDrop, drag.tabID == nil,
+                    !store.commandBarPresented, store.browsingContentVisible
+                {
+                    ForEach(split.layout.dividers(in: bounds, sizing: sizing)) { divider in
+                        SplitResizeHandle(
+                            split: split, divider: divider,
+                            value: (sizing ?? .defaults(for: split.layout))[keyPath: divider.fraction],
+                            changed: { resize(split, divider: divider, translation: $0) },
+                            finished: { finishResize(divider.id, cancelled: $0) },
+                            adjusted: { delta in
+                                resize(split, divider: divider, translation: delta)
+                                finishResize(divider.id, cancelled: false, restoreFocus: false)
+                            }
+                        )
+                        .frame(width: divider.frame.width, height: divider.frame.height)
+                        .position(x: divider.frame.midX, y: divider.frame.midY)
+                        .zIndex(2)
+                    }
+                }
             }
             .frame(width: bounds.width, height: bounds.height)
+            .onPreferenceChange(DeveloperHeaderHeightKey.self) { headerHeights = $0 }
             .onAppear { register(frame) }
             .onChange(of: frame) { _, frame in register(frame) }
             .onChange(of: acceptsDrop) { register(frame) }
+            .onChange(of: acceptsDrop) { if !acceptsDrop { resizing = nil } }
+            .onChange(of: split?.id) { resizing = nil }
+            .onChange(of: split?.tabIDs) { resizing = nil }
+            .onChange(of: geometry.size) { resizing = nil }
             .onChange(of: store.space.id) { register(frame) }
             .onChange(of: layout == nil) { _, singlePane in
                 if singlePane { hoveredPane = nil }
             }
+            .onChange(of: layout) { resizing = nil }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                resizing = nil
+            }
         }
         .onDisappear {
+            resizing = nil
             drag.remove(destination)
         }
     }
 
+    private func resize(_ split: AvenSplit, divider: SplitDivider, translation: CGFloat) {
+        guard store.space.activeSplit == split else { resizing = nil; return }
+        var session = resizing ?? SplitResizeSession(split: split, divider: divider)
+        guard session.divider.id == divider.id else { return }
+        let snapped = session.update(translation: translation)
+        resizing = session
+        if snapped { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .drawCompleted) }
+    }
+
+    private func finishResize(_ divider: SplitDivider.ID, cancelled: Bool, restoreFocus: Bool = true) {
+        guard let session = resizing, session.divider.id == divider else { return }
+        if !cancelled, store.space.activeSplit == session.split {
+            store.resizeSplit(session.split.id, sizing: session.sizing)
+        }
+        resizing = nil
+        if restoreFocus
+            || (session.split.layout == .grid && divider == .primary
+                && session.sizing.normalized(for: .grid) == nil)
+        {
+            store.selectedPage?.focus()
+        }
+    }
+
+    @ViewBuilder private func tile(
+        _ id: UUID, layout: SplitLayout?, index: Int, width: CGFloat, readerInset: CGFloat
+    ) -> some View {
+        if id == vacantTile {
+            placeholder("Add a Tab")
+        } else if id == drag.tabID && (drag.splitPreview != nil || drag.isSplitSource) {
+            placeholder(dropTitle(layout: layout, index: index), dropping: true)
+        } else {
+            page(id, width: width, readerInset: readerInset)
+        }
+    }
+
     private func page(_ id: UUID, width: CGFloat, readerInset: CGFloat) -> some View {
-        ZStack(alignment: .top) {
-            if let article = store.readerArticle, article.tabID == id {
-                let sourceInset = readerInset == 0 && store.sidebarPosition == .right
-                    ? max(0, WindowControlsPanel<EmptyView>.compactWidth - ReaderView.columnInset(in: width)) : 0
-                ReaderView(article: article, topInset: readerInset, sourceInset: sourceInset) { store.closeReader() }
+        BrowserPane(cornerRadius: cornerRadius) {
+            if let developerCapture, store.developerMode(for: id) {
+                DeveloperToolbar(store: store, tabID: id, capture: developerCapture)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(
+                                key: DeveloperHeaderHeightKey.self, value: [id: geometry.size.height])
+                        }
+                    }
+            }
+        } content: {
+            let page = store.pageForDisplay(id)
+            ZStack(alignment: .top) {
+                if let article = store.readerArticle, article.tabID == id {
+                    let sourceInset =
+                        readerInset == 0 && store.sidebarPosition == .right
+                        ? max(0, WindowControlsPanel<EmptyView>.compactWidth - ReaderView.columnInset(in: width)) : 0
+                    ReaderView(article: article, topInset: readerInset, sourceInset: sourceInset) {
+                        store.closeReader()
+                    }
                     .id(article.sourceURL)
-            } else if let page = store.pageForDisplay(id) {
-                let selecting =
-                    developerCapture != nil && store.selectingScreenshotRegion && store.selectedTab?.id == id
-                PageHost(
-                    page: page, focused: store.space.selectedTabID == id && !store.commandBarPresented && !selecting,
-                    acceptsInput: !selecting
-                )
-                .id(page.identifier)
-                if let failure = page.failure { Text(failure).padding(20).background(.regularMaterial) }
-                if let developerCapture, selecting {
-                    RegionCaptureOverlay(page: page) { bounds in
-                        guard store.selectingScreenshotRegion else { return }
-                        developerCapture.capture(page: page, bounds: bounds, store: store)
-                    } cancel: {
-                        store.selectingScreenshotRegion = false
-                        page.focus()
+                } else {
+                    let selecting =
+                        developerCapture != nil && store.selectingScreenshotRegion && store.selectedTab?.id == id
+                    PageHost(
+                        page: page,
+                        retainedPages: store.space.activeSplit == nil ? store.pagesForTabSwitching : [],
+                        focused: store.space.selectedTabID == id && !store.commandBarPresented && !selecting,
+                        acceptsInput: !selecting, rounded: false
+                    )
+                    if let failure = page?.failureNotice { Text(failure).padding(20).background(.regularMaterial) }
+                    if let developerCapture, let page, selecting {
+                        RegionCaptureOverlay(page: page) { bounds in
+                            guard store.selectingScreenshotRegion else { return }
+                            developerCapture.capture(page: page, bounds: bounds, store: store)
+                        } cancel: {
+                            store.selectingScreenshotRegion = false
+                            page.focus()
+                        }
+                    }
+                    if let developerCapture, let page, store.developerMode(for: id), store.selectedTab?.id == id {
+                        RegionCaptureMenu(page: page, tabID: id, store: store, capture: developerCapture)
+                    }
+                    if page == nil, store.pages[id] != nil {
+                        Text("This tab is showing in another window.")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                if let developerCapture, store.developerMode, store.selectedTab?.id == id {
-                    RegionCaptureMenu(page: page, store: store, capture: developerCapture)
-                }
-            } else if store.pages[id] != nil {
-                Text("This tab is showing in another window.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .overlay(alignment: .topTrailing) {
+                PageStatusControls(
+                    loading: store.readerArticle?.tabID != id && page?.failure == nil
+                        && (page?.loading ?? (store.pages[id] == nil)),
+                    progress: page?.loadingProgress ?? 0
+                ) {
+                    if store.spaceVPN.available, store.space.selectedTabID == id,
+                        !store.commandBarPresented, !store.selectingScreenshotRegion
+                    {
+                        VPNButton(store: store, vpn: store.spaceVPN)
+                    }
+                }.padding(.top, width < 300 ? readerInset : 0)
             }
         }
         .overlay {
             if store.space.activeSplit != nil, store.space.selectedTabID == id {
-                let outline = RoundedRectangle(cornerRadius: BrowserShape.cornerRadius)
+                let outline = RoundedRectangle(cornerRadius: cornerRadius)
                 outline.strokeBorder(.black.opacity(0.7), lineWidth: 4)
                     .overlay { outline.inset(by: 1).strokeBorder(.tint, lineWidth: 2) }
                     .allowsHitTesting(false)
@@ -143,7 +244,7 @@ struct SplitBoard: View {
                     style.opacity(dropping ? 0.55 : 0.3), style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
             }
             .overlay {
-                Label(title, systemImage: "rectangle.dashed").font(.system(size: 13, weight: .medium))
+                Label(title, avenSymbol: "rectangle.dashed").font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
             }
             .allowsHitTesting(false)
@@ -158,11 +259,19 @@ struct SplitBoard: View {
                 drag?.isSplitSource == true || store.space.split(containing: id) == nil
             else { return nil }
             return SplitGeometry.preview(
-                moving: id, at: point, in: frame, ids: store.visibleTabIDs, layout: store.space.splitLayout)
+                moving: id, at: point, in: frame, ids: store.visibleTabIDs, layout: store.space.splitLayout,
+                sizing: store.space.activeSplit?.sizing)
         }
         drag.register(destination, frame: frame, priority: -1, accepts: { plan($0, $1) != nil }, split: plan) {
             _, _ in
         }
+    }
+}
+
+struct DeveloperHeaderHeightKey: PreferenceKey {
+    static let defaultValue: [UUID: CGFloat] = [:]
+    static func reduce(value: inout [UUID: CGFloat], nextValue: () -> [UUID: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
     }
 }
 
@@ -356,9 +465,7 @@ struct SplitTileControls: NSViewRepresentable {
         private var hover: NSTrackingArea?
 
         func configure(symbol: String, title: String) {
-            let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
-            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(configuration)
+            image = AvenIcon.image(symbol, size: 10, bold: true)
             imagePosition = .imageOnly
             isBordered = false
             contentTintColor = .white.withAlphaComponent(0.85)

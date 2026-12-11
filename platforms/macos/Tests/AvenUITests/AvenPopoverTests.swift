@@ -63,6 +63,80 @@ final class AvenPopoverTests: XCTestCase {
         @Published var isPresented = true
     }
 
+    @MainActor
+    func testSharedPresentationMovesAndUpdatesWithoutRemounting() async throws {
+        let bounds = CGRect(x: 0, y: 0, width: 600, height: 480)
+        let window = AvenPopoverWindow(contentRect: bounds, styleMask: .titled, backing: .buffered, defer: false)
+        defer { window.orderOut(nil); window.contentView = nil }
+        let presentation = SharedPresentation()
+        let host = NSHostingView(rootView: SharedAnchors(presentation: presentation).frame(width: 600, height: 480))
+        window.contentView = host
+        window.layoutIfNeeded()
+        for _ in 0..<20 where window.popoverRegion?.bounds.isEmpty != false {
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+        }
+        let region = try XCTUnwrap(window.popoverRegion)
+        let content = try XCTUnwrap(presentation.content)
+        let firstFrame = region.convert(region.bounds, to: host)
+        XCTAssertEqual(content.identifier?.rawValue, "folder-0")
+
+        presentation.selected = 1
+        for _ in 0..<20 where content.identifier?.rawValue != "folder-1" {
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+        }
+        let secondFrame = region.convert(region.bounds, to: host)
+        XCTAssertTrue(window.popoverRegion === region)
+        XCTAssertTrue(presentation.content === content)
+        XCTAssertEqual(presentation.mounts, 1)
+        XCTAssertEqual(content.identifier?.rawValue, "folder-1")
+        XCTAssertEqual(abs(secondFrame.midY - firstFrame.midY), 128, accuracy: 1)
+        XCTAssertEqual(secondFrame.size, firstFrame.size)
+    }
+
+    private final class SharedPresentation: ObservableObject {
+        let id = UUID()
+        @Published var selected = 0
+        var content: NSView?
+        var mounts = 0
+    }
+
+    private struct SharedAnchors: View {
+        @ObservedObject var presentation: SharedPresentation
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(0..<2) { index in
+                    Color.clear.frame(height: 100)
+                    Color.clear.frame(width: 40, height: 28)
+                        .avenPopover(
+                            isPresented: Binding(get: { presentation.selected == index }, set: { _ in }),
+                            edge: .trailing, hover: true, presentationID: presentation.id
+                        ) {
+                            ContentProbe(presentation: presentation, value: index).frame(width: 180, height: 120)
+                        }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .avenPopoverHost()
+        }
+    }
+
+    private struct ContentProbe: NSViewRepresentable {
+        let presentation: SharedPresentation
+        let value: Int
+
+        func makeNSView(context: Context) -> NSView {
+            let view = NSView()
+            presentation.content = view
+            presentation.mounts += 1
+            return view
+        }
+
+        func updateNSView(_ view: NSView, context: Context) { view.identifier = .init("folder-\(value)") }
+    }
+
     private struct NestedPopover: View {
         @ObservedObject var presentation: Presentation
 

@@ -139,6 +139,7 @@ def exercise(driver, atspi, nodes, seed, report, *, narrow):
         first_row = geometry[:4]
         if (
             len({row[1] for row in first_row}) != 1
+            or max(row[2] for row in first_row) - min(row[2] for row in first_row) > 1
             or any(row[3] != 52 or row[2] <= 0 for row in geometry)
             or any(left[0] + left[2] + 8 != right[0] for left, right in zip(first_row, first_row[1:], strict=False))
             or geometry[4][:2] != [first_row[0][0], first_row[0][1] + 60]
@@ -253,12 +254,20 @@ def exercise(driver, atspi, nodes, seed, report, *, narrow):
         driver.select_space(4, legacy["id"])
         driver.present(LEGACY_ESSENTIALS[0], "document web")
         sidebar = driver.present("Sidebar")
-        footer = driver.present("Switch Space", "combo box")
+        footer = driver.present("Spaces")
 
         def in_viewport(node):
             _, y, width, height = bounds(node)
             return width > 0 and height > 0 and bounds(sidebar)[1] <= y < y + height <= bounds(footer)[1]
 
+        grid = [bounds(tile(title)) for title in LEGACY_ESSENTIALS[:12]]
+        overflow = bounds(tile(LEGACY_ESSENTIALS[12]))
+        expected_overflow = [grid[0][0], grid[0][1] + 180, grid[3][0] + grid[3][2] - grid[0][0]]
+        if overflow[:3] != expected_overflow or any(
+            row != [grid[index % 4][0], grid[0][1] + 60 * (index // 4), grid[index % 4][2], 52]
+            for index, row in enumerate(grid)
+        ):
+            raise RuntimeError(f"Expected three rows of four tiles followed by full-width overflow: {grid}, {overflow}")
         last = tile(LEGACY_ESSENTIALS[-1])
         observations["legacy_before_scroll"] = {
             "last_tile_bounds": bounds(last),

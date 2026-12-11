@@ -14,7 +14,7 @@ package struct EssentialsLayout: Equatable {
     package var rows: Int { max(1, (ids.count + columns - 1) / columns) }
     package var tileWidth: CGFloat { max(0, (width - Self.spacing * CGFloat(columns - 1)) / CGFloat(columns)) }
     package var height: CGFloat {
-        ids.isEmpty ? 48 : CGFloat(rows) * Self.tileHeight + CGFloat(rows - 1) * Self.spacing
+        CGFloat(rows) * Self.tileHeight + CGFloat(rows - 1) * Self.spacing
     }
 
     package func position(_ index: Int) -> CGPoint {
@@ -23,16 +23,20 @@ package struct EssentialsLayout: Equatable {
             y: CGFloat(index / columns) * (Self.tileHeight + Self.spacing))
     }
     package func preview(_ id: UUID, at point: CGPoint) -> Self? {
-        var result = ids.filter { $0 != id }
-        guard result.count < AvenSpace.essentialsLimit else { return nil }
+        preview([id], at: point)
+    }
+    package func preview(_ moving: [UUID], at point: CGPoint) -> Self? {
+        guard !moving.isEmpty, Set(moving).count == moving.count else { return nil }
+        var result = ids.filter { !moving.contains($0) }
+        guard result.count + moving.count <= AvenSpace.essentialsLimit else { return nil }
         // New Essentials fill the next slot; existing ones can be reordered under the pointer.
         var index = result.count
-        if ids.contains(id) {
+        if moving.allSatisfy(ids.contains) {
             let column = min(columns - 1, max(0, Int(floor(point.x / max(1, tileWidth + Self.spacing)))))
             let row = max(0, Int(floor(point.y / (Self.tileHeight + Self.spacing))))
             index = min(result.count, row * columns + column)
         }
-        result.insert(id, at: index)
+        result.insert(contentsOf: moving, at: index)
         return Self(ids: result, width: width)
     }
     package func next(after id: UUID) -> UUID? {

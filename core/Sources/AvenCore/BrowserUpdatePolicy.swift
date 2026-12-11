@@ -65,7 +65,7 @@ private struct UpdaterFailure: Codable {
 
 package struct StagedBrowserRelease {
     package let notes: BrowserReleaseNotes
-    let expiresAt: Date?
+    package let expiresAt: Date?
 
     package func isAvailable(approvalPending: Bool, helperRunning: Bool, now: Date) -> Bool {
         approvalPending && helperRunning && (expiresAt.map { $0 > now } ?? true)

@@ -4,11 +4,15 @@ import SwiftUI
 
 struct SidebarMediaControls: View {
     @ObservedObject var store: AvenStore
+    @State private var hoveredTab: UUID?
 
     var body: some View {
         VStack(spacing: 4) {
             ForEach(store.mediaTabs) { tab in
-                TabMediaControls(tab: tab, store: store)
+                TabMediaControls(tab: tab, store: store, hovered: hoveredTab == tab.id)
+                    .onHover { inside in
+                        if inside { hoveredTab = tab.id } else if hoveredTab == tab.id { hoveredTab = nil }
+                    }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -17,71 +21,117 @@ struct SidebarMediaControls: View {
     }
 }
 
-private struct TabMediaControls: View {
+struct TabMediaControls: View {
     let tab: AvenTab
     @ObservedObject var store: AvenStore
+    let hovered: Bool
+    @FocusState private var focusedControl: Control?
+    @State private var accessibilityExpanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private enum Control: Hashable {
+        case title, pictureInPicture, dismiss, source, previous, playback, next, mute
+    }
     private var media: TabMediaPresentation { store.mediaPresentation(for: tab) }
-    private var muted: Bool { media.muted }
+    private var expanded: Bool { hovered || focusedControl != nil || accessibilityExpanded }
+    private var page: AVPage? { store.pages[tab.id] }
+    private var canFloat: Bool { store.canFloatMedia(tab.id) }
+    private var pipTitle: String { page?.pictureInPicture == true ? "Exit Picture in Picture" : "Picture in Picture" }
 
     var body: some View {
-        HStack(spacing: 4) {
-            Button {
-                store.selectTab(tab.id)
-            } label: {
-                HStack(spacing: 8) {
-                    TabFavicon(tab: tab, store: store)
-                    Text(tab.displayTitle)
-                        .font(.system(size: 12, weight: .medium))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(spacing: 4) {
+            if expanded {
+                HStack(spacing: 2) {
+                    Button {
+                        store.selectTab(tab.id)
+                    } label: {
+                        Text(tab.displayTitle)
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1).truncationMode(.tail)
+                            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(AvenButtonStyle(layout: .row))
+                    .focused($focusedControl, equals: .title)
+                    .help(tab.displayTitle)
+                    .accessibilityLabel("Switch to \(tab.displayTitle)")
+                    Button {
+                        store.toggleMediaPictureInPicture(tab.id)
+                    } label: {
+                        Image(avenSymbol: page?.pictureInPicture == true ? "pip.exit" : "pip.enter")
+                    }
+                    .buttonStyle(AvenButtonStyle(layout: .icon(28)))
+                    .focused($focusedControl, equals: .pictureInPicture)
+                    .disabled(!canFloat).opacity(canFloat ? 1 : 0.35)
+                    .help(canFloat ? pipTitle : "Picture in Picture is unavailable for this media")
+                    .accessibilityLabel(pipTitle)
+                    Button {
+                        store.dismissMediaControls(tab.id)
+                    } label: {
+                        Image(avenSymbol: "xmark")
+                    }
+                    .buttonStyle(AvenButtonStyle(layout: .icon(28)))
+                    .focused($focusedControl, equals: .dismiss)
+                    .help(
+                        media.playing && media.allows(.togglePlayback)
+                            ? "Pause and dismiss controls" : "Dismiss controls"
+                    )
+                    .accessibilityLabel("Dismiss media controls for \(tab.displayTitle)")
                 }
-                .frame(maxWidth: .infinity, minHeight: 28)
-                .contentShape(Rectangle())
+                .transition(.opacity)
             }
-            .buttonStyle(AvenButtonStyle(layout: .row))
-            .help("Switch to \(tab.displayTitle)")
-            .accessibilityLabel("Switch to \(tab.displayTitle)")
-
             HStack(spacing: 0) {
-                if media.audio {
-                    control(
-                        symbol: "backward.end.fill", label: "Previous Track",
-                        action: .previous)
-                    control(
-                        symbol: media.playing ? "pause.fill" : "play.fill",
-                        label: media.playing ? "Pause" : "Play",
-                        action: .togglePlayback)
-                    control(
-                        symbol: "forward.end.fill", label: "Next Track",
-                        action: .next)
+                Button {
+                    store.selectTab(tab.id)
+                } label: {
+                    TabFavicon(tab: tab, store: store)
                 }
+                .buttonStyle(AvenButtonStyle(layout: .icon(28)))
+                .focused($focusedControl, equals: .source)
+                .help("Switch to \(tab.displayTitle)")
+                .accessibilityLabel("Switch to \(tab.displayTitle)")
+                Spacer(minLength: 0)
+                control(symbol: "backward.end.fill", label: "Previous Track", action: .previous, focus: .previous)
+                Spacer(minLength: 0)
+                control(
+                    symbol: media.playing ? "pause.fill" : "play.fill",
+                    label: media.playing ? "Pause" : "Play", action: .togglePlayback, focus: .playback)
+                Spacer(minLength: 0)
+                control(symbol: "forward.end.fill", label: "Next Track", action: .next, focus: .next)
+                Spacer(minLength: 0)
                 Button {
                     store.toggleMute(tab.id)
                 } label: {
-                    Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    Image(avenSymbol: media.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 }
-                .buttonStyle(AvenButtonStyle(layout: .icon(26)))
-                .help(muted ? "Unmute Tab" : "Mute Tab")
-                .accessibilityLabel(muted ? "Unmute Tab" : "Mute Tab")
+                .buttonStyle(AvenButtonStyle(layout: .icon(28)))
+                .focused($focusedControl, equals: .mute)
+                .help(media.muted ? "Unmute Tab" : "Mute Tab")
+                .accessibilityLabel(media.muted ? "Unmute Tab" : "Mute Tab")
             }
-            .font(.system(size: 11, weight: .medium))
         }
+        .font(.system(size: 12, weight: .medium))
         .padding(8)
         .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: expanded)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Media: \(tab.displayTitle)")
+        .accessibilityAction(named: Text(accessibilityExpanded ? "Hide Media Details" : "Show Media Details")) {
+            accessibilityExpanded.toggle()
+        }
     }
 
-    private func control(symbol: String, label: String, action: TabMediaCommand) -> some View {
+    private func control(symbol: String, label: String, action: TabMediaCommand, focus: Control) -> some View {
         let enabled = media.allows(action)
         return Button {
             store.performMediaCommand(action, tabID: tab.id)
         } label: {
-            Image(systemName: symbol)
+            Image(avenSymbol: symbol)
         }
-        .buttonStyle(AvenButtonStyle(layout: .icon(26)))
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
+        .buttonStyle(AvenButtonStyle(layout: .icon(28)))
+        .focused($focusedControl, equals: focus)
+        .disabled(!enabled).opacity(enabled ? 1 : 0.35)
         .help(label)
         .accessibilityLabel(label)
     }

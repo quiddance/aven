@@ -16,6 +16,8 @@
 #include "aven_desktop/desktop.h"
 #include "aven_desktop/space_backdrop.h"
 #include "aven_desktop/space_icon_paths.h"
+#include "aven_desktop/aven_vector_icons.h"
+#include "ui/gfx/paint_vector_icon.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/i18n/break_iterator.h"
@@ -169,26 +171,8 @@ class SwatchImage final : public gfx::CanvasImageSource {
 };
 
 inline void IconImage::Draw(gfx::Canvas* canvas) {
-  const float scale = size_.width() / 16.0f;
-  const auto point = [scale](linux_ui::IconPoint p) {
-    return gfx::PointF(p.x * scale, p.y * scale);
-  };
-  cc::PaintFlags paint;
-  paint.setColor(color_);
-  paint.setAntiAlias(true);
-  paint.setStrokeWidth(1.5f * scale);
-  paint.setStrokeCap(cc::PaintFlags::kRound_Cap);
-  for (size_t index = 1; index < icon_->path.size(); ++index) {
-    const auto previous = icon_->path[index - 1];
-    const auto next = icon_->path[index];
-    if (previous.x < 0 || next.x < 0)
-      continue;
-    if (previous.x == next.x && previous.y == next.y) {
-      canvas->DrawCircle(point(next), 0.75f * scale, paint);
-    } else {
-      canvas->DrawLine(point(previous), point(next), paint);
-    }
-  }
+  gfx::PaintVectorIcon(canvas, icons::Vector(icon_->symbol), size_.width(),
+                       color_);
 }
 
 inline void SwatchImage::Draw(gfx::Canvas* canvas) {
@@ -217,6 +201,11 @@ class SpaceEditor final : public views::View,
   void FocusName() {
     name_->RequestFocus();
     name_->SelectAll(false);
+  }
+
+  void FocusTheme() {
+    ShowTheme(true);
+    theme_tab_->RequestFocus();
   }
 
   bool IsComposingText() const {
@@ -281,15 +270,19 @@ class SpaceEditor final : public views::View,
   static views::MdTextButton* Choice(views::View* row,
                                      std::u16string_view text,
                                      std::u16string_view name,
-                                     base::RepeatingClosure action) {
+                                     base::RepeatingClosure action,
+                                     bool square) {
     auto* button = Button(row, text, std::move(action));
     button->SetMinSize(gfx::Size());
     button->SetCustomPadding(gfx::Insets());
-    button->SetPreferredSize(gfx::Size(32, kChoiceHeight));
+    button->SetPreferredSize(
+        gfx::Size(square ? kChoiceHeight : 32, kChoiceHeight));
     button->SetTooltipText(std::u16string(name));
     button->GetViewAccessibility().SetName(std::u16string(name));
-    static_cast<views::BoxLayout*>(row->GetLayoutManager())
-        ->SetFlexForView(button, 1);
+    if (!square) {
+      static_cast<views::BoxLayout*>(row->GetLayoutManager())
+          ->SetFlexForView(button, 1);
+    }
     return button;
   }
 
@@ -305,6 +298,9 @@ class SpaceEditor final : public views::View,
 
   void BuildIdentity() {
     auto* identity = Row(identity_);
+    identity->SetBorder(views::CreateEmptyBorder(12));
+    identity->SetBackground(
+        views::CreateRoundedRectBackground(ui::kColorSysSurfaceContainer, 12));
     icon_preview_ = Button(identity, {}, {});
     icon_preview_->SetFocusBehavior(views::View::FocusBehavior::NEVER);
     icon_preview_->SetCanProcessEventsWithinSubtree(false);
@@ -314,21 +310,40 @@ class SpaceEditor final : public views::View,
     auto* name_box = Column(identity);
     Label(name_box, u"Name");
     name_ = Field(name_box, u"Space name", draft_->name);
+    name_->SetPreferredSize(gfx::Size(180, 30));
+    name_->SetFontList(
+        name_->GetFontList().DeriveWithWeight(gfx::Font::Weight::SEMIBOLD));
     static_cast<views::BoxLayout*>(identity->GetLayoutManager())
         ->SetFlexForView(name_box, 1);
 
-    Label(identity_, u"Icon");
+    auto* icons = Column(identity_);
+    icons->SetBorder(views::CreateEmptyBorder(12));
+    icons->SetBackground(
+        views::CreateRoundedRectBackground(ui::kColorSysSurfaceContainer, 12));
+    Label(icons, u"Icon");
+    auto* picker = icons->AddChildView(std::make_unique<views::ScrollView>());
+    picker->SetBackgroundColor(std::nullopt);
+    picker->SetHorizontalScrollBarMode(
+        views::ScrollView::ScrollBarMode::kDisabled);
+    picker->ClipHeightTo(194, 194);
+    picker->GetViewAccessibility().SetName(u"Space icons");
+    auto* grid = picker->SetContents(std::make_unique<views::View>());
+    grid->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        Orientation::kVertical, gfx::Insets(), 6));
     views::View* row = nullptr;
     for (size_t i = 0; i < icon_buttons_.size(); ++i) {
       if (i % 6 == 0)
-        row = Row(identity_);
+        row = Row(grid);
       const auto& icon = linux_ui::kSpaceIcons[i];
       icon_buttons_[i] = Choice(row, {}, base::ASCIIToUTF16(icon.name),
                                 base::BindRepeating(&SpaceEditor::SetIconPreset,
-                                                    base::Unretained(this), i));
+                                                    base::Unretained(this), i),
+                                /*square=*/true);
+      static_cast<views::BoxLayout*>(row->GetLayoutManager())
+          ->SetFlexForView(icon_buttons_[i], 1);
     }
     symbol_ =
-        Field(identity_, u"Space symbol",
+        Field(icons, u"Space symbol",
               space_editor::SingleCharacter(draft_->symbol) ? draft_->symbol
                                                             : std::u16string());
     symbol_->SetPlaceholderText(u"Custom emoji");
@@ -344,18 +359,15 @@ class SpaceEditor final : public views::View,
       appearance_buttons_[i] =
           Choice(appearances, labels[i], i ? labels[i] : u"Automatic",
                  base::BindRepeating(&SpaceEditor::SetAppearance,
-                                     base::Unretained(this), modes[i]));
+                                     base::Unretained(this), modes[i]),
+                 /*square=*/false);
     }
-    auto* gradient_controls = Row(theme_);
-    gradient_mode_ = Button(gradient_controls, u"Gradient",
-                            base::BindRepeating(&SpaceEditor::SetLastGradient,
-                                                base::Unretained(this)));
-    remove_color_ = Choice(gradient_controls, u"−", u"Remove Color",
-                           base::BindRepeating(&SpaceEditor::ChangeColorCount,
-                                               base::Unretained(this), -1));
-    add_color_ = Choice(gradient_controls, u"+", u"Add Color",
-                        base::BindRepeating(&SpaceEditor::ChangeColorCount,
-                                            base::Unretained(this), 1));
+    theme_preview_ = Button(theme_, {}, {});
+    theme_preview_->SetPreferredSize(gfx::Size(300, 58));
+    theme_preview_->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+    theme_preview_->SetCanProcessEventsWithinSubtree(false);
+    theme_preview_->GetViewAccessibility().SetRole(ax::mojom::Role::kImage);
+    theme_preview_->GetViewAccessibility().SetName(u"Space theme preview");
 
     Label(theme_, u"Solid Colors");
     views::View* row = nullptr;
@@ -365,7 +377,8 @@ class SpaceEditor final : public views::View,
       tint_buttons_[i] =
           Choice(row, i == 0 ? u"◐" : u"", space_editor::kTints[i].name,
                  base::BindRepeating(&SpaceEditor::SetTintPreset,
-                                     base::Unretained(this), i));
+                                     base::Unretained(this), i),
+                 /*square=*/true);
     }
     Label(theme_, u"Gradients");
     auto* gradients = Row(theme_);
@@ -373,8 +386,22 @@ class SpaceEditor final : public views::View,
       gradient_buttons_[i] =
           Choice(gradients, {}, space_editor::kGradients[i].name,
                  base::BindRepeating(&SpaceEditor::SetGradientPreset,
-                                     base::Unretained(this), i));
+                                     base::Unretained(this), i),
+                 /*square=*/true);
     }
+
+    auto* gradient_controls = Row(theme_);
+    gradient_mode_ = Button(gradient_controls, u"Gradient",
+                            base::BindRepeating(&SpaceEditor::SetLastGradient,
+                                                base::Unretained(this)));
+    remove_color_ = Choice(gradient_controls, u"−", u"Remove Color",
+                           base::BindRepeating(&SpaceEditor::ChangeColorCount,
+                                               base::Unretained(this), -1),
+                           /*square=*/true);
+    add_color_ = Choice(gradient_controls, u"+", u"Add Color",
+                        base::BindRepeating(&SpaceEditor::ChangeColorCount,
+                                            base::Unretained(this), 1),
+                        /*square=*/true);
 
     tint_row_ = Column(theme_);
     Label(tint_row_, u"Custom Solid Color");
@@ -461,7 +488,13 @@ class SpaceEditor final : public views::View,
       views::AnimationBuilder().Once().SetDuration(duration).SetOpacity(
           layer, 1.0f, gfx::Tween::EASE_OUT);
     }
+    scroll_->ScrollToPosition(scroll_->vertical_scroll_bar(), 0);
+    if (theme)
+      theme_tab_->RequestFocus();
+    else
+      identity_tab_->RequestFocus();
     UpdateControls();
+    InvalidateLayout();
   }
 
   void SetAppearance(std::optional<bool> dark) {
@@ -610,6 +643,11 @@ class SpaceEditor final : public views::View,
     SelectChoice(identity_tab_, !show_theme);
     const auto& style = draft_->backdrop;
     const auto& gradient = style.gradient;
+    if (const auto* colors = GetColorProvider()) {
+      const auto base = colors->GetColor(ui::kColorSysSurface);
+      SetSwatch(theme_preview_, gfx::Size(288, 48), base, Tint(style.tint),
+                gradient, style.dark.value_or(SkColorGetR(base) < 128));
+    }
     for (size_t i = 0; i < icon_buttons_.size(); ++i) {
       SelectChoice(icon_buttons_[i],
                    draft_->symbol ==
@@ -681,6 +719,7 @@ class SpaceEditor final : public views::View,
   raw_ptr<views::MdTextButton> identity_tab_ = nullptr;
   raw_ptr<views::MdTextButton> theme_tab_ = nullptr;
   raw_ptr<views::MdTextButton> icon_preview_ = nullptr;
+  raw_ptr<views::MdTextButton> theme_preview_ = nullptr;
   raw_ptr<views::MdTextButton> gradient_mode_ = nullptr;
   raw_ptr<views::MdTextButton> remove_color_ = nullptr;
   raw_ptr<views::MdTextButton> add_color_ = nullptr;
@@ -731,10 +770,13 @@ inline SpaceEditor::SpaceEditor(SpaceEditorDraft& draft,
   heading->GetViewAccessibility().SetRole(ax::mojom::Role::kHeading);
   static_cast<views::BoxLayout*>(header->GetLayoutManager())
       ->SetFlexForView(heading, 1);
-  identity_tab_ = Button(header, u"Identity",
+  auto* sections = Row(header);
+  sections->SetBackground(
+      views::CreateRoundedRectBackground(ui::kColorSysSurfaceContainer, 9));
+  identity_tab_ = Button(sections, u"Identity",
                          base::BindRepeating(&SpaceEditor::ShowTheme,
                                              base::Unretained(this), false));
-  theme_tab_ = Button(header, u"Theme",
+  theme_tab_ = Button(sections, u"Theme",
                       base::BindRepeating(&SpaceEditor::ShowTheme,
                                           base::Unretained(this), true));
   for (auto* tab : {identity_tab_.get(), theme_tab_.get()}) {

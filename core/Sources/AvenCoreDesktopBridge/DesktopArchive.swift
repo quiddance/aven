@@ -13,7 +13,7 @@ extension Workspace {
         return .ok
     }
 
-    fileprivate mutating func restoreDesktopArchive(_ id: UUID, in profile: UUID) throws -> UUID {
+    mutating func restoreDesktopArchive(_ id: UUID, in profile: UUID) throws -> UUID {
         guard let record = archivedTabs?.first(where: { $0.id == id }), profiles.contains(where: { $0.id == profile })
         else { throw WorkspaceStatus.invalid }
         let status = archiveRestoreStatus(record)
@@ -99,7 +99,31 @@ public func restoreWorkspaceArchivedTab(
     }
     do {
         let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
-        let tab = try owner.mutate { try $0.restoreDesktopArchive(id, in: profile) }
+        let tab = try owner.restoreArchive(id, profile: profile, from: nil)
+        outcome(.ok, status: status, error: error)
+        return copyString(tab.uuidString)
+    } catch let failure {
+        outcome(failure as? WorkspaceStatus ?? .ioError, status: status, error: error)
+        return nil
+    }
+}
+
+// Optional owner-aware successor; the original primary-only export is unchanged.
+@c(aven_core_workspace_restore_archived_tab_in_window)
+public func restoreWorkspaceArchivedTabInWindow(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ id: UnsafePointer<CChar>?,
+    _ profile: UnsafePointer<CChar>?, _ status: UnsafeMutablePointer<Int32>?,
+    _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let handle, let id, let idText = String(validatingCString: id), let id = UUID(uuidString: idText),
+        let profile, let profileText = String(validatingCString: profile), let profile = UUID(uuidString: profileText)
+    else {
+        outcome(.invalid, status: status, error: error)
+        return nil
+    }
+    do {
+        let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+        let tab = try owner.restoreArchive(id, profile: profile, from: child.map(DesktopRegularWindow.fromHandle))
         outcome(.ok, status: status, error: error)
         return copyString(tab.uuidString)
     } catch let failure {

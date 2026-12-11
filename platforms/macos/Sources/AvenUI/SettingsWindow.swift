@@ -75,6 +75,8 @@ extension SettingsSection {
         case .profiles: "person"
         case .autofill: "key"
         case .links: "rectangle.on.rectangle"
+        case .liveFolders: "bolt.fill"
+        case .essentials: "square.grid.2x2"
         case .shortcuts: "keyboard"
         case .icon: "app"
         case .advanced: "slider.horizontal.3"
@@ -110,7 +112,7 @@ private struct AvenSettings: View {
     @State private var websiteProfilesPresented = false
     @State private var advancedProfile: UUID?
     private var advancedProfileID: UUID {
-        store.workspace.settingsProfile(advancedProfile, fallback: store.space.profileID)
+        store.presentationWorkspace.settingsProfile(advancedProfile, fallback: store.space.profileID)
     }
 
     var body: some View {
@@ -119,6 +121,9 @@ private struct AvenSettings: View {
             Divider()
             VStack(alignment: .leading, spacing: 0) {
                 paneHeader
+                if !store.isProfileAccessible(store.selectedProfileID) {
+                    PrivateProfileSettingsLock(store: store, profileID: store.selectedProfileID)
+                } else {
                 switch navigation.section {
                 case .general:
                     if navigation.showsSiteTransparency {
@@ -130,9 +135,12 @@ private struct AvenSettings: View {
                 case .profiles: ProfileSettings(store: store)
                 case .autofill: AutofillSettings(store: store)
                 case .links: links
+                case .liveFolders: LiveFolderSettings(store: store)
+                case .essentials: DynamicEssentialSettings(store: store)
                 case .shortcuts: ShortcutSettings(store: store)
                 case .icon: IconSettings(store: store)
                 case .advanced: ScrollView { advanced }
+                }
                 }
             }
             .frame(maxWidth: 740, maxHeight: .infinity, alignment: .topLeading)
@@ -144,7 +152,13 @@ private struct AvenSettings: View {
         .buttonStyle(.bordered)
         .sheet(isPresented: $trafficPresented) { TrafficSettings(store: store) }
         .sheet(isPresented: $websiteProfilesPresented) { WebsiteProfileSettings(store: store) }
-        .sheet(item: $navigation.migration) { WorkspaceMigrationView(store: store, mode: $0) }
+        .sheet(item: $navigation.migration) { mode in
+            if mode == .links {
+                OnboardingView(store: store, importOnly: true) { navigation.migration = nil }
+            } else {
+                WorkspaceMigrationView(store: store, mode: mode)
+            }
+        }
         .alert(
             "Aven Settings",
             isPresented: Binding(
@@ -177,6 +191,8 @@ private struct AvenSettings: View {
                     sectionRow(.profiles)
                     sectionRow(.autofill)
                     sectionRow(.links)
+                    sectionRow(.liveFolders)
+                    sectionRow(.essentials)
                 } header: {
                     Text("Browsing").foregroundStyle(.secondary)
                 }
@@ -198,7 +214,7 @@ private struct AvenSettings: View {
     }
 
     private func sectionRow(_ section: SettingsSection) -> some View {
-        Label(section.rawValue, systemImage: section.symbol)
+        Label(section.rawValue, avenSymbol: section.symbol)
             .tag(section)
     }
 
@@ -208,7 +224,7 @@ private struct AvenSettings: View {
                 Button {
                     navigation.showsSiteTransparency = false
                 } label: {
-                    Label("General", systemImage: "chevron.left")
+                    Label("General", avenSymbol: "chevron.left")
                 }
                 .accessibilityLabel("Back to General")
                 .padding(.bottom, 7)
@@ -283,14 +299,14 @@ private struct AvenSettings: View {
     {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: symbol).frame(width: 18).foregroundStyle(.tint)
+                Image(avenSymbol: symbol).frame(width: 18).foregroundStyle(.tint)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).fontWeight(.medium)
                     Text(detail).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                Image(avenSymbol: "chevron.right", size: 10, weight: .semibold)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }.padding(.horizontal, 6).frame(minHeight: 36).contentShape(Rectangle())
@@ -301,7 +317,7 @@ private struct AvenSettings: View {
             VStack(alignment: .leading, spacing: 22) {
                 SettingsGroup("Glance") {
                     HStack(spacing: 12) {
-                        Image(systemName: "macwindow.on.rectangle").font(.system(size: 19))
+                        Image(avenSymbol: "macwindow.on.rectangle", size: 19)
                             .foregroundStyle(.tint).frame(width: 38, height: 38)
                             .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
                             .accessibilityHidden(true)
@@ -400,7 +416,7 @@ private struct AvenSettings: View {
                         selection: Binding(
                             get: { advancedProfileID }, set: { advancedProfile = $0 })
                     ) {
-                        ForEach(store.workspace.profiles) { Text($0.name).tag($0.id) }
+                        ForEach(store.presentationWorkspace.profiles) { Text($0.name).tag($0.id) }
                     }.frame(maxWidth: 240)
                     Spacer()
                     Button("More Settings…") {
@@ -430,11 +446,13 @@ private struct AvenSettings: View {
                     panel.nameFieldStringValue = "Aven Workspace.json"
                     panel.begin { response in
                         guard response == .OK, let url = panel.url else { return }
-                        do { try store.workspace.save(to: url, includeSessionHistory: false) } catch {
+                        do { try store.workspace.export(to: url) } catch {
                             store.error = error.localizedDescription
                         }
                     }
                 }
+                Text("Private Spaces and their profiles are excluded from exports.")
+                    .font(.caption).foregroundStyle(.secondary)
                 let directory = WorkspaceRestore.recoveryDirectory(for: store.workspaceURL)
                 if FileManager.default.fileExists(atPath: directory.path) {
                     Button("Show Recovery Backups in Finder") { NSWorkspace.shared.open(directory) }
@@ -504,14 +522,14 @@ struct SettingsSearchField: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            Image(avenSymbol: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
             TextField(prompt, text: $text).textFieldStyle(.plain).focused($focused)
             if !text.isEmpty {
                 Button {
                     text = ""
                     focused = true
                 } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    Image(avenSymbol: "xmark.circle.fill").foregroundStyle(.secondary)
                 }.buttonStyle(AvenButtonStyle(layout: .icon(22))).accessibilityLabel("Clear Search")
             }
         }

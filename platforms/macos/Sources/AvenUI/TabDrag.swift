@@ -3,6 +3,14 @@ import AvenKit
 import SwiftUI
 
 @MainActor
+final class TabDragPointer: ObservableObject {
+    @Published private(set) var location = CGPoint.zero
+    func move(to point: CGPoint) {
+        if location != point { location = point }
+    }
+}
+
+@MainActor
 final class TabDragSession: ObservableObject {
     enum DropCue: Equatable {
         case area(UUID)
@@ -13,6 +21,7 @@ final class TabDragSession: ObservableObject {
     struct Destination {
         let frame: CGRect
         let priority: Int
+        let isSidebar: Bool
         let accepts: ((UUID, CGPoint) -> Bool)?
         let split: ((UUID, CGPoint) -> SplitDropPreview?)?
         let essentialWidth: CGFloat?
@@ -21,7 +30,9 @@ final class TabDragSession: ObservableObject {
         let receive: (UUID, CGPoint) -> Void
     }
     @Published private(set) var tabID: UUID?
-    @Published private(set) var originID: UUID?
+    @Published private(set) var tabIDs = [UUID]()
+    func movingIDs(for id: UUID) -> [UUID] { tabIDs.contains(id) ? tabIDs : [id] }
+    func contains(_ id: UUID) -> Bool { tabIDs.contains(id) }
     private(set) var sourceWidth: CGFloat = 220
     private(set) var isSplitSource = false
     private(set) var modifiers: NSEvent.ModifierFlags = []
@@ -31,7 +42,8 @@ final class TabDragSession: ObservableObject {
     @Published private(set) var splitPreview: SplitDropPreview?
     @Published private(set) var sidebarSplit: SidebarSplitDrop?
     private(set) var grabOffset = CGPoint.zero
-    @Published private(set) var location = CGPoint.zero
+    let pointer = TabDragPointer()
+    var location: CGPoint { pointer.location }
     @Published private(set) var targetID: UUID?
     @Published private(set) var essentialWidth: CGFloat?
     @Published private(set) var insertionFrame: CGRect?
@@ -41,16 +53,18 @@ final class TabDragSession: ObservableObject {
     private(set) var destinations: [UUID: Destination] = [:]
     private var escapeMonitor: Any?
     private var cancelled = false
+    weak var windowDrag: TabWindowDrag?
+    @Published var outsideWindow = false
 
     func register(
-        _ id: UUID, frame: CGRect, priority: Int, essentialWidth: CGFloat? = nil,
+        _ id: UUID, frame: CGRect, priority: Int, isSidebar: Bool = false, essentialWidth: CGFloat? = nil,
         accepts: ((UUID, CGPoint) -> Bool)? = nil,
         split: ((UUID, CGPoint) -> SplitDropPreview?)? = nil,
         insertion: ((UUID, CGPoint) -> CGRect?)? = nil, cue: ((UUID, CGPoint) -> DropCue?)? = nil,
         receive: @escaping (UUID, CGPoint) -> Void
     ) {
         destinations[id] = Destination(
-            frame: frame, priority: priority, accepts: accepts, split: split,
+            frame: frame, priority: priority, isSidebar: isSidebar, accepts: accepts, split: split,
             essentialWidth: essentialWidth, insertion: insertion, cue: cue,
             receive: receive)
         updateTarget()
@@ -65,15 +79,18 @@ final class TabDragSession: ObservableObject {
     }
 
     func update(
-        _ id: UUID, at point: CGPoint, startingAt start: CGPoint, sourceFrame: CGRect, fromSplit: Bool = false
+        _ id: UUID, at point: CGPoint, startingAt start: CGPoint, sourceFrame: CGRect, fromSplit: Bool = false,
+        tabs: [UUID] = [], modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags
     ) {
         guard !cancelled, !finishing else { return }
+        if tabID != nil, location == point, self.modifiers == modifiers { return }
         if tabID == nil {
-            originID = id; sourceWidth = fromSplit ? 220 : sourceFrame.width
+            sourceWidth = fromSplit ? 220 : sourceFrame.width
             isSplitSource = fromSplit
             grabOffset = CGPoint(x: start.x - sourceFrame.minX, y: start.y - sourceFrame.minY)
             tabID = id
-            let window = NSApp.keyWindow
+            tabIDs = tabs.contains(id) ? tabs : [id]
+            let window = NSApp?.keyWindow
             escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: [
                 .keyDown, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .flagsChanged,
             ]) {
@@ -92,7 +109,9 @@ final class TabDragSession: ObservableObject {
                     event.type == .leftMouseDragged || event.type == .leftMouseUp,
                     let point = Self.pointerLocation(event)
                 {
-                    self.update(tab, at: point, startingAt: start, sourceFrame: sourceFrame, fromSplit: fromSplit)
+                    self.update(
+                        tab, at: point, startingAt: start, sourceFrame: sourceFrame, fromSplit: fromSplit,
+                        modifiers: event.modifierFlags)
                     if event.type == .leftMouseUp { self.finish() }
                     return event
                 }
@@ -102,9 +121,10 @@ final class TabDragSession: ObservableObject {
                 self.cancel(); return nil
             }
         }
-        modifiers = NSEvent.modifierFlags
-        location = point
+        self.modifiers = modifiers
+        pointer.move(to: point)
         updateTarget()
+        windowDrag?.update(id, at: point)
     }
     static func pointerLocation(_ event: NSEvent) -> CGPoint? {
         guard let root = event.window?.contentView else { return nil }
@@ -114,9 +134,12 @@ final class TabDragSession: ObservableObject {
 
     private func updateTarget() {
         guard !finishing else { return }
+        let overSidebar = destinations.values.contains { $0.isSidebar && $0.frame.contains(location) }
         let next = tabID.flatMap { tab in
             destinations.filter { _, destination in
                 destination.frame.contains(location) && !destination.frame.isEmpty
+                    && (!overSidebar || destination.split == nil)
+                    && (tabIDs.count <= 1 || destination.split == nil)
                     && (destination.accepts?(tab, location) ?? true)
             }.min {
                 let lhs = $0.value, rhs = $1.value
@@ -149,18 +172,27 @@ final class TabDragSession: ObservableObject {
     }
     func finish() {
         guard !finishing else { return }
+        updateTarget()
+        if outsideWindow, let action = windowDrag?.drop() {
+            reset()
+            DispatchQueue.main.async(execute: action)
+            return
+        }
         guard let tab = tabID, let destination = targetID.flatMap({ destinations[$0] }) else { reset(); return }
         let point = location
         let detach = isSplitSource && destination.split == nil
         let split = splitPreview
         let row = sidebarSplit
+        let moving = tabIDs
         finishing = true
         // Hide the drag image, retaining the insertion preview until the model catches up.
         DispatchQueue.main.async {
             guard self.finishing else { return }
+            guard destination.accepts?(tab, point) ?? true else { self.reset(); return }
             var transaction = Transaction(); transaction.disablesAnimations = true
             withTransaction(transaction) {
                 self.reset()
+                self.tabIDs = moving
                 self.isSplitSource = detach
                 if detach { self.detachSplit?(tab) }
                 if let split, let place = self.placeSplit {
@@ -171,21 +203,46 @@ final class TabDragSession: ObservableObject {
                     destination.receive(tab, point)
                 }
                 self.isSplitSource = false
+                self.tabIDs = []
             }
         }
     }
     func cancel() {
+        windowDrag?.cancel()
+        outsideWindow = false
         if tabID != nil { cancelled = true }
         tabID = nil; targetID = nil; essentialWidth = nil; insertionFrame = nil; finishing = false
+        tabIDs = []
         splitPreview = nil; sidebarSplit = nil; isSplitSource = false; lastCue = nil
     }
     private func reset() {
+        windowDrag?.cancel()
+        outsideWindow = false
         cancelled = false; tabID = nil; targetID = nil; essentialWidth = nil; insertionFrame = nil; finishing = false
+        tabIDs = []
         splitPreview = nil; sidebarSplit = nil; isSplitSource = false; lastCue = nil
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
         escapeMonitor = nil
     }
     deinit { if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) } }
+
+    func incomingTab(_ id: UUID, at point: CGPoint?) -> UUID? {
+        guard tabID == nil else { return nil }
+        guard let point else {
+            if insertionFrame != nil { insertionFrame = nil }
+            return nil
+        }
+        let matches = destinations.values.filter { $0.frame.contains(point) }.sorted { $0.priority > $1.priority }
+        for target in matches {
+            if case .insertion(_, .tabs, let before, _) = target.cue?(id, point) {
+                let line = target.insertion?(id, point)
+                if insertionFrame != line { insertionFrame = line }
+                return before
+            }
+        }
+        if insertionFrame != nil { insertionFrame = nil }
+        return nil
+    }
 }
 
 private struct TabDropBounds: EnvironmentKey { static let defaultValue: CGRect? = nil }
@@ -198,11 +255,15 @@ extension EnvironmentValues {
 
 struct TabDragSource: ViewModifier {
     let id: UUID
+    var enabled = true
+    var selection: [UUID] = []
+    var mutesSource = true
+    var resolveSource: ((CGPoint, CGRect) -> (id: UUID, selection: [UUID], fromSplit: Bool))?
     @EnvironmentObject private var drag: TabDragSession
     @State private var frame = CGRect.zero
     func body(content: Content) -> some View {
-        // Keep the gesture host alive while the other rows fill its visual slot.
-        content.opacity(drag.tabID == id ? 0 : 1).accessibilityHidden(drag.tabID == id)
+        content.opacity(enabled && mutesSource && drag.contains(id) ? 0.35 : 1)
+            .accessibilityHidden(mutesSource && drag.contains(id))
             .background(
                 GeometryReader { geometry in
                     let bounds = geometry.frame(in: .global)
@@ -213,25 +274,39 @@ struct TabDragSource: ViewModifier {
                 DragGesture(minimumDistance: 5, coordinateSpace: .global)
                     .onChanged(update)
                     .onEnded { value in
-                        guard drag.tabID == id else { return }
+                        guard drag.tabID == source(value).id else { return }
                         update(value)
                         drag.finish()
-                    })
+                    }, including: enabled ? .all : .none)
     }
 
     private func update(_ value: DragGesture.Value) {
+        let source = source(value)
         drag.update(
-            id, at: value.location, startingAt: value.startLocation, sourceFrame: frame)
+            source.id, at: value.location, startingAt: value.startLocation, sourceFrame: frame,
+            fromSplit: source.fromSplit, tabs: source.selection)
+    }
+    private func source(_ value: DragGesture.Value) -> (id: UUID, selection: [UUID], fromSplit: Bool) {
+        resolveSource?(value.startLocation, frame) ?? (id, selection, false)
     }
 }
 
 struct TabDragOverlay: View {
     @ObservedObject var store: AvenStore
     @EnvironmentObject private var drag: TabDragSession
+    var body: some View {
+        TabDragImageLayer(store: store, drag: drag, pointer: drag.pointer)
+    }
+}
+
+private struct TabDragImageLayer: View {
+    @ObservedObject var store: AvenStore
+    @ObservedObject var drag: TabDragSession
+    @ObservedObject var pointer: TabDragPointer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         GeometryReader { geometry in
-            if !drag.finishing, let id = drag.tabID, let tab = store.tab(id) {
+            if !drag.finishing, !drag.outsideWindow, let id = drag.tabID, let tab = store.tab(id) {
                 let tile = drag.splitPreview?.frame.size
                 let joining = drag.sidebarSplit != nil
                 let size =
@@ -267,6 +342,16 @@ struct TabDragOverlay: View {
                 .frame(width: size.width, height: size.height)
                 .clipShape(RoundedRectangle(cornerRadius: BrowserShape.cornerRadius))
                 .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
+                .overlay(alignment: .topTrailing) {
+                    if drag.tabIDs.count > 1 {
+                        Text("\(drag.tabIDs.count)").font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color(nsColor: .windowBackgroundColor)).padding(.horizontal, 7).padding(
+                                .vertical, 3
+                            )
+                            .background(Color.primary, in: RoundedRectangle(cornerRadius: 8))
+                            .offset(x: 5, y: -7)
+                    }
+                }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: tile)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: joining)
                 .animation(
@@ -279,7 +364,7 @@ struct TabDragOverlay: View {
             if let line = drag.insertionFrame {
                 Rectangle().fill(.tint)
                     .frame(width: line.width, height: line.height)
-                    .offset(x: -line.width)
+                    .frame(width: 0, alignment: .trailing)
                     .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.9), value: line.width)
                     .offset(
                         x: line.maxX - geometry.frame(in: .global).minX,

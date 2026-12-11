@@ -1,0 +1,78 @@
+name: Space VPN
+
+on:
+  pull_request:
+    paths: ['network/vpn/**', 'tools/vpn_smoke.py', 'tools/tests/test_vpn_smoke.py', '.github/workflows/vpn.yml']
+  push:
+    paths: ['network/vpn/**', 'tools/vpn_smoke.py', 'tools/tests/test_vpn_smoke.py', '.github/workflows/vpn.yml']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      fixture-artifact:
+        description: 'Optional signed fixture runtime archive from the calling build (vpn-fixture.tar.gz containing out/Aven.app and its component libraries)'
+        type: string
+        default: ''
+      chromium-version:
+        description: 'Exact Chromium version in the fixture artifact'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  transport:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install the public OpenConnect SDK
+        run: |
+          brew install openconnect
+          test "$(pkg-config --modversion openconnect)" = 9.21
+      - name: Real encrypted tunnel, broker, DNS, and cancellation checks
+        env:
+          GOMAXPROCS: '4'
+          CGO_CPPFLAGS: -I/opt/homebrew/include
+          CGO_LDFLAGS: -L/opt/homebrew/lib
+        run: |
+          go test -C network/vpn -p 1 -race -tags vpnfixtures ./...
+          go vet -C network/vpn -tags vpnfixtures ./...
+          mkdir -p .local
+          go build -C network/vpn -o ../../.local/aven-vpn-production ./cmd/aven-vpn
+          if .local/aven-vpn-production --fixture-version; then
+            echo 'Production helper unexpectedly enabled the fixture entry point'
+            exit 1
+          fi
+      - name: Hidden-runner refusal and report checks
+        run: PYTHONPATH=tools python3 -m unittest tools.tests.test_vpn_smoke tools.tests.test_smoke
+
+  browser:
+    if: inputs.fixture-artifact != ''
+    needs: transport
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Fetch the calling build's signed test runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIXTURE_ARTIFACT: ${{ inputs.fixture-artifact }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name "$FIXTURE_ARTIFACT" --dir .local/vpn-test/artifact
+          tar -xzf .local/vpn-test/artifact/vpn-fixture.tar.gz -C .local/vpn-test/artifact
+          test "$(cat .local/vpn-test/artifact/fixture-revision.txt)" = "$GITHUB_SHA"
+          codesign --verify --deep --strict .local/vpn-test/artifact/out/Aven.app
+      - name: Build the loopback fixture server
+        run: go build -C network/vpn -tags vpnfixtures -o ../../.local/vpn-test/vpn-test-server ./cmd/vpn-test-server
+      - name: HTTP and HTTPS VPN on/off/blocking matrix
+        env:
+          CHROMIUM_VERSION: ${{ inputs.chromium-version }}
+        run: python3 tools/vpn_smoke.py .local/vpn-test/artifact/out/Aven.app "$CHROMIUM_VERSION"

@@ -158,9 +158,10 @@ def exercise(driver, atspi, server, seed, report, *, native_pointer, native_resi
     def open_editor(name, *, right=False):
         driver.wait_for_active_window()
         frame = bounds(driver.present("Aven", "frame"))
-        footer = bounds(driver.wait(lambda: button(EDITOR), "the visible Edit Space footer action"))
-        driver.focus(EDITOR, "button")
+        footer = bounds(driver.wait(lambda: button("Space Settings"), "the visible Space Settings action"))
+        driver.focus("Space Settings", "button")
         driver.key("Space")
+        driver.click("Edit Space…", "menu item")
         try:
             editor = driver.present(EDITOR, "dialog")
         except RuntimeError:
@@ -379,7 +380,9 @@ def exercise(driver, atspi, server, seed, report, *, native_pointer, native_resi
 
     driver.shortcut("s", "ctrl", "shift")
     driver.wait(
-        lambda: (item := button(EDITOR)) and bounds(item)[0] > bounds(driver.present("Aven", "frame"))[2] // 2,
+        lambda: (
+            (item := button("Space Settings")) and bounds(item)[0] > bounds(driver.present("Aven", "frame"))[2] // 2
+        ),
         "the Space editor anchor to move to the right dock",
     )
     if native_resize:

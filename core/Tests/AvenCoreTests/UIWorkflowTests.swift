@@ -3,6 +3,122 @@ import Foundation
 import XCTest
 
 final class UIWorkflowTests: XCTestCase {
+    func testEssentialRenamePreservesPlacementProfileNavigationAndSelection() throws {
+        var workspace = Workspace()
+        let profile = try XCTUnwrap(workspace.profiles.first?.id)
+        var essential = AvenTab(url: URL(string: "https://essential.test/current")!, title: "Current", pinned: true)
+        essential.pinnedURL = URL(string: "https://essential.test/saved")
+        essential.pinnedTitle = "Saved"
+        essential.essential = true
+        essential.profileID = profile
+        essential.faviconData = Data([73, 73, 42, 0])
+        let other = AvenTab(url: URL(string: "https://other.test/")!, title: "Other")
+        workspace.spaces[0].tabs = [essential, other]
+        workspace.spaces[0].selectedTabID = essential.id
+        let before = workspace
+        XCTAssertFalse(workspace.renameTab(essential.id, name: " \n "))
+        XCTAssertEqual(workspace, before)
+        XCTAssertTrue(workspace.renameTab(essential.id, name: "  My Essential  "))
+        var expected = before
+        expected.spaces[0].tabs[0].customTitle = "My Essential"
+        expected.spaces[0].tabs[0].customTitleURL = nil
+        XCTAssertEqual(workspace, expected)
+        let restored = try WorkspaceSnapshot.decode(
+            WorkspaceSnapshot.encode(workspace, includeSessionHistory: true)
+        ).workspace
+        XCTAssertEqual(restored.spaces[0].tabs[0], expected.spaces[0].tabs[0])
+        XCTAssertEqual(restored.spaces[0].selectedTabID, essential.id)
+        XCTAssertEqual(restored.spaces[0].profileID, profile)
+        XCTAssertEqual(restored.spaces[0].tabs[1], other)
+    }
+
+    func testNavigationFaviconUsesExistingStorageWithoutChangingCustomIconOrPrivateCanonicalState() throws {
+        var workspace = Workspace()
+        let url = try XCTUnwrap(URL(string: "https://favicon.test/document"))
+        var tab = AvenTab(url: url, title: "Document")
+        tab.icon = "🌿"
+        tab.faviconData = Data([0, 1, 2])
+        workspace.spaces[0].tabs = [tab]
+        let original = workspace
+        let bytes = Data([73, 73, 42, 0, 7, 0])
+        let snapshot = PageNavigationSnapshot(
+            url: url, committedURL: url, title: "Document", favicon: bytes, muted: false,
+            loading: false, failed: false, history: nil)
+        XCTAssertTrue(workspace.updateNavigation(tab: tab.id, from: snapshot, isPrivate: false, restoreSession: false))
+        XCTAssertEqual(workspace.spaces[0].tabs[0].faviconData, bytes)
+        XCTAssertEqual(workspace.spaces[0].tabs[0].icon, "🌿")
+        XCTAssertFalse(workspace.updateNavigation(tab: tab.id, from: snapshot, isPrivate: false, restoreSession: false))
+        var privateWorkspace = original
+        XCTAssertTrue(
+            privateWorkspace.updateNavigation(tab: tab.id, from: snapshot, isPrivate: true, restoreSession: false))
+        XCTAssertEqual(original.spaces[0].tabs[0].faviconData, Data([0, 1, 2]))
+        XCTAssertEqual(privateWorkspace.spaces[0].tabs[0].faviconData, bytes)
+    }
+
+    func testDuplicatePreservesSavedURLSpelling() throws {
+        for address in ["https://EXAMPLE.invalid:443", "https://example.invalid", "https://example.invalid:443/"] {
+            var workspace = Workspace()
+            let original = AvenTab(url: try XCTUnwrap(URL(string: address)))
+            workspace.spaces[0].tabs = [original]
+            XCTAssertNotNil(workspace.duplicateTab(original.id, websiteProfile: nil))
+            XCTAssertEqual(workspace.spaces[0].tabs.last?.url.absoluteString, address)
+            XCTAssertEqual(workspace.spaces[0].tabs.first, original)
+        }
+    }
+
+    func testDuplicateTabUsesCurrentAddressAndActiveNameWithoutCopyingPlacementOrPageState() throws {
+        var workspace = Workspace()
+        let profile = workspace.profiles[0].id
+        let url = try XCTUnwrap(URL(string: "https://example.test/current"))
+        var original = AvenTab(url: url, title: "Current title", pinned: true)
+        original.pinnedURL = URL(string: "https://example.test/saved")
+        original.customTitle = "My page"
+        original.icon = "🍎"
+        original.faviconData = Data([1, 2])
+        original.folderID = UUID()
+        original.essential = true
+        original.muted = true
+        original.profileID = profile
+        workspace.spaces[0].tabs = [original]
+        let copy = try XCTUnwrap(workspace.duplicateTab(original.id, websiteProfile: nil))
+        let duplicated = try XCTUnwrap(workspace.spaces[0].tabs.last)
+        XCTAssertNotEqual(copy, original.id)
+        XCTAssertEqual(workspace.spaces[0].tabs.first, original)
+        XCTAssertEqual(duplicated.id, copy)
+        XCTAssertEqual(duplicated.url, url)
+        XCTAssertEqual(duplicated.title, original.title)
+        XCTAssertEqual(duplicated.customTitle, "My page")
+        XCTAssertEqual(duplicated.profileID, profile)
+        XCTAssertFalse(duplicated.pinned)
+        XCTAssertNil(duplicated.pinnedURL)
+        XCTAssertNil(duplicated.pinnedTitle)
+        XCTAssertNil(duplicated.folderID)
+        XCTAssertNil(duplicated.essential)
+        XCTAssertNil(duplicated.icon)
+        XCTAssertNil(duplicated.faviconData)
+        XCTAssertNil(duplicated.muted)
+        XCTAssertNil(duplicated.pendingWebNavigation)
+    }
+
+    func testDuplicateTabKeepsOriginalSplitAndUsesWebsiteProfileWithoutRevivingStaleName() throws {
+        var workspace = Workspace()
+        let url = try XCTUnwrap(URL(string: "https://example.test/current"))
+        var original = AvenTab(url: url, title: "Current title")
+        original.customTitle = "Old page name"
+        original.customTitleURL = URL(string: "https://example.test/old")
+        let neighbor = AvenTab(url: url, title: "Neighbor")
+        workspace.spaces[0].tabs = [original, neighbor]
+        workspace.spaces[0].setSplit([original.id, neighbor.id], layout: .sideBySide)
+        let split = workspace.spaces[0].splits
+        let websiteProfile = UUID()
+        let copy = try XCTUnwrap(workspace.duplicateTab(original.id, websiteProfile: websiteProfile))
+        XCTAssertEqual(workspace.spaces[0].splits, split)
+        XCTAssertNil(workspace.spaces[0].split(containing: copy))
+        XCTAssertEqual(workspace.spaces[0].tabs.last?.profileID, websiteProfile)
+        XCTAssertNil(workspace.spaces[0].tabs.last?.customTitle)
+        XCTAssertNil(workspace.duplicateTab(UUID(), websiteProfile: nil))
+    }
+
     func testImportActivityRejectsDuplicateJobsAndLateCompletionAfterDismissal() throws {
         var activity = ImportActivity()
         let destination = ImportDestination(space: UUID(), profile: UUID())

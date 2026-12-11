@@ -123,7 +123,8 @@ public struct BookmarkImport: Sendable {
             var tab = AvenTab(url: entry.url, title: entry.title, pinned: true)
             if let name = entry.folder {
                 if folders[name] == nil {
-                    let folder = AvenFolder(name: name)
+                    var folder = AvenFolder(name: name)
+                    folder.collapsed = true
                     space.folders.append(folder)
                     folders[name] = folder.id
                 }

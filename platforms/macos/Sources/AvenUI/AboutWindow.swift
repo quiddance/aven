@@ -42,7 +42,7 @@ struct AboutView: View {
                 )
                 .foregroundStyle(.secondary)
             }.textSelection(.enabled)
-            Text("Copyright © 2026 Aven LLC. All rights reserved.")
+            Text("Copyright © 2026 Quiddance, LLC. All rights reserved.")
                 .textSelection(.enabled)
             VStack(spacing: 8) {
                 Text("Powered by [Chromium](https://www.chromium.org/) and the work of the open source community.")
@@ -123,6 +123,12 @@ private struct AcknowledgmentsView: View {
                         )
                         noticeLink(
                             "Zen Internet License", path: "Aven_AvenKit.bundle/Resources/Zen-Internet-LICENSE.txt")
+                    }
+                    acknowledgment(
+                        "Arc data migration",
+                        text: "Arc user-data compatibility informed by arc-export and Arc to Zen. MIT License."
+                    ) {
+                        noticeLink("Arc Import Notices", path: "Aven_AvenKit.bundle/Resources/Arc-Import-LICENSE.txt")
                     }
                     acknowledgment(
                         "Apple Frameworks",

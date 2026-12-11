@@ -30,11 +30,15 @@ extension Workspace {
 
     package func profileMenuRows(inSpace id: UUID) -> [BrowserMenuRow] {
         let profile = spaceIndex(id).map { spaces[$0].profileID }
-        return profiles.map { BrowserMenuRow(id: $0.id, title: $0.name, icon: $0.icon, selected: $0.id == profile) }
+        return profilesAvailable(toSpace: id).map {
+            BrowserMenuRow(id: $0.id, title: $0.name, icon: $0.icon, selected: $0.id == profile)
+        }
     }
 
-    package func tabMenuRows(inSpace space: AvenSpace, selectedTab: UUID?) -> [BrowserMenuRow] {
-        space.sidebarTabIDs.map { id in
+    package func tabMenuRows(
+        inSpace space: AvenSpace, selectedTab: UUID?, openTabIDs: Set<UUID> = []
+    ) -> [BrowserMenuRow] {
+        space.sidebarTabIDs(openTabIDs: openTabIDs).map { id in
             BrowserMenuRow(
                 id: id, title: space.tabs.first(where: { $0.id == id })?.displayTitle ?? "Tab",
                 selected: id == selectedTab)
@@ -54,7 +58,9 @@ extension Workspace {
         }
     }
 
-    package func canExportSpace(_ space: AvenSpace) -> Bool { spaces.count >= 2 && !space.tabs.isEmpty }
+    package func canExportSpace(_ space: AvenSpace) -> Bool {
+        space.protection == nil && spaces.count >= 2 && !space.tabs.isEmpty
+    }
     package var canDeleteSpace: Bool { spaces.count >= 2 }
 
     package func faviconTab(for url: URL, profile: UUID) -> AvenTab? {

@@ -4,7 +4,7 @@ import SwiftUI
 struct CommandBar: View {
     @ObservedObject var store: AvenStore
     @State private var workflow = CommandBarSession()
-    @State private var suggestionSession: (profileID: UUID, session: URLSession)?
+    @State private var splitWarning: String?
 
     private var query: String { workflow.query }
     private var provider: SearchProvider? { workflow.provider }
@@ -90,7 +90,7 @@ struct CommandBar: View {
         let request = suggestionRequest
         let warmup = suggestionWarmup
         let items = results(for: request)
-        let rowCount = max(1, items.count) + (historyUnavailable ? 1 : 0)
+        let rowCount = max(1, items.count) + (historyUnavailable ? 1 : 0) + (splitWarning == nil ? 0 : 1)
         GeometryReader { geometry in
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
@@ -99,7 +99,7 @@ struct CommandBar: View {
                             workflow.clearProvider()
                         }
                     } else {
-                        Image(systemName: "magnifyingglass").foregroundStyle(secondaryText).padding(.leading, 6)
+                        Image(avenSymbol: "magnifyingglass").foregroundStyle(secondaryText).padding(.leading, 6)
                     }
                     CommandBarInput(
                         text: $workflow.query,
@@ -107,11 +107,28 @@ struct CommandBar: View {
                             ?? (store.commandBarAddsSplit ? "Add a Tab to Split View…" : "Search or Enter URL…"),
                         command: handleCommand
                     )
+                    if store.selectedTab != nil && !store.commandBarAddsSplit {
+                        Text("⌥↩ Add to Split")
+                            .font(.system(size: 11)).foregroundStyle(secondaryText)
+                            .fixedSize()
+                            .accessibilityLabel("Option Return: Add to Split View")
+                    }
                 }.padding(10).frame(minHeight: 66)
                 Divider().opacity(0.5)
                 ScrollViewReader { scroll in
                     ScrollView {
                         LazyVStack(spacing: Self.rowSpacing) {
+                            if let splitWarning {
+                                Label {
+                                    Text(splitWarning)
+                                } icon: {
+                                    Image(avenSymbol: "exclamationmark.circle")
+                                }
+                                .font(.system(size: 12)).foregroundStyle(secondaryText)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8).frame(height: Self.rowHeight)
+                                .id("split-warning")
+                            }
                             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                                 row(item, index: index).id(index)
                             }
@@ -134,6 +151,9 @@ struct CommandBar: View {
                     }
                     .frame(height: Self.resultsHeight(for: geometry.size.height, rowCount: rowCount))
                     .onChange(of: selectedIndex) { _, index in scroll.scrollTo(index) }
+                    .onChange(of: splitWarning) { _, warning in
+                        if warning != nil { scroll.scrollTo("split-warning", anchor: .top) }
+                    }
                 }
             }
             .frame(width: Self.width(for: geometry.size.width))
@@ -146,16 +166,14 @@ struct CommandBar: View {
         .onAppear {
             if store.commandBarEditsCurrentTab { workflow.query = store.selectedTab?.url.absoluteString ?? "" }
         }
-        .onDisappear {
-            suggestionSession?.session.invalidateAndCancel()
-            suggestionSession = nil
+        .onChange(of: query) {
+            workflow.queryChanged(); splitWarning = nil
         }
-        .onChange(of: query) { workflow.queryChanged() }
+        .onChange(of: store.canAddSplit) { splitWarning = nil }
         .onChange(of: items.count) { _, count in workflow.clampSelection(rowCount: count) }
         .task(id: warmup) {
             guard let warmup, !Task.isCancelled, warmup == suggestionWarmup else { return }
-            let session = session(for: warmup.profileID)
-            _ = try? await session.data(for: warmup.request, delegate: WarmupDelegate())
+            _ = try? await store.fetchNetwork(warmup.request, profile: warmup.profileID, space: store.space.id)
         }
         .task(id: request) {
             await suggest(request)
@@ -182,15 +200,6 @@ struct CommandBar: View {
         let request: URLRequest
     }
 
-    private final class WarmupDelegate: NSObject, URLSessionTaskDelegate {
-        func urlSession(
-            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
-        ) {
-            completionHandler(nil)
-        }
-    }
-
     @MainActor private func suggest(_ request: CommandBarSession.SuggestionRequest?) async {
         guard !Task.isCancelled, request == suggestionRequest else { return }
         workflow.clearSuggestions()
@@ -198,40 +207,25 @@ struct CommandBar: View {
         do {
             try await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled, store.commandBarPresented, request == suggestionRequest else { return }
-            let session = session(for: request.lookup.profileID)
-            let (bytes, response) = try await session.bytes(from: request.url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200,
-                response.expectedContentLength <= 1_048_576
-            else { return }
-            var data = Data()
-            for try await byte in bytes {
-                guard data.count < 1_048_576, !Task.isCancelled else { return }
-                data.append(byte)
-            }
+            let spaceID = store.space.id
+            let (data, response) = try await store.fetchNetwork(
+                URLRequest(url: request.url), profile: request.lookup.profileID, space: spaceID)
+            guard response.statusCode == 200, data.count <= 1_048_576, store.space.id == spaceID else { return }
             guard !Task.isCancelled, store.commandBarPresented, request == suggestionRequest else { return }
             workflow.finishSuggestions(SearchSuggestions.parse(data), request: request, current: suggestionRequest)
         } catch {}
     }
 
-    @MainActor private func session(for profileID: UUID) -> URLSession {
-        if let suggestionSession, suggestionSession.profileID == profileID { return suggestionSession.session }
-        suggestionSession?.session.invalidateAndCancel()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 5
-        let session = URLSession(configuration: configuration)
-        suggestionSession = (profileID, session)
-        return session
+    static func addsSplit(_ modifiers: NSEvent.ModifierFlags) -> Bool {
+        modifiers.intersection([.command, .option, .control, .shift]) == .option
     }
 
-    private func dismiss() { store.commandBarPresented = false }
-
-    private func handleCommand(_ selector: Selector) -> Bool {
+    private func handleCommand(_ selector: Selector, modifiers: NSEvent.ModifierFlags) -> Bool {
         switch NSStringFromSelector(selector) {
-        case "insertNewline:":
-            if let item = workflow.selected(from: results(for: suggestionRequest)) { submit(item) }
+        case "insertNewline:", "insertNewlineIgnoringFieldEditor:":
+            if let item = workflow.selected(from: results(for: suggestionRequest)) {
+                submit(item, addingSplit: Self.addsSplit(modifiers))
+            }
         case "moveDown:":
             workflow.moveSelection(by: 1, rowCount: results(for: suggestionRequest).count)
         case "moveUp:":
@@ -249,17 +243,39 @@ struct CommandBar: View {
         return true
     }
 
-    private func submit(_ item: CommandBarResult) {
+    private func submit(_ item: CommandBarResult, addingSplit: Bool = false) {
         let canNavigate: Bool
         if case .navigation = item { canNavigate = action.available } else { canNavigate = true }
-        switch workflow.submit(item, canNavigate: canNavigate, addingSplit: store.commandBarAddsSplit) {
+        splitWarning = Self.submit(
+            item, workflow: &workflow, store: store, canNavigate: canNavigate, addingSplit: addingSplit)
+        if let splitWarning {
+            NSAccessibility.post(
+                element: NSApp, notification: .announcementRequested,
+                userInfo: [.announcement: splitWarning, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
+    }
+
+    static func submit(
+        _ item: CommandBarResult, workflow: inout CommandBarSession, store: AvenStore,
+        canNavigate: Bool, addingSplit: Bool
+    ) -> String? {
+        let split = addingSplit || store.commandBarAddsSplit
+        let submission = workflow.submit(item, canNavigate: canNavigate, addingSplit: split)
+        if case .none = submission { return nil }
+        if split && !store.canAddSplit {
+            return store.selectedTab == nil
+                ? "Open a page before creating a split."
+                : "Split View is full (4 pages). Remove a pane to add another."
+        }
+        switch submission {
         case .none: break
         case .navigate(let text, let split): store.navigate(text, addingSplit: split)
         case .search(let text, let provider, let split): store.search(text, provider: provider, addingSplit: split)
         case .selectTab(let id, let split):
             if split { store.addTabToSplit(id) } else { store.selectTab(id) }
-            dismiss()
+            store.commandBarPresented = false
         }
+        return nil
     }
 
     @ViewBuilder private func row(_ item: CommandBarResult, index: Int) -> some View {
@@ -306,15 +322,15 @@ struct CommandBar: View {
             if let url = provider.faviconURL {
                 WebsiteFavicon(url: url, store: store, fallback: fallback)
             } else {
-                Image(systemName: fallback)
+                Image(avenSymbol: fallback)
             }
         case .navigation:
             if case .page(let url) = NavigationInput.resolve(query) {
                 WebsiteFavicon(url: url, store: store)
             } else {
-                Image(systemName: fallback)
+                Image(avenSymbol: fallback)
             }
-        case .suggestion: Image(systemName: fallback)
+        case .suggestion: Image(avenSymbol: fallback)
         }
     }
 
@@ -334,7 +350,7 @@ struct CommandBar: View {
                 Spacer(minLength: 4)
                 Text(subtitle).font(.system(size: 11)).foregroundStyle(secondaryText)
                 if index == selectedIndex {
-                    Image(systemName: "return").font(.system(size: 10)).foregroundStyle(secondaryText)
+                    Image(avenSymbol: "return", size: 10).foregroundStyle(secondaryText)
                 }
             }.font(.system(size: 13)).padding(.horizontal, 12).frame(maxWidth: .infinity).frame(height: Self.rowHeight)
                 .contentShape(Rectangle())

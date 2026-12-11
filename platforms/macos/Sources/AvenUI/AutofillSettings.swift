@@ -5,39 +5,54 @@ struct AutofillSettings: View {
     @ObservedObject var store: AvenStore
     @State private var selectedProfile: UUID?
 
-    private var profileID: UUID { store.workspace.settingsProfile(selectedProfile, fallback: store.space.profileID) }
+    private var profileID: UUID {
+        store.presentationWorkspace.settingsProfile(selectedProfile, fallback: store.space.profileID)
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                SettingsGroup("Profile") {
-                    Picker("Browsing profile", selection: Binding(get: { profileID }, set: { selectedProfile = $0 })) {
-                        ForEach(store.workspace.profiles) { profile in
-                            Text(profile.name).tag(profile.id)
+        Group {
+            if !store.isProfileAccessible(profileID) {
+                PrivateProfileSettingsLock(store: store, profileID: profileID)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        SettingsGroup("Profile") {
+                            Picker(
+                                "Browsing profile",
+                                selection: Binding(get: { profileID }, set: { selectedProfile = $0 })
+                            ) {
+                                ForEach(store.presentationWorkspace.profiles) { profile in
+                                    Text(profile.name).tag(profile.id)
+                                }
+                            }
+                            Text("Spaces that share a profile share its saved logins and autofill data.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
-                    }
-                    Text("Spaces that share a profile share its saved logins and autofill data.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        SettingsGroup("Passwords") {
+                            preference("Show built-in password suggestions", key: "passwordSuggestions")
+                            Text("Show suggestions from passwords saved in Aven.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Divider()
+                            preference("Offer to save passwords", key: "offerToSavePasswords")
+                            Divider()
+                            preference("Sign in automatically", key: "automaticSignIn")
+                            Divider()
+                            manager("Manage Saved Passwords…", url: "chrome://password-manager/passwords")
+                            Text("Password saving and filling are available on secure sites in regular windows.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        SettingsGroup("Form autofill") {
+                            preference("Fill addresses and contact details", key: "fillAddresses")
+                            Divider()
+                            manager("Manage Addresses…", url: "chrome://settings/contactInfo")
+                            Divider()
+                            preference("Fill payment methods", key: "fillPaymentMethods")
+                            Divider()
+                            manager("Manage Payment Methods…", url: "chrome://settings/payments")
+                        }
+                    }.settingsPaneInsets()
                 }
-                SettingsGroup("Passwords") {
-                    preference("Offer to save passwords", key: "offerToSavePasswords")
-                    Divider()
-                    preference("Sign in automatically", key: "automaticSignIn")
-                    Divider()
-                    manager("Manage Saved Passwords…", url: "chrome://password-manager/passwords")
-                    Text("Password saving and filling are available on secure sites in regular windows.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                SettingsGroup("Form autofill") {
-                    preference("Fill addresses and contact details", key: "fillAddresses")
-                    Divider()
-                    manager("Manage Addresses…", url: "chrome://settings/contactInfo")
-                    Divider()
-                    preference("Fill payment methods", key: "fillPaymentMethods")
-                    Divider()
-                    manager("Manage Payment Methods…", url: "chrome://settings/payments")
-                }
-            }.settingsPaneInsets()
+            }
         }
         .onChange(of: profileID, initial: true) { _, id in store.refreshProfileSettings(id) }
     }

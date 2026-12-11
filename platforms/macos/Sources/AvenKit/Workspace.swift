@@ -14,6 +14,12 @@ public typealias NavigationInput = AvenCore.NavigationInput
 package typealias TabNavigation = AvenCore.TabNavigation
 
 extension Workspace {
+    public func export(to url: URL) throws {
+        let data = try WorkspaceSnapshot.export(self)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+    }
+
     public static func load(from url: URL, migrateURLCredentials: Bool = false) throws -> Workspace {
         guard FileManager.default.fileExists(atPath: url.path) else { return Workspace() }
         let (workspace, changed) = try WorkspaceSnapshot.decode(Data(contentsOf: url))
@@ -23,7 +29,8 @@ extension Workspace {
     }
 
     public func save(to url: URL, includeSessionHistory: Bool = true) throws {
-        let data = try WorkspaceSnapshot.encode(self, includeSessionHistory: includeSessionHistory)
+        let snapshot = try SpaceStorageFiles.snapshot(self, at: url)
+        let data = try WorkspaceSnapshot.encode(snapshot, includeSessionHistory: includeSessionHistory)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
     }

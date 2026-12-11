@@ -75,12 +75,14 @@ public struct AvenToast: Identifiable, Equatable, Sendable {
     public let id = UUID()
     public let message: String
     public let symbol: String
+    public let tabID: UUID?
 
     package static let expiry: Duration = .seconds(3)
 
-    package init(message: String, symbol: String) {
+    package init(message: String, symbol: String, tabID: UUID? = nil) {
         self.message = message
         self.symbol = symbol
+        self.tabID = tabID
     }
 
     package func matches(_ dismissal: UUID) -> Bool { id == dismissal }

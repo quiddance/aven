@@ -29,6 +29,16 @@ public final class AuxiliarySessions<PageID: Equatable> {
         return kind.owner(of: id)
     }
 
+    public func suspendQuickView(_ id: UUID) {
+        if quickViewID == id { quickViewID = nil }
+    }
+
+    public func resumeQuickView(_ id: UUID) -> Bool {
+        guard quickViewID == nil, kinds[id]?.isQuickView == true else { return false }
+        quickViewID = id
+        return true
+    }
+
     public func isClosing(_ id: UUID) -> Bool { pending[id] != nil }
 
     package func matchesClose(_ token: UUID, session: UUID, page: PageID) -> Bool {

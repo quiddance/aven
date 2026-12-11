@@ -29,7 +29,7 @@ struct ReaderView: View {
                 if #available(macOS 15, *) {
                     ReaderTranslation(article: article, translated: $translated)
                 }
-                Button("Exit Reader", systemImage: "xmark", action: close)
+                Button("Exit Reader", avenSymbol: "xmark", action: close)
                     .labelStyle(.iconOnly)
                     .buttonStyle(AvenButtonStyle(layout: .icon(26)))
                     .help("Exit Reader")
@@ -90,7 +90,7 @@ private struct ReaderTranslation: View {
                     working = false
                 }.buttonStyle(AvenButtonStyle())
             }
-            Menu("Translate", systemImage: "character.bubble") {
+            Menu("Translate", avenSymbol: "character.bubble") {
                 ForEach(languages, id: \.self) { language in
                     let id = language.minimalIdentifier
                     Button(Locale.current.localizedString(forIdentifier: id) ?? id) {

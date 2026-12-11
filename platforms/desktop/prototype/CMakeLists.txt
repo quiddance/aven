@@ -69,12 +69,17 @@ endforeach()
 
 add_custom_command(TARGET AvenPrototype POST_BUILD
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../assets/icons/LICENSE" "$<TARGET_FILE_DIR:AvenPrototype>/AvenIcons-LICENSE.txt"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     "${CEF_ROOT}/LICENSE.txt" "$<TARGET_FILE_DIR:AvenPrototype>/CEF-LICENSE.txt"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     "${CEF_ROOT}/CREDITS.html" "$<TARGET_FILE_DIR:AvenPrototype>/CEF-CREDITS.html")
 
 if(WIN32)
+  find_program(AVEN_POWERSHELL NAMES powershell REQUIRED)
   add_custom_command(TARGET AvenPrototype POST_BUILD
-    COMMAND icacls "$<TARGET_FILE_DIR:AvenPrototype>" /grant "*S-1-15-2-2:(OI)(CI)(RX)"
+    COMMAND "${AVEN_POWERSHELL}" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass
+      -File "${CMAKE_CURRENT_SOURCE_DIR}/../../windows/install_access.ps1"
+      -AppDirectory "$<TARGET_FILE_DIR:AvenPrototype>"
     VERBATIM)
 endif()

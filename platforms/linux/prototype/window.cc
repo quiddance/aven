@@ -281,66 +281,12 @@ CefRefPtr<CefImage> AvenMenuImage(cef_color_t color) {
 }
 
 CefRefPtr<CefImage> GlobeIcon(cef_color_t color, int size_dip = 28) {
-  constexpr double kDrawingSize = 28;
-  auto image = CefImage::CreateImage();
-  for (const int scale : {1, 2}) {
-    const int size = size_dip * scale;
-    std::vector<unsigned char> pixels(size * size * 4);
-    for (int y = 0; y < size; ++y) {
-      for (int x = 0; x < size; ++x) {
-        const double dx = (x + 0.5) * kDrawingSize / size - kDrawingSize / 2;
-        const double dy = (y + 0.5) * kDrawingSize / size - kDrawingSize / 2;
-        const double radius = std::hypot(dx, dy);
-        const double meridian = std::hypot(dx * 2.2, dy);
-        double stroke = std::abs(radius - 12.0);
-        if (radius < 12.0)
-          stroke = std::min({stroke, std::abs(meridian - 12.0), std::abs(dy)});
-        auto* pixel = &pixels[(y * size + x) * 4];
-        pixel[0] = CefColorGetR(color);
-        pixel[1] = CefColorGetG(color);
-        pixel[2] = CefColorGetB(color);
-        const double coverage = (1.12 - stroke) * size / kDrawingSize;
-        pixel[3] = std::lround(255 * std::clamp(coverage, 0.0, 1.0));
-      }
-    }
-    image->AddBitmap(scale, size, size, CEF_COLOR_TYPE_RGBA_8888,
-                     CEF_ALPHA_TYPE_POSTMULTIPLIED, pixels.data(),
-                     pixels.size());
-  }
-  return image;
+  return SharedIconImage("globe", color, size_dip);
 }
 
 #ifdef AVEN_CORE_BRIDGE
 CefRefPtr<CefImage> PageActionsIcon(cef_color_t color) {
-  constexpr int kSize = 16;
-  auto image = CefImage::CreateImage();
-  for (const int scale : {1, 2}) {
-    const int size = kSize * scale;
-    std::vector<uint8_t> pixels(size * size * 4);
-    for (int y = 0; y < size; ++y) {
-      for (int x = 0; x < size; ++x) {
-        const int row = y / scale;
-        const int column = x / scale;
-        constexpr std::array kThumb = {5, 10, 4};
-        const bool track = row >= 3 && row <= 11 && (row - 3) % 4 == 0 &&
-                           column >= 2 && column <= 13;
-        bool thumb = false;
-        for (size_t line = 0; line < kThumb.size(); ++line) {
-          thumb |= std::abs(row - static_cast<int>(3 + 4 * line)) <= 1 &&
-                   std::abs(column - kThumb[line]) <= 1;
-        }
-        auto* pixel = &pixels[(y * size + x) * 4];
-        pixel[0] = CefColorGetR(color);
-        pixel[1] = CefColorGetG(color);
-        pixel[2] = CefColorGetB(color);
-        pixel[3] = track || thumb ? 255 : 0;
-      }
-    }
-    image->AddBitmap(scale, size, size, CEF_COLOR_TYPE_RGBA_8888,
-                     CEF_ALPHA_TYPE_POSTMULTIPLIED, pixels.data(),
-                     pixels.size());
-  }
-  return image;
+  return SharedIconImage("slider.horizontal.3", color, 16);
 }
 #endif
 
@@ -466,7 +412,7 @@ enum Action {
   kQuickViewPromote,
   kQuickViewStatus,
   kSpaceIconPreset,
-  kPageActions = kSpaceIconPreset + 12,
+  kPageActions = kSpaceIconPreset + static_cast<int>(kSpaceIcons.size()),
   kPageActionsDismiss,
   kPageActionsPanel,
   kPageZoomOut,
@@ -2379,6 +2325,7 @@ class AvenWindow : public CefWindowDelegate,
     button->SetID(id);
     button->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_LEFT);
     button->SetFontList("Sans, 14px");
+    SetSharedControlText(button, label, background_.foreground);
     StyleButton(button, background_.sidebar, background_.foreground,
                 background_.secondary);
     panel->AddChildView(button);
@@ -6206,6 +6153,13 @@ class AvenWindow : public CefWindowDelegate,
                   Blend(background_.window, background_.foreground, 0.42));
     app_menu_->SetImage(CEF_BUTTON_STATE_NORMAL,
                         AvenMenuImage(background_.foreground));
+    SetSharedControlIcon(back_, "arrow.left", background_.foreground);
+    SetSharedControlIcon(forward_, "arrow.right", background_.foreground);
+    SetSharedControlIcon(reload_, Current() && Current()->IsLoading() ? "xmark" : "arrow.clockwise", background_.foreground);
+    SetSharedControlIcon(toggle_sidebar_, "sidebar.left", background_.foreground);
+    SetSharedControlIcon(minimize_, "minus", background_.foreground);
+    SetSharedControlIcon(maximize_, "rectangle.dashed", background_.foreground);
+    SetSharedControlIcon(window_close_, "xmark", background_.foreground);
     if (add_)
       StyleButton(add_, background_.sidebar, background_.secondary,
                   background_.secondary);
@@ -6496,12 +6450,12 @@ class AvenWindow : public CefWindowDelegate,
                             (appearance::kTabRowHeight + kTabRowGap)});
     tab_list_->Layout();
     const bool maximized = window_->IsMaximized();
-    maximize_->SetText(maximized ? "❐" : "□");
+    SetSharedControlText(maximize_, maximized ? "❐" : "□", background_.foreground);
     maximize_->SetAccessibleName(maximized ? "Restore window" : "Maximize");
     maximize_->SetTooltipText(maximized ? "Restore window" : "Maximize");
 #ifdef AVEN_CORE_BRIDGE
     if (archive_.caption[1]) {
-      archive_.caption[1]->SetText(maximized ? "❐" : "□");
+      SetSharedControlText(archive_.caption[1], maximized ? "❐" : "□", background_.foreground);
       archive_.caption[1]->SetAccessibleName(maximized ? "Restore window"
                                                        : "Maximize");
       archive_.caption[1]->SetTooltipText(maximized ? "Restore window"
@@ -6637,7 +6591,7 @@ class AvenWindow : public CefWindowDelegate,
     forward_->SetEnabled(!library && browser && browser->CanGoForward());
     reload_->SetEnabled(!library && browser != nullptr);
     const bool loading = browser && browser->IsLoading();
-    reload_->SetText(loading ? "×" : "↻");
+    SetSharedControlText(reload_, loading ? "×" : "↻", background_.foreground);
     reload_->SetAccessibleName(loading ? "Stop Loading" : "Reload");
     reload_->SetTooltipText(loading ? "Stop Loading" : "Reload");
     CefURLParts parts;

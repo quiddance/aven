@@ -17,14 +17,21 @@ final class GlanceSession: ObservableObject, Identifiable {
     @Published var contentRevealed = false
     @Published var closeHighlighted = false
     var openingScreenPoint: NSPoint?
-    var closing = false
+    var networkSpaceID: UUID?
+    var promoting = false
+    var closing: Bool { promoting || lifecycle.isClosing(id) }
+    private let lifecycle: AuxiliarySessions<ObjectIdentifier>
     let kind: AuxiliarySessionKind
     var quickView: Bool { kind.isQuickView }
     var sourceID: UUID? { kind.sourceID }
 
-    init(record: GlanceRecord, quickView: Bool, sourceID: UUID? = nil) {
+    init(
+        record: GlanceRecord, quickView: Bool, sourceID: UUID? = nil,
+        lifecycle: AuxiliarySessions<ObjectIdentifier>
+    ) {
         id = record.id
         self.record = record
+        self.lifecycle = lifecycle
         kind = quickView ? .quickView(source: sourceID) : .glance(source: sourceID)
     }
 }
@@ -32,10 +39,23 @@ final class GlanceSession: ObservableObject, Identifiable {
 @MainActor
 final class GlanceCoordinator: NSObject, ObservableObject {
     let store: AvenStore
-    @Published var quickView: GlanceSession?
+    private let lifecycle: AuxiliarySessions<ObjectIdentifier>
+    var quickView: GlanceSession? {
+        guard store.browsingContentVisible else { return nil }
+        return quickView(for: store.selectedTab?.id)
+    }
+    func quickView(for sourceID: UUID?) -> GlanceSession? {
+        guard let sourceID, let session = sessions.values.first(where: { $0.quickView && $0.sourceID == sourceID }),
+            store.isProfileAccessible(session.record.profileID),
+            sessions[sourceID].map({ store.isProfileAccessible($0.record.profileID) }) == true
+                || store.space(containingTab: sourceID).map({ !store.isSpaceLocked($0.id) }) == true
+        else { return nil }
+        return session
+    }
     private(set) var sessions: [UUID: GlanceSession] = [:]
     private var windows: [UUID: GlanceWindowController] = [:]
     private var subscription: AnyCancellable?
+    private var presentationSubscription: AnyCancellable?
     private var timer: Timer?
     private var keyboardMonitor: Any?
     private var hotKey: EventHotKeyRef?
@@ -44,18 +64,40 @@ final class GlanceCoordinator: NSObject, ObservableObject {
     weak var mainWindow: NSWindow?
     init(store: AvenStore, registerGlobalShortcut: Bool = true) {
         self.store = store
+        lifecycle = store.auxiliarySessions
         super.init()
+        presentationSubscription = store.objectWillChange.sink { [weak self] in
+            DispatchQueue.main.async { self?.updateQuickViewVisibility() }
+        }
+        store.protectedAccessChanged = { [weak self] in self?.protectionChanged() }
         store.auxiliaryPageChanged = { [weak self] in self?.changed($0) }
         store.ownsAuxiliaryPage = { [weak self] identifier in
             UUID(uuidString: identifier).map { self?.sessions[$0] != nil } ?? false
         }
         store.auxiliaryPageClosed = { [weak self] in if let id = UUID(uuidString: $0) { self?.close(id) } }
+        store.auxiliaryPagesForTab = { [weak self] id in
+            guard let self, self.store.tab(id) != nil,
+                let preview = self.sessions.values.first(where: { $0.quickView && $0.sourceID == id })
+            else { return [] }
+            if preview.page?.requiresCloseConfirmation == true, !self.isQuickViewVisible(preview) {
+                self.focusQuickView(preview)
+            }
+            return preview.page.map { [$0] } ?? []
+        }
+        store.auxiliarySourceClosed = { [weak self] id in
+            guard let self, let preview = self.sessions.values.first(where: { $0.quickView && $0.sourceID == id })
+            else { return }
+            self.objectWillChange.send()
+            preview.page?.setVisible(false)
+            self.lifecycle.remove(preview.id)
+            self.sessions.removeValue(forKey: preview.id)
+            self.store.engine?.closePage(preview.id.uuidString)
+        }
         store.auxiliaryPageActivated = { [weak self] identifier in
             guard let self, let id = UUID(uuidString: identifier) else { return }
-            NSApp.activate(ignoringOtherApps: true)
-            if self.quickView?.id == id {
-                if let source = self.quickView?.sourceID { self.show(source) }
-                else { self.showMain?() }
+            if let session = self.sessions[id], session.quickView {
+                self.focusQuickView(session)
+                NSApp.activate(ignoringOtherApps: true)
             }
             else { self.show(id) }
             self.sessions[id]?.page?.focus()
@@ -65,7 +107,7 @@ final class GlanceCoordinator: NSObject, ObservableObject {
                   let openerID = UUID(uuidString: opener), let profileID = UUID(uuidString: profile),
                   (self.sessions[openerID]?.record.profileID ?? self.store.profile(forTab: openerID)) == profileID else { return false }
             if let url = page.openingURL ?? page.url, let mode = self.store.linkPresentation(url, opener: openerID, modifiers: NSEvent.ModifierFlags(rawValue: page.openingModifiers), fromContextMenu: page.openedFromContextMenu, opensNewPage: true) {
-                self.present(page: page, profileID: profileID, asQuickView: mode == .quickView, sourceID: self.sessions[openerID] != nil ? openerID : nil)
+                self.present(page: page, profileID: profileID, asQuickView: mode == .quickView, sourceID: openerID)
                 return true
             }
             guard self.sessions[openerID] != nil else { return false }
@@ -91,7 +133,12 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         store.auxiliaryEscapePressed = { [weak self] in self?.escapePressed($0) ?? false }
         store.auxiliaryEscapeUnhandled = { [weak self] in self?.escapeUnhandled($0) ?? false }
         let hotKeyState = store.$workspace.combineLatest(store.$shortcutRecording).map { workspace, recording -> HotKeyState in
-            HotKeyState(enabled: (workspace.preferences?.glanceGlobalShortcut ?? false) && !recording, binding: ShortcutCatalog.resolve(workspace.shortcutOverrides)[BrowserCommand.glance]?.first)
+            HotKeyState(
+                enabled: (workspace.preferences?.glanceGlobalShortcut ?? false) && !recording,
+                binding: ShortcutController(
+                    platform: .macOS, overrides: workspace.shortcutOverrides(for: .macOS),
+                    available: \.isAvailableOnMac
+                ).bindings[BrowserCommand.glance]?.first)
         }.removeDuplicates()
         if registerGlobalShortcut {
             subscription = hotKeyState.sink { [weak self] state in self?.configureHotKey(state.enabled, binding: state.binding) }
@@ -129,7 +176,7 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         }
     }
     func restore() {
-        let records = store.workspace.glances ?? []
+        let records = store.presentationWorkspace.glances ?? []
         for record in records where sessions[record.id] == nil {
             if record.shouldRestore(
                 now: Date(), hours: store.preferences.glanceArchiveHours,
@@ -145,8 +192,9 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         _ url: URL? = nil, profileID: UUID? = nil, asQuickView: Bool = false, sourceID: UUID? = nil,
         screenPoint: NSPoint? = nil, webLink: Bool = false
     ) {
-        let existing = sessions.values.filter { !$0.quickView }.map(\.record)
-        let action = store.workspace.auxiliaryOpen(
+        guard profileID.map(store.isProfileAccessible) ?? store.isProfileAccessible(store.selectedProfileID) else { return }
+        let existing = sessions.values.filter { !$0.quickView && store.isProfileAccessible($0.record.profileID) }.map(\.record)
+        let action = store.presentationWorkspace.auxiliaryOpen(
             url, profileID: profileID, quickView: asQuickView, isPrivate: store.isPrivate,
             onboarding: store.onboardingPresented, webLink: webLink, existingGlances: existing)
         switch action {
@@ -156,7 +204,7 @@ final class GlanceCoordinator: NSObject, ObservableObject {
             show(id)
         case .create(let record):
             let sourceID = quickViewOwner(sourceID)
-            if asQuickView, let quickView {
+            if asQuickView, let quickView = quickView(for: sourceID) {
                 close(quickView.id) { [weak self] allowed in
                     if allowed {
                         self?.open(
@@ -172,27 +220,52 @@ final class GlanceCoordinator: NSObject, ObservableObject {
     private func create(
         _ original: GlanceRecord, quickView isQuickView: Bool, sourceID: UUID? = nil, screenPoint: NSPoint? = nil
     ) {
-        let record = original.resolved(profile: store.websiteProfile(for: original.url))
-        let session = GlanceSession(record: record, quickView: isQuickView, sourceID: sourceID)
+        guard store.isProfileAccessible(original.profileID) else { return }
+        if isQuickView, sourceID.map({ sessions[$0] != nil || store.tab($0) != nil }) != true { return }
+        let record = store.presentationWorkspace.protectedSpace(forProfile: original.profileID) == nil
+            ? original.resolved(profile: store.websiteProfile(for: original.url)) : original
+        let session = GlanceSession(record: record, quickView: isQuickView, sourceID: sourceID, lifecycle: lifecycle)
+        let networkSpace =
+            store.workspace.spaces.first(where: { $0.tabs.contains(where: { $0.id == sourceID }) })?.id
+            ?? store.space.id
+        session.networkSpaceID = networkSpace
         session.openingScreenPoint = screenPoint
+        if isQuickView, let active = lifecycle.quickViewID { lifecycle.suspendQuickView(active) }
+        guard lifecycle.register(session.id, kind: session.kind) else { return }
+        if isQuickView { objectWillChange.send() }
         sessions[session.id] = session
-        if isQuickView { quickView = session }
-        else { store.saveGlance(record); let window = GlanceWindowController(session: session, coordinator: self); windows[session.id] = window; window.showWindow(nil); window.window?.makeKeyAndOrderFront(nil) }
-        guard let engine = store.engine else { session.error = isQuickView ? "Quick View needs the Chromium engine." : "Glance needs the Chromium engine."; return }
-        engine.createPage(session.id.uuidString, profile: record.profileID.uuidString) { [weak self, weak session] page, failure in
+        if !isQuickView {
+            store.saveGlance(record); let window = GlanceWindowController(session: session, coordinator: self);
+            windows[session.id] = window; window.showWindow(nil)
+        }
+        guard let engine = store.engine else {
+            session.error = isQuickView ? "Quick View needs the Chromium engine." : "Glance needs the Chromium engine.";
+            return
+        }
+        store.createNetworkPage(session.id.uuidString, profile: record.profileID, space: networkSpace) {
+            [weak self, weak session] page, failure in
             MainActor.assumeIsolated {
-                guard let self, let session, self.sessions[record.id] === session else {
+                guard let self, let session, self.sessions[record.id] === session, !session.closing else {
                     engine.closePage(record.id.uuidString); return
                 }
                 if let failure { session.error = failure; return }
                 page?.ignoresSiteStyles = isQuickView
                 session.page = page
+                if !self.store.isProfileAccessible(record.profileID) {
+                    page?.accessLocked = true
+                    self.protectionChanged()
+                    return
+                }
                 if record.pendingWebNavigation == true { page?.loadWebLink(record.url) } else { page?.load(record.url) }
-                page?.setVisible(true)
+                page?.setVisible(!session.quickView || self.isQuickViewVisible(session))
             }
         }
     }
     func expandHoverPreview(_ preview: LinkHoverPreview.Preview) {
+        guard store.isProfileAccessible(preview.profile) else {
+            store.engine?.closePage(preview.id.uuidString)
+            return
+        }
         guard let page = preview.page else {
             open(preview.url, profileID: preview.profile, asQuickView: true, screenPoint: preview.anchor, webLink: true)
             return
@@ -204,12 +277,19 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         page: AVPage, profileID: UUID, asQuickView: Bool = false, sourceID: UUID? = nil,
         screenPoint: NSPoint? = nil, fallbackURL: URL? = nil
     ) {
-        guard !store.onboardingPresented else { store.engine?.closePage(page.identifier); return }
+        guard !store.onboardingPresented, store.isProfileAccessible(profileID) else {
+            store.engine?.closePage(page.identifier); return
+        }
         let sourceID = quickViewOwner(sourceID)
-        if asQuickView, let quickView {
+        if asQuickView, sourceID.map({ sessions[$0] != nil || store.tab($0) != nil }) != true {
+            store.engine?.closePage(page.identifier)
+            return
+        }
+        if asQuickView, let quickView = quickView(for: sourceID) {
             close(quickView.id) { [weak self] allowed in
+                guard allowed else { self?.store.engine?.closePage(page.identifier); return }
                 self?.present(
-                    page: page, profileID: profileID, asQuickView: allowed, sourceID: sourceID,
+                    page: page, profileID: profileID, asQuickView: true, sourceID: sourceID,
                     screenPoint: screenPoint, fallbackURL: fallbackURL)
             }
             return
@@ -218,20 +298,47 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         let address = page.url ?? page.openingURL ?? fallbackURL ?? URL(string: "about:blank")!
         page.ignoresSiteStyles = asQuickView
         var record = GlanceRecord(url: address, title: page.title, profileID: profileID); record.id = id
-        let session = GlanceSession(record: record, quickView: asQuickView, sourceID: sourceID); session.openingScreenPoint = screenPoint ?? page.openingScreenPoint?.pointValue; session.page = page; sessions[id] = session
-        if asQuickView { quickView = session }
-        else {
+        let session = GlanceSession(record: record, quickView: asQuickView, sourceID: sourceID, lifecycle: lifecycle)
+        session.networkSpaceID = sourceID.flatMap { sessions[$0]?.networkSpaceID } ?? store.space.id
+        if asQuickView, let active = lifecycle.quickViewID { lifecycle.suspendQuickView(active) }
+        guard lifecycle.register(id, kind: session.kind) else { return }
+        session.openingScreenPoint = screenPoint ?? page.openingScreenPoint?.pointValue
+        session.page = page
+        if asQuickView { objectWillChange.send() }
+        sessions[id] = session
+        if !asQuickView {
             store.saveGlance(record)
-            let window = GlanceWindowController(session: session, coordinator: self); windows[id] = window; window.showWindow(nil); window.window?.makeKeyAndOrderFront(nil)
+            let window = GlanceWindowController(session: session, coordinator: self); windows[id] = window; window.showWindow(nil)
         }
-        page.setVisible(true)
+        page.setVisible(!session.quickView || isQuickViewVisible(session))
     }
     private func quickViewOwner(_ id: UUID?) -> UUID? {
-        guard let id, let source = sessions[id] else { return id }
-        return source.kind.owner(of: id)
+        lifecycle.owner(of: id ?? store.selectedTab?.id)
+    }
+
+    private func isQuickViewVisible(_ session: GlanceSession) -> Bool {
+        guard quickView(for: session.sourceID) === session else { return false }
+        if let source = session.sourceID, windows[source] != nil { return true }
+        return quickView === session
+    }
+
+    func updateQuickViewVisibility() {
+        for session in sessions.values where session.quickView {
+            let visible = isQuickViewVisible(session)
+            session.page?.setVisible(visible)
+            if !visible { session.editingAddress = false }
+        }
+        objectWillChange.send()
+    }
+
+    func focusQuickView(_ session: GlanceSession) {
+        guard quickView(for: session.sourceID) === session, let source = session.sourceID else { return }
+        if windows[source] != nil { _ = show(source) } else { store.selectTab(source) }
+        updateQuickViewVisibility()
+        if session.contentRevealed { session.page?.focus() }
     }
     func openExternal(_ url: URL, flags: NSEvent.ModifierFlags = []) {
-        switch store.workspace.externalDestination(for: url, glanceChord: flags.isSuperset(of: [.command, .option])) {
+        switch store.presentationWorkspace.externalDestination(for: url, glanceChord: flags.isSuperset(of: [.command, .option])) {
         case .space(let id):
             store.openURL(url, inSpace: id)
             showMain?()
@@ -242,7 +349,7 @@ final class GlanceCoordinator: NSObject, ObservableObject {
     private func handleLink(_ url: URL, opener: String, flags: NSEvent.ModifierFlags, screenPoint: NSPoint) -> Bool {
         guard let id = UUID(uuidString: opener), let mode = store.linkPresentation(url, opener: id, modifiers: flags),
               let profile = sessions[id]?.record.profileID ?? store.profile(forTab: id) else { return false }
-        let sourceID = sessions[id] != nil ? id : nil
+        let sourceID = quickViewOwner(id)
         DispatchQueue.main.async { [weak self] in
             self?.open(
                 url, profileID: profile, asQuickView: mode == .quickView, sourceID: sourceID,
@@ -264,32 +371,68 @@ final class GlanceCoordinator: NSObject, ObservableObject {
     }
     func changed(_ identifier: String) {
         guard let id = UUID(uuidString: identifier), let session = sessions[id], let page = session.page else { return }
+        guard !page.accessLocked, store.isProfileAccessible(session.record.profileID) else { return }
         session.objectWillChange.send()
         session.record.pageChanged(
             url: page.url, title: page.title, committedURL: page.committedURL, loading: page.loading,
             failed: page.failure != nil)
-        if !session.quickView { store.saveGlance(session.record) }
+        if !session.quickView {
+            windows[id]?.updateWindowTitle()
+            store.saveGlance(session.record)
+        }
     }
     func touched(_ id: UUID) { guard let session = sessions[id] else { return }; session.record.updatedAt = Date(); if !session.quickView { store.saveGlance(session.record) } }
     func close(_ id: UUID, archive: Bool = true, completion: ((Bool) -> Void)? = nil) {
-        guard let session = sessions[id], !session.closing else { completion?(false); return }
-        if let child = quickView, child.sourceID == id {
+        guard let session = sessions[id], !session.promoting else { completion?(false); return }
+        if let child = sessions.values.first(where: { $0.quickView && $0.sourceID == id }) {
             close(child.id) { [weak self] allowed in
                 if allowed { self?.close(id, archive: archive, completion: completion) } else { completion?(false) }
             }
             return
         }
-        session.closing = true
-        let finish: (Bool) -> Void = { [weak self] allowed in
-            guard let self, self.sessions[id] === session else { completion?(false); return }
-            guard allowed else { session.closing = false; completion?(false); return }
-            let remove = {
-                guard self.sessions[id] === session else { completion?(false); return }
-                session.page?.setVisible(false); self.windows.removeValue(forKey: id)?.window?.close()
-                if self.quickView?.id == id { self.quickView = nil }
+        if session.quickView, session.page?.requiresCloseConfirmation == true, !isQuickViewVisible(session) {
+            focusQuickView(session)
+        }
+        let request: UUID
+        switch lifecycle.requestClose(id, page: session.page.map(ObjectIdentifier.init)) {
+        case .unavailable:
+            completion?(false)
+            return
+        case .closeChild(let child):
+            close(child) { [weak self] allowed in
+                if allowed { self?.close(id, archive: archive, completion: completion) } else { completion?(false) }
+            }
+            return
+        case .approve(let token):
+            request = token
+        }
+        let finish: (Bool) -> Void = { [weak self, weak session] allowed in
+            guard let self, let session, self.sessions[id] === session,
+                self.lifecycle.approveClose(
+                    request, session: id, allowed: allowed, page: session.page.map(ObjectIdentifier.init))
+            else { completion?(false); return }
+            let remove = { [weak self, weak session] in
+                guard let self, let session, self.sessions[id] === session else { completion?(false); return }
+                if session.quickView { self.objectWillChange.send() }
+                guard self.lifecycle.commitClose(request, session: id, page: session.page.map(ObjectIdentifier.init))
+                else {
+                    if session.quickView { self.animate(session, to: .presented) }
+                    completion?(false)
+                    return
+                }
+                session.page?.setVisible(false)
+                if let window = self.windows.removeValue(forKey: id)?.window {
+                    NSApp.removeWindowsItem(window)
+                    window.close()
+                }
                 self.sessions.removeValue(forKey: id); self.store.engine?.closePage(id.uuidString)
                 self.store.removeGlance(id, archive: archive && !session.quickView)
-                if session.quickView { (session.sourceID.flatMap { self.sessions[$0]?.page } ?? self.store.selectedPage)?.focus() }
+                self.protectionChanged()
+                if session.quickView, session.sourceID == self.store.selectedTab?.id {
+                    self.store.selectedPage?.focus()
+                } else if let source = session.sourceID, self.windows[source]?.window === NSApp.keyWindow {
+                    self.sessions[source]?.page?.focus()
+                }
                 completion?(true)
             }
             if session.quickView { self.animate(session, to: .origin, completion: remove) } else { remove() }
@@ -298,14 +441,17 @@ final class GlanceCoordinator: NSObject, ObservableObject {
     }
     func promote(_ session: GlanceSession, to space: AvenSpace) {
         guard let page = session.page, !session.closing else { return }
-        let profile = store.websiteProfile(for: session.record.url) ?? space.profileID
+        guard !store.isSpaceLocked(space.id), store.isProfileAccessible(session.record.profileID) else { return }
+        let profile = space.protection == nil ? store.websiteProfile(for: session.record.url) ?? space.profileID : space.profileID
         let action = AuxiliaryBrowsing.promotion(
             sourceProfile: session.record.profileID, destinationProfile: profile, isQuickView: session.quickView,
             isMaximized: session.phase == .maximized)
         switch action {
         case .animate:
-            session.closing = true
-            animate(session, to: .maximized) { [weak self] in session.closing = false; self?.promote(session, to: space) }
+            session.promoting = true
+            animate(session, to: .maximized) { [weak self] in
+                session.promoting = false; self?.promote(session, to: space)
+            }
             return
         case .reload:
             AvenPrompt(
@@ -327,17 +473,25 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         guard store.adoptPage(page, profileID: session.record.profileID, inSpace: space.id) else { session.page = page; session.phase = .presented; return }
         page.ignoresSiteStyles = false
         windows.removeValue(forKey: session.id)?.window?.close()
-        if quickView?.id == session.id { quickView = nil }
+        if session.quickView { objectWillChange.send() }
+        lifecycle.remove(session.id)
         sessions.removeValue(forKey: session.id); store.removeGlance(session.id, archive: false); showMain?()
     }
     func maximize(_ session: GlanceSession) {
-        guard let space = store.workspace.maximizeDestination(for: session.record, isPrivate: store.isPrivate) else {
+        guard let space = store.presentationWorkspace.maximizeDestination(for: session.record, isPrivate: store.isPrivate) else {
             return
         }
         promote(session, to: space)
     }
     func animate(_ session: GlanceSession, to phase: QuickViewPhase, completion: @escaping () -> Void = {}) {
-        withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .timingCurve(0.22, 1, 0.36, 1, duration: 0.24), completionCriteria: .removed) {
+        guard session.phase != phase else {
+            completion()
+            return
+        }
+        withAnimation(
+            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : QuickViewLayout.animation,
+            completionCriteria: .removed
+        ) {
             self.objectWillChange.send()
             session.phase = phase
         } completion: { completion() }
@@ -350,7 +504,7 @@ final class GlanceCoordinator: NSObject, ObservableObject {
     }
 
     private func handleEscape(_ identifier: String, rendererUnhandled: Bool) -> Bool {
-        guard let session = quickView else { return false }
+        guard let session = activeSession, session.quickView else { return false }
         let eligible =
             session.id.uuidString == identifier && activeSession === session && !session.editingAddress
             && store.shortcuts(for: .dismissFeature).contains(.escape)
@@ -368,9 +522,9 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         }
     }
     var activeSession: GlanceSession? {
-        if let quickView {
-            let owner = quickView.sourceID.flatMap { windows[$0]?.window } ?? mainWindow
-            if NSApp.keyWindow === owner { return quickView }
+        for preview in sessions.values where preview.quickView && isQuickViewVisible(preview) {
+            let owner = preview.sourceID.flatMap { windows[$0]?.window } ?? mainWindow
+            if let owner, NSApp.keyWindow === owner { return preview }
         }
         return windows.first { $0.value.window === NSApp.keyWindow }.flatMap { sessions[$0.key] }
     }
@@ -396,13 +550,47 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         }
         return true
     }
-    func show(_ id: UUID) {
-        guard !store.onboardingPresented else { return }
-        windows[id]?.showWindow(nil)
-        windows[id]?.window?.makeKeyAndOrderFront(nil)
+    @discardableResult
+    func show(_ id: UUID) -> Bool {
+        guard !store.onboardingPresented, let session = sessions[id], let controller = windows[id],
+            store.isProfileAccessible(session.record.profileID)
+        else { return false }
+        windows[id]?.window?.setAccessibilityHidden(false)
+        windows[id]?.window?.isExcludedFromWindowsMenu = false
+        controller.showWindow(nil)
+        session.page?.setVisible(true)
+        return true
+    }
+
+    private func protectionChanged() {
+        for session in sessions.values {
+            let locked = !store.isProfileAccessible(session.record.profileID)
+                || (session.quickView && quickView(for: session.sourceID) == nil)
+            session.page?.accessLocked = locked
+            if locked {
+                if session.quickView { lifecycle.suspendQuickView(session.id) }
+                if let window = windows[session.id]?.window { NSApp.removeWindowsItem(window) }
+                windows[session.id]?.window?.setAccessibilityHidden(true)
+                windows[session.id]?.window?.isExcludedFromWindowsMenu = true
+                windows[session.id]?.window?.title = "Locked Private Space"
+                windows[session.id]?.window?.orderOut(nil)
+            } else if session.quickView, lifecycle.quickViewID == nil,
+                session.record.profileID == store.space.profileID
+            {
+                if lifecycle.resumeQuickView(session.id) { session.page?.setVisible(true) }
+            }
+            if !locked, let page = session.page, page.url == nil, session.record.url.absoluteString != "about:blank" {
+                page.load(session.record.url)
+            }
+        }
+        updateQuickViewVisibility()
+        objectWillChange.send()
     }
     func confirmQuit(_ completion: @escaping (Bool) -> Void) {
-        store.confirmClose(sessions.values.compactMap(\.page), completion: completion)
+        store.confirmClose(
+            currentPages: { [weak self] _ in
+                self?.sessions.values.compactMap(\.page) ?? []
+            }, completion: completion)
     }
     private func archiveInactive() {
         guard !store.onboardingPresented else { return }
@@ -410,6 +598,7 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         guard hours > 0 else { return }
         let now = Date()
         for session in sessions.values {
+            guard store.isProfileAccessible(session.record.profileID) else { continue }
             if session.record.shouldArchive(
                 now: now, hours: hours, quickView: session.quickView,
                 keyWindow: windows[session.id]?.window?.isKeyWindow == true, audible: session.page?.audible == true,
@@ -428,9 +617,18 @@ final class GlanceCoordinator: NSObject, ObservableObject {
     }
     func shutdown() {
         if let keyboardMonitor { NSEvent.removeMonitor(keyboardMonitor) }; keyboardMonitor = nil
-        timer?.invalidate(); timer = nil; subscription = nil; configureHotKey(false)
-        for window in windows.values { window.window?.contentView = nil; window.window?.close() }
-        windows = [:]; sessions = [:]; quickView = nil
+        timer?.invalidate(); timer = nil; subscription = nil; presentationSubscription = nil; configureHotKey(false)
+        for controller in windows.values {
+            if let window = controller.window {
+                NSApp.removeWindowsItem(window)
+                window.contentView = nil
+                window.close()
+            }
+        }
+        objectWillChange.send()
+        lifecycle.shutdown()
+        windows = [:]
+        sessions = [:]
     }
     private struct HotKeyState: Equatable { let enabled: Bool; let binding: ShortcutBinding? }
     private func keyCode(for key: String) -> UInt32? {
@@ -466,7 +664,7 @@ final class GlanceCoordinator: NSObject, ObservableObject {
             guard let event, GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &identifier) == noErr,
                   identifier.signature == 0x4176656E, identifier.id == 1 else { return OSStatus(eventNotHandledErr) }
             guard let data else { return OSStatus(eventNotHandledErr) }
-            MainActor.assumeIsolated { Unmanaged<GlanceCoordinator>.fromOpaque(data).takeUnretainedValue().open(); NSApp.activate(ignoringOtherApps: true) }
+            MainActor.assumeIsolated { Unmanaged<GlanceCoordinator>.fromOpaque(data).takeUnretainedValue().open() }
             return noErr
         }, 1, &type, context, &eventHandler)
         let status = handlerStatus == noErr ? RegisterEventHotKey(code, modifiers, EventHotKeyID(signature: 0x4176656E, id: 1), GetApplicationEventTarget(), 0, &hotKey) : handlerStatus
@@ -483,6 +681,7 @@ final class GlanceWindowController: NSWindowController, NSWindowDelegate {
         self.session = session; self.coordinator = coordinator
         let window = AvenPopoverWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 620), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Glance — Aven"; window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
+        window.isExcludedFromWindowsMenu = false
         window.backgroundColor = .windowBackgroundColor; window.minSize = NSSize(width: 480, height: 360); window.isReleasedWhenClosed = false
         window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         windowControls = WindowControlsCoordinator(window: window)
@@ -490,6 +689,22 @@ final class GlanceWindowController: NSWindowController, NSWindowDelegate {
         window.contentView = NSHostingView(rootView: GlanceBrowser(session: session, coordinator: coordinator).ignoresSafeArea(.container, edges: .top)); window.center()
     }
     required init?(coder: NSCoder) { fatalError("Not used") }
+    func updateWindowTitle() {
+        guard let window, !window.isExcludedFromWindowsMenu else { return }
+        window.title = session.record.title.isEmpty ? "Glance — Aven" : "\(session.record.title) — Glance"
+        NSApp.addWindowsItem(window, title: window.title, filename: false)
+        NSApp.changeWindowsItem(window, title: window.title, filename: false)
+    }
+    override func showWindow(_ sender: Any?) {
+        guard let window else { return }
+        updateWindowTitle()
+        window.deminiaturize(sender)
+        window.orderFront(sender)
+        // App activation raises its main and key windows; both must already be Glance.
+        window.makeMain()
+        window.makeKey()
+        NSApp.activate(ignoringOtherApps: true)
+    }
     func window(_ window: NSWindow, willPositionSheet sheet: NSWindow, using rect: NSRect) -> NSRect {
         AvenPrompt.position(sheet, in: window, using: rect)
     }
@@ -505,7 +720,8 @@ struct GlanceBrowser: View {
     @FocusState private var addressFocused: Bool
     var body: some View {
         VStack(spacing: 0) {
-            glanceHeader
+            // Keep material vibrancy out of Chromium’s page view.
+            glanceHeader.background(.regularMaterial)
             Divider()
             QuickViewHost(coordinator: coordinator, sourceID: session.id) {
                 ZStack(alignment: .top) {
@@ -515,16 +731,30 @@ struct GlanceBrowser: View {
                             focused: !session.editingAddress && session.record.url.absoluteString != "about:blank",
                         ).id(session.id).frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let error = session.error {
-                        ContentUnavailableView(
-                            "Couldn’t open Glance", systemImage: "exclamationmark.triangle", description: Text(error))
+                        AvenUnavailableView(
+                            "Couldn’t open Glance", avenSymbol: "exclamationmark.triangle", description: Text(error))
                     } else {
-                        ProgressView()
+                        Color.clear
                     }
-                    if let failure = session.page?.failure { Text(failure).padding(14).background(.regularMaterial) }
-                    if session.page?.loading == true { ProgressView(value: session.page?.loadingProgress ?? 0).progressViewStyle(.linear).frame(height: 2) }
+                    if let failure = session.page?.failureNotice {
+                        Text(failure).padding(14).background(.regularMaterial)
+                    }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .topTrailing) {
+                        PageStatusControls(
+                            loading: session.page?.failure == nil && session.error == nil
+                                && (session.page?.loading ?? true),
+                            progress: session.page?.loadingProgress ?? 0
+                        ) {
+                            if coordinator.store.spaceVPN.available {
+                                VPNButton(
+                                    store: coordinator.store, vpn: coordinator.store.spaceVPN,
+                                    spaceID: session.networkSpaceID)
+                            }
+                        }
+                    }
             }
-        }.background(.regularMaterial)
+        }
             .avenPopoverHost()
             .onAppear { address = session.record.url.absoluteString == "about:blank" ? "" : session.record.url.absoluteString; if address.isEmpty { editAddress() } }
             .onChange(of: session.addressFocusRequest) { editAddress() }
@@ -554,9 +784,9 @@ struct GlanceBrowser: View {
     }
     private var navigationField: some View {
         HStack(spacing: 4) {
-            Button { session.page?.goBack() } label: { Image(systemName: "arrow.left").frame(width: 24, height: 24) }.disabled(session.page?.canGoBack != true).help("Go Back")
+            Button { session.page?.goBack() } label: { Image(avenSymbol: "arrow.left").frame(width: 24, height: 24) }.disabled(session.page?.canGoBack != true).help("Go Back").accessibilityLabel("Go Back")
             addressField
-            Button { session.page?.reload() } label: { Image(systemName: "arrow.clockwise").frame(width: 24, height: 24) }.help("Reload")
+            Button { session.page?.reload() } label: { Image(avenSymbol: "arrow.clockwise").frame(width: 24, height: 24) }.help("Reload").accessibilityLabel("Reload")
         }
     }
     private var securitySymbol: String {
@@ -567,7 +797,10 @@ struct GlanceBrowser: View {
         }
     }
     private var profileBadge: some View {
-        Label(coordinator.store.workspace.profiles.first { $0.id == session.record.profileID }?.name ?? "Profile", systemImage: "person.crop.circle.fill")
+        Label(
+            coordinator.store.presentationWorkspace.profiles.first { $0.id == session.record.profileID }?.name
+                ?? "Profile", avenSymbol: "person.crop.circle.fill"
+        )
             .font(.system(size: 11, weight: .medium)).lineLimit(1).padding(.horizontal, 7).padding(.vertical, 4)
             .background(.primary.opacity(0.07), in: Capsule()).frame(width: 70, alignment: .leading)
     }
@@ -581,7 +814,7 @@ struct GlanceBrowser: View {
                 } else {
                     Button(action: editAddress) {
                         HStack(spacing: 6) {
-                            Image(systemName: securitySymbol).font(.system(size: 10))
+                            Image(avenSymbol: securitySymbol, size: 10)
                             Text(session.record.url.absoluteString == "about:blank" ? "Search or Enter URL…" : session.record.url.host ?? session.record.title).lineLimit(1).truncationMode(.middle)
                         }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }.accessibilityLabel("Address bar").help("Edit Address (⌘L)")
@@ -600,9 +833,9 @@ struct GlanceBrowser: View {
                 }.accessibilityLabel("Open in \(coordinator.store.space.name)")
                 Divider().frame(height: 16)
                 Menu {
-                    ForEach(coordinator.store.workspace.spaces) { space in Button(space.name) { coordinator.promote(session, to: space) } }
+                    ForEach(coordinator.store.presentationWorkspace.spaces) { space in Button(space.name) { coordinator.promote(session, to: space) } }
                 } label: {
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    Image(avenSymbol: "chevron.down", size: 9, weight: .semibold)
                 }
                 .menuStyle(.button).menuIndicator(.hidden)
                 .buttonStyle(AvenButtonStyle(layout: .icon(30), radius: 6)).accessibilityLabel("Choose Space")

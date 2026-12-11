@@ -11,7 +11,7 @@
  
  #include <memory>
  #include <string>
-@@ -820,6 +824,17 @@
+@@ -820,6 +824,20 @@
  #endif
  #endif
  
@@ -22,6 +22,9 @@
 +    command->AppendSwitch(switches::kNoFirstRun);
 +    command->AppendSwitch(switches::kNoDefaultBrowserCheck);
 +    command->AppendSwitch(switches::kNoStartupWindow);
++#if BUILDFLAG(IS_WIN)
++    command->AppendSwitchASCII("profile-directory", "Default");
++#endif
 +    main_parts->AddParts(aven::CreateDesktopParts());
 +  }
 +#endif
@@ -31,7 +34,7 @@
  #endif
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1702,6 +1702,23 @@
+@@ -1702,6 +1702,29 @@
        "//chrome/browser/on_device_translation",
        "//components/on_device_translation",
        "//components/on_device_translation:features",
@@ -53,5 +56,18 @@
 +      "//components/url_formatter",
 +      "//ui/views/controls/webview",
      ]
++    if (is_win) {
++      deps += [
++        "//components/leveldb_proto",
++        "//components/zoom",
++      ]
++    }
    }
  
+@@ -1724,3 +1747,6 @@
+       # Needed for _variant_t used in browser_dm_token_storage_win.cc
+       "comsuppw.lib",
++      "bcrypt.lib",
++      "normaliz.lib",
++      "runtimeobject.lib",
+     ]

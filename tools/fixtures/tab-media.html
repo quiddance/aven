@@ -3,6 +3,7 @@
 <title>tab-media-loading</title>
 <style>button { width: 70px; height: 40px; } video { display: block; width: 320px; }</style>
 <button id="start">Play audio</button><button id="film">Play video</button><button id="remove">Remove media</button>
+<button id="effect">Notification sound</button>
 <audio id="audio" loop></audio><video id="video" muted playsinline></video>
 <video id="decoration" muted autoplay loop playsinline aria-hidden="true"></video>
 <script>
@@ -33,9 +34,16 @@ decoration.srcObject = decorativeStream;
 let next = 0, previous = 0;
 audio.onplay = () => { navigator.mediaSession.playbackState = 'playing'; document.title = 'audio-playing'; };
 audio.onpause = () => { navigator.mediaSession.playbackState = 'paused'; document.title = 'audio-paused'; };
-start.onclick = () => audio.play().catch(error => document.title = 'media-error:' + error.name);
-navigator.mediaSession.setActionHandler('nexttrack', () => document.title = 'next-' + ++next);
-navigator.mediaSession.setActionHandler('previoustrack', () => document.title = 'previous-' + ++previous);
+start.onclick = () => {
+  navigator.mediaSession.setActionHandler('nexttrack', () => document.title = 'next-' + ++next);
+  navigator.mediaSession.setActionHandler('previoustrack', () => document.title = 'previous-' + ++previous);
+  return audio.play().catch(error => document.title = 'media-error:' + error.name);
+};
+const effectData = wav.slice(0, 44 + 8000 * 2), effectBytes = new DataView(effectData);
+effectBytes.setUint32(4, effectData.byteLength - 8, true); effectBytes.setUint32(40, effectData.byteLength - 44, true);
+const notification = new Audio(URL.createObjectURL(new Blob([effectData], {type:'audio/wav'})));
+notification.onended = () => document.title = 'effect-ended';
+effect.onclick = async () => { await notification.play(); document.title = 'effect-playing'; };
 film.onclick = async () => {
   audio.pause();
   video.srcObject = canvasVideo();

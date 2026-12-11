@@ -16,10 +16,14 @@ extension Workspace {
         if let location = tabLocation(id) { spaces[location.space].tabs[location.tab].lastVisitedAt = date }
     }
 
-    package mutating func addSpace(name: String, profileID: UUID, isPrivate: Bool) -> UUID? {
+    package mutating func addSpace(name: String, profileID: UUID, isPrivate: Bool, symbol: String = "circle.fill")
+        -> UUID?
+    {
         let name = BrowserEditorInput.name(name)
-        guard !isPrivate, !name.isEmpty, profiles.contains(where: { $0.id == profileID }) else { return nil }
-        let space = AvenSpace(name: name, profileID: profileID)
+        guard !isPrivate, !name.isEmpty, SpaceSymbols.accepts(symbol), profiles.contains(where: { $0.id == profileID }),
+            protectedSpace(forProfile: profileID) == nil
+        else { return nil }
+        let space = AvenSpace(name: name, symbol: symbol, profileID: profileID)
         spaces.append(space)
         return space.id
     }
@@ -27,7 +31,7 @@ extension Workspace {
     package mutating func addProfile(name: String, icon: String?, isPrivate: Bool, spaceID: UUID? = nil) -> AvenProfile?
     {
         let name = BrowserEditorInput.name(name)
-        guard !isPrivate, !name.isEmpty, icon == nil || icon?.count == 1,
+        guard !isPrivate, !name.isEmpty, icon.map(SpaceSymbols.accepts) ?? true,
             spaceID.map({ spaceIndex($0) != nil }) ?? true
         else { return nil }
         let profile = AvenProfile(name: name, icon: icon)
@@ -37,7 +41,7 @@ extension Workspace {
 
     package mutating func editProfile(_ id: UUID, name: String, icon: String?) -> Bool {
         let name = BrowserEditorInput.name(name)
-        guard !name.isEmpty, icon == nil || icon?.count == 1,
+        guard !name.isEmpty, icon.map(SpaceSymbols.accepts) ?? true,
             let index = profiles.firstIndex(where: { $0.id == id })
         else { return false }
         profiles[index].name = name
@@ -95,13 +99,20 @@ extension Workspace {
 
     package func profileChangeSource(_ id: UUID, to profileID: UUID) -> AvenSpace? {
         guard profiles.contains(where: { $0.id == profileID }), let index = spaceIndex(id),
-            spaces[index].profileID != profileID
+            spaces[index].profileID != profileID, spaces[index].protection == nil,
+            protectedSpace(forProfile: profileID) == nil
         else { return nil }
         return spaces[index]
     }
 
     package mutating func changeSpaceProfile(at index: Int, to profileID: UUID) -> [(UUID, UUID)] {
+        guard spaces.indices.contains(index), spaces[index].protection == nil,
+            protectedSpace(forProfile: profileID) == nil, profiles.contains(where: { $0.id == profileID })
+        else { return [] }
+        migrateSmartFeatures()
+        detachSmartFolders(inSpace: index)
         spaces[index].profileID = profileID
+        let order = spaces[index].pinnedOrder
         var replaced: [(UUID, UUID)] = []
         for tab in spaces[index].tabs.indices where spaces[index].tabs[tab].profileID == nil {
             let previous = spaces[index].tabs[tab].id
@@ -111,10 +122,16 @@ extension Workspace {
             if spaces[index].selectedTabID == previous { spaces[index].selectedTabID = replacement }
             replaced.append((previous, replacement))
         }
+        let replacements = Dictionary(uniqueKeysWithValues: replaced)
+        spaces[index].pinnedOrder = order?.map { item in
+            if case .tab(let id) = item { return .tab(replacements[id] ?? id) }
+            return item
+        }
         return replaced
     }
 
     package mutating func deleteSpace(at index: Int) {
+        guard spaces[index].protection == nil else { return }
         let id = spaces.remove(at: index).id
         if var preferences {
             preferences.trafficRules.removeAll { $0.spaceID == id }
@@ -125,13 +142,18 @@ extension Workspace {
     }
 
     package mutating func exportSpace(_ id: UUID, toSpace target: UUID) -> Bool {
-        guard id != target, let source = spaceIndex(id).map({ spaces[$0] }), !source.tabs.isEmpty,
+        guard id != target, let source = spaceIndex(id).map({ spaces[$0] }), source.protection == nil,
+            !source.tabs.isEmpty,
             let index = spaceIndex(target)
         else { return false }
         let folder = AvenFolder(name: source.name)
         spaces[index].folders.append(folder)
+        let exportedTabs =
+            source.pinnedOrder == nil
+            ? source.tabs
+            : source.selectionOrder(includingHidden: true).compactMap { id in source.tabs.first { $0.id == id } }
         // shortcut: export flattens pin folders; preserve their hierarchy when nested folders are supported.
-        spaces[index].tabs += source.tabs.map { tab in
+        spaces[index].tabs += exportedTabs.map { tab in
             var copy = AvenTab(url: tab.pinnedURL ?? tab.url, title: tab.displayTitle, pinned: true)
             copy.customTitle = tab.activeCustomTitle
             copy.icon = tab.icon
@@ -161,7 +183,8 @@ extension Workspace {
 
     package mutating func editPinnedURL(_ id: UUID, address: String) -> Bool {
         guard let url = BrowserEditorInput.pinnedURL(address), let position = tabLocation(id),
-            spaces[position.space].tabs[position.tab].pinned
+            spaces[position.space].tabs[position.tab].pinned,
+            spaces[position.space].tabs[position.tab].liveItem == nil
         else { return false }
         spaces[position.space].tabs[position.tab].pinnedURL = url
         return true
@@ -178,7 +201,7 @@ extension Workspace {
         guard let position = tabLocation(id) else { return nil }
         let original = spaces[position.space].tabs[position.tab]
         var copy = AvenTab(url: original.url, title: original.title)
-        copy.profileID = websiteProfile ?? original.profileID
+        copy.profileID = navigationProfile(websiteProfile ?? original.profileID, inSpace: position.space)
         copy.customTitle = original.activeCustomTitle
         spaces[position.space].tabs.append(copy)
         return copy.id
@@ -212,22 +235,31 @@ extension Workspace {
 
     package mutating func renameFolder(_ id: UUID, name: String, inSpace spaceID: UUID?) -> Bool {
         let name = BrowserEditorInput.name(name)
-        guard !name.isEmpty, let location = folderLocation(id, inSpace: spaceID) else { return false }
+        guard !name.isEmpty, let location = folderLocation(id, inSpace: spaceID),
+            spaces[location.space].folders[location.folder].live == nil
+        else { return false }
         spaces[location.space].folders[location.folder].name = name
         return true
     }
 
     package mutating func setFolderIcon(_ id: UUID, icon: String, inSpace spaceID: UUID?) -> Bool {
-        guard icon.count == 1, let location = folderLocation(id, inSpace: spaceID) else { return false }
+        guard AvenFolder.validIcon(icon), let location = folderLocation(id, inSpace: spaceID) else { return false }
         spaces[location.space].folders[location.folder].icon = icon
         return true
     }
 
     package mutating func removeFolder(_ id: UUID, inSpace spaceID: UUID?) -> Bool {
-        guard let space = spaceIndex(spaceID ?? selectedSpaceID) else { return false }
+        guard let space = spaceIndex(spaceID ?? selectedSpaceID),
+            spaces[space].folders.first(where: { $0.id == id })?.live == nil
+        else { return false }
+        let order = spaces[space].pinnedOrder.map { _ in spaces[space].pinnedItems }
+        let children = spaces[space].tabs.filter { $0.folderID == id }.map { AvenSpace.PinnedItem.tab($0.id) }
         spaces[space].folders.removeAll { $0.id == id }
         for index in spaces[space].tabs.indices where spaces[space].tabs[index].folderID == id {
             spaces[space].tabs[index].folderID = nil
+        }
+        if let order {
+            spaces[space].pinnedOrder = order.flatMap { $0 == .folder(id) ? children : [$0] }
         }
         return true
     }
@@ -260,7 +292,11 @@ extension Workspace {
     }
 
     package mutating func restoreArchivedTab(_ archived: ArchivedTab, to target: UUID) -> UUID? {
-        guard let space = spaceIndex(target) else { return nil }
+        guard let space = spaceIndex(target),
+            canUseProfile(archived.tab.profileID ?? archived.profileID, inSpace: target),
+            protectedSpace(forProfile: archived.profileID).map({ $0.id == target }) ?? true,
+            spaces[space].protection == nil || spaces[space].profileID == archived.profileID
+        else { return nil }
         var tab = archived.tab
         tab.id = UUID()
         if let history = tabNavigation?.removeValue(forKey: archived.tab.id) {

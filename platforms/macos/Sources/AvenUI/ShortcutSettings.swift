@@ -7,12 +7,22 @@ struct ShortcutSettings: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var query = ""
 
-    private func title(_ command: BrowserCommand) -> String { store.workspace.shortcutTitle(command) }
+    private func title(_ command: BrowserCommand) -> String { store.presentationWorkspace.shortcutTitle(command) }
+
+    private var bindings: [BrowserCommand: [ShortcutBinding]] {
+        var bindings = ShortcutController(
+            platform: .macOS, overrides: store.presentationWorkspace.shortcutOverrides(for: .macOS),
+            available: \.isAvailableOnMac
+        ).bindings
+        bindings[.closeRecentTab] = store.shortcuts(for: .closeRecentTab)
+        return bindings
+    }
 
     var body: some View {
-        let bindings = ShortcutCatalog.resolve(store.workspace.shortcutOverrides)
+        let bindings = bindings
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = store.workspace.matchingShortcuts(search, bindings: bindings, display: \.display)
+        let matches = store.presentationWorkspace.matchingShortcuts(search, bindings: bindings, display: \.display)
+            .filter(\.isAvailableOnMac)
         let groups = Dictionary(grouping: matches, by: ShortcutCategory.init)
 
         VStack(alignment: .leading, spacing: 12) {
@@ -61,14 +71,14 @@ struct ShortcutSettings: View {
                         message: "Your custom keyboard bindings will be replaced with Aven’s defaults.",
                         accept: "Reset Shortcuts", destructive: true
                     ).confirm { store.resetAllShortcuts() }
-                }.disabled(store.workspace.shortcutOverrides?.isEmpty != false)
+                }.disabled(store.presentationWorkspace.shortcutOverrides(for: .macOS)?.isEmpty != false)
             }
         }
         .settingsPaneInsets()
     }
 
     private func shortcutRow(_ command: BrowserCommand, bindings: [ShortcutBinding]) -> some View {
-        let customized = store.workspace.shortcutOverrides?[command.rawValue] != nil
+        let customized = store.presentationWorkspace.shortcutOverrides(for: .macOS)?[command.rawValue] != nil
         return HStack {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title(command))
@@ -99,7 +109,7 @@ struct ShortcutSettings: View {
                     store.error = "The default shortcut conflicts with a custom binding. Change that binding first."
                 }
             } label: {
-                Image(systemName: "arrow.counterclockwise")
+                Image(avenSymbol: "arrow.counterclockwise")
                     .foregroundStyle(customized ? .secondary : .quaternary)
             }
             .buttonStyle(AvenButtonStyle(layout: .icon(24)))
@@ -110,7 +120,7 @@ struct ShortcutSettings: View {
             Button {
                 try? store.setShortcut(command, binding: nil)
             } label: {
-                Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
+                Image(avenSymbol: "xmark", size: 10).foregroundStyle(.secondary)
             }
             .buttonStyle(AvenButtonStyle(layout: .icon(24)))
             .help("Disable Shortcut")
@@ -180,7 +190,7 @@ struct IconSettings: View {
                             Text(name.capitalized).font(.headline)
                             Spacer(minLength: 0)
                             if selected {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
+                                Image(avenSymbol: "checkmark.circle.fill").foregroundStyle(.tint)
                                     .accessibilityHidden(true)
                             }
                         }

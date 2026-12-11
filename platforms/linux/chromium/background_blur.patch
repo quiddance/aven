@@ -1,0 +1,312 @@
+--- a/ui/platform_window/extensions/wayland_extension.h
++++ b/ui/platform_window/extensions/wayland_extension.h
+@@ -5,13 +5,31 @@
+ #ifndef UI_PLATFORM_WINDOW_EXTENSIONS_WAYLAND_EXTENSION_H_
+ #define UI_PLATFORM_WINDOW_EXTENSIONS_WAYLAND_EXTENSION_H_
+ 
++#include <memory>
++#include <vector>
++
+ #include "base/component_export.h"
++#include "base/functional/callback.h"
++#include "ui/gfx/geometry/rect.h"
+ #include "ui/base/dragdrop/mojom/drag_drop_types.mojom-shared.h"
+ #include "ui/platform_window/platform_window_delegate.h"
+ 
+ namespace ui {
+ 
+ class PlatformWindow;
++
++// Surface-local logical rectangles. An empty region clears the effect.
++struct WaylandBackgroundBlur {
++  base::RepeatingCallback<bool(const std::vector<gfx::Rect>&)> update_region;
++  base::RepeatingClosure on_capability_changed;
++};
++
++COMPONENT_EXPORT(PLATFORM_WINDOW)
++WaylandBackgroundBlur* GetWaylandBackgroundBlur(const PlatformWindow& window);
++
++COMPONENT_EXPORT(PLATFORM_WINDOW)
++void SetWaylandBackgroundBlur(PlatformWindow& window,
++                              std::unique_ptr<WaylandBackgroundBlur> blur);
+ 
+ class COMPONENT_EXPORT(PLATFORM_WINDOW) WaylandExtension {
+  public:
+--- a/ui/platform_window/extensions/wayland_extension.cc
++++ b/ui/platform_window/extensions/wayland_extension.cc
+@@ -7,6 +7,7 @@
+ #include "ui/base/class_property.h"
+ #include "ui/platform_window/platform_window.h"
+ 
++DEFINE_UI_CLASS_PROPERTY_TYPE(ui::WaylandBackgroundBlur*)
+ DEFINE_UI_CLASS_PROPERTY_TYPE(ui::WaylandExtension*)
+ DEFINE_UI_CLASS_PROPERTY_TYPE(ui::WaylandToplevelExtension*)
+ 
+@@ -16,6 +17,18 @@
+ DEFINE_UI_CLASS_PROPERTY_KEY(WaylandToplevelExtension*,
+                              kWaylandToplevelExtensionKey,
+                              nullptr)
++
++DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(WaylandBackgroundBlur,
++                                   kWaylandBackgroundBlurKey)
++
++WaylandBackgroundBlur* GetWaylandBackgroundBlur(const PlatformWindow& window) {
++  return window.GetProperty(kWaylandBackgroundBlurKey);
++}
++
++void SetWaylandBackgroundBlur(PlatformWindow& window,
++                              std::unique_ptr<WaylandBackgroundBlur> blur) {
++  window.SetProperty(kWaylandBackgroundBlurKey, std::move(blur));
++}
+ 
+ WaylandExtension::~WaylandExtension() = default;
+ 
+--- a/ui/ozone/platform/wayland/BUILD.gn
++++ b/ui/ozone/platform/wayland/BUILD.gn
+@@ -259,6 +259,7 @@
+     "//third_party/wayland-protocols:color_management_protocol",
+     "//third_party/wayland-protocols:content_type_protocol",
+     "//third_party/wayland-protocols:cursor_shape_protocol",
++    "//third_party/wayland-protocols:ext_background_effect_protocol",
+     "//third_party/wayland-protocols:extended_drag",
+     "//third_party/wayland-protocols:fractional_scale_protocol",
+     "//third_party/wayland-protocols:gtk_primary_selection_protocol",
+--- a/ui/ozone/platform/wayland/common/wayland_object.h
++++ b/ui/ozone/platform/wayland/common/wayland_object.h
+@@ -103,6 +103,8 @@
+   }  // namespace wl
+ 
+ // For convenience, keep aphabetical order in this list.
++DECLARE_WAYLAND_OBJECT_TRAITS(ext_background_effect_manager_v1)
++DECLARE_WAYLAND_OBJECT_TRAITS(ext_background_effect_surface_v1)
+ DECLARE_WAYLAND_OBJECT_TRAITS(ext_idle_notifier_v1)
+ DECLARE_WAYLAND_OBJECT_TRAITS(ext_idle_notification_v1)
+ DECLARE_WAYLAND_OBJECT_TRAITS(gtk_primary_selection_device)
+--- a/ui/ozone/platform/wayland/common/wayland_object.cc
++++ b/ui/ozone/platform/wayland/common/wayland_object.cc
+@@ -9,6 +9,7 @@
+ #include <color-management-v1-client-protocol.h>
+ #include <content-type-v1-client-protocol.h>
+ #include <cursor-shape-v1-client-protocol.h>
++#include <ext-background-effect-v1-client-protocol.h>
+ #include <ext-idle-notify-v1-client-protocol.h>
+ #include <extended-drag-unstable-v1-client-protocol.h>
+ #include <fractional-scale-v1-client-protocol.h>
+@@ -150,6 +151,8 @@
+   IMPLEMENT_WAYLAND_OBJECT_TRAITS_WITH_DELETER(TYPE, TYPE##_destroy)
+ 
+ // For convenience, keep aphabetical order in this list.
++IMPLEMENT_WAYLAND_OBJECT_TRAITS(ext_background_effect_manager_v1)
++IMPLEMENT_WAYLAND_OBJECT_TRAITS(ext_background_effect_surface_v1)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(ext_idle_notifier_v1)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(ext_idle_notification_v1)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(gtk_primary_selection_device)
+--- a/ui/ozone/platform/wayland/host/wayland_connection.h
++++ b/ui/ozone/platform/wayland/host/wayland_connection.h
+@@ -8,6 +8,7 @@
+ #include <time.h>
+ 
+ #include <memory>
++#include <optional>
+ #include <ostream>
+ #include <string>
+ #include <vector>
+@@ -260,6 +261,11 @@
+   bool IsKeyboardAvailable() const;
+ 
+   // Creates a new wl_surface.
++  bool supports_background_blur() const { return supports_background_blur_; }
++  ext_background_effect_manager_v1* background_effect_manager() const {
++    return background_effect_manager_.get();
++  }
++
+   wl::Object<wl_surface> CreateSurface();
+ 
+   // base::TimeTicks::Now() in posix uses CLOCK_MONOTONIC, wp_presentation
+@@ -387,6 +393,11 @@
+   static void OnPing(void* data, xdg_wm_base* shell, uint32_t serial);
+ 
+   // wp_presentation_listener callbacks:
++  void SetBackgroundBlurSupported(bool supported);
++  static void OnBackgroundEffectCapabilities(
++      void* data,
++      ext_background_effect_manager_v1* manager,
++      uint32_t capabilities);
+   static void OnClockId(void* data,
+                         wp_presentation* presentation,
+                         uint32_t clk_id);
+@@ -412,6 +423,9 @@
+   // and those clients use the default display returned by |wl_display_connect|.
+   wl::Object<wl_proxy> wrapped_display_;
+   wl::Object<wl_registry> registry_;
++  wl::Object<ext_background_effect_manager_v1> background_effect_manager_;
++  std::optional<uint32_t> background_effect_name_;
++  bool supports_background_blur_ = false;
+   wl::Object<wl_compositor> compositor_;
+   wl::Object<wl_subcompositor> subcompositor_;
+   wl::Object<xdg_wm_base> shell_;
+--- a/ui/ozone/platform/wayland/host/wayland_connection.cc
++++ b/ui/ozone/platform/wayland/host/wayland_connection.cc
+@@ -4,12 +4,14 @@
+ 
+ #include "ui/ozone/platform/wayland/host/wayland_connection.h"
+ 
++#include <ext-background-effect-v1-client-protocol.h>
+ #include <content-type-v1-client-protocol.h>
+ #include <extended-drag-unstable-v1-client-protocol.h>
+ #include <presentation-time-client-protocol.h>
+ #include <xdg-shell-client-protocol.h>
+ 
+ #include <cstdint>
++#include <string_view>
+ 
+ #include "base/command_line.h"
+ #include "base/compiler_specific.h"
+@@ -600,6 +602,12 @@
+     self->output_manager_->RemoveWaylandOutput(name);
+   }
+ 
++  if (self->background_effect_name_ == name) {
++    self->background_effect_name_.reset();
++    self->background_effect_manager_.reset();
++    self->SetBackgroundBlurSupported(false);
++  }
++
+   if (self->fixes_ && wl::get_version_of_object(self->fixes_.get()) >=
+                           WL_FIXES_ACK_GLOBAL_REMOVE_SINCE_VERSION) {
+     wl_fixes_ack_global_remove(self->fixes_.get(), registry, name);
+@@ -625,6 +633,29 @@
+   connection->presentation_clk_id_ = clk_id;
+ }
+ 
++void WaylandConnection::SetBackgroundBlurSupported(bool supported) {
++  if (supports_background_blur_ == supported)
++    return;
++  supports_background_blur_ = supported;
++  for (const auto& window : window_manager()->GetAllWindowsAsWeakPtr()) {
++    if (!window)
++      continue;
++    auto* blur = GetWaylandBackgroundBlur(*window);
++    if (blur && blur->on_capability_changed)
++      blur->on_capability_changed.Run();
++  }
++}
++
++// static
++void WaylandConnection::OnBackgroundEffectCapabilities(
++    void* data,
++    ext_background_effect_manager_v1*,
++    uint32_t capabilities) {
++  auto* self = static_cast<WaylandConnection*>(data);
++  self->SetBackgroundBlurSupported(
++      capabilities & EXT_BACKGROUND_EFFECT_MANAGER_V1_CAPABILITY_BLUR);
++}
++
+ void WaylandConnection::HandleGlobal(wl_registry* registry,
+                                      uint32_t name,
+                                      const char* interface,
+@@ -632,6 +663,19 @@
+   auto factory_it = global_object_factories_.find(interface);
+   if (factory_it != global_object_factories_.end()) {
+     (*factory_it->second)(this, registry, name, interface, version);
++  } else if (!background_effect_manager_ &&
++             std::string_view(interface) ==
++                 ext_background_effect_manager_v1_interface.name) {
++    background_effect_manager_ =
++        wl::Bind<ext_background_effect_manager_v1>(registry, name, 1);
++    if (background_effect_manager_) {
++      background_effect_name_ = name;
++      static constexpr ext_background_effect_manager_v1_listener kListener = {
++          .capabilities = &OnBackgroundEffectCapabilities,
++      };
++      ext_background_effect_manager_v1_add_listener(
++          background_effect_manager_.get(), &kListener, this);
++    }
+   } else if (!compositor_ &&
+              UNSAFE_TODO(strcmp(interface, "wl_compositor")) == 0) {
+     compositor_ = wl::Bind<wl_compositor>(
+--- a/ui/ozone/platform/wayland/host/wayland_surface.h
++++ b/ui/ozone/platform/wayland/host/wayland_surface.h
+@@ -53,6 +53,8 @@
+   WaylandSurface& operator=(const WaylandSurface&) = delete;
+   ~WaylandSurface();
+ 
++  void SetBackgroundBlurRegion(std::vector<gfx::Rect> region);
++
+   WaylandWindow* root_window() const { return root_window_; }
+   overlay_prioritized_surface* overlay_priority_surface() {
+     return overlay_priority_surface_.get();
+@@ -356,6 +358,9 @@
+   raw_ptr<WaylandWindow> root_window_ = nullptr;
+   bool apply_state_immediately_ = false;
+   wl::Object<wl_surface> surface_;
++  wl::Object<ext_background_effect_surface_v1> background_effect_;
++  std::vector<gfx::Rect> background_blur_region_;
++  bool background_blur_changed_ = false;
+   wl::Object<wp_viewport> viewport_;
+   wl::Object<zcr_blending_v1> blending_;
+   wl::Object<wp_linux_drm_syncobj_surface_v1> surface_sync_;
+--- a/ui/ozone/platform/wayland/host/wayland_surface.cc
++++ b/ui/ozone/platform/wayland/host/wayland_surface.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "ui/ozone/platform/wayland/host/wayland_surface.h"
+ 
++#include <ext-background-effect-v1-client-protocol.h>
+ #include <alpha-compositing-unstable-v1-client-protocol.h>
+ #include <content-type-v1-client-protocol.h>
+ #include <fractional-scale-v1-client-protocol.h>
+@@ -276,7 +277,34 @@
+   pending_state_.damage_px.push_back(damage_px);
+ }
+ 
++void WaylandSurface::SetBackgroundBlurRegion(std::vector<gfx::Rect> region) {
++  if (region == background_blur_region_)
++    return;
++  background_blur_region_ = std::move(region);
++  background_blur_changed_ = true;
++}
++
+ void WaylandSurface::Commit(bool flush) {
++  // The effect is double-buffered and must latch with the normal frame.
++  if (background_blur_changed_) {
++    background_blur_changed_ = false;
++    if (!background_blur_region_.empty() &&
++        connection_->supports_background_blur()) {
++      if (!background_effect_) {
++        background_effect_.reset(
++            ext_background_effect_manager_v1_get_background_effect(
++                connection_->background_effect_manager(), surface_.get()));
++      }
++      if (background_effect_) {
++        auto region = CreateAndAddRegion(background_blur_region_, 1.f);
++        ext_background_effect_surface_v1_set_blur_region(
++            background_effect_.get(), region.get());
++      }
++    } else if (background_effect_) {
++      ext_background_effect_surface_v1_set_blur_region(background_effect_.get(),
++                                                       nullptr);
++    }
++  }
+   wl_surface_commit(surface_.get());
+   if (flush)
+     connection_->Flush();
+--- a/ui/ozone/platform/wayland/host/wayland_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window.cc
+@@ -995,6 +995,16 @@
+   }
+ 
+   SetWaylandExtension(this, this);
++  auto blur = std::make_unique<WaylandBackgroundBlur>();
++  blur->update_region = base::BindRepeating(
++      [](WaylandWindow* window, const std::vector<gfx::Rect>& region) {
++        const bool supported = window->connection()->supports_background_blur();
++        window->root_surface()->SetBackgroundBlurRegion(
++            supported ? region : std::vector<gfx::Rect>());
++        return supported;
++      },
++      base::Unretained(this));
++  SetWaylandBackgroundBlur(*this, std::move(blur));
+ 
+   PlatformWindowDelegate::State state;
+   state.window_state = PlatformWindowState::kUnknown;

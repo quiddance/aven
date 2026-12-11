@@ -14,15 +14,15 @@ extension OnboardingFeature {
     var description: String {
         switch self {
         case .spaces:
-            "Give work, personal browsing, and side projects their own set of tabs. Use separate profiles to keep logins and history apart."
+            "A place for every part of your life. Separate profiles keep sign-ins apart."
         case .pins:
-            "Keep your everyday sites within reach. Essentials sit at the top of the sidebar, and pinned tabs can go in folders."
+            "Keep everyday sites close. Organize the rest into pinned folders."
         case .commandBar:
-            "Jump to an open tab, find a page in your history, or search the web from the same place."
+            "Tabs, history and the web. One place to find them."
         case .splits:
-            "See two pages at once. Compare options or keep a reference visible while you work."
+            "Two pages, side by side."
         case .glance:
-            "Open a smaller browsing window for a quick lookup. Send the page to a Space if you want to keep it."
+            "A small window for a quick detour."
         }
     }
 
@@ -58,29 +58,15 @@ struct OnboardingTourPreview: View {
     @State private var demonstrated = false
 
     private var showingResult: Bool { reduceMotion || demonstrated }
-    private var accent: Color {
-        switch feature {
-        case .spaces: Color(red: 0.56, green: 0.65, blue: 0.99)
-        case .pins: Color(red: 0.98, green: 0.70, blue: 0.56)
-        case .commandBar: Color(red: 0.72, green: 0.64, blue: 0.98)
-        case .splits: Color(red: 0.47, green: 0.78, blue: 0.89)
-        case .glance: Color(red: 0.51, green: 0.82, blue: 0.74)
-        }
-    }
+    private let accent = Color(red: 0.52, green: 0.64, blue: 1)
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: [accent.opacity(0.30), accent.opacity(0.09), Color.black.opacity(0.14)],
-                startPoint: .topTrailing, endPoint: .bottomLeading)
-            RadialGradient(
-                colors: [accent.opacity(0.18), .clear], center: .topLeading, startRadius: 10, endRadius: 340)
             preview
                 .frame(maxWidth: 410)
                 .padding(22)
         }
-        .clipShape(.rect(cornerRadius: 18))
-        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(accent.opacity(0.19)) }
+        .foregroundStyle(.white).environment(\.colorScheme, .dark)
         .accessibilityHidden(true)
         .task {
             guard !reduceMotion else { return }
@@ -111,7 +97,7 @@ struct OnboardingTourPreview: View {
                     .frame(width: 100)
                     page(
                         showingResult ? "Studio" : "Field Notes", showingResult ? "square.grid.2x2" : "leaf",
-                        color: showingResult ? accent : .mint)
+                        color: accent)
                 }
             }
         case .pins:
@@ -142,7 +128,7 @@ struct OnboardingTourPreview: View {
                     .overlay {
                         if showingResult {
                             VStack(alignment: .leading, spacing: 7) {
-                                Label("trail", systemImage: "magnifyingglass")
+                                Label("trail", avenSymbol: "magnifyingglass")
                                     .font(.system(size: 15, weight: .medium))
                                     .padding(.bottom, 5)
                                 Divider()
@@ -163,7 +149,7 @@ struct OnboardingTourPreview: View {
                 HStack(spacing: 6) {
                     page("Project brief", "doc.text", color: accent)
                     if showingResult {
-                        page("References", "books.vertical", color: .indigo)
+                        page("References", "books.vertical", color: accent)
                             .transition(.opacity)
                     }
                 }
@@ -222,8 +208,7 @@ struct OnboardingTourPreview: View {
                         startPoint: .topTrailing, endPoint: .bottomLeading)
                 )
                 .overlay(alignment: .trailing) {
-                    Image(systemName: symbol)
-                        .font(.system(size: 32, weight: .light))
+                    Image(avenSymbol: symbol, size: 32, weight: .light)
                         .foregroundStyle(.white.opacity(0.66))
                         .padding(12)
                 }
@@ -239,7 +224,7 @@ struct OnboardingTourPreview: View {
     }
 
     private func sidebarRow(_ title: String, _ symbol: String, selected: Bool = false) -> some View {
-        Label(title, systemImage: symbol)
+        Label(title, avenSymbol: symbol)
             .font(.system(size: 10, weight: .medium))
             .lineLimit(1)
             .padding(6)
@@ -248,16 +233,14 @@ struct OnboardingTourPreview: View {
     }
 
     private func spaceIcon(_ symbol: String, selected: Bool) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 10))
+        Image(avenSymbol: symbol, size: 10)
             .foregroundStyle(selected ? accent : .secondary)
             .frame(width: 23, height: 23)
             .background(accent.opacity(selected ? 0.19 : 0), in: .rect(cornerRadius: 5))
     }
 
     private func essential(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 12))
+        Image(avenSymbol: symbol, size: 12)
             .foregroundStyle(accent)
             .frame(maxWidth: .infinity)
             .frame(height: 27)
@@ -266,7 +249,7 @@ struct OnboardingTourPreview: View {
 
     private func commandResult(_ title: String, _ symbol: String, _ kind: String) -> some View {
         HStack {
-            Label(title, systemImage: symbol)
+            Label(title, avenSymbol: symbol)
             Spacer(minLength: 6)
             Text(kind).foregroundStyle(.secondary)
         }

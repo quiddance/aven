@@ -3,6 +3,26 @@ import XCTest
 
 final class CommandBarTests: XCTestCase {
     @MainActor
+    func testSplitNavigationStillQueuesUntilTheProtectedSpaceUnlocks() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
+        defer { store.shutdown() }
+        store.navigate("https://example.test/original")
+        store.workspace.spaces[0].protection = .init(method: .password, storageVersion: 2)
+        XCTAssertTrue(store.isSpaceLocked(store.space.id))
+        XCTAssertFalse(store.canAddSplit)
+        let before = store.workspace
+        store.navigate("https://example.test/queued", addingSplit: true)
+        let url = try XCTUnwrap(URL(string: "https://example.test/other"))
+        store.openTab(url, profileID: nil, addingSplit: true)
+        XCTAssertEqual(store.workspace, before)
+        XCTAssertEqual(
+            store.pendingProtectedNavigation.map(\.input), ["https://example.test/queued", url.absoluteString])
+        XCTAssertTrue(store.pendingProtectedNavigation.allSatisfy(\.addingSplit))
+    }
+
+    @MainActor
     func testViewSourceUsesTheLiveFrameInsteadOfRefetchingItsURL() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

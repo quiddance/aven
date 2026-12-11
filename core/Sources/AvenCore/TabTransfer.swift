@@ -10,17 +10,22 @@ public struct TabTransfer: Equatable, Sendable {
     }
 
     public let tabID: UUID
-    let destinationID: UUID
+    package let destinationID: UUID
     let placement: TabPlacement?
     let before: UUID?
+    let beforeFolder: UUID?
     let activate: Bool
 
-    public init(tabID: UUID, destinationID: UUID, placement: TabPlacement?, before: UUID?, activate: Bool) {
+    public init(
+        tabID: UUID, destinationID: UUID, placement: TabPlacement?, before: UUID?, activate: Bool,
+        beforeFolder: UUID? = nil
+    ) {
         self.tabID = tabID
         self.destinationID = destinationID
         self.placement = placement
         self.before = before
         self.activate = activate
+        self.beforeFolder = beforeFolder
     }
 
     public func decide(
@@ -32,6 +37,13 @@ public struct TabTransfer: Equatable, Sendable {
         let sourceSpace = workspace.spaces[source.space]
         let targetSpace = workspace.spaces[destination]
         let tab = sourceSpace.tabs[source.tab]
+        if let beforeFolder {
+            guard placement == .pins, before == nil, targetSpace.folders.contains(where: { $0.id == beforeFolder })
+            else { return .rejected(.unavailable) }
+        }
+        guard workspace.acceptsLiveFolderMove(tab: tabID, toSpace: destinationID, placement: placement) else {
+            return .rejected(.unavailable)
+        }
         guard approvedSource == nil || approvedSource == sourceSpace.id else { return .rejected(.unavailable) }
         if case .folder(let id) = placement, !targetSpace.folders.contains(where: { $0.id == id }) {
             return .rejected(.unavailable)
@@ -54,7 +66,8 @@ public struct TabTransfer: Equatable, Sendable {
     }
 
     static func replacesIdentity(_ tab: AvenTab, from source: AvenSpace, to destination: AvenSpace) -> Bool {
-        tab.profileID == nil && source.profileID != destination.profileID
+        if source.id != destination.id, source.protection != nil || destination.protection != nil { return true }
+        return tab.profileID == nil && source.profileID != destination.profileID
     }
 
     public struct Plan: Equatable, Sendable {
@@ -96,6 +109,11 @@ public struct TabTransfer: Equatable, Sendable {
                 }
             }
             if movesBetweenSpaces {
+                if workspace.spaces[sourceIndex].protection != nil
+                    || workspace.spaces[destinationIndex].protection != nil
+                {
+                    moving.profileID = nil
+                }
                 moving.folderID = nil
                 let remainingSplit = workspace.spaces[sourceIndex].removeSplitTab(request.tabID)
                 if workspace.spaces[sourceIndex].selectedTabID == request.tabID {
@@ -119,6 +137,10 @@ public struct TabTransfer: Equatable, Sendable {
                     workspace.spaces[destinationIndex].tabs.firstIndex { $0.id == anchor }
                 } ?? workspace.spaces[destinationIndex].tabs.count
             workspace.spaces[destinationIndex].tabs.insert(moving, at: insertion)
+            if moving.pinned && !moving.isEssential && moving.folderID == nil {
+                workspace.spaces[destinationIndex].positionRootPin(
+                    moving.id, before: request.before, beforeFolder: request.beforeFolder)
+            }
             if request.activate {
                 workspace.selectedSpaceID = request.destinationID
                 workspace.spaces[destinationIndex].selectedTabID = moving.id
@@ -161,6 +183,7 @@ package struct TabGrouping {
     package let replacesIdentity: Bool
     private let name: String
     private let destinationIndex: Int
+    private let targetPin: UUID
 
     package init?(moving: UUID, beside pin: UUID, name: String, in workspace: Workspace) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -170,18 +193,23 @@ package struct TabGrouping {
         let sourceSpace = workspace.spaces[source.space]
         let targetSpace = workspace.spaces[destination.space]
         let target = targetSpace.tabs[destination.tab]
-        guard target.pinned, !target.isEssential, target.folderID == nil else { return nil }
+        guard target.pinned, !target.isEssential, target.folderID == nil,
+            sourceSpace.tabs[source.tab].liveItem == nil
+        else { return nil }
         self.name = name
         sourceID = sourceSpace.id
         destinationID = targetSpace.id
         destinationIndex = destination.space
+        targetPin = pin
         replacesIdentity = TabTransfer.replacesIdentity(
             sourceSpace.tabs[source.tab], from: sourceSpace, to: targetSpace)
     }
 
     package func addFolder(to workspace: inout Workspace) -> UUID {
         let folder = AvenFolder(name: name)
+        let order = workspace.spaces[destinationIndex].pinnedItems
         workspace.spaces[destinationIndex].folders.append(folder)
+        workspace.spaces[destinationIndex].pinnedOrder = order.map { $0 == .tab(targetPin) ? .folder(folder.id) : $0 }
         return folder.id
     }
 }

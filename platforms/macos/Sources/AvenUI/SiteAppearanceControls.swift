@@ -20,7 +20,7 @@ struct SiteAppearanceControls: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Button(action: back) {
-                    Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
+                    Image(avenSymbol: "chevron.left", size: 13, weight: .semibold)
                 }
                 .buttonStyle(AvenButtonStyle(layout: .icon(28)))
                 .help("Back").accessibilityLabel("Back to site settings")

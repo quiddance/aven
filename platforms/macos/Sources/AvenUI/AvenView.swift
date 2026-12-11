@@ -9,6 +9,7 @@ struct AvenView: View {
     static let windowedControlsInset: CGFloat = 52
 
     @ObservedObject var store: AvenStore
+    @ObservedObject private var mediaLibrary: MediaLibrary
     var glances: GlanceCoordinator? = nil
     private let updates: BrowserUpdates?
     private let restartToUpdate: () -> Void
@@ -18,13 +19,19 @@ struct AvenView: View {
     @StateObject private var tabDrag: TabDragSession
     @StateObject private var linkHoverPreview: LinkHoverPreview
     @StateObject private var developerCapture = DeveloperCapture()
+    @StateObject private var spaceSwipe = SidebarSwipeSession()
     @State private var sidebarWidth: CGFloat = 320
+    @State private var mediaWidth: CGFloat = 420
     @State private var quickViewPresented = false
     @State private var availableWidth: CGFloat = 1240
+    @State private var dragBounds = CGRect.zero
+    @State private var fullScreen = false
+    @State private var developerHeaderInset: CGFloat = 0
     @State private var resizeStart: CGFloat?
     @State private var resizeHovered = false
     @State private var creation: SpaceEditRequest?
     @State private var editingSpace: UUID?
+    @State private var spaceEditorKind = SpaceSheet.edit
     @State private var spaceDraft = SpaceEditorDraft()
     @State private var tabEdit: TabEditRequest?
     @State private var downloadPreview = false
@@ -38,6 +45,7 @@ struct AvenView: View {
     @State private var sidebarRevealedForDrag = false
     @State private var popoverPresented = false
     @State private var sidebarPresentations = Set<ObjectIdentifier>()
+    @State private var privateSpacePresentation: UUID?
 
     init(
         store: AvenStore, glances: GlanceCoordinator? = nil, drag: TabDragSession? = nil,
@@ -46,6 +54,7 @@ struct AvenView: View {
         promptWindow: @escaping () -> NSWindow? = { NSApp.keyWindow }
     ) {
         self.store = store
+        mediaLibrary = store.mediaLibrary
         self.glances = glances
         self.updates = updates
         self.restartToUpdate = restartToUpdate
@@ -59,6 +68,9 @@ struct AvenView: View {
     private var sidebarEdge: Edge { panelPosition == .left ? .leading : .trailing }
     private var sidebarAlignment: Alignment { panelPosition == .left ? .leading : .trailing }
     private var sidebarSymbol: String { store.sidebarPosition == .left ? "sidebar.left" : "sidebar.right" }
+    private var leadingPaneDeveloperMode: Bool {
+        store.visibleTabIDs.first.map { store.developerMode(for: $0) } ?? false
+    }
     private var sidebarTransition: AnyTransition { reduceMotion ? .opacity : .move(edge: sidebarEdge) }
     private var previewingTheme: Bool { editingSpace == store.space.id }
     private var activeTheme: SpaceTheme? { previewingTheme ? spaceDraft.theme : store.space.theme }
@@ -78,19 +90,32 @@ struct AvenView: View {
         else { return nil }
         return store.selectedPage?.permissionRequest
     }
-    private var sidebarRevealed: Bool { store.sidebarRevealed || permissionRequest?.quiet == false }
+    private var sidebarRevealed: Bool {
+        store.sidebarRevealed || permissionRequest?.quiet == false || privateSpacePresentation == store.space.id
+    }
     private var panelPinned: Bool { store.sidebarVisible || store.librarySection != nil }
     private var linkHoverEnabled: Bool {
         store.librarySection == nil && !store.commandBarPresented && glances?.quickView == nil
             && !store.onboardingPresented && store.recentTabIDs.isEmpty && tabDrag.tabID == nil
             && !store.selectingScreenshotRegion
-            && editingSpace == nil && creation == nil && tabEdit == nil && !popoverPresented
+            && editingSpace == nil && creation == nil && tabEdit == nil && !popoverPresented && mediaLibrary.preview == nil
     }
     private var panelWidth: CGFloat {
         guard let section = store.librarySection else { return sidebarWidth }
+        return libraryPanelWidth(section)
+    }
+    private func libraryPanelWidth(_ section: LibrarySection) -> CGFloat {
+        if section == .media { return min(mediaWidth, max(240, availableWidth - 286)) }
         if section == .spaces { return max(0, availableWidth - 6) }
         let limit = max(360, availableWidth - 280)
         return min(limit, 540)
+    }
+    private var sidebarSwipeEnabled: Bool {
+        (store.hasSpaceSidebar || store.librarySection != nil) && !store.commandBarPresented && !quickViewPresented
+            && !store.onboardingPresented && store.recentTabIDs.isEmpty && tabDrag.tabID == nil
+            && !store.selectingScreenshotRegion && editingSpace == nil && creation == nil && tabEdit == nil
+            && !popoverPresented && mediaLibrary.preview == nil && !downloadPreview && resizeStart == nil
+            && sidebarPresentations.isEmpty && (store.librarySection != nil || store.sidebarVisible || sidebarRevealed)
     }
     private var sidebarBackground: some View {
         (browserScheme == .dark ? Color.black : Color.white).opacity(quickViewPresented ? 0 : 0.35)
@@ -136,6 +161,11 @@ struct AvenView: View {
             HStack(spacing: 0) {
                 if panelPinned && panelPosition == .left { sidebarPanel.transition(sidebarTransition) }
                 libraryContent
+                    .scaleEffect(mediaLibrary.preview != nil && !reduceMotion ? QuickViewLayout.sourceScale : 1)
+                    .environment(\.pageOpacity, mediaLibrary.preview != nil ? QuickViewLayout.sourceOpacity : 1)
+                    .animation(
+                        reduceMotion || (mediaLibrary.preview == nil && !mediaLibrary.previewDismissalAnimated)
+                            ? nil : QuickViewLayout.animation, value: mediaLibrary.preview != nil)
                 if panelPinned && panelPosition == .right { sidebarPanel.transition(sidebarTransition) }
             }
             .animation(sidebarAnimation, value: panelPinned)
@@ -166,21 +196,23 @@ struct AvenView: View {
                 if store.sidebarPosition == .right && store.librarySection == nil {
                     WindowControlsPanel(
                         background: windowBackground.overlay(sidebarBackground),
-                        compact: store.developerMode
+                        compact: leadingPaneDeveloperMode
                             || (store.space.activeSplit == nil && store.readerArticle?.tabID == store.selectedTab?.id
                                 && store.readerArticle != nil)
                     )
-                        .padding(.trailing, store.sidebarShown || sidebarRevealed ? panelWidth + 6 : 0)
-                        .animation(sidebarAnimation, value: store.sidebarShown || sidebarRevealed)
+                    .padding(.trailing, store.sidebarShown || sidebarRevealed ? panelWidth + 6 : 0)
+                    .animation(sidebarAnimation, value: store.sidebarShown || sidebarRevealed)
                 }
             }
             commandBarOverlay
             if !store.recentTabIDs.isEmpty { RecentTabSwitcher(store: store) }
         }
-        .allowsHitTesting(editingSpace == nil)
-        .accessibilityHidden(editingSpace != nil)
+        .allowsHitTesting(editingSpace == nil && mediaLibrary.preview == nil)
+        .accessibilityHidden(editingSpace != nil || mediaLibrary.preview != nil)
+        .overlay { MediaPreview(store: store).id(mediaLibrary.previewResetID) }
         .overlay { TabDragOverlay(store: store) }
         .onAppear {
+            fullScreen = promptWindow()?.styleMask.contains(.fullScreen) == true
             tabDrag.detachSplit = { [weak store] in store?.unsplitTab($0) }
             tabDrag.joinSplit = { [weak store] tab, plan in
                 guard let store, store.space.split(containing: tab) == nil else { return }
@@ -196,14 +228,28 @@ struct AvenView: View {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .drawCompleted)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
+            if note.object as? NSWindow === promptWindow() { fullScreen = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+            if note.object as? NSWindow === promptWindow() { fullScreen = false }
+        }
         .environment(\.quickViewCoordinator, glances)
         .onPreferenceChange(QuickViewPresentedKey.self) { quickViewPresented = $0 }
+        .onPreferenceChange(PrivateSpacePresentationKey.self) { privateSpacePresentation = $0 }
         .ignoresSafeArea()
         .frame(minWidth: Self.minimumWindowSize.width, minHeight: Self.minimumWindowSize.height)
         .background(
             GeometryReader { geometry in
-                Color.clear.onAppear { availableWidth = geometry.size.width }
-                    .onChange(of: geometry.size.width) { availableWidth = geometry.size.width }
+                let frame = geometry.frame(in: .global)
+                Color.clear.onAppear {
+                    availableWidth = frame.width; dragBounds = frame
+                    registerSidebarDrop(frame)
+                }
+                .onChange(of: frame) { _, frame in
+                    availableWidth = frame.width; dragBounds = frame
+                    registerSidebarDrop(frame)
+                }
             }
         )
         .overlay(alignment: .bottom) {
@@ -240,9 +286,19 @@ struct AvenView: View {
             Text(store.error ?? "")
         }
         .sheet(item: $tabEdit) { TabEditor(edit: $0.edit, store: store, spaceID: $0.spaceID) }
-        .sheet(item: $creation) { request in
-            SpaceSettings(kind: request.kind, store: store, spaceID: request.spaceID)
+        .onChange(of: store.privateSpaces.revision) {
+            tabDrag.cancel()
+            linkHoverPreview.reset()
+            cancelStaleDeveloperCapture()
+            if let request = tabEdit, store.isSpaceLocked(request.spaceID) { tabEdit = nil }
+            if let request = creation, request.kind != .protection, request.kind != .space,
+                store.isSpaceLocked(request.spaceID)
+            {
+                creation = nil
+            }
+            if let id = editingSpace, store.isSpaceLocked(id) { closeSpaceEditor() }
         }
+        .modifier(SpaceCreationPresentation(request: $creation, store: store))
         .onChange(of: tabDrag.splitPreview) {
             if tabDrag.splitPreview != nil { store.previewSplitTab(tabDrag.tabID) }
         }
@@ -255,14 +311,25 @@ struct AvenView: View {
                 sidebarHoverTask?.cancel()
             }
         }
-        .onChange(of: tabDrag.location) {
-            guard tabDrag.isSplitSource, !store.sidebarVisible, store.librarySection == nil else { return }
-            let x = tabDrag.location.x
-            let distance = store.sidebarPosition == .left ? x : availableWidth - x
-            let reveal = distance >= 0 && distance <= (store.sidebarRevealed ? panelWidth + 6 : 8)
+        .onReceive(tabDrag.pointer.$location) { point in
+            guard tabDrag.tabID != nil, tabDrag.isSplitSource, !store.sidebarVisible,
+                store.librarySection == nil, !store.commandBarPresented
+            else { return }
+            let frame = WindowHoverRegion.sidebarDragFrame(
+                in: dragBounds, position: store.sidebarPosition, width: panelWidth + 6,
+                revealed: store.sidebarRevealed)
+            let reveal = frame.contains(point)
             if reveal { sidebarRevealedForDrag = true }
             if sidebarRevealedForDrag && store.sidebarRevealed != reveal {
+                sidebarHoverTask?.cancel()
                 withAnimation(sidebarAnimation) { store.setSidebarRevealed(reveal) }
+                if reveal {
+                    registerSidebarDrop(
+                        WindowHoverRegion.sidebarDragFrame(
+                            in: dragBounds, position: store.sidebarPosition, width: panelWidth + 6, revealed: true))
+                } else {
+                    tabDrag.remove(sidebarDropID)
+                }
             }
         }
         .onChange(of: store.sidebarVisible) {
@@ -277,9 +344,10 @@ struct AvenView: View {
             }
         }
         .onChange(of: store.librarySection) {
+            if spaceSwipe.swipe?.finished == false { spaceSwipe.cancel() }
             resetSidebarHover(); tabDrag.cancel()
         }
-        .onChange(of: store.workspace.selectedSpaceID) {
+        .onChange(of: store.presentationWorkspace.selectedSpaceID) {
             tabDrag.cancel()
             closeSpaceEditor()
         }
@@ -322,7 +390,7 @@ struct AvenView: View {
     }
 
     private var spaceEditor: some View {
-        let spaceID = editingSpace.flatMap { id in store.workspace.spaces.contains { $0.id == id } ? id : nil }
+        let spaceID = editingSpace.flatMap { id in store.presentationWorkspace.spaces.contains { $0.id == id } ? id : nil }
         return AvenPopoverPresentation(item: spaceID, identity: \.self) { editingSpace in
             GeometryReader { geometry in
                 let width: CGFloat = 354
@@ -331,6 +399,8 @@ struct AvenView: View {
                 let scheme = spaceDraft.theme.appearance.colorScheme ?? colorScheme
                 SpaceEditor(
                     draft: $spaceDraft, defaultOpacity: store.backgroundOpacity, defaultGrain: store.preferences.grain,
+                    initialSection: spaceEditorKind == .theme ? .theme : .identity,
+                    focusName: spaceEditorKind == .rename,
                     dismiss: closeSpaceEditor
                 )
                 .frame(width: width)
@@ -351,7 +421,7 @@ struct AvenView: View {
     }
 
     private func persistSpaceEdits(_ id: UUID) {
-        guard let space = store.workspace.spaces.first(where: { $0.id == id }) else { return }
+        guard let space = store.presentationWorkspace.spaces.first(where: { $0.id == id }) else { return }
         store.editSpace(
             id, name: spaceDraft.nameForCommit(fallback: space.name), symbol: spaceDraft.symbol,
             themeColor: spaceDraft.tint, theme: spaceDraft.theme)
@@ -364,20 +434,57 @@ struct AvenView: View {
     }
 
     private var sidebarPanel: some View {
-        ZStack(alignment: .topLeading) {
-            Group {
-                if let section = store.librarySection {
-                    LibraryView(
-                        store: store, section: section, editSpace: begin, editTab: beginTab,
-                        removeSpace: confirmSpaceDeletion)
-                } else {
-                    sidebar
+        let swipe = spaceSwipe.swipe
+        let drawer = store.librarySection ?? (swipe?.includesDrawer == true ? swipe?.librarySection ?? .downloads : nil)
+        return ZStack(alignment: .topLeading) {
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    if store.librarySection == nil {
+                        sidebar.frame(width: sidebarWidth + 6)
+                            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
+                            .clipped()
+                            .modifier(
+                                SidebarSwipeOffset(
+                                    progress: spaceSwipe.progress, swipe: swipe,
+                                    layer: .browser, width: geometry.size.width)
+                            )
+                            .opacity(reduceMotion && store.librarySection != nil ? 0 : 1)
+                            .allowsHitTesting(store.librarySection == nil)
+                            .accessibilityHidden(store.librarySection != nil)
+                            .transition(.opacity)
+                    }
+                    if let section = drawer {
+                        LibraryView(
+                            store: store, section: section, editSpace: begin, editTab: beginTab,
+                            removeSpace: confirmSpaceDeletion
+                        )
+                        .frame(width: libraryPanelWidth(section) + 6)
+                        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
+                        .clipped()
+                        .modifier(
+                            SidebarSwipeOffset(
+                                progress: spaceSwipe.progress, swipe: swipe,
+                                layer: .drawer, width: geometry.size.width)
+                        )
+                        .opacity(reduceMotion && store.librarySection == nil ? 0 : 1)
+                        .allowsHitTesting(store.librarySection != nil)
+                        .accessibilityHidden(store.librarySection == nil)
+                        .transition(.opacity)
+                    }
                 }
-            }.transition(.opacity)
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .clipped()
+                .transaction { if let swipe, swipe.librarySection == nil { $0.disablesAnimations = true } }
+            }
             if panelPosition == .left {
                 WindowControls().frame(width: 71, height: 28).padding(.leading, 6).padding(.top, 12)
             }
         }.frame(width: panelWidth + 6).background(sidebarBackground)
+            .background(alignment: .topLeading) {
+                SidebarSwipeRegion(store: store, session: spaceSwipe, enabled: sidebarSwipeEnabled)
+                    .padding(.bottom, store.librarySection == nil ? 52 : 0)
+                    .accessibilityHidden(true)
+            }
             .background {
                 GeometryReader { geometry in
                     let frame = geometry.frame(in: .global)
@@ -406,23 +513,35 @@ struct AvenView: View {
     }
 
     private func registerSidebarDrop(_ frame: CGRect) {
+        guard panelPinned || sidebarRevealed else { tabDrag.remove(sidebarDropID); return }
+        // The slide transition must not expose the content target beneath the sidebar.
+        let bounds =
+            dragBounds.isEmpty
+            ? frame
+            : WindowHoverRegion.sidebarDragFrame(
+                in: dragBounds, position: panelPosition, width: panelWidth + 6, revealed: true)
         tabDrag.register(
-            sidebarDropID, frame: frame, priority: -1,
-            accepts: { [weak tabDrag] _, _ in tabDrag?.isSplitSource == true }
-        ) { _, _ in }
+            sidebarDropID, frame: bounds, priority: -1, isSidebar: true,
+            accepts: { [weak tabDrag, weak store] id, _ in
+                guard tabDrag?.isSplitSource == true, let store else { return false }
+                return store.canPlaceSidebarTabs([id], in: .tabs, inSpace: store.space.id)
+            }
+        ) { [weak store] id, _ in store?.placeTab(id, in: .tabs) }
     }
 
     private var sidebarResizeHandle: some View {
-        let highlighted = (resizeHovered || resizeStart != nil) && store.librarySection == nil
+        let highlighted = (resizeHovered || resizeStart != nil) && store.browsingContentVisible
         return Rectangle().fill(.primary.opacity(highlighted ? 0.14 : 0)).frame(width: 6).contentShape(Rectangle())
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: highlighted)
             .onHover(perform: hoverResizeHandle)
             .gesture(
                 DragGesture(coordinateSpace: .global).onChanged { value in
                     sidebarHoverTask?.cancel()
-                    if resizeStart == nil { resizeStart = sidebarWidth }
-                    let delta = store.sidebarPosition == .left ? value.translation.width : -value.translation.width
-                    sidebarWidth = min(480, max(256, resizeStart! + delta))
+                    let media = store.librarySection == .media
+                    if resizeStart == nil { resizeStart = media ? mediaWidth : sidebarWidth }
+                    let delta = panelPosition == .left ? value.translation.width : -value.translation.width
+                    if media { mediaWidth = min(560, max(280, resizeStart! + delta)) }
+                    else { sidebarWidth = min(480, max(256, resizeStart! + delta)) }
                 }.onEnded { _ in
                     resizeStart = nil; scheduleSidebarReveal()
                 }
@@ -430,7 +549,13 @@ struct AvenView: View {
             .onDisappear {
                 hoverResizeHandle(false); resizeStart = nil
             }
-            .allowsHitTesting(store.librarySection == nil)
+            .allowsHitTesting(store.browsingContentVisible)
+            .accessibilityLabel(store.librarySection == .media ? "Media Panel Width" : "Sidebar Width")
+            .accessibilityAdjustableAction { direction in
+                let delta: CGFloat = direction == .increment ? 20 : -20
+                if store.librarySection == .media { mediaWidth = min(560, max(280, mediaWidth + delta)) }
+                else { sidebarWidth = min(480, max(256, sidebarWidth + delta)) }
+            }
     }
 
     private func hoverResizeHandle(_ inside: Bool) {
@@ -441,7 +566,9 @@ struct AvenView: View {
 
     private func scheduleSidebarReveal() {
         sidebarHoverTask?.cancel()
-        guard !store.sidebarVisible, resizeStart == nil, tabDrag.tabID == nil, editingSpace == nil else { return }
+        guard !store.sidebarVisible, resizeStart == nil, tabDrag.tabID == nil, editingSpace == nil,
+            spaceSwipe.swipe == nil
+        else { return }
         let inside = sidebarHovered
         guard inside || (!popoverPresented && sidebarPresentations.isEmpty) else { return }
         sidebarHoverTask = Task { @MainActor in
@@ -483,7 +610,7 @@ struct AvenView: View {
                     HStack(spacing: 6.5) {
                         icon(
                             "arrow.left", help: store.shortcutHelp("Back", .back),
-                            disabled: !page.canGoBack, header: true
+                            disabled: !store.canGoBack, header: true
                         ) { store.performCommand(.back) }
                         icon(
                             "arrow.right", help: store.shortcutHelp("Forward", .forward),
@@ -499,37 +626,54 @@ struct AvenView: View {
                     }
                 }.frame(height: 44).padding(.top, 4).padding(.horizontal, 6)
 
-                AddressBar(store: store, permissionRequest: permissionRequest).padding(.horizontal, 6)
+                if !store.isSpaceLocked(store.space.id) {
+                    AddressBar(store: store, permissionRequest: permissionRequest).padding(.horizontal, 6)
+                }
             }
 
-            SidebarSpaces(store: store, pane: sidebarSpace)
+            SidebarSpaces(store: store, swipeSession: spaceSwipe, pane: sidebarSpace)
             if !store.mediaTabs.isEmpty {
                 SidebarMediaControls(store: store).padding(.horizontal, 8)
             }
             if let updates {
                 SidebarUpdateBadge(updates: updates, restart: restartToUpdate).padding(.horizontal, 8)
             }
-        }.padding(.bottom, 52)  // Reserve the footer and its spacing beneath the preview.
-            .overlay(alignment: .bottom) {
-                if downloadPreview {
-                    VStack(spacing: 0) {
-                        RecentDownloads(store: store, downloads: store.downloads)
-                            .onHover {
-                                insideDownloadPreview = $0; hoverDownloads($0)
-                            }
-                        Color.clear.frame(height: 48).allowsHitTesting(false)
-                    }.background(alignment: .bottom) {
-                        LinearGradient(
-                            colors: [.black.opacity(0), .black.opacity(0.88), .black.opacity(0.96)], startPoint: .top,
-                            endPoint: .bottom
-                        ).allowsHitTesting(false)
-                    }.transition(.opacity.combined(with: .offset(y: 10)))
-                }
+        }
+        .padding(.bottom, 52)  // Reserve the footer and its spacing beneath the preview.
+        .background {
+            Color.clear.contentShape(Rectangle())
+                .onTapGesture(perform: store.clearTabSelection)
+                .accessibilityHidden(true)
+        }
+        .contextMenu {
+            if store.hasSpaceSidebar {
+                SpaceActions(store: store, space: store.space, edit: begin, remove: confirmSpaceDeletion)
             }
-            .overlay(alignment: .bottom) { sidebarFooter }
+        }
+        .overlay(alignment: .bottom) {
+            if downloadPreview {
+                VStack(spacing: 0) {
+                    RecentDownloads(store: store, downloads: store.downloads)
+                        .onHover {
+                            insideDownloadPreview = $0; hoverDownloads($0)
+                        }
+                    Color.clear.frame(height: 48).allowsHitTesting(false)
+                }.background(alignment: .bottom) {
+                    LinearGradient(
+                        colors: [.black.opacity(0), .black.opacity(0.88), .black.opacity(0.96)], startPoint: .top,
+                        endPoint: .bottom
+                    ).allowsHitTesting(false)
+                }.transition(.opacity.combined(with: .offset(y: 10)))
+            }
+        }
+        .overlay(alignment: .bottom) { sidebarFooter }
+        .onChange(of: spaceSwipe.swipe != nil) { scheduleSidebarReveal() }
     }
 
     private func displayedSpace(_ saved: AvenSpace) -> AvenSpace {
+        if store.isSpaceLocked(saved.id), let current = store.presentationWorkspace.spaces.first(where: { $0.id == saved.id }) {
+            return current
+        }
         var space = saved
         if store.showingReleaseNotes && space.id == store.space.id { space.selectedTabID = nil }
         if saved.id == editingSpace {
@@ -539,17 +683,25 @@ struct AvenView: View {
         return space
     }
 
-    private func sidebarSpace(_ saved: AvenSpace) -> some View {
+    @ViewBuilder private func sidebarSpace(_ saved: AvenSpace) -> some View {
         let space = displayedSpace(saved)
-        return VStack(spacing: 8) {
-            if !store.isPrivate {
+        if store.isSpaceLocked(space.id) {
+            PrivateSpaceLockView(store: store, spaceID: space.id).id(space.id)
+        } else {
+            sidebarSpaceContents(space)
+        }
+    }
+
+    private func sidebarSpaceContents(_ space: AvenSpace) -> some View {
+        VStack(spacing: 8) {
+            if store.hasSpaceSidebar {
                 EssentialsGrid(store: store, space: space, edit: { beginTab($0, inSpace: space.id) })
                     .padding(.horizontal, 8)
             }
             VStack(spacing: 3) {
                 Group {
-                    if store.isPrivate {
-                        Label("Private Browsing", systemImage: "eye.slash.fill")
+                    if !store.hasSpaceSidebar {
+                        Label(store.isPrivate ? "Private Browsing" : "Tabs", avenSymbol: store.isPrivate ? "eye.slash.fill" : "square.on.square")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 10)
@@ -563,6 +715,7 @@ struct AvenView: View {
                                     store.togglePinnedSection(inSpace: space.id)
                                 }
                             }
+                            SpaceVPNMark(vpn: store.spaceVPN, space: space.id) { begin(.vpn, inSpace: space.id) }
                             SpaceMenu(store: store, space: space, edit: begin, remove: confirmSpaceDeletion)
                         }
                     }
@@ -574,28 +727,38 @@ struct AvenView: View {
     }
 
     private var sidebarFooter: some View {
-        HStack(spacing: 12) {
+        SidebarFooter(spaces: store.hasSpaceSidebar ? store.presentationWorkspace.spaces : [], selection: store.space.id) {
             if store.sidebarPosition == .left { downloadsButton } else { addMenu }
-            Spacer(minLength: 0)
-            ForEach(store.isPrivate ? [] : store.workspace.spaces) { saved in
-                let space = displayedSpace(saved)
-                Button {
-                    store.selectSpace(space.id)
-                } label: {
-                    SpaceIcon(symbol: space.symbol).font(.system(size: 13))
-                        .foregroundStyle(space.id == store.space.id ? .primary : .secondary)
-                        .frame(width: 28, height: 28)
-                        .background(
-                            Color.primary.opacity(space.id == store.space.id ? 0.10 : 0),
-                            in: RoundedRectangle(cornerRadius: 7))
-                }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help(space.name).accessibilityLabel(
-                    "Space \(space.name)"
-                )
-                .contextMenu { SpaceActions(store: store, space: space, edit: begin, remove: confirmSpaceDeletion) }
-            }
-            Spacer(minLength: 0)
+        } spaceButton: { saved in
+            let space = displayedSpace(saved)
+            Button {
+                store.selectSpace(space.id)
+            } label: {
+                SpaceIcon(symbol: space.symbol).font(.system(size: 13))
+                    .foregroundStyle(space.id == store.space.id ? .primary : .secondary)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        Color.primary.opacity(space.id == store.space.id ? 0.10 : 0),
+                        in: RoundedRectangle(cornerRadius: 7)
+                    )
+                    .overlay(alignment: .bottomTrailing) {
+                        if space.protection != nil {
+                            Image(
+                                avenSymbol:
+                                    store.isSpaceLocked(space.id) ? "lock.fill" : "lock.open.fill", size: 7,
+                                weight: .semibold
+                            ).accessibilityHidden(true)
+                        }
+                    }
+            }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help(space.name).accessibilityLabel(
+                "Space \(space.name)"
+                    + (space.protection == nil
+                        ? "" : store.isSpaceLocked(space.id) ? ", private, locked" : ", private, unlocked")
+            )
+            .contextMenu { SpaceActions(store: store, space: space, edit: begin, remove: confirmSpaceDeletion) }
+        } trailing: {
             if store.sidebarPosition == .left { addMenu } else { downloadsButton }
-        }.padding(.horizontal, 12).frame(height: 36).padding(.bottom, 8)
+        }
     }
 
     private var downloadsButton: some View {
@@ -606,19 +769,21 @@ struct AvenView: View {
     }
 
     @ViewBuilder private var addMenu: some View {
-        if store.isPrivate {
+        if !store.hasSpaceSidebar {
             icon("plus", help: store.shortcutHelp("New Tab", .newTab)) { store.showCommandBar() }
         } else {
             Menu {
                 Button("New Tab") { store.showCommandBar() }
                 Button("New Folder…") { begin(.folder) }
+                Button("Live Folders…") { begin(.liveFolders) }
                 Button("New Space…") { begin(.space) }
                 Button("New Profile…") { begin(.profile) }
             } label: {
-                Image(systemName: "plus").font(.system(size: 15))
+                Image(avenSymbol: "plus", size: 15)
             }
             .menuStyle(.button).menuIndicator(.hidden).buttonStyle(AvenButtonStyle(layout: .icon(28)))
             .help("Create New")
+            .accessibilityLabel("Create New")
         }
     }
 
@@ -642,19 +807,14 @@ struct AvenView: View {
     }
 
     private var content: some View {
-        VStack(spacing: 0) {
-            if store.developerMode, store.librarySection == nil {
-                DeveloperToolbar(store: store, capture: developerCapture)
-            }
-            webContent
-        }
-        .onChange(of: store.selectedTab?.id) { cancelDeveloperCapture() }
-        .onChange(of: store.selectedPage?.committedURL) { cancelDeveloperCapture() }
-        .onChange(of: store.developerMode) { if !store.developerMode { cancelDeveloperCapture() } }
-        .onChange(of: store.librarySection) { cancelDeveloperCapture() }
-        .onChange(of: store.readerArticle?.tabID) { cancelDeveloperCapture() }
-        .onChange(of: store.commandBarPresented) { if store.commandBarPresented { cancelDeveloperCapture() } }
-        .onChange(of: quickViewPresented) { if quickViewPresented { cancelDeveloperCapture() } }
+        webContent
+            .onChange(of: store.selectedTab?.id) { cancelStaleDeveloperCapture() }
+            .onChange(of: store.selectedPage?.committedURL) { cancelStaleDeveloperCapture() }
+            .onChange(of: store.developerMode) { if !store.developerMode { cancelDeveloperCapture() } }
+            .onChange(of: store.librarySection) { cancelDeveloperCapture() }
+            .onChange(of: store.readerArticle?.tabID) { cancelStaleDeveloperCapture() }
+            .onChange(of: store.commandBarPresented) { if store.commandBarPresented { cancelDeveloperCapture() } }
+            .onChange(of: quickViewPresented) { if quickViewPresented { cancelDeveloperCapture() } }
     }
 
     private func cancelDeveloperCapture() {
@@ -662,19 +822,25 @@ struct AvenView: View {
         developerCapture.cancel()
     }
 
+    private func cancelStaleDeveloperCapture() {
+        if !developerCapture.matches(store: store) { cancelDeveloperCapture() }
+    }
+
     private var webContent: some View {
         ZStack(alignment: store.sidebarPosition == .left ? .topLeading : .topTrailing) {
-            if store.showingReleaseNotes, let release = store.releaseNotes {
+            if store.isSpaceLocked(store.space.id), store.browsingContentVisible {
+                PrivateSpaceLockedContent(store: store)
+            } else if store.showingReleaseNotes, let release = store.releaseNotes {
                 WhatsNewView(release: release, accent: browserAccent) { url in
                     store.navigate(url.absoluteString)
                 }
             } else if store.selectedTab != nil {
                 SplitBoard(
                     store: store, acceptsDrop: !quickViewPresented && !store.selectingScreenshotRegion,
-                    developerCapture: developerCapture)
+                    developerCapture: developerCapture, cornerRadius: fullScreen ? 0 : BrowserShape.cornerRadius)
             } else {
                 VStack(spacing: 16) {
-                    Image(systemName: "globe").font(.system(size: 30, weight: .ultraLight)).foregroundStyle(.tertiary)
+                    Image(avenSymbol: "globe", size: 30, weight: .ultraLight).foregroundStyle(.tertiary)
                     if store.engine == nil {
                         Text("Interface preview").font(.system(size: 16, weight: .medium))
                         Text("Chromium is not connected in this preview.").font(.system(size: 12)).foregroundStyle(
@@ -694,27 +860,37 @@ struct AvenView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
+            if store.selectedTab == nil, store.spaceVPN.available, !store.commandBarPresented {
+                VPNButton(store: store, vpn: store.spaceVPN).padding(16)
+            }
             if store.findPresented {
-                PageFindBar(store: store).padding(.top, Self.windowedControlsInset).padding(.trailing, 12)
+                PageFindBar(store: store).padding(.top, Self.windowedControlsInset + developerHeaderInset)
+                    .padding(.trailing, 12)
             }
         }
-        .overlay(alignment: .top) { PageLoadingIndicator(store: store) }
+        .onPreferenceChange(DeveloperHeaderHeightKey.self) { developerHeaderInset = $0.values.max() ?? 0 }
     }
 
     private var libraryContent: some View {
         ZStack {
             Group {
-                if let glances { QuickViewHost(coordinator: glances) { content } } else { content }
-            }.opacity(store.librarySection == nil ? 1 : 0)
-                .allowsHitTesting(store.librarySection == nil)
-                .accessibilityHidden(store.librarySection != nil)
+                if let glances {
+                    QuickViewHost(coordinator: glances, sourceID: store.selectedTab?.id) { content }
+                } else {
+                    content
+                }
+            }.opacity(store.browsingContentVisible ? 1 : 0)
+                .animation(nil, value: store.selectedTab?.id)
+                .animation(nil, value: store.space.id)
+                .allowsHitTesting(store.browsingContentVisible)
+                .accessibilityHidden(!store.browsingContentVisible)
             if let section = store.librarySection {
-                if section == .downloads || section == .media {
-                    DownloadPreview(store: store, downloads: store.downloads, media: section == .media)
+                if section == .downloads {
+                    DownloadPreview(store: store, downloads: store.downloads, media: false)
                         .transition(.opacity)
                 } else if section == .archived {
-                    ContentUnavailableView(
-                        "Archived Tabs", systemImage: "archivebox",
+                    AvenUnavailableView(
+                        "Archived Tabs", avenSymbol: "archivebox",
                         description: Text("Select a tab to return to browsing."))
                 }
             }
@@ -744,7 +920,7 @@ struct AvenView: View {
         _ name: String, help: String, disabled: Bool = false, header: Bool = false, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: name).font(.system(size: header ? 16 : 12, weight: .medium))
+            Image(avenSymbol: name, size: header ? 16 : 12, weight: .medium)
         }
         .buttonStyle(AvenButtonStyle(layout: .icon(28), hoverOpacity: header ? 0.12 : 0.08))
         .foregroundStyle(.secondary)
@@ -755,11 +931,14 @@ struct AvenView: View {
     }
 
     private func begin(_ kind: SpaceSheet, inSpace id: UUID) {
-        if kind == .edit {
-            guard let space = store.workspace.spaces.first(where: { $0.id == id }) else { return }
+        if [.edit, .icon, .rename, .theme].contains(kind) {
+            guard !store.isSpaceLocked(id),
+                let space = store.presentationWorkspace.spaces.first(where: { $0.id == id })
+            else { return }
             sidebarHoverTask?.cancel()
             spaceDraft = SpaceEditorDraft(
                 name: space.name, symbol: space.symbol, tint: space.themeColor, theme: space.theme ?? SpaceTheme())
+            spaceEditorKind = kind
             editingSpace = id
         } else {
             creation = SpaceEditRequest(kind: kind, spaceID: id)

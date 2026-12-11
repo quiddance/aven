@@ -1,10 +1,12 @@
 """Stage the Aven desktop sources in a pinned Chromium checkout and build Chrome."""
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 DESKTOP = Path(__file__).resolve().parent
@@ -13,10 +15,49 @@ SWIFT_BRIDGE_LIBRARIES = {
     "linux": "libAvenCoreDesktopBridge.so",
     "windows": "AvenCoreDesktopBridge.dll",
 }
+RETIRED_WINDOWS_INPUTS = {
+    "space_credentials.h": "34db2095b242db9420c7d173b54b26cce2e78ee88765c0638df71858d2c66f24",
+    "space_storage_key.h": "d8e6d68e4d25f9a276e0f1409059c912e43cac9e58d3b79ec560c75997bdef7f",
+    "space_authentication.h": "36736956d46198d80933532460f7b7446dd427d6873f802511653659047ba79f",
+    "tests/BUILD.gn": "a61bb3c0a20a28a567469bd90bfd4c73fc9b8663711fdf661fd870a60f497eb0",
+}
 
 
 def run(*args: str | Path, cwd: Path) -> None:
     subprocess.run(args, cwd=cwd, check=True)
+
+
+def copy_if_changed(source: Path, destination: Path) -> None:
+    try:
+        if (
+            source.is_file()
+            and destination.is_file()
+            and not source.samefile(destination)
+            and source.read_bytes() == destination.read_bytes()
+        ):
+            return
+    except OSError:
+        # Comparison must not replace copyfile's existing errors or prevent
+        # copying to a destination that permits writes but cannot be read.
+        pass
+    shutil.copyfile(source, destination)
+
+
+def retire_windows_sources(overlay: Path) -> None:
+    """Remove only recognized v1 inputs from an idle, owned staging overlay."""
+    if overlay.is_symlink() or (overlay / "tests").is_symlink():
+        raise ValueError("Retired Windows source directory is a symbolic link")
+    owned = []
+    for name, expected in RETIRED_WINDOWS_INPUTS.items():
+        path = overlay / name
+        if path.is_symlink() or (
+            path.exists() and (not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected)
+        ):
+            raise ValueError(f"Retired Windows input differs; preserve it for review: {path}")
+        if path.exists():
+            owned.append(path)
+    for path in owned:
+        path.unlink()
 
 
 def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = False) -> Path:
@@ -43,10 +84,27 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
     patches = [DESKTOP / "chromium" / name for name in ("desktop.patch", "navigation.patch", "download_index.patch")]
     if platform == "linux":
         patches.append(client / "chromium/dialog_parent.patch")
+        patches.append(client / "chromium/background_blur.patch")
+        patches.append(client / "chromium/window_drag.patch")
+        patches.append(client / "chromium/protected_profiles.patch")
+        patches.append(client / "chromium/profile_cache.patch")
     else:
         patches.append(client / "chromium/pinned_winui_startup.patch")
+        patches.append(client / "chromium/external_activation.patch")
+        patches.append(client / "chromium/site_styles.patch")
+        patches.append(client / "chromium/content_blocking.patch")
+        patches.append(client / "chromium/site_permissions.patch")
+        patches.append(client / "chromium/password_prompts.patch")
         patches.append(client / "chromium/pinned_winui_input.patch")
         patches.append(client / "chromium/pinned_beforeunload_dialog.patch")
+        patches.append(client / "chromium/pinned_private_window.patch")
+        patches.append(client / "chromium/pinned_private_downloads.patch")
+        patches.append(client / "chromium/protected_profiles.patch")
+        patches.append(client / "chromium/private_profile_storage_queues.patch")
+        patches.append(client / "chromium/private_profile_protodb_close.patch")
+        patches.append(client / "chromium/private_profile_gcm_close.patch")
+        patches.append(client / "chromium/custos_sdk.patch")
+        patches.append(client / "chromium/custos_hardware.patch")
     pending = []
     for patch in patches:
         applied = subprocess.run(
@@ -60,19 +118,73 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
 
     overlay.mkdir(exist_ok=True)
     marker.write_text(f"{platform}\n", encoding="utf-8")
+    if platform == "windows":
+        retire_windows_sources(overlay)
     for source in [*(DESKTOP / "chromium").glob("*"), *(client / "chromium").glob("*")]:
+        if platform == "windows" and source.name in RETIRED_WINDOWS_INPUTS:
+            continue
         if source.suffix in {".cc", ".h"}:
-            shutil.copyfile(source, overlay / source.name)
-    shutil.copyfile(DESKTOP / "prototype/aven_core_bridge.h", overlay / "aven_core_bridge.h")
-    shutil.copyfile(
+            copy_if_changed(source, overlay / source.name)
+    copy_if_changed(DESKTOP / "prototype/aven_core_bridge.h", overlay / "aven_core_bridge.h")
+    copy_if_changed(DESKTOP / "prototype/traffic_control_core_bridge.h", overlay / "traffic_control_core_bridge.h")
+    copy_if_changed(
         PLATFORMS.parent / "core/Sources/AvenDownloadRepositoryABI/aven_download_repository_bridge.h",
         overlay / "aven_download_repository_bridge.h",
     )
-    shutil.copyfile(DESKTOP / "prototype/appearance.h", overlay / "appearance.h")
+    copy_if_changed(DESKTOP / "prototype/appearance.h", overlay / "appearance.h")
+    for source in (DESKTOP / "icons").glob("*.h"):
+        copy_if_changed(source, overlay / source.name)
+    (chromium / output).mkdir(parents=True, exist_ok=True)
+    copy_if_changed(PLATFORMS.parent / "assets/icons/LICENSE", chromium / output / "AvenIcons-LICENSE.txt")
+    copy_if_changed(
+        PLATFORMS.parent / "assets/licenses/Arc-Import-LICENSE.txt", chromium / output / "Arc-Import-LICENSE.txt"
+    )
+    if platform == "windows":
+        copy_if_changed(client / "prototype/download_file.h", overlay / "download_file.h")
+        copy_if_changed(DESKTOP / "prototype/site_style_core_bridge.h", overlay / "site_style_core_bridge.h")
+        copy_if_changed(
+            DESKTOP / "prototype/content_blocking_core_bridge.h", overlay / "content_blocking_core_bridge.h"
+        )
+        for name in ("aven_youtube_player.h", "aven_youtube_player_script.inc"):
+            copy_if_changed(PLATFORMS / "macos/chromium/embedder" / name, overlay / name)
+        target = "aarch64-pc-windows-msvc" if arch == "arm64" else "x86_64-pc-windows-msvc"
+        blocker = PLATFORMS.parent / ".local/adblock-target" / target / "release/aven_adblock.dll"
+        if not blocker.is_file():
+            raise ValueError("Build the Windows content blocker on the host first; see platforms/windows/README.md")
+        copy_if_changed(blocker, chromium / output / "aven_adblock.dll")
+        for source, name in (
+            ("THIRD_PARTY_NOTICES.txt", "ContentBlockingNotices.txt"),
+            ("LICENSE-MPL-2.0", "ContentBlockingEngine-LICENSE.txt"),
+            ("ADGUARD_LICENSE.txt", "AdGuardScriptletsLicense.txt"),
+        ):
+            copy_if_changed(PLATFORMS.parent / "chromium/adblock" / source, chromium / output / name)
+        copy_if_changed(
+            DESKTOP / "prototype/profile_settings_core_bridge.h", overlay / "profile_settings_core_bridge.h"
+        )
+        copy_if_changed(DESKTOP / "prototype/settings_links_core_bridge.h", overlay / "settings_links_core_bridge.h")
+        for name in ("BUILD.gn", "site_style.mojom"):
+            copy_if_changed(client / "chromium" / name, overlay / name)
+        styles = PLATFORMS / "macos/Sources/AvenKit/Resources"
+        for source, name in (
+            ("transparency.json", "AvenSiteTransparency.json"),
+            ("cleanup.json", "AvenSiteCleanup.json"),
+            ("Zen-Internet-LICENSE.txt", "ZenInternetStyles-LICENSE.txt"),
+        ):
+            copy_if_changed(styles / source, chromium / output / name)
+        artwork = client / "Assets"
+        theme = chromium / "chrome/app/theme/chromium/win"
+        copy_if_changed(artwork / "Aven.ico", theme / "chromium.ico")
+        for name in ("Logo.png", "SmallLogo.png"):
+            copy_if_changed(artwork / name, theme / "tiles" / name)
+        (chromium / output).mkdir(parents=True, exist_ok=True)
+        copy_if_changed(artwork / "Aven.ico", chromium / output / "Aven.ico")
+        copy_if_changed(client / "register_browser.ps1", chromium / output / "register_browser.ps1")
     if platform == "linux":
-        shutil.copyfile(DESKTOP / "prototype/aven_store.h", overlay / "aven_store.h")
-        shutil.copyfile(DESKTOP / "prototype/aven_menu_mark.h", overlay / "aven_menu_mark.h")
-        shutil.copyfile(client / "space_icon_paths.h", overlay / "space_icon_paths.h")
+        copy_if_changed(PLATFORMS / "windows/chromium/page_favicon.h", overlay / "page_favicon.h")
+        copy_if_changed(PLATFORMS / "windows/chromium/protected_profile_ui.h", overlay / "protected_profile_ui.h")
+        copy_if_changed(DESKTOP / "prototype/aven_store.h", overlay / "aven_store.h")
+        copy_if_changed(DESKTOP / "prototype/aven_menu_mark.h", overlay / "aven_menu_mark.h")
+        copy_if_changed(client / "space_icon_paths.h", overlay / "space_icon_paths.h")
 
     if preserve_gn_args:
         return output
@@ -96,14 +208,30 @@ def main() -> None:
     parser.add_argument("--preserve-gn-args", action="store_true", help="Keep the existing args.gn when staging only")
     parser.add_argument("--gn-args", help="Additional GN settings for the local toolchain")
     parser.add_argument("--swift-bridge", type=Path, help="Target-architecture AvenCoreDesktopBridge library")
+    parser.add_argument(
+        "--custos-sdk",
+        type=Path,
+        help="Architecture-matched custos package (Windows tools/windows_custos.py; Linux SDK linux/build.py)",
+    )
     args = parser.parse_args()
     if args.preserve_gn_args and (not args.stage_only or args.gn_args is not None):
         parser.error("--preserve-gn-args requires --stage-only and cannot be used with --gn-args")
     bridge = args.swift_bridge.resolve() if args.swift_bridge else None
     if bridge and (not bridge.is_file() or bridge.name != SWIFT_BRIDGE_LIBRARIES[args.platform]):
         parser.error(f"Expected an existing {SWIFT_BRIDGE_LIBRARIES[args.platform]} for {args.platform}")
+    if args.platform == "windows":
+        if not args.custos_sdk:
+            parser.error("Windows staging requires --custos-sdk with an ABI1/SQLite-qualified package")
+        sys.path.insert(0, str(PLATFORMS.parent / "tools"))
+        import windows_custos
+
+        windows_custos.validate(args.custos_sdk, args.arch)
+    elif not args.custos_sdk:
+        parser.error("Linux staging requires --custos-sdk from custos/linux/build.py")
     chromium = args.chromium.resolve()
     output = stage(chromium, args.platform, args.arch, preserve_gn_args=args.preserve_gn_args)
+    if args.platform == "windows":
+        windows_custos.stage(args.custos_sdk, args.arch, chromium / "aven_desktop", chromium / output)
     if bridge:
         destination = chromium / output / bridge.name
         if bridge != destination.resolve():
@@ -121,6 +249,19 @@ def main() -> None:
         parser.error("Put the pinned depot_tools on your PATH before building")
     run(gn, "gen", output, cwd=chromium)
     run(autoninja, "-C", output, "chrome", cwd=chromium)
+    if args.platform == "linux":
+        run(
+            sys.executable,
+            PLATFORMS / "linux/vault/build.py",
+            chromium / output,
+            "--arch",
+            args.arch,
+            "--cache",
+            chromium / ".aven-vault-cache",
+            "--custos-sdk",
+            args.custos_sdk,
+            cwd=chromium,
+        )
 
 
 if __name__ == "__main__":

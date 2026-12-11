@@ -1,6 +1,12 @@
 import AvenCore
 import Foundation
 
+func desktopPrivateWindowProfile(in workspace: Workspace) -> AvenProfile? {
+    let available = workspace.profiles.filter { workspace.protectedSpace(forProfile: $0.id) == nil }
+    let selected = workspace.spaces.first(where: { $0.id == workspace.selectedSpaceID })?.profileID
+    return available.first(where: { $0.id == selected }) ?? available.first
+}
+
 final class DesktopPrivateWindow {
     private weak var owner: DesktopWorkspace?
     private let session: BrowserSession<UUID>
@@ -8,10 +14,79 @@ final class DesktopPrivateWindow {
     let parentProfileID: UUID
     private var visiting = false
     private var revision: UInt64 = 0
+    private var hoverQuickView: (id: UUID, page: UUID, source: UUID, request: UUID?)?
+
+    // Uses the existing in-memory private session; never writes the regular Workspace.
+    func hoverAction(
+        generation expected: UUID, action: Int32, source: UUID, page: UUID,
+        token: UUID?, address: String, title: String
+    ) -> UUID? {
+        guard expected == generation, !visiting, let workspace = snapshot,
+            let lifecycle = session.auxiliarySessions(in: session.primaryWindowID)
+        else { return nil }
+        switch action {
+        case 0:
+            guard hoverQuickView == nil, token == nil,
+                workspace.spaces[0].selectedTabID == source
+            else { return nil }
+            let id = UUID()
+            guard lifecycle.register(id, kind: .quickView(source: source)) else { return nil }
+            hoverQuickView = (id, page, source, nil)
+            return id
+        case 1:
+            guard let preview = hoverQuickView, preview.id == source, preview.page == page,
+                preview.request == nil, token == nil,
+                case .approve(let request) = lifecycle.requestClose(source, page: page)
+            else { return nil }
+            hoverQuickView?.request = request
+            return request
+        case 2, 3:
+            guard let preview = hoverQuickView, preview.id == source, preview.page == page,
+                let token, preview.request == token
+            else { return nil }
+            let allowed = action == 3
+            let approved = lifecycle.approveClose(token, session: source, allowed: allowed, page: page)
+            if allowed {
+                guard approved, lifecycle.commitClose(token, session: source, page: page) else { return nil }
+                hoverQuickView = nil
+            } else {
+                guard !lifecycle.isClosing(source) else { return nil }
+                hoverQuickView?.request = nil
+            }
+            return source
+        case 4:
+            guard let preview = hoverQuickView, preview.id == source, preview.page == page,
+                preview.request == nil, token == nil, !lifecycle.isClosing(source)
+            else { return nil }
+            lifecycle.remove(source)
+            hoverQuickView = nil
+            return source
+        case 5:
+            guard let preview = hoverQuickView, preview.id == source, preview.page == page,
+                preview.request == nil, token == nil, !lifecycle.isClosing(source),
+                workspace.spaces[0].selectedTabID == preview.source,
+                let url = try? browserURL(address)
+            else { return nil }
+            var next = workspace
+            let space = next.spaces[0]
+            guard
+                next.adoptAuxiliaryTab(
+                    source, url: url, title: title, profile: space.profileID,
+                    inSpace: space.id, isPrivate: true, visitedAt: Date()),
+                next.selectTab(source, visitedAt: Date())
+            else { return nil }
+            revision &+= 1
+            session.updateWorkspace(next, in: session.primaryWindowID)
+            lifecycle.remove(source)
+            hoverQuickView = nil
+            return source
+        default:
+            return nil
+        }
+    }
 
     init(owner: DesktopWorkspace, source: Workspace) throws {
-        guard let index = source.spaceIndex(source.selectedSpaceID),
-            let parent = source.profiles.first(where: { $0.id == source.spaces[index].profileID })
+        guard let parent = desktopPrivateWindowProfile(in: source)
         else { throw WorkspaceStatus.invalid }
         self.owner = owner
         parentProfileID = parent.id
@@ -19,6 +94,7 @@ final class DesktopPrivateWindow {
         if let source = parent.preferences {
             preferences.searchEngine = source.searchEngine
             preferences.searchProviders = source.searchProviders
+            preferences.newDocument = source.newDocument
         }
         preferences.suggestions = false
         var profile = AvenProfile(name: "Private")
@@ -32,6 +108,118 @@ final class DesktopPrivateWindow {
         session = BrowserSession(workspace: workspace, isPrivate: true)
     }
 
+    // Inherits the initiating profile's setting when this ephemeral session is
+    // created, matching the existing private search preference inheritance.
+    func newDocumentURL(generation expected: UUID, selected: UUID?) -> URL? {
+        guard expected == generation, !visiting, hoverQuickView == nil,
+            let owner, owner.profileIsAccessible(parentProfileID), let workspace = snapshot,
+            workspace.spaces.first?.selectedTabID == selected,
+            case .openProfileURL(let url, let profile) = workspace.commandIntent(
+                .newDocument,
+                context: BrowserCommandContext(selectedTab: selected), isPrivate: true),
+            profile == workspace.spaces.first?.profileID, url.scheme == "https", url.host != nil
+        else { return nil }
+        return url
+    }
+
+    // All Split state belongs to this existing ephemeral session; no owner/file mutation.
+    func split(
+        phase: Int32, operation: Int32, selected: UUID?, target: UUID,
+        value: String, order: [UUID], expectedRevision: inout UInt64
+    ) throws -> UUID? {
+        guard phase == 0 || phase == 1, !visiting, hoverQuickView == nil,
+            phase == 0 || expectedRevision == revision, var next = snapshot,
+            next.spaces.count == 1, next.profiles.count == 1,
+            next.spaces[0].selectedTabID == selected
+        else { throw WorkspaceStatus.invalid }
+        let before = next
+        let space = next.spaces[0]
+        func validate(_ ids: [UUID]) throws {
+            guard !ids.isEmpty else { throw WorkspaceStatus.invalid }
+            for id in ids {
+                guard let tab = space.tabs.first(where: { $0.id == id }), !tab.pinned,
+                    !tab.isEssential, tab.folderID == nil, tab.pendingWebNavigation != true,
+                    next.permitsDesktopSplitPane(tab, in: space, isPrivate: true)
+                else { throw WorkspaceStatus.unsupported }
+            }
+        }
+        if let command = DesktopSplitOperation(rawValue: operation) {
+            guard order.isEmpty else { throw WorkspaceStatus.invalid }
+            let affected: [UUID]
+            if command == .open {
+                affected = Array(Set(space.visibleTabIDs + (space.split(containing: target)?.tabIDs ?? [target])))
+            } else if command == .detach {
+                guard let group = space.split(containing: target) else { throw WorkspaceStatus.invalid }
+                affected = group.tabIDs
+            } else {
+                guard let group = space.splits.first(where: { $0.id == target }) else { throw WorkspaceStatus.invalid }
+                affected = group.tabIDs
+            }
+            try validate(affected)
+            _ = try next.applyScopedDesktopSplit(command, target: target, layout: value, in: 0, isPrivate: true)
+        } else if operation == 9 {
+            guard let layout = SplitLayout(rawValue: value), (2...4).contains(order.count),
+                order.count == layout.tileCount, Set(order).count == order.count, order.contains(target),
+                Set(order) == Set(space.visibleTabIDs + (space.visibleTabIDs.contains(target) ? [] : [target])),
+                space.visibleTabIDs.contains(target) || space.split(containing: target) == nil
+            else { throw WorkspaceStatus.invalid }
+            try validate(order)
+            guard next.spaces[0].applySplit(order, layout: layout, focus: target, beside: space.activeSplit?.anchor),
+                next.selectTab(target, visitedAt: Date())
+            else { throw WorkspaceStatus.invalid }
+        } else if operation == 10 || operation == 11 {
+            guard order.count <= 1, value.isEmpty else { throw WorkspaceStatus.invalid }
+            let group = space.split(containing: target)
+            guard group == nil || group?.id == space.activeSplit?.id else { throw WorkspaceStatus.invalid }
+            let anchor = order.first
+            try validate((group?.tabIDs ?? [target]) + (anchor.map { [$0] } ?? []))
+            guard anchor != target else { throw WorkspaceStatus.invalid }
+            if group != nil {
+                guard let survivor = next.spaces[0].removeSplitTab(target) else { throw WorkspaceStatus.invalid }
+                if selected == target { next.spaces[0].selectedTabID = survivor }
+            }
+            let siblings = next.spaces[0].dropMembers(in: .tabs, excluding: target)
+            let position = anchor.flatMap { id in siblings.firstIndex { $0.id == id } }
+            guard anchor == nil || position != nil else { throw WorkspaceStatus.invalid }
+            let beforeID = operation == 11 ? position.flatMap { siblings.dropFirst($0 + 1).first?.id } : anchor
+            let request = TabTransfer(
+                tabID: target, destinationID: space.id, placement: .tabs, before: beforeID, activate: false)
+            guard case .ready(let plan) = request.decide(in: next, isPrivate: true, hasLivePage: true),
+                !plan.replacesIdentity,
+                let placed = plan.applying(to: next, replacementID: target, hasLivePage: true)
+            else { throw WorkspaceStatus.invalid }
+            next = placed
+        } else if operation == 12 {
+            guard order.isEmpty, let selected, space.visibleTabIDs.contains(target),
+                space.visibleTabIDs.count < SplitLayout.limit
+            else {
+                throw WorkspaceStatus.invalid
+            }
+            try validate(space.visibleTabIDs)
+            let tab = try next.addDesktopTab(browserURL(value), title: "", in: 0, isPrivate: true)
+            try next.addDesktopSplitPane(tab, beside: selected, layout: "", in: 0, isPrivate: true)
+        } else if operation == 13 {
+            guard phase == 0, order.isEmpty, value.isEmpty else { throw WorkspaceStatus.invalid }
+            try validate(Array(Set(space.visibleTabIDs + (space.split(containing: target)?.tabIDs ?? [target]))))
+        } else {
+            throw WorkspaceStatus.unsupported
+        }
+        expectedRevision = revision
+        if phase == 0 { return nil }
+        if next != before {
+            revision &+= 1
+            session.updateWorkspace(next, in: session.primaryWindowID)
+        }
+        return next.spaces[0].selectedTabID
+    }
+
+    func visitSplits(_ visitor: DesktopSplitVisitor, context: UnsafeMutableRawPointer?) {
+        guard !visiting, let snapshot else { return }
+        visiting = true
+        defer { visiting = false }
+        visitSplitRows(in: snapshot.spaces[0], context: context, visitor: visitor)
+    }
+
     static func fromHandle(_ handle: OpaquePointer) -> DesktopPrivateWindow {
         Unmanaged<DesktopPrivateWindow>.fromOpaque(UnsafeRawPointer(handle)).takeUnretainedValue()
     }
@@ -39,6 +227,14 @@ final class DesktopPrivateWindow {
     var snapshot: Workspace? {
         guard owner != nil else { return nil }
         return session.snapshot(in: session.primaryWindowID)
+    }
+
+    func applicationQuitPreviewStamp(id: UUID, page: UUID) -> String? {
+        guard owner != nil, !visiting, let preview = hoverQuickView,
+            preview.id == id, preview.page == page, preview.request == nil,
+            let lifecycle = session.auxiliarySessions(in: session.primaryWindowID), !lifecycle.isClosing(id)
+        else { return nil }
+        return "\(generation.uuidString)|\(revision)|\(id.uuidString)|\(page.uuidString)|\(preview.source.uuidString)"
     }
 
     var commandRevisions: DesktopWorkspace.Revisions? {
@@ -67,6 +263,7 @@ final class DesktopPrivateWindow {
         guard !visiting, let before = snapshot,
             let index = before.spaceIndex(before.selectedSpaceID)
         else { throw WorkspaceStatus.invalid }
+        guard hoverQuickView == nil || action == .updateTab else { throw WorkspaceStatus.unsupported }
         var workspace = before
         var newTab: UUID?
         switch action {
@@ -80,6 +277,12 @@ final class DesktopPrivateWindow {
         case .selectTab:
             guard let tab = UUID(uuidString: id), value.isEmpty, argument.isEmpty,
                 workspace.selectTab(tab, visitedAt: Date())
+            else { throw WorkspaceStatus.invalid }
+        case .closeTab:
+            // The native caller confirms unload for the exact live page before committing here.
+            guard value.isEmpty, argument.isEmpty, let tabID = UUID(uuidString: id),
+                let tab = workspace.spaces[index].tabs.first(where: { $0.id == tabID && !$0.pinned }),
+                workspace.finishClosing(tab, selectNext: true) != nil
             else { throw WorkspaceStatus.invalid }
         case .setSidebarVisible:
             guard id.isEmpty, argument.isEmpty, value == "true" || value == "false"
@@ -98,6 +301,67 @@ final class DesktopPrivateWindow {
         }
         return newTab
     }
+}
+
+extension DesktopPrivateWindow {
+    private func splitSizingState(_ id: UUID) throws -> (Workspace, AvenSplit) {
+        guard !visiting, let workspace = snapshot,
+            workspace.spaces.count == 1, workspace.profiles.count == 1,
+            workspace.selectedSpaceID == workspace.spaces[0].id,
+            workspace.spaces[0].profileID == workspace.profiles[0].id,
+            let group = workspace.spaces[0].splits.first(where: { $0.id == id }),
+            group.tabIDs.count == group.layout.tileCount, Set(group.tabIDs).count == group.tabIDs.count
+        else { throw WorkspaceStatus.invalid }
+        let space = workspace.spaces[0]
+        for id in group.tabIDs {
+            guard let tab = space.tabs.first(where: { $0.id == id }), !tab.pinned,
+                !tab.isEssential, tab.folderID == nil,
+                tab.profileID == nil || tab.profileID == space.profileID
+            else { throw WorkspaceStatus.unsupported }
+        }
+        return (workspace, group)
+    }
+
+    func splitSizing(_ id: UUID) throws -> SplitSizing {
+        let (_, group) = try splitSizingState(id)
+        return group.sizing ?? .defaults(for: group.layout)
+    }
+
+    func resizeSplit(
+        selected: UUID, split: UUID, sizing: SplitSizing,
+        expectedRevision: inout UInt64, commit: Bool
+    ) throws {
+        guard hoverQuickView == nil, !commit || expectedRevision == revision else { throw WorkspaceStatus.invalid }
+        let (before, group) = try splitSizingState(split)
+        guard before.spaces[0].selectedTabID == selected, before.spaces[0].activeSplit?.id == split,
+            sizing.isValid(for: group.layout)
+        else { throw WorkspaceStatus.invalid }
+        for id in group.tabIDs {
+            guard let tab = before.spaces[0].tabs.first(where: { $0.id == id }), tab.pendingWebNavigation != true,
+                before.permitsDesktopSplitPane(tab, in: before.spaces[0], isPrivate: true)
+            else { throw WorkspaceStatus.unsupported }
+        }
+        var next = before
+        guard next.spaces[0].resizeSplit(split, sizing: sizing) else { throw WorkspaceStatus.invalid }
+        expectedRevision = revision
+        if commit, next != before {
+            revision &+= 1
+            session.updateWorkspace(next, in: session.primaryWindowID)
+        }
+    }
+}
+
+@c(aven_core_workspace_private_window_profile)
+public func desktopWorkspacePrivateWindowProfile(
+    _ handle: UnsafeMutableRawPointer?, _ source: OpaquePointer?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let handle else { return nil }
+    let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
+    let child = source.flatMap { owner.regularWindow(for: $0) }
+    guard source == nil || child != nil, let workspace = owner.commandSnapshot(in: child?.id),
+        let profile = desktopPrivateWindowProfile(in: workspace), owner.profileIsAccessible(profile.id)
+    else { return nil }
+    return copyString(profile.id.uuidString)
 }
 
 @c(aven_core_private_window_open)

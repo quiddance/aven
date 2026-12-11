@@ -86,6 +86,14 @@ struct AvenButtonStyle: ButtonStyle {
 }
 
 struct WindowHoverRegion: NSViewRepresentable {
+    static func sidebarDragFrame(in bounds: CGRect, position: SidebarPosition, width: CGFloat, revealed: Bool) -> CGRect
+    {
+        let span = min(bounds.width, revealed ? width : 24)
+        return CGRect(
+            x: position == .left ? bounds.minX : bounds.maxX - span,
+            y: bounds.minY, width: span, height: bounds.height)
+    }
+
     enum Region { case sidebar(SidebarPosition), topPanel(revealed: Bool) }
     let region: Region
     let changed: (Bool) -> Void
@@ -110,18 +118,19 @@ struct WindowHoverRegion: NSViewRepresentable {
             super.updateTrackingAreas()
             if case .sidebar = region, !trackingAreas.contains(sidebarTracking) { addTrackingArea(sidebarTracking) }
         }
-        override func mouseEntered(with event: NSEvent) { sample() }
-        override func mouseExited(with event: NSEvent) { sample() }
+        override func mouseEntered(with event: NSEvent) { sample(event) }
+        override func mouseExited(with event: NSEvent) { sample(event) }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stop()
             guard let window, !window.ignoresMouseEvents else { return }
             local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
-                self?.sample(); return event
+                self?.sample(event); return event
             }
-            global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
-                self?.sample()
+            global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) {
+                [weak self] event in
+                self?.sample(event)
             }
             NotificationCenter.default.addObserver(
                 self, selector: #selector(keyWindowChanged), name: NSWindow.didBecomeKeyNotification, object: window)
@@ -140,13 +149,17 @@ struct WindowHoverRegion: NSViewRepresentable {
                 width: frame.width + 24, height: frame.height + 16)
             return corridor.contains(point)
         }
-        private func sample() {
+        private func sample(_ event: NSEvent? = nil) {
             guard local != nil || global != nil, let window, !window.ignoresMouseEvents else { return }
             if case .sidebar = region, !window.isKeyWindow || !NSApp.isActive || window.attachedSheet != nil {
                 report(false)
                 return
             }
-            sample(at: NSEvent.mouseLocation)
+            let point =
+                event.flatMap { event in
+                    event.window?.convertPoint(toScreen: event.locationInWindow)
+                } ?? NSEvent.mouseLocation
+            sample(at: point)
         }
         func sample(at point: NSPoint) {
             guard let window else { return }

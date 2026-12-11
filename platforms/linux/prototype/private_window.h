@@ -280,6 +280,7 @@ class PrivateBrowserWindow final : public CefWindowDelegate,
     button->SetInsets({});
     StyleButton(button, color ? color : background_.sidebar,
                 background_.foreground, background_.secondary);
+    SetSharedControlText(button, text, background_.foreground);
     panel->AddChildView(button);
     return button;
   }
@@ -368,6 +369,9 @@ class PrivateBrowserWindow final : public CefWindowDelegate,
       paint(button, background_.sidebar);
     for (const auto& button : navigation_)
       paint(button, background_.sidebar);
+    SetSharedControlIcon(navigation_[0], "arrow.left", background_.foreground);
+    SetSharedControlIcon(navigation_[1], "arrow.right", background_.foreground);
+    SetSharedControlIcon(navigation_[2], "arrow.clockwise", background_.foreground);
     paint(header_, background_.sidebar);
     paint(sidebar_status_, background_.sidebar);
     paint(address_, background_.address);

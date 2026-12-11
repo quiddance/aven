@@ -116,7 +116,7 @@ final class ProfileDataImportTests: XCTestCase {
         }
     }
 
-    func testDirectChromiumImportUsesTheSelectedProfileAndRejectsLinkedFiles() throws {
+    func testDirectChromiumDiscoveryKeepsSourceProfilesAndRejectsLinkedFiles() throws {
         try withScratch { library in
             let root = library.appendingPathComponent("Application Support/Google/Chrome")
             let profile = root.appendingPathComponent("Profile 2")
@@ -136,14 +136,16 @@ final class ProfileDataImportTests: XCTestCase {
 
             let plan = LocalBrowserImport(source: .chrome, library: library, includeProfileData: true)
             XCTAssertEqual(plan.categories, [.bookmarks])
-            guard case .bookmarks(let imported) = try plan.read(.bookmarks) else {
-                return XCTFail("Expected bookmarks")
-            }
+            let detected = try XCTUnwrap(plan.chrome?.profiles.first { $0.id == "Profile 2" })
+            XCTAssertNil(detected.files[.history])
+            let file = try XCTUnwrap(detected.files[.bookmarks]?.first)
+            let imported = try BookmarkImport.chromium(LocalBrowserImport.read(file, limit: 16 * 1024 * 1024))
             var space = Workspace().spaces[0]
             let summary = imported.addPins(to: &space)
             XCTAssertEqual(summary.pins, 1)
             XCTAssertEqual(summary.skipped, 1)
             XCTAssertEqual(space.tabs.first?.url.host, "bookmarks.example")
+            XCTAssertTrue(space.folders.allSatisfy(\.collapsed))
             XCTAssertEqual(try Data(contentsOf: bookmarks), source)
         }
     }
@@ -198,6 +200,10 @@ final class ProfileDataImportTests: XCTestCase {
             let summary = bookmarks.preview(in: Workspace().spaces[0])
             XCTAssertEqual(summary.pins, 1)
             XCTAssertEqual(summary.duplicates, 0)
+            var space = Workspace().spaces[0]
+            _ = bookmarks.addPins(to: &space)
+            XCTAssertFalse(space.folders.isEmpty)
+            XCTAssertTrue(space.folders.allSatisfy(\.collapsed))
             XCTAssertEqual(
                 LocalBrowserImport(source: .firefox, library: library, includeProfileData: false).categories,
                 [.bookmarks])
@@ -233,6 +239,7 @@ final class ProfileDataImportTests: XCTestCase {
             var space = Workspace().spaces[0]
             XCTAssertEqual(bookmarks.addPins(to: &space).pins, 1)
             XCTAssertEqual(space.folders.first?.name, "Reading List")
+            XCTAssertEqual(space.folders.first?.collapsed, true)
         }
     }
 

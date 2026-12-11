@@ -28,11 +28,11 @@
  
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1800,11 +1800,22 @@
+@@ -1798,11 +1798,24 @@
    }
  
    if (is_mac) {
-+    deps += [ "//aven_embedder:transparency_mojom" ]
++    deps += [ "//aven_embedder:transparency_mojom", "//aven_embedder:vpn_mojom" ]
 +    libs = [ rebase_path("//aven_embedder/libaven_adblock.dylib", root_build_dir) ]
      sources += [
        "app_controller_mac.mm",
@@ -43,6 +43,8 @@
 +      "//aven_embedder/aven_content_blocking.mm",
 +      "//aven_embedder/aven_extensions.h",
 +      "//aven_embedder/aven_extensions.mm",
++      "//aven_embedder/aven_network_browser.h",
++      "//aven_embedder/aven_network_browser.mm",
 +      "//aven_embedder/aven_engine.h",
 +      "//aven_embedder/aven_engine.mm",
 +      "//aven_embedder/aven_floating_popup.h",
@@ -118,17 +120,20 @@
      // Handle the google-chrome:// scheme (and chromium://).
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -4,4 +4,9 @@
+@@ -3,6 +3,12 @@
+ // found in the LICENSE file.
  
  #include "chrome/browser/chrome_content_browser_client.h"
- 
++
 +#if BUILDFLAG(IS_MAC)
 +#include "aven_embedder/aven_engine.h"
++#include "aven_embedder/aven_network_browser.h"
 +#include "aven_embedder/aven_content_blocking.h"
 +#endif
-+
+ 
  #include <algorithm>
-@@ -5782,4 +5786,7 @@
+ #include <iterator>
+@@ -5783,6 +5789,9 @@
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -136,7 +141,11 @@
 +  AvenAddNavigationThrottle(registry);
 +#endif
  }
-@@ -6950,6 +6958,10 @@
+ 
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+@@ -6931,6 +6940,10 @@
+     network::mojom::URLLoaderFactoryOverridePtr* factory_override,
+     scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
      bool is_for_network_service) {
 +#if BUILDFLAG(IS_MAC)
 +  if (frame && is_for_network_service)
@@ -145,20 +154,43 @@
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    auto* web_request_api =
        extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
-           browser_context);
+@@ -7236,6 +7249,14 @@
+                                                        local_state);
+ }
  
-@@ -7549,6 +7561,11 @@
++int64_t ChromeContentBrowserClient::GetAvenNetworkOwner(content::RenderFrameHost* frame, bool durable) {
++#if BUILDFLAG(IS_MAC)
++  return durable ? AvenSpaceNetworkOwner(frame) : AvenNetworkOwner(frame);
++#else
++  return 0;
++#endif
++}
++
+ void ChromeContentBrowserClient::ConfigureNetworkContextParams(
+     content::BrowserContext* context,
+     bool in_memory,
+@@ -7243,6 +7264,9 @@
+     network::mojom::NetworkContextParams* network_context_params,
+     cert_verifier::mojom::CertVerifierCreationParams*
+         cert_verifier_creation_params) {
++#if BUILDFLAG(IS_MAC)
++  AvenConfigureNetworkContext(context, network_context_params);
++#endif
+   ProfileNetworkContextService* service =
+       ProfileNetworkContextServiceFactory::GetForContext(context);
+   if (service) {
+@@ -7536,6 +7560,11 @@
+     const net::IsolationInfo& isolation_info,
      mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) {
    CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
- 
++
 +#if BUILDFLAG(IS_MAC)
 +  if (AvenIsLinkPreview(web_contents_getter.Run()))
 +    return false;
 +#endif
-+
+ 
  #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
      BUILDFLAG(IS_WIN)
-   // Handle the google-chrome:// scheme (and chromium://).
 --- a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
 +++ b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
 @@ -5,6 +5,8 @@
@@ -510,7 +542,7 @@
  #endif  // BUILDFLAG(IS_MAC)
  
  namespace {
-@@ -313,6 +316,13 @@
+@@ -311,6 +314,13 @@
  
    ~OverlayWindowWidgetDelegate() override = default;
  
@@ -650,16 +682,16 @@
  }
  
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -1744,6 +1830,9 @@
- #endif
+@@ -1730,6 +1816,9 @@
+ }
  
-   views::Widget::SetVisibleOnAllWorkspaces(true);
+ void VideoOverlayWindowViews::ShowInactive() {
 +#if BUILDFLAG(IS_MAC)
 +  AvenInstallFloatingPopup(GetNativeWindow(), /*drag_over_content=*/true);
 +#endif
- #if BUILDFLAG(IS_CHROMEOS)
-   non_client_view()->frame_view()->UpdateWindowRoundedCorners();
- #endif
+ // Fade in animation is disabled for Document and Video Picture-in-Picture on
+ // Windows. On Windows, resizable windows can not be translucent. See
+ // crbug.com/425711450.
 @@ -1770,8 +1859,10 @@
      SetBounds(CalculateAndUpdateWindowBounds());
    }
@@ -673,7 +705,9 @@
    initial_title_hide_timer_.Start(
        FROM_HERE, kTitleShowDuration,
        // base::Unretained() is safe since the callback will not be called
-@@ -1818,6 +1909,9 @@
+@@ -1801,6 +1892,9 @@
+ }
+ 
  void VideoOverlayWindowViews::Hide() {
 +#if BUILDFLAG(IS_MAC)
 +  AvenRestoreFloatingPopup(GetNativeWindow());
@@ -681,8 +715,6 @@
    // If there is an existing overlay view, remove it now.
    RemoveOverlayViewIfExists();
    views::Widget::Hide();
-   if (fade_animator_) {
-     fade_animator_->CancelAndReset();
 @@ -2202,7 +2296,13 @@
  
  void VideoOverlayWindowViews::CloseAndPauseIfAvailable() {
@@ -697,7 +729,6 @@
    PictureInPictureWindowManager::GetInstance()->ExitPictureInPictureViaWindowUi(
        should_pause_video
            ? PictureInPictureWindowManager::UiBehavior::kCloseWindowAndPauseVideo
-
 --- a/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc
 +++ b/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc
 @@ -3,6 +3,10 @@
@@ -775,13 +806,20 @@
    return AccountPasswordStoreFactory::GetForProfile(
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
-@@ -1193,6 +1193,33 @@
+@@ -1193,6 +1193,43 @@
  
  std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
    crash_reporter::InitializeCrashKeys();
 +#if BUILDFLAG(IS_MAC) && !defined(BUILDING_CHROME_RENDERER)
 +  auto* aven_command_line = base::CommandLine::ForCurrentProcess();
-+  if (!aven_command_line->HasSwitch(switches::kProcessType)) {
++  if (aven_command_line->GetSwitchValueASCII(switches::kProcessType).empty()) {
++    if (aven_command_line->HasSwitch("no-sandbox") ||
++        aven_command_line->HasSwitch("disable-gpu-sandbox") ||
++        aven_command_line->HasSwitch(switches::kSingleProcess) ||
++        aven_command_line->HasSwitch(switches::kInProcessGPU)) {
++      LOG(ERROR) << "Aven requires sandboxed renderer and GPU processes.";
++      return CHROME_RESULT_CODE_INVALID_SANDBOX_STATE;
++    }
 +    // Aven uses local Autofill and Apple Translation, without Chromium AI Mode.
 +    std::string disabled_features =
 +        aven_command_line->GetSwitchValueASCII("disable-features");
@@ -793,10 +831,13 @@
 +        "AutofillActorMode,AutofillAtMemory,"
 +        "AutofillPersonalizationAndTrustPasswordSurvey,"
 +        "AutofillShowGmailOtpSuggestions,GmailOtpRetrievalService,"
-+        "AimEnabled,TranslateRankerQuery,TranslateRankerEnforcement";
++        "AimEnabled,TranslateRankerQuery,TranslateRankerEnforcement,"
++        "NetworkServiceInProcess,"
++        "RestartNetworkServiceUnsandboxedForFailedLaunch";
 +    aven_command_line->AppendSwitchASCII("disable-features",
 +                                         disabled_features);
 +    aven_command_line->AppendSwitch("disable-sync");
++    aven_command_line->AppendSwitchASCII("profile-directory", "Default");
 +    // Keep component downloads, but omit optional component event pings.
 +    std::string component_options =
 +        aven_command_line->GetSwitchValueASCII("component-updater");
@@ -809,6 +850,16 @@
  
  #if BUILDFLAG(IS_CHROMEOS)
    ash::BootTimesRecorder::Get()->SaveChromeMainStats();
+--- a/sandbox/policy/mac/common.sb
++++ b/sandbox/policy/mac/common.sb
+@@ -190,3 +190,7 @@
++; Sandboxed helpers never load the browser-only SwiftUI client.
++(deny file-read-data file-map-executable
++  (regex #"/Contents/Frameworks/AvenUI[.]dylib$"))
++
+ ; Allow reads of system libraries and frameworks.
+ (allow file-read*
+   (subpath "/System/Library/CoreServices/CoreTypes.bundle")
 
 --- a/components/network_time/network_time_tracker.cc
 +++ b/components/network_time/network_time_tracker.cc
@@ -885,3 +936,2817 @@ diff --git a/components/search_engines/template_url_prepopulate_data_resolver.cc
    return TemplateURLPrepopulateData::GetPrepopulatedFallbackSearch(
        profile_prefs_.get(),
        regional_capabilities_->GetRegionalPrepopulatedEngines());
+--- a/chrome/browser/ui/startup/startup_browser_creator.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator.cc
+@@ -125,6 +125,7 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
+ #include "chrome/browser/web_applications/os_integration/mac/app_shim_registry.h"
+ #endif
+ 
+@@ -1611,6 +1612,11 @@
+     const base::CommandLine& command_line,
+     const base::FilePath& cur_dir,
+     const StartupProfilePathInfo& profile_path_info) {
++#if BUILDFLAG(IS_MAC)
++  if (command_line.GetArgs().empty() && AvenHandleApplicationReopen()) {
++    return;
++  }
++#endif
+   if (profile_path_info.mode == StartupProfileMode::kError) {
+     return;
+   }
+diff --git a/chrome/browser/ui/views/profiles/profile_picker_view.cc b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+--- a/chrome/browser/ui/views/profiles/profile_picker_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+@@ -22,2 +22,6 @@
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include "chrome/app/chrome_command_ids.h"
+@@ -163,2 +167,7 @@
+ void ProfilePicker::Show(Params&& params) {
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI()) {
++    return;
++  }
++#endif
+   // Re-open with new params if necessary.
+diff --git a/chrome/browser/profiles/profile_window.cc b/chrome/browser/profiles/profile_window.cc
+--- a/chrome/browser/profiles/profile_window.cc
++++ b/chrome/browser/profiles/profile_window.cc
+@@ -19,6 +19,10 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
++
+ #include "build/chromeos_buildflags.h"
+ #include "chrome/browser/about_flags.h"
+ #include "chrome/browser/browser_process.h"
+@@ -88,6 +92,11 @@
+     chrome::startup::IsFirstRun is_first_run,
+     bool always_create,
+     bool open_command_line_urls) {
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI()) {
++    return;
++  }
++#endif
+   CHECK(profile, base::NotFatalUntil::M162);
+   TRACE_EVENT1("browser", "FindOrCreateNewWindowForProfile", "profile_path",
+                profile->GetPath());
+@@ -147,6 +156,11 @@
+       std::move(callback).Run(nullptr);
+     }
+   });
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI()) {
++    return;
++  }
++#endif
+   chrome::startup::IsProcessStartup process_startup =
+       chrome::startup::IsProcessStartup::kNo;
+   chrome::startup::IsFirstRun is_first_run = chrome::startup::IsFirstRun::kNo;
+@@ -223,6 +237,14 @@
+                      bool always_create,
+                      base::OnceCallback<void(BrowserWindowInterface*)> callback,
+                      bool open_command_line_urls) {
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI()) {
++    if (callback) {
++      std::move(callback).Run(nullptr);
++    }
++    return;
++  }
++#endif
+   base::OnceCallback<void(Profile*)> open_browser_callback =
+       base::BindOnce(&profiles::OpenBrowserWindowForProfile,
+                      std::move(callback), always_create,
+diff --git a/chrome/browser/ui/webui/signin/profile_picker_ui.h b/chrome/browser/ui/webui/signin/profile_picker_ui.h
+--- a/chrome/browser/ui/webui/signin/profile_picker_ui.h
++++ b/chrome/browser/ui/webui/signin/profile_picker_ui.h
+@@ -26,6 +26,8 @@
+   ProfilePickerUIConfig()
+       : DefaultWebUIConfig(content::kChromeUIScheme,
+                            chrome::kChromeUIProfilePickerHost) {}
++
++  bool IsWebUIEnabled(content::BrowserContext* browser_context) override;
+ };
+ 
+ // The WebUI controller for chrome://profile-picker/.
+diff --git a/chrome/browser/ui/webui/signin/profile_picker_ui.cc b/chrome/browser/ui/webui/signin/profile_picker_ui.cc
+--- a/chrome/browser/ui/webui/signin/profile_picker_ui.cc
++++ b/chrome/browser/ui/webui/signin/profile_picker_ui.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/webui/signin/profile_picker_ui.h"
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ 
+ #include "base/check_deref.h"
+ #include "base/feature_list.h"
+@@ -292,6 +297,17 @@
+ 
+ }  // namespace
+ 
++bool ProfilePickerUIConfig::IsWebUIEnabled(
++    content::BrowserContext* browser_context) {
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI()) {
++    return false;
++  }
++#endif
++  return content::DefaultWebUIConfig<ProfilePickerUI>::IsWebUIEnabled(
++      browser_context);
++}
++
+ ProfilePickerUI::ProfilePickerUI(content::WebUI* web_ui)
+     : TopChromeWebUIController(web_ui, /*enable_chrome_send=*/true) {
+   Profile* profile = Profile::FromWebUI(web_ui);
+diff --git a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h
+--- a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h
++++ b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h
+@@ -24,6 +24,8 @@
+  public:
+   ProfileInternalsUIConfig()
+       : DefaultInternalWebUIConfig(chrome::kChromeUIProfileInternalsHost) {}
++
++  bool IsWebUIEnabled(content::BrowserContext* browser_context) override;
+ };
+ 
+ // Controller for chrome://profile-internals page.
+diff --git a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc
+--- a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc
++++ b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/webui/profile_internals/profile_internals_ui.h"
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ 
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/webui/profile_internals/profile_internals_handler.h"
+@@ -17,6 +22,17 @@
+ #include "content/public/browser/web_ui_data_source.h"
+ #include "content/public/browser/web_ui_message_handler.h"
+ #include "ui/webui/webui_util.h"
++
++bool ProfileInternalsUIConfig::IsWebUIEnabled(
++    content::BrowserContext* browser_context) {
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI()) {
++    return false;
++  }
++#endif
++  return content::DefaultInternalWebUIConfig<
++      ProfileInternalsUI>::IsWebUIEnabled(browser_context);
++}
+ 
+ ProfileInternalsUI::ProfileInternalsUI(content::WebUI* web_ui)
+     : WebUIController(web_ui) {
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -18,6 +18,10 @@
+ #include "base/values.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
++
+ #include "chrome/browser/browser_features.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/commerce/shopping_service_factory.h"
+@@ -270,6 +274,12 @@
+       network::mojom::CSPDirectiveName::WorkerSrc,
+       "worker-src blob: chrome://resources 'self';");
+ 
++  bool aven_manages_profiles = false;
++#if BUILDFLAG(IS_MAC)
++  aven_manages_profiles = AvenUsesNativeUI();
++#endif
++  html_source->AddBoolean("avenManagesProfiles", aven_manages_profiles);
++
+   AddSettingsPageUIHandler(std::make_unique<AppearanceHandler>(web_ui));
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -291,7 +301,9 @@
+   AddSettingsPageUIHandler(std::make_unique<DownloadsHandler>(profile));
+   AddSettingsPageUIHandler(std::make_unique<ExtensionControlHandler>());
+   AddSettingsPageUIHandler(std::make_unique<FontHandler>(profile));
+-  AddSettingsPageUIHandler(std::make_unique<ImportDataHandler>());
++  if (!aven_manages_profiles) {
++    AddSettingsPageUIHandler(std::make_unique<ImportDataHandler>());
++  }
+   AddSettingsPageUIHandler(std::make_unique<HatsHandler>());
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -335,7 +347,9 @@
+   AddSettingsPageUIHandler(
+       std::make_unique<CaptionsHandler>(profile->GetPrefs()));
+   AddSettingsPageUIHandler(std::make_unique<DefaultBrowserHandler>());
+-  AddSettingsPageUIHandler(std::make_unique<ManageProfileHandler>(profile));
++  if (!aven_manages_profiles) {
++    AddSettingsPageUIHandler(std::make_unique<ManageProfileHandler>(profile));
++  }
+   AddSettingsPageUIHandler(std::make_unique<SystemHandler>());
+ 
+ #endif
+diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
+--- a/chrome/browser/resources/settings/page_visibility.ts
++++ b/chrome/browser/resources/settings/page_visibility.ts
+@@ -43,6 +43,11 @@
+ }
+ 
+ function createPageVisibility(): PageVisibility|undefined {
++  if (loadTimeData.valueExists('avenManagesProfiles') &&
++      loadTimeData.getBoolean('avenManagesProfiles') &&
++      !loadTimeData.getBoolean('isGuest')) {
++    return {people: false};
++  }
+   if (!loadTimeData.getBoolean('isGuest')) {
+     return undefined;
+   }
+
+diff --git a/chrome/common/chrome_paths_mac.mm b/chrome/common/chrome_paths_mac.mm
+--- a/chrome/common/chrome_paths_mac.mm
++++ b/chrome/common/chrome_paths_mac.mm
+@@ -7,6 +7,7 @@
+ 
+ #include <memory>
+ #include <string>
++#include <set>
+ 
+ #import "base/apple/bundle_locations.h"
+ #import "base/apple/foundation_util.h"
+@@ -15,6 +16,8 @@
+ #include "base/compiler_specific.h"
+ #include "base/memory/free_deleter.h"
+ #include "base/path_service.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
+ #include "base/strings/sys_string_conversions.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+@@ -22,6 +25,16 @@
+ #include "chrome/common/chrome_paths_internal.h"
+ 
+ namespace {
++
++struct AvenProfileCaches {
++  base::Lock lock;
++  std::set<base::FilePath> profiles;
++};
++
++AvenProfileCaches& GetAvenProfileCaches() {
++  static base::NoDestructor<AvenProfileCaches> caches;
++  return *caches;
++}
+ 
+ char* ProductDirNameForBundle(NSBundle* chrome_bundle) {
+   @autoreleasepool {
+@@ -83,6 +96,25 @@
+ 
+ namespace chrome {
+ 
++void SetAvenProfileCacheInside(const base::FilePath& profile, bool inside) {
++  auto& caches = GetAvenProfileCaches();
++  base::AutoLock hold(caches.lock);
++  if (inside)
++    caches.profiles.insert(profile);
++  else
++    caches.profiles.erase(profile);
++}
++
++bool AvenProfileCacheInside(const base::FilePath& path) {
++  auto& caches = GetAvenProfileCaches();
++  base::AutoLock hold(caches.lock);
++  for (const auto& profile : caches.profiles) {
++    if (profile == path || profile.IsParent(path))
++      return true;
++  }
++  return false;
++}
++
+ bool GetDefaultUserDataDirectory(base::FilePath* result) {
+   return GetDefaultUserDataDirectoryForProduct(ProductDirName(), result);
+ }
+@@ -101,6 +133,9 @@
+ 
+   // Default value in cases where any of the following fails.
+   *result = profile_dir;
++  // Profile creation also calls this on threads that cannot perform disk I/O.
++  if (AvenProfileCacheInside(profile_dir))
++    return;
+ 
+   base::FilePath app_data_dir;
+   if (!base::PathService::Get(base::DIR_APP_DATA, &app_data_dir))
+diff --git a/chrome/common/chrome_paths_internal.h b/chrome/common/chrome_paths_internal.h
+--- a/chrome/common/chrome_paths_internal.h
++++ b/chrome/common/chrome_paths_internal.h
+@@ -50,6 +50,12 @@
+ // just |profile_dir|.
+ void GetUserCacheDirectory(const base::FilePath& profile_dir, base::FilePath* result);
+ 
++#if BUILDFLAG(IS_MAC)
++// Aven's encrypted profiles keep all partition caches in their profile volume.
++void SetAvenProfileCacheInside(const base::FilePath& profile, bool inside);
++bool AvenProfileCacheInside(const base::FilePath& path);
++#endif
++
+ // Get the path to the user's documents directory.
+ bool GetUserDocumentsDirectory(base::FilePath* result);
+ 
+diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -1389,7 +1389,11 @@
+     chrome::GetUserCacheDirectory(path, &base_cache_path);
+     const base::FilePath disk_cache_dir =
+         chrome_browser_net::GetDiskCacheDir(local_state);
+-    if (!disk_cache_dir.empty()) {
++    bool cache_inside_profile = false;
++#if BUILDFLAG(IS_MAC)
++    cache_inside_profile = chrome::AvenProfileCacheInside(path);
++#endif
++    if (!disk_cache_dir.empty() && !cache_inside_profile) {
+       base_cache_path = disk_cache_dir.Append(base_cache_path.BaseName());
+     }
+     const int disk_cache_size = local_state->GetInteger(prefs::kDiskCacheSize);
+@@ -1457,6 +1461,12 @@
+       // Copy behavior of ProfileImplIOData::InitializeAppRequestContext.
+       network_context_params->restore_old_session_cookies = false;
+       network_context_params->persist_session_cookies = false;
++    }
++
++    // Sealing Aven's encrypted profile suspends the session without signing out.
++    if (cache_inside_profile) {
++      network_context_params->restore_old_session_cookies = true;
++      network_context_params->persist_session_cookies = true;
+     }
+ 
+     network_context_params->file_paths->transport_security_persister_file_name =
+--- a/net/socket/datagram_server_socket.h
++++ b/net/socket/datagram_server_socket.h
+@@ -9,6 +9,7 @@
+ 
+ #include "net/base/completion_once_callback.h"
+ #include "net/base/net_export.h"
++#include "net/base/net_errors.h"
+ #include "net/socket/datagram_socket.h"
+ #include "net/socket/diff_serv_code_point.h"
+ 
+@@ -26,6 +27,10 @@
+   // Initialize this socket as a server socket listening at |address|.
+   // Returns a network error code.
+   virtual int Listen(const IPEndPoint& address) = 0;
++
++  // Supports browser-brokered transports without blocking the I/O sequence.
++  virtual int ListenAsync(const IPEndPoint& address,
++                          CompletionOnceCallback callback);
+ 
+   // Read from a socket and receive sender address information.
+   // |buf| is the buffer to read data into.
+--- a/net/socket/udp_server_socket.cc
++++ b/net/socket/udp_server_socket.cc
+@@ -10,6 +10,11 @@
+ #include "net/base/net_errors.h"
+ 
+ namespace net {
++
++int DatagramServerSocket::ListenAsync(const IPEndPoint& address,
++                                     CompletionOnceCallback callback) {
++  return Listen(address);
++}
+ 
+ UDPServerSocket::UDPServerSocket(net::NetLog* net_log,
+                                  const net::NetLogSource& source)
+--- a/services/network/public/mojom/network_context.mojom
++++ b/services/network/public/mojom/network_context.mojom
+@@ -4,6 +4,7 @@
+ 
+ module network.mojom;
+ 
++import "aven_embedder/aven_vpn.mojom";
+ import "components/content_settings/core/common/content_settings.mojom";
+ import "components/unexportable_keys/mojom/unexportable_key_service.mojom";
+ import "components/variations/variations.mojom";
+@@ -353,6 +354,10 @@
+ 
+ // Parameters for constructing a network context.
+ struct NetworkContextParams {
++  [EnableIf=is_mac] pending_remote<aven.mojom.NetworkBroker>? aven_network_broker;
++  [EnableIf=is_mac] array<aven.mojom.NetworkRoute> aven_network_routes;
++  [EnableIf=is_mac] uint64 aven_network_revision = 0;
++  [EnableIf=is_mac] int64 aven_background_owner = 0;
+   // The user agent string.
+   string user_agent;
+ 
+@@ -816,6 +821,8 @@
+ };
+ 
+ struct URLLoaderFactoryParams {
++  // Trusted browser owner; renderers never supply this value.
++  [EnableIf=is_mac] int64 aven_owner = 0;
+   // Process that will be using the URLLoaderFactory to initiate HTTP requests.
+   // (This is *not* necessarily the same process that creates the factory,
+   // since only the Browser process should be able to call
+@@ -1052,6 +1059,8 @@
+ // network restrictions is in the comment for `RestrictNetworkForIds()` below.
+ [RequireContext=sandbox.mojom.Context.kPrivilegedUtility]
+ interface NetworkContext {
++  [EnableIf=is_mac]
++  SetAvenNetworkRoutes(uint64 revision, array<aven.mojom.NetworkRoute> routes) => (bool applied);
+   // Sets a client for this network context.
+   SetClient(pending_remote<NetworkContextClient> client);
+ 
+@@ -1675,7 +1684,8 @@
+       pending_remote<URLLoaderNetworkServiceObserver>?
+           url_loader_network_observer,
+       ClientSecurityState client_security_state,
+-      mojo_base.mojom.UnguessableToken network_restrictions_id);
++      mojo_base.mojom.UnguessableToken network_restrictions_id,
++      int64 aven_owner);
+ 
+   // Create a NetLogExporter, which helps export NetLog to an existing file.
+   // Note that the log is generally global, including all NetworkContexts
+@@ -1718,7 +1728,8 @@
+       NetworkAnonymizationKey network_anonymization_key,
+       pending_remote<P2PTrustedSocketManagerClient> client,
+       pending_receiver<P2PTrustedSocketManager> trusted_socket_manager,
+-      pending_receiver<P2PSocketManager> socket_manager);
++      pending_receiver<P2PSocketManager> socket_manager,
++      int64 aven_owner);
+ 
+   // Creates an MdnsResponder instance.
+   CreateMdnsResponder(pending_receiver<MdnsResponder> responder_receiver);
+--- a/services/network/public/mojom/BUILD.gn
++++ b/services/network/public/mojom/BUILD.gn
+@@ -1981,6 +1981,7 @@
+   ]
+ 
+   public_deps = [
++    "//aven_embedder:vpn_mojom",
+     ":cookies_mojom",
+     ":mojom_cache_storage_side_data_writer",
+     ":mojom_connection_allowlist",
+--- a/services/network/BUILD.gn
++++ b/services/network/BUILD.gn
+@@ -412,6 +412,10 @@
+     ]
+   }
+ 
++  if (is_mac) {
++    sources += [ "//aven_embedder/aven_raw_udp.h", "//aven_embedder/aven_raw_udp.cc" ]
++    deps += [ "//aven_embedder:vpn_sockets" ]
++  }
+   public_deps = [ "//services/network/public/cpp:buildflags" ]
+ 
+   if (is_ct_supported) {
+--- a/services/network/url_loader_context.h
++++ b/services/network/url_loader_context.h
+@@ -38,6 +38,7 @@
+ // by URLLoaderContextForTests in unit tests).
+ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoaderContext {
+  public:
++  virtual int64_t GetTargetNetwork() const;
+   virtual bool ShouldRequireIsolationInfo() const = 0;
+   virtual const cors::OriginAccessList& GetOriginAccessList() const = 0;
+   virtual const mojom::URLLoaderFactoryParams& GetFactoryParams() const = 0;
+--- a/services/network/url_loader_factory.h
++++ b/services/network/url_loader_factory.h
+@@ -76,6 +76,7 @@
+   bool ShouldRequireIsolationInfo() const override;
+   const cors::OriginAccessList& GetOriginAccessList() const override;
+   const mojom::URLLoaderFactoryParams& GetFactoryParams() const override;
++  int64_t GetTargetNetwork() const override;
+   mojom::CrossOriginEmbedderPolicyReporter* GetCoepReporter() const override;
+   mojom::DocumentIsolationPolicyReporter* GetDipReporter() const override;
+   mojom::NetworkContextClient* GetNetworkContextClient() const override;
+--- a/services/network/url_loader_factory.cc
++++ b/services/network/url_loader_factory.cc
+@@ -40,6 +40,18 @@
+ #include "url/origin.h"
+ 
+ namespace network {
++
++int64_t URLLoaderContext::GetTargetNetwork() const {
++  return GetFactoryParams().target_network.value_or(net::handles::kInvalidNetworkHandle);
++}
++
++int64_t URLLoaderFactory::GetTargetNetwork() const {
++#if BUILDFLAG(IS_MAC)
++  if (context_->aven_network_state())
++    return context_->aven_network_state()->Target(params_->aven_owner);
++#endif
++  return URLLoaderContext::GetTargetNetwork();
++}
+ 
+ namespace {
+ 
+--- a/services/network/url_loader.cc
++++ b/services/network/url_loader.cc
+@@ -465,8 +465,7 @@
+ 
+   url_request_ = url_request_context_->CreateRequest(
+       request.url, request.priority, this, traffic_annotation,
+-      factory_params_->target_network.value_or(
+-          net::handles::kInvalidNetworkHandle),
++      context.GetTargetNetwork(),
+       /*is_for_websockets=*/false, request.net_log_create_info);
+ 
+   // If the request is to a URL that we can determine is an LNA request from
+--- a/services/network/network_context.h
++++ b/services/network/network_context.h
+@@ -129,6 +129,11 @@
+ class SimpleUrlPatternMatcher;
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_network_state.h"
++#include "aven_embedder/aven_host_resolver.h"
++#endif
++
+ namespace network {
+ class CookieManager;
+ class HostResolver;
+@@ -205,6 +210,11 @@
+   NetworkContext& operator=(const NetworkContext&) = delete;
+ 
+   ~NetworkContext() override;
++#if BUILDFLAG(IS_MAC)
++  aven::NetworkState* aven_network_state() const { return aven_network_state_.get(); }
++  void SetAvenNetworkRoutes(uint64_t revision, std::vector<aven::mojom::NetworkRoutePtr> routes,
++                           SetAvenNetworkRoutesCallback callback) override;
++#endif
+ 
+   static std::unique_ptr<NetworkContext> CreateForTesting(
+       NetworkService* network_service,
+@@ -461,7 +471,8 @@
+       mojo::PendingRemote<mojom::URLLoaderNetworkServiceObserver>
+           url_loader_network_observer,
+       mojom::ClientSecurityStatePtr client_security_state,
+-      const base::UnguessableToken& network_restrictions_id) override;
++      const base::UnguessableToken& network_restrictions_id,
++    int64_t aven_owner) override;
+   void CreateNetLogExporter(
+       mojo::PendingReceiver<mojom::NetLogExporter> receiver) override;
+   void ResolveHost(
+@@ -531,7 +542,8 @@
+       mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
+       mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
+           trusted_socket_manager,
+-      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver)
++      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver,
++    int64_t aven_owner)
+       override;
+ #endif  // BUILDFLAG(IS_P2P_ENABLED)
+   void CreateMdnsResponder(
+@@ -1004,6 +1016,10 @@
+   // Holds owning pointer to |url_request_context_|. Will contain a nullptr for
+   // |url_request_context| when the NetworkContextImpl doesn't own its own
+   // URLRequestContext.
++#if BUILDFLAG(IS_MAC)
++  scoped_refptr<aven::NetworkState> aven_network_state_;
++  std::unique_ptr<aven::ResolverFactory> aven_resolver_factory_;
++#endif
+   URLRequestContextOwner url_request_context_owner_;
+ 
+   raw_ptr<net::URLRequestContext> url_request_context_;
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -146,6 +146,9 @@
+ #include "services/network/proxy_config_service_mojo.h"
+ #include "services/network/proxy_lookup_request.h"
+ #include "services/network/proxy_resolving_socket_factory_mojo.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_socket_factory.h"
++#endif
+ #include "services/network/public/cpp/cert_verifier/mojo_cert_verifier.h"
+ #include "services/network/public/cpp/constants.h"
+ #include "services/network/public/cpp/content_security_policy/content_security_policy.h"
+@@ -844,6 +847,9 @@
+ 
+   socket_factory_ = std::make_unique<SocketFactory>(
+       url_request_context_->net_log(), url_request_context_);
++#if BUILDFLAG(IS_MAC)
++  socket_factory_->ConfigureAven(aven_network_state_);
++#endif
+ #if BUILDFLAG(IS_WIN)
+   if (params_->socket_brokers) {
+     socket_factory_->BindSocketBroker(
+@@ -990,6 +996,9 @@
+ #endif  // BUILDFLAG(ENABLE_WEBSOCKETS)
+ 
+ NetworkContext::~NetworkContext() {
++#if BUILDFLAG(IS_MAC)
++  if (aven_network_state_) aven_network_state_->Close();
++#endif
+   is_destructing_ = true;
+ 
+   // Clear pending HttpCacheDataRemovers and counters explicitly to cancel
+@@ -1958,6 +1967,25 @@
+   std::move(callback).Run();
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++void NetworkContext::SetAvenNetworkRoutes(uint64_t revision,
++    std::vector<aven::mojom::NetworkRoutePtr> routes, SetAvenNetworkRoutesCallback callback) {
++  const uint64_t retired = aven_network_state_ ? aven_network_state_->RetirementCount() : 0;
++  const int64_t background = aven_network_state_ ? aven_network_state_->DefaultTarget() : 0;
++  bool applied = aven_network_state_ && aven_network_state_->Update(revision, std::move(routes));
++#if BUILDFLAG(ENABLE_MDNS)
++  if (applied && background != aven_network_state_->DefaultTarget()) mdns_responder_manager_.reset();
++#endif
++  if (applied && retired != aven_network_state_->RetirementCount()) {
++    socket_factory_receivers_.Clear();
++    socket_factory_ = std::make_unique<SocketFactory>(url_request_context_->net_log(), url_request_context_);
++    socket_factory_->ConfigureAven(aven_network_state_);
++    // Page pools already key by lease; their socket observers retire only changed routes.
++  }
++  std::move(callback).Run(applied);
++}
++#endif
++
+ void NetworkContext::CloseAllConnections(CloseAllConnectionsCallback callback) {
+   net::HttpNetworkSession* http_session =
+       url_request_context_->http_transaction_factory()->GetSession();
+@@ -2212,6 +2240,10 @@
+ 
+   DCHECK(process_id);
+ 
++#if BUILDFLAG(IS_MAC)
++  if (aven_network_state_)
++    target_network = aven_network_state_->Target(target_network.value_or(0));
++#endif
+   websocket_factory_->CreateWebSocket(
+       url, requested_protocols, storage_access_api_status, isolation_info,
+       std::move(additional_headers), process_id, origin,
+@@ -2241,7 +2273,8 @@
+     mojo::PendingRemote<mojom::URLLoaderNetworkServiceObserver>
+         url_loader_network_observer,
+     mojom::ClientSecurityStatePtr client_security_state,
+-    const base::UnguessableToken& network_restrictions_id) {
++    const base::UnguessableToken& network_restrictions_id,
++    int64_t aven_owner) {
+   if (!IsNetworkForNetworkRestrictionsIdAndUrlAllowed(network_restrictions_id,
+                                                       url, key)) {
+     mojo::Remote<mojom::WebTransportHandshakeClient> remote_handshake_client(
+@@ -2256,7 +2289,11 @@
+       anticipated_concurrent_incoming_bidirectional_streams,
+       std::move(additional_headers), this, std::move(pending_handshake_client),
+       std::move(url_loader_network_observer),
+-      std::move(client_security_state)));
++      std::move(client_security_state)
++#if BUILDFLAG(IS_MAC)
++      , aven_network_state_ ? aven_network_state_->Target(aven_owner) : net::handles::kInvalidNetworkHandle
++#endif
++      ));
+ }
+ 
+ void NetworkContext::CreateNetLogExporter(
+@@ -2311,6 +2348,12 @@
+     internal_host_resolver_ = std::make_unique<HostResolver>(
+         url_request_context_->host_resolver(), url_request_context_->net_log());
+   }
++#if BUILDFLAG(IS_MAC)
++  if (aven_network_state_) {
++    if (!optional_parameters) optional_parameters = mojom::ResolveHostParameters::New();
++    optional_parameters->aven_target = aven_network_state_->Target(optional_parameters->aven_owner);
++  }
++#endif
+   internal_host_resolver_->ResolveHost(
+       std::move(host), network_anonymization_key,
+       std::move(optional_parameters), std::move(response_client));
+@@ -2629,6 +2672,9 @@
+     return;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (aven_network_state_) return;
++#endif
+   std::string user_agent;
+   if (url_request_context_->http_user_agent_settings()) {
+     user_agent =
+@@ -2697,7 +2743,8 @@
+     mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
+     mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
+         trusted_socket_manager,
+-    mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver) {
++    mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver,
++    int64_t aven_owner) {
+   std::unique_ptr<P2PSocketManager> socket_manager =
+       std::make_unique<P2PSocketManager>(
+           network_anonymization_key, std::move(client),
+@@ -2705,6 +2752,10 @@
+           base::BindRepeating(&NetworkContext::DestroySocketManager,
+                               base::Unretained(this)),
+           url_request_context_);
++#if BUILDFLAG(IS_MAC)
++  if (aven_network_state_)
++    socket_manager->ConfigureAven(aven_network_state_, aven_network_state_->Target(aven_owner));
++#endif
+   socket_managers_[socket_manager.get()] = std::move(socket_manager);
+ }
+ #endif  // BUILDFLAG(IS_P2P_ENABLED)
+@@ -2712,6 +2763,9 @@
+ void NetworkContext::CreateMdnsResponder(
+     mojo::PendingReceiver<mojom::MdnsResponder> responder_receiver) {
+ #if BUILDFLAG(ENABLE_MDNS)
++#if BUILDFLAG(IS_MAC)
++  if (aven_network_state_ && aven_network_state_->Mode(aven_network_state_->DefaultTarget()) != aven::mojom::NetworkMode::kDirect) return;
++#endif
+   if (!mdns_responder_manager_) {
+     mdns_responder_manager_ = std::make_unique<MdnsResponderManager>();
+   }
+@@ -2923,6 +2977,15 @@
+         on_url_request_context_builder_configured,
+     net::handles::NetworkHandle bound_network) {
+   URLRequestContextBuilderMojo builder;
++#if BUILDFLAG(IS_MAC)
++  if (params_->aven_network_broker.is_valid()) {
++    aven_network_state_ = base::MakeRefCounted<aven::NetworkState>(
++        std::move(params_->aven_network_broker), params_->aven_background_owner);
++    aven_network_state_->Update(params_->aven_network_revision,
++                               std::move(params_->aven_network_routes));
++    builder.set_client_socket_factory(std::make_unique<aven::SocketFactory>(aven_network_state_));
++  }
++#endif
+   const base::CommandLine* command_line =
+       base::CommandLine::ForCurrentProcess();
+ 
+@@ -3386,6 +3449,13 @@
+   builder.enable_stale_dns_resolver(params_->stale_dns_enabled);
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
++#if BUILDFLAG(IS_MAC)
++  if (aven_network_state_) {
++    aven_resolver_factory_ = std::make_unique<aven::ResolverFactory>(
++        aven_network_state_, network_service_ ? network_service_->host_resolver_factory() : nullptr);
++    builder.set_host_resolver_factory(aven_resolver_factory_.get());
++  }
++#endif
+   if (on_url_request_context_builder_configured) {
+     std::move(on_url_request_context_builder_configured).Run(&builder);
+   }
+--- a/content/public/browser/content_browser_client.h
++++ b/content/public/browser/content_browser_client.h
+@@ -313,6 +313,7 @@
+ // the observer interfaces.)
+ class CONTENT_EXPORT ContentBrowserClient {
+  public:
++  virtual int64_t GetAvenNetworkOwner(RenderFrameHost* frame, bool durable = false);
+   // Callback used with the `IsClipboardPasteAllowedByPolicy()` method.  If the
+   // paste is not allowed, nullopt is passed to the callback.  Otherwise, the
+   // data that should be pasted is passed in.
+--- a/chrome/browser/chrome_content_browser_client.h
++++ b/chrome/browser/chrome_content_browser_client.h
+@@ -776,6 +776,8 @@
+       override;
+   void OnNetworkServiceCreated(
+       network::mojom::NetworkService* network_service) override;
++  int64_t GetAvenNetworkOwner(content::RenderFrameHost* frame, bool durable) override;
++
+   void ConfigureNetworkContextParams(
+       content::BrowserContext* context,
+       bool in_memory,
+--- a/content/browser/url_loader_factory_params_helper.cc
++++ b/content/browser/url_loader_factory_params_helper.cc
+@@ -196,7 +196,7 @@
+   const bool has_effective_top_frame_for_storage_partitioning =
+       GetContentClient()->browser()->GetEffectiveTopFrameForPartitioning(
+           frame) != nullptr;
+-  return CreateParams(
++  auto params = CreateParams(
+       process,
+       frame_origin,  // origin
+       frame_origin,  // request_initiator_origin_lock
+@@ -219,6 +219,10 @@
+       renderer_accessible_http_cache_write_enabled, network_restrictions_id,
+       has_effective_top_frame_for_storage_partitioning,
+       frame->IsOutermostMainFrame());
++#if BUILDFLAG(IS_MAC)
++  params->aven_owner = GetContentClient()->browser()->GetAvenNetworkOwner(frame);
++#endif
++  return params;
+ }
+ 
+ // static
+@@ -237,7 +241,7 @@
+   const bool has_effective_top_frame_for_storage_partitioning =
+       GetContentClient()->browser()->GetEffectiveTopFrameForPartitioning(
+           frame) != nullptr;
+-  return CreateParams(
++  auto params = CreateParams(
+       frame->GetProcess(),
+       isolated_world_origin,  // origin
+       main_world_origin,      // request_initiator_origin_lock
+@@ -265,6 +269,10 @@
+       network::GetNoOpNetworkRestrictionsId(),
+       has_effective_top_frame_for_storage_partitioning,
+       frame->IsOutermostMainFrame());
++#if BUILDFLAG(IS_MAC)
++  params->aven_owner = GetContentClient()->browser()->GetAvenNetworkOwner(frame);
++#endif
++  return params;
+ }
+ 
+ network::mojom::URLLoaderFactoryParamsPtr
+@@ -277,7 +285,7 @@
+   // each separate request (rather than forcing the client to use the key
+   // specified in URLLoaderFactoryParams).
+   const url::Origin& frame_origin = frame->GetLastCommittedOrigin();
+-  return CreateParams(
++  auto params = CreateParams(
+       frame->GetProcess(),
+       frame_origin,  // origin
+       frame_origin,  // request_initiator_origin_lock
+@@ -308,6 +316,10 @@
+       // browser-side `site_for_cookies` override.
+       /*has_effective_top_frame_for_storage_partitioning=*/false,
+       frame->IsOutermostMainFrame());
++#if BUILDFLAG(IS_MAC)
++  params->aven_owner = GetContentClient()->browser()->GetAvenNetworkOwner(frame);
++#endif
++  return params;
+ }
+ 
+ // static
+@@ -420,7 +432,7 @@
+   // on the network restrictions ID. Instead, the URL of the preload and
+   // preconnect triggered by the Link header is checked against the connection
+   // allowlists in the Early Hints response directly.
+-  return CreateParams(
++  auto params = CreateParams(
+       process, /*origin=*/tentative_origin,
+       /*request_initiator_origin_lock=*/tentative_origin,
+       /*is_trusted=*/false, /*top_frame_token=*/std::nullopt, isolation_info,
+@@ -446,6 +458,10 @@
+       // override.
+       /*has_effective_top_frame_for_storage_partitioning=*/false,
+       navigation_request.frame_tree_node()->IsOutermostMainFrame());
++#if BUILDFLAG(IS_MAC)
++  params->aven_owner = GetContentClient()->browser()->GetAvenNetworkOwner(navigation_request.frame_tree_node()->current_frame_host());
++#endif
++  return params;
+ }
+ 
+ // static
+--- a/content/browser/worker_host/worker_script_fetcher.cc
++++ b/content/browser/worker_host/worker_script_fetcher.cc
+@@ -534,6 +534,9 @@
+     // `WorkerScriptFetcher` in the browser process. We can mark this trusted
+     // safely.
+     factory_params->is_trusted = true;
++#if BUILDFLAG(IS_MAC)
++    factory_params->aven_owner = GetContentClient()->browser()->GetAvenNetworkOwner(&ancestor_render_frame_host);
++#endif
+ 
+     bool bypass_redirect_checks = false;
+     // TODO(crbug.com/40139181): The UKM ID could be computed.
+--- a/content/browser/loader/navigation_url_loader_impl.h
++++ b/content/browser/loader/navigation_url_loader_impl.h
+@@ -110,7 +110,8 @@
+       StoragePartitionImpl* partition,
+       std::optional<net::CookieSettingOverrides> devtools_cookie_overrides,
+       std::optional<net::CookieSettingOverrides> cookie_overrides,
+-      const base::UnguessableToken& network_restrictions_id);
++      const base::UnguessableToken& network_restrictions_id,
++      int64_t aven_owner = 0);
+ 
+   // NavigationURLLoader implementation:
+   // Starts the loader by finalizing loader factories initialization and
+--- a/content/browser/loader/navigation_url_loader_impl.cc
++++ b/content/browser/loader/navigation_url_loader_impl.cc
+@@ -2346,7 +2346,13 @@
+         net::CookieSettingOverride::kAllowSameSiteNoneCookiesInSandbox);
+   }
+ 
+-  if (header_client) {
++  // Mac navigation factories carry a trusted page owner, including the ordinary path.
++#if BUILDFLAG(IS_MAC)
++  const int64_t aven_owner = GetContentClient()->browser()->GetAvenNetworkOwner(frame_tree_node->current_frame_host());
++#else
++  const int64_t aven_owner = 0;
++#endif
++  if (header_client || aven_owner) {
+     // A standard frame navigation request does not need network
+     // restrictions id to be passed, so we pass NoOp id.
+     // Navigations are subjected to Connection Allowlists via the
+@@ -2356,7 +2362,7 @@
+             std::move(header_client), std::move(factory_builder),
+             storage_partition, std::move(devtools_cookie_overrides),
+             std::move(cookie_overrides),
+-            network::GetNoOpNetworkRestrictionsId()));
++            network::GetNoOpNetworkRestrictionsId(), aven_owner));
+   } else {
+     if (!devtools_cookie_overrides.empty() || !cookie_overrides.empty() ||
+         factory_builder.RequiresFreshFactory()) {
+@@ -2563,7 +2569,7 @@
+     StoragePartitionImpl* partition,
+     std::optional<net::CookieSettingOverrides> devtools_cookie_overrides,
+     std::optional<net::CookieSettingOverrides> cookie_overrides,
+-    const base::UnguessableToken& network_restrictions_id) {
++    const base::UnguessableToken& network_restrictions_id, int64_t aven_owner) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+ 
+   if (url_loader_factory::GetTestingInterceptor()) {
+@@ -2573,6 +2579,9 @@
+ 
+   network::mojom::URLLoaderFactoryParamsPtr params =
+       network::mojom::URLLoaderFactoryParams::New();
++#if BUILDFLAG(IS_MAC)
++  params->aven_owner = aven_owner;
++#endif
+   params->header_client = std::move(header_client);
+   params->process_id = network::OriginatingProcessId::browser();
+   params->is_trusted = true;
+--- a/content/browser/websockets/websocket_connector_impl.cc
++++ b/content/browser/websockets/websocket_connector_impl.cc
+@@ -133,6 +133,9 @@
+     }
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  target_network = GetContentClient()->browser()->GetAvenNetworkOwner(frame);
++#endif
+   content::ContentBrowserClient::WebSocketOptions options =
+       GetContentClient()->browser()->GetWebSocketOptions(frame);
+ 
+--- a/services/network/test/test_network_context.h
++++ b/services/network/test/test_network_context.h
+@@ -252,7 +252,8 @@
+       mojo::PendingRemote<mojom::URLLoaderNetworkServiceObserver>
+           url_loader_network_observer,
+       mojom::ClientSecurityStatePtr client_security_state,
+-      const base::UnguessableToken& network_restrictions_id) override {}
++      const base::UnguessableToken& network_restrictions_id,
++    int64_t aven_owner) override {}
+   void LookUpProxyForURL(
+       const GURL& url,
+       const net::NetworkAnonymizationKey& network_anonymization_key,
+@@ -332,7 +333,8 @@
+       mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
+       mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
+           trusted_socket_manager,
+-      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver)
++      mojo::PendingReceiver<mojom::P2PSocketManager> socket_manager_receiver,
++    int64_t aven_owner)
+       override {}
+ #endif  // BUILDFLAG(IS_P2P_ENABLED)
+   void CreateMdnsResponder(
+--- a/services/network/web_transport.h
++++ b/services/network/web_transport.h
+@@ -21,6 +21,7 @@
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "net/base/completion_once_callback.h"
++#include "net/base/network_handle.h"
+ #include "net/http/http_request_headers.h"
+ #include "net/log/net_log_with_source.h"
+ #include "net/quic/web_transport_client.h"
+@@ -77,7 +78,8 @@
+       mojo::PendingRemote<mojom::WebTransportHandshakeClient> handshake_client,
+       mojo::PendingRemote<mojom::URLLoaderNetworkServiceObserver>
+           url_loader_network_observer,
+-      mojom::ClientSecurityStatePtr client_security_state);
++      mojom::ClientSecurityStatePtr client_security_state,
++      net::handles::NetworkHandle target_network = net::handles::kInvalidNetworkHandle);
+   ~WebTransport() override;
+ 
+   // mojom::WebTransport implementation:
+--- a/services/network/web_transport.cc
++++ b/services/network/web_transport.cc
+@@ -612,15 +612,14 @@
+     mojo::PendingRemote<mojom::WebTransportHandshakeClient> handshake_client,
+     mojo::PendingRemote<mojom::URLLoaderNetworkServiceObserver>
+         url_loader_network_observer,
+-    mojom::ClientSecurityStatePtr client_security_state)
++    mojom::ClientSecurityStatePtr client_security_state,
++    net::handles::NetworkHandle target_network)
+     : transport_(net::CreateWebTransportClient(
+           url,
+           origin,
+           this,
+           key,
+-          // TODO(crbug.com/495684670): Consider exposing this at the network
+-          // service layer once a need arises.
+-          net::handles::kInvalidNetworkHandle,
++          target_network,
+           context->url_request_context(),
+           CreateParameters(
+               fingerprints,
+--- a/content/browser/webtransport/web_transport_connector_impl.cc
++++ b/content/browser/webtransport/web_transport_connector_impl.cc
+@@ -349,7 +349,8 @@
+       anticipated_concurrent_incoming_bidirectional_streams,
+       std::move(additional_headers), std::move(handshake_client),
+       std::move(url_loader_network_observer), std::move(client_security_state),
+-      network_restrictions_id_);
++      network_restrictions_id_,
++      GetContentClient()->browser()->GetAvenNetworkOwner(frame_.get()));
+ }
+ 
+ }  // namespace content
+--- a/content/browser/renderer_host/p2p/socket_dispatcher_host.cc
++++ b/content/browser/renderer_host/p2p/socket_dispatcher_host.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+ 
+ #include "content/browser/renderer_host/p2p/socket_dispatcher_host.h"
++#include "content/public/common/content_client.h"
++#include "content/public/browser/content_browser_client.h"
++#include "content/public/browser/render_frame_host.h"
+ 
+ #include <stddef.h>
+ 
+@@ -87,7 +90,8 @@
+   process.GetStoragePartition()->GetNetworkContext()->CreateP2PSocketManager(
+       anonymization_key, std::move(trusted_socket_manager_client),
+       pending_trusted_socket_manager.InitWithNewPipeAndPassReceiver(),
+-      std::move(receiver));
++      std::move(receiver),
++      GetContentClient()->browser()->GetAvenNetworkOwner(RenderFrameHost::FromID(render_frame_host_id)));
+   mojo::Remote<network::mojom::P2PTrustedSocketManager> trusted_socket_manager(
+       std::move(pending_trusted_socket_manager));
+   if (dump_incoming_rtp_packet_ || dump_outgoing_rtp_packet_) {
+--- a/services/network/p2p/socket_manager.h
++++ b/services/network/p2p/socket_manager.h
+@@ -35,6 +35,9 @@
+ #include "services/network/p2p/socket_throttler.h"
+ #include "services/network/public/cpp/p2p_socket_type.h"
+ #include "services/network/public/mojom/p2p.mojom.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_network_state.h"
++#endif
+ #include "services/network/public/mojom/p2p_trusted.mojom.h"
+ 
+ namespace net {
+@@ -79,6 +82,9 @@
+       DeleteCallback delete_callback,
+       net::URLRequestContext* url_request_context);
+ 
++#if BUILDFLAG(IS_MAC)
++  void ConfigureAven(scoped_refptr<aven::NetworkState> state, int64_t lease);
++#endif
+   P2PSocketManager(const P2PSocketManager&) = delete;
+   P2PSocketManager& operator=(const P2PSocketManager&) = delete;
+ 
+@@ -182,6 +188,11 @@
+   mojo::Remote<mojom::P2PNetworkNotificationClient>
+       network_notification_client_;
+ 
++#if BUILDFLAG(IS_MAC)
++  scoped_refptr<aven::NetworkState> aven_state_;
++  base::CallbackListSubscription aven_retirement_;
++#endif
++  int64_t target_network_ = net::handles::kInvalidNetworkHandle;
+   base::WeakPtrFactory<P2PSocketManager> weak_factory_{this};
+ };
+ 
+--- a/services/network/p2p/socket_manager.cc
++++ b/services/network/p2p/socket_manager.cc
+@@ -32,6 +32,10 @@
+ #include "net/url_request/url_request_context.h"
+ #include "net/url_request/url_request_context_getter.h"
+ #include "services/network/p2p/socket.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_socket_factory.h"
++#include "services/network/p2p/socket_udp.h"
++#endif
+ #include "services/network/proxy_resolving_client_socket_factory.h"
+ #include "services/network/public/cpp/p2p_param_traits.h"
+ #include "third_party/webrtc/media/base/rtp_utils.h"
+@@ -86,8 +90,8 @@
+  public:
+   using DoneCallback = base::OnceCallback<void(const net::IPAddressList&)>;
+ 
+-  DnsRequest(net::HostResolver* host_resolver, bool enable_mdns)
+-      : resolver_(host_resolver), enable_mdns_(enable_mdns) {}
++  DnsRequest(net::HostResolver* host_resolver, bool enable_mdns, int64_t target)
++      : resolver_(host_resolver), enable_mdns_(enable_mdns), target_(target) {}
+ 
+   void Resolve(const std::string& host_name,
+                std::optional<net::AddressFamily> family,
+@@ -125,10 +129,7 @@
+     }
+     request_ = resolver_->CreateRequest(
+         host, network_anonymization_key,
+-        // There are currently no plans to support multi-network for
+-        // network::P2PSocket: always target the default network.
+-        // Revisit this decision if a need arises.
+-        net::handles::kInvalidNetworkHandle, net::NetLogWithSource(),
++        target_, net::NetLogWithSource(),
+         parameters);
+ 
+     int result = request_->Start(base::BindOnce(
+@@ -162,6 +163,7 @@
+   DoneCallback done_callback_;
+ 
+   const bool enable_mdns_;
++  const int64_t target_;
+ };
+ 
+ P2PSocketManager::P2PSocketManager(
+@@ -202,6 +204,13 @@
+   proxy_resolving_socket_factory_.reset();
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++void P2PSocketManager::ConfigureAven(scoped_refptr<aven::NetworkState> state, int64_t lease) {
++  aven_state_ = std::move(state);
++  target_network_ = lease;
++  aven_retirement_ = aven_state_->Observe(lease, base::BindRepeating(&P2PSocketManager::OnConnectionError, base::Unretained(this)));
++}
++#endif
+ void P2PSocketManager::OnNetworkChanged(
+     net::NetworkChangeNotifier::ConnectionType type) {
+   // NetworkChangeNotifier always emits CONNECTION_NONE notification whenever
+@@ -213,6 +222,21 @@
+     return;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (aven_state_ && aven_state_->Mode(target_network_) != aven::mojom::NetworkMode::kDirect) {
++    net::NetworkInterfaceList list;
++    net::IPAddress v4, v6;
++    if (aven_state_->Mode(target_network_) == aven::mojom::NetworkMode::kTunnel) {
++      for (const auto& address : aven_state_->Addresses(target_network_)) {
++        list.emplace_back("aven", "Aven VPN", 1, net::NetworkChangeNotifier::CONNECTION_UNKNOWN,
++                          address, address.IsIPv4() ? 32 : 128, net::IP_ADDRESS_ATTRIBUTE_NONE);
++        if (address.IsIPv4()) v4 = address; else v6 = address;
++      }
++    }
++    SendNetworkList(list, v4, v6);
++    return;
++  }
++#endif
+   // Notify the renderer about changes to list of network interfaces.
+   network_list_task_runner_->PostTaskAndReplyWithResult(
+       FROM_HERE, base::BindOnce(&P2PSocketManager::DoGetNetworkList),
+@@ -321,10 +345,7 @@
+   auto socket = url_request_context_->GetNetworkSessionContext()
+                     ->client_socket_factory->CreateDatagramClientSocket(
+                         net::DatagramSocket::DEFAULT_BIND,
+-                        // There are currently no plans to support multi-network
+-                        // for network::P2PSocket: always target the default
+-                        // network. Revisit this decision if a need arises.
+-                        net::handles::kInvalidNetworkHandle,
++                        target_network_,
+                         nullptr /* net_log */, net::NetLogSource());
+ 
+   net::IPAddress ip_address;
+@@ -393,7 +414,13 @@
+     bool enable_mdns,
+     mojom::P2PSocketManager::GetHostAddressCallback callback) {
+   auto request = std::make_unique<DnsRequest>(
+-      url_request_context_->host_resolver(), enable_mdns);
++      url_request_context_->host_resolver(),
++#if BUILDFLAG(IS_MAC)
++      enable_mdns && (!aven_state_ || aven_state_->Mode(target_network_) == aven::mojom::NetworkMode::kDirect),
++#else
++      enable_mdns,
++#endif
++      target_network_);
+   DnsRequest* request_ptr = request.get();
+   dns_requests_.insert(std::move(request));
+   request_ptr->Resolve(
+@@ -434,13 +461,24 @@
+   if (!proxy_resolving_socket_factory_) {
+     proxy_resolving_socket_factory_ =
+         std::make_unique<ProxyResolvingClientSocketFactory>(
+-            url_request_context_);
++            url_request_context_, target_network_);
+   }
+   if (sockets_.size() > kMaxSimultaneousSockets) {
+     LOG(ERROR) << "Too many sockets created";
+     return;
+   }
+-  std::unique_ptr<P2PSocket> socket = P2PSocket::Create(
++  std::unique_ptr<P2PSocket> socket;
++#if BUILDFLAG(IS_MAC)
++  if (aven_state_ && aven_state_->Mode(target_network_) == aven::mojom::NetworkMode::kBlocked) return;
++  if (aven_state_ && type == P2P_SOCKET_UDP) {
++    auto factory = base::BindRepeating([](scoped_refptr<aven::NetworkState> state, int64_t lease, net::NetLog* log) {
++      return aven::SocketFactory(std::move(state)).CreateDatagramServerSocket(lease, log);
++    }, aven_state_, target_network_);
++    socket = std::make_unique<P2PSocketUdp>(this, std::move(client), std::move(receiver), &throttler_,
++        net::NetworkTrafficAnnotationTag(traffic_annotation), url_request_context_->net_log(), factory, devtools_token);
++  } else
++#endif
++  socket = P2PSocket::Create(
+       this, std::move(client), std::move(receiver), type,
+       net::NetworkTrafficAnnotationTag(traffic_annotation),
+       url_request_context_->net_log(), proxy_resolving_socket_factory_.get(),
+--- a/services/network/proxy_resolving_client_socket_factory.h
++++ b/services/network/proxy_resolving_client_socket_factory.h
+@@ -8,6 +8,7 @@
+ #include <memory>
+ 
+ #include "base/component_export.h"
++#include "net/base/network_handle.h"
+ #include "base/memory/raw_ptr.h"
+ #include "net/socket/connect_job_factory.h"
+ #include "net/ssl/ssl_config.h"
+@@ -30,7 +31,8 @@
+   // network session params with |request_context|, but keeps separate socket
+   // pools by instantiating and owning a separate |network_session_|.
+   explicit ProxyResolvingClientSocketFactory(
+-      net::URLRequestContext* request_context);
++      net::URLRequestContext* request_context,
++      int64_t target_network = net::handles::kInvalidNetworkHandle);
+ 
+   ProxyResolvingClientSocketFactory(const ProxyResolvingClientSocketFactory&) =
+       delete;
+@@ -60,6 +62,7 @@
+       bool use_tls);
+ 
+  private:
++  const int64_t target_network_;
+   std::unique_ptr<net::HttpNetworkSession> network_session_;
+   std::unique_ptr<net::CommonConnectJobParams> common_connect_job_params_;
+   raw_ptr<net::URLRequestContext> request_context_;
+--- a/services/network/proxy_resolving_client_socket_factory.cc
++++ b/services/network/proxy_resolving_client_socket_factory.cc
+@@ -15,8 +15,8 @@
+ namespace network {
+ 
+ ProxyResolvingClientSocketFactory::ProxyResolvingClientSocketFactory(
+-    net::URLRequestContext* request_context)
+-    : request_context_(request_context) {
++    net::URLRequestContext* request_context, int64_t target_network)
++    : target_network_(target_network), request_context_(request_context) {
+   DCHECK(request_context);
+ 
+   net::HttpNetworkSessionContext session_context;
+@@ -110,7 +110,7 @@
+   network_session_->http_auth_cache()->CopyProxyEntriesFrom(*other_auth_cache);
+   return std::make_unique<ProxyResolvingClientSocket>(
+       network_session_.get(), common_connect_job_params_.get(), url,
+-      network_anonymization_key, use_tls, connect_job_factory_.get());
++      network_anonymization_key, use_tls, connect_job_factory_.get(), target_network_);
+ }
+ 
+ }  // namespace network
+--- a/services/network/proxy_resolving_client_socket.h
++++ b/services/network/proxy_resolving_client_socket.h
+@@ -17,6 +17,7 @@
+ #include "net/base/host_port_pair.h"
+ #include "net/base/net_errors.h"
+ #include "net/base/network_anonymization_key.h"
++#include "net/base/network_handle.h"
+ #include "net/log/net_log_with_source.h"
+ #include "net/proxy_resolution/proxy_info.h"
+ #include "net/proxy_resolution/proxy_resolution_service.h"
+@@ -58,7 +59,8 @@
+       const GURL& url,
+       const net::NetworkAnonymizationKey& network_anonymization_key,
+       bool use_tls,
+-      const net::ConnectJobFactory* connect_job_factory);
++      const net::ConnectJobFactory* connect_job_factory,
++      int64_t target_network = net::handles::kInvalidNetworkHandle);
+ 
+   ProxyResolvingClientSocket(const ProxyResolvingClientSocket&) = delete;
+   ProxyResolvingClientSocket& operator=(const ProxyResolvingClientSocket&) =
+@@ -137,6 +139,7 @@
+   net::ProxyInfo proxy_info_;
+   const GURL url_;
+   const net::NetworkAnonymizationKey network_anonymization_key_;
++  const int64_t target_network_;
+   const bool use_tls_;
+ 
+   net::NetLogWithSource net_log_;
+--- a/services/network/proxy_resolving_client_socket.cc
++++ b/services/network/proxy_resolving_client_socket.cc
+@@ -44,12 +44,13 @@
+     const GURL& url,
+     const net::NetworkAnonymizationKey& network_anonymization_key,
+     bool use_tls,
+-    const net::ConnectJobFactory* connect_job_factory)
++    const net::ConnectJobFactory* connect_job_factory, int64_t target_network)
+     : network_session_(network_session),
+       common_connect_job_params_(common_connect_job_params),
+       connect_job_factory_(connect_job_factory),
+       url_(url),
+       network_anonymization_key_(network_anonymization_key),
++      target_network_(target_network),
+       use_tls_(use_tls),
+       net_log_(net::NetLogWithSource::Make(network_session_->net_log(),
+                                            net::NetLogSourceType::SOCKET)),
+@@ -240,10 +241,7 @@
+   // |proxy_resolve_request_| is destroyed.
+   return network_session_->proxy_resolution_service()->ResolveProxy(
+       url_, net::HttpRequestHeaders::kPostMethod, network_anonymization_key_,
+-      // There is currently no use case for targeting a specific network when
+-      // ProxyResolvingClientSocket is used. Expose this capability once (if)
+-      // there is a need. Until then, we always use kInvalidNetworkHandle.
+-      net::handles::kInvalidNetworkHandle, &proxy_info_,
++      target_network_, &proxy_info_,
+       base::BindOnce(&ProxyResolvingClientSocket::OnIOComplete,
+                      base::Unretained(this)),
+       &proxy_resolve_request_, net_log_, net::DEFAULT_PRIORITY);
+@@ -291,10 +289,7 @@
+       net::OnHostResolutionCallback(), net::MAXIMUM_PRIORITY, net::SocketTag(),
+       network_anonymization_key_, net::SecureDnsPolicy::kAllow,
+       common_connect_job_params_,
+-      // There is currently no use case for targeting a specific network when
+-      // ProxyResolvingClientSocket is used. Expose this capability once (if)
+-      // there is a need.
+-      net::handles::kInvalidNetworkHandle, this);
++      target_network_, this);
+   return connect_job_->Connect();
+ }
+ 
+--- a/services/network/p2p/socket_udp.h
++++ b/services/network/p2p/socket_udp.h
+@@ -113,6 +113,8 @@
+ 
+   bool SendPacket(base::span<const uint8_t> data,
+                   const P2PPacketInfo& packet_info);
++  void BindPort(const net::IPEndPoint& address, uint16_t max_port, const P2PHostAndIPEndPoint& remote);
++  void BoundPort(const net::IPEndPoint& address, uint16_t max_port, const P2PHostAndIPEndPoint& remote, int result);
+   void DoRead();
+   void OnRecv(int result);
+   void MaybeDrainReceivedPackets(bool force);
+--- a/services/network/p2p/socket_udp.cc
++++ b/services/network/p2p/socket_udp.cc
+@@ -243,32 +243,24 @@
+   DCHECK((min_port == 0 && max_port == 0) || min_port > 0);
+   DCHECK_LE(min_port, max_port);
+ 
++  if (min_port && local_address.port() && (local_address.port() < min_port || local_address.port() > max_port)) {
++    OnError(); return;
++  }
++  net::IPEndPoint address = local_address;
++  if (min_port && !address.port()) address = net::IPEndPoint(address.address(), min_port);
++  BindPort(address, min_port && !local_address.port() ? max_port : address.port(), remote_address);
++}
++void P2PSocketUdp::BindPort(const net::IPEndPoint& address, uint16_t max_port, const P2PHostAndIPEndPoint& remote) {
+   socket_ = socket_factory_.Run(net_log());
+-
+-  int result = -1;
+-  if (min_port == 0) {
+-    result = socket_->Listen(local_address);
+-  } else if (local_address.port() == 0) {
+-    for (unsigned port = min_port; port <= max_port && result < 0; ++port) {
+-      result = socket_->Listen(net::IPEndPoint(local_address.address(), port));
+-      if (result < 0 && port != max_port) {
+-        socket_ = socket_factory_.Run(net_log());
+-      }
+-    }
+-  } else if (local_address.port() >= min_port &&
+-             local_address.port() <= max_port) {
+-    result = socket_->Listen(local_address);
+-  }
+-  if (result < 0) {
+-    LOG(ERROR) << "bind() to " << local_address.address().ToString()
+-               << (min_port == 0
+-                       ? base::StringPrintf(":%d", local_address.port())
+-                       : base::StringPrintf(", port range [%d-%d]", min_port,
+-                                            max_port))
+-               << " failed: " << result;
+-    OnError();
+-    return;
+-  }
++  int result = socket_->ListenAsync(address, base::BindOnce(&P2PSocketUdp::BoundPort, base::Unretained(this), address, max_port, remote));
++  if (result != net::ERR_IO_PENDING) BoundPort(address, max_port, remote, result);
++}
++void P2PSocketUdp::BoundPort(const net::IPEndPoint& bound, uint16_t max_port, const P2PHostAndIPEndPoint& remote_address, int result) {
++  if (result == net::ERR_ADDRESS_IN_USE && bound.port() < max_port) {
++    socket_.reset();
++    BindPort(net::IPEndPoint(bound.address(), bound.port() + 1), max_port, remote_address); return;
++  }
++  if (result != net::OK) { OnError(); return; }
+ 
+   // Setting recv socket buffer size.
+   if (socket_->SetReceiveBufferSize(kUdpRecvSocketBufferSize) != net::OK) {
+--- a/content/public/browser/content_browser_client.cc
++++ b/content/public/browser/content_browser_client.cc
+@@ -112,6 +112,8 @@
+ 
+ namespace content {
+ 
++int64_t ContentBrowserClient::GetAvenNetworkOwner(RenderFrameHost*, bool) { return 0; }
++
+ std::unique_ptr<BrowserMainParts> ContentBrowserClient::CreateBrowserMainParts(
+     bool /* is_integration_test */) {
+   return nullptr;
+--- a/services/network/udp_socket.h
++++ b/services/network/udp_socket.h
+@@ -60,6 +60,8 @@
+         int buf_len,
+         net::CompletionOnceCallback callback,
+         const net::NetworkTrafficAnnotationTag& traffic_annotation) = 0;
++    virtual int ConnectAsync(const net::IPEndPoint& address, mojom::UDPSocketOptionsPtr options, net::IPEndPoint* local, net::CompletionOnceCallback callback);
++    virtual int BindAsync(const net::IPEndPoint& address, mojom::UDPSocketOptionsPtr options, net::IPEndPoint* local, net::CompletionOnceCallback callback);
+     virtual int SetBroadcast(bool broadcast) = 0;
+     virtual int SetSendBufferSize(int send_buffer_size) = 0;
+     virtual int SetReceiveBufferSize(int receive_buffer_size) = 0;
+@@ -76,7 +78,8 @@
+   };
+ 
+   UDPSocket(mojo::PendingRemote<mojom::UDPSocketListener> listener,
+-            net::NetLog* net_log);
++            net::NetLog* net_log,
++            base::RepeatingCallback<std::unique_ptr<SocketWrapper>()> wrapper_factory = {});
+ 
+   UDPSocket(const UDPSocket&) = delete;
+   UDPSocket& operator=(const UDPSocket&) = delete;
+@@ -133,6 +136,7 @@
+ 
+   // Returns whether a successful Connect() or Bind() has been executed.
+   bool IsConnectedOrBound() const;
++  void FinishOpen(bool connected, ConnectCallback callback, int result);
+ 
+   void DoRecvFrom(uint32_t buffer_size);
+   void DoSendToOrWrite(
+@@ -156,6 +160,9 @@
+ 
+   // Whether a Connect() has been successfully executed.
+   bool is_connected_;
++  bool opening_ = false;
++  net::IPEndPoint opening_address_;
++  base::RepeatingCallback<std::unique_ptr<SocketWrapper>()> wrapper_factory_;
+ 
+   // The interface which gets data from fulfilled receive requests.
+   mojo::Remote<mojom::UDPSocketListener> listener_;
+--- a/services/network/udp_socket.cc
++++ b/services/network/udp_socket.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "services/network/udp_socket.h"
++#include "base/functional/callback_helpers.h"
+ 
+ #include <algorithm>
+ #include <optional>
+@@ -166,10 +167,11 @@
+ UDPSocket::PendingSendRequest::~PendingSendRequest() {}
+ 
+ UDPSocket::UDPSocket(mojo::PendingRemote<mojom::UDPSocketListener> listener,
+-                     net::NetLog* net_log)
++                     net::NetLog* net_log, base::RepeatingCallback<std::unique_ptr<SocketWrapper>()> wrapper_factory)
+     : net_log_(net_log),
+       is_bound_(false),
+       is_connected_(false),
++      wrapper_factory_(std::move(wrapper_factory)),
+       listener_(std::move(listener)),
+       remaining_recv_slots_(0) {}
+ 
+@@ -184,16 +186,11 @@
+   }
+   DCHECK(!wrapped_socket_);
+   wrapped_socket_ = CreateSocketWrapper();
+-  net::IPEndPoint local_addr_out;
+-  int result = wrapped_socket_->Connect(remote_addr, std::move(options),
+-                                        &local_addr_out);
+-  if (result != net::OK) {
+-    wrapped_socket_.reset();
+-    std::move(callback).Run(result, std::nullopt);
+-    return;
+-  }
+-  is_connected_ = true;
+-  std::move(callback).Run(result, local_addr_out);
++  opening_ = true;
++  auto split = base::SplitOnceCallback(std::move(callback));
++  auto finish = base::BindOnce(&UDPSocket::FinishOpen, base::Unretained(this), true, std::move(split.first));
++  int result = wrapped_socket_->ConnectAsync(remote_addr, std::move(options), &opening_address_, std::move(finish));
++  if (result != net::ERR_IO_PENDING) FinishOpen(true, std::move(split.second), result);
+ }
+ 
+ void UDPSocket::Bind(const net::IPEndPoint& local_addr,
+@@ -205,18 +202,26 @@
+   }
+   DCHECK(!wrapped_socket_);
+   wrapped_socket_ = CreateSocketWrapper();
+-  net::IPEndPoint local_addr_out;
+-  int result =
+-      wrapped_socket_->Bind(local_addr, std::move(options), &local_addr_out);
+-  if (result != net::OK) {
+-    wrapped_socket_.reset();
+-    std::move(callback).Run(result, std::nullopt);
+-    return;
+-  }
+-  is_bound_ = true;
+-  std::move(callback).Run(result, local_addr_out);
+-}
+-
++  opening_ = true;
++  auto split = base::SplitOnceCallback(std::move(callback));
++  auto finish = base::BindOnce(&UDPSocket::FinishOpen, base::Unretained(this), false, std::move(split.first));
++  int result = wrapped_socket_->BindAsync(local_addr, std::move(options), &opening_address_, std::move(finish));
++  if (result != net::ERR_IO_PENDING) FinishOpen(false, std::move(split.second), result);
++}
++
++int UDPSocket::SocketWrapper::ConnectAsync(const net::IPEndPoint& address, mojom::UDPSocketOptionsPtr options, net::IPEndPoint* local, net::CompletionOnceCallback) {
++  return Connect(address, std::move(options), local);
++}
++int UDPSocket::SocketWrapper::BindAsync(const net::IPEndPoint& address, mojom::UDPSocketOptionsPtr options, net::IPEndPoint* local, net::CompletionOnceCallback) {
++  return Bind(address, std::move(options), local);
++}
++void UDPSocket::FinishOpen(bool connected, ConnectCallback callback, int result) {
++  opening_ = false;
++  if (result != net::OK) { wrapped_socket_.reset(); std::move(callback).Run(result, std::nullopt); return; }
++  is_connected_ = connected;
++  is_bound_ = !connected;
++  std::move(callback).Run(net::OK, opening_address_);
++}
+ void UDPSocket::SetBroadcast(bool broadcast, SetBroadcastCallback callback) {
+   if (!is_bound_) {
+     std::move(callback).Run(net::ERR_UNEXPECTED);
+@@ -334,6 +339,7 @@
+   if (!IsConnectedOrBound()) {
+     return;
+   }
++  opening_ = false;
+   is_connected_ = false;
+   is_bound_ = false;
+   recvfrom_buffer_ = nullptr;
+@@ -345,12 +351,13 @@
+ 
+ std::unique_ptr<UDPSocket::SocketWrapper> UDPSocket::CreateSocketWrapper()
+     const {
++  if (wrapper_factory_) return wrapper_factory_.Run();
+   return std::make_unique<SocketWrapperImpl>(net::DatagramSocket::RANDOM_BIND,
+                                              nullptr, net::NetLogSource());
+ }
+ 
+ bool UDPSocket::IsConnectedOrBound() const {
+-  return is_connected_ || is_bound_;
++  return opening_ || is_connected_ || is_bound_;
+ }
+ 
+ void UDPSocket::DoRecvFrom(uint32_t buffer_size) {
+--- a/services/network/socket_factory.h
++++ b/services/network/socket_factory.h
+@@ -6,6 +6,7 @@
+ #define SERVICES_NETWORK_SOCKET_FACTORY_H_
+ 
+ #include <memory>
++#include <map>
+ #include <optional>
+ #include <vector>
+ 
+@@ -16,6 +17,9 @@
+ #include "mojo/public/cpp/bindings/receiver_set.h"
+ #include "mojo/public/cpp/bindings/unique_receiver_set.h"
+ #include "net/socket/ssl_client_socket.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_network_state.h"
++#endif
+ #include "net/socket/tcp_socket.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
+@@ -52,6 +56,10 @@
+   SocketFactory(net::NetLog* net_log,
+                 net::URLRequestContext* url_request_context);
+ 
++#if BUILDFLAG(IS_MAC)
++  void ConfigureAven(scoped_refptr<aven::NetworkState> state);
++  net::ClientSocketFactory* AvenClient(int64_t owner);
++#endif
+   SocketFactory(const SocketFactory&) = delete;
+   SocketFactory& operator=(const SocketFactory&) = delete;
+ 
+@@ -144,6 +152,10 @@
+       int result);
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++  scoped_refptr<aven::NetworkState> aven_state_;
++  std::map<int64_t, std::unique_ptr<net::ClientSocketFactory>> aven_factories_;
++#endif
+   const raw_ptr<net::NetLog> net_log_;
+ 
+   raw_ptr<net::ClientSocketFactory> client_socket_factory_;
+--- a/services/network/socket_factory.cc
++++ b/services/network/socket_factory.cc
+@@ -27,6 +27,10 @@
+ #include "services/network/restricted_udp_socket.h"
+ #include "services/network/tls_client_socket.h"
+ #include "services/network/udp_socket.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_raw_udp.h"
++#include "aven_embedder/aven_socket_factory.h"
++#endif
+ 
+ namespace network {
+ 
+@@ -45,12 +49,26 @@
+ }
+ 
+ SocketFactory::~SocketFactory() = default;
++#if BUILDFLAG(IS_MAC)
++void SocketFactory::ConfigureAven(scoped_refptr<aven::NetworkState> state) { aven_state_ = std::move(state); }
++net::ClientSocketFactory* SocketFactory::AvenClient(int64_t owner) {
++  if (!aven_state_) return client_socket_factory_;
++  auto& factory = aven_factories_[owner];
++  if (!factory) factory = std::make_unique<aven::SocketFactory>(aven_state_, owner);
++  return factory.get();
++}
++#endif
+ 
+ void SocketFactory::CreateUDPSocket(
+     mojo::PendingReceiver<mojom::UDPSocket> receiver,
+     mojo::PendingRemote<mojom::UDPSocketListener> listener) {
++  base::RepeatingCallback<std::unique_ptr<UDPSocket::SocketWrapper>()> factory;
++#if BUILDFLAG(IS_MAC)
++  if (aven_state_ && aven_state_->Mode(aven_state_->DefaultTarget()) != aven::mojom::NetworkMode::kDirect)
++    factory = base::BindRepeating(&aven::CreateRawUDP, aven_state_, aven_state_->DefaultTarget(), net_log_.get());
++#endif
+   udp_socket_receivers_.Add(
+-      std::make_unique<UDPSocket>(std::move(listener), net_log_),
++      std::make_unique<UDPSocket>(std::move(listener), net_log_, std::move(factory)),
+       std::move(receiver));
+ }
+ 
+@@ -65,7 +83,13 @@
+     bool allow_multicast,
+     bool allow_source_specific_multicast,
+     mojom::NetworkContext::CreateRestrictedUDPSocketCallback callback) {
+-  auto udp_socket = std::make_unique<UDPSocket>(std::move(listener), net_log_);
++  base::RepeatingCallback<std::unique_ptr<UDPSocket::SocketWrapper>()> factory;
++#if BUILDFLAG(IS_MAC)
++  const int64_t lease = aven_state_ ? aven_state_->Target(params ? params->aven_owner : 0) : 0;
++  if (aven_state_ && aven_state_->Mode(lease) != aven::mojom::NetworkMode::kDirect)
++    factory = base::BindRepeating(&aven::CreateRawUDP, aven_state_, lease, net_log_.get());
++#endif
++  auto udp_socket = std::make_unique<UDPSocket>(std::move(listener), net_log_, std::move(factory));
+   switch (mode) {
+     case mojom::RestrictedUDPSocketMode::BOUND:
+       udp_socket->Bind(addr, /*options=*/
+@@ -114,6 +138,11 @@
+     return;
+   }
+ #endif
++#if BUILDFLAG(IS_MAC)
++  if (aven_state_ && aven_state_->Mode(aven_state_->Target(options ? options->aven_owner : 0)) != aven::mojom::NetworkMode::kDirect) {
++    std::move(callback).Run(net::ERR_NETWORK_ACCESS_DENIED, std::nullopt); return;
++  }
++#endif
+   auto socket =
+       std::make_unique<TCPServerSocket>(this, net_log_, traffic_annotation);
+   CreateTCPServerSocketHelper(std::move(socket), local_addr, std::move(options),
+@@ -184,7 +213,11 @@
+     mojom::SocketFactory::CreateTCPConnectedSocketCallback callback) {
+   auto socket = std::make_unique<TCPConnectedSocket>(
+       std::move(observer), net_log_, &tls_socket_factory_,
++#if BUILDFLAG(IS_MAC)
++      AvenClient(tcp_connected_socket_options ? tcp_connected_socket_options->aven_owner : 0),
++#else
+       client_socket_factory_,
++#endif
+       static_cast<net::NetworkTrafficAnnotationTag>(traffic_annotation));
+   TCPConnectedSocket* socket_raw = socket.get();
+   tcp_connected_socket_receiver_.Add(std::move(socket), std::move(receiver));
+@@ -198,6 +231,11 @@
+     const net::NetworkTrafficAnnotationTag& traffic_annotation,
+     mojo::PendingReceiver<mojom::TCPBoundSocket> receiver,
+     mojom::NetworkContext::CreateTCPBoundSocketCallback callback) {
++#if BUILDFLAG(IS_MAC)
++  if (aven_state_ && aven_state_->Mode(aven_state_->DefaultTarget()) != aven::mojom::NetworkMode::kDirect) {
++    std::move(callback).Run(net::ERR_NETWORK_ACCESS_DENIED, std::nullopt); return;
++  }
++#endif
+   auto socket =
+       std::make_unique<TCPBoundSocket>(this, net_log_, traffic_annotation);
+   net::IPEndPoint local_addr_out;
+--- a/content/browser/download/download_manager_impl.cc
++++ b/content/browser/download/download_manager_impl.cc
+@@ -421,9 +421,17 @@
+         /*is_for_network_service=*/true);
+   }
+ 
+-  if (factory_builder.RequiresFreshFactory()) {
++#if BUILDFLAG(IS_MAC)
++  const int64_t aven_owner = GetContentClient()->browser()->GetAvenNetworkOwner(rfh, true);
++#else
++  const int64_t aven_owner = 0;
++#endif
++  if (factory_builder.RequiresFreshFactory() || aven_owner) {
+     network::mojom::URLLoaderFactoryParamsPtr params =
+         storage_partition->CreateURLLoaderFactoryParams();
++#if BUILDFLAG(IS_MAC)
++    params->aven_owner = aven_owner;
++#endif
+     auto factory =
+         std::move(factory_builder)
+             .Finish<mojo::PendingRemote<network::mojom::URLLoaderFactory>>(
+--- a/services/network/public/mojom/tcp_socket.mojom
++++ b/services/network/public/mojom/tcp_socket.mojom
+@@ -22,6 +22,7 @@
+ };
+ 
+ struct TCPConnectedSocketOptions {
++  [EnableIf=is_mac] int64 aven_owner = 0;
+   // Sets the OS send buffer size (in bytes) for the socket. This is the
+   // SO_SNDBUF socket option. If 0, the default size is used. The value will
+   // be clamped to a reasonable range.
+@@ -47,6 +48,7 @@
+ };
+ 
+ struct TCPServerSocketOptions {
++  [EnableIf=is_mac] int64 aven_owner = 0;
+   // Sets the size of the OS accept queue. Should be greater than 0.
+   uint32 backlog;
+ 
+--- a/services/network/public/mojom/restricted_udp_socket.mojom
++++ b/services/network/public/mojom/restricted_udp_socket.mojom
+@@ -21,6 +21,7 @@
+ };
+ 
+ struct RestrictedUDPSocketParams {
++  [EnableIf=is_mac] int64 aven_owner = 0;
+   // These options will be passed to the OS to configure the actual UDP Socket.
+   UDPSocketOptions? socket_options;
+ 
+--- a/services/network/public/mojom/host_resolver.mojom
++++ b/services/network/public/mojom/host_resolver.mojom
+@@ -192,6 +192,8 @@
+ // HostResolver::ResolveHost() calls. All fields are optional and have a
+ // reasonable default.
+ struct ResolveHostParameters {
++  [EnableIf=is_mac] int64 aven_owner = 0;
++  [EnableIf=is_mac] int64 aven_target = -1;
+   // Requested DNS query type. If UNSPECIFIED, resolver will pick A or AAAA (or
+   // both) based on IPv4/IPv6 settings.
+   DnsQueryType dns_query_type = DnsQueryType.UNSPECIFIED;
+--- a/services/network/host_resolver.cc
++++ b/services/network/host_resolver.cc
+@@ -120,11 +120,11 @@
+ 
+   auto request = std::make_unique<ResolveHostRequest>(
+       internal_resolver_, std::move(host), network_anonymization_key,
+-      // There is currently no use case for targeting a specific network when
+-      // resolving a host through the network service. Expose this capability
+-      // once (if) there is a need. Until then, we always use the default
+-      // network.
++#if BUILDFLAG(IS_MAC)
++      optional_parameters ? optional_parameters->aven_target : net::handles::kInvalidNetworkHandle,
++#else
+       net::handles::kInvalidNetworkHandle,
++#endif
+       ConvertOptionalParameters(optional_parameters), net_log_);
+ 
+   mojo::PendingReceiver<mojom::ResolveHostHandle> control_handle_receiver;
+--- a/content/browser/direct_sockets/direct_sockets_service_impl.h
++++ b/content/browser/direct_sockets/direct_sockets_service_impl.h
+@@ -117,6 +117,7 @@
+       base::OnceCallback<void(int32_t, const std::optional<net::IPEndPoint>&)>
+           callback);
+ 
++  int64_t AvenOwner() const;
+   Context context_;
+   std::unique_ptr<network::SimpleHostResolver> resolver_;
+ 
+--- a/content/browser/direct_sockets/direct_sockets_service_impl.cc
++++ b/content/browser/direct_sockets/direct_sockets_service_impl.cc
+@@ -498,6 +498,9 @@
+ 
+   network::mojom::ResolveHostParametersPtr parameters =
+       network::mojom::ResolveHostParameters::New();
++#if BUILDFLAG(IS_MAC)
++  parameters->aven_owner = AvenOwner();
++#endif
+   if (options->dns_query_type.has_value()) {
+     parameters->dns_query_type = *options->dns_query_type;
+   }
+@@ -528,6 +531,9 @@
+ 
+   network::mojom::ResolveHostParametersPtr parameters =
+       network::mojom::ResolveHostParameters::New();
++#if BUILDFLAG(IS_MAC)
++  parameters->aven_owner = AvenOwner();
++#endif
+   if (options->dns_query_type.has_value()) {
+     parameters->dns_query_type = *options->dns_query_type;
+   }
+@@ -636,6 +642,9 @@
+     FulfillWithError(std::move(callback), net::ERR_CONTEXT_SHUT_DOWN);
+     return;
+   }
++#if BUILDFLAG(IS_MAC)
++  server_options->aven_owner = AvenOwner();
++#endif
+   network_context->CreateTCPServerSocket(
+       options->local_addr, std::move(server_options),
+       net::MutableNetworkTrafficAnnotationTag(kDirectSocketsTrafficAnnotation),
+@@ -657,6 +666,11 @@
+   GetNetworkContextForTesting() = network_context;
+ }
+ 
++int64_t DirectSocketsServiceImpl::AvenOwner() const {
++  if (auto* frame = std::get_if<const raw_ptr<RenderFrameHost>>(&context_))
++    return GetContentClient()->browser()->GetAvenNetworkOwner(frame->get());
++  return 0;
++}
+ network::mojom::NetworkContext* DirectSocketsServiceImpl::GetNetworkContext()
+     const {
+   if (auto* network_context = GetNetworkContextForTesting()) {
+@@ -747,6 +761,9 @@
+     FulfillWithError(std::move(callback), net::ERR_CONTEXT_SHUT_DOWN);
+     return;
+   }
++#if BUILDFLAG(IS_MAC)
++  options->aven_owner = AvenOwner();
++#endif
+   network_context->CreateTCPConnectedSocket(
+       /*local_addr=*/std::nullopt,
+       /*remote_addr_list=*/resolved_addresses, std::move(options),
+@@ -842,6 +859,9 @@
+     FulfillWithError(std::move(callback), net::ERR_CONTEXT_SHUT_DOWN);
+     return;
+   }
++#if BUILDFLAG(IS_MAC)
++  options->aven_owner = AvenOwner();
++#endif
+   network_context->CreateRestrictedUDPSocket(
+       peer_addr, mode,
+       /*traffic_annotation=*/
+--- a/services/network/network_context_unittest.cc
++++ b/services/network/network_context_unittest.cc
+@@ -2376,7 +2376,7 @@
+   network_context_remote_->CreateP2PSocketManager(
+       network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
+       trusted_socket_manager.BindNewPipeAndPassReceiver(),
+-      socket_manager.BindNewPipeAndPassReceiver());
++      socket_manager.BindNewPipeAndPassReceiver(), 0);
+ 
+   base::RunLoop run_loop;
+   std::vector<net::IPAddress> results;
+@@ -2448,7 +2448,7 @@
+   network_context_remote_->CreateP2PSocketManager(
+       network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
+       trusted_socket_manager.BindNewPipeAndPassReceiver(),
+-      socket_manager.BindNewPipeAndPassReceiver());
++      socket_manager.BindNewPipeAndPassReceiver(), 0);
+ 
+   const char kIPv4Hostname[] = "ipv4.test.";
+   net::MockHostResolverBase::RuleResolver::RuleKey ipv4_key;
+--- a/chrome/browser/ash/nearby/nearby_dependencies_provider.cc
++++ b/chrome/browser/ash/nearby/nearby_dependencies_provider.cc
+@@ -224,7 +224,7 @@
+       net::NetworkAnonymizationKey::CreateTransient(),
+       std::move(socket_manager_client.remote),
+       std::move(trusted_socket_manager.receiver),
+-      std::move(socket_manager.receiver));
++      std::move(socket_manager.receiver), 0);
+ 
+   MojoPipe<::sharing::mojom::MdnsResponderFactory> mdns_responder_factory_pipe;
+   mojo::MakeSelfOwnedReceiver(std::make_unique<MdnsResponderFactory>(profile_),
+--- a/services/network/web_transport_unittest.cc
++++ b/services/network/web_transport_unittest.cc
+@@ -572,7 +572,7 @@
+         /*additional_headers=*/{}, std::move(handshake_client),
+         std::move(url_loader_network_observer),
+         std::move(client_security_state),
+-        network::GetTestNetworkRestrictionsId());
++        network::GetTestNetworkRestrictionsId(), 0);
+   }
+ 
+   void CreateWebTransport(
+@@ -634,7 +634,7 @@
+         /*anticipated_concurrent_incoming_bidirectional_streams=*/std::nullopt,
+         std::move(additional_headers), std::move(handshake_client),
+         url_loader_network_observer_.Bind(), mojom::ClientSecurityState::New(),
+-        /*network_restrictions_id=*/network::GetTestNetworkRestrictionsId());
++        /*network_restrictions_id=*/network::GetTestNetworkRestrictionsId(), 0);
+   }
+ 
+   GURL GetURL(std::string_view suffix) {
+
+--- a/content/browser/renderer_host/browser_compositor_view_mac.h
++++ b/content/browser/renderer_host/browser_compositor_view_mac.h
+@@ -97,6 +97,9 @@
+ 
+   // Specify if the ui::Layer should be visible or not.
+   void SetViewVisible(bool visible);
++
++  // Retain a suspended warm Cocoa surface, subject to normal frame eviction.
++  void SetPreserveCompositorOnHide(bool preserve);
+ 
+   // Sets or clears the parent ui::Layer and updates state to reflect that
+   // we are now using the ui::Compositor from |parent_ui_layer| (if non-nullptr)
+@@ -182,6 +185,8 @@
+   // |root_layer_| to be under |parent_ui_layer_|, if needed.
+   raw_ptr<ui::Layer> parent_ui_layer_ = nullptr;
+   bool render_widget_host_is_hidden_ = true;
++  bool preserve_compositor_on_hide_ = false;
++  bool compositor_suspended_ = false;
+ 
+   raw_ptr<BrowserCompositorMacClient> client_ = nullptr;
+   raw_ptr<ui::AcceleratedWidgetMacNSView> accelerated_widget_mac_ns_view_ =
+--- a/content/browser/renderer_host/browser_compositor_view_mac.mm
++++ b/content/browser/renderer_host/browser_compositor_view_mac.mm
+@@ -22,6 +22,7 @@
+ #include "ui/accelerated_widget_mac/accelerated_widget_mac.h"
+ #include "ui/accelerated_widget_mac/window_resize_helper_mac.h"
+ #include "ui/compositor/recyclable_compositor_mac.h"
++#include "ui/gfx/ca_layer_params.h"
+ #include "ui/gfx/geometry/dip_util.h"
+ #include "ui/gfx/geometry/size_conversions.h"
+ 
+@@ -132,6 +133,8 @@
+   root_layer_->SetBounds(gfx::Rect(dfh_size_dip_));
+ 
+   if (needs_new_surface_id) {
++    if (render_widget_host_is_hidden_ && !parent_ui_layer_)
++      TransitionToState(HasNoCompositor);
+     dfh_local_surface_id_allocator_.GenerateId();
+     delegated_frame_host_->EmbedSurface(
+         dfh_local_surface_id_allocator_.GetCurrentLocalSurfaceId(),
+@@ -152,6 +155,10 @@
+     const gfx::Size& new_size_in_pixels,
+     const viz::LocalSurfaceId& child_local_surface_id) {
+   if (dfh_local_surface_id_allocator_.UpdateFromChild(child_local_surface_id)) {
++    if (render_widget_host_is_hidden_ && !parent_ui_layer_ &&
++        (new_size_in_pixels != dfh_size_pixels_ ||
++         new_device_scale_factor != dfh_device_scale_factor_))
++      TransitionToState(HasNoCompositor);
+     if (auto_resize_enabled) {
+       client_->SetCurrentDeviceScaleFactor(new_device_scale_factor);
+       display::ScreenInfo current = client_->GetCurrentScreenInfo();
+@@ -208,7 +215,19 @@
+ }
+ 
+ void BrowserCompositorMac::SetViewVisible(bool visible) {
++  if (!visible && preserve_compositor_on_hide_ && recyclable_compositor_ &&
++      !compositor_suspended_) {
++    recyclable_compositor_->Suspend();
++    compositor_suspended_ = true;
++  }
+   root_layer_->SetVisible(visible);
++}
++
++void BrowserCompositorMac::SetPreserveCompositorOnHide(bool preserve) {
++  if (preserve_compositor_on_hide_ == preserve)
++    return;
++  preserve_compositor_on_hide_ = preserve;
++  UpdateState();
+ }
+ 
+ void BrowserCompositorMac::UpdateState() {
+@@ -221,6 +240,24 @@
+   // If the host is visible and a compositor is required then create one.
+   if (!render_widget_host_is_hidden_) {
+     TransitionToState(HasOwnCompositor);
++    if (compositor_suspended_) {
++      compositor_suspended_ = false;
++      delegated_frame_host_->WasShown(GetRendererLocalSurfaceId(),
++                                      dfh_size_dip_,
++                                      {} /* record_tab_switch_time_request */);
++      recyclable_compositor_->Unsuspend();
++    }
++    return;
++  }
++
++  const auto* cached_frame = GetLastCALayerParams();
++  if (preserve_compositor_on_hide_ && recyclable_compositor_ && cached_frame &&
++      !cached_frame->IsEmpty() && delegated_frame_host_->HasSavedFrame()) {
++    if (!compositor_suspended_) {
++      recyclable_compositor_->Suspend();
++      compositor_suspended_ = true;
++    }
++    delegated_frame_host_->WasHidden(DelegatedFrameHost::HiddenCause::kOther);
+     return;
+   }
+ 
+@@ -252,6 +289,7 @@
+     recyclable_compositor_->widget()->ResetNSView();
+     recyclable_compositor_->compositor()->SetRootLayer(nullptr);
+     recyclable_compositor_.reset();
++    compositor_suspended_ = false;
+   }
+ 
+   // The compositor is now detached. If this is the target state, we're done.
+@@ -317,7 +355,7 @@
+ }
+ 
+ bool BrowserCompositorMac::DelegatedFrameHostIsVisible() const {
+-  return state_ != HasNoCompositor;
++  return state_ != HasNoCompositor && !compositor_suspended_;
+ }
+ 
+ SkColor BrowserCompositorMac::DelegatedFrameHostGetGutterColor() const {
+@@ -336,6 +374,8 @@
+ 
+ void BrowserCompositorMac::InvalidateLocalSurfaceIdOnEviction() {
+   dfh_local_surface_id_allocator_.Invalidate();
++  if (render_widget_host_is_hidden_ && !parent_ui_layer_)
++    TransitionToState(HasNoCompositor);
+ }
+ 
+ viz::FrameEvictorClient::EvictIds
+@@ -365,6 +405,8 @@
+ }
+ 
+ void BrowserCompositorMac::DidNavigateMainFramePreCommit() {
++  if (render_widget_host_is_hidden_ && !parent_ui_layer_)
++    TransitionToState(HasNoCompositor);
+   delegated_frame_host_->DidNavigateMainFramePreCommit();
+ }
+ 
+
+diff --git a/third_party/blink/renderer/core/frame/fullscreen_controller.cc b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
+index c4572fb2a1..58327c9268 100644
+--- a/third_party/blink/renderer/core/frame/fullscreen_controller.cc
++++ b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
+@@ -133,6 +133,7 @@ FullscreenController::FullscreenController(WebViewImpl* web_view_base)
+ 
+ void FullscreenController::DidEnterFullscreen() {
+   TRACE_EVENT("blink", __PRETTY_FUNCTION__);
++  browser_fullscreen_ = true;
+   // |Browser::EnterFullscreenModeForTab()| can enter fullscreen without going
+   // through |Fullscreen::RequestFullscreen()|, in which case there will be no
+   // fullscreen element. Do nothing.
+@@ -159,6 +160,7 @@ void FullscreenController::DidEnterFullscreen() {
+ 
+ void FullscreenController::DidFailToEnterFullscreen() {
+   TRACE_EVENT("blink", __PRETTY_FUNCTION__);
++  browser_fullscreen_ = false;
+   if (state_ != State::kEnteringFullscreen &&
+       state_ != State::kChangingFullscreenDisplays) {
+     return;
+@@ -175,6 +177,7 @@ void FullscreenController::DidFailToEnterFullscreen() {
+ 
+ void FullscreenController::DidExitFullscreen() {
+   TRACE_EVENT("blink", __PRETTY_FUNCTION__);
++  browser_fullscreen_ = false;
+   // The browser process can exit fullscreen at any time, e.g. if the user
+   // presses Esc. After |Browser::EnterFullscreenModeForTab()|,
+   // |Browser::ExitFullscreenModeForTab()| will make it seem like we exit when
+@@ -279,6 +282,8 @@ void FullscreenController::EnterFullscreen(LocalFrame& frame,
+   // Don't send redundant EnterFullscreen message to the browser for the
+   // ancestor frames if the subframe has already entered fullscreen.
+   if (!(request_type & FullscreenRequestType::kForCrossProcessDescendant)) {
++    request_already_presented_ =
++        browser_fullscreen_ && !requesting_other_screen;
+     frame.GetLocalFrameHostRemote().EnterFullscreen(
+         std::move(fullscreen_options),
+         BindOnce(&FullscreenController::EnterFullscreenCallback,
+@@ -390,6 +395,11 @@ void FullscreenController::NotifyFramesOfFullscreenEntry(bool granted) {
+ 
+ void FullscreenController::EnterFullscreenCallback(bool granted) {
+   if (granted) {
++    // Reusing presented fullscreen need not change visual properties.
++    if (request_already_presented_ && browser_fullscreen_ &&
++        state_ == State::kEnteringFullscreen) {
++      DidEnterFullscreen();
++    }
+     // If the fullscreen is granted, then the VisualPropertiesUpdated message
+     // will later be fired and the state will be updated then.
+     //
+diff --git a/third_party/blink/renderer/core/frame/fullscreen_controller.h b/third_party/blink/renderer/core/frame/fullscreen_controller.h
+index 48d047553b..8b009d0b65 100644
+--- a/third_party/blink/renderer/core/frame/fullscreen_controller.h
++++ b/third_party/blink/renderer/core/frame/fullscreen_controller.h
+@@ -107,6 +107,8 @@ class CORE_EXPORT FullscreenController {
+     kExitingFullscreen,
+   };
+   State state_ = State::kInitial;
++  bool browser_fullscreen_ = false;
++  bool request_already_presented_ = false;
+ 
+   using PendingFullscreenSet = GCedHeapLinkedHashSet<WeakMember<LocalFrame>>;
+   Persistent<PendingFullscreenSet> pending_frames_;
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -2145,6 +2145,9 @@
+ }
+ 
+ - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
++  // AppKit supplies Aven's window list; Chromium's profiles are not UI windows.
++  if (AvenUsesNativeUI())
++    return nil;
+   NSMenu* dockMenu = [[NSMenu alloc] initWithTitle:@""];
+ 
+   BOOL profilesAdded = [_profileMenuController insertItemsIntoMenu:dockMenu
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -17,6 +17,10 @@
+ #include "base/types/expected_macros.h"
+ #include "base/types/optional_util.h"
+ #include "base/unguessable_token.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#include "content/public/browser/web_contents_delegate.h"
++#endif
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/extensions/api/tabs/tabs_constants.h"
+ #include "chrome/browser/extensions/api/tabs/tabs_util.h"
+@@ -893,6 +897,49 @@
+   }
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++  content::WebContents* popup_source = nullptr;
++  if (AvenGetExtensionPopupSource(GetSenderWebContents(), &popup_source)) {
++    if (!popup_source ||
++        popup_source->GetBrowserContext() != browser_context() ||
++        !popup_source->GetDelegate()) {
++      return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));
++    }
++    // shortcut: explicit tab-strip placement needs Aven window metadata support.
++    if ((create_properties.window_id &&
++         *create_properties.window_id != extension_misc::kCurrentWindowId) ||
++        index_ || pinned_.value_or(false) || split_with_tab_id_) {
++      return RespondNow(Error("This tab placement is not supported by Aven."));
++    }
++    if (create_properties.opener_tab_id &&
++        *create_properties.opener_tab_id !=
++            sessions::SessionTabHelper::IdForTab(popup_source).id()) {
++      return RespondNow(Error(kTabOpenerMustBeInSameWindowError));
++    }
++    const bool active = active_.value_or(true);
++    content::OpenURLParams open_params(
++        validated_url_, content::Referrer(),
++        active ? WindowOpenDisposition::kNewForegroundTab
++               : WindowOpenDisposition::kNewBackgroundTab,
++        ui::PAGE_TRANSITION_LINK, false);
++    open_params.user_gesture = user_gesture();
++    if (extension())
++      open_params.initiator_origin = extension()->origin();
++    auto* contents = popup_source->GetDelegate()->OpenURLFromTab(
++        popup_source, open_params, {});
++    if (!contents)
++      return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));
++    if (!has_callback())
++      return RespondNow(NoArguments());
++    auto tab = ExtensionTabUtil::CreateTabObject(
++        contents, ExtensionTabUtil::GetScrubTabBehavior(
++                      extension(), source_context_type(), contents),
++        extension());
++    tab.active = tab.selected = tab.highlighted = active;
++    return RespondNow(WithArguments(tab.ToValue()));
++  }
++#endif
++
+   opener_tab_id_ = create_properties.opener_tab_id;
+ 
+   // TODO(jstritar): Add a constant, chrome.tabs.TAB_ID_ACTIVE, that
+diff --git a/chrome/browser/extensions/extension_install_prompt.cc b/chrome/browser/extensions/extension_install_prompt.cc
+--- a/chrome/browser/extensions/extension_install_prompt.cc
++++ b/chrome/browser/extensions/extension_install_prompt.cc
+@@ -5,6 +5,11 @@
+ #include "chrome/browser/extensions/extension_install_prompt.h"
+ 
+ #include <optional>
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
+@@ -290,6 +295,16 @@
+   // If true, auto confirm is enabled and already handled the result.
+   if (AutoConfirmPromptIfEnabled())
+     return;
++
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI() &&
++      prompt_->type() == InstallPromptData::PERMISSIONS_PROMPT) {
++    AvenShowExtensionPermissionPrompt(std::move(show_params_),
++                                     std::move(done_callback_),
++                                     std::move(prompt_));
++    return;
++  }
++#endif
+ 
+   if (show_dialog_callback_.is_null())
+     show_dialog_callback_ = GetDefaultShowDialogCallback();
+diff --git a/chrome/browser/extensions/chrome_extensions_browser_client.cc b/chrome/browser/extensions/chrome_extensions_browser_client.cc
+--- a/chrome/browser/extensions/chrome_extensions_browser_client.cc
++++ b/chrome/browser/extensions/chrome_extensions_browser_client.cc
+@@ -5,6 +5,11 @@
+ #include "chrome/browser/extensions/chrome_extensions_browser_client.h"
+ 
+ #include <memory>
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include <optional>
+ #include <utility>
+ 
+@@ -1362,6 +1367,11 @@
+ 
+ gfx::NativeWindow ChromeExtensionsBrowserClient::GetNativeWindowForFunction(
+     ExtensionFunction& function) {
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI() && function.name() == std::string("permissions.request"))
++    return AvenExtensionPermissionWindow(function.browser_context(),
++                                         function.GetSenderWebContents());
++#endif
+   return ChromeExtensionFunctionDetails(&function).GetNativeWindowForUI();
+ }
+ 
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -381,6 +381,15 @@
+   tab_object.selected = is_active;
+   tab_object.highlighted = tab_interface && tab_interface->IsSelected();
+   tab_object.pinned = tab_interface && tab_interface->IsPinned();
++#if BUILDFLAG(IS_MAC)
++  if (AvenExtensionTabState(contents, &tab_object.window_id,
++                            &tab_object.active)) {
++    tab_object.selected = tab_object.highlighted = tab_object.active;
++    // shortcut: native sidebar ordering needs its own tab-index bridge.
++    tab_object.index = -1;
++  }
++#endif
++
+ 
+   tab_object.group_id = -1;
+   if (tab_interface) {
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -468,6 +468,12 @@
+   std::optional<tabs::Get::Params> params = tabs::Get::Params::Create(args());
+   EXTENSION_FUNCTION_VALIDATE(params);
+   int tab_id = params->tab_id;
++#if BUILDFLAG(IS_MAC)
++  if (auto* contents = AvenFindExtensionTab(browser_context(), tab_id)) {
++    return RespondNow(WithArguments(CreateTabObjectHelper(
++        contents, extension(), source_context_type(), nullptr, -1).ToValue()));
++  }
++#endif
+ 
+   WindowController* window = nullptr;
+   content::WebContents* contents = nullptr;
+@@ -599,6 +605,53 @@
+   if (query_info_.window_type != tabs::WindowType::kNone) {
+     window_type = tabs::ToString(query_info_.window_type);
+   }
++
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI()) {
++    base::ListValue result;
++    const int current = AvenExtensionWindowId(browser_context(),
++                                               GetSenderWebContents());
++    const int last_focused = AvenExtensionWindowId(browser_context(), nullptr);
++    for (auto* contents : AvenExtensionTabs(browser_context())) {
++      auto tab = CreateTabObjectHelper(contents, extension(),
++                                      source_context_type(), nullptr, -1);
++      const bool in_current = current >= 0 && tab.window_id == current;
++      const bool in_last = last_focused >= 0 && tab.window_id == last_focused;
++      if ((window_id >= 0 && window_id != tab.window_id) ||
++          (window_id == extension_misc::kCurrentWindowId && !in_current) ||
++          (!window_type.empty() && window_type != "normal") ||
++          (index >= 0 && index != tab.index) ||
++          !MatchesBool(query_info_.current_window, in_current) ||
++          !MatchesBool(query_info_.last_focused_window, in_last) ||
++          !MatchesBool(query_info_.active, tab.active) ||
++          !MatchesBool(query_info_.highlighted, tab.highlighted) ||
++          !MatchesBool(query_info_.pinned, tab.pinned) ||
++          !MatchesBool(query_info_.audible, tab.audible.value_or(false)) ||
++          !MatchesBool(query_info_.muted,
++                       tab.muted_info && tab.muted_info->muted) ||
++          !MatchesBool(query_info_.frozen, tab.frozen) ||
++          !MatchesBool(query_info_.discarded, tab.discarded) ||
++          !MatchesBool(query_info_.auto_discardable, tab.auto_discardable) ||
++          (query_info_.group_id && *query_info_.group_id != tab.group_id) ||
++          (query_info_.split_view_id &&
++           query_info_.split_view_id != tab.split_view_id) ||
++          (query_info_.status != tabs::TabStatus::kNone &&
++           query_info_.status != tab.status)) {
++        continue;
++      }
++      // Match only Chromium-scrubbed fields, preserving host/activeTab grants.
++      if (query_info_.title && !query_info_.title->empty() &&
++          (!tab.title || !base::MatchPattern(*tab.title, *query_info_.title)))
++        continue;
++      if (!url_patterns.is_empty() &&
++          !(tab.url && url_patterns.MatchesURL(GURL(*tab.url))) &&
++          !(tab.pending_url && url_patterns.MatchesURL(GURL(*tab.pending_url))))
++        continue;
++      result.Append(tab.ToValue());
++    }
++    return RespondNow(WithArguments(std::move(result)));
++  }
++#endif
+ 
+   Profile* profile = Profile::FromBrowserContext(browser_context());
+   BrowserWindowInterface* last_active_browser =
+--- a/chrome/renderer/net/net_error_helper.cc
++++ b/chrome/renderer/net/net_error_helper.cc
+@@ -21,6 +21,9 @@
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_error_page.h"
++#endif
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/chrome_resource_request_blocked_reason.h"
+ #include "chrome/common/chrome_switches.h"
+@@ -194,6 +197,10 @@
+         alternative_error_page_info,
+     std::string* error_html) {
+   error_html->clear();
++#if BUILDFLAG(IS_MAC)
++  const bool aven_network_page = render_frame()->IsMainFrame() &&
++                                 !is_failed_post && !alternative_error_page_info;
++#endif
+   int resource_id = IDR_NET_ERROR_HTML;
+   LocalizedError::PageState page_state;
+   // If the user is viewing an offline web app then a default page is shown
+@@ -226,6 +233,11 @@
+         IsExtensionExtendedErrorCode(error.extended_reason()),
+         &error_page_params_);
+   }
++#if BUILDFLAG(IS_MAC)
++  if (aven_network_page &&
++      AvenNetworkErrorPage(error, page_state.strings, error_html))
++    return page_state;
++#endif
+   std::string template_html =
+       ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
+           resource_id);
+--- a/chrome/browser/extensions/api/web_navigation/web_navigation_api.cc
++++ b/chrome/browser/extensions/api/web_navigation/web_navigation_api.cc
+@@ -9,6 +9,10 @@
+ #include <memory>
+ 
+ #include "base/lazy_instance.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include "chrome/browser/extensions/api/web_navigation/frame_navigation_state.h"
+ #include "chrome/browser/extensions/api/web_navigation/web_navigation_api_constants.h"
+ #include "chrome/browser/extensions/api/web_navigation/web_navigation_event_router.h"
+@@ -78,6 +82,12 @@
+     }
+ 
+     tab_id = ExtensionTabUtil::GetTabId(web_contents);
++#if BUILDFLAG(IS_MAC)
++    if (AvenUsesNativeUI() &&
++        AvenFindExtensionTab(browser_context(), tab_id) != web_contents) {
++      return RespondNow(WithArguments(base::Value()));
++    }
++#endif
+     frame_id = ExtensionApiFrameIdMap::GetFrameId(render_frame_host);
+ 
+     // If the provided tab_id and frame_id do not match the calculated ones
+--- a/chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.cc
++++ b/chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.cc
+@@ -12,6 +12,10 @@
+ #include "base/json/json_writer.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include "base/values.h"
+ #include "chrome/browser/extensions/api/web_navigation/web_navigation_api.h"
+ #include "chrome/browser/extensions/api/web_navigation/web_navigation_api_constants.h"
+@@ -43,6 +47,18 @@
+ void DispatchEvent(content::BrowserContext* browser_context,
+                    std::unique_ptr<Event> event,
+                    const GURL& url) {
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI()) {
++    const auto* details = event->args().empty()
++                              ? nullptr
++                              : event->args().front().GetIfDict();
++    if (!details ||
++        !AvenFindExtensionTab(browser_context,
++                              details->FindInt("tabId").value_or(-1))) {
++      return;
++    }
++  }
++#endif
+   Profile* profile = Profile::FromBrowserContext(browser_context);
+   EventRouter* event_router = EventRouter::Get(profile);
+   if (profile && event_router) {
+--- a/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.cc
++++ b/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.cc
+@@ -5,6 +5,11 @@
+ #include "chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.h"
+ 
+ #include <string>
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ 
+ #include "chrome/browser/extensions/api/web_navigation/frame_navigation_state.h"
+ #include "chrome/browser/extensions/api/web_navigation/web_navigation_api.h"
+@@ -235,6 +240,15 @@
+     return;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (AvenUsesNativeUI() &&
++      AvenFindExtensionTab(web_contents()->GetBrowserContext(),
++                           ExtensionTabUtil::GetTabId(web_contents())) !=
++          web_contents()) {
++    pending_on_before_navigate_event_.reset();
++    return;
++  }
++#endif
+   // EventRouter can be null in unit tests.
+   EventRouter* event_router =
+       EventRouter::Get(web_contents()->GetBrowserContext());
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -18,6 +18,9 @@
+ #include "build/android_buildflags.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include "chrome/browser/about_flags.h"
+ #include "chrome/browser/accessibility/accessibility_labels_service.h"
+ #include "chrome/browser/accessibility/invert_bubble_prefs.h"
+@@ -2049,6 +2052,9 @@
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+                           const std::string& locale) {
+   TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");
++#if BUILDFLAG(IS_MAC)
++  registry->RegisterBooleanPref(kAvenPasswordSuggestionsEnabled, true);
++#endif
+   // User prefs. Please keep this list alphabetized.
+   AccessibilityLabelsService::RegisterProfilePrefs(registry);
+   registry->RegisterBooleanPref(prefs::kRendererAccessibilityEnabled, true);
+diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+@@ -28,6 +28,9 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include "chrome/browser/account_settings/account_setting_service_factory.h"
+ #include "chrome/browser/actor/actor_keyed_service.h"
+ #include "chrome/browser/actor/actor_task.h"
+@@ -922,6 +925,14 @@
+     FillingProduct main_filling_product,
+     AutofillSuggestionTriggerSource trigger_source,
+     AutofillSuggestionsIgnoreFocusLoss ignore_focus_loss) {
++#if BUILDFLAG(IS_MAC)
++  if (main_filling_product == FillingProduct::kPassword &&
++      AvenOwnsWebContents(web_contents()) &&
++      !GetPrefs()->GetBoolean(kAvenPasswordSuggestionsEnabled)) {
++    HideSuggestions(SuggestionHidingReason::kStaleData, FillingProduct::kPassword);
++    return;
++  }
++#endif
+   const std::optional<SuggestionUiSessionId> session_id =
+       GetSessionIdForCurrentAutofillSuggestions();
+   if (!session_id) {
+@@ -1498,6 +1509,15 @@
+     const PopupOpenArgs& open_args,
+     base::WeakPtr<AutofillSuggestionDelegate> delegate,
+     FieldGlobalId expected_field_id) {
++#if BUILDFLAG(IS_MAC)
++  // Recheck after the asynchronous show task, including already queued requests.
++  if (delegate && delegate->GetMainFillingProduct() == FillingProduct::kPassword &&
++      AvenOwnsWebContents(web_contents()) &&
++      !GetPrefs()->GetBoolean(kAvenPasswordSuggestionsEnabled)) {
++    HideSuggestions(SuggestionHidingReason::kStaleData, FillingProduct::kPassword);
++    return;
++  }
++#endif
+   if (expected_field_id &&
+       (!delegate || delegate->GetQueriedFieldId() != expected_field_id) &&
+       base::FeatureList::IsEnabled(
+diff --git a/chrome/browser/external_protocol/external_protocol_handler.cc b/chrome/browser/external_protocol/external_protocol_handler.cc
+--- a/chrome/browser/external_protocol/external_protocol_handler.cc
++++ b/chrome/browser/external_protocol/external_protocol_handler.cc
+@@ -24,6 +24,9 @@
+ #include "base/strings/string_util.h"
+ #include "base/types/optional_util.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/external_protocol/auto_launch_protocols_policy_handler.h"
+ #include "chrome/browser/external_protocol/constants.h"
+@@ -259,6 +262,14 @@
+     web_contents = web_contents->GetOutermostWebContents();
+     CHECK(web_contents);
+ 
++#if BUILDFLAG(IS_MAC)
++    if (AvenShowExternalProtocolDialog(escaped_url, web_contents,
++                                       initiating_origin, initiator_document,
++                                       program_name)) {
++      return;
++    }
++#endif
++
+     // Skip if the WebContents instance is not prepared to show a dialog.
+     if (!web_modal::WebContentsModalDialogManager::FromWebContents(
+             web_contents)) {
+diff --git a/chrome/browser/ui/views/login_handler_views.cc b/chrome/browser/ui/views/login_handler_views.cc
+--- a/chrome/browser/ui/views/login_handler_views.cc
++++ b/chrome/browser/ui/views/login_handler_views.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include <string>
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -231,6 +235,12 @@
+     const net::AuthChallengeInfo& auth_info,
+     content::WebContents* web_contents,
+     content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {
++#if BUILDFLAG(IS_MAC)
++  if (AvenOwnsWebContents(web_contents)) {
++    return AvenCreateLoginHandler(auth_info, web_contents,
++                                  std::move(auth_required_callback));
++  }
++#endif
+   return std::make_unique<LoginHandlerViews>(auth_info, web_contents,
+                                              std::move(auth_required_callback));
+ }
+diff --git a/chrome/browser/ui/login/http_auth_coordinator.cc b/chrome/browser/ui/login/http_auth_coordinator.cc
+--- a/chrome/browser/ui/login/http_auth_coordinator.cc
++++ b/chrome/browser/ui/login/http_auth_coordinator.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/login/http_auth_coordinator.h"
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#endif
+ 
+ #include "base/task/sequenced_task_runner.h"
+ #include "chrome/browser/enterprise/net/enterprise_proxy_error_service_factory.h"
+@@ -248,7 +253,11 @@
+   web_modal::WebContentsModalDialogManager* manager =
+       web_modal::WebContentsModalDialogManager::FromWebContents(
+           web_contents_.get());
+-  if (!manager) {
++  if (!manager
++#if BUILDFLAG(IS_MAC)
++      && !AvenOwnsWebContents(web_contents_.get())
++#endif
++  ) {
+     std::move(callback_).Run(std::nullopt);
+     return;
+   }
+
+--- a/chrome/browser/ui/views/picture_in_picture/document_pip_host.cc
++++ b/chrome/browser/ui/views/picture_in_picture/document_pip_host.cc
+@@ -50,6 +50,7 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_floating_popup.h"
+ #include "chrome/browser/ui/views/picture_in_picture/document_pip_native_widget_mac.h"
+ #endif
+ 
+@@ -224,6 +225,11 @@
+       std::make_unique<extensions::DocumentPipWindowController>(
+           *this, std::make_unique<DocumentPipBaseWindow>(*widget_),
+           session_id_);
++#endif
++
++#if BUILDFLAG(IS_MAC)
++  widget_->SetActivationIndependence(true);
++  AvenInstallFloatingPopup(widget_->GetNativeWindow());
+ #endif
+ 
+   restore_focus_on_activation_ = true;
+diff --git a/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc b/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc
+--- a/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc
++++ b/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc
+@@ -80,6 +80,11 @@
+ #include "extensions/common/constants.h"
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ 
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_floating_popup.h"
++#include "chrome/app/vector_icons/vector_icons.h"
++#endif
++
+ namespace {
+ 
+ // These constants mirror PictureInPictureBrowserFrameView, which this class
+@@ -421,6 +426,17 @@
+     content_setting_views_.push_back(
+         button_container_view_->AddChildView(std::move(image_view)));
+   }
++
++#if BUILDFLAG(IS_MAC)
++  resize_button_ = button_container_view_->AddChildView(CreatePipTitleBarButton(
++      kFullscreenIcon, u"Expand or Restore",
++      base::BindRepeating(
++          [](DocumentPipFrameView* frame) {
++            AvenToggleFloatingPopupSize(frame->GetWidget()->GetNativeWindow());
++          },
++          base::Unretained(this))));
++  resize_button_->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
++#endif
+ 
+   // Create the back-to-tab button if allowed.
+ 
+@@ -569,6 +585,12 @@
+     return HTCLIENT;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (ConvertControlBoundsToFrame(resize_button_).Contains(point)) {
++    return HTCLIENT;
++  }
++#endif
++
+   // Allow interacting with the buttons. Button bounds are interpreted in their
+   // parent's coordinate space and converted to frame-view coordinates so the
+   // hit-test comparisons share a coordinate space. The buttons stay laid out
+@@ -620,8 +642,13 @@
+ }
+ 
+ gfx::Size DocumentPipFrameView::GetMinimumSize() const {
+-  return PictureInPictureWindowManager::GetMinimumInnerWindowSize() +
+-         GetNonClientViewAreaSize();
++  gfx::Size minimum =
++      PictureInPictureWindowManager::GetMinimumInnerWindowSize();
++#if BUILDFLAG(IS_MAC)
++  // Keep room for the service's interactive content below the title bar.
++  minimum.SetToMax(gfx::Size(240, 180));
++#endif
++  return minimum + GetNonClientViewAreaSize();
+ }
+ 
+ gfx::Size DocumentPipFrameView::GetMaximumSize() const {
+@@ -861,6 +888,11 @@
+ 
+ void DocumentPipFrameView::ApplyTopBarForegroundColor(SkColor color) {
+   window_title_->SetEnabledColor(color);
++#if BUILDFLAG(IS_MAC)
++  resize_button_->SetImageModel(
++      views::Button::STATE_NORMAL,
++      ui::ImageModel::FromVectorIcon(kFullscreenIcon, color, kButtonIconSize));
++#endif
+   for (ContentSettingImageView* view : content_setting_views_) {
+     view->SetIconColor(color);
+   }
+diff --git a/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.h b/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.h
+--- a/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.h
++++ b/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.h
+@@ -13,6 +13,7 @@
+ #include "base/memory/raw_ref.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
++#include "build/build_config.h"
+ #include "chrome/browser/ui/content_settings/content_setting_image_view_delegate.h"
+ #include "chrome/browser/ui/views/location_bar/icon_label_bubble_view.h"
+ #include "chrome/browser/ui/views/picture_in_picture/pip_top_bar_animation_controller.h"
+@@ -246,6 +247,9 @@
+   std::vector<raw_ptr<ContentSettingImageView, VectorExperimental>>
+       content_setting_views_;
+ 
++#if BUILDFLAG(IS_MAC)
++  raw_ptr<views::ImageButton> resize_button_ = nullptr;
++#endif
+   raw_ptr<views::ImageButton> back_to_tab_button_ = nullptr;
+   raw_ptr<views::ImageButton> close_image_button_ = nullptr;
+ 
+diff --git a/chrome/browser/ui/views/picture_in_picture/BUILD.gn b/chrome/browser/ui/views/picture_in_picture/BUILD.gn
+--- a/chrome/browser/ui/views/picture_in_picture/BUILD.gn
++++ b/chrome/browser/ui/views/picture_in_picture/BUILD.gn
+@@ -73,6 +73,10 @@
+     "//ui/strings",
+     "//ui/views/controls/webview",
+   ]
++
++  if (is_mac) {
++    deps += [ "//chrome/app/vector_icons" ]
++  }
+ 
+   if (enable_extensions_core) {
+     public += [
+diff --git a/content/browser/media/media_web_contents_observer.cc b/content/browser/media/media_web_contents_observer.cc
+--- a/content/browser/media/media_web_contents_observer.cc
++++ b/content/browser/media/media_web_contents_observer.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "content/browser/media/media_web_contents_observer.h"
++
++#include "media/base/media_content_type.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -76,6 +78,11 @@
+ 
+   void set_has_audio(bool has_audio) { has_audio_ = has_audio; }
+ 
++  std::optional<media::MediaContentType> content_type() const {
++    return content_type_;
++  }
++  void set_content_type(media::MediaContentType type) { content_type_ = type; }
++
+   bool has_video() const { return has_video_; }
+   void set_has_video(bool has_video) { has_video_ = has_video; }
+ 
+@@ -139,6 +146,7 @@
+   const MediaPlayerId id_;
+   const raw_ptr<MediaWebContentsObserver> observer_;
+ 
++  std::optional<media::MediaContentType> content_type_;
+   bool has_audio_ = false;
+   bool has_video_ = false;
+   bool muted_ = false;
+@@ -450,11 +458,11 @@
+     OnMediaMetadataChanged(bool has_audio,
+                            bool has_video,
+                            media::MediaContentType media_content_type) {
++  media_web_contents_observer_->OnMediaMetadataChanged(
++      media_player_id_, has_audio, has_video, media_content_type);
+   media_web_contents_observer_->web_contents_impl()->MediaMetadataChanged(
+       WebContentsObserver::MediaPlayerInfo(has_video, has_audio),
+       media_player_id_);
+-  media_web_contents_observer_->OnMediaMetadataChanged(
+-      media_player_id_, has_audio, has_video, media_content_type);
+ 
+   NotifyAudioStreamMonitorIfNeeded();
+ }
+@@ -597,6 +605,13 @@
+     const MediaPlayerId& id) const {
+   const auto it = player_info_map_.find(id);
+   return it != player_info_map_.end() ? it->second.get() : nullptr;
++}
++
++std::optional<media::MediaContentType>
++MediaWebContentsObserver::GetMediaPlayerContentType(
++    const MediaPlayerId& player_id) const {
++  const PlayerInfo* player = GetPlayerInfo(player_id);
++  return player ? player->content_type() : std::nullopt;
+ }
+ 
+ void MediaWebContentsObserver::OnMediaMetadataChanged(
+@@ -612,6 +627,7 @@
+     player_info = it->second.get();
+   }
+ 
++  player_info->set_content_type(media_content_type);
+   player_info->set_has_audio(has_audio);
+   player_info->set_has_video(has_video);
+ 
+diff --git a/content/browser/media/media_web_contents_observer.h b/content/browser/media/media_web_contents_observer.h
+--- a/content/browser/media/media_web_contents_observer.h
++++ b/content/browser/media/media_web_contents_observer.h
+@@ -121,6 +121,10 @@
+   // It should only be called while the WebContents is fullscreen.
+   bool IsPictureInPictureAllowedForFullscreenVideo() const;
+ 
++  // The player's last reported type remains available while paused or muted.
++  std::optional<media::MediaContentType> GetMediaPlayerContentType(
++      const MediaPlayerId& player_id) const;
++
+   // Gets the MediaPlayerId of the fullscreen video if it exists.
+   const std::optional<MediaPlayerId>& GetFullscreenVideoMediaPlayerId() const;
+ 
+diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+@@ -859,6 +859,13 @@
+     const AutofillProfile* original_profile,
+     SaveAddressBubbleType save_address_bubble_type,
+     AddressProfileSavePromptCallback callback) {
++#if BUILDFLAG(IS_MAC)
++  if (AvenOwnsWebContents(web_contents())) {
++    AvenOfferAddressSave(web_contents(), profile, original_profile,
++                         save_address_bubble_type, std::move(callback));
++    return;
++  }
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   save_update_address_profile_flow_manager_->OfferSave(
+       profile, original_profile,

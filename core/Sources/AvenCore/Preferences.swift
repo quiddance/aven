@@ -21,6 +21,10 @@ public enum SearchEngine: String, Codable, CaseIterable, Identifiable, Sendable 
 }
 
 public struct ProfilePreferences: Codable, Equatable, Sendable {
+    public var liveFolders: LiveFolderPreferences?
+    public var liveFolderSources: [LiveFolderSource] = []
+    public var dynamicEssentials = DynamicEssentialPreferences()
+    public var essentialPreviews: [String: EssentialPreviewSettings] = [:]
     public static let extensionPinLimit = 3
     public var searchEngine: SearchEngine = .duckDuckGo
     public var suggestions = true
@@ -30,10 +34,20 @@ public struct ProfilePreferences: Codable, Equatable, Sendable {
     public private(set) var pinnedExtensionIDs: [String] = []
     public init() {}
     private enum CodingKeys: String, CodingKey {
+        case liveFolders, liveFolderSources, dynamicEssentials, essentialPreviews
         case searchEngine, suggestions, searchProviders, archiveHours, newDocument, pinnedExtensionIDs
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        liveFolders = (try? values.decode(LiveFolderPreferences.self, forKey: .liveFolders)).flatMap {
+            $0.isValid ? $0 : nil
+        }
+        liveFolderSources = (try? values.decode([LiveFolderSource].self, forKey: .liveFolderSources)) ?? []
+        dynamicEssentials =
+            (try? values.decode(DynamicEssentialPreferences.self, forKey: .dynamicEssentials)) ?? .init()
+        essentialPreviews =
+            ((try? values.decode([String: EssentialPreviewSettings].self, forKey: .essentialPreviews)) ?? [:])
+            .filter { $0.key.utf8.count <= 16384 && $0.value.isValid }
         searchEngine = (try? values.decode(SearchEngine.self, forKey: .searchEngine)) ?? .duckDuckGo
         suggestions = (try? values.decode(Bool.self, forKey: .suggestions)) ?? true
         searchProviders = (try? values.decode([SearchProvider].self, forKey: .searchProviders)) ?? []
@@ -99,12 +113,15 @@ public enum QuickViewHoverModifier: String, CaseIterable, Codable, Sendable {
 }
 
 public struct BrowserPreferences: Codable, Equatable, Sendable {
+    public var liveFolders = LiveFolderPreferences()
     public var contentBlocking = ContentBlockingPreferences()
     public var grain = 0.0
     public var transparentWebContent = false
     public var automaticSiteStyleUpdates = false
     public var siteTransparencyRules: [SiteTransparencyRule] = []
     public var restoreSession = true
+    public var warnBeforeQuitting = true
+    public var automaticAppUpdates = true
     public var showFullURL = false
     public var tabDragHaptics = true
     public var glanceGlobalShortcut = false
@@ -119,15 +136,19 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
     public var defaultLinkSpaceID: UUID?
     public init() {}
     private enum CodingKeys: String, CodingKey {
+        case liveFolders
         case contentBlocking
         case quickViewHoverModifier
         case grain, transparentWebContent, automaticSiteStyleUpdates, siteTransparencyRules
-        case restoreSession, showFullURL, tabDragHaptics, glanceGlobalShortcut, glanceModifierClick,
+        case restoreSession, warnBeforeQuitting, automaticAppUpdates, showFullURL, tabDragHaptics, glanceGlobalShortcut,
+            glanceModifierClick,
             externalLinksInGlance, glanceArchiveHours, quickViewShiftClick = "peekShiftClick", quickViewPinnedLinks =
             "peekPinnedLinks", icon, trafficRules, defaultLinkSpaceID
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        let liveFolders = try? values.decode(LiveFolderPreferences.self, forKey: .liveFolders)
+        if let liveFolders, liveFolders.isValid { self.liveFolders = liveFolders }
         contentBlocking =
             (try? values.decode(ContentBlockingPreferences.self, forKey: .contentBlocking))
             ?? ContentBlockingPreferences()
@@ -146,6 +167,8 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
             return SiteTransparencyRule(host: host, enabled: rule.enabled, css: rule.css, cleanup: rule.cleanup)
         }
         restoreSession = (try? values.decode(Bool.self, forKey: .restoreSession)) ?? true
+        warnBeforeQuitting = (try? values.decode(Bool.self, forKey: .warnBeforeQuitting)) ?? true
+        automaticAppUpdates = (try? values.decode(Bool.self, forKey: .automaticAppUpdates)) ?? true
         showFullURL = (try? values.decode(Bool.self, forKey: .showFullURL)) ?? false
         tabDragHaptics = (try? values.decode(Bool.self, forKey: .tabDragHaptics)) ?? true
         glanceGlobalShortcut = (try? values.decode(Bool.self, forKey: .glanceGlobalShortcut)) ?? false

@@ -190,7 +190,7 @@ def exercise(driver, atspi, tab_ids, report, *, narrow, pointer):
         driver.capture("pins-before-resize")
         driver.input("page-actions-resize", [])
         driver.wait(lambda: 560 <= bounds(driver.present("Aven", "frame"))[2] <= 590, "the native narrow window")
-        footer = driver.present("Switch Space", "combo box")
+        footer = driver.present("Spaces")
         sidebar = driver.present("Sidebar")
 
         def in_viewport(node):

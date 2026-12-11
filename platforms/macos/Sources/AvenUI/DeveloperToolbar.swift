@@ -24,12 +24,36 @@ final class DeveloperCapture: ObservableObject {
         result = nil
     }
 
-    func resultBinding(region: Bool) -> Binding<Result?> {
-        Binding {
-            guard let result = self.result, (result.region != nil) == region else { return nil }
+    func matches(store: AvenStore) -> Bool {
+        guard let request else { return false }
+        return request.matches(
+            tab: store.selectedTab?.id, page: store.pageForDisplay(request.tab).map(ObjectIdentifier.init),
+            profile: store.selectedProfileID, url: store.pageForDisplay(request.tab)?.committedURL,
+            enabled: store.developerMode && store.librarySection == nil && store.readerArticle?.tabID != request.tab)
+    }
+
+    func selectRegion(store: AvenStore) {
+        guard !pending, let tab = store.selectedTab, let page = store.pageForDisplay(tab.id) else { return }
+        let selecting = store.selectingScreenshotRegion && request?.tab == tab.id
+        cancel()
+        if !selecting {
+            request = CaptureRequest(
+                tab: tab.id, page: ObjectIdentifier(page), profile: store.selectedProfileID, url: page.committedURL)
+        }
+        store.selectingScreenshotRegion = !selecting
+    }
+
+    func resultBinding(region: Bool, tab: UUID) -> Binding<Result?> {
+        let owner = request
+        return Binding {
+            guard self.request == owner, owner?.tab == tab, let result = self.result,
+                (result.region != nil) == region
+            else { return nil }
             return result
         } set: { value in
-            if let result = self.result, (result.region != nil) == region { self.result = value }
+            if self.request == owner, owner?.tab == tab, let result = self.result, (result.region != nil) == region {
+                self.result = value
+            }
         }
     }
 
@@ -44,14 +68,14 @@ final class DeveloperCapture: ObservableObject {
         page.captureScreenshot(in: bounds ?? CGRect(x: 0, y: 0, width: 1, height: 1)) {
             [weak self, weak store, weak page] image in
             Task { @MainActor in
-                guard let self, self.request == ticket else { return }
+                guard let self, self.pending, self.request == ticket else { return }
                 self.pending = false
-                self.request = nil
                 guard let store, let page,
                     ticket.matches(
                         tab: store.selectedTab?.id, page: store.pageForDisplay(ticket.tab).map(ObjectIdentifier.init),
                         profile: store.selectedProfileID, url: page.committedURL,
-                        enabled: store.developerMode && store.librarySection == nil)
+                        enabled: store.developerMode && store.librarySection == nil
+                            && store.readerArticle?.tabID != ticket.tab)
                 else { return }
                 if let image {
                     self.result = Result(image: image, region: bounds, profile: ticket.profile, host: ticket.url?.host)
@@ -65,11 +89,12 @@ final class DeveloperCapture: ObservableObject {
 
 struct DeveloperToolbar: View {
     @ObservedObject var store: AvenStore
+    let tabID: UUID
     @ObservedObject var capture: DeveloperCapture
 
     private var page: AVPage? {
-        guard let id = store.selectedTab?.id, store.readerArticle?.tabID != id else { return nil }
-        return store.pageForDisplay(id)
+        guard store.readerArticle?.tabID != tabID else { return nil }
+        return store.pageForDisplay(tabID)
     }
 
     var body: some View {
@@ -92,15 +117,16 @@ struct DeveloperToolbar: View {
 
     private var address: some View {
         HStack(spacing: 3) {
-            Image(systemName: "chevron.left.forwardslash.chevron.right")
+            Image(avenSymbol: "chevron.left.forwardslash.chevron.right")
                 .foregroundStyle(.secondary)
                 .padding(.leading, 5)
                 .help(store.shortcutHelp("Developer Mode", .developerMode))
                 .accessibilityLabel("Developer Mode")
             Button {
+                if store.selectedTab?.id != tabID { store.selectTab(tabID) }
                 store.showCommandBar(editCurrent: true)
             } label: {
-                Text(store.selectedTab?.url.absoluteString ?? "")
+                Text(store.tab(tabID)?.url.absoluteString ?? "")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -120,14 +146,19 @@ struct DeveloperToolbar: View {
                 if let page { capture.capture(page: page, store: store) }
             }
             .disabled(capture.pending || store.selectingScreenshotRegion)
-            .avenPopover(item: capture.resultBinding(region: false), edge: .bottom) { result in
-                ScreenshotMenu(result: result, store: store, screen: page?.nativeView.window?.screen, retake: {
-                    capture.result = nil
-                    if let page { capture.capture(page: page, store: store) }
-                }, dismiss: capture.cancel)
+            .avenPopover(item: capture.resultBinding(region: false, tab: tabID), edge: .bottom) { result in
+                ScreenshotMenu(
+                    result: result, store: store, screen: page?.nativeView.window?.screen,
+                    retake: {
+                        capture.result = nil
+                        if let page { capture.capture(page: page, store: store) }
+                    }, dismiss: capture.cancel)
             }
-            button("rectangle.dashed", "Capture a Region", selected: store.selectingScreenshotRegion) {
-                store.selectingScreenshotRegion.toggle()
+            button(
+                "rectangle.dashed", "Capture a Region",
+                selected: store.selectingScreenshotRegion && store.selectedTab?.id == tabID
+            ) {
+                capture.selectRegion(store: store)
             }
             .disabled(capture.pending)
             Divider().frame(height: 15).padding(.horizontal, 2)
@@ -149,8 +180,11 @@ struct DeveloperToolbar: View {
         _ symbol: String, _ title: String, selected: Bool = false, needsPage: Bool = true,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
+        Button {
+            if store.selectedTab?.id != tabID { store.selectTab(tabID) }
+            action()
+        } label: {
+            Image(avenSymbol: symbol)
                 .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
         }
         .buttonStyle(AvenButtonStyle(layout: .icon(28)))
@@ -163,6 +197,7 @@ struct DeveloperToolbar: View {
 
 struct RegionCaptureMenu: View {
     let page: AVPage
+    let tabID: UUID
     let store: AvenStore
     @ObservedObject var capture: DeveloperCapture
 
@@ -173,11 +208,13 @@ struct RegionCaptureMenu: View {
             Color.clear
                 .allowsHitTesting(false)
                 .frame(width: max(1, region.width), height: max(1, region.height))
-                .avenPopover(item: capture.resultBinding(region: true), edge: .trailing) { result in
-                    ScreenshotMenu(result: result, store: store, screen: page.nativeView.window?.screen, retake: {
-                        capture.result = nil
-                        store.selectingScreenshotRegion = true
-                    }, dismiss: capture.cancel)
+                .avenPopover(item: capture.resultBinding(region: true, tab: tabID), edge: .trailing) { result in
+                    ScreenshotMenu(
+                        result: result, store: store, screen: page.nativeView.window?.screen,
+                        retake: {
+                            capture.result = nil
+                            store.selectingScreenshotRegion = true
+                        }, dismiss: capture.cancel)
                 }
                 .position(x: region.midX, y: region.midY)
         }
@@ -305,7 +342,7 @@ struct RegionCaptureOverlay: View {
                 Text("Drag a rectangle or click an element")
                     .font(.system(size: 11, weight: .semibold))
                     .allowsHitTesting(false)
-                Button(action: cancel) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                Button(action: cancel) { Image(avenSymbol: "xmark", size: 9, weight: .bold) }
                     .buttonStyle(AvenButtonStyle(layout: .icon(22)))
                     .accessibilityLabel("Cancel Capture")
                     .help("Cancel Capture (Esc)")
@@ -415,7 +452,7 @@ private struct ScreenshotMenu: View {
                 .accessibilityLabel("Screenshot Preview")
             if !region {
                 HStack(spacing: 7) {
-                    Image(systemName: "paintpalette").foregroundStyle(.secondary)
+                    Image(avenSymbol: "paintpalette").foregroundStyle(.secondary)
                     ScreenshotHueSlider(hue: $hue)
                         .onChange(of: hue) {
                             usesWallpaper = false; wallpaper = nil; error = nil
@@ -428,7 +465,7 @@ private struct ScreenshotMenu: View {
                         if usesWallpaper && wallpaper == nil {
                             ProgressView().controlSize(.small)
                         } else {
-                            Image(systemName: wallpaper == nil ? "photo" : "photo.fill")
+                            Image(avenSymbol: wallpaper == nil ? "photo" : "photo.fill")
                         }
                     }
                     .buttonStyle(AvenButtonStyle(layout: .icon(28)))

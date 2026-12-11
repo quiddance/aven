@@ -1,6 +1,7 @@
 target_os = "linux"
 target_cpu = "arm64"
 is_debug = false
+dcheck_always_on = false
 is_component_build = true
 is_chrome_branded = false
 enable_widevine = false
@@ -10,7 +11,8 @@ blink_symbol_level = 0
 v8_symbol_level = 0
 use_remoteexec = false
 chrome_pgo_phase = 0
-use_ozone = true
+
+# Chromium defaults Ozone on for Linux targets and off for Mac host tools.
 ozone_auto_platforms = false
 ozone_platform_wayland = true
 ozone_platform_x11 = true

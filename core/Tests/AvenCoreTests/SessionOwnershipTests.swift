@@ -83,6 +83,61 @@ final class SessionOwnershipTests: XCTestCase {
         XCTAssertEqual(try read(), afterClose)
     }
 
+    func testSavedWindowMetadataUsesFutureSelectionBeforeOneAtomicPublication() throws {
+        var workspace = Workspace()
+        let home = workspace.selectedSpaceID
+        let profile = try XCTUnwrap(workspace.profiles.first?.id)
+        let work = try XCTUnwrap(workspace.addSpace(name: "Work", profileID: profile, isPrivate: false))
+        let homeTab = workspace.appendNavigationTab(URL(string: "https://home.test/")!, profileID: nil, inSpace: 0)
+        let workTab = workspace.appendNavigationTab(URL(string: "https://work.test/")!, profileID: nil, inSpace: 1)
+        XCTAssertTrue(workspace.selectTab(homeTab, visitedAt: Date()))
+        let placement = WindowPlacement(x: 30, y: 40, width: 900, height: 700)
+        let blank = RegularWindowState(id: UUID(), placement: nil, workspace: workspace, keepSelection: false)
+        let sibling = RegularWindowState(id: UUID(), placement: placement, workspace: workspace)
+        let unopened = RegularWindowState(id: UUID(), placement: nil, workspace: workspace)
+        workspace.regularWindowStates = [sibling, blank, unopened]
+        let session = BrowserSession<UUID>(workspace: workspace)
+        let primary = session.primaryWindowID
+        let child = session.openWindow(restoring: blank)
+        let other = session.openWindow(restoring: sibling)
+        let beforePrimary = try XCTUnwrap(session.snapshot(in: primary))
+        let beforeChild = try XCTUnwrap(session.snapshot(in: child))
+        let beforeOther = try XCTUnwrap(session.snapshot(in: other))
+        var candidate = beforeChild
+        XCTAssertTrue(candidate.selectTab(workTab, visitedAt: Date()))
+        let live = [blank.id: child, sibling.id: other]
+        var publications = 0
+        for id in [primary, child, other] { session.observeWorkspace(in: id) { _ in publications += 1 } }
+        var attempts = 0
+        let persist: (Workspace) throws -> Void = { saved in
+            attempts += 1
+            XCTAssertEqual(publications, 0)
+            XCTAssertEqual(session.snapshot(in: primary), beforePrimary)
+            XCTAssertEqual(session.snapshot(in: child), beforeChild)
+            XCTAssertEqual(session.snapshot(in: other), beforeOther)
+            XCTAssertEqual(saved.selectedSpaceID, home)
+            XCTAssertEqual(saved.spaces[0].selectedTabID, homeTab)
+            XCTAssertEqual(saved.regularWindowStates?.map(\.id), [sibling.id, blank.id, unopened.id])
+            XCTAssertEqual(saved.regularWindowStates?[0], sibling)
+            XCTAssertEqual(saved.regularWindowStates?[2], unopened)
+            let future = try XCTUnwrap(saved.regularWindowStates?[1]).applying(to: saved)
+            XCTAssertEqual(future.selectedSpaceID, work)
+            XCTAssertEqual(future.spaces[1].selectedTabID, workTab)
+            if attempts == 1 { throw CocoaError(.fileWriteNoPermission) }
+        }
+        XCTAssertThrowsError(
+            try session.updateWorkspace(candidate, in: child, refreshingSavedWindows: live, persist: persist))
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(publications, 0)
+        XCTAssertEqual(session.snapshot(in: child), beforeChild)
+        XCTAssertTrue(
+            try session.updateWorkspace(candidate, in: child, refreshingSavedWindows: live, persist: persist))
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(publications, 3)
+        XCTAssertEqual(session.snapshot(in: child)?.selectedSpaceID, work)
+        XCTAssertEqual(session.snapshot(in: child)?.spaces[1].selectedTabID, workTab)
+    }
+
     func testWindowSelectionUsesTheSharedCommandPathAndKeepsIndependentFocus() throws {
         var workspace = Workspace()
         let first = AvenTab(url: URL(string: "https://example.test/first")!)

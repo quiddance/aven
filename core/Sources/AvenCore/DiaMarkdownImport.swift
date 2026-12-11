@@ -1,0 +1,88 @@
+import Foundation
+
+/// Reads Dia's user-facing Markdown export, without consulting its private application state.
+package struct DiaMarkdownImport: Sendable {
+    package var layout: BrowserOrganizationImport
+
+    package init(data: Data) throws {
+        guard data.count <= 16 * 1024 * 1024 else { throw WorkspaceMigrationError.oversizedFile }
+        guard let text = String(data: data, encoding: .utf8), !text.contains("\0") else {
+            throw WorkspaceMigrationError.invalidBookmarks
+        }
+        var spaces = [BrowserOrganizationImport.Space]()
+        var section: String?
+        var path = [String]()
+        var folderID: UUID?
+        var skipGroup = false
+        var skipped = 0
+        var items = 0
+        for raw in text.drop(while: { $0 == "\u{FEFF}" }).split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            if line.hasPrefix("#") {
+                let level = line.prefix(while: { $0 == "#" }).count
+                guard level <= 6, line.dropFirst(level).first == " " else {
+                    throw WorkspaceMigrationError.invalidBookmarks
+                }
+                let name = String(line.dropFirst(level + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty, name.utf8.count <= 4096 else { throw WorkspaceMigrationError.invalidBookmarks }
+                if level == 1 {
+                    guard spaces.count < 256 else { throw WorkspaceMigrationError.oversizedFile }
+                    spaces.append(
+                        .init(
+                            space: AvenSpace(name: String(name.prefix(256)), profileID: UUID()),
+                            profile: "Unassigned Dia \(spaces.count + 1)"))
+                    section = nil; path = []; folderID = nil; skipGroup = false
+                } else {
+                    guard !spaces.isEmpty else { throw WorkspaceMigrationError.invalidBookmarks }
+                    if level == 2 {
+                        guard ["Favorites", "Tabs"].contains(name) else {
+                            throw WorkspaceMigrationError.invalidBookmarks
+                        }
+                        section = name; path = []; folderID = nil; skipGroup = false
+                    } else {
+                        guard section == "Tabs", level - 3 <= path.count else {
+                            throw WorkspaceMigrationError.invalidBookmarks
+                        }
+                        path = Array(path.prefix(level - 3)) + [name]
+                        skipGroup = path.contains {
+                            ["pull requests", "github pull requests"].contains($0.lowercased())
+                        }
+                        items += 1
+                        if skipGroup {
+                            skipped += 1; folderID = nil
+                        } else {
+                            let title = path.joined(separator: " › ")
+                            guard title.utf8.count <= 4096 else { throw WorkspaceMigrationError.oversizedFile }
+                            var folder = AvenFolder(name: title)
+                            folder.collapsed = true
+                            spaces[spaces.count - 1].space.folders.append(folder)
+                            folderID = folder.id
+                        }
+                    }
+                }
+            } else if line.hasPrefix("- ") {
+                guard !spaces.isEmpty, let section else { throw WorkspaceMigrationError.invalidBookmarks }
+                items += 1
+                guard items <= 20_000 else { throw WorkspaceMigrationError.oversizedFile }
+                guard !skipGroup, let url = ArcSidebarImport.webURL(String(line.dropFirst(2))) else {
+                    skipped += 1; continue
+                }
+                let index = spaces.count - 1
+                var tab = AvenTab(
+                    url: url, title: url.host ?? url.absoluteString,
+                    pinned: section == "Favorites" || folderID != nil)
+                tab.essential =
+                    section == "Favorites"
+                    && spaces[index].space.tabs.filter(\.isEssential).count < AvenSpace.essentialsLimit
+                tab.folderID = folderID
+                spaces[index].space.tabs.append(tab)
+            } else {
+                throw WorkspaceMigrationError.invalidBookmarks
+            }
+            guard items <= 20_000 else { throw WorkspaceMigrationError.oversizedFile }
+        }
+        guard !spaces.isEmpty else { throw WorkspaceMigrationError.invalidBookmarks }
+        layout = .init(spaces: spaces, skipped: skipped)
+    }
+}

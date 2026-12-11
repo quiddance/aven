@@ -96,4 +96,28 @@ final class SplitGeometryTests: XCTestCase {
             x: bounds.minX + bounds.width * (CGFloat(index % 3) + 0.5) / 3,
             y: bounds.minY + bounds.height * (CGFloat(index / 3) + 0.5) / 3)
     }
+
+    func testDropPreviewKeepsSizingForReorderAndResetsItForANewTopology() throws {
+        let ids = [UUID(), UUID(), UUID()]
+        let sizing = SplitSizing(primary: 0.2, secondary: 0.7)
+        let reorder = try XCTUnwrap(
+            SplitGeometry.preview(
+                moving: ids[0], at: sector(4), in: bounds,
+                ids: ids, layout: .columns, sizing: sizing))
+        XCTAssertEqual(reorder.sizing, sizing)
+        XCTAssertEqual(reorder.frame, SplitLayout.columns.frames(in: bounds, sizing: sizing)[1])
+        let moved = try XCTUnwrap(
+            SplitGeometry.preview(
+                moving: ids[0], at: sector(1), in: bounds,
+                ids: ids, layout: .columns, sizing: sizing))
+        XCTAssertEqual(moved.layout, .topRow)
+        XCTAssertNil(moved.sizing)
+        XCTAssertEqual(moved.frame, SplitLayout.topRow.frames(in: bounds)[0])
+        let added = try XCTUnwrap(
+            SplitGeometry.preview(
+                moving: UUID(), at: sector(8), in: bounds,
+                ids: ids, layout: .columns, sizing: sizing))
+        XCTAssertEqual(added.layout, .grid)
+        XCTAssertNil(added.sizing)
+    }
 }

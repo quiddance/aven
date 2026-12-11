@@ -78,12 +78,14 @@ public struct AvenSplit: Codable, Equatable, Identifiable, Sendable {
     public var tabIDs: [UUID]
     public var layout: SplitLayout
     public var anchor: UUID
+    public var sizing: SplitSizing?
 
-    public init(id: UUID = UUID(), tabIDs: [UUID], layout: SplitLayout, anchor: UUID) {
+    public init(id: UUID = UUID(), tabIDs: [UUID], layout: SplitLayout, anchor: UUID, sizing: SplitSizing? = nil) {
         self.id = id
         self.tabIDs = tabIDs
         self.layout = layout
         self.anchor = anchor
+        self.sizing = sizing
     }
 }
 
@@ -115,7 +117,9 @@ extension AvenSpace {
         for id in ids { _ = removeSplitTab(id) }
         let fallback = anchor.flatMap { ids.contains($0) ? $0 : nil } ?? first
         let position = existing.flatMap { ids.contains($0.anchor) ? $0.anchor : nil } ?? fallback
-        splits.append(AvenSplit(id: existing?.id ?? UUID(), tabIDs: ids, layout: layout, anchor: position))
+        let sizing = existing.flatMap { $0.layout == layout && Set($0.tabIDs) == Set(ids) ? $0.sizing : nil }
+        splits.append(
+            AvenSplit(id: existing?.id ?? UUID(), tabIDs: ids, layout: layout, anchor: position, sizing: sizing))
     }
 
     package mutating func removeSplitTab(_ id: UUID) -> UUID? {
@@ -124,6 +128,7 @@ extension AvenSpace {
         if remaining.count >= 2 {
             splits[index].tabIDs = remaining
             splits[index].layout = .automatic(tileCount: remaining.count)
+            splits[index].sizing = nil
             if splits[index].anchor == id { splits[index].anchor = remaining[0] }
         } else {
             splits.remove(at: index)

@@ -1,0 +1,113 @@
+#ifndef AVEN_DESKTOP_SITE_STYLE_CORE_BRIDGE_H_
+#define AVEN_DESKTOP_SITE_STYLE_CORE_BRIDGE_H_
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// All visitors copy borrowed UTF-8 strings synchronously. Ordinary service,
+// draft and policy operations belong to the workspace UI sequence. Open only
+// with a null workspace and update_prepare use independent immutable data on a
+// worker. Only a surviving UI owner attaches the parsed service to its weak
+// workspace before any read/write/policy operation. All handles retire on UI.
+typedef void* AvenCoreSiteStylesHandle;
+typedef void* AvenCoreSiteStyleDraftHandle;
+typedef void* AvenCoreSiteStyleRequestHandle;
+typedef void* AvenCorePreparedStylesHandle;
+AvenCoreSiteStylesHandle aven_core_site_styles_open(void* workspace,
+                                                    const uint8_t* styles,
+                                                    size_t style_count,
+                                                    const uint8_t* cleanup,
+                                                    size_t cleanup_count,
+                                                    const uint8_t* cache,
+                                                    size_t cache_count);
+int32_t aven_core_site_styles_attach(AvenCoreSiteStylesHandle, void* workspace);
+void aven_core_site_styles_close(AvenCoreSiteStylesHandle);
+typedef void (*AvenCoreSiteStyleStateVisitor)(void*,
+                                              int32_t transparent,
+                                              int32_t automatic,
+                                              int32_t updating,
+                                              double checked_at,
+                                              int64_t site_count,
+                                              const char* error);
+typedef void (*AvenCoreSiteStyleRowVisitor)(void*,
+                                            const char* host,
+                                            int32_t custom,
+                                            int32_t enabled);
+int32_t aven_core_site_styles_visit(AvenCoreSiteStylesHandle,
+                                    const char* query,
+                                    void*,
+                                    AvenCoreSiteStyleStateVisitor,
+                                    AvenCoreSiteStyleRowVisitor);
+typedef void (*AvenCoreSiteStyleCSSVisitor)(void*,
+                                            const char* css,
+                                            int32_t transparent);
+// One effective main-document style; private/internal/unsupported pages clear
+// CSS and native transparency. No page state, navigation or preference changes.
+int32_t aven_core_site_styles_resolve(AvenCoreSiteStylesHandle,
+                                      const char* address,
+                                      int32_t is_private,
+                                      void*,
+                                      AvenCoreSiteStyleCSSVisitor);
+AvenCoreSiteStyleDraftHandle aven_core_site_style_draft_open(
+    AvenCoreSiteStylesHandle,
+    const char* host);
+void aven_core_site_style_draft_close(AvenCoreSiteStyleDraftHandle);
+int32_t aven_core_site_style_draft_edit(AvenCoreSiteStyleDraftHandle,
+                                        const char* host,
+                                        int32_t enabled,
+                                        const char* css);
+typedef void (*AvenCoreSiteStyleDraftVisitor)(void*,
+                                              const char* host,
+                                              int32_t enabled,
+                                              const char* css,
+                                              int32_t exact_override,
+                                              int32_t valid);
+int32_t aven_core_site_style_draft_visit(AvenCoreSiteStyleDraftHandle,
+                                         void*,
+                                         AvenCoreSiteStyleDraftVisitor);
+// Save/reset use the existing atomic workspace mutation and preference effects.
+// Failure preserves the draft and current saved rules. Release error with the
+// existing aven_core_dispose_string function. Reset removes only the exact
+// host.
+int32_t aven_core_site_style_draft_save(AvenCoreSiteStyleDraftHandle,
+                                        int32_t reset,
+                                        char** error);
+typedef void (*AvenCoreSiteStyleRequestVisitor)(void*,
+                                                const char* url,
+                                                const char* etag);
+AvenCoreSiteStyleRequestHandle aven_core_site_styles_update_begin(
+    AvenCoreSiteStylesHandle,
+    int32_t force,
+    void*,
+    AvenCoreSiteStyleRequestVisitor);
+void aven_core_site_styles_update_cancel(AvenCoreSiteStylesHandle,
+                                         AvenCoreSiteStyleRequestHandle,
+                                         int32_t failed);
+// Close only releases ownership; cancel/commit explicitly finish UI policy.
+void aven_core_site_styles_update_close(AvenCoreSiteStyleRequestHandle);
+AvenCorePreparedStylesHandle aven_core_site_styles_update_prepare(
+    AvenCoreSiteStyleRequestHandle,
+    const char* final_url,
+    int32_t status,
+    const uint8_t* bytes,
+    size_t count,
+    const char* etag);
+// Cache replacement and publication are one UI-sequence commit, matching the
+// existing Mac policy. Invalid, cancelled or stale requests never write.
+int32_t aven_core_site_styles_update_commit(AvenCoreSiteStylesHandle,
+                                            AvenCoreSiteStyleRequestHandle,
+                                            AvenCorePreparedStylesHandle,
+                                            const char* captured_cache_path);
+void aven_core_site_styles_prepared_close(AvenCorePreparedStylesHandle);
+int32_t aven_core_site_styles_redirect_allowed(const char* from,
+                                               const char* to);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

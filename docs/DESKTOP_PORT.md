@@ -546,3 +546,21 @@ All three independent reviewers scored full Windows and Linux parity below 9.5. 
 - The private Mac-host Windows cross build of `2996e157` reached **11,063/64,977** steps at **14:56:28 UTC**. The separate Windows VM build used an older overlay and last reported **13,679/46,325** at **13:33:54 UTC**, with `chrome.exe` absent. The Mac-host samples are in `.local/aven-windows-cross/20261115/chrome-build-2996e157/monitor.jsonl`.
 
 The frozen Windows CEF live pin return applied the Workspace change before attempting navigation, and its unload prompt omitted the primary origin. Post-cutoff reproductions and fixes fall outside these scores. Verify the linked pinned Windows browser with real renderer input, IME, screen-reader traversal, and orderly teardown. The platform matrix still needs Windows 10 1809 and Windows x64, Linux x86-64 and other compositors, and signed installation and updates. Complete multiwindow restoration, the full Library, Settings, browser trust and permissions, and the remaining feature scenarios. Verify material, contrast, transparency, scale, and motion across the supported platforms. [Windows CEF host](../platforms/windows/prototype/window.cc) · [Full feature scenarios](FEATURE_PARITY.md)
+
+### Windows-only reassessment, 18 November 2026
+
+Three independent reviewers reassessed full Windows parity with Aven's macOS client. All three remained below 9.5. Linux remained queued and was excluded from these scores. The full goal still covers both platforms and requires at least 9.5 from every reviewer. This Windows-only checkpoint leaves the full port unaccepted.
+
+| Reviewer | Reported score | Weighted result | Final completed, UTC |
+| --- | ---: | ---: | --- |
+| A | 6.4/10 | 6.42 | 18 November 2026, 11:48:09 |
+| B | 7.1/10 | 7.055 | 18 November 2026, 11:54:50 |
+| C | 7.8/10 | 7.795 | 18 November 2026, 12:00:47 |
+
+The original final messages identified navigation-save recovery, rejected background links and popup adoption, incomplete pinned organization and Settings/Library routes, constrained multiwindow behavior, and remaining browser services, accessibility and platform verification as principal blockers. These findings describe the implementation and evidence each reviewer inspected. Subsequent fixes require reassessment before these scores change. [Parity scenarios](FEATURE_PARITY.md) · [Recorded Windows behavior](UI_BEHAVIOR.md#first-linux-and-windows-clients)
+
+The original reviewer identities below were verified on 19 November 2026. Completion times identify the final messages and do not establish a shared source or evidence cutoff.
+
+- Reviewer A was `/root/council16_full_review_a`, thread `01a1ee70-0679-7150-9c7e-58683c42b00f`, turn `01a1ee70-068a-70b2-a274-8495da5f0152`.
+- Reviewer B was `/root/council16_full_review_b`, thread `01a1ee7b-18e2-7d52-9cf4-7b627c19c6cc`, turn `01a1ee7b-18f9-7df1-bc7d-2fd5c3f5058e`.
+- Reviewer C was `/root/council16_full_review_c`, thread `01a1ee81-0724-7f21-9846-9f729d76a045`, turn `01a1ee81-073a-7fe1-b660-dff989688e57`.

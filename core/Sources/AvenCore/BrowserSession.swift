@@ -23,6 +23,13 @@ public final class BrowserSession<PageID: Equatable> {
     private var auxiliary: [UUID: AuxiliarySessions<PageID>] = [:]
     private var unloads = TabUnloadRequests()
     private var transfers: [UUID: PendingTransfer] = [:]
+    private struct TabOpener {
+        let tab: UUID
+        let window: UUID
+        let space: UUID
+        let profile: UUID
+    }
+    private var tabOpeners: [UUID: TabOpener] = [:]
 
     public init(workspace: Workspace, isPrivate: Bool = false) {
         self.workspace = workspace
@@ -32,7 +39,12 @@ public final class BrowserSession<PageID: Equatable> {
 
     public func openWindow(restoring state: RegularWindowState? = nil) -> UUID {
         let snapshot = state?.applying(to: workspace) ?? workspace
-        return openWindow(selection: snapshot, keepSelection: state != nil)
+        let id = openWindow(selection: snapshot, keepSelection: state != nil)
+        if let state, let incoming = selections[id] {
+            selections[id] = RegularWindowSelection(spaceID: state.spaceID, tabs: state.selections)
+                .updating(from: workspace, to: snapshot, incoming: incoming)
+        }
+        return id
     }
 
     package func openWindow(selection: Workspace, keepSelection: Bool = true) -> UUID {
@@ -62,6 +74,7 @@ public final class BrowserSession<PageID: Equatable> {
         observers.removeValue(forKey: window)
         selections.removeValue(forKey: window)
         auxiliary.removeValue(forKey: window)?.shutdown()
+        tabOpeners = tabOpeners.filter { $0.value.window != window }
         for id in transfers.values.filter({ $0.window == window }).map({ $0.command.tabID }) {
             invalidatePage(forTab: id)
         }
@@ -69,16 +82,56 @@ public final class BrowserSession<PageID: Equatable> {
 
     package func updateWorkspace(_ snapshot: Workspace, in window: UUID) {
         guard selections[window] != nil else { return }
-        workspace = snapshot
-        selections[window] = RegularWindowSelection(workspace: snapshot)
+        var saved = snapshot
+        saved.regularWindowStates = snapshot.regularWindowStates?.map { $0.updating(from: workspace, to: snapshot) }
+        var next = Dictionary(
+            uniqueKeysWithValues: selections.map { id, selection in
+                (id, selection.updating(from: workspace, to: saved, restorePrimaryDefault: id == primaryWindowID))
+            })
+        next[window] = selections[window]?.updating(
+            from: workspace, to: saved, incoming: RegularWindowSelection(workspace: saved),
+            restorePrimaryDefault: window == primaryWindowID)
+        workspace = saved
+        selections = next
         publish()
     }
 
     package func updateWorkspace(
         _ snapshot: Workspace, in window: UUID, deselectOutside tab: UUID? = nil,
-        replacingOutside replacement: (previous: UUID, next: UUID)? = nil, persist: (Workspace) throws -> Void
+        replacingOutside replacement: (previous: UUID, next: UUID)? = nil,
+        replacingOutsideTabs replacements: [(previous: UUID, next: UUID)] = [],
+        refreshingSavedWindows: [UUID: UUID] = [:], persist: (Workspace) throws -> Void
     ) throws -> Bool {
         guard selections[window] != nil else { return false }
+        if !replacements.isEmpty {
+            // A Space profile change rekeys every inherited tab in one save.
+            guard replacement == nil, tab == nil,
+                Set(replacements.map(\.previous)).count == replacements.count,
+                Set(replacements.map(\.next)).count == replacements.count
+            else { return false }
+            let expected = workspace.spaces.flatMap { source -> [UUID] in
+                guard let target = snapshot.spaces.first(where: { $0.id == source.id }),
+                    target.profileID != source.profileID || (source.protection == nil && target.protection != nil)
+                else { return [] }
+                if source.protection == nil && target.protection != nil { return source.tabs.map(\.id) }
+                return source.tabs.filter { $0.profileID == nil }.map(\.id)
+            }
+            guard Set(expected) == Set(replacements.map(\.previous)) else { return false }
+            for pair in replacements {
+                guard pair.previous != pair.next,
+                    let source = workspace.tabLocation(pair.previous),
+                    let target = snapshot.tabLocation(pair.next),
+                    workspace.tabLocation(pair.next) == nil, snapshot.tabLocation(pair.previous) == nil,
+                    workspace.spaces[source.space].id == snapshot.spaces[target.space].id
+                else { return false }
+                var original = workspace.spaces[source.space].tabs[source.tab]
+                original.id = pair.next
+                if workspace.spaces[source.space].protection == nil, snapshot.spaces[target.space].protection != nil {
+                    original.profileID = nil
+                }
+                guard original == snapshot.spaces[target.space].tabs[target.tab] else { return false }
+            }
+        }
         var next = selections
         if let tab {
             for id in selections.keys where id != window { next[id]?.replace(tab, with: nil) }
@@ -88,11 +141,39 @@ public final class BrowserSession<PageID: Equatable> {
                 next[id]?.replace(replacement.previous, with: replacement.next)
             }
         }
+        for pair in replacements {
+            for id in selections.keys where id != window {
+                next[id]?.replace(pair.previous, with: pair.next)
+            }
+        }
+        let sourceSelection = next[window]
+        next = Dictionary(
+            uniqueKeysWithValues: next.map { id, selection in
+                (id, selection.updating(from: workspace, to: snapshot, restorePrimaryDefault: id == primaryWindowID))
+            })
         guard let primary = next[primaryWindowID] else { return false }
-        let saved = window == primaryWindowID ? snapshot : primary.applying(to: snapshot)
+        var saved = window == primaryWindowID ? snapshot : primary.applying(to: snapshot)
+        next[window] = sourceSelection?.updating(
+            from: workspace, to: snapshot, incoming: RegularWindowSelection(workspace: snapshot),
+            restorePrimaryDefault: window == primaryWindowID)
+        if !replacements.isEmpty {
+            saved.regularWindowStates = saved.regularWindowStates?.map { record in
+                replacements.reduce(record) { $0.replacingSelection($1.previous, with: $1.next) }
+            }
+        }
+        saved.regularWindowStates = saved.regularWindowStates?.map { $0.updating(from: workspace, to: saved) }
+        if !refreshingSavedWindows.isEmpty {
+            let refreshed = saved.regularWindowStates?.map { record in
+                guard let live = refreshingSavedWindows[record.id], let selection = next[live] else { return record }
+                let refreshed = selection.updating(
+                    from: workspace, to: saved,
+                    incoming: RegularWindowSelection(workspace: selection.applying(to: saved)))
+                return RegularWindowState(id: record.id, placement: record.placement, selection: refreshed)
+            }
+            saved.regularWindowStates = refreshed
+        }
         try persist(saved)
         workspace = saved
-        next[window] = RegularWindowSelection(workspace: snapshot)
         selections = next
         publish()
         return true
@@ -107,6 +188,14 @@ public final class BrowserSession<PageID: Equatable> {
 
     public func transfer(_ command: TabTransfer, in window: UUID, page: PageID?) -> Transfer {
         transfer(command, in: window, page: page, approvedSource: nil)
+    }
+
+    package func transferTabs(_ plan: TabBatchTransfer.Plan, in window: UUID) {
+        for tab in plan.moved { invalidatePage(forTab: tab) }
+        for (previous, next) in plan.replacements {
+            for id in selections.keys where id != window { selections[id]?.replace(previous, with: next) }
+        }
+        updateWorkspace(plan.workspace, in: window)
     }
 
     public func command(
@@ -132,6 +221,26 @@ public final class BrowserSession<PageID: Equatable> {
         guard var snapshot = snapshot(in: window), snapshot.spaceIndex(space) != nil else { return }
         snapshot.selectedSpaceID = space
         updateWorkspace(snapshot, in: window)
+    }
+
+    package func recordOpener(forTab tab: UUID, opener: UUID, in window: UUID) {
+        guard tab != opener, selections[window] != nil, let position = workspace.tabLocation(tab),
+            let profile = workspace.profile(forTab: tab)
+        else { return }
+        tabOpeners[tab] = TabOpener(
+            tab: opener, window: window, space: workspace.spaces[position.space].id, profile: profile)
+        if self.opener(forTab: tab, in: window) == nil { tabOpeners.removeValue(forKey: tab) }
+    }
+
+    package func opener(forTab tab: UUID, in window: UUID) -> UUID? {
+        guard let origin = tabOpeners[tab], origin.window == window, selections[window] != nil,
+            let child = workspace.tabLocation(tab), let parent = workspace.tabLocation(origin.tab),
+            child.space == parent.space, workspace.spaces[child.space].id == origin.space,
+            !workspace.spaces[child.space].tabs[child.tab].pinned,
+            workspace.profile(forTab: tab) == origin.profile,
+            workspace.profile(forTab: origin.tab) == origin.profile
+        else { return nil }
+        return origin.tab
     }
 
     package func transfer(_ command: TabTransfer, in window: UUID, page: PageID?, approvedSource: UUID?) -> Transfer {
@@ -172,6 +281,7 @@ public final class BrowserSession<PageID: Equatable> {
     public func invalidatePage(forTab tab: UUID) {
         transfers.removeValue(forKey: tab)
         unloads.cancel(for: tab)
+        tabOpeners = tabOpeners.filter { $0.key != tab && $0.value.tab != tab }
     }
 
     package var tabsAwaitingUnload: [UUID] { Array(unloads.pendingTabs) }
@@ -188,10 +298,12 @@ public final class BrowserSession<PageID: Equatable> {
         observers.removeAll()
         selections.removeAll()
         transfers.removeAll()
+        tabOpeners.removeAll()
         unloads.cancelAll()
     }
 
     private func publish() {
+        tabOpeners = tabOpeners.filter { opener(forTab: $0.key, in: $0.value.window) != nil }
         for window in Array(observers.keys) {
             if let snapshot = snapshot(in: window) { observers[window]?(snapshot) }
         }

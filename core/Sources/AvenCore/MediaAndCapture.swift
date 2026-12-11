@@ -141,15 +141,15 @@ package enum TabMediaCommand {
 }
 
 package struct TabMediaPresentation {
-    package let audio: Bool
+    package let available: Bool
     package let muted: Bool
     package let playing: Bool
     private let previous: Bool
     private let next: Bool
     private let toggle: Bool
 
-    package init(audio: Bool, muted: Bool, playing: Bool, previous: Bool, next: Bool, toggle: Bool) {
-        self.audio = audio
+    package init(available: Bool, muted: Bool, playing: Bool, previous: Bool, next: Bool, toggle: Bool) {
+        self.available = available
         self.muted = muted
         self.playing = playing
         self.previous = previous
@@ -158,7 +158,7 @@ package struct TabMediaPresentation {
     }
 
     package func allows(_ command: TabMediaCommand) -> Bool {
-        guard audio else { return false }
+        guard available else { return false }
         switch command {
         case .previous: return previous
         case .togglePlayback: return toggle

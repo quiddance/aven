@@ -90,7 +90,7 @@ struct PageActions: View {
                 if let favicon = store.selectedPage?.favicon {
                     Image(nsImage: favicon).resizable().scaledToFit()
                 } else {
-                    Image(systemName: "globe").foregroundStyle(.secondary)
+                    Image(avenSymbol: "globe").foregroundStyle(.secondary)
                 }
             }.frame(width: 20, height: 20).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -118,7 +118,7 @@ struct PageActions: View {
 
     private func quickLabel(_ title: String, symbol: String) -> some View {
         VStack(spacing: 5) {
-            Image(systemName: symbol).font(.system(size: 15)).frame(height: 20)
+            Image(avenSymbol: symbol, size: 15).frame(height: 20)
             Text(title).font(.system(size: 10, weight: .medium)).lineLimit(1)
         }.frame(maxWidth: .infinity).padding(.vertical, 7).contentShape(Rectangle())
     }
@@ -134,14 +134,14 @@ struct PageActions: View {
 
     private var zoom: some View {
         HStack {
-            Label("Zoom", systemImage: "textformat.size")
+            Label("Zoom", avenSymbol: "textformat.size")
                 .labelStyle(.titleAndIcon)
             Spacer()
             HStack(spacing: 0) {
                 Button {
                     store.performCommand(.zoomOut)
                 } label: {
-                    Image(systemName: "minus")
+                    Image(avenSymbol: "minus")
                 }
                 .buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Zoom Out").accessibilityLabel("Zoom Out")
                 Button("\(presentation.zoomPercent)%") {
@@ -152,7 +152,7 @@ struct PageActions: View {
                 Button {
                     store.performCommand(.zoomIn)
                 } label: {
-                    Image(systemName: "plus")
+                    Image(avenSymbol: "plus")
                 }
                 .buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Zoom In").accessibilityLabel("Zoom In")
             }.background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
@@ -170,7 +170,7 @@ struct PageActions: View {
 
     private func protection(for host: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Content blocking", systemImage: "shield.lefthalf.filled")
+            Label("Content blocking", avenSymbol: "shield.lefthalf.filled")
                 .font(.system(size: 12, weight: .semibold))
             HStack(spacing: 12) {
                 blockingCount(store.selectedPage?.blockedAds ?? 0, label: "Ads blocked")
@@ -185,7 +185,7 @@ struct PageActions: View {
                 Button {
                     store.selectedPage?.reload(); dismiss()
                 } label: {
-                    Label("Reload", systemImage: "arrow.clockwise")
+                    Label("Reload", avenSymbol: "arrow.clockwise")
                         .font(.system(size: 11, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 5)
                 }
                 .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
@@ -213,17 +213,21 @@ struct PageActions: View {
             }.disabled(!presentation.canRead)
             row(presentation.pictureInPictureTitle, symbol: "pip.enter") {
                 store.selectedPage?.perform(.pictureInPicture); dismiss()
-            }.disabled(!presentation.hasPage)
+            }.disabled(!presentation.hasPage || (presentation.meeting && store.selectedPage?.canFloatMeeting != true))
+                .help(
+                    presentation.meeting && store.selectedPage?.canFloatMeeting != true
+                        ? "Use the meeting’s own Picture in Picture control, if available."
+                        : presentation.pictureInPictureTitle)
             if transparencyHost != nil {
                 Button {
                     showingTransparency = true
                 } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: "circle.lefthalf.filled").font(.system(size: 14))
+                        Image(avenSymbol: "circle.lefthalf.filled", size: 14)
                             .foregroundStyle(.secondary).frame(width: 20)
                         Text("Transparency and cleanup")
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                        Image(avenSymbol: "chevron.right", size: 10, weight: .semibold)
                             .foregroundStyle(.tertiary)
                     }.padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
                 }
@@ -236,7 +240,7 @@ struct PageActions: View {
     private func row(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(.secondary).frame(width: 20)
+                Image(avenSymbol: symbol, size: 14).foregroundStyle(.secondary).frame(width: 20)
                 Text(title)
                 Spacer(minLength: 0)
             }.padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
@@ -263,7 +267,7 @@ struct PageActions: View {
 
     private var connectionLabel: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: securitySymbol).font(.system(size: 13)).foregroundStyle(securityColor)
+            Image(avenSymbol: securitySymbol, size: 13).foregroundStyle(securityColor)
                 .frame(width: 20).padding(.top, 2).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(securityTitle).font(.system(size: 11, weight: .medium))
@@ -279,9 +283,9 @@ struct PageActions: View {
         }.padding(.horizontal, 6).padding(.vertical, 6).contentShape(Rectangle())
     }
 
-    private func open(_ address: String) { dismiss(); store.commandBarEditsCurrentTab = false; store.navigate(address) }
-
     private func siteSettings() {
-        if let address = presentation.siteSettingsAddress { open(address) }
+        guard let tab = store.selectedTab?.id else { return }
+        dismiss()
+        store.openSiteSettings(forTab: tab)
     }
 }

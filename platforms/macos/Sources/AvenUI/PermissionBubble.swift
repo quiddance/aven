@@ -18,7 +18,7 @@ struct PermissionSiteButton: View {
         Button {
             if let id { prompt.open(id) } else { openActions?() }
         } label: {
-            Image(systemName: "slider.horizontal.3")
+            Image(avenSymbol: "slider.horizontal.3")
                 .foregroundStyle(request == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
         }
         .buttonStyle(AvenButtonStyle(layout: .icon(28)))

@@ -85,7 +85,7 @@ struct SiteTransparencySettings: View {
                 if let custom = store.preferences.customTransparencyRule(for: host) {
                     Text(custom.enabled ? "Custom" : "Off").foregroundStyle(.secondary)
                 }
-                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                Image(avenSymbol: "chevron.right").foregroundStyle(.tertiary)
             }.padding(.horizontal, 10).padding(.vertical, 9)
         }.buttonStyle(AvenButtonStyle(layout: .row)).accessibilityLabel("Edit transparency for \(host)")
     }

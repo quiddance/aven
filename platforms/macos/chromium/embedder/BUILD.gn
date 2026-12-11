@@ -1,5 +1,52 @@
 import("//mojo/public/tools/bindings/mojom.gni")
+import("//testing/test.gni")
 
 mojom("transparency_mojom") {
   sources = [ "aven_transparency.mojom" ]
+}
+
+mojom("vpn_mojom") {
+  generate_blink = true
+  sources = [ "aven_vpn.mojom" ]
+  public_deps = [
+    "//mojo/public/mojom/base",
+    "//services/network/public/mojom:mojom_ip_address",
+  ]
+}
+
+source_set("vpn_sockets") {
+  sources = [
+    "aven_host_resolver.cc",
+    "aven_host_resolver.h",
+    "aven_network_state.cc",
+    "aven_network_state.h",
+    "aven_socket_factory.cc",
+    "aven_socket_factory.h",
+    "aven_vpn_datagram_socket.cc",
+    "aven_vpn_datagram_socket.h",
+    "aven_vpn_stream_socket.cc",
+    "aven_vpn_stream_socket.h",
+  ]
+  deps = [
+    ":vpn_mojom",
+    "//base",
+    "//mojo/public/cpp/bindings",
+    "//net",
+  ]
+}
+
+test("vpn_socket_tests") {
+  sources = [
+    "aven_network_state_test.cc",
+    "aven_vpn_datagram_socket_test.cc",
+    "aven_vpn_stream_socket_test.cc",
+    "aven_vpn_test_main.cc",
+  ]
+  deps = [
+    ":vpn_sockets",
+    "//base/test:test_support",
+    "//mojo/core/embedder",
+    "//net",
+    "//testing/gtest",
+  ]
 }

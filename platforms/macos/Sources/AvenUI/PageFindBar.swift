@@ -7,18 +7,18 @@ struct PageFindBar: View {
     @FocusState private var focused: Bool
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            Image(avenSymbol: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
             TextField("Find in page", text: $store.findQuery).textFieldStyle(.plain).focused($focused)
                 .onSubmit { store.performCommand(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? .findPrevious : .findNext) }
             if !store.findQuery.isEmpty {
                 Text("\(store.selectedPage?.findActiveMatch ?? 0) of \(store.selectedPage?.findMatchCount ?? 0)")
                     .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
             }
-            Button { store.performCommand(.findPrevious) } label: { Image(systemName: "chevron.up") }
+            Button { store.performCommand(.findPrevious) } label: { Image(avenSymbol: "chevron.up") }
                 .help(store.shortcutHelp("Find Previous", .findPrevious)).accessibilityLabel("Find Previous").disabled(store.findQuery.isEmpty)
-            Button { store.performCommand(.findNext) } label: { Image(systemName: "chevron.down") }
+            Button { store.performCommand(.findNext) } label: { Image(avenSymbol: "chevron.down") }
                 .help(store.shortcutHelp("Find Next", .findNext)).accessibilityLabel("Find Next").disabled(store.findQuery.isEmpty)
-            Button { store.dismissFind() } label: { Image(systemName: "xmark") }
+            Button { store.dismissFind() } label: { Image(avenSymbol: "xmark") }
             .help(store.shortcutHelp("Close Find", .dismissFeature)).accessibilityLabel("Close Find")
         }.buttonStyle(AvenButtonStyle(layout: .icon(24))).font(.system(size: 13)).padding(.horizontal, 12).padding(.vertical, 8)
             .frame(width: 360).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))

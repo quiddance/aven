@@ -27,7 +27,7 @@ package final class DownloadRepository {
         }
     }
 
-    private let db: DownloadSQLite
+    let db: DownloadSQLite
     package static let pageSize = 80
 
     package init(url: URL) throws {
@@ -53,7 +53,11 @@ package final class DownloadRepository {
                 """)
         }
         db = database
+        _ = try migrationIdentity()
     }
+
+    package func drainAndClose() throws { try db.drainAndClose() }
+    package func closeUnavailable() throws { try db.closeUnavailable() }
 
     package func upsert(_ entries: [Entry], in profile: UUID) throws {
         try db.transaction {
@@ -77,7 +81,7 @@ package final class DownloadRepository {
             let (file, _) = try completedFile(key, profile: profile, guid: guid)
             // Only the original completed identity can authorize a relocation.
             let matches =
-                !path.isEmpty && Self.isAbsolutePath(path) && file.identity != nil
+                !path.isEmpty && Self.isAbsolutePath(path, allowNetwork: true) && file.identity != nil
                 && file.canReconcile(currentIdentity: identity)
             if matches {
                 try db.write(
@@ -94,7 +98,7 @@ package final class DownloadRepository {
     package func checkCompletedFile(
         guid: UUID, in profile: UUID, at path: String, observation: FileObservation
     ) throws -> Bool {
-        guard Self.isAbsolutePath(path) else { throw Failure.invalidRecord }
+        guard Self.isAbsolutePath(path, allowNetwork: true) else { throw Failure.invalidRecord }
         let key: [DownloadSQLite.Value] = [.text(Self.id(profile: profile, guid: guid)), .text(profile.uuidString)]
         let (file, available) = try completedFile(key, profile: profile, guid: guid)
         guard file.path.utf8.elementsEqual(path.utf8), let original = file.identity, !original.isEmpty
@@ -145,17 +149,27 @@ package final class DownloadRepository {
     }
 
     package func searchRows(
-        _ filter: DownloadFilter, before: (id: String, started: Date)?, limit: Int
+        _ filter: DownloadFilter, before: (id: String, started: Date)?, limit: Int, profiles: Set<UUID>? = nil,
+        captures: Bool = true
     ) throws -> [(record: DownloadRecord, kind: DownloadKind)] {
         var predicates = ["d.available=1"]
         var values: [DownloadSQLite.Value] = []
+        if let profiles {
+            guard profiles.count <= 256 else { throw Failure.invalidRecord }
+            guard !profiles.isEmpty else { return [] }
+            let ordered = profiles.map(\.uuidString).sorted()
+            predicates.append(
+                "d.profile IN (" + Array(repeating: "?", count: ordered.count).joined(separator: ",") + ")")
+            values += ordered.map(DownloadSQLite.Value.text)
+        }
         if let expression = filter.searchExpression {
             predicates.append("d.rowid IN (SELECT rowid FROM download_search WHERE download_search MATCH ?)")
             values.append(.text(expression))
         }
         if filter.mediaOnly {
             predicates.append("d.kind IN ('image','video','audio')")
-        } else {
+        }
+        if !filter.mediaOnly || !captures {
             predicates.append("d.id NOT LIKE 'capture:%'")
         }
         if filter.kind != .all {
@@ -192,15 +206,53 @@ package final class DownloadRepository {
             [.text(Self.id(profile: profile, guid: guid)), .text(profile.uuidString)], map: projectedRecord)
     }
 
+    package func record(id: String, in profile: UUID, includeUnavailable: Bool = false) throws -> DownloadRecord? {
+        guard Self.canonicalID(id, profile: profile) == id else { throw Failure.invalidRecord }
+        return try db.first(
+            "SELECT payload,path,name,identity FROM downloads WHERE id=? AND profile=?"
+                + (includeUnavailable ? "" : " AND available=1"),
+            [.text(id), .text(profile.uuidString)], map: projectedRecord)
+    }
+
+    package func remove(id: String, in profile: UUID) throws {
+        guard Self.canonicalID(id, profile: profile) == id else { throw Failure.invalidRecord }
+        try db.write("DELETE FROM downloads WHERE id=? AND profile=?", [.text(id), .text(profile.uuidString)])
+    }
+
+    package func checkLibraryFile(id: String, in profile: UUID, at path: String, observation: FileObservation) throws
+        -> Bool
+    {
+        guard let record = try record(id: id, in: profile), record.state == .complete, !record.blocked,
+            record.path.utf8.elementsEqual(path.utf8), Self.isAbsolutePath(path, allowNetwork: true),
+            let original = record.fileIdentity, !original.isEmpty
+        else { throw Failure.invalidRecord }
+        switch observation {
+        case .unverified: return false
+        case .present(let identity):
+            guard !identity.isEmpty, Self.isSafeText(identity) else { throw Failure.invalidRecord }
+            if original.utf8.elementsEqual(identity.utf8) { return true }
+        case .missing: break
+        }
+        try markUnavailable(
+            [.text(id), .text(profile.uuidString)], file: DownloadFileReference(path: path, identity: original))
+        return false
+    }
+
     private func upsert(_ entry: Entry, profile: UUID) throws {
         var record = entry.record
         guard record.profile == profile, let id = Self.canonicalID(record.id, profile: profile),
             record.started.timeIntervalSince1970.isFinite, entry.kind != .all,
             Self.isSafeText(record.name), Self.isSafeText(record.source), Self.isSafeText(record.mime),
-            record.path.isEmpty || Self.isAbsolutePath(record.path), Self.isSafeText(entry.currentIdentity ?? ""),
+            record.path.isEmpty || Self.isAbsolutePath(record.path, allowNetwork: true),
+            Self.isSafeText(entry.currentIdentity ?? ""),
             entry.currentIdentity == nil
                 || (record.state == .complete && !record.blocked && !record.path.isEmpty
                     && entry.currentIdentity?.isEmpty == false)
+        else { throw Failure.invalidRecord }
+        guard
+            !id.hasPrefix("capture:")
+                || (record.state == .complete && !record.blocked && entry.kind == .image
+                    && entry.currentIdentity != nil)
         else { throw Failure.invalidRecord }
         record.id = id
         record.fileIdentity = nil
@@ -277,6 +329,9 @@ package final class DownloadRepository {
     private static func id(profile: UUID, guid: UUID) -> String { profile.uuidString + ":" + guid.uuidString }
 
     private static func canonicalID(_ value: String, profile: UUID) -> String? {
+        if value.hasPrefix("capture:"), let capture = UUID(uuidString: String(value.dropFirst(8))) {
+            return "capture:" + capture.uuidString
+        }
         let parts = value.split(separator: ":", omittingEmptySubsequences: false)
         if parts.count == 1, let guid = UUID(uuidString: value) { return id(profile: profile, guid: guid) }
         guard parts.count == 2, UUID(uuidString: String(parts[0])) == profile,
@@ -287,9 +342,17 @@ package final class DownloadRepository {
 
     private static func isSafeText(_ text: String) -> Bool { !text.utf8.contains(0) }
 
-    package static func isAbsolutePath(_ path: String) -> Bool {
+    package static func isAbsolutePath(_ path: String, allowNetwork: Bool = false) -> Bool {
         guard isSafeText(path) else { return false }
         #if os(Windows)
+            if allowNetwork && path.hasPrefix("\\\\") {
+                let parts = path.dropFirst(2).split(separator: "\\", omittingEmptySubsequences: false)
+                return parts.count >= 3
+                    && parts.allSatisfy {
+                        !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasSuffix(".") && !$0.hasSuffix(" ")
+                            && !$0.unicodeScalars.contains { $0.value < 32 || ":<>\"/|?*".unicodeScalars.contains($0) }
+                    }
+            }
             let prefix = Array(path.utf8.prefix(3))
             guard prefix.count == 3, (65...90).contains(prefix[0]) || (97...122).contains(prefix[0]),
                 prefix[1] == 58, prefix[2] == 47 || prefix[2] == 92

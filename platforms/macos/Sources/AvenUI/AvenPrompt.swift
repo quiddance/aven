@@ -23,14 +23,44 @@ enum QuitWarning {
 @_cdecl("AvenUIShowWebPrompt")
 public func avenUIShowWebPrompt(
     _ parent: NSWindow, _ title: NSString, _ message: NSString, _ origin: NSString?, _ input: NSString?,
-    _ accept: NSString, _ cancel: NSString?, _ destructive: Bool,
+    _ accept: NSString, _ cancel: NSString?, _ destructive: Bool, _ permissionRequest: Bool,
     _ completion: @escaping @convention(block) (NSString?) -> Void
 ) -> NSWindow? {
     MainActor.assumeIsolated {
         AvenPrompt(
             title: title as String, message: message as String, accept: accept as String, cancel: cancel as String?,
-            origin: origin as String?, input: input as String?, destructive: destructive
+            origin: origin as String?, input: input as String?, destructive: destructive,
+            permissionRequest: permissionRequest
         ).present(in: parent) { completion($0 as NSString?) }
+    }
+}
+
+@MainActor
+private struct ExternalApplicationChoice: View {
+    let application: String
+    let changed: (Bool) -> Void
+    @State private var remember = false
+
+    var body: some View {
+        Toggle("Always allow this site to open \(application)", isOn: $remember)
+            .toggleStyle(.checkbox)
+            .onChange(of: remember) { changed(remember) }
+    }
+}
+
+@_cdecl("AvenUIShowExternalApplicationPrompt")
+public func avenUIShowExternalApplicationPrompt(
+    _ parent: NSWindow, _ application: NSString, _ origin: NSString?, _ canRemember: Bool,
+    _ completion: @escaping @convention(block) (Bool, Bool) -> Void
+) -> NSWindow? {
+    MainActor.assumeIsolated {
+        var remember = false
+        return AvenPrompt(
+            title: "Open \(application)?", message: "This page wants to open an application on your Mac.",
+            accept: "Open \(application)", origin: origin as String?, permissionRequest: true,
+            accessory: canRemember
+                ? AnyView(ExternalApplicationChoice(application: application as String) { remember = $0 }) : nil
+        ).present(in: parent) { completion($0 != nil, $0 != nil && canRemember && remember) }
     }
 }
 
@@ -43,6 +73,7 @@ struct AvenPrompt {
     var origin: String?
     var input: String?
     var destructive = false
+    var permissionRequest = false
     var accessory: AnyView?
     var alternate: (title: String, action: () -> Void)?
 
@@ -67,37 +98,22 @@ struct AvenPrompt {
             completion(nil)
             return nil
         }
-        let panel = AvenPromptPanel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
-        panel.title = title
-        panel.appearance = parent.effectiveAppearance
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
-        panel.hasShadow = true
-        panel.isReleasedWhenClosed = false
-        var response: String?
         let width = min(408, max(280, parentView.bounds.width - 40))
-        let card = AvenPromptCard(
-            prompt: self, width: width,
-            chooseAlternate: { [weak panel] in
-                guard let panel else { return }
-                panel.sheetParent?.endSheet(panel, returnCode: .alertThirdButtonReturn)
-            }
-        ) { [weak panel] value in
-            guard let panel, let parent = panel.sheetParent else { return }
-            response = value
-            parent.endSheet(panel, returnCode: value == nil ? .cancel : .OK)
-        }
-        let host = NSHostingView(rootView: card.frame(width: width))
-        panel.contentView = host
-        panel.setContentSize(host.fittingSize)
-
-        let scrim = NSView(frame: parentView.bounds)
-        scrim.autoresizingMask = [.width, .height]
-        scrim.wantsLayer = true
-        scrim.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.42).cgColor
-        parentView.addSubview(scrim, positioned: .above, relativeTo: nil)
-        parent.beginSheet(panel) { result in
-            scrim.removeFromSuperview()
+        var response: String?
+        return Self.presentSheet(in: parent, title: title, permissionRequest: permissionRequest) { panel in
+            AnyView(
+                AvenPromptCard(
+                    prompt: self, width: width,
+                    chooseAlternate: { [weak panel] in
+                        guard let panel else { return }
+                        panel.sheetParent?.endSheet(panel, returnCode: .alertThirdButtonReturn)
+                    }
+                ) { [weak panel] value in
+                    guard let panel, let parent = panel.sheetParent else { return }
+                    response = value
+                    parent.endSheet(panel, returnCode: value == nil ? .cancel : .OK)
+                }.frame(width: width))
+        } completion: { result in
             let outcome: PromptOutcome
             switch result {
             case .OK: outcome = .accept(response)
@@ -107,6 +123,45 @@ struct AvenPrompt {
             outcome.complete(completion) {
                 if let alternate { DispatchQueue.main.async { alternate.action() } }
             }
+        }
+    }
+
+    static func presentSheet(
+        in parent: NSWindow, title: String, size: NSSize? = nil, permissionRequest: Bool = false,
+        content: (NSWindow) -> AnyView, completion: @escaping (NSApplication.ModalResponse) -> Void
+    ) -> NSWindow? {
+        guard parent.attachedSheet == nil, let parentView = parent.contentView else { return nil }
+        let panel = AvenPromptPanel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        panel.title = title
+        if permissionRequest { panel.level = .modalPanel }
+        panel.appearance = parent.effectiveAppearance
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.isReleasedWhenClosed = false
+        let card = content(panel)
+        let host: NSHostingView<AnyView>
+        if let size {
+            host = NSHostingView(
+                rootView: AnyView(
+                    card.frame(
+                        width: min(size.width, max(300, parentView.bounds.width - 40)),
+                        height: min(size.height, max(280, parentView.bounds.height - 40)))))
+        } else {
+            host = NSHostingView(rootView: card)
+        }
+        panel.contentView = host
+        panel.setContentSize(host.fittingSize)
+        let scrim = NSView(frame: parentView.bounds)
+        scrim.autoresizingMask = [.width, .height]
+        scrim.wantsLayer = true
+        scrim.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.42).cgColor
+        parentView.addSubview(scrim, positioned: .above, relativeTo: nil)
+        parent.beginSheet(panel) { result in
+            scrim.removeFromSuperview()
+            panel.orderOut(nil)
+            panel.contentView = nil
+            completion(result)
         }
         return panel
     }
@@ -142,6 +197,7 @@ private struct AvenPromptCard: View {
     let respond: (String?) -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var text: String
+    @State private var acceptReady: Bool
     @FocusState private var editing: Bool
 
     init(
@@ -152,6 +208,7 @@ private struct AvenPromptCard: View {
         self.chooseAlternate = chooseAlternate
         self.respond = respond
         _text = State(initialValue: prompt.input ?? "")
+        _acceptReady = State(initialValue: !prompt.permissionRequest)
     }
 
     var body: some View {
@@ -184,7 +241,7 @@ private struct AvenPromptCard: View {
                 Spacer(minLength: 0)
                 if let cancel = prompt.cancel {
                     let cancelButton = button(cancel, hint: "esc", primary: false) { respond(nil) }
-                    if prompt.destructive {
+                    if prompt.destructive || prompt.permissionRequest {
                         cancelButton.keyboardShortcut(.defaultAction)
                     } else {
                         cancelButton.keyboardShortcut(.cancelAction)
@@ -193,10 +250,16 @@ private struct AvenPromptCard: View {
                 if let alternate = prompt.alternate {
                     button(alternate.title, hint: nil, primary: false, action: chooseAlternate)
                 }
-                let acceptButton = button(prompt.accept, hint: prompt.destructive ? nil : "↵", primary: true) {
+                let acceptButton = button(
+                    prompt.accept, hint: prompt.destructive || prompt.permissionRequest ? nil : "↵", primary: true
+                ) {
                     respond(text)
+                }.disabled(!acceptReady)
+                if prompt.destructive || prompt.permissionRequest {
+                    acceptButton
+                } else {
+                    acceptButton.keyboardShortcut(.defaultAction)
                 }
-                if prompt.destructive { acceptButton } else { acceptButton.keyboardShortcut(.defaultAction) }
             }.padding(.top, 7)
         }
         .padding(24)
@@ -208,6 +271,12 @@ private struct AvenPromptCard: View {
             RoundedRectangle(cornerRadius: 19).strokeBorder(.primary.opacity(0.14)).allowsHitTesting(false)
         }
         .onAppear { editing = prompt.input != nil }
+        .task {
+            if prompt.permissionRequest {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                acceptReady = true
+            }
+        }
         .onExitCommand { respond(prompt.cancel == nil ? text : nil) }
         .accessibilityAddTraits(.isModal)
     }
@@ -241,6 +310,6 @@ private struct AvenPromptCard: View {
             }.font(.system(size: 12)).padding(.horizontal, 11).frame(height: 32)
                 .foregroundStyle(primary ? Color.white : Color.primary)
                 .background(primary ? tint : Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        }.buttonStyle(AvenButtonStyle(layout: .row))
+        }.buttonStyle(AvenButtonStyle(layout: .row)).accessibilityLabel(title)
     }
 }

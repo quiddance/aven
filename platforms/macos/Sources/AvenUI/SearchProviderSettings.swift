@@ -32,7 +32,7 @@ struct SearchProviderSettings: View {
                             }
                         }
                     } label: {
-                        Image(systemName: "minus.circle")
+                        Image(avenSymbol: "minus.circle")
                     }
                     .buttonStyle(AvenButtonStyle(layout: .icon(28)))
                     .accessibilityLabel("Remove \(item.name)")

@@ -5,10 +5,13 @@ import SwiftUI
 extension View {
     func avenPopover<Panel: View>(
         isPresented: Binding<Bool>, edge: Edge = .bottom, hover: Bool = false, priority: Int = 0,
+        presentationID: UUID? = nil,
         @ViewBuilder content: @escaping () -> Panel
     ) -> some View {
         modifier(
-            AvenPopoverAnchor(isPresented: isPresented, edge: edge, hover: hover, priority: priority, panel: content))
+            AvenPopoverAnchor(
+                isPresented: isPresented, edge: edge, hover: hover, priority: priority,
+                presentationID: presentationID, panel: content))
     }
 
     func avenPopover<Item: Identifiable, Panel: View>(
@@ -87,6 +90,7 @@ private struct AvenPopoverAnchor<Panel: View>: ViewModifier {
     let edge: Edge
     let hover: Bool
     let priority: Int
+    let presentationID: UUID?
     @ViewBuilder let panel: () -> Panel
     @State private var id = UUID()
 
@@ -95,7 +99,7 @@ private struct AvenPopoverAnchor<Panel: View>: ViewModifier {
             guard isPresented else { return }
             entries.append(
                 AvenPopoverEntry(
-                    id: id, anchor: anchor, edge: edge, hover: hover, priority: priority,
+                    id: presentationID ?? id, anchor: anchor, edge: edge, hover: hover, priority: priority,
                     content: AnyView(panel()), dismiss: { isPresented = false }))
         }
     }

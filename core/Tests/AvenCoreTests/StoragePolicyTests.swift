@@ -9,11 +9,82 @@ final class StoragePolicyTests: XCTestCase {
         workspace.spaces[0].tabs = [AvenTab(url: address)]
         workspace.primaryWindowHidden = true
         let saved = try WorkspaceSnapshot.decode(WorkspaceSnapshot.encode(workspace, includeSessionHistory: true))
-        let exported = try WorkspaceSnapshot.decode(WorkspaceSnapshot.encode(workspace, includeSessionHistory: false))
+        let exported = try WorkspaceSnapshot.decode(WorkspaceSnapshot.export(workspace))
         XCTAssertEqual(saved.workspace.spaces[0].tabs[0].url.absoluteString, "https://example.test/")
         XCTAssertEqual(exported.workspace.spaces, saved.workspace.spaces)
         XCTAssertEqual(saved.workspace.primaryWindowHidden, true)
         XCTAssertNil(exported.workspace.primaryWindowHidden)
+    }
+
+    func testExportExcludesProtectedSpacesAndAllTheirAssociatedWorkspaceData() throws {
+        var workspace = Workspace()
+        let regular = workspace.spaces[0].id
+        let profile = AvenProfile(name: "sensitive-profile")
+        var space = AvenSpace(name: "sensitive-space", profileID: profile.id)
+        let privateURL = try XCTUnwrap(URL(string: "https://sensitive.example.test/"))
+        let tab = AvenTab(url: privateURL, title: "sensitive-tab")
+        space.tabs = [tab]; space.selectedTabID = tab.id
+        space.folders = [AvenFolder(name: "sensitive-folder")]
+        workspace.profiles.append(profile); workspace.spaces.append(space)
+        XCTAssertTrue(workspace.setSpaceProtection(.password, space: space.id, profile: profile.id))
+        workspace.selectedSpaceID = space.id
+        workspace.archivedTabs = [
+            ArchivedTab(tab: AvenTab(url: privateURL), spaceID: space.id, profileID: profile.id),
+            ArchivedTab(
+                tab: AvenTab(url: try XCTUnwrap(URL(string: "https://ordinary.example.test/"))),
+                spaceID: regular, profileID: workspace.profiles[0].id),
+        ]
+        workspace.glances = [GlanceRecord(url: privateURL, title: "sensitive-glance", profileID: profile.id)]
+        workspace.tabNavigation = [
+            tab.id: try XCTUnwrap(
+                TabNavigation(snapshot: [
+                    "urls": ["https://sensitive.example.test/first", privateURL.absoluteString], "selectedIndex": 1,
+                ]))
+        ]
+        workspace.regularWindowStates = [RegularWindowState(id: UUID(), placement: nil, workspace: workspace)]
+        var preferences = BrowserPreferences()
+        preferences.defaultLinkSpaceID = space.id
+        preferences.trafficRules = [TrafficRule(pattern: "sensitive-routing", spaceID: space.id)]
+        workspace.preferences = preferences
+        let original = workspace
+        let bytes = try WorkspaceSnapshot.export(workspace)
+        let text = String(decoding: bytes, as: UTF8.self)
+        let exported = try WorkspaceSnapshot.decode(bytes).workspace
+        XCTAssertEqual(exported.spaces.map(\.id), [regular])
+        XCTAssertEqual(exported.profiles.map(\.id), [workspace.profiles[0].id])
+        XCTAssertEqual(exported.selectedSpaceID, regular)
+        XCTAssertEqual(exported.archivedTabs?.count, 1)
+        XCTAssertTrue(exported.glances?.isEmpty == true)
+        XCTAssertNil(exported.tabNavigation)
+        XCTAssertNil(exported.regularWindowStates)
+        XCTAssertNil(exported.preferences?.defaultLinkSpaceID)
+        XCTAssertTrue(exported.preferences?.trafficRules.isEmpty == true)
+        for secret in [
+            "sensitive", space.id.uuidString, profile.id.uuidString,
+            try XCTUnwrap(workspace.spaces.last?.protection).credentialID.uuidString,
+        ] {
+            XCTAssertFalse(text.contains(secret))
+        }
+        XCTAssertEqual(workspace, original)
+        XCTAssertFalse(workspace.canExportSpace(workspace.spaces[1]))
+        XCTAssertFalse(workspace.exportSpace(space.id, toSpace: regular))
+        XCTAssertEqual(workspace, original)
+    }
+
+    func testAllProtectedExportProducesAnEmptyRegularWorkspace() throws {
+        var workspace = Workspace()
+        let original = workspace.spaces[0].id, profile = workspace.profiles[0].id
+        workspace.spaces[0].name = "sensitive-only-space"
+        XCTAssertTrue(workspace.setSpaceProtection(.deviceOwner, space: original, profile: profile))
+        let bytes = try WorkspaceSnapshot.export(workspace)
+        let result = try WorkspaceSnapshot.decode(bytes).workspace
+        try result.validate()
+        XCTAssertEqual(result.spaces.count, 1)
+        XCTAssertNotEqual(result.spaces[0].id, original)
+        XCTAssertNotEqual(result.profiles[0].id, profile)
+        XCTAssertNil(result.spaces[0].protection)
+        XCTAssertTrue(result.spaces[0].tabs.isEmpty)
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("sensitive"))
     }
 
     func testProfileImportOwnershipRejectsDuplicateAndPrivateRequests() throws {

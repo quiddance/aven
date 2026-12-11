@@ -2,6 +2,7 @@
 #define AVEN_DESKTOP_PROTOTYPE_AVEN_CORE_BRIDGE_H_
 
 #include <stdint.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -16,6 +17,11 @@ enum AvenCoreNavigationKind {
 // UTF-8 input and result. Release the result with aven_core_dispose_string.
 char* aven_core_resolve_navigation(const char* input, int32_t* kind);
 void aven_core_dispose_string(char* value);
+
+// Optional stateless clipboard policy. UTF-8 text; null, malformed or oversized
+// input receives the conservative temporary lifetime. Zero means session-only.
+double aven_core_clipboard_temporary_lifetime(const char* text,
+                                             uint64_t byte_count);
 
 enum AvenCoreFindAction {
   AVEN_FIND_STOP = 0,
@@ -112,6 +118,7 @@ double aven_core_downloads_overall_progress(AvenCoreDownloadsHandle downloads,
                                             const char* profile_id);
 
 typedef void* AvenCoreWorkspaceHandle;
+typedef struct AvenCoreRegularWindow* AvenCoreRegularWindowHandle;
 
 enum AvenCoreWorkspaceStatus {
   AVEN_WORKSPACE_OK = 0,
@@ -177,6 +184,215 @@ enum AvenCoreWorkspaceAction {
 AvenCoreWorkspaceHandle aven_core_workspace_open(const char* path,
                                                  int32_t* status,
                                                  char** error);
+// Optional protection-capable client. The native host must have usable lock
+// presentation, credential/authentication and profile/page gates before using
+// this entry. All protected content starts locked. Old open still refuses it.
+AvenCoreWorkspaceHandle aven_core_workspace_open_with_protection(
+    const char* path,
+    int32_t* status,
+    char** error);
+// Linux: encrypted payloads require an admitted guardian-owned FUSE directory.
+AvenCoreWorkspaceHandle aven_core_workspace_open_with_encrypted_storage(
+    const char* path, int32_t* status, char** error);
+int32_t aven_core_workspace_admit_encrypted_mount(
+    AvenCoreWorkspaceHandle, uint64_t authentication_token, int32_t descriptor);
+int32_t aven_core_workspace_retire_encrypted_mount(
+    AvenCoreWorkspaceHandle, const char* profile_id);
+// Windows-only additions. A pending authentication token binds every operation
+// to one exact Space/Profile/enrollment. Handles are borrowed for the call.
+// Enable only with the bundled SDK/backend ready, before preparing any proof.
+int32_t aven_core_workspace_enable_windows_crypto_storage_v2(AvenCoreWorkspaceHandle);
+// State is -1 for a stale/unsupported request, 2 for SDK encrypted storage.
+int32_t aven_core_workspace_encrypted_storage_state(AvenCoreWorkspaceHandle,
+                                                  uint64_t authentication_token);
+// Native must first verify the exact live encrypted provider and its resolved
+// mounted profile root. Core duplicates the handle and refuses ordinary folders.
+int32_t aven_core_workspace_admit_encrypted_windows_mount(
+    AvenCoreWorkspaceHandle, uint64_t authentication_token, uintptr_t directory_handle);
+// Native revokes access and drains the profile before prepare. Prepare writes
+// the final private payload, seals public metadata, then releases Core's handle.
+// The verified ordinary copy must include that final payload. Failure leaves the
+// sealed image authoritative; native rolls back only its exact uncommitted copy.
+int32_t aven_core_workspace_prepare_windows_storage_removal(
+    AvenCoreWorkspaceHandle, uint64_t authentication_token);
+int32_t aven_core_workspace_finish_windows_storage_removal(
+    AvenCoreWorkspaceHandle, uint64_t authentication_token, uintptr_t directory_handle);
+// Call only after the real registered lock/manager binding succeeds. Protected
+// auth/writes remain unavailable before this; deferred safe URL migration is
+// committed only now. Failed startup/binding closes without rewriting bytes.
+int32_t aven_core_workspace_protection_ready(AvenCoreWorkspaceHandle);
+int32_t aven_core_workspace_profile_accessible(AvenCoreWorkspaceHandle,
+                                               const char* profile_id);
+int32_t aven_core_workspace_space_accessible(AvenCoreWorkspaceHandle,
+                                             const char* space_id);
+// Eligible regular parent for private browsing, excluding every reserved
+// protected Profile even when granted. Null means Private Window unavailable.
+// The returned UUID uses dispose_string; querying never selects/loads anything.
+char* aven_core_workspace_private_window_profile(AvenCoreWorkspaceHandle,
+                                                 AvenCoreRegularWindowHandle);
+typedef void (*AvenCoreSpaceAuthenticationVisitor)(void*,
+                                                   uint64_t token,
+                                                   const char* space_id,
+                                                   const char* profile_id,
+                                                   const char* credential_id,
+                                                   int32_t method);
+// Read-only identity hints. Token is always zero; this creates no proof/grant.
+int32_t aven_core_workspace_inspect_space_protection(
+    AvenCoreWorkspaceHandle,
+    AvenCoreRegularWindowHandle,
+    const char* space_id,
+    void*,
+    AvenCoreSpaceAuthenticationVisitor);
+int32_t aven_core_workspace_begin_space_authentication(
+    AvenCoreWorkspaceHandle,
+    AvenCoreRegularWindowHandle,
+    const char* space_id,
+    int32_t purpose,
+    void*,
+    AvenCoreSpaceAuthenticationVisitor);
+int32_t aven_core_workspace_finish_space_authentication(
+    AvenCoreWorkspaceHandle,
+    AvenCoreRegularWindowHandle,
+    uint64_t token,
+    int32_t authenticated);
+// Empty/null space locks all grants. Also cancels a matching pending request;
+// a late authentication completion cannot restore access.
+int32_t aven_core_workspace_lock_spaces(AvenCoreWorkspaceHandle,
+                                        const char* space_id,
+                                        uint64_t preserving_request);
+// Optional complete read-only manager projection, including inactive Spaces.
+// Column flags: selected1,left2,right4,protected8,locked16,delete32,export64.
+// Row kinds/flags use the existing Workspace enums; kind TAB rows belonging
+// to split members carry metadata only. Profile space_id is empty for the
+// ordinary New Space choices, otherwise it identifies a column's choices.
+typedef void (*AvenCoreSpacesManagerColumnVisitor)(void*,
+                                                   const char* space_id,
+                                                   const char* profile_id,
+                                                   const char* name,
+                                                   const char* symbol,
+                                                   const char* profile_name,
+                                                   const char* tint,
+                                                   uint32_t flags,
+                                                   int32_t protection_method);
+typedef void (*AvenCoreSpacesManagerRowVisitor)(void*,
+                                                int32_t kind,
+                                                const char* space_id,
+                                                const char* row_id,
+                                                const char* folder_id,
+                                                const char* profile_id,
+                                                const char* title,
+                                                const char* url,
+                                                const char* icon,
+                                                const char* pinned_url,
+                                                const char* website_profile,
+                                                uint32_t flags,
+                                                int32_t muted,
+                                                int32_t pin_away);
+typedef void (*AvenCoreSpacesManagerProfileVisitor)(void*,
+                                                    const char* space_id,
+                                                    const char* profile_id,
+                                                    const char* name,
+                                                    const char* icon);
+typedef void (*AvenCoreSpacesManagerSplitVisitor)(void*,
+                                                  const char* id,
+                                                  const char* anchor,
+                                                  int32_t layout,
+                                                  const char* selected,
+                                                  const char* pane,
+                                                  int32_t index);
+int32_t aven_core_workspace_visit_spaces_manager(
+    AvenCoreWorkspaceHandle,
+    AvenCoreRegularWindowHandle,
+    void*,
+    AvenCoreSpacesManagerColumnVisitor,
+    AvenCoreSpacesManagerRowVisitor,
+    AvenCoreSpacesManagerProfileVisitor,
+    AvenCoreSpacesManagerSplitVisitor,
+    uint64_t* workspace_revision,
+    uint64_t* rows_revision);
+enum AvenCoreSpacesManagerOperation {
+  AVEN_SPACES_MOVE_LEFT = 0,
+  AVEN_SPACES_MOVE_RIGHT,
+  AVEN_SPACES_CREATE_FOLDER,
+  AVEN_SPACES_TOGGLE_FOLDER,
+  AVEN_SPACES_RENAME_FOLDER,
+  AVEN_SPACES_FOLDER_ICON,
+  AVEN_SPACES_REMOVE_FOLDER,
+  AVEN_SPACES_RENAME_TAB,
+  AVEN_SPACES_TAB_ICON,
+  AVEN_SPACES_EDIT_PINNED_URL,
+  AVEN_SPACES_REPLACE_PINNED_URL,
+  AVEN_SPACES_TOGGLE_MUTE,
+  AVEN_SPACES_EXPORT_SPACE,
+  AVEN_SPACES_CREATE_SPACE,
+  AVEN_SPACES_PIN_TAB,
+  AVEN_SPACES_UNPIN_TAB,
+  AVEN_SPACES_MAKE_ESSENTIAL,
+  AVEN_SPACES_OPEN_SPLIT,
+  AVEN_SPACES_DISSOLVE_SPLIT,
+  AVEN_SPACES_DUPLICATE_TAB,
+  AVEN_SPACES_WEBSITE_PROFILE,
+};
+int32_t aven_core_spaces_manager_name_valid(const char* text,
+                                            uint64_t byte_count);
+// All IDs are current UUIDs. Text uses explicit UTF-8 bytes, capped at64KiB;
+// invalid UTF-8/embedded NUL fails. Returned ID/error use dispose_string.
+// These pure edits preserve selection, except intentional export/create.
+char* aven_core_workspace_apply_spaces_manager(AvenCoreWorkspaceHandle,
+                                               AvenCoreRegularWindowHandle,
+                                               uint64_t workspace_revision,
+                                               uint64_t rows_revision,
+                                               int32_t operation,
+                                               const char* space_id,
+                                               const char* row_id,
+                                               const char* target_id,
+                                               const char* text,
+                                               uint64_t text_count,
+                                               int32_t* status,
+                                               char** error);
+enum AvenCoreSpaceChangeOperation {
+  AVEN_SPACE_CHANGE_PROFILE = 0,
+  AVEN_SPACE_CHANGE_DELETE,
+  AVEN_SPACE_CHANGE_PROTECT,
+  AVEN_SPACE_CHANGE_CREATE_PRIVATE,
+  AVEN_SPACE_CHANGE_REMOVE_PROTECTION,
+  AVEN_SPACE_CHANGE_CREATE_SPACE,
+  AVEN_SPACE_CHANGE_TRANSFER,
+  AVEN_SPACE_CHANGE_GROUP_TABS,
+};
+typedef void (*AvenCoreSpaceChangeVisitor)(void*,
+                                           uint64_t token,
+                                           const char* space_id,
+                                           const char* target_profile,
+                                           const char* credential_id,
+                                           int32_t protection_method,
+                                           const char* previous_tab,
+                                           const char* next_tab,
+                                           const char* address,
+                                           const char* source_profile);
+// Prepare0, authenticated commit1, cancel2. Create prepare uses emptyspace,
+// commit/cancel use its returned exactspace. Header row precedes retirement
+// rows. New private/protect target IDs cannot initialize native Profiles until
+// successful authenticated commit. Existing profile-change API stays separate
+// and retains its published semantics. Only this exact owner/token may commit.
+int32_t aven_core_workspace_change_space(AvenCoreWorkspaceHandle,
+                                         AvenCoreRegularWindowHandle,
+                                         int32_t phase,
+                                         int32_t operation,
+                                         const char* space_id,
+                                         const char* name,
+                                         uint64_t name_count,
+                                         int32_t protection_method,
+                                         const char* row_id,
+                                         const char* target_id,
+                                         const char* folder_id,
+                                         const char* before_id,
+                                         int32_t placement,
+                                         uint64_t* ticket,
+                                         int32_t authenticated,
+                                         void*,
+                                         AvenCoreSpaceChangeVisitor,
+                                         char** error);
 void aven_core_workspace_close(AvenCoreWorkspaceHandle workspace);
 
 // Optional read-only projection for a standalone pin away from its saved
@@ -238,6 +454,56 @@ int32_t aven_core_workspace_set_website_profile(
     const char* profile_id,
     char** error);
 
+// Optional profile-scoped command bar providers in saved display order.
+// Borrowed UTF-8 strings are valid only during each synchronous callback.
+// Returns AvenCoreWorkspaceStatus, distinguishing an empty list from invalid
+// profile/callback or reentrant visitation. Do not mutate or release handles
+// in the callback. Call these functions on the Workspace's owning UI thread.
+typedef void (*AvenCoreSearchProviderVisitor)(void* context,
+                                              const char* provider_id,
+                                              const char* name,
+                                              const char* query_url);
+int32_t aven_core_workspace_visit_search_providers(
+    AvenCoreWorkspaceHandle workspace,
+    const char* profile_id,
+    void* context,
+    AvenCoreSearchProviderVisitor visitor);
+
+// Read-only live draft validation. On OK, can_add and duplicate receive 0/1.
+// Duplicate names take precedence over an invalid query URL, matching Core's
+// case- and diacritic-insensitive name comparison. Invalid drafts return OK
+// with can_add 0. Invalid profile/UTF-8, reentrant reads or missing/aliased
+// outputs return INVALID and leave both required outputs untouched.
+int32_t aven_core_workspace_validate_search_provider(
+    AvenCoreWorkspaceHandle workspace,
+    const char* profile_id,
+    const char* name,
+    const char* query_url,
+    int32_t* can_add,
+    int32_t* duplicate);
+
+// Validates through Core's SearchProvider and duplicate-name policy, then
+// atomically saves before publishing. A success returns an owned provider
+// UUID. A failure returns null. Dispose the result and any error with
+// aven_core_dispose_string. All input strings are NUL-terminated UTF-8 and
+// borrowed for the call. Existing tabs, selections and private sessions stay
+// unchanged. Both mutations require a current regular profile UUID.
+char* aven_core_workspace_add_search_provider(AvenCoreWorkspaceHandle workspace,
+                                              const char* profile_id,
+                                              const char* name,
+                                              const char* query_url,
+                                              int32_t* status,
+                                              char** error);
+
+// Removes only the provider in that exact profile. A stale or mismatched
+// provider UUID is invalid and does not save. Returns AvenCoreWorkspaceStatus.
+// Dispose any error with aven_core_dispose_string.
+int32_t aven_core_workspace_remove_search_provider(
+    AvenCoreWorkspaceHandle workspace,
+    const char* profile_id,
+    const char* provider_id,
+    char** error);
+
 // Get or save only the primary regular window's normal frame. Hosts own the
 // coordinate system and platform fit. Disabled session restore is unsupported.
 // Get leaves the output pointers untouched unless it succeeds. Call on the
@@ -256,18 +522,346 @@ int32_t aven_core_workspace_set_primary_window_placement(
     double height,
     char** error);
 
-typedef struct AvenCoreRegularWindow* AvenCoreRegularWindowHandle;
-
 // Open a regular child using the active Space of source_child, or of the
 // primary when source_child is null. A supplied child must share this
 // Workspace. The new child starts with no tab selected and opening does not
 // save. Call on the owning UI thread outside Workspace visitor callbacks.
 // Close each child after native teardown. Closing Workspace first leaves its
 // children inert until they are individually closed and releases the file lock.
+int32_t aven_core_workspace_transfer_window_tab(
+    AvenCoreWorkspaceHandle workspace, AvenCoreRegularWindowHandle source,
+    AvenCoreRegularWindowHandle target, const char* tab, const char* before,
+    int32_t commit);
+
 AvenCoreRegularWindowHandle aven_core_regular_window_open(
     AvenCoreWorkspaceHandle workspace,
     AvenCoreRegularWindowHandle source_child);
 void aven_core_regular_window_close(AvenCoreRegularWindowHandle child);
+
+// Optional regular-layout capability. All operations use the owning UI thread.
+// Records are CHILD regular windows only; the logical primary has no child
+// handle and retains the separate primary frame/hidden inputs. Private,
+// Settings, dialogs and Quick View never enter this layout.
+//
+// Visit snapshots before calling out. The first row has null saved_id and the
+// PRIMARY flag; HIDDEN applies only when restorable child records survive.
+// Other rows have a borrowed UTF-8 saved UUID and flags0. A non-null frame is
+// four borrowed doubles x,y,width,height, valid only during this callback.
+// No mutation or handle release is allowed in the visitor. Invalid saved
+// geometry projects no frame so the client can use its normal fit/default.
+// Restore Session disabled returns UNSUPPORTED with no callbacks. Saved child
+// records use Aven's existing first32/first-ID restoration policy.
+enum AvenCoreRegularWindowLayoutFlags {
+  AVEN_REGULAR_LAYOUT_PRIMARY = 1,
+  AVEN_REGULAR_LAYOUT_HIDDEN = 2,
+};
+typedef void (*AvenCoreRegularWindowLayoutVisitor)(void* context,
+                                                   const char* saved_id,
+                                                   const double* frame_xywh,
+                                                   int32_t flags);
+int32_t aven_core_workspace_visit_saved_regular_windows(
+    AvenCoreWorkspaceHandle workspace,
+    void* context,
+    AvenCoreRegularWindowLayoutVisitor visitor);
+
+// Opens one validated saved child selection without saving. Refuses an absent
+// saved ID or one already live. Its runtime session ID differs from its stable
+// saved ID. Release with the existing regular_window_close after native retire.
+// Status/error are optional as on existing creation exports; dispose any error.
+AvenCoreRegularWindowHandle aven_core_regular_window_restore(
+    AvenCoreWorkspaceHandle workspace,
+    const char* saved_id,
+    int32_t* status,
+    char** error);
+
+// Atomically saves the COMPLETE live-child set, in the supplied order, plus
+// the primary normal frame/hidden state. Handles must identify children of
+// this exact Workspace; never cast the root Workspace as a child. Foreign,
+// stale, repeated or missing live children refuse without saving.
+// Count must be nonnegative and match the exact live-child count before any
+// array read or checked4*count indexing. Save adds no32-window cap. At count0
+// all three arrays may be null;
+// otherwise each is required: count handles, count strict0/1 frame_present,
+// and4*count doubles. Only present frames are read. Null primary_frame_xywh
+// means no saved primary frame. Present frames require finite coordinates and
+// positive finite dimensions. primary_hidden is strict0/1; hidden with no live
+// child refuses, while visiting an old empty hidden layout projects visible.
+// Disabled restore is UNSUPPORTED. Save errors preserve both memory and bytes.
+// Returns WorkspaceStatus and optionally an error disposed by the caller.
+int32_t aven_core_workspace_save_regular_window_layout(
+    AvenCoreWorkspaceHandle workspace,
+    const AvenCoreRegularWindowHandle* live_children,
+    const int32_t* frame_present,
+    const double* frame_xywh,
+    int32_t count,
+    const double* primary_frame_xywh,
+    int32_t primary_hidden,
+    char** error);
+
+// Read-only live-page display policy, using AvenCore WindowPageRouting.
+// The array contains the COMPLETE current CHILD set in the native host's
+// deterministic UI creation order. Core validates the set, not UI chronology.
+// The PRIMARY is represented only by index0, never a cast root/child handle.
+// visible has child_count+1 strict0/1 entries: primary at0, child[i] at i+1.
+// Supply intended browsing-container availability for this page, including
+// Library/Reader suppression; never require an already-mounted WebContents.
+// Core uses the actual selected/split visible-tab projection. Windows has no
+// transient Split-drag preview or Reader projection through this capability.
+// focused_index is-1 for no focused owner,0 for primary, otherwise a
+// current child index. Count, exact unique set, registered addresses and flags
+// are checked before use. All child handle pointers must remain live.
+// Core checks each owner's selected/split tab eligibility. Eligible focus
+// wins; otherwise order is primary then the supplied native UI order. Nothing
+// visible and eligible returns OK with host_index=-1, with no primary fallback.
+// host_index is required and initialized-1 on refusal. A null child array is
+// valid only at count0; visibility still requires the primary slot. This is a
+// policy result, not permission to activate/remount a stale document or owner.
+int32_t aven_core_workspace_regular_window_page_host(
+    AvenCoreWorkspaceHandle workspace,
+    const char* tab_id,
+    const AvenCoreRegularWindowHandle* live_children,
+    int32_t child_count,
+    const int32_t* visible,
+    int32_t focused_index,
+    int32_t* host_index);
+
+// Optional Core117: append one regular tab in the authenticated visible
+// opener's Space without selecting, visiting, rehosting or unloading any
+// existing page. Core resolves the opener's explicit/effective and assigned
+// Website Profiles in the same save-before-publish transaction. The existing
+// row visitor supplies the resulting profile. On native allocation failure the
+// saved row stays unloaded. Missing export preserves older clients'
+// background-link refusal. No popup adoption.
+char* aven_core_workspace_open_background_link_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    const char* opener_tab,
+    const char* source_profile,
+    const char* address,
+    int32_t* status,
+    char** error);
+
+// Optional regular renderer-tab adoption. Both this and the renderer-profile
+// replacement operation must be present before the host enables adoption.
+// Null child is the actual primary; a nonnull child must remain registered to
+// this exact workspace. The new native UUID must be unused. Core authenticates
+// the visible opener, its Space and actual regular profile, inherits its
+// binding, and applies the shared allowed-URL/about:blank policy. Foreground
+// selects the new tab in the same save; background preserves all selections and
+// visits. Only success authorizes publishing the supplied live WebContents. No
+// native reload, clone or profile switch is implied. Dispose returned
+// UUID/error.
+char* aven_core_workspace_adopt_renderer_tab_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    const char* opener_tab,
+    const char* actual_source_profile,
+    const char* new_page_uuid,
+    const char* visible_url,
+    const char* title,
+    int32_t foreground,
+    int32_t* status,
+    char** error);
+
+// Only for an adopted regular page whose blocked GET is explicitly reopened
+// after that exact page/document's unload consent. Rechecks the saved raw URL,
+// owning Space and actual profile, close conflicts and current assigned rule.
+// The owner can now have a different Space selected. Core reuses its navigation
+// replacement policy, saves once and returns a fresh pending-web UUID; the
+// existing visitor supplies its resolved profile. Failure does not authorize
+// retiring the live page. The host must initialize that exact regular context
+// before its first request, using the existing pending-navigation/ACK contract.
+char* aven_core_workspace_replace_renderer_tab_for_profile_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* tab_uuid,
+    const char* owning_space_uuid,
+    const char* actual_source_profile,
+    const char* expected_raw_source_url,
+    const char* blocked_destination_url,
+    int32_t* status,
+    char** error);
+
+// Read-only Clear Tabs eligibility. Native supplies fresh actual page media
+// facts; an unloaded tab requires proof of no live page/pending creation.
+// Null child is primary. A child must remain registered to this workspace and
+// have expected_space selected. Profile must match the exact current tab.
+// Unknown media bits, malformed identities, close conflicts and invalid owners
+// refuse. eligible is required and is initialized to zero before any refusal.
+// OK with eligible=0 is a valid pinned/protected tab. This never saves,
+// selects, closes or loads; repeat it immediately before the existing
+// close/unload plan.
+enum AvenCoreTabClearMediaFlags {
+  AVEN_TAB_CLEAR_AUDIBLE = 1u << 0,
+  AVEN_TAB_CLEAR_MEETING = 1u << 1,
+  AVEN_TAB_CLEAR_PICTURE_IN_PICTURE = 1u << 2,
+};
+int32_t aven_core_workspace_can_clear_tab_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    const char* tab,
+    const char* source_profile,
+    uint32_t media_flags,
+    int32_t* eligible,
+    char** error);
+
+// Explicit inactive manager Space; identical shared clear policy.
+int32_t aven_core_workspace_can_clear_manager_tab(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    const char* tab,
+    const char* source_profile,
+    uint32_t media_flags,
+    int32_t* eligible,
+    char** error);
+
+// Optional requester-scoped same-Space placement. VALIDATE is read-only;
+// COMMIT repeats its validation and saves before publishing. Only PIN_TAB,
+// MAKE_ESSENTIAL and MOVE_TAB_TO_FOLDER are accepted. folder is empty except
+// for MOVE_TAB_TO_FOLDER. A same-placement request leaves order/state
+// unchanged. Null child denotes the actual primary; nonnull children must
+// belong to this workspace and remain registered. Existing action/child-apply
+// ABIs are intact.
+enum AvenCoreTabPlacementOperation {
+  AVEN_TAB_PLACEMENT_VALIDATE,
+  AVEN_TAB_PLACEMENT_COMMIT,
+};
+int32_t aven_core_workspace_place_tab_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    enum AvenCoreTabPlacementOperation operation,
+    const char* expected_space,
+    const char* tab,
+    const char* source_profile,
+    enum AvenCoreWorkspaceAction placement,
+    const char* folder,
+    char** error);
+
+// Source-scoped sidebar operations. Null child explicitly denotes the primary;
+// a nonnull child must be active and registered to this exact workspace. The
+// expected Space must equal that source's current selected Space. No selection
+// is changed on another window. The old primary entry points remain intact.
+enum AvenCoreRegularSidebarAction {
+  AVEN_REGULAR_SIDEBAR_TOGGLE_PINS = 0,
+  AVEN_REGULAR_SIDEBAR_TOGGLE_FOLDER = 1,
+  AVEN_REGULAR_SIDEBAR_REORDER_BEFORE = 2,
+  AVEN_REGULAR_SIDEBAR_REORDER_AFTER = 3,
+  AVEN_REGULAR_SIDEBAR_PLACE_BEFORE = 4,
+  AVEN_REGULAR_SIDEBAR_PLACE_AFTER = 5,
+  AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST = 6,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE = 260,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_AFTER = 261,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_FOLDER_FIRST = 262,
+};
+// Pins: item/anchor null or empty. Folder: item UUID, anchor null or empty.
+// Reorder: distinct ordinary item/anchor UUIDs in the expected Space, with the
+// same pending/conflict/no-op/save-failure policy as the old primary reorder.
+// Place uses the anchor tab's current section; folder-first takes a folder
+// UUID. Validate counterparts perform the same checks without saving or
+// changing state. A self-anchor validates the source and is an unchanged
+// placement. An error string, when returned, uses aven_core_dispose_string.
+int32_t aven_core_workspace_regular_window_sidebar_action(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    int32_t kind,
+    const char* item,
+    const char* anchor,
+    char** error);
+// Optional source-scoped Duplicate Tab capability. PREPARE is read-only and
+// returns the current address and resolved profile. COMMIT requires those exact
+// prepared values, appends a fresh ordinary tab using shared policy, selects it
+// only in the invoking window, and returns its new ID. Both returned strings
+// use aven_core_dispose_string. Failure clears resolved_profile and returns
+// null; persistence failure preserves the source, durable workspace and all
+// selections.
+enum AvenCoreDuplicateTabOperation {
+  AVEN_DUPLICATE_TAB_PREPARE = 0,
+  AVEN_DUPLICATE_TAB_COMMIT = 1,
+};
+char* aven_core_workspace_duplicate_tab_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    const char* tab_id,
+    int32_t operation,
+    const char* expected_address,
+    const char* expected_profile,
+    char** resolved_profile,
+    int32_t* status,
+    char** error);
+
+// The shared existing away-from-pin/essential/Split/navigation eligibility
+// decides this query. Null is invalid or unavailable; nonnull is an owned UTF-8
+// string disposed with aven_core_dispose_string. No workspace mutation occurs.
+char* aven_core_workspace_regular_window_pinned_return_url(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    const char* tab);
+
+// Optional unloaded-only Return transaction; symbol presence is the capability.
+// Null child explicitly selects the primary; nonnull must belong to workspace.
+// The selected Space, tab, current URL, saved destination and actual
+// initialized regular profile must still match. Only an away standalone
+// non-Essential pin with a same-profile HTTP(S) destination is accepted;
+// close/Quick View conflicts and pending navigation refuse. The host must first
+// prove no live or retained document, creation or lease exists for this tab in
+// any regular owner, and keep that proof valid through the synchronous call.
+// This is not live-page Return. Saves the home URL/title and selects only in
+// the requester atomically; failure preserves workspace bytes and every
+// selection. Custom pin metadata and saved history remain intact. Then restore
+// that exact tab directly at its home URL; do not first instantiate the old
+// away document. Returns WorkspaceStatus; release any error with
+// aven_core_dispose_string.
+int32_t aven_core_workspace_return_unloaded_pin_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    const char* tab,
+    const char* expected_current_url,
+    const char* expected_destination,
+    const char* actual_profile,
+    char** error);
+
+enum AvenCoreSelectedCloseAction {
+  AVEN_SELECTED_CLOSE_UNAVAILABLE = -1,
+  AVEN_SELECTED_CLOSE_NONE,
+  AVEN_SELECTED_CLOSE_WINDOW,
+  AVEN_SELECTED_CLOSE_COMMAND_BAR,
+  AVEN_SELECTED_CLOSE_LIBRARY,
+  AVEN_SELECTED_CLOSE_TAB,
+};
+
+// Optional read-only Core close policy. A null child uses the primary. Supply
+// its exact currently selected tab, or null for no selection. Flags are 0/1.
+// A missing handle, mismatched live child/selection or retired snapshot returns
+// UNAVAILABLE. All supplied handle pointers must remain live for the call.
+// Row-close callers do not use this policy. Call on the owning UI thread.
+int32_t aven_core_workspace_selected_close_action(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_tab_id,
+    int32_t command_bar,
+    int32_t library);
+
+// Read-only callback: 1 for a live page or pending creation anywhere in this
+// regular Workspace, 0 for absent. Do not mutate/release a handle in the call.
+typedef int32_t (*AvenCoreTabLoaded)(void* context, const char* tab_id);
+
+// Returns -1 on invalid input, 0 when no open tab remains, 1 otherwise. Uses
+// Core's whole-window snapshot: ordinary saved tabs count across all Spaces;
+// pins count only when is_loaded says so. The excluded UUID may already have
+// been committed closed. Query only after detaching that exact live page.
+int32_t aven_core_workspace_has_open_tabs(AvenCoreWorkspaceHandle workspace,
+                                          AvenCoreRegularWindowHandle child,
+                                          const char* excluding_tab_id,
+                                          void* context,
+                                          AvenCoreTabLoaded is_loaded);
 
 typedef struct AvenCorePrivateWindow* AvenCorePrivateWindowHandle;
 
@@ -338,6 +932,27 @@ int32_t aven_core_regular_window_finish_tab_close(
     int32_t allowed,
     char** error);
 
+// Requester-scoped close lease. Null child means this workspace's primary;
+// a nonnull child must belong to workspace. Native page/prompt ownership stays
+// with the actual page owner. BEGIN returns an owned token on OK; FINISH must
+// use the same workspace/requester, tab/page IDs and token. Requires both
+// exports.
+char* aven_core_workspace_begin_tab_close_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* tab_id,
+    const char* page_id,
+    int32_t* status,
+    char** error);
+int32_t aven_core_workspace_finish_tab_close_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* tab_id,
+    const char* page_id,
+    const char* token,
+    int32_t allowed,
+    char** error);
+
 // Use only when the host has confirmed there is no live page or pending
 // creation for this tab anywhere in the app. remove_pin=0 archives an
 // ordinary tab or resets a pin. remove_pin=1 accepts only a pin and archives
@@ -387,9 +1002,28 @@ char* aven_core_workspace_restore_archived_tab(
     int32_t* status,
     char** error);
 
+// Optional successor. A null child selects in the primary; a child must belong
+// to this workspace. Uses the same save transaction and restore validation.
+char* aven_core_workspace_restore_archived_tab_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* archive_id,
+    const char* ready_profile_id,
+    int32_t* status,
+    char** error);
+
 enum AvenCoreBrowserPreference {
   AVEN_BROWSER_PREF_SHOW_FULL_URL = 0,
   AVEN_BROWSER_PREF_QUICK_VIEW_SHIFT_CLICK,
+  AVEN_BROWSER_PREF_RESTORE_SESSION = 2,
+  AVEN_BROWSER_PREF_WARN_BEFORE_QUITTING = 3,
+  AVEN_BROWSER_PREF_AUTOMATIC_APP_UPDATES = 4,
+  AVEN_BROWSER_PREF_TRANSPARENT_WEB_CONTENT = 5,
+  AVEN_BROWSER_PREF_AUTOMATIC_SITE_STYLE_UPDATES = 6,
+  AVEN_BROWSER_PREF_BLOCK_ADS = 7,
+  AVEN_BROWSER_PREF_BLOCK_TRACKERS = 8,
+  AVEN_BROWSER_PREF_QUICK_VIEW_PINNED_LINKS = 9,
+  AVEN_BROWSER_PREF_EXTERNAL_LINKS_IN_GLANCE = 10,
 };
 
 // Browser-wide preferences. Use values 0 and 1. On success, get writes the
@@ -406,6 +1040,24 @@ int32_t aven_core_workspace_set_browser_preference(
     int32_t key,
     int32_t value,
     char** error);
+
+// Optional updater protocol decoder: current=1, available=2, ready=3,
+// error=0. Every string is borrowed for the single synchronous sink call.
+// A nonempty expected_version requires a matching, unexpired ready response.
+// Invalid pointers/counts call no sink; malformed responses call one error
+// sink.
+typedef void (*AvenCoreBrowserUpdateSink)(void*,
+                                          int32_t kind,
+                                          const char* version,
+                                          const char* notes,
+                                          int64_t size,
+                                          double expires,
+                                          const char* error);
+int32_t aven_core_browser_update_parse_event(const uint8_t* bytes,
+                                             size_t count,
+                                             const char* expected_version,
+                                             void* context,
+                                             AvenCoreBrowserUpdateSink sink);
 
 typedef void* AvenCoreRecentTabsHandle;
 
@@ -439,6 +1091,28 @@ void aven_core_recent_tabs_visit(AvenCoreRecentTabsHandle session,
                                  void* context,
                                  AvenCoreRecentTabsVisitor visitor);
 
+// Scoped constructors preserve the primary six-function API above.
+AvenCoreRecentTabsHandle aven_core_regular_window_recent_tabs_open(
+    AvenCoreRegularWindowHandle window,
+    int32_t backward);
+AvenCoreRecentTabsHandle aven_core_private_window_recent_tabs_open(
+    AvenCorePrivateWindowHandle window,
+    int32_t backward);
+// Action values match RecentTabsAction: forward0, backward1, cancel3, close5.
+// Keys/modifiers use ShortcutBinding's persisted encoding; held excludes Shift.
+// held_modifiers is zero before opening, otherwise the initiating hold mask.
+// Dismiss variants include that hold only when no effective command claims it.
+typedef void (*AvenCoreRecentTabsShortcutVisitor)(void* context,
+                                                  int32_t action,
+                                                  const char* key,
+                                                  uint64_t modifiers,
+                                                  uint64_t held_modifiers);
+void aven_core_recent_tabs_visit_shortcuts(
+    AvenCoreWorkspaceHandle workspace,
+    uint64_t held_modifiers,
+    void* context,
+    AvenCoreRecentTabsShortcutVisitor visitor);
+
 // Strings are non-null UTF-8 borrowed for the callback only. Do not mutate or
 // close a handle from its visitor. IDs are UUIDs or empty for structural rows.
 // TAB rows include all tabs in every Space; their container is the owning
@@ -456,6 +1130,88 @@ typedef void (*AvenCoreWorkspaceVisitor)(void* context,
 void aven_core_workspace_visit(AvenCoreWorkspaceHandle workspace,
                                void* context,
                                AvenCoreWorkspaceVisitor visitor);
+
+// Optional folder snapshot. The exact registered regular owner must still have
+// expected_space/profile selected. Query never saves, selects, expands rows or
+// loads pages. Success emits one FOLDER header, then standalone FOLDER_TAB
+// members in saved order, even when collapsed; split members are excluded.
+// Header container/profile are Space/Space Profile; child container/profile are
+// Folder/resolved tab Profile, including legitimate Website Profile bindings.
+// Strings are borrowed synchronously. has_visited is 0 or 1; visited_seconds is
+// finite Unix epoch seconds when present, otherwise 0. Header has no visit
+// time. Do not mutate/release a handle in the visitor. Failures emit nothing
+// and zero both revisions; success with only a header denotes an empty folder.
+// Workspace and requester-row revisions are separate opaque freshness values
+// (0 can be valid); both must be supplied to the folder writer.
+typedef void (*AvenCoreFolderVisitor)(void* context,
+                                      int32_t kind,
+                                      const char* id,
+                                      const char* container_id,
+                                      const char* profile_id,
+                                      const char* title,
+                                      const char* url,
+                                      const char* icon,
+                                      uint32_t flags,
+                                      int32_t has_visited,
+                                      double visited_seconds);
+int32_t aven_core_workspace_visit_folder_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    const char* expected_space_profile,
+    const char* folder,
+    uint64_t* workspace_revision,
+    uint64_t* requester_rows_revision,
+    void* context,
+    AvenCoreFolderVisitor visitor);
+
+int32_t aven_core_workspace_visit_manager_folder(
+    AvenCoreWorkspaceHandle,
+    AvenCoreRegularWindowHandle,
+    const char* space_id,
+    const char* profile_id,
+    const char* folder_id,
+    uint64_t* workspace_revision,
+    uint64_t* rows_revision,
+    void*,
+    AvenCoreFolderVisitor);
+
+enum AvenCoreFolderEdit {
+  AVEN_FOLDER_RENAME = 0,
+  AVEN_FOLDER_SET_ICON = 1,
+  AVEN_FOLDER_REMOVE_KEEP_PINS = 2,
+};
+// Same owner/Space/Profile/folder plus both exact snapshot revisions. Rename
+// trims a nonempty name; icon is one Swift Character; remove requires empty
+// value and clears folder membership while retaining pins/tab identities/order.
+// Uses the existing atomic Workspace save; failure leaves saved and in-memory
+// state. Nil child is primary; nonnil must belong to this exact Workspace.
+// Absent optional symbols disable folder preview/edit, leaving legacy APIs
+// intact.
+int32_t aven_core_workspace_edit_folder_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    const char* expected_space_profile,
+    const char* folder,
+    uint64_t expected_workspace_revision,
+    uint64_t expected_requester_rows_revision,
+    enum AvenCoreFolderEdit operation,
+    const char* value,
+    char** error);
+
+// Optional read-only placement destinations for the exact current Space.
+// Returns AvenCoreWorkspaceStatus and emits FOLDER rows in saved order even
+// when the pinned section is collapsed. Nil child is actual primary; nonnil
+// must be registered to this Workspace. Strings are borrowed synchronously;
+// the visitor must not mutate or release its owner or child. Query + writer
+// together form the complete optional placement capability.
+int32_t aven_core_workspace_visit_placement_folders_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    void* context,
+    AvenCoreWorkspaceVisitor visitor);
 
 // Same row vocabulary as the primary visitor, using this child's own Space
 // and tab selections. Call on its UI thread. The callback must not mutate or
@@ -517,6 +1273,23 @@ int32_t aven_core_workspace_check_navigation_profile(
     const char* url,
     const char* context_profile_id,
     const char* tab_id);
+
+// Resolve the saved tab's effective profile before creating its native page.
+// Null ready_profile is read-only. Commit with that loaded profile immediately
+// before installing the page; URL/profile/rule/protection are revalidated.
+// The host must exclude existing pages, pending creates and other window
+// owners. Returns an allocated profile UUID on success; old ABI consumers are
+// unchanged.
+char* aven_core_workspace_restore_page_profile(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* tab_id,
+    const char* space_id,
+    const char* expected_profile_id,
+    const char* expected_url,
+    const char* ready_profile,
+    int32_t* status,
+    char** error);
 
 // Null tab uses this child's active Space. An existing tab uses its actual
 // effective profile and can still be loaded while in the background.
@@ -647,6 +1420,55 @@ char* aven_core_workspace_promote_quick_view(AvenCoreWorkspaceHandle workspace,
                                              int32_t* status,
                                              char** error);
 
+// Owner-scoped successors. Null window means primary; a nonnull borrowed
+// regular window must belong to workspace and remain alive during the call.
+// Each window has its own preview. Return/status/string ownership and native
+// consent/remount requirements match the primary functions above. Invalid
+// owners never fall back to primary. Native source-page ownership is checked
+// by the host; distinct windows may refer to the same source tab UUID.
+int32_t aven_core_workspace_resolve_link_presentation_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* url,
+    const char* source_tab_uuid,
+    const char* context_profile_uuid,
+    uint32_t flags);
+char* aven_core_workspace_begin_quick_view_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* url,
+    const char* source_tab_uuid,
+    const char* context_profile_uuid,
+    uint32_t flags,
+    const char* page_instance_uuid);
+char* aven_core_workspace_request_quick_view_close_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* preview_uuid,
+    const char* page_instance_uuid);
+int32_t aven_core_workspace_finish_quick_view_close_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* preview_uuid,
+    const char* page_instance_uuid,
+    const char* close_token,
+    int32_t closed);
+int32_t aven_core_workspace_discard_quick_view_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* preview_uuid,
+    const char* page_instance_uuid);
+char* aven_core_workspace_promote_quick_view_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* preview_uuid,
+    const char* page_instance_uuid,
+    const char* context_profile_uuid,
+    const char* committed_url,
+    const char* title,
+    int32_t* status,
+    char** error);
+
 // Reserve one blank, in-memory Glance per regular window. Null source means
 // primary. Use the initiating Space's verified regular Chromium profile and a
 // fresh page UUID. Creates no browser or tab and starts no request. Keep the
@@ -694,6 +1516,136 @@ int32_t aven_core_workspace_discard_glance(AvenCoreWorkspaceHandle workspace,
                                            const char* glance_uuid,
                                            const char* page_instance_uuid);
 
+// Independent transient Glance entry. Unlike the six legacy pilot functions'
+// sessions, this mode keeps canonical Workspace/profile authority after the
+// origin retires. The source must be this workspace's registered regular owner
+// (null means primary), checked without dereferencing an unregistered handle.
+// Independent entries permit multiple blank/populated sessions per origin.
+// Legacy pilot creation stays one-session-per-origin. Page UUIDs never repeat.
+// Native MUST strongly retain the Workspace and actual regular Chromium profile
+// for the session lifetime; no HWND or retired origin handle supplies
+// authority. Resolve/check/close/discard use the existing functions above with
+// this ID.
+char* aven_core_workspace_begin_glance_session(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle source,
+    const char* context_profile_uuid,
+    const char* page_instance_uuid);
+
+// Optional blank entry from an existing OPEN INDEPENDENT Glance. Authenticate
+// the exact source session/page/actual fixed profile against current canonical
+// Workspace state. The registered regular origin may already have retired;
+// its UUID remains advisory metadata only. The primary's selected Space/profile
+// is not used as this source's profile. Uses shared auxiliaryOpen(nil, fixed
+// profile), creates no ordinary tab/save/request and changes no selection or
+// revision. A closing/legacy/foreign/stale source, deleted/wrong profile,
+// visitor reentry or ever-used new page UUID refuses without burning a fresh
+// page UUID. Return a copied new session UUID; dispose with dispose_string.
+char* aven_core_workspace_begin_glance_from_glance(
+    AvenCoreWorkspaceHandle workspace,
+    const char* source_glance_uuid,
+    const char* source_page_uuid,
+    const char* actual_context_profile_uuid,
+    const char* new_page_uuid);
+
+enum AvenCoreGlanceShortcutAction {
+  AVEN_GLANCE_NEW = 0,
+  AVEN_GLANCE_LOCATION,
+  AVEN_GLANCE_BACK,
+  AVEN_GLANCE_FORWARD,
+  AVEN_GLANCE_RELOAD,
+  AVEN_GLANCE_FORCE_RELOAD,
+  AVEN_GLANCE_STOP,
+  AVEN_GLANCE_CLOSE,
+  AVEN_GLANCE_DISMISS,
+  AVEN_GLANCE_PROMOTE,
+};
+// Pure effective Windows bindings for the Glance command context only. Main
+// Open File has no route here, so its Ctrl+O does not suppress context
+// promotion. Fixed, noncustomizable local Ctrl+O is emitted as PROMOTE unless
+// an effective Glance-applicable catalog command claims it.
+// Custom/disabled/conflicting catalog commands use ShortcutCatalog, not client
+// key constants. Keys/modifier bits use ShortcutBinding encoding; strings are
+// borrowed only during visitor. Reentrant mutation or a recursive visit
+// refuses. No input/IME/OS key decision, save, profile loading, selection or
+// revision change occurs here.
+typedef void (*AvenCoreGlanceShortcutVisitor)(void* context,
+                                              int32_t action,
+                                              const char* key,
+                                              uint64_t modifiers);
+void aven_core_workspace_visit_glance_shortcuts(
+    AvenCoreWorkspaceHandle workspace,
+    void* context,
+    AvenCoreGlanceShortcutVisitor visitor);
+
+// Optional transient Glance promotion capability: require all three functions.
+// These are client observations, not Core validation of a Chromium document.
+// On the owning UI thread, invalidate with ready=0 and null URL/title BEFORE
+// every observed main-document transition, including same-URL
+// reload/replacement. Use ready=1 only for the exact live, completed, committed
+// HTTP(S) document with no pending navigation/unload. Pass its actual
+// registered Chromium profile. Every accepted update advances the Core
+// navigation revision, even for equal URL/title. Overflow refuses without
+// wrapping. Failed updates change nothing.
+int32_t aven_core_workspace_update_glance_page(
+    AvenCoreWorkspaceHandle workspace,
+    const char* glance_uuid,
+    const char* page_instance_uuid,
+    const char* context_profile_uuid,
+    const char* committed_url,
+    const char* title,
+    int32_t ready);
+
+// Pure preflight for a chosen destination Space: no save, selection, session or
+// revision changes. Null destination means primary; nonnull must be an exact
+// registered regular destination in this Workspace. An independent session may
+// choose another owner after its origin retires; a legacy pilot stays bound to
+// its original owner. Never pass a retired origin as a destination. Returns an
+// owned committed URL and writes the current revisions, or null and zero
+// revisions on refusal. All three revision outputs are required. Free URL/error
+// with aven_core_dispose_string. Cross-profile promotion is unsupported in this
+// capability; Website Profile assignment, rather than only the Space profile,
+// determines the destination.
+char* aven_core_workspace_prepare_glance_promotion(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle destination,
+    const char* glance_uuid,
+    const char* page_instance_uuid,
+    const char* context_profile_uuid,
+    const char* destination_space_uuid,
+    uint64_t* workspace_revision,
+    uint64_t* rows_revision,
+    uint64_t* navigation_revision,
+    int32_t* status,
+    char** error);
+
+// Retain the same chosen destination owner/Space between prepare and commit.
+// Revalidate the exact prepared tuple/URL/revisions after reversibly staging
+// the native transfer. The client must recheck the actual document, profile,
+// URL, title and no pending navigation/unload before prepare, staging and
+// commit. One atomic save adopts the existing Glance UUID and selects it only
+// in its requesting regular owner. Failure preserves the transient session, all
+// owner snapshots and the previous file; the same preparation may retry if
+// unchanged. Success retires the Core transient and returns its owned UUID.
+// Native code retains that ID and the SAME WebContents for remount/finish
+// retry, with no second commit/save, unload or new request. Repeated Core
+// commit refuses. This adds no durable Glance, archive/restore, link routing,
+// permission or nested Quick View support. Existing six pilot functions retain
+// their ABI.
+char* aven_core_workspace_commit_glance_promotion(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle destination,
+    const char* glance_uuid,
+    const char* page_instance_uuid,
+    const char* context_profile_uuid,
+    const char* destination_space_uuid,
+    const char* prepared_committed_url,
+    uint64_t workspace_revision,
+    uint64_t rows_revision,
+    uint64_t navigation_revision,
+    int32_t* status,
+    char** error);
+
 enum AvenCoreNavigationShortcut {
   AVEN_SHORTCUT_NEXT_TAB = 0,
   AVEN_SHORTCUT_PREVIOUS_TAB,
@@ -717,6 +1669,19 @@ enum AvenCoreNavigationShortcutTarget {
 // focus when requested.
 char* aven_core_workspace_resolve_navigation_shortcut(
     AvenCoreWorkspaceHandle workspace,
+    int32_t kind,
+    int32_t ordinal,
+    int32_t closing,
+    int32_t* target,
+    int32_t* focus);
+
+// Optional owner-aware successor. Null child resolves the primary; a child must
+// be live and registered with this workspace. Same ordinals, outputs,
+// ownership, UI-thread and closing contract as the original primary-only export
+// above.
+char* aven_core_workspace_resolve_navigation_shortcut_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
     int32_t kind,
     int32_t ordinal,
     int32_t closing,
@@ -756,6 +1721,139 @@ char* aven_core_workspace_apply(AvenCoreWorkspaceHandle workspace,
                                 int32_t* status,
                                 char** error);
 
+// Optional owner-scoped Split policy. Existing Action values and generic Apply
+// allowlists remain unchanged. Use the complete pair with
+// aven_core_command_open_split_in_window, never a child borrowed as primary.
+enum AvenCoreSplitOperation {
+  AVEN_SPLIT_OPEN = 0,
+  AVEN_SPLIT_SET_LAYOUT,
+  AVEN_SPLIT_MOVE_LEFT,
+  AVEN_SPLIT_MOVE_RIGHT,
+  AVEN_SPLIT_MOVE_UP,
+  AVEN_SPLIT_MOVE_DOWN,
+  AVEN_SPLIT_ROTATE,
+  AVEN_SPLIT_DETACH,
+  AVEN_SPLIT_DISSOLVE,
+};
+enum AvenCoreSplitPhase { AVEN_SPLIT_VALIDATE = 0, AVEN_SPLIT_COMMIT };
+
+// Pure effective Windows Split bindings. Actions are add0, left1, right2,
+// up3, down4, rotate5 and unsplit6. Keys/modifiers use ShortcutBinding's
+// persisted encoding. The visitor borrows strings and must not mutate handles.
+typedef void (*AvenCoreSplitShortcutVisitor)(void* context,
+                                             int32_t action,
+                                             const char* key,
+                                             uint64_t modifiers);
+void aven_core_workspace_visit_split_shortcuts(
+    AvenCoreWorkspaceHandle workspace,
+    void* context,
+    AvenCoreSplitShortcutVisitor visitor);
+// UUID strings are strict UTF-8. layout is a Swift SplitLayout name only
+// for SET_LAYOUT, otherwise empty). expected_selected is the requester's
+// current selected tab. target is a same-Space tab for OPEN/DETACH, a group
+// otherwise. VALIDATE writes both existing revisions, changes no session/file
+// state and always returns null: it never promises an allocated copy ID. COMMIT
+// requires those unchanged revisions and repeats guards before one atomic save.
+// On success it returns the selected pane, or the new copy ID when OPEN
+// duplicates the selected standalone tab while retaining original selection.
+// Nil child is actual primary; nonnil must be registered to this workspace.
+// Both revision pointers and status/error follow the existing
+// caller-owned/owned-string rules.
+char* aven_core_workspace_split_in_window(AvenCoreWorkspaceHandle workspace,
+                                          AvenCoreRegularWindowHandle child,
+                                          int32_t phase,
+                                          int32_t operation,
+                                          const char* expected_space,
+                                          const char* expected_selected,
+                                          const char* target,
+                                          const char* layout,
+                                          uint64_t* workspace_revision,
+                                          uint64_t* rows_revision,
+                                          int32_t* status,
+                                          char** error);
+
+// Optional ordered drop transaction. Reuses the Split validate/commit phases,
+// owner, revisions and string ownership above. panes contains 2-4 unique UUIDs:
+// exactly the current visible group plus at most the standalone moving tab.
+// A preview changes no model, selection or file. One commit validates again,
+// saves the complete ordered layout atomically and selects moving. It never
+// absorbs a member of another group or creates a copy of the moving tab.
+// Atomically detach one active Split member and place it in the Sidebar.
+// placement: pins=0, essentials=1, folder=2, tabs=3, before=4, after=5,
+// folder-first=6. Split-row anchors insert before/after the whole row.
+// Private Split capability: generation-scoped, ephemeral state only. Commands
+// 0...8 match the existing Split command enum;9 ordered drop,10/11 Sidebar
+// before/after (order holds optional anchor),12 append URL to active Split.
+void aven_core_private_window_visit_splits(
+    AvenCorePrivateWindowHandle handle,
+    const char* generation,
+    void* context,
+    AvenCoreWorkspaceSplitVisitor visitor);
+char* aven_core_private_window_split(AvenCorePrivateWindowHandle handle,
+                                     const char* generation,
+                                     int32_t phase,
+                                     int32_t operation,
+                                     const char* selected,
+                                     const char* target,
+                                     const char* value,
+                                     const char* const* order,
+                                     size_t count,
+                                     uint64_t* revision,
+                                     int32_t* status,
+                                     char** error);
+
+char* aven_core_workspace_drop_split_tab_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    int32_t phase,
+    const char* expected_space,
+    const char* expected_selected,
+    const char* moving,
+    int32_t placement,
+    const char* anchor,
+    uint64_t* workspace_revision,
+    uint64_t* rows_revision,
+    int32_t* status,
+    char** error);
+
+char* aven_core_workspace_drop_split_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    int32_t phase,
+    const char* expected_space,
+    const char* expected_selected,
+    const char* moving,
+    const char* layout,
+    const char* const* panes,
+    size_t count,
+    uint64_t* workspace_revision,
+    uint64_t* rows_revision,
+    int32_t* status,
+    char** error);
+
+// Optional primary Workspace capability. Creates a regular profile and its
+// same-named empty Space in one save if expected_space_id is still selected.
+// Selection stays with the existing Space. The host can load the new profile
+// and select the returned Space using its existing selection flow. Free the
+// returned Space UUID and any error with aven_core_dispose_string.
+char* aven_core_workspace_create_profile_space(
+    AvenCoreWorkspaceHandle workspace,
+    const char* expected_space_id,
+    const char* name,
+    int32_t* status,
+    char** error);
+
+// Optional icon-aware variant with the same mutation and ownership contract.
+// Null or blank means no icon. A nonblank UTF-8 icon must be one grapheme
+// after trimming leading and trailing whitespace and newlines.
+char* aven_core_workspace_create_profile_space_with_icon(
+    AvenCoreWorkspaceHandle workspace,
+    const char* expected_space_id,
+    const char* name,
+    const char* icon,
+    int32_t* status,
+    char** error);
+
 // ADD_TAB uses the expected active Space UUID as id. UPDATE_TAB uses the
 // original tab UUID and accepts an empty URL for a metadata-only update.
 // Pass the actual initialized regular Chromium profile UUID. Only those two
@@ -770,6 +1868,24 @@ char* aven_core_regular_window_apply(AvenCoreRegularWindowHandle child,
                                      int32_t* status,
                                      char** error);
 
+// Optional child creation. The selected Space and its profile must still match.
+// ADD_FOLDER returns a Folder UUID and keeps selection. ADD_SPACE uses
+// target_profile_id, returns a new selected Space UUID, and saves once.
+// ADD_PROFILE creates a Profile and same-named empty Space atomically, returns
+// the Space UUID and keeps selection. Load its Chromium profile before calling
+// regular_window_select. icon is optional and only accepted for ADD_PROFILE.
+// The caller owns result/error strings. Failure returns null with non-OK
+// status.
+char* aven_core_regular_window_create(AvenCoreRegularWindowHandle child,
+                                      const char* expected_space_id,
+                                      const char* expected_profile_id,
+                                      int32_t action,
+                                      const char* target_profile_id,
+                                      const char* name,
+                                      const char* icon,
+                                      int32_t* status,
+                                      char** error);
+
 // Check the private generation and an HTTP(S) navigation for an existing
 // private tab, or a new tab when tab_id is null. Returns the existing
 // AvenCoreNavigationProfileDecision. The generation is a callback lifetime
@@ -780,7 +1896,9 @@ int32_t aven_core_private_window_check_navigation(
     const char* url,
     const char* tab_id);
 
-// Only ADD_TAB, SELECT_TAB, UPDATE_TAB and SET_SIDEBAR_VISIBLE/POSITION.
+// Only ADD_TAB, SELECT_TAB, UPDATE_TAB, CLOSE_TAB and
+// SET_SIDEBAR_VISIBLE/POSITION. CLOSE_TAB requires the exact live private tab
+// UUID and the host's prior unload consent. It returns no string on success.
 // ADD_TAB uses the private Space UUID as id and returns an owned tab UUID.
 // UPDATE_TAB uses the private tab UUID and an empty value for metadata only.
 // For sidebar changes use value and leave unused fields null or empty.
@@ -802,7 +1920,12 @@ enum AvenCoreCommandBarRowKind {
   AVEN_COMMAND_OPEN_TAB,
   AVEN_COMMAND_CLOSED_TAB,
   AVEN_COMMAND_HISTORY,
+  AVEN_COMMAND_SUGGESTION,
 };
+
+// NAVIGATION.id marks an opted-in native DEFAULT search independently of its
+// localized label. Legacy, direct-URL and custom-provider navigation keep "".
+#define AVEN_COMMAND_NATIVE_SEARCH_ID "native-search"
 
 enum AvenCoreCommandBarSubmission {
   AVEN_COMMAND_NONE = 0,
@@ -836,6 +1959,15 @@ AvenCoreCommandBarHandle aven_core_private_window_command_open(
 // Returns null when the active Space has no available anchor or is full.
 AvenCoreCommandBarHandle aven_core_command_open_split(
     AvenCoreWorkspaceHandle workspace);
+// Optional owner-scoped Split command. Authenticate workspace/child; null child
+// means this workspace's actual primary. Full capability pairs this symbol with
+// aven_core_workspace_split_in_window. Existing command functions submit/cancel
+// this session; cancel is read-only. New URLs resolve their assigned regular
+// website profile before returning a saved pane. No native request is issued.
+AvenCoreCommandBarHandle aven_core_command_open_split_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child);
+
 void aven_core_command_close(AvenCoreCommandBarHandle session);
 void aven_core_command_set_query(AvenCoreCommandBarHandle session,
                                  const char* query);
@@ -875,10 +2007,53 @@ typedef void (*AvenCoreCommandBarVisitor)(void* context,
 void aven_core_command_visit(AvenCoreCommandBarHandle session,
                              void* context,
                              AvenCoreCommandBarVisitor visitor);
+// Optional presentation-only metadata for a row in the last valid visit.
+// index -1 addresses the selected provider. Returns 0 for a stale session or
+// missing row/provider. Bytes are bounded to 1 MiB and always empty in private.
+// Copy all borrowed data inside the callback; publish only after a return of 1.
+// Do not mutate or reenter the command/workspace from its visitor.
+typedef void (*AvenCoreCommandDecorationVisitor)(void* context,
+                                                 const char* profile_id,
+                                                 const char* id,
+                                                 const char* favicon_tab_id,
+                                                 const char* favicon_url,
+                                                 const char* custom_icon,
+                                                 const uint8_t* bytes,
+                                                 int32_t size);
+int32_t aven_core_command_visit_decoration1(
+    AvenCoreCommandBarHandle session,
+    int64_t index,
+    void* context,
+    AvenCoreCommandDecorationVisitor visitor);
 char* aven_core_command_submit(AvenCoreCommandBarHandle session,
                                int64_t index,
                                int32_t provider_only,
                                int32_t* kind);
+// Optional pure scoped-Split submission preflight. It resolves the same current
+// visible result as submit without changing provider/query, shown rows, session
+// revisions, selection or disk. kind uses AvenCoreCommandBarSubmission; value
+// is the provider name, selected tab UUID or resolved URL. Non-provider rows
+// also return the exact URL and effective registered regular profile. Query,
+// provider identity and the existing row/context revisions support an exact
+// repeated comparison after native profile loading. Strings are borrowed only
+// during the single visitor call. Do not mutate or close a handle in it.
+// Returns0 and calls no visitor for stale/unshown/invalid/legacy sessions.
+typedef void (*AvenCoreSplitSubmissionVisitor)(void* context,
+                                               int32_t kind,
+                                               const char* value,
+                                               const char* url,
+                                               const char* profile,
+                                               uint64_t rows_revision,
+                                               uint64_t context_revision,
+                                               const char* query,
+                                               const char* provider);
+int32_t aven_core_command_prepare_split_submission(
+    AvenCoreCommandBarHandle session,
+    int64_t index,
+    int32_t provider_only,
+    void* context,
+    AvenCoreSplitSubmissionVisitor visitor);
+
 // Only split sessions accept this operation. COMMITTED returns the selected
 // pane UUID after the Workspace saves. Re-read projections to mount pages;
 // this result does not request another navigation. USE_PROVIDER returns the
@@ -894,6 +2069,12 @@ enum AvenCoreSpaceAppearance {
   AVEN_SPACE_LIGHT,
   AVEN_SPACE_DARK,
 };
+
+// Bounded shared password/passcode policy. Text uses its explicit UTF-8 byte
+// count, without a terminator. Invalid input returns 0; native callers fail
+// closed if either optional policy export is absent.
+int32_t aven_core_space_secret_is_valid(const char* text, uint64_t byte_count);
+uint32_t aven_core_space_retry_seconds(uint32_t failures);
 
 // Opacity/grain overrides use -1 to inherit the workspace default. Effective
 // values are always 0...1. Gradient count is 0, 2, or 3.
@@ -937,6 +2118,271 @@ int32_t aven_core_workspace_edit_space(AvenCoreWorkspaceHandle workspace,
                                        double spread,
                                        double saturation,
                                        char** error);
+
+// Prepare (0), commit (1), or cancel (2) one exact regular owner's Space
+// profile change. Existing-target prepare is read-only. A null target first
+// atomically creates the Profile, then prepares assignment at fresh revisions.
+// This replaces that owner's previous ticket. Commit consumes the same ticket
+// only after exact revisions and owner/Space/source-profile validation, then
+// atomically saves all live and saved-window selections. A stale ticket cannot
+// consume a newer request.
+// A null target uses name/optional single-character icon. A later canceled or
+// failed assignment retains that created Profile. Cancel only retires the plan;
+// it never writes or removes a Profile. Existing targets require empty
+// name/icon. The visitor first receives empty old/new/address strings and the
+// target Profile ID, then the complete inherited-tab old/new/address mapping.
+// Strings are borrowed; visitors cannot mutate or release the Workspace.
+// Explicitly profile-bound tabs keep their identity. The caller must approve
+// all affected live-page unloads before commit, retaining every page until a
+// successful save. Preparing the current profile gives a read-only menu lease.
+// Resolving its later choice passes that nonzero ticket to prepare again,
+// requiring the original revisions before replacing the lease with the chosen
+// change.
+typedef void (*AvenCoreSpaceProfileChangeVisitor)(void* context,
+                                                 const char* previous_tab,
+                                                 const char* next_tab,
+                                                 const char* address,
+                                                 const char* profile);
+int32_t aven_core_workspace_change_space_profile(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle source,
+    int32_t operation,
+    const char* space,
+    const char* source_profile,
+    const char* target_profile,
+    const char* name,
+    const char* icon,
+    uint64_t* ticket,
+    void* context,
+    AvenCoreSpaceProfileChangeVisitor visitor,
+    char** error);
+// Same guarded plan/persistence/unload contract, explicitly targeting an
+// inactive manager column without selecting it. The native manager binding
+// must validate the exact owner/current publication before preparing it.
+int32_t aven_core_workspace_change_space_profile_in_manager(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle source,
+    int32_t operation,
+    const char* space,
+    const char* source_profile,
+    const char* target_profile,
+    const char* name,
+    const char* icon,
+    uint64_t* ticket,
+    void* context,
+    AvenCoreSpaceProfileChangeVisitor visitor,
+    char** error);
+
+// Optional engine-backed profile Search support. These five additive exports
+// preserve the existing command submission and Workspace ABI. Use all handles
+// only on their owning UI thread; do not release them inside a visitor.
+//
+// Mirror only Chromium-effective readback. Known keywords update the existing
+// Core fallback; custom keywords keep it. A failed atomic save leaves Workspace
+// unchanged. Chromium is independent and is NOT rolled back by this function.
+// Retry with a freshly read engine snapshot. Returns WorkspaceStatus; dispose
+// any owned error with aven_core_dispose_string.
+int32_t aven_core_workspace_mirror_search_preferences(
+    AvenCoreWorkspaceHandle workspace,
+    const char* profile_id,
+    const char* effective_keyword,
+    int32_t effective_suggestions,
+    char** error);
+
+enum AvenCoreNativeSearchState {
+  AVEN_NATIVE_SEARCH_LOADING = 0,
+  AVEN_NATIVE_SEARCH_READY,
+  AVEN_NATIVE_SEARCH_UNAVAILABLE,
+};
+// Explicitly opt this session into actual native default-search destinations.
+// Cross-check current profile/query and the exact set of field search text plus
+// current Core suggestions (at most6 unique texts). READY supplies every text
+// once with its native-generated credential-free HTTP(S) URL. Zero targets is
+// valid for a direct URL/provider field. LOADING/UNAVAILABLE require count0 and
+// null arrays. All strings/arrays are borrowed and copied before return.
+// The host gathers suggestion texts through command_visit, generates all URLs
+// with one exact profile/engine generation, calls this setter, then publishes
+// rows. Never accept URLs from arbitrary UI callbacks. Core owns URL/profile
+// admission for rows and BOTH existing regular/split submission transactions.
+// effective_suggestions is the current Chromium-effective0/1 preference,
+// independent of a failed Workspace mirror. Off retires pending/displayed
+// suggestions. The host rechecks effective preference before start/delivery.
+// native_epoch increases on semantic engine/template/suggestion-endpoint or
+// effective-preference change even if generated URLs match. A new epoch retires
+// pending/finished suggestions; its first batch excludes those old texts. Lower
+// epochs refuse. Query edits retain allowance only in the same Core context;
+// context changes require a fresh projection. An unchanged epoch is stable.
+// Query/provider/context changes clear projections while native opt-in remains,
+// so native sessions never silently use the enum fallback. An identical setter
+// preserves selection and displayed revision. Changed projections require a
+// fresh visit before submitting. Returns1 on acceptance,0 without mutation on
+// invalid/stale/duplicate/conflicting/unknown inputs. Old sessions are
+// unchanged.
+int32_t aven_core_command_set_native_search(AvenCoreCommandBarHandle session,
+                                            const char* profile_id,
+                                            const char* field_query,
+                                            const char* const* search_texts,
+                                            const char* const* resolved_urls,
+                                            int32_t count,
+                                            int32_t state,
+                                            int32_t effective_suggestions,
+                                            uint64_t native_epoch);
+// Explicit opt-in. Returns owned request token/profile/query strings, or null
+// when Core declines (including no native opt-in or any private session).
+// Required outputs must
+// be distinct. Use only this profile's current native engine HTTPS endpoint.
+// Host cancels on engine change/owner retirement; no redirects, cookies or
+// credentials. These functions perform no networking. Dispose all strings.
+char* aven_core_command_begin_suggestions(AvenCoreCommandBarHandle session,
+                                          char** profile_id,
+                                          char** query);
+// Echo token/profile once. endpoint and response are borrowed; response is at
+// most 1 MiB. success must be 0/1. Failure uses null endpoint/response and
+// size0. Success requires a credential-free HTTPS endpoint derived by the
+// native engine, never an arbitrary UI URL. Core parses with SearchSuggestions
+// and checks query/provider/context identity. Returns1 only for accepted
+// current completion. Revisit rows after acceptance. Opted-in sessions may
+// expose the additive row kind AVEN_COMMAND_SUGGESTION (5); old sessions never
+// do.
+int32_t aven_core_command_finish_suggestions(AvenCoreCommandBarHandle session,
+                                             const char* token,
+                                             const char* profile_id,
+                                             const char* endpoint,
+                                             const uint8_t* response,
+                                             size_t response_size,
+                                             int32_t success);
+// The sole internal-page action, fixed to chrome://settings/searchEngines.
+// Null child targets primary; otherwise child must belong to workspace and
+// remain registered. expected_space and nullable expected_selected_tab must
+// match that owner's selection. Selects/creates a Space for profile_id and
+// adds its management tab in one scoped save, preserving other windows.
+// General navigation remains HTTP(S)-only. Host must first load/validate the
+// target engine profile and later admit only this exact internal page during
+// mounting/restoration. Returns owned tab UUID only after save; dispose result
+// and error. Status is AvenCoreWorkspaceStatus. No private handle is accepted.
+char* aven_core_workspace_open_profile_search_settings(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* expected_space,
+    const char* expected_selected_tab,
+    const char* profile_id,
+    int32_t* status,
+    char** error);
+
+// Optional sidebar favicon data, using existing AvenTab.faviconData storage.
+// Borrowed bytes may be TIFF or another native image encoding; copy in visitor.
+// Registered regular child or null primary only; private handles never qualify.
+// No mutation or handle retirement during visitor. At most 1 MiB per image.
+// OK invokes visitor once (null/zero means no saved image); refusal invokes
+// none.
+typedef void (*AvenCoreFaviconVisitor)(void* context,
+                                       const char* custom_icon,
+                                       const uint8_t* bytes,
+                                       int32_t count);
+int32_t aven_core_workspace_visit_tab_favicon_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* tab,
+    void* context,
+    AvenCoreFaviconVisitor visitor);
+// One existing atomic navigation/metadata save, including its qualified
+// favicon. Recheck the actual live page/document on the client before calling;
+// Core checks exact previous saved URL, actual profile/policy, registered owner
+// and close/pending-navigation conflicts. Nonempty copied image bytes must fit
+// 1 MiB. Failure preserves prior model/file; an unchanged request may retry
+// explicitly.
+int32_t aven_core_workspace_update_navigation_favicon(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle window,
+    const char* tab,
+    const char* expected_url,
+    const char* committed_url,
+    const char* title,
+    const char* actual_profile,
+    const uint8_t* bytes,
+    int32_t count,
+    char** error);
+
+// Transient private Quick View, existing private generation/profile only.
+// Actions: begin(0), request close(1), cancel close(2), finish close(3),
+// discard before close(4), adopt live preview as private tab(5).
+// Returns a copied id/token only after success; never persists regular data.
+char* aven_core_private_window_hover_action(AvenCorePrivateWindowHandle session,
+                                            const char* generation,
+                                            int32_t action,
+                                            const char* source_or_preview,
+                                            const char* page_instance,
+                                            const char* token,
+                                            const char* address,
+                                            const char* title);
+
+// Existing shared hover preference: Shift, Alt, Control, Windows, Off (0..4).
+// -1/refusal leaves the caller's presentation inert. Strings use core dispose.
+int32_t aven_core_workspace_hover_modifier(AvenCoreWorkspaceHandle workspace);
+int32_t aven_core_workspace_set_hover_modifier(
+    AvenCoreWorkspaceHandle workspace,
+    int32_t modifier,
+    char** error);
+char* aven_core_workspace_hover_profile(AvenCoreWorkspaceHandle workspace,
+                                        AvenCoreRegularWindowHandle child,
+                                        const char* source,
+                                        const char* source_profile,
+                                        const char* address,
+                                        const char* preview_profile,
+                                        int32_t can_reopen);
+char* aven_core_workspace_begin_hover_quick_view(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* source,
+    const char* source_profile,
+    const char* preview_profile,
+    const char* address,
+    const char* page_instance);
+
+// Sizing uses the same window-scoped revision check as split commands.
+int32_t aven_core_workspace_split_sizing_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* space,
+    const char* split,
+    double* primary,
+    double* secondary,
+    double* tertiary,
+    int32_t* axis);
+int32_t aven_core_workspace_resize_split_in_window(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    int32_t phase,
+    const char* space,
+    const char* selected,
+    const char* split,
+    double primary,
+    double secondary,
+    double tertiary,
+    int32_t axis,
+    uint64_t* workspace_revision,
+    uint64_t* rows_revision);
+
+// Private sizing uses its existing ephemeral session and private revision.
+int32_t aven_core_private_window_split_sizing(
+    AvenCorePrivateWindowHandle window,
+    const char* generation,
+    const char* split,
+    double* primary,
+    double* secondary,
+    double* tertiary,
+    int32_t* axis);
+int32_t aven_core_private_window_resize_split(
+    AvenCorePrivateWindowHandle window,
+    const char* generation,
+    int32_t phase,
+    const char* selected,
+    const char* split,
+    double primary,
+    double secondary,
+    double tertiary,
+    int32_t axis,
+    uint64_t* revision);
 
 #ifdef __cplusplus
 }

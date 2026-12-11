@@ -3,6 +3,8 @@ import Foundation
 package enum SettingsSection: String, CaseIterable, Identifiable {
     case general = "General", privacy = "Privacy", profiles = "Profiles"
     case autofill = "Passwords & Autofill", links = "Links", shortcuts = "Shortcuts"
+    case liveFolders = "Live Folders"
+    case essentials = "Dynamic Essentials"
     case icon = "Dock Icon", advanced = "Advanced"
     package var id: String { rawValue }
     package var summary: String? {
@@ -12,6 +14,8 @@ package enum SettingsSection: String, CaseIterable, Identifiable {
         case .profiles: "Keep browsing data separate. Assign profiles to Spaces from the Space menu."
         case .autofill: "Manage password saving and autofill for each browsing profile."
         case .links: "Choose how links open in Glance, Quick View, and your Spaces."
+        case .liveFolders: "Configure profile connections and show their folders in any Space using that profile."
+        case .essentials: "Preview meetings, mail, files, work and music from your signed-in Essentials."
         case .shortcuts: "Change or disable Aven’s keyboard shortcuts."
         case .advanced: "Manage browser tools, Chromium settings, and workspace exports."
         }
@@ -98,7 +102,7 @@ extension Workspace {
     }
 
     package func canAddWebsiteRule(_ input: String, profile: UUID?) -> Bool {
-        guard let profile, profiles.contains(where: { $0.id == profile }),
+        guard let profile, protectedSpace(forProfile: profile) == nil, profiles.contains(where: { $0.id == profile }),
             let host = WebsiteProfile.host(from: input)
         else { return false }
         return WebsiteProfile.allowsAssignment(for: host)
@@ -116,7 +120,7 @@ extension Workspace {
     ) -> [BrowserCommand] {
         BrowserCommand.allCases.filter { command in
             if BrowserCommand.legacySpaceEditorCommands.contains(command),
-                shortcutOverrides?[command.rawValue]?.binding == nil
+                bindings[command]?.isEmpty != false
             {
                 return false
             }

@@ -6,6 +6,9 @@ struct WebsiteFavicon: View {
     let url: URL
     @ObservedObject var store: AvenStore
     var fallback = "globe"
+    var profileID: UUID?
+    var fallbackStyle: HierarchicalShapeStyle = .secondary
+    private var profile: UUID { profileID ?? store.commandProfileID }
     @State private var image: NSImage?
 
     private struct Request: Equatable {
@@ -18,14 +21,15 @@ struct WebsiteFavicon: View {
             if let image {
                 Image(nsImage: image).resizable().scaledToFit()
             } else {
-                Image(systemName: fallback).foregroundStyle(.secondary)
+                Image(avenSymbol: fallback).foregroundStyle(fallbackStyle)
             }
         }
         .frame(width: 16, height: 16).accessibilityHidden(true)
-        .task(id: Request(url: url, profile: store.commandProfileID)) {
+        .task(id: Request(url: url, profile: profile)) {
             image = nil
-            let profile = store.commandProfileID
-            if let tab = store.workspace.faviconTab(for: url, profile: profile),
+            let profile = self.profile
+            guard store.isProfileAccessible(profile) else { return }
+            if let tab = store.presentationWorkspace.faviconTab(for: url, profile: profile),
                 let cached = store.pages[tab.id]?.favicon ?? tab.faviconData.flatMap(NSImage.init(data:))
             {
                 image = cached

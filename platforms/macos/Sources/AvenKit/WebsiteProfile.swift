@@ -5,11 +5,13 @@ public typealias WebsiteProfile = AvenCore.WebsiteProfile
 
 extension AvenStore {
     public func websiteProfile(for url: URL) -> UUID? {
-        workspace.websiteProfile(for: url, isPrivate: isPrivate)
+        guard workspace.spaces[spaceIndex].protection == nil else { return nil }
+        return workspace.websiteProfile(for: url, isPrivate: isPrivate)
     }
 
     public func profile(forTab id: UUID) -> UUID? {
-        workspace.profile(forTab: id)
+        guard let profile = workspace.profile(forTab: id), isProfileAccessible(profile) else { return nil }
+        return profile
     }
 
     public var commandProfileID: UUID {

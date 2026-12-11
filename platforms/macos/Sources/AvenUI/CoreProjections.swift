@@ -8,6 +8,7 @@ typealias SidebarSplitDrop = AvenCore.SidebarSplitDrop
 typealias TabStackItem = AvenCore.TabStackItem
 typealias AuxiliaryBrowsing = AvenCore.AuxiliaryBrowsing
 typealias AuxiliarySessionKind = AvenCore.AuxiliarySessionKind
+typealias AuxiliarySessions = AvenCore.AuxiliarySessions
 typealias HoverPreviewTarget = AvenCore.HoverPreviewTarget
 typealias CommandBarSession = AvenCore.CommandBarSession
 typealias BrowserMenuState = AvenCore.BrowserMenuState

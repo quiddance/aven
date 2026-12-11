@@ -1,5 +1,8 @@
 target_cpu = "arm64"
 is_debug = false
+
+# Non-official Chromium builds otherwise enable fatal development DCHECKs.
+dcheck_always_on = false
 is_component_build = true
 symbol_level = 0
 blink_symbol_level = 0
@@ -8,7 +11,7 @@ is_chrome_branded = false
 use_remoteexec = false
 chrome_pgo_phase = 0
 
-# Compile protected-media integration; the licensed CDM is provisioned separately.
+# Omit Widevine until licensed provisioning is configured.
 enable_widevine = false
 bundle_widevine_cdm = false
 proprietary_codecs = true

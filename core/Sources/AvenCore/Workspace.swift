@@ -14,7 +14,7 @@ public struct AvenProfile: Codable, Identifiable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(UUID.self, forKey: .id); name = try values.decode(String.self, forKey: .name)
-        icon = (try? values.decode(String.self, forKey: .icon)).flatMap { $0.count == 1 ? $0 : nil }
+        icon = (try? values.decode(String.self, forKey: .icon)).flatMap { SpaceSymbols.accepts($0) ? $0 : nil }
         preferences = try? values.decode(ProfilePreferences.self, forKey: .preferences)
     }
 }
@@ -45,6 +45,9 @@ public struct AvenTab: Codable, Identifiable, Equatable, Sendable {
     public var profileID: UUID?
     package var pendingWebNavigation: Bool?
     public var lastVisitedAt: Date?
+    public var liveItem: LiveFolderItem?
+    public var essentialPreview: EssentialPreviewSettings?
+    public var keepsSourceProfile: Bool?
     public var isEssential: Bool { essential == true }
     public var isAwayFromPinnedURL: Bool {
         guard pinned, let pinnedURL else { return false }
@@ -82,14 +85,19 @@ public struct AvenFolder: Codable, Identifiable, Equatable, Sendable {
     public var name: String
     public var collapsed = false
     public var icon = "📁"
+    public var live: LiveFolderSource?
     public init(name: String) { self.name = name }
-    private enum CodingKeys: String, CodingKey { case id, name, collapsed, icon }
+    static func validIcon(_ value: String) -> Bool {
+        SpaceSymbols.accepts(value)
+    }
+    private enum CodingKeys: String, CodingKey { case id, name, collapsed, icon, live }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(UUID.self, forKey: .id)
         name = try values.decode(String.self, forKey: .name)
         collapsed = try values.decodeIfPresent(Bool.self, forKey: .collapsed) ?? false
         icon = try values.decodeIfPresent(String.self, forKey: .icon) ?? "📁"
+        live = try values.decodeIfPresent(LiveFolderSource.self, forKey: .live)
     }
 }
 
@@ -101,9 +109,12 @@ public struct AvenSpace: Codable, Identifiable, Equatable, Sendable {
     public var themeColor: String?
     public var theme: SpaceTheme?
     public var profileID: UUID
-    public var tabs: [AvenTab]
+    public var protection: SpaceProtectionSettings?
+    public var dynamicEssentials: DynamicEssentialPreferences? = .init()
+    public var tabs: [AvenTab] { didSet { prunePinnedOrder() } }
     public var selectedTabID: UUID?
-    public var folders: [AvenFolder] = []
+    public var folders: [AvenFolder] = [] { didSet { prunePinnedOrder() } }
+    public var pinnedOrder: [PinnedItem]?
     public var pinsCollapsed = false
     public var splits: [AvenSplit] = []
     public init(id: UUID = UUID(), name: String, symbol: String = "circle.fill", profileID: UUID) {
@@ -113,7 +124,7 @@ public struct AvenSpace: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, symbol, themeColor, theme, profileID, tabs, selectedTabID, folders, pinsCollapsed
-        case splits
+        case splits, protection, pinnedOrder, dynamicEssentials
     }
     private enum LegacySplitKeys: String, CodingKey { case splitTabIDs, splitLayout }
 
@@ -125,10 +136,13 @@ public struct AvenSpace: Codable, Identifiable, Equatable, Sendable {
         themeColor = try values.decodeIfPresent(String.self, forKey: .themeColor)
         theme = try values.decodeIfPresent(SpaceTheme.self, forKey: .theme)
         profileID = try values.decode(UUID.self, forKey: .profileID)
+        protection = try values.decodeIfPresent(SpaceProtectionSettings.self, forKey: .protection)
+        dynamicEssentials = try values.decodeIfPresent(DynamicEssentialPreferences.self, forKey: .dynamicEssentials)
         tabs = try values.decode([AvenTab].self, forKey: .tabs)
         selectedTabID = try values.decodeIfPresent(UUID.self, forKey: .selectedTabID)
         folders = try values.decodeIfPresent([AvenFolder].self, forKey: .folders) ?? []
         pinsCollapsed = (try? values.decode(Bool.self, forKey: .pinsCollapsed)) ?? false
+        pinnedOrder = try values.decodeIfPresent([PinnedItem].self, forKey: .pinnedOrder)
         if let saved = try values.decodeIfPresent([AvenSplit].self, forKey: .splits) {
             splits = saved
         } else {
@@ -201,11 +215,13 @@ public struct Workspace: Codable, Equatable, Sendable {
     public var sidebarPosition: SidebarPosition?
     public var sidebarVisible: Bool?
     public var shortcutOverrides: [String: ShortcutOverride]?
+    public var platformShortcutOverrides: [String: [String: ShortcutOverride]]?
     public var backgroundOpacity: Double?
     public var preferences: BrowserPreferences?
     public var websiteProfiles: [String: UUID]?
     public var glances: [GlanceRecord]?
     package var tabNavigation: [UUID: TabNavigation]?
+    package var unsealedSpaces = Set<UUID>()
     public var regularWindowStates: [RegularWindowState]?
     public var primaryWindowPlacement: WindowPlacement?
     public var primaryWindowHidden: Bool?
@@ -220,9 +236,37 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case version, profiles, spaces, selectedSpaceID, archivedTabs, sidebarPosition, sidebarVisible
-        case shortcutOverrides, backgroundOpacity, preferences, glances, onboardingPending, onboardingIntroSeen,
+        case shortcutOverrides, platformShortcutOverrides, backgroundOpacity, preferences, glances, onboardingPending,
+            onboardingIntroSeen,
             tabNavigation
         case regularWindowStates, primaryWindowPlacement = "primaryWindowFrame", primaryWindowHidden, websiteProfiles
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        guard unsealedSpaces.isEmpty else { throw WorkspaceError.invalid }
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(version, forKey: .version)
+        try values.encode(profiles, forKey: .profiles)
+        try values.encode(spaces, forKey: .spaces)
+        try values.encode(selectedSpaceID, forKey: .selectedSpaceID)
+        try values.encodeIfPresent(archivedTabs, forKey: .archivedTabs)
+        try values.encodeIfPresent(sidebarPosition, forKey: .sidebarPosition)
+        try values.encodeIfPresent(sidebarVisible, forKey: .sidebarVisible)
+        try values.encodeIfPresent(shortcutOverrides, forKey: .shortcutOverrides)
+        let shortcuts =
+            platformShortcutOverrides
+            ?? shortcutOverrides.map { [ShortcutPlatform.current.rawValue: $0] }
+        try values.encodeIfPresent(shortcuts, forKey: .platformShortcutOverrides)
+        try values.encodeIfPresent(backgroundOpacity, forKey: .backgroundOpacity)
+        try values.encodeIfPresent(preferences, forKey: .preferences)
+        try values.encodeIfPresent(websiteProfiles, forKey: .websiteProfiles)
+        try values.encodeIfPresent(glances, forKey: .glances)
+        try values.encodeIfPresent(tabNavigation, forKey: .tabNavigation)
+        try values.encodeIfPresent(regularWindowStates, forKey: .regularWindowStates)
+        try values.encodeIfPresent(primaryWindowPlacement, forKey: .primaryWindowPlacement)
+        try values.encodeIfPresent(primaryWindowHidden, forKey: .primaryWindowHidden)
+        try values.encodeIfPresent(onboardingPending, forKey: .onboardingPending)
+        try values.encodeIfPresent(onboardingIntroSeen, forKey: .onboardingIntroSeen)
     }
 
     public init(from decoder: Decoder) throws {
@@ -236,6 +280,8 @@ public struct Workspace: Codable, Equatable, Sendable {
         sidebarVisible = try values.decodeIfPresent(Bool.self, forKey: .sidebarVisible)
         // Shortcut preferences must never prevent valid tabs and profiles from being restored.
         shortcutOverrides = try? values.decode([String: ShortcutOverride].self, forKey: .shortcutOverrides)
+        platformShortcutOverrides = try? values.decode(
+            [String: [String: ShortcutOverride]].self, forKey: .platformShortcutOverrides)
         preferences = try? values.decode(BrowserPreferences.self, forKey: .preferences)
         let profileIDs = Set(profiles.map(\.id))
         websiteProfiles = (try? values.decode([String: UUID].self, forKey: .websiteProfiles))?.filter {
@@ -252,16 +298,19 @@ public struct Workspace: Codable, Equatable, Sendable {
         backgroundOpacity = (try? values.decode(Double.self, forKey: .backgroundOpacity)).flatMap {
             $0.isFinite && (0...1).contains($0) ? $0 : nil
         }
+        migrateSmartFeatures()
     }
 
     public func validate() throws {
-        guard version == 1, !profiles.isEmpty, !spaces.isEmpty,
-            profiles.allSatisfy({ $0.icon == nil || $0.icon?.count == 1 }),
+        guard (1...3).contains(version), !profiles.isEmpty, !spaces.isEmpty,
+            version >= 2 || spaces.allSatisfy({ $0.protection == nil }),
+            profiles.allSatisfy({ $0.icon.map(SpaceSymbols.accepts) ?? true }),
             backgroundOpacity.map({ $0.isFinite && (0...1).contains($0) }) ?? true,
             Set(profiles.map(\.id)).count == profiles.count,
             Set(spaces.map(\.id)).count == spaces.count,
             spaces.contains(where: { $0.id == selectedSpaceID })
         else { throw WorkspaceError.invalid }
+        try validateProtectedProfiles()
         let profileIDs = Set(profiles.map(\.id))
         guard
             (websiteProfiles ?? [:]).allSatisfy({
@@ -281,7 +330,28 @@ public struct Workspace: Codable, Equatable, Sendable {
             })
         else { throw WorkspaceError.invalid }
         let tabs = spaces.flatMap(\.tabs)
+        let liveViews = spaces.flatMap { $0.folders.filter { $0.live != nil }.map(\.id) }
+        var connections = [UUID: UUID]()
+        for profile in profiles {
+            let sources = profile.preferences?.liveFolderSources ?? []
+            guard Set(sources.map(\.connectionID)).count == sources.count else { throw WorkspaceError.invalid }
+            for source in sources {
+                guard source.isValid, source.profileID == profile.id,
+                    connections[source.connectionID] == nil || connections[source.connectionID] == profile.id
+                else { throw WorkspaceError.invalid }
+                connections[source.connectionID] = profile.id
+            }
+        }
+        for space in spaces {
+            for source in space.folders.compactMap(\.live) {
+                guard source.profileID == nil || source.profileID == space.profileID,
+                    connections[source.connectionID] == nil || connections[source.connectionID] == space.profileID
+                else { throw WorkspaceError.invalid }
+                connections[source.connectionID] = space.profileID
+            }
+        }
         guard Set(tabs.map(\.id)).count == tabs.count,
+            Set(liveViews).count == liveViews.count,
             (tabs + archived.map(\.tab)).allSatisfy({ $0.profileID.map(profileIDs.contains) ?? true })
         else { throw WorkspaceError.invalid }
         for space in spaces {
@@ -293,16 +363,34 @@ public struct Workspace: Codable, Equatable, Sendable {
                 && Set(splitMembers).isSubset(of: Set(space.tabs.map(\.id)))
                 && space.splits.allSatisfy { split in
                     split.tabIDs.count == split.layout.tileCount && split.tabIDs.contains(split.anchor)
+                        && split.sizing?.isValid(for: split.layout) != false
                 }
             guard profileIDs.contains(space.profileID), space.theme?.isValid != false,
+                space.dynamicEssentials?.isValid != false,
                 space.themeColor == nil
                     || space.themeColor?.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil,
                 folderIDs.count == space.folders.count,
-                space.folders.allSatisfy({ $0.icon.count == 1 }),
+                space.pinnedOrder.map({
+                    Set($0).count == $0.count && Set($0).isSubset(of: Set(space.defaultPinnedItems))
+                }) ?? true,
+                space.folders.allSatisfy({ AvenFolder.validIcon($0.icon) }),
+                space.folders.allSatisfy({ folder in
+                    folder.live.map { $0.isValid && $0.service.rawValue == folder.name } ?? true
+                }),
+                Set(space.folders.compactMap { $0.live?.service }).count
+                    == space.folders.filter({ $0.live != nil }).count,
                 space.tabs.allSatisfy({ !$0.isEssential || ($0.pinned && $0.folderID == nil) }),
                 space.tabs.allSatisfy({ $0.icon == nil || $0.icon?.count == 1 }),
                 validSplits,
                 space.tabs.allSatisfy({ tab in tab.folderID.map { tab.pinned && folderIDs.contains($0) } ?? true }),
+                space.tabs.allSatisfy({ tab in
+                    guard let item = tab.liveItem else {
+                        return !space.folders.contains { $0.id == tab.folderID && $0.live != nil }
+                    }
+                    return item.isValid && tab.pinned && !tab.isEssential
+                        && (tab.profileID == nil || tab.profileID == space.profileID)
+                        && space.folders.contains { $0.id == tab.folderID && $0.live != nil }
+                }),
                 space.selectedTabID == nil || space.tabs.contains(where: { $0.id == space.selectedTabID }),
                 space.tabs.allSatisfy({
                     NavigationInput.isAllowed($0.url) && ($0.pinnedURL.map(NavigationInput.isAllowed) ?? true)

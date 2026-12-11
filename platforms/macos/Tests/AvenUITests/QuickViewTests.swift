@@ -6,14 +6,18 @@ import SwiftUI
 @testable import AvenUI
 
 @MainActor
-private final class QuickViewTestPage: NSObject, AVPage {
+final class QuickViewTestPage: NSObject, AVPage {
+    func insertMediaText(_ text: String) -> Bool { false }
+    var accessLocked = false
     var permissionRequest: AVPermissionRequest? { nil }
     var extensionActions: [[String: Any]] = []
-    func performExtensionAction(_ identifier: String, completion: @escaping @Sendable (AVExtensionPopup?, String?) -> Void) {
+    func performExtensionAction(
+        _ identifier: String, completion: @escaping @Sendable (AVExtensionPopup?, String?) -> Void
+    ) {
         completion(nil, "No extension fixture")
     }
     let identifier: String
-    let nativeView = NSView()
+    let nativeView: NSView
     var openingURL: URL?
     var openingModifiers: UInt = 0
     var openingScreenPoint: NSValue?
@@ -38,6 +42,7 @@ private final class QuickViewTestPage: NSObject, AVPage {
     var canGoToNextTrack = false
     var pictureInPicture = false
     var meeting = false
+    var canFloatMeeting = false
     var zoomFactor = 1.0
     var findMatchCount = 0
     var findActiveMatch = 0
@@ -51,8 +56,14 @@ private final class QuickViewTestPage: NSObject, AVPage {
     var failure: String?
     var loadCount = 0
     var rendererSizes = [NSSize]()
+    var onFocus: (() -> Void)?
     var allowsClose = true
-    init(_ identifier: String) { self.identifier = identifier }
+    var screenshotImage: NSImage?
+    var screenshotRegions = [NSRect]()
+    init(_ identifier: String, nativeView: NSView? = nil) {
+        self.identifier = identifier
+        self.nativeView = nativeView ?? NSView()
+    }
     func load(_ url: URL) { loadCount += 1; self.url = url }
     func loadWebLink(_ url: URL) { load(url) }
     func loadLinkPreview(_ url: URL) { load(url) }
@@ -60,9 +71,10 @@ private final class QuickViewTestPage: NSObject, AVPage {
     func promoteLinkPreview() { audioMuted = false }
     func restoreNavigation(_ urls: [String], selectedIndex: Int) -> Bool { false }
     func extractReaderArticle(_ completion: @escaping ([String: Any]?) -> Void) { completion(nil) }
-    var screenshotViewport: NSRect { .zero }
+    var screenshotViewport = NSRect.zero
     func captureScreenshot(in region: NSRect, completion: @escaping @Sendable (NSImage?) -> Void) {
-        completion(nil)
+        screenshotRegions.append(region)
+        completion(CGRect(x: 0, y: 0, width: 1, height: 1).contains(region) ? screenshotImage : nil)
     }
     func screenshotElement(at point: NSPoint, completion: @escaping @Sendable (NSValue?) -> Void) {
         completion(nil)
@@ -74,12 +86,15 @@ private final class QuickViewTestPage: NSObject, AVPage {
     func perform(_ action: AVPageAction) { actions.append(action) }
     func findText(_ text: String, forward: Bool, next: Bool) { findRequests.append((text, forward, next)) }
     func stopFinding() { stoppedFind += 1; findMatchCount = 0; findActiveMatch = 0 }
-    func setVisible(_ visible: Bool) { self.visible = visible }
+    func setVisible(_ visible: Bool) {
+        self.visible = visible
+        nativeView.isHidden = !visible
+    }
     func resize(to size: NSSize) {
         nativeView.setFrameSize(size)
         rendererSizes.append(size)
     }
-    func focus() {}
+    func focus() { onFocus?() }
     func requestClose(_ completion: @escaping @Sendable (Bool) -> Void) { completion(allowsClose) }
 }
 
@@ -184,11 +199,12 @@ final class QuickViewTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
-        let coordinator = GlanceCoordinator(store: store)
+        store.navigate("https://example.test/source")
+        let coordinator = GlanceCoordinator(store: store, registerGlobalShortcut: false)
         defer { coordinator.shutdown() }
         let source = QuickViewTestPage(UUID().uuidString)
         let host = NSHostingView(
-            rootView: QuickViewHost(coordinator: coordinator) { PageHost(page: source, focused: false) })
+            rootView: QuickViewHost(coordinator: coordinator, sourceID: store.selectedTab?.id) { PageHost(page: source, focused: false) })
         host.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         host.layoutSubtreeIfNeeded()
         let container = try XCTUnwrap(source.nativeView.superview)
@@ -208,7 +224,8 @@ final class QuickViewTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
-        let coordinator = GlanceCoordinator(store: store)
+        store.navigate("https://example.test/source")
+        let coordinator = GlanceCoordinator(store: store, registerGlobalShortcut: false)
         defer { coordinator.shutdown() }
         coordinator.open(URL(string: "https://example.com/preview")!, asQuickView: true)
         let session = try XCTUnwrap(coordinator.quickView)

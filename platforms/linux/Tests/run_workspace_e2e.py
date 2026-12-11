@@ -22,7 +22,7 @@ SCAN_CODES = {
     "`": 41,
     ",": 51,
 }
-NAMED_KEYS = {"Return": 28, "Escape": 1, "Tab": 15, "Space": 57, "Up": 72, "Down": 80, "F4": 62}
+NAMED_KEYS = {"Return": 28, "Escape": 1, "Tab": 15, "Space": 57, "Up": 72, "Down": 80, "F4": 62, "F10": 68}
 MODIFIERS = {"ctrl": 29, "shift": 42, "alt": 56}
 
 
@@ -94,6 +94,16 @@ def deliver(vm, action, value, output, running, guest_pointer, held):
             if shift:
                 send(vm, 42, "release")
     elif action == "capture" and value in {
+        "browser-empty-dark",
+        "browser-empty-light",
+        "media-empty-dark",
+        "media-empty-light",
+        "media-no-matches",
+        "spaces-manager-board",
+        "spaces-manager-menu",
+        "spaces-manager-light",
+        "spaces-manager-dark",
+        "spaces-manager-locked",
         "empty",
         "workspace",
         "command",

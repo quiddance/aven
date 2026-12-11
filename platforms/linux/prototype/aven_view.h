@@ -8,6 +8,7 @@
 
 #include "appearance.h"
 #include "browser_background.h"
+#include "space_icon.h"
 #include "include/views/cef_browser_view.h"
 #include "include/views/cef_fill_layout.h"
 #include "include/views/cef_label_button.h"

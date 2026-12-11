@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>media-entry-ready</title>
+<style>
+  body { font: 18px system-ui; margin: 32px; color: #202731; background: #f4f6f8; }
+  main { max-width: 700px; margin: auto; }
+  input, textarea { display: block; box-sizing: border-box; width: 100%; padding: 16px; font: inherit; margin: 16px 0; }
+  #drop { border: 2px dashed #65758a; border-radius: 12px; padding: 40px; margin-top: 24px; }
+</style>
+<main>
+  <h1>Media panel test page</h1>
+  <p>Synthetic local fixture. The page remains usable beside Media.</p>
+  <label for="destination">Text destination</label>
+  <input id="destination" placeholder="Double-click a clipboard item to insert it here" autofocus>
+  <textarea aria-label="Second text destination" placeholder="Another input"></textarea>
+  <div id="drop">Drag a media file here</div>
+  <p id="result" role="status">No files received.</p>
+</main>
+<script>
+  destination.addEventListener('input', event => {
+    document.title = destination.value === 'Media fixture text' && event.isTrusted
+      ? 'media-entry-inserted' : 'media-entry-edited';
+  });
+  drop.addEventListener('dragover', event => event.preventDefault());
+  drop.addEventListener('drop', event => {
+    event.preventDefault();
+    result.textContent = [...event.dataTransfer.files].map(file => `${file.name} (${file.size} bytes)`).join(', ') || event.dataTransfer.getData('text/plain');
+    document.title = event.dataTransfer.files.length ? 'media-file-dropped' : 'media-text-dropped';
+  });
+</script>

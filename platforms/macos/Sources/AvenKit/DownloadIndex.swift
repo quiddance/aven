@@ -5,6 +5,7 @@ import CSQLite
 private enum SQLValue { case text(String), number(Double), integer(Int64), data(Data), null }
 private final class DownloadDatabase {
     let handle: OpaquePointer
+    private var closed = false
     init(_ url: URL?) throws {
         if let url {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -16,12 +17,15 @@ private final class DownloadDatabase {
         handle = connection
         sqlite3_busy_timeout(handle, 2000)
     }
-    deinit { sqlite3_close(handle) }
+    deinit { close() }
+    func close() { if !closed { sqlite3_close(handle); closed = true } }
     func execute(_ sql: String) throws {
+        guard !closed else { throw CocoaError(.fileReadUnknown) }
         guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else { throw error }
     }
     var error: NSError { NSError(domain: "Aven.DownloadIndex", code: Int(sqlite3_errcode(handle)), userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(handle))]) }
     func statement(_ sql: String, _ values: [SQLValue] = []) throws -> OpaquePointer {
+        guard !closed else { throw CocoaError(.fileReadUnknown) }
         var pointer: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &pointer, nil) == SQLITE_OK, let pointer else { throw error }
         let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -111,8 +115,46 @@ public actor DownloadIndex {
         } catch { try? db.execute("ROLLBACK"); throw error }
     }
     public func remove(_ id: String) throws { try db.write("DELETE FROM downloads WHERE id=?", [.text(id)]) }
-    public func search(_ filter: DownloadFilter, before: DownloadRecord? = nil, limit: Int = pageSize) throws -> [DownloadRecord] {
+    func close() { db.close() }
+    func records(profile: UUID) throws -> [DownloadRecord] {
+        try rows("SELECT payload,path,name,identity FROM downloads WHERE profile=?", [.text(profile.uuidString)])
+    }
+    func remountFiles(_ profile: UUID, directory: URL) throws {
+        let directory = directory.resolvingSymlinksInPath()
+        guard let device = try FileManager.default.attributesOfItem(atPath: directory.path)[.systemNumber] as? NSNumber
+        else { throw SpaceStorageError.unsafePath }
+        for record in try records(profile: profile) where record.state == .complete {
+            let url = URL(fileURLWithPath: record.path)
+            guard url.resolvingSymlinksInPath().path == url.standardizedFileURL.path,
+                url.path.hasPrefix(directory.path + "/"),
+                let old = record.fileIdentity, let current = Self.identity(url), old != current
+            else { continue }
+            let previousParts = old.split(separator: ":"), currentParts = current.split(separator: ":")
+            // The same mounted image retains its inodes; replacement files and external paths keep their old binding.
+            guard previousParts.count == 2, currentParts.count == 2, previousParts[1] == currentParts[1],
+                currentParts[0] == device.stringValue
+            else { continue }
+            try db.write(
+                "UPDATE downloads SET identity=?,available=1 WHERE id=? AND identity=?",
+                [.text(current), .text(record.id), .text(old)])
+        }
+    }
+    func erase(profile: UUID) throws {
+        try db.execute("PRAGMA secure_delete=ON")
+        try db.write("DELETE FROM downloads WHERE profile=?", [.text(profile.uuidString)])
+        try db.execute("INSERT INTO download_search(download_search) VALUES('rebuild'); VACUUM")
+        let checkpoint = try db.statement("PRAGMA wal_checkpoint(TRUNCATE)")
+        defer { sqlite3_finalize(checkpoint) }
+        guard sqlite3_step(checkpoint) == SQLITE_ROW, sqlite3_column_int(checkpoint, 0) == 0 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+    public func search(_ filter: DownloadFilter, before: DownloadRecord? = nil, limit: Int = pageSize, excluding profiles: Set<UUID> = []) throws -> [DownloadRecord] {
         var predicates = ["d.available=1"], values: [SQLValue] = []
+        if !profiles.isEmpty {
+            predicates.append("d.profile NOT IN (" + profiles.map { _ in "?" }.joined(separator: ",") + ")")
+            values += profiles.map { .text($0.uuidString) }
+        }
         if let expression = filter.searchExpression {
             predicates.append("d.rowid IN (SELECT rowid FROM download_search WHERE download_search MATCH ?)")
             values.append(.text(expression))
@@ -129,13 +171,14 @@ public actor DownloadIndex {
         values.append(.integer(Int64(max(1, limit))))
         return try rows("SELECT d.payload,d.path,d.name,d.identity FROM downloads d WHERE " + predicates.joined(separator: " AND ") + " ORDER BY d.started DESC,d.id DESC LIMIT ?", values)
     }
-    public func recent() throws -> [DownloadRecord] {
-        Array(
+    public func recent(excluding profiles: Set<UUID> = []) throws -> [DownloadRecord] {
+        let excluded = profiles.isEmpty ? "" : " AND profile NOT IN (" + profiles.map { _ in "?" }.joined(separator: ",") + ")"
+        return Array(
             try rows(
                 """
                 SELECT payload,path,name,identity FROM downloads
-                WHERE available=1 AND id NOT LIKE 'capture:%' ORDER BY started DESC,id DESC LIMIT 5
-                """, []
+                WHERE available=1 AND id NOT LIKE 'capture:%'\(excluded) ORDER BY started DESC,id DESC LIMIT 5
+                """, profiles.map { .text($0.uuidString) }
             ).reversed())
     }
     public func record(_ id: String) throws -> DownloadRecord? {

@@ -36,6 +36,25 @@ static_assert(Near(opaque.solid_tint, 4.0 / 15.0) &&
 }  // namespace
 
 int main() {
+  Check(Near(appearance::SpaceAccent(false, {}, 0.70, {}),
+             appearance::kLightFallbackAccent) &&
+            Near(appearance::SpaceAccent(true, {}, 0.70, {}),
+                 appearance::kDarkFallbackAccent),
+        "Unthemed pane and browser accents must share the authored fallback");
+  const auto tint = appearance::ParseSpaceTint(std::string_view("#336699"));
+  Check(tint &&
+            Near(appearance::SpaceAccent(false, {}, 0.70, tint),
+                 {0.19, 0.38, 0.57}) &&
+            Near(appearance::SpaceAccent(true, 0.0, 0.70, tint),
+                 {0.88, 0.264, 0.264}) &&
+            Near(appearance::SpaceAccent(false, 0.0, 0.70, tint),
+                 {0.57, 0.171, 0.171}),
+        "Pane selection must use the browser's tint and first gradient hue, "
+        "not system blue");
+  Check(
+      !appearance::ParseSpaceTint(std::string_view("#zz6699")) &&
+          appearance::ParseSpaceTint(std::wstring_view(L"#336699")).has_value(),
+      "Native and WinUI tint parsing must share validation");
   const std::array hues{0.0, 0.50, 2.0 / 3.0};
   const auto dark = appearance::SpaceGradientColors(hues, 0.70, true, false);
   const auto light = appearance::SpaceGradientColors(hues, 0.70, false, true);

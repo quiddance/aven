@@ -2,6 +2,8 @@
 import PackageDescription
 import Foundation
 
+var packageDependencies: [Package.Dependency] = []
+
 var products: [Product] = [.library(name: "AvenCore", targets: ["AvenCore"])]
 var targets: [Target] = [
     .target(name: "AvenCore", path: "core/Sources/AvenCore"),
@@ -20,7 +22,8 @@ if downloadsEnabled {
                 .linkedLibrary("sqlite3", .when(platforms: [.linux, .macOS])),
             ]),
         .testTarget(
-            name: "AvenDownloadRepositoryTests", dependencies: ["AvenCore", "AvenDownloadRepository"],
+            name: "AvenDownloadRepositoryTests",
+            dependencies: ["AvenCore", "AvenDownloadRepository", "AvenSystemSQLite"],
             path: "core/Tests/AvenDownloadRepositoryTests"),
     ]
 }
@@ -31,7 +34,14 @@ if downloadsEnabled {
         .target(
             name: "AvenCoreDesktopBridge", dependencies: ["AvenCore"],
             path: "core/Sources/AvenCoreDesktopBridge"))
+    targets.append(
+        .testTarget(
+            name: "AvenCoreDesktopBridgeTests", dependencies: ["AvenCoreDesktopBridge", "AvenCore"],
+            path: "core/Tests/AvenCoreDesktopBridgeTests"))
     if downloadsEnabled {
+        if let test = targets.first(where: { $0.name == "AvenDownloadRepositoryTests" }) {
+            test.dependencies.append("AvenDownloadRepositoryBridge")
+        }
         products.append(
             .library(
                 name: "AvenDownloadRepositoryBridge", type: .dynamic, targets: ["AvenDownloadRepositoryBridge"]))
@@ -47,19 +57,27 @@ if downloadsEnabled {
 
 #if os(macOS)
     let macOS = "platforms/macos"
+    packageDependencies.append(.package(path: "../custos"))
     products += [
         .library(name: "AvenKit", targets: ["AvenKit"]),
         .library(name: "AvenUI", type: .dynamic, targets: ["AvenUI"]),
         .executable(name: "AvenPreview", targets: ["AvenPreview"]),
+        .executable(name: "CustosGuardian", targets: ["CustosGuardian"]),
     ]
     targets += [
         .target(name: "AvenBridge", path: "\(macOS)/chromium/bridge", publicHeadersPath: "include"),
         .systemLibrary(name: "CSQLite", path: "\(macOS)/Sources/CSQLite"),
         .target(
-            name: "AvenKit", dependencies: ["AvenCore", "AvenBridge", "CSQLite"], path: "\(macOS)/Sources/AvenKit",
+            name: "AvenKit",
+            dependencies: [
+                "AvenCore", "AvenBridge", "CSQLite", .product(name: "CustosMac", package: "custos"),
+            ], path: "\(macOS)/Sources/AvenKit",
             resources: [.copy("Resources")]),
         .target(name: "AvenUI", dependencies: ["AvenCore", "AvenKit", "AvenBridge"], path: "\(macOS)/Sources/AvenUI"),
         .executableTarget(name: "AvenPreview", dependencies: ["AvenUI"], path: "\(macOS)/Sources/AvenPreview"),
+        .executableTarget(
+            name: "CustosGuardian", dependencies: [.product(name: "CustosMac", package: "custos")],
+            path: "\(macOS)/Sources/CustosGuardian"),
         .testTarget(name: "AvenKitTests", dependencies: ["AvenKit"], path: "\(macOS)/Tests/AvenKitTests"),
         .testTarget(name: "AvenUITests", dependencies: ["AvenUI"], path: "\(macOS)/Tests/AvenUITests"),
     ]
@@ -69,6 +87,7 @@ let package = Package(
     name: "Aven",
     platforms: [.macOS(.v14)],
     products: products,
+    dependencies: packageDependencies,
     targets: targets,
     swiftLanguageModes: [.v5]
 )

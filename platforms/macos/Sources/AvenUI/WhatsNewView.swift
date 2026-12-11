@@ -98,7 +98,7 @@ struct WhatsNewView: View {
 
     private func introduction(_ notes: ReleaseNotesLayout, compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Aven \(release.version)", systemImage: "sparkle")
+            Label("Aven \(release.version)", avenSymbol: "sparkle")
                 .font(.system(size: 11, weight: .semibold))
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .background(.white.opacity(0.12), in: Capsule())
@@ -160,7 +160,7 @@ struct WhatsNewView: View {
             }
         case .callout(let text):
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: "sparkle").foregroundStyle(accent).accessibilityHidden(true)
+                Image(avenSymbol: "sparkle").foregroundStyle(accent).accessibilityHidden(true)
                 richText(text).lineSpacing(4)
             }
             .padding(12)
@@ -199,8 +199,7 @@ private struct ReleaseArtwork: View {
             .rotationEffect(.degrees(16)).offset(x: 26, y: 15)
             panel(colors: [UpdatePalette.cobalt, UpdatePalette.violet], symbol: "sparkle")
                 .rotationEffect(.degrees(-7)).offset(y: -10)
-            Image(systemName: "sparkle")
-                .font(.system(size: 19, weight: .semibold)).foregroundStyle(.white)
+            Image(avenSymbol: "sparkle", size: 19, weight: .semibold).foregroundStyle(.white)
                 .shadow(color: .white.opacity(0.45), radius: 8)
                 .offset(x: 79, y: -60)
         }
@@ -213,8 +212,7 @@ private struct ReleaseArtwork: View {
             HStack(spacing: 3) {
                 ForEach(0..<3) { _ in Circle().fill(.white.opacity(0.42)).frame(width: 3, height: 3) }
             }
-            Image(systemName: symbol)
-                .font(.system(size: 35, weight: .light))
+            Image(avenSymbol: symbol, size: 35, weight: .light)
                 .foregroundStyle(.white)
                 .shadow(color: .white.opacity(0.32), radius: 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -240,7 +238,7 @@ struct WhatsNewSidebarTab: View {
     var body: some View {
         HStack(spacing: 0) {
             Button(action: store.selectReleaseNotes) {
-                Label("What’s New", systemImage: "sparkles")
+                Label("What’s New", avenSymbol: "sparkles")
                     .font(.system(size: 13, weight: store.showingReleaseNotes ? .medium : .regular))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, 12)
@@ -250,7 +248,7 @@ struct WhatsNewSidebarTab: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(store.showingReleaseNotes ? .isSelected : [])
             Button(action: store.closeReleaseNotes) {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                Image(avenSymbol: "xmark", size: 11, weight: .semibold)
             }
             .buttonStyle(AvenButtonStyle(layout: .icon(26)))
             .accessibilityLabel("Close What’s New")

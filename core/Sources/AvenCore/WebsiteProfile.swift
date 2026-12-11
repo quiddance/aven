@@ -29,19 +29,21 @@ extension Workspace {
     package func websiteProfile(for url: URL, isPrivate: Bool) -> UUID? {
         guard !isPrivate, let host = WebsiteProfile.host(of: url), WebsiteProfile.allowsAssignment(for: host)
         else { return nil }
-        return websiteProfiles?[host]
+        guard let profile = websiteProfiles?[host], protectedSpace(forProfile: profile) == nil else { return nil }
+        return profile
     }
 
     package func profile(forTab id: UUID) -> UUID? {
         guard let position = tabLocation(id) else { return nil }
         let space = spaces[position.space]
+        if space.tabs[position.tab].liveItem != nil { return space.profileID }
         return space.tabs[position.tab].profileID ?? space.profileID
     }
 
     package mutating func setWebsiteProfile(_ profile: UUID?, for input: String, isPrivate: Bool) -> Bool {
         guard !isPrivate, let host = WebsiteProfile.host(from: input),
             profile == nil || WebsiteProfile.allowsAssignment(for: host),
-            profile.map({ id in profiles.contains { $0.id == id } }) ?? true
+            profile.map({ id in profiles.contains { $0.id == id } && protectedSpace(forProfile: id) == nil }) ?? true
         else { return false }
         var rules = websiteProfiles ?? [:]
         rules[host] = profile

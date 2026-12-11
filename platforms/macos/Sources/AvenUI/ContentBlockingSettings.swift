@@ -9,6 +9,7 @@ struct ContentBlockingSettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                VPNSettings(store: store, vpn: store.spaceVPN)
                 SettingsGroup("Content blocking") {
                     SettingsToggle("Block ads", isOn: setting(\.blockAds))
                     Divider()

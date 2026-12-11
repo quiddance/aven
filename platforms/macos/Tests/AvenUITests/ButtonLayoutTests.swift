@@ -30,7 +30,7 @@ final class ButtonLayoutTests: XCTestCase {
         let labeled = size(
             Button {
             } label: {
-                Label("Action", systemImage: "plus")
+                Label("Action", avenSymbol: "plus")
             }.buttonStyle(AvenButtonStyle()))
         XCTAssertEqual(plain.width, text.width + 20, accuracy: 0.5)
         XCTAssertEqual(plain.height, max(28, text.height + 12), accuracy: 0.5)
@@ -38,7 +38,7 @@ final class ButtonLayoutTests: XCTestCase {
         for symbol in ["ellipsis", "xmark", "rectangle.on.rectangle"] {
             let button = Button {
             } label: {
-                Image(systemName: symbol)
+                Image(avenSymbol: symbol)
             }.buttonStyle(AvenButtonStyle(layout: .icon(28)))
             XCTAssertEqual(size(button), NSSize(width: 28, height: 28))
             XCTAssertEqual(size(button.disabled(true)), NSSize(width: 28, height: 28))

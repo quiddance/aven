@@ -21,17 +21,17 @@ struct WebsiteProfileSettings: View {
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(add)
                     Picker("Profile", selection: $profileID) {
-                        ForEach(store.workspace.profiles) { Text($0.name).tag(Optional($0.id)) }
+                        ForEach(regularProfiles) { Text($0.name).tag(Optional($0.id)) }
                     }
                     .labelsHidden()
                     .frame(width: 160)
                     Button("Add", action: add).disabled(
-                        !store.workspace.canAddWebsiteRule(host, profile: profileID)
+                        !store.presentationWorkspace.canAddWebsiteRule(host, profile: profileID)
                     )
                 }
             }
             ScrollView {
-                let rules = store.workspace.websiteProfiles ?? [:]
+                let rules = store.presentationWorkspace.websiteProfiles ?? [:]
                 let hosts = rules.keys.sorted()
                 VStack(spacing: 0) {
                     if rules.isEmpty {
@@ -45,17 +45,17 @@ struct WebsiteProfileSettings: View {
                             Picker(
                                 "Profile for \(host)",
                                 selection: Binding(
-                                    get: { store.workspace.websiteProfiles?[host] },
+                                    get: { store.presentationWorkspace.websiteProfiles?[host] },
                                     set: { store.setWebsiteProfile($0, for: host) })
                             ) {
-                                ForEach(store.workspace.profiles) { Text($0.name).tag(Optional($0.id)) }
+                                ForEach(regularProfiles) { Text($0.name).tag(Optional($0.id)) }
                             }
                             .labelsHidden()
                             .frame(width: 160)
                             Button {
                                 store.setWebsiteProfile(nil, for: host)
                             } label: {
-                                Image(systemName: "minus.circle")
+                                Image(avenSymbol: "minus.circle")
                             }
                             .buttonStyle(AvenButtonStyle(layout: .icon(28)))
                             .accessibilityLabel("Remove rule for \(host)")
@@ -75,7 +75,11 @@ struct WebsiteProfileSettings: View {
         .padding(24)
         .frame(width: 580, height: 430)
         .background { SettingsBackdrop(themeColor: store.space.themeColor).ignoresSafeArea() }
-        .onAppear { profileID = store.space.profileID }
+        .onAppear { profileID = regularProfiles.first(where: { $0.id == store.space.profileID })?.id ?? regularProfiles.first?.id }
+    }
+
+    private var regularProfiles: [AvenProfile] {
+        store.presentationWorkspace.profiles.filter { store.presentationWorkspace.protectedSpace(forProfile: $0.id) == nil }
     }
 
     private func add() {
