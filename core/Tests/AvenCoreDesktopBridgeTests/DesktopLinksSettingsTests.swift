@@ -159,18 +159,14 @@ final class DesktopLinksSettingsTests: XCTestCase {
                 ids = try registered(owner, now: Date(timeIntervalSince1970: 2_000_000_000))
             let token = try XCTUnwrap(owner.glances.requestClose(ids.0, page: ids.1))
             let snapshot = owner.rawSnapshot, bytes = try Data(contentsOf: file)
-            let directory = file.deletingLastPathComponent(), retained = directory.appendingPathExtension("retained")
-            try FileManager.default.moveItem(at: directory, to: retained)
-            defer {
-                try? FileManager.default.removeItem(at: directory)
-                try? FileManager.default.moveItem(at: retained, to: directory)
-            }
-            // Keep the original durable file intact while refusing the writer's
-            // path through a nondirectory parent in this disposable fixture.
-            try Data("write path refused".utf8).write(to: directory)
+            // Windows can hold the containing directory open. Block just the disposable
+            // workspace path and preserve the original bytes beside it for comparison.
+            let retained = file.appendingPathExtension("retained")
+            try FileManager.default.moveItem(at: file, to: retained)
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
             XCTAssertNotEqual(archive(owner, ids, token: token, now: now), 0)
             XCTAssertEqual(owner.rawSnapshot, snapshot)
-            XCTAssertEqual(try Data(contentsOf: retained.appendingPathComponent(file.lastPathComponent)), bytes)
+            XCTAssertEqual(try Data(contentsOf: retained), bytes)
             XCTAssertTrue(owner.glances.finishClose(ids.0, page: ids.1, token: token, closed: false))
             XCTAssertNotNil(owner.glances.openContext(for: ids.0, page: ids.1))
         }
