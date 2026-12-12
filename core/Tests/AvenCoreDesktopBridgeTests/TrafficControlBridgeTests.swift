@@ -50,6 +50,31 @@ final class TrafficControlBridgeTests: XCTestCase {
         workspace.profiles.append(profile)
         workspace.spaces.append(AvenSpace(name: "Work", profileID: profile.id))
         configure(&workspace)
+        #if os(Windows)
+            if let space = workspace.spaces.first(where: { $0.protection != nil }) {
+                // Exercise a retained private rule like WindowsEncryptedStorageTests.
+                // Only the sealed workspace goes to disk. No real mount is involved.
+                let id = space.id
+                XCTAssertTrue(
+                    workspace.setSpaceProtection(.password, space: id, profile: space.profileID, storageVersion: 2))
+                workspace.unsealedSpaces.insert(id)
+                let payload = try ProtectedSpacePayload(workspace: workspace, space: id)
+                let identity = try XCTUnwrap(ProtectedSpaceIdentity(payload.space))
+                let sealed = try workspace.sealingSpaces([id])
+                try WorkspaceSnapshot.encode(sealed, includeSessionHistory: true).write(to: path)
+                let owner = try DesktopWorkspace(path: path.path, supportsProtection: true, encrypted: true)
+                try owner.enableProtection()
+                try owner.enableWindowsCustosStorageV2()
+                let storage = try XCTUnwrap(owner.file.encryptedStorage)
+                storage.rememberVerifiedPayload(payload)
+                try storage.retainWithdrawnPayload(payload, identity: identity)
+                try owner.mutate(in: owner.primaryWindowID, changingProtection: id) { $0 = workspace }
+                let saved = try WorkspaceSnapshot.decode(Data(contentsOf: path)).workspace
+                XCTAssertTrue(saved.preferences?.trafficRules.isEmpty != false)
+                try body(owner, path)
+                return
+            }
+        #endif
         try JSONEncoder().encode(workspace).write(to: path)
         try body(DesktopWorkspace(path: path.path, supportsProtection: true), path)
     }
