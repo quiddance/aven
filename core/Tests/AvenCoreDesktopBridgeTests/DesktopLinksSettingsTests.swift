@@ -234,7 +234,7 @@ final class DesktopLinksSettingsTests: XCTestCase {
                         let result = requestDesktopLinkGlance(
                             handle(owner), child.map { OpaquePointer(Unmanaged.passUnretained($0).toOpaque()) },
                             source, profile, address, flags, expected, page)
-                        defer { result.map { free($0) } }
+                        defer { disposeString(result) }
                         return result.flatMap { UUID(uuidString: String(cString: $0)) }
                     }
                     if let expectedString, let pageString {
