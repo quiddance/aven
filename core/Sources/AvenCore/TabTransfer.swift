@@ -137,7 +137,8 @@ public struct TabTransfer: Equatable, Sendable {
                     workspace.spaces[destinationIndex].tabs.firstIndex { $0.id == anchor }
                 } ?? workspace.spaces[destinationIndex].tabs.count
             workspace.spaces[destinationIndex].tabs.insert(moving, at: insertion)
-            if moving.pinned && !moving.isEssential && moving.folderID == nil {
+            workspace.spaces[sourceIndex].prunePinnedOrder()
+            if workspace.spaces[destinationIndex].defaultPinnedItems.contains(.tab(moving.id)) {
                 workspace.spaces[destinationIndex].positionRootPin(
                     moving.id, before: request.before, beforeFolder: request.beforeFolder)
             }

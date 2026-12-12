@@ -39,6 +39,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if let window, let screen = NSApp.keyWindow?.screen ?? window.screen ?? NSScreen.main {
             window.setFrameOrigin(Self.centeredOrigin(for: window.frame.size, in: screen.frame))
         }
+        navigation.isPresented = true
         super.showWindow(sender)
     }
 
@@ -55,7 +56,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             self.store.settingsWindowVisible = false
         }
     }
-    func windowWillClose(_ notification: Notification) { store.settingsWindowVisible = false }
+    func windowWillClose(_ notification: Notification) {
+        navigation.isPresented = false
+        store.settingsWindowVisible = false
+    }
     func window(_ window: NSWindow, willPositionSheet sheet: NSWindow, using rect: NSRect) -> NSRect {
         AvenPrompt.position(sheet, in: window, using: rect)
     }
@@ -86,6 +90,7 @@ extension SettingsSection {
 
 @Observable
 private final class SettingsNavigation {
+    var isPresented = false
     private var location = SettingsLocation()
     var section: SettingsSection {
         get { location.section }
@@ -287,7 +292,7 @@ private struct AvenSettings: View {
                         navigation.showsSiteTransparency = true
                     }
                 }
-                ManagedServicesSettings()
+                if navigation.isPresented { ManagedServicesSettings() }
                 SettingsGroup("Updates") {
                     SettingsToggle("Download updates automatically", isOn: $updates.automatic)
                 }

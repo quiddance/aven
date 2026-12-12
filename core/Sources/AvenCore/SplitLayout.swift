@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+    import CoreGraphics
+#endif
 
 public enum SplitLayout: String, Codable, CaseIterable, Sendable {
     case sideBySide, stacked, columns, leadingColumn, trailingColumn, topRow, bottomRow, grid
@@ -144,3 +147,34 @@ extension AvenSpace {
         if splits[group].anchor == id { splits[group].anchor = replacement }
     }
 }
+
+#if canImport(CoreGraphics)
+    extension SplitLayout {
+        package func frames(in bounds: CGRect, gap: CGFloat = 6) -> [CGRect] {
+            func cells(_ columns: Int, _ rows: Int) -> [CGRect] {
+                let width = max(0, (bounds.width - CGFloat(columns - 1) * gap) / CGFloat(columns))
+                let height = max(0, (bounds.height - CGFloat(rows - 1) * gap) / CGFloat(rows))
+                return (0..<(columns * rows)).map { index in
+                    CGRect(
+                        x: bounds.minX + CGFloat(index % columns) * (width + gap),
+                        y: bounds.minY + CGFloat(index / columns) * (height + gap),
+                        width: width, height: height)
+                }
+            }
+            switch self {
+            case .sideBySide: return cells(2, 1)
+            case .stacked: return cells(1, 2)
+            case .columns: return cells(3, 1)
+            case .grid: return cells(2, 2)
+            case .leadingColumn, .trailingColumn, .topRow, .bottomRow:
+                let square = cells(2, 2)
+                switch self {
+                case .leadingColumn: return [square[0].union(square[2]), square[1], square[3]]
+                case .trailingColumn: return [square[0], square[2], square[1].union(square[3])]
+                case .topRow: return [square[0].union(square[1]), square[2], square[3]]
+                default: return [square[0], square[1], square[2].union(square[3])]
+                }
+            }
+        }
+    }
+#endif

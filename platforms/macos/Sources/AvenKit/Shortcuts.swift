@@ -29,7 +29,7 @@ extension ShortcutBinding {
 }
 
 extension BrowserCommand {
-    public var isAvailableOnMac: Bool { self != .newDocument }
+    public var isAvailableOnMac: Bool { self != .newDocument && !isMobileOnly && isCatalogShortcut }
 
     public var defaults: [ShortcutBinding] { defaultBindings(on: .macOS) }
 }

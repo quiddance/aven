@@ -39,7 +39,7 @@ package struct CommandBarSession {
     package var query = ""
     package var selectedIndex = 0
     package private(set) var provider: SearchProvider?
-    private var history = [HistoryMatch]()
+    private var history: (lookup: Lookup, rows: [HistoryMatch])?
     package private(set) var historyUnavailable = false
     private var historyRequest: HistoryRequest?
     private var suggestions: (request: SuggestionRequest, rows: [String])?
@@ -49,6 +49,10 @@ package struct CommandBarSession {
     package static func navigationTab(editingCurrent: Bool, selectedTab: AvenTab?) -> UUID? {
         guard editingCurrent, let selectedTab, !selectedTab.isEssential else { return nil }
         return selectedTab.id
+    }
+
+    package func historyUnavailable(for lookup: Lookup) -> Bool {
+        historyUnavailable && history?.lookup == lookup
     }
 
     package var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -62,7 +66,7 @@ package struct CommandBarSession {
     package mutating func queryChanged() {
         selectedIndex = 0
         suggestions = nil
-        history = []
+        history = nil
         historyUnavailable = false
     }
 
@@ -82,7 +86,7 @@ package struct CommandBarSession {
     }
 
     package mutating func beginHistory(for lookup: Lookup) -> HistoryRequest? {
-        history = []
+        history = nil
         historyUnavailable = false
         historyRequest = nil
         guard lookup.providerID == nil else { return nil }
@@ -94,7 +98,7 @@ package struct CommandBarSession {
     package mutating func finishHistory(_ rows: [HistoryMatch]?, request: HistoryRequest, current: Lookup) {
         guard request == historyRequest, request.lookup == current else { return }
         historyRequest = nil
-        history = rows ?? []
+        history = (request.lookup, rows ?? [])
         historyUnavailable = rows == nil
     }
 
@@ -107,12 +111,13 @@ package struct CommandBarSession {
     package func results(
         tabs: @autoclosure () -> [AvenTab], providers: @autoclosure () -> [SearchProvider],
         closed: @autoclosure () -> [AvenTab], excluding urls: @autoclosure () -> [URL],
-        suggestions request: SuggestionRequest?
+        suggestions request: SuggestionRequest?, history lookup: Lookup? = nil
     ) -> [CommandBarResult] {
         if provider != nil { return hasQuery ? [.navigation] : [] }
         return providers().map(CommandBarResult.provider) + (hasQuery ? [.navigation] : [])
             + CommandBarResult.matches(
-                tabs: tabs(), history: history, closedTabs: closed(),
+                tabs: tabs(), history: history.flatMap { $0.lookup == lookup ? $0.rows : nil } ?? [],
+                closedTabs: closed(),
                 suggestions: suggestions.flatMap { $0.request == request ? $0.rows : nil } ?? [], excluding: urls())
     }
 

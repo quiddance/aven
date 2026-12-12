@@ -56,7 +56,8 @@ struct CommandBar: View {
     private func results(for request: CommandBarSession.SuggestionRequest?) -> [CommandBarResult] {
         workflow.results(
             tabs: store.commandBarTabs(matching: query), providers: store.commandBarProviders(matching: query),
-            closed: store.commandBarClosedTabs(matching: query), excluding: excludedURLs(), suggestions: request)
+            closed: store.commandBarClosedTabs(matching: query), excluding: excludedURLs(), suggestions: request,
+            history: store.isPrivate ? nil : lookup)
     }
 
     private func excludedURLs() -> [URL] {

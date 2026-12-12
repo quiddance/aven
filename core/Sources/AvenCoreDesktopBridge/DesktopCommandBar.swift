@@ -362,7 +362,7 @@ private final class DesktopCommandBar {
             excluding: excluded,
             suggestions: (nativeSearchEnabled ? nativeSuggestionsEnabled : preferences.suggestions)
                 && suggestions?.revision == revisions?.rows
-                ? suggestions?.request : nil)
+                ? suggestions?.request : nil, history: isPrivate ? nil : lookup)
     }
 
     private func canOpen(_ url: URL, workspace: Workspace) -> Bool {

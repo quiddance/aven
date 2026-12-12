@@ -1,6 +1,6 @@
 # Aven architecture
 
-Aven runs a native SwiftUI and AppKit client inside Chromium's browser process. The browser target is Apple Silicon macOS 14 or newer. Chromium's renderer, network, GPU, and utility processes remain separate. The [UI reference](UI_BEHAVIOR.md) describes the native controls and their behavior.
+On macOS, Aven runs a native SwiftUI and AppKit client inside Chromium's browser process. The Mac target requires Apple silicon and macOS 14 or newer. Chromium's renderer, network, GPU, and utility processes remain separate. The [UI reference](UI_BEHAVIOR.md) describes the native controls and their behavior.
 
 ## Repository layout
 
@@ -10,7 +10,8 @@ Aven runs a native SwiftUI and AppKit client inside Chromium's browser process. 
 | [`platforms/macos/`](../platforms/macos) | SwiftUI and AppKit client, native tests, and macOS Chromium pin, build arguments, bridge, embedder, and patches. |
 | [`platforms/windows/`](../platforms/windows) and [`platforms/linux/`](../platforms/linux) | Windows and Linux client directories. Put each platform's build configuration and tests with its client. |
 | [`platforms/desktop/`](../platforms/desktop) | Shared Windows and Linux prototype presentation state, CEF configuration, and the separate pinned Chromium source build entry point. |
-| [`platforms/ios/`](../platforms/ios) and [`platforms/android/`](../platforms/android) | Future iOS/iPadOS and Android clients. Engine choice and core interoperability for mobile are open. |
+| [`platforms/ios/`](../platforms/ios) | iPhone and iPad app, XcodeGen specification, WebKit renderer and tests. |
+| [`platforms/android/`](../platforms/android) | Planned Android client. |
 | [`chromium/adblock/`](../chromium/adblock), [`updater/`](../updater), and [`assets/`](../assets) | Shared content blocker, update helper, and artwork. |
 
 The root [Swift package](../Package.swift) exposes AvenCore and includes the existing native targets when built on macOS. Repository entry points live in [`tools/`](../tools). The current engine, preview, and browser smoke commands drive the macOS client from the repository root. Each new platform can add its own build entry points when its toolchain is ready.
@@ -20,8 +21,10 @@ The root [Swift package](../Package.swift) exposes AvenCore and includes the exi
 | Layer | Owns |
 |---|---|
 | [AvenCore](../core/Sources/AvenCore) | Portable workspace models, validation, navigation input, and projections for the sidebar, search results, and split layouts. SwiftPM exposes this target independently of the macOS client. |
+| [AvenBrowser](../platforms/ios/Sources/AvenBrowser) | iPhone and iPad workspace, UIKit scenes, SwiftUI views and hardware keyboard commands. |
+| [AvenWebKit](../platforms/ios/Sources/AvenWebKit) | WebKit page hosting, navigation, history, content blocking and downloads. |
 | [AvenKit](../platforms/macos/Sources/AvenKit) | Workspace persistence, live page coordination, browser profiles, import, settings, and downloads. |
-| [AvenUI](../platforms/macos/Sources/AvenUI) | Native windows, menus, browser views, and the AppKit host for Chromium pages. |
+| [AvenUI](../platforms/macos/Sources/AvenUI) | Native windows, menus, browser views, the AppKit host for Chromium pages and the optional [managed services adapter](MANAGED_SERVICES.md). |
 | [Chromium integration](../platforms/macos/chromium/embedder) | Browser startup, profile contexts, WebContents, Chromium-owned services, and the native embedder. |
 
 Chromium starts first and loads `AvenUI.dylib`. The [Objective-C bridge](../platforms/macos/chromium/bridge/include/AvenBridge.h) exposes protocols and AppKit types. Chromium's C++ types and ownership stay on the embedder side. Calls share an address space and a main UI thread. AvenKit rejects an incompatible bridge version. The [interface preview](../platforms/macos/Sources/AvenPreview) runs without a page engine.

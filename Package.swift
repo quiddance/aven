@@ -56,6 +56,24 @@ if downloadsEnabled {
 #endif
 
 #if os(macOS)
+    let mobile = "platforms/ios"
+    products += [
+        .library(name: "AvenBrowser", targets: ["AvenBrowser"]),
+        .library(name: "AvenWebKit", targets: ["AvenWebKit"]),
+    ]
+    targets += [
+        .target(name: "AvenWebKit", dependencies: ["AvenCore"], path: "\(mobile)/Sources/AvenWebKit"),
+        .target(
+            name: "AvenBrowser",
+            dependencies: ["AvenCore", .target(name: "AvenWebKit", condition: .when(platforms: [.iOS]))],
+            path: "\(mobile)/Sources/AvenBrowser"),
+        .testTarget(
+            name: "AvenWebKitTests", dependencies: ["AvenWebKit", "AvenCore"],
+            path: "\(mobile)/Tests/AvenWebKitTests"),
+        .testTarget(
+            name: "AvenBrowserTests", dependencies: ["AvenBrowser", "AvenCore"],
+            path: "\(mobile)/Tests/AvenBrowserTests"),
+    ]
     let macOS = "platforms/macos"
     var uiDependencies: [Target.Dependency] = ["AvenCore", "AvenKit", "AvenBridge"]
     var uiLinker: [LinkerSetting] = []
@@ -97,7 +115,7 @@ if downloadsEnabled {
 
 let package = Package(
     name: "Aven",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: products,
     dependencies: packageDependencies,
     targets: targets,

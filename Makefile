@@ -1,8 +1,11 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help setup-style lint format-check check-style format fix test-style linux-build linux-run macos-build macos-run windows-run run-windows
+PLATFORM ?= macos
+
+.PHONY: help build setup-style lint format-check check-style format fix test-style linux-build linux-run macos-build macos-run windows-run run-windows
 
 help:
+	@echo 'make build PLATFORM=macos|ios|ios-simulator  Build Aven for an Apple destination (default macos)'
 	@echo 'make linux-build                  Build and relaunch the persistent Linux VM preview'
 	@echo 'make linux-run                    Launch the latest built Linux VM preview'
 	@echo 'make macos-build                  Build and relaunch the local Mac browser'
@@ -15,6 +18,19 @@ help:
 	@echo 'make format FILES="path ..."       Format only the selected files'
 	@echo 'make fix FILES="path ..."          Apply safe fixes, format, then lint'
 	@echo 'make test-style                   Test the style command runner'
+
+build:
+ifeq ($(PLATFORM),macos)
+	python3 tools/engine.py build
+else ifeq ($(PLATFORM),ios)
+	xcodegen generate --spec platforms/ios/project.yml
+	xcodebuild -project platforms/ios/Aven.xcodeproj -scheme Aven -destination 'generic/platform=iOS' -derivedDataPath .build/apple CODE_SIGNING_ALLOWED=NO build
+else ifeq ($(PLATFORM),ios-simulator)
+	xcodegen generate --spec platforms/ios/project.yml
+	xcodebuild -project platforms/ios/Aven.xcodeproj -scheme Aven -destination 'generic/platform=iOS Simulator' -derivedDataPath .build/apple CODE_SIGNING_ALLOWED=NO build
+else
+	$(error Set PLATFORM to macos, ios, or ios-simulator)
+endif
 
 setup-style:
 	HOMEBREW_NO_AUTO_UPDATE=1 brew bundle install --file=Brewfile --no-upgrade

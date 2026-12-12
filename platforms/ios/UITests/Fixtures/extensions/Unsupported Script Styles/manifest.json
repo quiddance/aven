@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Unsupported Script Styles",
+  "version": "1.0",
+  "description": "Authored stylesheet extension test fixture.",
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*"],
+      "js": ["fixture.js"]
+    }
+  ]
+}

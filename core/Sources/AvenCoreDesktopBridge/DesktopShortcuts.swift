@@ -3,7 +3,8 @@ import Foundation
 
 // Only implemented Windows actions appear in Settings or claim a chord.
 func desktopWindowsShortcutImplemented(_ command: BrowserCommand) -> Bool {
-    ![
+    guard command.isCatalogShortcut, !command.isMobileOnly else { return false }
+    return ![
         BrowserCommand.newDocument, .hideOthers, .reader, .openFile, .sharePage, .resetSpacePins, .clearArchive,
         .copyMarkdown, .copyQuote, .pasteAsTab, .muteTab, .replacePin, .developerMode, .hideApp,
     ].contains(command)

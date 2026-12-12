@@ -2,7 +2,7 @@
 
 Find familiar Arc features in the macOS development version of Aven. The tables include features from earlier versions of Arc for Mac, so you can look up tools you used before switching.
 
-[Import from Arc](https://github.com/quiddance/aven/blob/61b2fba3cbcbc3bf57b77f396e6a4c3be73e3ca7/docs/ARC_IMPORT.md) · [Keyboard shortcuts](SHORTCUTS.md) · [Aven on other platforms](../README.md#features-by-platform)
+[Import from Arc](ARC_IMPORT.md) · [Keyboard shortcuts](SHORTCUTS.md) · [Aven on other platforms](../README.md#features-by-platform)
 
 ## Familiar features with new names
 
@@ -17,7 +17,7 @@ Find familiar Arc features in the macOS development version of Aven. The tables 
 | Tab Switcher | Recent Tab Switcher | Hold Control and press Tab to cycle through recent tabs. Release Control to switch. |
 | Space Manager | Manage Spaces | View Spaces side by side, reorder them and move tabs between them. |
 | [Site Search][arc23] | Command bar search providers | Add a site’s search URL to a profile. Type the provider name and press Tab to search it. |
-| [Previews][arc23] | [Dynamic Essentials](https://github.com/quiddance/aven/blob/61b2fba3cbcbc3bf57b77f396e6a4c3be73e3ca7/docs/DYNAMIC_ESSENTIALS.md) | Preview unread mail, recent files, music or work updates from supported sites in Essentials. |
+| [Previews][arc23] | [Dynamic Essentials](DYNAMIC_ESSENTIALS.md) | Preview unread mail, recent files, music or work updates from supported sites in Essentials. |
 | [Live Calendars][arc24] | Dynamic Essentials | Preview upcoming events from Google Calendar or Outlook Calendar and open meeting links. |
 | Mini Player | Media Controls | Control playback from the sidebar and jump back to the tab playing audio. |
 | Incognito Window | Private Window | Open a temporary browsing session with ⇧⌘N. A lockable Private Space is a separate, persistent workspace. |
@@ -36,7 +36,7 @@ Find familiar Arc features in the macOS development version of Aven. The tables 
 | Tab names and icons | Rename / Change Icon | Give a tab a custom name or icon from its context menu. |
 | Folders | Folders | Group pins into collapsible folders with custom icons. Aven uses one level, so a nested folder imports with its path as its name, like **Work › Research**. |
 | [Folder Previews][arc23] | Folder preview | Hover over a folder and search its tabs by title or URL. |
-| [GitHub Live Folders][arc24] | [Live Folders](https://github.com/quiddance/aven/blob/61b2fba3cbcbc3bf57b77f396e6a4c3be73e3ca7/docs/LIVE_FOLDERS.md) | Follow pull requests and review requests. Aven also supports GitLab, Linear, Jira and feeds. Set up connections again after import. |
+| [GitHub Live Folders][arc24] | [Live Folders](LIVE_FOLDERS.md) | Follow pull requests and review requests. Aven also supports GitLab, Linear, Jira and feeds. Set up connections again after import. |
 | Multi-select | Tab selection | Shift-click a range or Command-click individual tabs, then move or close them together. |
 | Clear | Clear Unpinned Tabs | Press ⇧⌘K to clear eligible tabs in the current Space. Tabs playing audio stay open. |
 | Auto Archive | Auto-Archive | Set how long inactive tabs stay open in profile settings. Pins and the selected tab stay open. |
@@ -73,16 +73,16 @@ Find familiar Arc features in the macOS development version of Aven. The tables 
 | Translate Page | Reader Mode → Translate | On macOS 15 or later, translation applies to the article text extracted by Reader. |
 | Library | Library | Browse downloads, media and archived tabs. |
 | Downloads | Downloads | Preview recent downloads from the sidebar or search and filter them in the Library. |
-| Media | [Media](https://github.com/quiddance/aven/blob/61b2fba3cbcbc3bf57b77f396e6a4c3be73e3ca7/docs/MEDIA_PANEL.md) | Browse local media and recent clipboard items. |
+| Media | [Media](MEDIA_PANEL.md) | Browse local media and recent clipboard items. |
 | Picture-in-Picture | Picture in Picture | Float a supported video while browsing another tab. |
-| [Google Meet Picture-in-Picture][arc24] | [Float Meeting](https://github.com/quiddance/aven/blob/61b2fba3cbcbc3bf57b77f396e6a4c3be73e3ca7/docs/MEETING_PIP.md) | The meeting site supplies the floating window and its controls. Availability depends on the site. |
+| [Google Meet Picture-in-Picture][arc24] | [Float Meeting](MEETING_PIP.md) | The meeting site supplies the floating window and its controls. Availability depends on the site. |
 | Developer Mode | Developer Mode | Press ⌃D to show the developer toolbar for the page. |
 | Developer Tools | Developer Tools | Open Chromium DevTools, the JavaScript console or the element inspector. |
 | Capture | Capture Visible Area / Capture a Region | Capture the viewport, draw a rectangle or select an element. Full-page capture is unavailable. |
 | [Portrait Mode][arc23] | Screenshot Preview | Add a colored backdrop or desktop wallpaper, then copy, save or add the screenshot to the Library. |
 | Shortcuts | Shortcuts | Search for commands, change key bindings or disable a shortcut. |
 | App Icon | Dock Icon | Choose an alternate icon for Aven in the Dock. |
-| Import From Another Browser | Import Browser Data | Import supported browser data during setup or later from Settings. See [what transfers from Arc](https://github.com/quiddance/aven/blob/61b2fba3cbcbc3bf57b77f396e6a4c3be73e3ca7/docs/ARC_IMPORT.md). |
+| Import From Another Browser | Import Browser Data | Import supported browser data during setup or later from Settings. See [what transfers from Arc](ARC_IMPORT.md). |
 
 ## Features without a direct equivalent
 

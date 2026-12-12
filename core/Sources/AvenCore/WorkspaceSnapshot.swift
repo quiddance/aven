@@ -48,7 +48,10 @@ package enum WorkspaceSnapshot {
         return (workspace, changed)
     }
 
-    package static func encode(_ workspace: Workspace, includeSessionHistory: Bool) throws -> Data {
+    package static func encode(
+        _ workspace: Workspace, includeSessionHistory: Bool, includeWebKitHistory: Bool = false,
+        includeMobileExtensions: Bool = false
+    ) throws -> Data {
         guard workspace.unsealedSpaces.isEmpty else { throw WorkspaceError.invalid }
         var snapshot = workspace
         snapshot.removeURLCredentials()
@@ -59,6 +62,8 @@ package enum WorkspaceSnapshot {
             snapshot.primaryWindowPlacement = nil
             snapshot.primaryWindowHidden = nil
         }
+        if includeWebKitHistory { snapshot.pruneWebKitTrails() } else { snapshot.webKitNavigation = nil }
+        if !includeMobileExtensions { snapshot.mobileExtensionInstallations = nil }
         return try JSONEncoder().encode(snapshot)
     }
 }
@@ -80,6 +85,8 @@ package enum WorkspaceRestorePolicy {
         var restored = backup
         restored.preferences?.automaticSiteStyleUpdates = false
         restored.tabNavigation = nil
+        restored.webKitNavigation = nil
+        restored.mobileExtensionInstallations = nil
         restored.onboardingPending = nil
         restored.onboardingIntroSeen = nil
         for index in restored.spaces.indices {
@@ -113,5 +120,28 @@ package enum WorkspaceRestorePolicy {
             preferences.automaticSiteStyleUpdates = consent
             restored.preferences = preferences
         }
+    }
+}
+
+extension Workspace {
+    package static func loadMobile(from url: URL, migrateURLCredentials: Bool = false) throws -> Workspace {
+        guard FileManager.default.fileExists(atPath: url.path) else { return Workspace() }
+        let (workspace, changed) = try WorkspaceSnapshot.decode(Data(contentsOf: url))
+        // Keep the sanitized workspace usable if the original file cannot be rewritten.
+        if changed && migrateURLCredentials {
+            try? workspace.saveMobile(to: url, includeWebKitHistory: true, includeMobileExtensions: true)
+        }
+        return workspace
+    }
+
+    package func saveMobile(
+        to url: URL, includeSessionHistory: Bool = true, includeWebKitHistory: Bool = false,
+        includeMobileExtensions: Bool = false
+    ) throws {
+        let data = try WorkspaceSnapshot.encode(
+            self, includeSessionHistory: includeSessionHistory, includeWebKitHistory: includeWebKitHistory,
+            includeMobileExtensions: includeMobileExtensions)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
     }
 }

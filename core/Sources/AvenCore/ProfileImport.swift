@@ -85,6 +85,12 @@ public struct BrowserHistoryImport: Sendable {
     package static let maximumRows = 100_000
 
     package init(json data: Data, now: Date) throws {
+        var read = [Visit?]()
+        try Self.readJSON(data, now: now) { read.append($0) }
+        self.init(read)
+    }
+
+    package static func readJSON(_ data: Data, now: Date, consume: (Visit?) throws -> Void) throws {
         guard data.count <= Self.maximumJSONSize else { throw WorkspaceMigrationError.oversizedFile }
         guard let export = try? JSONDecoder().decode(JSONExport.self, from: data) else {
             throw ProfileDataImportError.unsupportedFormat
@@ -100,7 +106,9 @@ public struct BrowserHistoryImport: Sendable {
             throw ProfileDataImportError.unsupportedFormat
         }
         guard rows.count <= Self.maximumRows else { throw WorkspaceMigrationError.oversizedFile }
-        self.init(rows.map { Visit($0.url, title: $0.title ?? "", microseconds: $0.time, now: now) })
+        for row in rows {
+            try consume(Visit(row.url, title: row.title ?? "", microseconds: row.time, now: now))
+        }
     }
 
     package init(_ read: [Visit?]) {

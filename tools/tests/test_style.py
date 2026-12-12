@@ -18,6 +18,7 @@ class StyleTests(unittest.TestCase):
         for name in (
             "core/Sources/App.swift",
             "platforms/macos/Sources/Other.swift",
+            "platforms/ios/Sources/AvenBrowser/Scene.swift",
             "tools/task.py",
             "platforms/macos/chromium/bridge/API.h",
             ".local/engine/vendor.swift",
@@ -30,7 +31,14 @@ class StyleTests(unittest.TestCase):
 
     def test_discovery_includes_untracked_sources_and_excludes_external_material(self):
         groups = style.collect_files([])
-        self.assertEqual(groups["swift"], ["core/Sources/App.swift", "platforms/macos/Sources/Other.swift"])
+        self.assertEqual(
+            groups["swift"],
+            [
+                "core/Sources/App.swift",
+                "platforms/macos/Sources/Other.swift",
+                "platforms/ios/Sources/AvenBrowser/Scene.swift",
+            ],
+        )
         self.assertEqual(groups["python"], ["tools/task.py"])
         self.assertEqual(groups["native"], ["platforms/macos/chromium/bridge/API.h"])
 

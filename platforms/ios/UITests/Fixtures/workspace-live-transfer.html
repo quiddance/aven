@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Transfer fixture</title>
+</head>
+<body>
+<main>
+  <h1 id="heading"></h1>
+  <a id="continue">Open live note</a>
+  <p id="cookies"></p>
+  <p id="instance"></p>
+  <label id="form">Live note <input type="text" aria-label="Live note"></label>
+  <button id="same-document" hidden>Schedule same-page navigation</button>
+</main>
+<script>
+  const params = new URLSearchParams(location.search);
+  const label = params.get("role") || "Workspace";
+  const stage = params.get("stage");
+  const hasCookie = document.cookie.split("; ").includes("aven_live_transfer=original");
+  const title = label + (stage === "note" ? " Note" : " Start");
+  document.title = title;
+  document.getElementById("heading").textContent = title;
+  document.getElementById("cookies").textContent = hasCookie ? "Original cookie" : "Fresh profile";
+  document.getElementById("instance").textContent = "Page instance " + Math.floor(Math.random() * 1e12);
+  document.getElementById("form").hidden = stage !== "note";
+  const next = document.getElementById("continue");
+  next.hidden = stage === "note";
+  params.set("stage", "note");
+  next.href = location.pathname + "?" + params;
+  if (stage === "write") document.cookie = "aven_live_transfer=original; Path=/";
+  if (stage === "note" && params.has("round-trip")) {
+    const schedule = document.getElementById("same-document");
+    schedule.hidden = false;
+    schedule.addEventListener("click", () => {
+      schedule.disabled = true;
+      const original = location.href;
+      setTimeout(() => {
+        history.pushState(null, "", "#temporary");
+        setTimeout(() => {
+          history.replaceState(null, "", original);
+          document.title = title + " Returned";
+        }, 500);
+      }, 16000);
+    });
+  }
+</script>
+</body>
+</html>

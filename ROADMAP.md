@@ -30,7 +30,7 @@ These are proposed milestones. For what each client already implements, see [Fea
 
 ## iOS
 
-**Bring the existing iPhone app up to date with the shared browser core.** The WebKit app already has a tab drawer, Spaces and a command bar.
+**Verify the iPhone app with the shared browser core.** The WebKit app already has a tab drawer, Spaces and a command bar.
 
 - Preserve saved tabs, folders and profile assignments when moving to the current workspace format.
 - Test one-handed navigation between the drawer, search results and the current page, including after the app returns from the background.

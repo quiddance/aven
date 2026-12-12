@@ -16,7 +16,7 @@ It’s a spiritual successor to Arc.</p>
   <a href="https://aven.space/discord">Discord</a>
 </p>
 
-On macOS, Aven stores your workspace locally and [blocks ads and trackers](docs/SITE_FEATURES.md#content-blocking) by default. No Aven account is required. You can [import your Spaces, folders, pins and open tabs from Arc](https://github.com/quiddance/aven/blob/61b2fba3cbcbc3bf57b77f396e6a4c3be73e3ca7/docs/ARC_IMPORT.md).
+On macOS, Aven stores your workspace locally and [blocks ads and trackers](docs/SITE_FEATURES.md#content-blocking) by default. No Aven account is required. You can [import your Spaces, folders, pins and open tabs from Arc](docs/ARC_IMPORT.md).
 
 <!-- Screenshot source: the user-supplied Aven capture from 7 December 2026, copied unchanged from aven-web/public/aven-window.webp. See assets/readme/README.md for provenance. -->
 ![Aven on macOS with a Travel Space, trip-planning tabs, Booking.com and Airbnb Essentials, and the Kyoto City Official Guide open beside the sidebar](assets/readme/aven-window.webp)
@@ -61,9 +61,15 @@ Something not working? [Report a problem](https://github.com/quiddance/aven/issu
 
 ## Build from source
 
+[Shared core](core/Sources) · [macOS](platforms/macos/Sources) · [Windows](platforms/windows) · [Linux](platforms/linux) · [iPhone and iPad](platforms/ios/Sources)
+
+For iPhone and iPad, see the [WebKit build guide](platforms/ios/README.md). With Xcode, XcodeGen and the sibling Custos checkout, run `make build PLATFORM=ios-simulator`.
+
+### macOS
+
 The Mac build targets Apple Silicon Macs running macOS 14 or later. You'll need Xcode, Python 3.11 or later, Git, and Rust with Cargo.
 
-### Get Chromium after cloning
+#### Get Chromium after cloning
 
 ```sh
 gh repo clone quiddance/aven
@@ -72,11 +78,11 @@ cd aven
 python3 tools/engine.py sync
 ```
 
-Keep the private `custos` checkout beside the browser checkout. macOS builds link its Custos Rust library and Swift APFS/Keychain adapter. `tools/engine.py` builds the locked, offline Rust dependencies and records SDK source hashes; populate the Cargo cache explicitly before an offline build. Direct Swift builds/tests first need `MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --locked` in `../custos`.
+Keep the [Custos](https://github.com/quiddance/custos) checkout beside the browser checkout. macOS builds link its Custos Rust library and Swift APFS/Keychain adapter. `tools/engine.py` builds the locked, offline Rust dependencies and records SDK source hashes; populate the Cargo cache explicitly before an offline build. Direct Swift builds/tests first need `MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --locked` in `../custos`.
 
 The first sync requires at least 100 GiB of free space. It downloads Chromium, its dependencies, and depot_tools at the revisions in [platforms/macos/chromium/lock.json](platforms/macos/chromium/lock.json). The engine checkout and build outputs live in the ignored `.local/` directory.
 
-### Run the browser
+#### Run the browser
 
 Set up your [Apple Development signing certificate](docs/CHROMIUM_UPDATES.md#local-signing-setup), then build, verify, and launch:
 
@@ -109,7 +115,7 @@ python platforms/desktop/build.py <chromium-src> windows --arch arm64 --custos-s
 
 Use `--arch x64` and the `x86_64-pc-windows-msvc` package for x64. Rust and both target standard libraries must already be installed; the tool does not install dependencies. Package creation checks the actual DLL's architecture, public exports, ABI1, SQLite journal creation/reopen, C ABI fixture, source stability and dependency notices. Staging rejects an incomplete or mismatched package. A missing or damaged installed SDK disables private storage; it is not a supported delivered package. These build checks do not qualify the native storage backend or clear a release for publication.
 
-### Preview the interface
+### Preview the macOS interface
 
 The preview opens the native interface without downloading Chromium.
 
@@ -133,6 +139,7 @@ python3 -m unittest discover -s tools/tests -v
 - [Architecture and repository layout](docs/ARCHITECTURE.md) cover the shared core, platform clients, and Chromium integration.
 - [Product requirements](REQUIREMENTS.md) and [UI behavior](docs/UI_BEHAVIOR.md) describe how Aven works.
 - [Desktop feature parity](docs/FEATURE_PARITY.md) maps macOS workflows to the Windows and Linux ports.
+- [Managed services](docs/MANAGED_SERVICES.md) explains how to opt into Tessera on macOS. Standalone builds work without it.
 - [Site controls](docs/SITE_FEATURES.md) covers content blocking, site styles, permissions, and browser services.
 - [Code style](docs/CODE_STYLE.md) covers formatting and lint checks.
 - [Research policy](AGENTS.md) and [source and release checks](docs/PROVENANCE.md) record the project's sources and provenance.

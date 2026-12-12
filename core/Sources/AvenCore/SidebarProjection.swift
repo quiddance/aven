@@ -59,7 +59,7 @@ extension AvenSpace {
         splitTabIDs ?? selectedTabID.map { [$0] } ?? []
     }
 
-    package func dropMembers(in placement: TabPlacement, excluding moving: UUID) -> [AvenTab] {
+    package func dropMembers(in placement: TabPlacement, excluding moving: UUID?) -> [AvenTab] {
         let rows = placement == .tabs ? sidebarTabRows : standaloneTabs
         return rows.filter { tab in
             guard tab.id != moving else { return false }

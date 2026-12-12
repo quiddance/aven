@@ -237,8 +237,16 @@ import XCTest
                 }
                 XCTAssertNoThrow(
                     try owner.validateSplitCommand(in: nil, space: ordinary.id, selected: tab.id, split: nil))
-                XCTAssertNil(owner.beginQuickView(source: tab.id, page: UUID(), profile: ordinary.profileID, in: nil))
+                // A preview belongs to its source tab. The locked child stays parked independently.
+                let ordinaryPage = UUID()
+                let second = try XCTUnwrap(
+                    owner.beginQuickView(source: tab.id, page: ordinaryPage, profile: ordinary.profileID, in: nil))
+                XCTAssertTrue(owner.hasPresentedQuickView(in: nil))
+                XCTAssertTrue(owner.retainsQuickView(source: source.tabs[0].id, profile: source.profileID, in: nil))
                 XCTAssertNotNil(owner.requestQuickViewClose(id: preview, page: page, in: nil))
+                XCTAssertTrue(owner.hasPresentedQuickView(in: nil))
+                XCTAssertTrue(owner.discardQuickView(id: second, page: ordinaryPage, in: nil))
+                XCTAssertFalse(owner.hasPresentedQuickView(in: nil))
             }
         }
 

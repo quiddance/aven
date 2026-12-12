@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Keyboard fixture</title>
+</head>
+<body>
+<main>
+  <h1>Keyboard focus fixture</h1>
+  <label>Page Note <input id="note" autocomplete="off"></label>
+  <p><label>Second Note <input id="second-note" autocomplete="off"></label></p>
+  <p id="focus">Page input idle</p>
+  <p id="composition">No composition received by page</p>
+  <p id="event">No combination received by page</p>
+  <p>Indigo glacier is a fictional specimen.</p>
+  <p>The recorded specimen is named Indigo glacier.</p>
+</main>
+<script>
+  const note = document.getElementById("note");
+  const next = document.getElementById("second-note");
+  const focus = document.getElementById("focus");
+  const composition = document.getElementById("composition");
+  note.addEventListener("focus", () => focus.textContent = "Page input focused");
+  note.addEventListener("blur", () => focus.textContent = "Page input idle");
+  next.addEventListener("focus", () => focus.textContent = "Second input focused");
+  next.addEventListener("blur", () => focus.textContent = "Page input idle");
+  const params = new URLSearchParams(location.search);
+  if (params.has("toolbar-focus")) {
+    const state = document.createElement("p");
+    const showState = () => state.textContent = location.hash === "#next" ? "Next position" : "Original position";
+    const button = document.createElement("button");
+    button.textContent = "Add history position";
+    button.addEventListener("click", () => {
+      history.pushState(null, "", "#next");
+      showState();
+    }, {once: true});
+    window.addEventListener("popstate", showState);
+    document.body.append(button, state);
+    showState();
+  }
+  const race = params.get("during-find");
+  if (race) {
+    note.addEventListener("blur", () => setTimeout(() => {
+      const marker = document.createElement("p");
+      if (race === "replace") {
+        const replacement = document.createElement("input");
+        replacement.id = note.id;
+        note.replaceWith(replacement);
+        marker.textContent = "Site replaced first field";
+      } else if (race === "move") {
+        next.focus();
+        marker.textContent = document.activeElement === next ? "Site focused second field" : "Site could not focus second";
+      } else if (race === "dismiss") {
+        const heading = document.querySelector("h1");
+        heading.tabIndex = -1;
+        heading.focus();
+        marker.textContent = "Site dismissed editing";
+      } else if (race === "navigate") {
+        location.replace("/second.html");
+        return;
+      }
+      document.body.append(marker);
+    }, race === "navigate" ? 5500 : 1600), {once: true});
+  }
+  document.addEventListener("compositionend", event => {
+    composition.textContent = "Composed “" + event.data + "”";
+  });
+  document.addEventListener("keydown", event => {
+    if (event.metaKey || event.key === "Escape") {
+      document.getElementById("event").textContent = "Page received " + event.key;
+    }
+  });
+</script>
+</body>
+</html>

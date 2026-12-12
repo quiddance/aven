@@ -216,12 +216,15 @@ public struct Workspace: Codable, Equatable, Sendable {
     public var sidebarVisible: Bool?
     public var shortcutOverrides: [String: ShortcutOverride]?
     public var platformShortcutOverrides: [String: [String: ShortcutOverride]]?
+    public var mobileShortcutOverrides: [String: ShortcutOverride]?
     public var backgroundOpacity: Double?
     public var preferences: BrowserPreferences?
     public var websiteProfiles: [String: UUID]?
     public var glances: [GlanceRecord]?
     package var tabNavigation: [UUID: TabNavigation]?
     package var unsealedSpaces = Set<UUID>()
+    package var webKitNavigation: [UUID: WebKitNavigationTrail]?
+    package var mobileExtensionInstallations: [MobileExtensionInstallation]?
     public var regularWindowStates: [RegularWindowState]?
     public var primaryWindowPlacement: WindowPlacement?
     public var primaryWindowHidden: Bool?
@@ -239,6 +242,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         case shortcutOverrides, platformShortcutOverrides, backgroundOpacity, preferences, glances, onboardingPending,
             onboardingIntroSeen,
             tabNavigation
+        case mobileShortcutOverrides, webKitNavigation, mobileExtensionInstallations
         case regularWindowStates, primaryWindowPlacement = "primaryWindowFrame", primaryWindowHidden, websiteProfiles
     }
 
@@ -257,6 +261,9 @@ public struct Workspace: Codable, Equatable, Sendable {
             platformShortcutOverrides
             ?? shortcutOverrides.map { [ShortcutPlatform.current.rawValue: $0] }
         try values.encodeIfPresent(shortcuts, forKey: .platformShortcutOverrides)
+        try values.encodeIfPresent(mobileShortcutOverrides, forKey: .mobileShortcutOverrides)
+        try values.encodeIfPresent(webKitNavigation, forKey: .webKitNavigation)
+        try values.encodeIfPresent(mobileExtensionInstallations, forKey: .mobileExtensionInstallations)
         try values.encodeIfPresent(backgroundOpacity, forKey: .backgroundOpacity)
         try values.encodeIfPresent(preferences, forKey: .preferences)
         try values.encodeIfPresent(websiteProfiles, forKey: .websiteProfiles)
@@ -282,15 +289,25 @@ public struct Workspace: Codable, Equatable, Sendable {
         shortcutOverrides = try? values.decode([String: ShortcutOverride].self, forKey: .shortcutOverrides)
         platformShortcutOverrides = try? values.decode(
             [String: [String: ShortcutOverride]].self, forKey: .platformShortcutOverrides)
+        mobileShortcutOverrides = try? values.decode([String: ShortcutOverride].self, forKey: .mobileShortcutOverrides)
         preferences = try? values.decode(BrowserPreferences.self, forKey: .preferences)
         let profileIDs = Set(profiles.map(\.id))
         websiteProfiles = (try? values.decode([String: UUID].self, forKey: .websiteProfiles))?.filter {
             WebsiteProfile.host(from: $0.key) == $0.key && profileIDs.contains($0.value)
         }
+        mobileExtensionInstallations =
+            (try? values.decode(
+                [MobileExtensionInstallation].self, forKey: .mobileExtensionInstallations))?
+            .filter { profileIDs.contains($0.profile) }
+        if let installations = mobileExtensionInstallations, Set(installations.map(\.id)).count != installations.count {
+            mobileExtensionInstallations = nil
+        }
         onboardingPending = try? values.decode(Bool.self, forKey: .onboardingPending)
         onboardingIntroSeen = try? values.decode(Bool.self, forKey: .onboardingIntroSeen)
         glances = try values.decodeIfPresent([GlanceRecord].self, forKey: .glances)
         tabNavigation = (try? values.decode([UUID: TabNavigation].self, forKey: .tabNavigation))?
+            .filter { $0.value.isValid }
+        webKitNavigation = (try? values.decode([UUID: WebKitNavigationTrail].self, forKey: .webKitNavigation))?
             .filter { $0.value.isValid }
         regularWindowStates = try? values.decode([RegularWindowState].self, forKey: .regularWindowStates)
         primaryWindowPlacement = try? values.decode(WindowPlacement.self, forKey: .primaryWindowPlacement)

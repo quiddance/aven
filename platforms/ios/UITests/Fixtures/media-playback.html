@@ -1,0 +1,50 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audible fixture</title>
+<h1>Audible fixture</h1>
+<input aria-label="Live media note" placeholder="Live media note">
+<button id="play">Play fixture audio</button>
+<button id="replace" hidden>Open another page shortly</button>
+<p id="state">Audio has not started</p>
+<audio id="player" loop></audio>
+<script>
+const audio = document.querySelector('#player');
+const status = document.querySelector('#state');
+const rate = 8000;
+const samples = rate * 2;
+const wav = new Uint8Array(44 + samples * 2);
+const header = new DataView(wav.buffer);
+function fourCC(text, offset) {
+    wav.set([...text].map(character => character.charCodeAt(0)), offset);
+}
+fourCC('RIFF', 0);
+header.setUint32(4, wav.length - 8, true);
+fourCC('WAVE', 8);
+fourCC('fmt ', 12);
+header.setUint32(16, 16, true);
+header.setUint16(20, 1, true);
+header.setUint16(22, 1, true);
+header.setUint32(24, rate, true);
+header.setUint32(28, rate * 2, true);
+header.setUint16(32, 2, true);
+header.setUint16(34, 16, true);
+fourCC('data', 36);
+header.setUint32(40, samples * 2, true);
+for (let i = 0; i < samples; i++) {
+    header.setInt16(44 + i * 2, Math.round(1400 * Math.sin(2 * Math.PI * 220 * i / rate)), true);
+}
+audio.src = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+const replace = document.querySelector('#replace');
+replace.hidden = !location.search;
+replace.addEventListener('click', () => {
+    replace.disabled = true;
+    setTimeout(() => { location.href = '/first.html'; }, 16000);
+});
+let plays = 0;
+let pauses = 0;
+audio.addEventListener('playing', () => { status.textContent = `Audio playing ${++plays}`; });
+audio.addEventListener('pause', () => { status.textContent = `Audio paused ${++pauses}`; });
+document.querySelector('#play').addEventListener('click', () => {
+    audio.play().catch(() => { status.textContent = 'Audio playback failed'; });
+});
+</script>

@@ -141,6 +141,7 @@ extension Workspace {
         spaces[position.space].replaceSplitTab(id, with: tab.id)
         if spaces[position.space].selectedTabID == id { spaces[position.space].selectedTabID = tab.id }
         tabNavigation?.removeValue(forKey: id)
+        webKitNavigation?.removeValue(forKey: id)
         return tab
     }
 
@@ -165,6 +166,7 @@ extension Workspace {
             spaces[position.space].tabs[position.tab].faviconData = nil
             spaces[position.space].tabs[position.tab].title = page.tab.url.host ?? "New Tab"
             tabNavigation?.removeValue(forKey: page.tab.id)
+            webKitNavigation?.removeValue(forKey: page.tab.id)
         }
     }
 

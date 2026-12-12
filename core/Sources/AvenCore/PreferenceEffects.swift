@@ -35,7 +35,10 @@ extension Workspace {
             contentBlockingChanged: next.contentBlocking != previous.contentBlocking,
             automaticStyles: next.automaticSiteStyleUpdates == previous.automaticSiteStyleUpdates
                 ? nil : next.automaticSiteStyleUpdates)
-        if !next.restoreSession { tabNavigation = nil }
+        if !next.restoreSession {
+            tabNavigation = nil
+            webKitNavigation = nil
+        }
         preferences = next
         return effects
     }

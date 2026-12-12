@@ -4,6 +4,7 @@ public enum ShortcutScope: Int32, CaseIterable, Sendable {
     case regular, privateWindow, glance, recentTabs
 
     public func accepts(_ command: BrowserCommand) -> Bool {
+        guard command.isCatalogShortcut, !command.isMobileOnly else { return false }
         switch self {
         case .recentTabs:
             return [.recentTab, .previousRecentTab, .dismissFeature, .closeRecentTab].contains(command)

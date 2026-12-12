@@ -3,6 +3,17 @@ import Foundation
 import XCTest
 
 final class ShortcutControllerTests: XCTestCase {
+    func testMobileActionsCannotClaimDesktopBindings() {
+        for platform in ShortcutPlatform.allCases {
+            let binding = ShortcutBinding("t", modifiers: platform == .macOS ? 1 << 20 : 1 << 18)
+            for action in [BrowserCommand.moveTabUp, .moveTabDown, .focusBrowserToolbar, .openRecentTab] {
+                let control = ShortcutController(
+                    platform: platform, overrides: [action.rawValue: .init(binding: binding)])
+                XCTAssertEqual(control.command(matching: binding), .newTab)
+            }
+        }
+    }
+
     func testPlatformDefaultsResolveToTheSameAction() {
         for platform in ShortcutPlatform.allCases {
             let control = ShortcutController(platform: platform)

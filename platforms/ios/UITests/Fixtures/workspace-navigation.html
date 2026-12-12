@@ -1,0 +1,11 @@
+<!doctype html>
+<title>Pending navigation</title>
+<meta name="viewport" content="width=device-width">
+<h1>Pending navigation</h1>
+<button type="button" id="start">Open another page shortly</button>
+<script>
+  document.getElementById("start").addEventListener("click", event => {
+    event.target.disabled = true;
+    setTimeout(() => location.assign("/second.html"), 17500);
+  });
+</script>

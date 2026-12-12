@@ -4,7 +4,7 @@
 
 Aven gives people a quiet place to browse and a dependable place to organize their work. The page gets the most space. The sidebar keeps the active Space, pins, and open tabs easy to find. The command bar lets someone act quickly without losing their place. The interface should feel composed at rest and precise in motion.
 
-Preserve the meaning of an interaction across platforms. A tab move should have the same destination, confirmation rules, and outcome on macOS, Windows, and Linux. Each platform supplies its own window controls, menus, input conventions, materials, and accessibility integration. The shared browser core owns decisions and durable state. The UI renders them, handles local input, and animates the result.
+Preserve the meaning of an interaction across platforms. A tab move should have the same destination, confirmation rules, and outcome on macOS, iOS, iPadOS, Windows, and Linux. Each platform supplies its own window controls, menus, input conventions, materials, and accessibility integration. The shared browser core owns decisions and durable state. The UI renders them, handles local input, and animates the result.
 
 Read [Current UI behavior](docs/UI_BEHAVIOR.md) for shipped behavior and implementation values. That reference records how the present client works. This document describes the choices to carry forward. Use Aven's own components, artwork, copy, and written requirements when making those choices. Follow the independent implementation and provenance policy in [AGENTS.md](AGENTS.md).
 
@@ -12,7 +12,7 @@ Read [Current UI behavior](docs/UI_BEHAVIOR.md) for shipped behavior and impleme
 
 Use an adaptive neutral base for browser controls and working surfaces. Light and dark appearances each need clear boundaries between content, labels, controls, and selection. Start with platform colors for text, controls, and focus. Verify contrast over the strongest available Space tint, a translucent background, and the opaque fallback. Build meaningful states from labels, icons, and shape as well as color.
 
-Use Space color for orientation. Apply it to the window's material and a few local accents, while keeping the website and selected item legible. A gradient may express the Space's identity without changing which elements look actionable. Keep destructive actions, warnings, connection identity, private browsing, and progress visually distinct from Space decoration. The user should be able to identify the active Space and the state of an action under either appearance.
+Use Space color for orientation. Apply it to the window's material and a few local accents, while keeping the website and selected item legible. A gradient may express the Space's identity without changing which elements look actionable. Keep destructive actions, warnings, connection identity, private browsing, and progress visually distinct from Space decoration. The user should be able to identify the active Space and the state of an action under either appearance. Keep addresses, action labels and empty-state instructions legible over the Space treatment.
 
 Use native translucency where the platform and compositor support it. Supply an opaque surface with equivalent hierarchy for reduced transparency, unsupported compositors, and user preferences. Treat grain and decorative gradients as surface treatments. Give text, menus, and browser prompts predictable contrast across every treatment.
 
@@ -72,6 +72,8 @@ Meeting Picture in Picture keeps the service's compact interactive interface and
 Quick View stays with its source tab or Glance. Switching away hides the preview while preserving its live page; returning restores it immediately without replaying the opening animation or reloading. Keep a persistent indicator on the source tab beside its close action, and include the preview in the source’s unload consent.
 
 Treat overlays as temporary context. A hidden sidebar can appear over the page without forcing it to relayout. A library can temporarily take over the content area while preserving the browsing session. A command bar should hold its input and list in place as results change. When a panel closes, return to the same useful place in the browsing hierarchy.
+
+Extend backgrounds, materials, and scrims to physical window edges where the platform provides safe areas. Keep labels, page content, controls, focus rings, and hit targets within the usable bounds. Let the keyboard and native window chrome set those bounds as they change. The surface can continue behind a system overlay while its controls remain reachable.
 
 Adapt to resize, full screen, mixed display scales, text scaling, and platform window rules. Keep related controls aligned and the focused pane easy to locate. Use platform window controls and the current desktop's placement conventions. Document capability-dependent behavior, such as global shortcuts or window-edge tracking, alongside the fallback on each client.
 

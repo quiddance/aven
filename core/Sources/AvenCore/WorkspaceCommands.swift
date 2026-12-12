@@ -49,13 +49,18 @@ extension Workspace {
         return true
     }
 
+    package func canRemoveProfile(_ id: UUID, isImporting: Bool = false) -> Bool {
+        !isImporting && profiles.count > 1 && profiles.contains(where: { $0.id == id })
+            && !spaces.contains(where: { $0.profileID == id || $0.tabs.contains { $0.profileID == id } })
+            && !(glances ?? []).contains(where: { $0.profileID == id })
+            && !(archivedTabs ?? []).contains(where: { $0.profileID == id })
+    }
+
     package mutating func removeProfile(_ id: UUID, isImporting: Bool) -> Bool {
-        guard !isImporting, profiles.count > 1,
-            !spaces.contains(where: { $0.profileID == id || $0.tabs.contains { $0.profileID == id } }),
-            !(glances ?? []).contains(where: { $0.profileID == id }),
-            !(archivedTabs ?? []).contains(where: { $0.profileID == id })
-        else { return false }
+        guard canRemoveProfile(id, isImporting: isImporting) else { return false }
         profiles.removeAll { $0.id == id }
+        mobileExtensionInstallations?.removeAll { $0.profile == id }
+        if mobileExtensionInstallations?.isEmpty == true { mobileExtensionInstallations = nil }
         websiteProfiles = websiteProfiles?.filter { $0.value != id }
         if websiteProfiles?.isEmpty == true { websiteProfiles = nil }
         return true

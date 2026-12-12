@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Edge-to-edge fixture</title>
+<style>
+html { background: #116149; color: white; font: 16px system-ui; }
+html.dark { background: #201035; }
+html.light { background: #fff1db; color: #1f1812; }
+body { margin: 0; }
+main { min-height: 280vh; padding: 52px 16px; }
+.edge { position: fixed; z-index: 1; min-height: 44px; }
+#top { top: 0; left: 0; }
+#bottom { bottom: 0; right: 0; }
+#editor { position: fixed; bottom: 52px; left: 0; max-width: 100%; }
+button { font: inherit; }
+input { font: inherit; min-height: 36px; }
+</style>
+</head>
+<body>
+<button class="edge" id="top" type="button">Top edge</button>
+<button class="edge" id="bottom" type="button">Bottom edge</button>
+<main>
+<h1>Edge-to-edge fixture</h1>
+</main>
+<label id="editor">Page input <input aria-label="Page input" type="text"></label>
+<script>
+const variant = location.search.slice(1);
+if (["dark", "light"].includes(variant)) document.documentElement.classList.add(variant);
+for (const id of ["top", "bottom"]) {
+  const button = document.getElementById(id);
+  button.addEventListener("click", () => {
+    button.textContent = id === "top" ? "Top edge tapped" : "Bottom edge tapped";
+  });
+}
+</script>
+</body>
+</html>

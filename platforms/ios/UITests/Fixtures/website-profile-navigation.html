@@ -1,0 +1,13 @@
+<!doctype html>
+<title>Original website</title>
+<meta name="viewport" content="width=device-width">
+<h1>Original website</h1>
+<button type="button" id="start">Open another host shortly</button>
+<script>
+  document.getElementById("start").addEventListener("click", event => {
+    event.target.disabled = true;
+    const destination = new URL("/second.html", location.href);
+    destination.hostname = "localhost";
+    setTimeout(() => location.assign(destination), 23000);
+  });
+</script>

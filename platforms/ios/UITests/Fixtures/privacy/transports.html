@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Request type fixture</title></head>
+<body>
+<h1>Request type fixture</h1>
+<p id="fetch">Fetch pending</p>
+<p id="script">Script pending</p>
+<p id="ping">Ping pending</p>
+<a id="send-ping" href="#sent">Send a link ping</a>
+<script>
+const id = Math.random().toString(36).slice(2);
+const show = (type, success) => {
+  document.getElementById(type).textContent = `${type} ${success ? "loaded" : "blocked"}`;
+};
+fetch("/api/adtracking").then(() => show("fetch", true), () => show("fetch", false));
+const script = document.createElement("script");
+script.src = "/api/adtracking";
+script.onload = () => show("script", true);
+script.onerror = () => show("script", false);
+document.head.appendChild(script);
+const ping = document.getElementById("send-ping");
+ping.ping = `/api/ad-track?${id}`;
+ping.addEventListener("click", () => {
+  let attempts = 0;
+  const poll = setInterval(async () => {
+    const seen = await fetch(`/received?${id}`).then(response => response.json());
+    if (seen || ++attempts >= 8) {
+      clearInterval(poll);
+      show("ping", seen);
+    }
+  }, 250);
+});
+</script>
+</body>
+</html>

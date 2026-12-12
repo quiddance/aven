@@ -68,6 +68,7 @@ extension Workspace {
         guard let position = tabLocation(tab.id) else { return nil }
         let index = position.space
         let remainingSplit = spaces[index].removeSplitTab(tab.id)
+        webKitNavigation?.removeValue(forKey: tab.id)
         if tab.pinned {
             tabNavigation?.removeValue(forKey: tab.id)
             spaces[index].tabs[position.tab].url = tab.pinnedURL ?? tab.url

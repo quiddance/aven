@@ -2543,11 +2543,11 @@ void CheckBrowserPreferences(const std::filesystem::path& root) {
   const auto status = aven_core_workspace_set_browser_preference(
       raw.get(), AVEN_BROWSER_PREF_SHOW_FULL_URL, 2, &message);
   Check(status == AVEN_WORKSPACE_INVALID && message &&
-            aven_core_workspace_get_browser_preference(raw.get(), 2, &value) ==
+            aven_core_workspace_get_browser_preference(raw.get(), -1, &value) ==
                 AVEN_WORKSPACE_INVALID &&
             value == 7 &&
             aven_core_workspace_set_browser_preference(
-                raw.get(), 2, 0, nullptr) == AVEN_WORKSPACE_INVALID &&
+                raw.get(), -1, 0, nullptr) == AVEN_WORKSPACE_INVALID &&
             Read(moved) == saved,
         "Unknown keys and nonbinary C values must fail without writing");
   aven_core_dispose_string(message);

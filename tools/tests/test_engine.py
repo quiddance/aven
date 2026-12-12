@@ -505,7 +505,9 @@ class UpdateVerificationTests(unittest.TestCase):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"input")
+            (root / "signing.json").write_text("{}")
             with (
+                patch.object(engine, "LOCAL", root),
                 patch.object(engine, "ROOT", root),
                 patch.object(engine.subprocess, "check_output", return_value="toolchain"),
             ):

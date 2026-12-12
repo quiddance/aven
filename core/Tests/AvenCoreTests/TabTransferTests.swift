@@ -85,6 +85,37 @@ final class TabTransferTests: XCTestCase {
         try workspace.validate()
     }
 
+    func testSameSpacePinTransferKeepsSplitAndBackingRowWhenInsertedAtTheSamePosition() throws {
+        let (initial, anchor, _) = fixture()
+        var workspace = initial
+        let pane = AvenTab(url: try XCTUnwrap(URL(string: "https://other.example.test")), title: "Other pane")
+        let tail = AvenTab(url: anchor.url, title: "Later tab")
+        let split = AvenSplit(tabIDs: [anchor.id, pane.id], layout: .sideBySide, anchor: anchor.id)
+        workspace.spaces[0].tabs = [anchor, pane, tail]
+        workspace.spaces[0].splits = [split]
+        let spaceID = workspace.spaces[0].id
+
+        for placement in [TabPlacement.pins, .tabs] {
+            let request = TabTransfer(
+                tabID: anchor.id, destinationID: spaceID, placement: placement, before: pane.id, activate: false)
+            guard case .ready(let plan) = request.decide(in: workspace, isPrivate: false, hasLivePage: true)
+            else { return XCTFail("Same-Space pin changes do not require a new page.") }
+            XCTAssertFalse(plan.replacesIdentity)
+            XCTAssertFalse(plan.movesBetweenSpaces)
+            workspace = try XCTUnwrap(plan.applying(to: workspace, replacementID: anchor.id, hasLivePage: true))
+            let result = workspace.spaces[0]
+            XCTAssertEqual(result.tabs.map(\.id), [anchor.id, pane.id, tail.id])
+            XCTAssertEqual(result.sidebarTabIDs, [anchor.id, tail.id])
+            XCTAssertEqual(result.splits, [split])
+            XCTAssertEqual(result.selectedTabID, anchor.id)
+            XCTAssertEqual(result.tabs[0].url, anchor.url)
+            XCTAssertEqual(result.tabs[0].pinned, placement == .pins)
+            XCTAssertEqual(result.tabs[0].pinnedURL, placement == .pins ? anchor.url : nil)
+            XCTAssertEqual(result.tabs[0].pinnedTitle, placement == .pins ? anchor.title : nil)
+            try workspace.validate()
+        }
+    }
+
     func testImmediateVetoAndDeferredApprovalsAreScopedToTheRequestAndPage() throws {
         var requests = TabUnloadRequests()
         let tab = UUID()
