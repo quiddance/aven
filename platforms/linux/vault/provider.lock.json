@@ -1,0 +1,19 @@
+{
+  "name": "gocryptfs",
+  "version": "2.6.1",
+  "license": "MIT",
+  "source": "https://github.com/rfjakob/gocryptfs/tree/v2.6.1",
+  "release": "https://github.com/rfjakob/gocryptfs/releases/tag/v2.6.1",
+  "architectures": {
+    "amd64": {
+      "url": "https://github.com/rfjakob/gocryptfs/releases/download/v2.6.1/gocryptfs_v2.6.1_linux-static_amd64.tar.gz",
+      "sha256": "49b8c0eb0f6373b6ac99c394a52909d8478e74c08d0961527c1162967cc28c44",
+      "elfMachine": 62
+    },
+    "arm64": {
+      "url": "https://github.com/rfjakob/gocryptfs/releases/download/v2.6.1/gocryptfs_v2.6.1_linux-static_arm64.tar.gz",
+      "sha256": "64576d550ab8af3f1dc729e93779540c5ecc00967d0185aae51a29a3755d86d0",
+      "elfMachine": 183
+    }
+  }
+}

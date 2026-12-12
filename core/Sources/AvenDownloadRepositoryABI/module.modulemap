@@ -1,0 +1,4 @@
+module AvenDownloadRepositoryABI {
+  header "aven_download_repository_bridge.h"
+  export *
+}

@@ -2,11 +2,11 @@
 """Pinned Chromium checkout, build, verification, and local acceptance."""
 
 import argparse
+import datetime
 import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import plistlib
 import re
 import shutil
@@ -14,9 +14,11 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".local"
+MAC_CHROMIUM = Path("platforms/macos/chromium")
 UPSTREAM = "https://chromium.googlesource.com/chromium/src.git"
 AVEN_VERSION = "1.0.0"
 
@@ -52,6 +54,51 @@ def stage_swift_resources(bin_path, app):
             stage_file(resource, target)
     stage_file(ROOT / "chromium/adblock/THIRD_PARTY_NOTICES.txt", app / "Contents/Resources/ContentBlockingNotices.txt")
     stage_file(ROOT / "chromium/adblock/ADGUARD_LICENSE.txt", app / "Contents/Resources/AdGuardScriptletsLicense.txt")
+    notices = app / "Contents/Resources/CustosNotices.txt"
+    notices.parent.mkdir(parents=True, exist_ok=True)
+    notices.write_text(
+        "\n\n".join((CUSTOS_ROOT / name).read_text() for name in ("LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY.md"))
+    )
+
+
+CUSTOS_ROOT = ROOT.parent / "custos"
+
+
+def custos_inputs():
+    required = [CUSTOS_ROOT / name for name in ("Cargo.toml", "Cargo.lock", "Package.swift", "include/custos.h")]
+    if not all(path.is_file() for path in required):
+        raise ValueError("Clone the shared custos repository beside browser before building macOS")
+    files = required[:]
+    for directory in ("src", "include", "macos/Sources"):
+        files.extend(path for path in (CUSTOS_ROOT / directory).rglob("*") if path.is_file())
+    return {str(path.relative_to(CUSTOS_ROOT)): digest(path) for path in sorted(set(files))}
+
+
+def build_custos():
+    before = custos_inputs()
+    command = ["cargo", "build", "--release", "--locked", "--offline"]
+    print("+", " ".join(command), flush=True)
+    env = environment()
+    env["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
+    subprocess.run(command, cwd=CUSTOS_ROOT, env=env, check=True)
+    if custos_inputs() != before:
+        raise ValueError("Custos sources changed during compilation")
+
+
+def stage_profile_storage_helper(bin_path, app):
+    helper = app / "Contents/Helpers/CustosGuardian"
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    stage_file(bin_path / "CustosGuardian", helper)
+    helper.chmod(0o755)
+    for name in ("AvenVaultGuardian", "AvenCryptoGuardian"):
+        legacy = app / "Contents/Helpers" / name
+        if legacy.is_symlink():
+            raise ValueError("Refuse to retire an aliased legacy guardian")
+        if legacy.exists():
+            if legacy.stat().st_nlink != 1:
+                raise ValueError("Refuse to retire an aliased legacy guardian")
+            legacy.unlink()
+    return helper
 
 
 def atomic_json(path, value):
@@ -94,23 +141,31 @@ def signing_identity():
 
 def inputs(lock):
     files = [ROOT / "Package.swift"] + sorted((ROOT / "tools").glob("*.py"))
+    files += [ROOT / "tools/macos_application.swift"]
     for directory in (
-        "Sources",
-        "Tests",
-        "chromium/bridge",
-        "chromium/embedder",
+        "core/Sources",
+        "core/Tests",
+        "platforms/macos/Sources",
+        "platforms/macos/Tests",
+        MAC_CHROMIUM / "bridge",
+        MAC_CHROMIUM / "embedder",
         "chromium/adblock",
-        "chromium/patches",
+        "network/vpn",
+        "assets/icons",
+        MAC_CHROMIUM / "patches",
         "tools/tests",
         "tools/fixtures",
     ):
         files += sorted(p for p in (ROOT / directory).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
-    files += [ROOT / "chromium/args.gn", ROOT / "assets/aven-icon/fold/ivory.icns"] + sorted(
+    files += [ROOT / MAC_CHROMIUM / "args.gn", ROOT / "assets/aven-icon/fold/ivory.icns"] + sorted(
         (ROOT / "assets/aven-icon/fold").glob("*.png")
     )
     manifest = {str(p.relative_to(ROOT)): digest(p) for p in files}
+    manifest["custos"] = custos_inputs()
     manifest["lock"] = lock
     manifest["signing_identity"] = signing_identity()
+    profile = json.loads((LOCAL / "signing.json").read_text()).get("provisioning_profile")
+    manifest["signing_profile"] = digest(Path(profile)) if profile else None
     manifest["toolchain"] = {
         "xcode": subprocess.check_output(["xcodebuild", "-version"], text=True),
         "sdk": subprocess.check_output(["xcrun", "--show-sdk-build-version"], text=True),
@@ -121,10 +176,11 @@ def inputs(lock):
 
 
 def native_inputs(lock):
-    files = [ROOT / "chromium/args.gn"]
-    for directory in ("chromium/bridge", "chromium/embedder", "chromium/adblock", "chromium/patches"):
+    files = [ROOT / MAC_CHROMIUM / "args.gn"]
+    for directory in (MAC_CHROMIUM / "bridge", MAC_CHROMIUM / "embedder", "chromium/adblock", MAC_CHROMIUM / "patches"):
         files += sorted(path for path in (ROOT / directory).rglob("*") if path.is_file())
-    manifest = {str(path.relative_to(ROOT)): digest(path) for path in files}
+    # Keep native receipt keys stable when the same Chromium inputs move within the repository.
+    manifest = {str(path.relative_to(ROOT)).removeprefix("platforms/macos/"): digest(path) for path in files}
     manifest.update(
         lock=lock,
         signing_identity=signing_identity(),
@@ -229,15 +285,15 @@ def prepare(lock):
     difference_hash = hashlib.sha256(difference.encode()).hexdigest()
     if difference and (state is None or difference_hash != state["diff"]):
         raise ValueError("Chromium has unrecognized source edits; preserve them before preparing this checkout")
-    patch = (ROOT / "chromium/patches/native-ui.patch").read_bytes()
+    patch = (ROOT / MAC_CHROMIUM / "patches/native-ui.patch").read_bytes()
     saved_patch = work / "applied.patch"
     if state is None or state["patch"] != hashlib.sha256(patch).hexdigest():
         if state:
             run("git", "apply", "--reverse", "--check", saved_patch, cwd=src)
             run("git", "apply", "--reverse", saved_patch, cwd=src)
         try:
-            run("git", "apply", "--check", ROOT / "chromium/patches/native-ui.patch", cwd=src)
-            run("git", "apply", ROOT / "chromium/patches/native-ui.patch", cwd=src)
+            run("git", "apply", "--check", ROOT / MAC_CHROMIUM / "patches/native-ui.patch", cwd=src)
+            run("git", "apply", ROOT / MAC_CHROMIUM / "patches/native-ui.patch", cwd=src)
         except subprocess.CalledProcessError:
             if state:
                 run("git", "apply", saved_patch, cwd=src)
@@ -249,8 +305,8 @@ def prepare(lock):
         if state is None or current != state["overlay"]:
             raise ValueError("Engine overlay has local edits; refusing to replace it")
         shutil.rmtree(overlay)
-    shutil.copytree(ROOT / "chromium/embedder", overlay)
-    shutil.copy2(ROOT / "chromium/bridge/include/AvenBridge.h", overlay / "AvenBridge.h")
+    shutil.copytree(ROOT / MAC_CHROMIUM / "embedder", overlay)
+    shutil.copy2(ROOT / MAC_CHROMIUM / "bridge/include/AvenBridge.h", overlay / "AvenBridge.h")
     shutil.copy2(
         LOCAL / "adblock-target/aarch64-apple-darwin/release/libaven_adblock.dylib", overlay / "libaven_adblock.dylib"
     )
@@ -268,7 +324,7 @@ def prepare(lock):
     out = src / build_dir
     out.mkdir(parents=True, exist_ok=True)
     stage_file(overlay / "libaven_adblock.dylib", out / "libaven_adblock.dylib")
-    (out / "args.gn").write_bytes((ROOT / "chromium/args.gn").read_bytes())
+    (out / "args.gn").write_bytes((ROOT / MAC_CHROMIUM / "args.gn").read_bytes())
     return src, out
 
 
@@ -287,7 +343,7 @@ def build_adblock():
         )
 
 
-def stage_browser_branding(app):
+def stage_browser_branding(app, *, development=False):
     bundles = [app]
     for helper in sorted(app.rglob("*.app")):
         info = plistlib.loads((helper / "Contents/Info.plist").read_bytes())
@@ -312,7 +368,8 @@ def stage_browser_branding(app):
             info["LSMinimumSystemVersion"] = "14.0"
             info["CFBundleShortVersionString"] = AVEN_VERSION
             info["CFBundleVersion"] = AVEN_VERSION
-            info["NSHumanReadableCopyright"] = "Copyright © 2026 Aven LLC. All rights reserved."
+            info["NSHumanReadableCopyright"] = "Copyright © 2026 Quiddance, LLC. All rights reserved."
+            info["AvenDevelopmentBuild"] = development
         if info != previous:
             info_path.write_bytes(plistlib.dumps(info))
             bundle_changed = True
@@ -370,9 +427,56 @@ def verify_signatures(app, identity):
     )
 
 
+def security_entitlements(app, identity):
+    """Validate the configured Mac profile before enabling authenticated Keychain custody."""
+    configuration = LOCAL / "signing.json"
+    profile = json.loads(configuration.read_text()).get("provisioning_profile") if configuration.exists() else None
+    if not profile:
+        return None
+    profile = Path(profile)
+    if not profile.is_absolute() or not profile.is_file() or profile.stat().st_size > 1024 * 1024:
+        raise ValueError("Invalid Mac provisioning profile")
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    decoded = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", str(profile)]))
+    allowed = decoded.get("Entitlements", {})
+    team = allowed.get("com.apple.developer.team-identifier", "")
+    identifier = team + "." + info["CFBundleIdentifier"]
+
+    def matches(pattern):
+        return isinstance(pattern, str) and (
+            pattern == identifier or (pattern.endswith(".*") and identifier.startswith(pattern[:-1]))
+        )
+
+    expires = decoded.get("ExpirationDate")
+    if (
+        "OSX" not in decoded.get("Platform", [])
+        or not re.fullmatch(r"[A-Z0-9]{10}", team)
+        or not matches(allowed.get("com.apple.application-identifier"))
+        or not any(matches(group) for group in allowed.get("keychain-access-groups", []))
+        or not isinstance(expires, datetime.datetime)
+        or expires.replace(tzinfo=datetime.timezone.utc) <= datetime.datetime.now(datetime.timezone.utc)
+        or identity.upper()
+        not in {hashlib.sha1(cert).hexdigest().upper() for cert in decoded.get("DeveloperCertificates", [])}
+    ):
+        raise ValueError("Mac profile must authorize this app, signing certificate and Keychain group")
+    stage_file(profile, app / "Contents/embedded.provisionprofile")
+    destination = LOCAL / "security-signing.entitlements"
+    destination.write_bytes(
+        plistlib.dumps(
+            {
+                "com.apple.application-identifier": identifier,
+                "com.apple.developer.team-identifier": team,
+                "keychain-access-groups": [identifier],
+            }
+        )
+    )
+    return destination
+
+
 def sign_code(targets, identity):
     for target in targets:
         # Regenerate the designated requirement: preserving an ad hoc requirement would retain its build hash.
+        entitlements = security_entitlements(target, identity) if target.name == "Aven.app" else None
         run(
             "codesign",
             "--force",
@@ -381,6 +485,8 @@ def sign_code(targets, identity):
             "--timestamp=none",
             "--preserve-metadata=entitlements,flags",
             "--generate-entitlement-der",
+            *(["--entitlements", entitlements] if entitlements else []),
+            *(["--options", "runtime"] if target.name == "CustosGuardian" else []),
             target,
         )
 
@@ -405,13 +511,19 @@ def build(lock):
     relative_out = out.relative_to(src)
     run("gn", "gen", relative_out, "--fail-on-unused-args", cwd=src)
     run("caffeinate", "autoninja", "-C", relative_out, "-j", "16", "chrome", cwd=src)
+    build_custos()
     run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "AvenUI")
+    run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "CustosGuardian")
     bin_path = Path(
         run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--show-bin-path", capture=True).strip()
     )
     app = out / "Aven.app"
     stage_file(bin_path / "libAvenUI.dylib", app / "Contents/Frameworks/AvenUI.dylib")
     stage_swift_resources(bin_path, app)
+    stage_profile_storage_helper(bin_path, app)
+    import vpn
+
+    vpn.stage(app)
     stage_browser_branding(app)
     # Sign a copy so compiler outputs and running accepted builds are not rewritten.
     app = snapshot(app)
@@ -471,7 +583,9 @@ def develop(lock, smoke=False):
         raise ValueError(
             "Native engine, bridge, toolchain, or signing identity changed; run full verify and accept first"
         )
+    build_custos()
     run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "AvenUI")
+    run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--product", "CustosGuardian")
     run("swift", "test", "--scratch-path", str(LOCAL / "swift-build"))
     bin_path = Path(
         run("swift", "build", "--scratch-path", str(LOCAL / "swift-build"), "--show-bin-path", capture=True).strip()
@@ -499,9 +613,19 @@ def develop(lock, smoke=False):
     ui = app / "Contents/Frameworks/AvenUI.dylib"
     stage_file(bin_path / "libAvenUI.dylib", ui)
     stage_swift_resources(bin_path, app)
-    stage_browser_branding(app)
+    helper = stage_profile_storage_helper(bin_path, app)
+    import vpn
+
+    vpn_helper = vpn.stage(app)
+    stage_browser_branding(app, development=True)
     # Keep engine libraries at stable paths and leave their signatures untouched for fast macOS startup.
-    targets = [target for target in signing_targets(app) if target == ui or target.suffix in (".app", ".framework")]
+    targets = [
+        target
+        for target in signing_targets(app)
+        if target in (ui, helper, vpn_helper)
+        or target.is_relative_to(app / "Contents/Frameworks/VPN")
+        or target.suffix in (".app", ".framework")
+    ]
     sign_code(targets, identity)
     run(
         "codesign",
@@ -629,6 +753,7 @@ def verify(lock):
         "designated_requirement": requirement,
         "native_inputs": native_inputs(lock),
         "dependencies": dependencies,
+        "custos_inputs": custos_inputs(),
         "checks": [
             "patch-application",
             "dependency-revisions",
@@ -670,7 +795,7 @@ def accept(lock):
     if accepted.exists():
         atomic_json(LOCAL / "previous-accepted.json", json.loads(accepted.read_text()))
     atomic_json(accepted, receipt)
-    atomic_json(ROOT / "chromium/lock.json", lock)
+    atomic_json(ROOT / MAC_CHROMIUM / "lock.json", lock)
     print("Accepted verified build. Previous checkout and acceptance receipt are retained.")
 
 
@@ -680,7 +805,7 @@ def rollback():
     current = json.loads((LOCAL / "accepted.json").read_text())
     atomic_json(LOCAL / "accepted.json", previous)
     atomic_json(LOCAL / "previous-accepted.json", current)
-    atomic_json(ROOT / "chromium/lock.json", previous["lock"])
+    atomic_json(ROOT / MAC_CHROMIUM / "lock.json", previous["lock"])
 
 
 def candidate(version, destination):
@@ -689,11 +814,11 @@ def candidate(version, destination):
     url = f"https://chromium.googlesource.com/chromium/src/+/refs/tags/{version}?format=JSON"
     with urllib.request.urlopen(url, timeout=60) as response:
         release = json.loads(response.read().decode().removeprefix(")]}'\n"))
-    lock = read_lock(ROOT / "chromium/lock.json")
+    lock = read_lock(ROOT / MAC_CHROMIUM / "lock.json")
     lock.update(version=version, commit=release["commit"])
     if not re.fullmatch(r"[0-9a-f]{40}", lock["commit"]):
         raise ValueError("Upstream did not return a valid commit")
-    if destination.resolve() == (ROOT / "chromium/lock.json").resolve():
+    if destination.resolve() == (ROOT / MAC_CHROMIUM / "lock.json").resolve():
         raise ValueError("Candidates cannot overwrite the accepted lock; use accept after verification")
     atomic_json(destination, lock)
 
@@ -736,13 +861,13 @@ def main():
             fcntl.flock(guard, fcntl.LOCK_UN)
             run("python3", "tools/run.py", receipt["app"])
         elif args.action == "dev":
-            app = develop(read_lock(args.lock or ROOT / "chromium/lock.json"), smoke=args.smoke)
+            app = develop(read_lock(args.lock or ROOT / MAC_CHROMIUM / "lock.json"), smoke=args.smoke)
             if args.run:
                 require_stopped("/Aven[.]app/Contents/MacOS/Aven( |$)", "Quit other Aven instances before dev --run")
                 fcntl.flock(guard, fcntl.LOCK_UN)
                 run("python3", "tools/run.py", app)
         else:
-            lock = read_lock(args.lock or ROOT / "chromium/lock.json")
+            lock = read_lock(args.lock or ROOT / MAC_CHROMIUM / "lock.json")
             {"sync": sync, "build": build, "verify": verify, "accept": accept}[args.action](lock)
 
 

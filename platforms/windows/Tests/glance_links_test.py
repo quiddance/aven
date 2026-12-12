@@ -1,0 +1,301 @@
+"""Actual Glance/restore owning bodies against explicit disposable host peers.
+
+No Windows/Chromium runtime, OS input, profile data or SDK is accessed.
+"""
+
+import importlib.util
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+SPEC = importlib.util.spec_from_file_location("links_peer_checks", Path(__file__).with_name("links_settings_test.py"))
+BASE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(BASE)
+
+
+def braces(text, start):
+    first = text.index("{", start)
+    depth = 1
+    cursor = first + 1
+    quote = None
+    while depth:
+        char = text[cursor]
+        if quote:
+            if char == "\\":
+                cursor += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+        cursor += 1
+    return first, cursor
+
+
+def method(text, signature):
+    start = text.index(signature)
+    _, end = braces(text, start)
+    return text[start:end]
+
+
+def lambda_body(text, field):
+    start = re.search(r"result->" + field + r"\s*=", text).start()
+    begin = text.index("[](", start) + 2
+    cursor = begin + 1
+    depth = 1
+    while depth:
+        depth += (text[cursor] == "(") - (text[cursor] == ")")
+        cursor += 1
+    first, last = braces(text, cursor)
+    return text[first:last]
+
+
+class GlanceLinksTests(unittest.TestCase):
+    def compile_run(self, source):
+        BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_actual_restore_custody_blocks_other_owner_until_retirement_and_prepares_mapped_profile(self):
+        desktop = (ROOT / "platforms/desktop/chromium/desktop.cc").read_text()
+        pending = method(desktop, "bool Desktop::HasPendingTabRestore(")
+        adoption = method(desktop, "base::ScopedClosureRunner Desktop::AcquirePinnedGlanceAdoption(")
+        restore = method(desktop, "void Desktop::RestoreSpace(")
+        restore_start = desktop.index("void Desktop::RestoreTab(")
+        first, _ = braces(desktop, restore_start)
+        guard = desktop[first + 1 : desktop.index("  const auto owner =", first)]
+        prepare = lambda_body(desktop, "prepare")
+        save = lambda_body(desktop, "save")
+        publish = lambda_body(desktop, "publish")
+        peers = (
+            r"""
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+#define BUILDFLAG(x) 1
+namespace base {
+template<class>class OnceCallback;
+template<class R,class...A>class OnceCallback<R(A...)>{
+ struct Call{virtual~Call()=default;virtual R Run(A...)=0;};template<class F>struct Fn:Call{F f;explicit Fn(F value):f(std::move(value)){}R Run(A...a)override{return f(std::move(a)...);}};
+ std::unique_ptr<Call> call;
+ public:OnceCallback()=default;template<class F>OnceCallback(F f):call(std::make_unique<Fn<F>>(std::move(f))){}
+ OnceCallback(OnceCallback&&)=default;OnceCallback&operator=(OnceCallback&&)=default;explicit operator bool()const{return !!call;}
+ R Run(A...a){auto held=std::move(call);return held->Run(std::move(a)...);}
+};
+template<class F,class...A>auto BindOnce(F f,A...a){return [f,args=std::make_tuple(std::move(a)...)](auto...rest)mutable{return std::apply([&](auto...bound){return f(std::move(bound)...,std::move(rest)...);},std::move(args));};}
+class ScopedClosureRunner{OnceCallback<void()> held;
+ public:ScopedClosureRunner()=default;template<class F>explicit ScopedClosureRunner(F f):held(std::move(f)){}
+ ScopedClosureRunner(ScopedClosureRunner&&)=default;ScopedClosureRunner&operator=(ScopedClosureRunner&& other){RunAndReset();held=std::move(other.held);return *this;}
+ ~ScopedClosureRunner(){RunAndReset();}void RunAndReset(){if(held)std::move(held).Run();}explicit operator bool()const{return !!held;}
+};
+std::u16string UTF8ToUTF16(const char* text){std::u16string result;while(*text)result+=*text++;return result;}
+}
+namespace content{struct WebContents;}
+struct TabState{std::string id,space_id;static TabState* Get(content::WebContents*);};
+namespace content{struct WebContents{TabState state;};}
+TabState*TabState::Get(content::WebContents*page){return &page->state;}
+struct WorkspaceSpace{struct Tab{std::string id,profile_id,url;std::u16string title;bool selected=false,pending_web_navigation=true;};std::string space_id="space",profile_id="base";std::vector<Tab>tabs;};
+struct Profile{bool ShutdownStarted()const{return false;}bool IsRegularProfile()const{return true;}bool IsOffTheRecord()const{return false;}};
+struct RegularWindow{std::shared_ptr<int>handle=std::make_shared<int>(1);};
+struct Desktop;struct Parts{std::vector<std::shared_ptr<Desktop>>owners;auto ObservedRegularWindows(){return owners;}auto Windows(){return owners;}std::shared_ptr<Desktop>RetainRegisteredWindow(Desktop*);};
+struct Workspace{WorkspaceSpace space;WorkspaceSpace Space(const std::string&,RegularWindow*){return space;}bool Select(int,const std::string& id,RegularWindow*){for(auto&tab:space.tabs)tab.selected=tab.id==id;return true;}};
+constexpr int AVEN_WORKSPACE_SELECT_TAB=3;
+inline unsigned loads=0,ready_calls=0;inline bool valid=true,write_refused=false;inline std::function<void()>on_save;
+struct Desktop:std::enable_shared_from_this<Desktop>{
+ Parts*parts_;std::set<std::string,std::less<>>restoring_tab_ids_,glance_adoptions_;std::vector<std::unique_ptr<content::WebContents>>tabs_;
+ struct Weak{Desktop*value;Desktop*GetWeakPtr()const{return value;}}weak_{this};
+ bool regular_restore_busy_=false,presenting_regular_restore_=false;content::WebContents*active_=nullptr;
+ std::string active_space_id_="space",space_profile_id_="base";std::shared_ptr<Workspace>swift_workspace_;std::unique_ptr<RegularWindow>regular_window_;
+ std::set<std::string>loaded{"base"};Profile context;base::OnceCallback<void(std::string)>profile_ready;std::vector<std::string>requested;
+ static inline bool quitting=false;static bool ApplicationQuitPending(){return quitting;}
+ explicit Desktop(Parts*parts,std::shared_ptr<Workspace>workspace):parts_(parts),swift_workspace_(workspace){}
+ bool CanTraversePageFocus()const{return true;}bool RegularBrowsingContainerAvailable()const{return true;}
+ bool IsWorkspaceProfileAccessible(const std::string&)const{return true;}bool IsRegularChild()const{return false;}bool SupportsMultipleRegularWindows()const{return true;}
+ bool OwnsTab(std::string_view id)const{return std::ranges::any_of(tabs_,[&](auto& p){return p->state.id==id;});}
+ bool TabInOtherWindow(const std::string& id)const{for(auto&owner:parts_->owners)if(owner.get()!=this&&owner->OwnsTab(id))return true;return false;}
+ bool HasPendingTabRestore(std::string_view)const;base::ScopedClosureRunner AcquirePinnedGlanceAdoption(const std::string&);
+ void RestoreSpace(const WorkspaceSpace&,bool);
+ void RestoreTab(const std::string& id,const std::string&space,const std::string&,const std::string&,const std::u16string&,bool selected,bool){
+"""
+            + guard
+            + r"""
+  ++loads;auto page=std::make_unique<content::WebContents>();page->state={id,space};if(selected)active_=page.get();tabs_.push_back(std::move(page));
+ }
+ void SpaceChanged(){}void Update(){}void FocusActive(bool){}void ActivateRegularWindow(){}
+ Profile*LoadedProfile(const std::string& id){return loaded.contains(id)?&context:nullptr;}
+ std::optional<std::vector<std::string>>PendingProfiles(const WorkspaceSpace& space){for(const auto&tab:space.tabs)if(!loaded.contains(tab.profile_id))return std::vector<std::string>{tab.profile_id};return std::vector<std::string>{};}
+ void SelectSpace(const std::string& id,bool){active_space_id_=id;}
+ void NotifyOtherWindowOfWorkspaceChange(){for(auto&owner:parts_->owners)if(owner.get()!=this)owner->RestoreSpace(swift_workspace_->space,false);}
+ void PreparePinnedGlanceDestination(const std::string&,base::OnceCallback<void(std::string)>done){std::move(done).Run({});}
+ void LoadWorkspaceProfiles(std::vector<std::string>pending,base::OnceCallback<void(std::string)>done){requested=pending;if(pending.empty())std::move(done).Run({});else profile_ready=std::move(done);}
+};
+std::shared_ptr<Desktop>Parts::RetainRegisteredWindow(Desktop* owner){for(auto&candidate:owners)if(candidate.get()==owner)return candidate;return {};}
+struct State{std::shared_ptr<Parts>parts;std::shared_ptr<Workspace>workspace;bool retired=false,promoted=false;};
+using Visitor=void(*)(void*,const char*,const char*,const char*,const char*,const char*);
+struct LinksSettingsCore{void*workspace=nullptr;int(*reload_visit)(void*,void*,Visitor);char*(*reload_save)(void*,void*,char**);int(*reload_rollback)(void*);int(*reload_ready)(void*);void(*dispose)(char*);};
+"""
+            + pending
+            + "\n"
+            + adoption
+            + "\n"
+            + restore
+            + r"""
+void Prepare(std::shared_ptr<State>state,std::shared_ptr<void>plan,LinksSettingsCore core,std::string target,std::string profile,base::OnceCallback<void(std::shared_ptr<Desktop>,std::string)>done)
+"""
+            + prepare
+            + r"""
+std::pair<std::string,std::u16string>Save(std::shared_ptr<State>state,std::shared_ptr<void>plan,LinksSettingsCore core,std::shared_ptr<std::string>saved,std::shared_ptr<base::ScopedClosureRunner>custody,std::string pending_id,std::shared_ptr<Desktop>destination)
+"""
+            + save
+            + r"""
+bool Publish(std::shared_ptr<State>state,std::shared_ptr<void>plan,LinksSettingsCore core,std::string target,std::string profile,std::shared_ptr<std::string>saved,std::shared_ptr<base::ScopedClosureRunner>custody,std::shared_ptr<Desktop>destination)
+"""
+            + publish
+            + r"""
+int main(){
+ auto parts=std::make_shared<Parts>();auto workspace=std::make_shared<Workspace>();auto first=std::make_shared<Desktop>(parts.get(),workspace),other=std::make_shared<Desktop>(parts.get(),workspace);parts->owners={first,other};
+ auto state=std::make_shared<State>();state->parts=parts;state->workspace=workspace;auto plan=std::static_pointer_cast<void>(workspace);auto saved=std::make_shared<std::string>();auto custody=std::make_shared<base::ScopedClosureRunner>();
+ LinksSettingsCore core{workspace.get(),+[](void*,void*,Visitor){return valid?1:0;},+[](void* value,void*,char**)->char*{if(write_refused)return nullptr;auto&space=static_cast<Workspace*>(value)->space;space.tabs.push_back({"row","mapped","https://owned.test/",u"Owned",false,true});if(on_save)on_save();auto*id=new char[4];std::memcpy(id,"row",4);return id;},+[](void*){return 1;},+[](void*){++ready_calls;return valid?1:0;},+[](char*value){delete[]value;}};
+ unsigned prepared=0;Prepare(state,plan,core,"space","mapped",[&](auto destination,std::string error){assert(destination==first&&error.empty());++prepared;});
+ assert(prepared==0&&first->requested==std::vector<std::string>{"mapped"}&&loads==0);
+ first->loaded.insert("mapped");std::move(first->profile_ready).Run({});assert(prepared==1);
+ first->loaded.erase("mapped");Prepare(state,plan,core,"space","mapped",[&](auto destination,std::string error){assert(!destination&&!error.empty());++prepared;});valid=false;first->loaded.insert("mapped");std::move(first->profile_ready).Run({});assert(prepared==2&&loads==0);valid=true;
+ on_save=[&]{other->RestoreSpace(workspace->space,false);assert(loads==0);};
+ auto result=Save(state,plan,core,saved,custody,"row",first);assert(result.first=="row"&&*custody&&first->glance_adoptions_.contains("row"));
+ other->RestoreSpace(workspace->space,false);first->RestoreSpace(workspace->space,false);assert(loads==0);
+ assert(!Publish(state,plan,core,"space","mapped",saved,custody,first)&&loads==0&&ready_calls==0&&*custody);
+ state->retired=true;assert(Publish(state,plan,core,"space","mapped",saved,custody,first));assert(loads==1&&ready_calls==1&&!*custody&&first->glance_adoptions_.empty());
+ other->RestoreSpace(workspace->space,false);first->RestoreSpace(workspace->space,false);assert(loads==1);
+ // A save refusal releases only its exact reservation and creates no page.
+ auto saved2=std::make_shared<std::string>();auto custody2=std::make_shared<base::ScopedClosureRunner>();write_refused=true;state->retired=false;
+ assert(Save(state,plan,core,saved2,custody2,"refused",first).first.empty());assert(!*custody2&&!first->HasPendingTabRestore("refused")&&loads==1);
+ parts->owners.clear();
+}
+"""
+        )
+        self.compile_run(peers)
+
+    def test_complete_native_reload_and_promotion_bodies(self):
+        native = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+        signatures = (
+            "void WindowsWindow::PinnedGlanceController::BeginReload(",
+            "void WindowsWindow::PinnedGlanceController::ReloadConfirmed(",
+            "void WindowsWindow::PinnedGlanceController::ReloadDestinationReady(",
+            "void WindowsWindow::PinnedGlanceController::ReloadPrepared(",
+            "void WindowsWindow::PinnedGlanceController::CancelReload(",
+            "void WindowsWindow::PinnedGlanceController::Promote(",
+            "void WindowsWindow::PinnedGlanceController::DestinationReady(",
+            "void WindowsWindow::PinnedGlanceController::ProfilesReady(",
+            "bool WindowsWindow::PinnedGlanceController::StageDestination(",
+            "bool WindowsWindow::PinnedGlanceController::RollbackDestination(",
+            "void WindowsWindow::PinnedGlanceController::FinishPromotion(",
+        )
+        actual = "\n".join(method(native, signature) for signature in signatures)
+        peers = r"""
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+#include "platforms/desktop/chromium/prepared_close.h"
+#define FROM_HERE 0
+using HWND=int; inline HWND foreground=10; inline HWND GetForegroundWindow(){return foreground;}inline bool GetCapture(){return false;}inline void SetForegroundWindow(HWND value){foreground=value;}
+namespace base {
+template<class T>class WeakPtr {T* value=nullptr;public:WeakPtr()=default;WeakPtr(std::nullptr_t){}WeakPtr(T* v):value(v){}T*get()const{return value;}T*operator->()const{return value;}explicit operator bool()const{return value;} };
+template<class>class OnceCallback;template<class R,class...A>class OnceCallback<R(A...)>{struct Call{virtual~Call()=default;virtual R Run(A...)=0;};template<class F>struct Fn:Call{F f;explicit Fn(F value):f(std::move(value)){}R Run(A...a)override{return f(std::move(a)...);}};std::unique_ptr<Call> call;public:OnceCallback()=default;template<class F>OnceCallback(F f):call(std::make_unique<Fn<F>>(std::move(f))){}OnceCallback(OnceCallback&&)=default;OnceCallback&operator=(OnceCallback&&)=default;explicit operator bool()const{return !!call;}R Run(A...a){auto held=std::move(call);return held->Run(std::move(a)...);}};
+template<class>struct RepeatingCallback;template<class R,class...A>struct RepeatingCallback<R(A...)>{std::function<R(A...)> value;RepeatingCallback()=default;template<class F>RepeatingCallback(F f):value(std::move(f)){}explicit operator bool()const{return !!value;}R Run(A...a)const{return value(std::move(a)...);}};
+template<class F,class...A>auto BindOnce(F f,A...a){return [f,args=std::make_tuple(std::move(a)...)](auto...rest)mutable{return std::apply([&](auto...bound){return f(std::move(bound)...,std::move(rest)...);},std::move(args));};}
+class ScopedClosureRunner{OnceCallback<void()> held;public:ScopedClosureRunner()=default;template<class F>explicit ScopedClosureRunner(F f):held(std::move(f)){}ScopedClosureRunner(ScopedClosureRunner&&)=default;ScopedClosureRunner&operator=(ScopedClosureRunner&& other){RunAndReset();held=std::move(other.held);return *this;}~ScopedClosureRunner(){RunAndReset();}void RunAndReset(){if(held)std::move(held).Run();}explicit operator bool()const{return !!held;}};
+inline std::u16string UTF8ToUTF16(const std::string&text){return {text.begin(),text.end()};}inline std::wstring UTF16ToWide(const std::u16string&text){return {text.begin(),text.end()};}
+struct SingleThreadTaskRunner{static auto GetCurrentDefault(){static SingleThreadTaskRunner result;return &result;}std::vector<OnceCallback<void()>> pending;template<class F>void PostTask(int,F f){pending.emplace_back(std::move(f));}void Drain(){while(!pending.empty()){auto call=std::move(pending.front());pending.erase(pending.begin());std::move(call).Run();}}};
+}
+using aven::PreparedCloseKey;
+struct GURL{std::string value="https://owned.test/";std::string spec()const{return value;}bool operator==(const GURL&)const=default;};
+namespace content{struct WebContents{void*context=nullptr;base::WeakPtr<WebContents>GetWeakPtr(){return this;}void*GetBrowserContext(){return context;}int IgnoreInputEvents(std::nullopt_t){return 1;}};}
+struct Widget{bool closed=false,visible=true;base::WeakPtr<Widget>GetWeakPtr(){return this;}bool IsClosed()const{return closed;}bool IsVisible()const{return visible;}void Hide(){visible=false;}void ShowInactive(){visible=true;}};
+struct Web{content::WebContents*page=nullptr;content::WebContents*web_contents(){return page;}void SetWebContents(content::WebContents*p){page=p;}std::unique_ptr<int>DisconnectWebContentsAccessibility(){return std::make_unique<int>(1);}};
+struct Desktop{virtual~Desktop()=default;};
+struct PinnedGlancePromotion{std::shared_ptr<Desktop>destination;std::string url="https://owned.test/";};
+struct PinnedGlanceReload{std::u16string title=u"Mapped";base::RepeatingCallback<bool()>valid; base::RepeatingCallback<void(base::OnceCallback<void(std::shared_ptr<Desktop>,std::string)>)>prepare;base::RepeatingCallback<std::pair<std::string,std::u16string>(std::shared_ptr<Desktop>)>save;base::RepeatingCallback<bool()>undo;base::RepeatingCallback<bool(std::shared_ptr<Desktop>)>publish;};
+struct DestinationSource{};
+struct Session{std::string id="source";void*profile=nullptr;base::RepeatingCallback<std::shared_ptr<PinnedGlanceReload>(std::string)>reload_target;base::RepeatingCallback<void(DestinationSource,base::OnceCallback<void(bool)>)>create_destination;base::RepeatingCallback<void(PinnedGlancePromotion,DestinationSource,base::OnceCallback<void(bool)>)>reopen_destination;base::RepeatingCallback<std::optional<PinnedGlancePromotion>(std::string)>prepare;base::RepeatingCallback<std::pair<std::string,std::u16string>(PinnedGlancePromotion)>commit;};
+struct LinksUI{bool(*confirm_reload)(DestinationSource,const wchar_t*,void*,void(*)(void*,bool),void(*)(void*,bool));void(*cancel_reload)(void*);};
+struct WindowsWindow:Desktop{
+ struct PinnedGlanceController;
+ struct Pane{std::unique_ptr<Web>web=std::make_unique<Web>();};std::vector<Pane>panes_{2};std::unique_ptr<Widget>renderer_=std::make_unique<Widget>();struct Surface{bool access_parked=false;};std::unique_ptr<Surface>pinned_quick_view_surface_;
+ HWND host_=20;bool command_open_=false,pinned_library_=false,available=true,registered=true;content::WebContents*active_page=nullptr;unsigned adopted=0,finished=0,warnings=0,leases=0;bool adoption_fails=false,finish_fails=false;
+ bool RegularBrowsingContainerAvailable()const{return available;}bool IsPinnedRegularOwner()const{return registered;}bool private_Window()const{return false;}void ShowRegularWindowWarning(const char16_t*,const char16_t*){++warnings;}void PreparePinnedGlanceDestination(std::string,base::OnceCallback<void(std::string)>done){std::move(done).Run({});}
+ base::ScopedClosureRunner AcquirePinnedGlanceAdoption(std::string){++leases;return base::ScopedClosureRunner([this]{--leases;});}
+ bool AdoptPinnedGlancePage(PinnedGlancePromotion,std::string,std::unique_ptr<content::WebContents>&page){if(adoption_fails)return false;++adopted;active_page=page.release();return true;}
+ bool FinishPinnedGlancePage(PinnedGlancePromotion,std::string,content::WebContents*){++finished;return !finish_fails;}content::WebContents*active()const{return active_page;}void ActivateRegularWindow(){foreground=host_;}void FocusRegularTabWhenActive(content::WebContents*){}
+ ~WindowsWindow(){delete active_page;}
+};
+struct WindowsWindow::PinnedGlanceController:std::enable_shared_from_this<PinnedGlanceController>{
+ enum class Phase{kLive,kPreparing,kChecking,kStaging,kCommitted};struct Document{GURL url;unsigned revision=1;};struct Target{std::string id="space";bool enabled=true;};struct DestinationMount{base::WeakPtr<Widget>widget;bool visible=false;std::vector<std::pair<uintptr_t,base::WeakPtr<content::WebContents>>>original;};struct Prepared{PreparedCloseKey key;bool committing=false;};struct PreviewKey{struct View{uint64_t generation=8;}view;};
+ std::unique_ptr<content::WebContents>page_=std::make_unique<content::WebContents>();std::unique_ptr<Widget>widget_=std::make_unique<Widget>();std::unique_ptr<Web>web_=std::make_unique<Web>();std::shared_ptr<Session>session_=std::make_shared<Session>();LinksUI*links_ui_=nullptr;
+ std::optional<Document>promotion_document_;std::optional<PinnedGlancePromotion>promotion_;std::optional<DestinationMount>destination_mount_;std::optional<Prepared>prepared_;std::shared_ptr<PinnedGlanceReload>reload_plan_;std::shared_ptr<Desktop>reload_destination_;PreparedCloseKey reload_close_key_;uint64_t close_serial_=0;std::optional<int>reload_input_;std::unique_ptr<int>reload_ax_;bool reload_saved_=false;
+ bool access_parked_=false,recovery_pending_=false,finish_running_=false,published_ready_=false,preview=false,current=true,allowed=true,prepare_admit=true,consent=true,commit_admit=true;uint64_t prompt_=0;bool dialog_=false;Phase phase_=Phase::kLive;std::string selected_space_,adopted_id_;std::u16string error_;PreviewKey preview_key_;struct Key{uint64_t generation=7;}key_;std::vector<Target>targets_{{}};base::WeakPtr<content::WebContents>adopted_page_;base::ScopedClosureRunner adoption_lease_;base::OnceCallback<void(bool)>retired;unsigned reports=0,retires=0,observations=0;
+ static inline bool quitting=false;static bool ApplicationQuitPending(){return quitting;}static auto Pin(void*context){return static_cast<PinnedGlanceController*>(context)->shared_from_this();}void*ContextToken(){return this;}bool Current(bool=false)const{return current;}bool AccessAllowed()const{return allowed;}bool CanInteract()const{return current&&allowed&&!quitting;}bool Preview()const{return preview;}HWND Window()const{return 10;}bool PublishReady()const{return true;}std::optional<Document>ReadyDocument(){return Document{};}bool MatchesDocument(const Document&doc)const{return current&&doc.revision==1;}auto DestinationSource()const->::DestinationSource{return {};}
+ void Report(std::u16string text){++reports;error_=std::move(text);}void Refresh(){}void Observe(content::WebContents*){++observations;}void Retire(){++retires;current=false;}void DetachViewport(){}bool BuildViewport(){widget_=std::make_unique<Widget>();web_=std::make_unique<Web>();web_->page=page_.get();return true;}bool Layout(){return true;}void FocusPage(){}
+ bool PrepareClose(PreparedCloseKey key,base::OnceCallback<void(bool)>done){if(!prepare_admit)return false;prepared_=Prepared{key};phase_=Phase::kChecking;std::move(done).Run(consent);return true;}
+ bool ValidatePreparedClose(PreparedCloseKey key)const{return prepared_&&prepared_->key==key&&!prepared_->committing&&consent;}
+ bool CancelPreparedClose(PreparedCloseKey key){if(!prepared_||prepared_->key!=key||prepared_->committing)return false;prepared_.reset();phase_=Phase::kLive;return true;}
+ bool CommitPreparedClose(PreparedCloseKey key,base::OnceCallback<void(bool)>done){if(!commit_admit||!ValidatePreparedClose(key))return false;prepared_->committing=true;retired=std::move(done);return true;}
+ void BeginReload(std::shared_ptr<PinnedGlanceReload>,Document);void ReloadConfirmed(bool);void ReloadDestinationReady(bool);void ReloadPrepared(std::shared_ptr<Desktop>,std::string);void CancelReload(std::u16string);
+ void Promote(std::string);void DestinationReady(std::string,Document,bool);void ProfilesReady(std::string,Document,std::string);bool StageDestination();bool RollbackDestination();void FinishPromotion();
+};
+
+"""
+        main = r"""
+int main(){
+ using Controller=WindowsWindow::PinnedGlanceController;
+ auto make=[](){auto self=std::make_shared<Controller>();self->web_->page=self->page_.get();self->session_->profile=reinterpret_cast<void*>(1);self->page_->context=self->session_->profile;return self;};
+ auto destination=std::make_shared<WindowsWindow>();
+ // Complete native reload bodies: no publication until actual normal retirement.
+ auto source=make();unsigned saves=0,publications=0,undos=0;auto plan=std::make_shared<PinnedGlanceReload>();
+ plan->valid=[](){return true;};plan->prepare=[&](auto done){std::move(done).Run(destination,{});};plan->save=[&](auto){++saves;return std::pair<std::string,std::u16string>{"row",{}};};plan->publish=[&](auto){++publications;return true;};plan->undo=[&](){++undos;return true;};
+ LinksUI ui{+[](::DestinationSource,const wchar_t*,void*,void(*)(void*,bool),void(*)(void*,bool)){return true;},+[](void*){}};source->links_ui_=&ui;source->session_->create_destination=[](auto,auto done){std::move(done).Run(true);};
+ source->BeginReload(plan,{});assert(saves==0&&publications==0);source->ReloadConfirmed(true);assert(saves==1&&publications==0&&source->retired&&source->reload_saved_);
+ source->page_.reset();std::move(source->retired).Run(true);assert(publications==1&&!source->reload_plan_&&!source->reload_ax_&&undos==0);
+ auto veto=make();veto->links_ui_=&ui;veto->session_->create_destination=source->session_->create_destination;veto->consent=false;veto->BeginReload(plan,{});veto->ReloadConfirmed(true);assert(saves==1&&publications==1&&veto->page_&&!veto->reload_plan_&&undos==0);
+ auto commit_refused=make();commit_refused->links_ui_=&ui;commit_refused->session_->create_destination=source->session_->create_destination;commit_refused->commit_admit=false;commit_refused->BeginReload(plan,{});commit_refused->ReloadConfirmed(true);assert(saves==2&&publications==1&&undos==1&&commit_refused->page_&&!commit_refused->reload_plan_);
+ // Same-object transfer calls actual Stage/Rollback/Commit/Finish bodies once.
+ auto transfer=make();auto target=std::make_shared<WindowsWindow>();unsigned commits=0;
+ transfer->session_->create_destination=[](auto,auto done){std::move(done).Run(true);};transfer->session_->prepare=[&](auto){return std::optional<PinnedGlancePromotion>{{target,"https://owned.test/"}};};transfer->session_->commit=[&](auto){++commits;return std::pair<std::string,std::u16string>{"live-row",{}};};
+ auto*same_page=transfer->page_.get();transfer->Promote("space");assert(commits==1&&target->adopted==1&&target->finished==1&&target->active()==same_page&&!transfer->page_&&transfer->retires==1&&target->leases==0);
+ // Complete nested reopen/recovery lambdas compile against the numeric epoch.
+ auto recovery=make();auto unavailable=std::make_shared<WindowsWindow>();unavailable->available=false;recovery->promotion_=PinnedGlancePromotion{unavailable};recovery->phase_=Controller::Phase::kCommitted;recovery->adopted_id_="saved";base::OnceCallback<void(bool)> reopened;
+ recovery->session_->reopen_destination=[&](auto,auto,auto done){reopened=std::move(done);};recovery->FinishPromotion();assert(recovery->recovery_pending_&&unavailable->adopted==1&&reopened);
+ std::move(reopened).Run(false);assert(recovery->reports==0);base::SingleThreadTaskRunner::GetCurrentDefault()->Drain();assert(recovery->reports==1&&!recovery->recovery_pending_&&recovery->retires==0);
+ // A newer generation rejects a late completion without publishing or retiring.
+ recovery->FinishPromotion();assert(reopened);++recovery->key_.generation;std::move(reopened).Run(true);base::SingleThreadTaskRunner::GetCurrentDefault()->Drain();assert(recovery->reports==1&&recovery->retires==0);
+ auto rollback=make();auto rollback_target=std::make_shared<WindowsWindow>();content::WebContents original;rollback_target->panes_[0].web->page=&original;rollback->promotion_=PinnedGlancePromotion{rollback_target};rollback->promotion_document_=Controller::Document{};rollback->phase_=Controller::Phase::kStaging;assert(rollback->StageDestination());assert(rollback_target->panes_[0].web->page==rollback->page_.get());assert(rollback->RollbackDestination());assert(rollback_target->panes_[0].web->page==&original&&rollback->web_->page==rollback->page_.get());
+}
+
+"""
+        self.compile_run(peers + actual + main)
+
+
+if __name__ == "__main__":
+    unittest.main()

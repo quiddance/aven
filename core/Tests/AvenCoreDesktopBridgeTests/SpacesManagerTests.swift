@@ -1,0 +1,164 @@
+import AvenCore
+import Foundation
+import XCTest
+
+@testable import AvenCoreDesktopBridge
+
+final class DesktopSpacesManagerTests: XCTestCase {
+    func testNameValidationUsesCoreUnicodeWhitespaceAndBounds() {
+        for value in ["", "\u{a0}\u{2003}\n"] {
+            XCTAssertEqual(value.withCString { desktopSpacesManagerNameValid($0, UInt64(value.utf8.count)) }, 0)
+        }
+        for value in [" Work ", "🌿", "Work\nProject"] {
+            XCTAssertEqual(value.withCString { desktopSpacesManagerNameValid($0, UInt64(value.utf8.count)) }, 1)
+        }
+        let malformed: [CChar] = [-1]
+        XCTAssertEqual(malformed.withUnsafeBufferPointer { desktopSpacesManagerNameValid($0.baseAddress, 1) }, 0)
+        XCTAssertEqual(
+            malformed.withUnsafeBufferPointer { desktopSpacesManagerNameValid($0.baseAddress, UInt64.max) }, 0)
+    }
+
+    private func withWorkspace(_ body: (DesktopWorkspace, Workspace) throws -> Void) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("workspace.json")
+        var workspace = Workspace()
+        var inactive = AvenSpace(name: "Inactive", profileID: workspace.profiles[0].id)
+        inactive.tabs = [
+            AvenTab(url: try XCTUnwrap(URL(string: "https://manager.example.test/inactive")), title: "Inactive tab")
+        ]
+        inactive.folders = [AvenFolder(name: "Collapsed folder")]
+        inactive.folders[0].collapsed = true
+        inactive.pinsCollapsed = true
+        workspace.spaces.append(inactive)
+        try JSONEncoder().encode(workspace).write(to: url)
+        try body(DesktopWorkspace(path: url.path, supportsProtection: true), workspace)
+    }
+
+    func testInactiveFolderEditAndSpaceReorderPreserveOwnerSelections() throws {
+        try withWorkspace { owner, original in
+            let inactive = original.spaces[1].id
+            let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+            try owner.selectRegularWindow(id: child.id, action: 1, target: inactive.uuidString)
+            let selected = try XCTUnwrap(owner.snapshot).selectedSpaceID
+            let revision = owner.revision
+            let rows = try XCTUnwrap(owner.commandRevisions(in: nil)).rows
+            XCTAssertNotNil(
+                try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: rows, operation: .createFolder, space: inactive,
+                    row: nil, target: nil, text: "New inactive folder"))
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, selected)
+            XCTAssertEqual(owner.regularWindowSnapshot(child.id)?.selectedSpaceID, inactive)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].folders.last?.name, "New inactive folder")
+            XCTAssertThrowsError(
+                try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: rows, operation: .moveLeft, space: inactive,
+                    row: nil, target: nil, text: ""))
+            _ = try owner.applySpacesManager(
+                in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                operation: .moveLeft, space: inactive, row: nil, target: nil, text: "")
+            XCTAssertEqual(owner.rawSnapshot?.spaces.first?.id, inactive)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, selected)
+            XCTAssertEqual(owner.regularWindowSnapshot(child.id)?.selectedSpaceID, inactive)
+        }
+    }
+
+    func testManagerProjectsInactiveRowsWithoutSelectingOrNewTabRow() throws {
+        try withWorkspace { owner, original in
+            final class Capture {
+                var columns: [String] = []
+                var rows: [(kind: Int32, space: String, id: String, title: String)] = []
+            }
+            let captured = Capture()
+            var revision: UInt64 = 0
+            var rows: UInt64 = 0
+            let result = visitDesktopSpacesManager(
+                Unmanaged.passUnretained(owner).toOpaque(), nil, Unmanaged.passUnretained(captured).toOpaque(),
+                { context, space, _, _, _, _, _, _, _ in
+                    Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue().columns.append(String(cString: space))
+                },
+                { context, kind, space, id, _, _, title, _, _, _, _, _, _, _ in
+                    Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue().rows.append(
+                        (kind, String(cString: space), String(cString: id), String(cString: title)))
+                }, { _, _, _, _, _ in }, { _, _, _, _, _, _, _ in }, &revision, &rows)
+            XCTAssertEqual(result, WorkspaceStatus.ok.rawValue)
+            XCTAssertEqual(captured.columns, original.spaces.map { $0.id.uuidString })
+            XCTAssertTrue(
+                captured.rows.contains { $0.space == original.spaces[1].id.uuidString && $0.title == "Inactive tab" })
+            XCTAssertTrue(captured.rows.contains { $0.kind == 6 && $0.title == "Collapsed folder" })
+            XCTAssertFalse(captured.rows.contains { $0.kind == 9 })
+            XCTAssertEqual(owner.rawSnapshot, original)
+            XCTAssertEqual(revision, 0)
+            XCTAssertEqual(rows, 0)
+        }
+    }
+
+    func testExportSelectsDestinationAndKeepsOtherOwnerSelection() throws {
+        try withWorkspace { owner, original in
+            let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+            let source = original.spaces[1].id
+            let destination = original.spaces[0].id
+            try owner.selectRegularWindow(id: child.id, action: 1, target: source.uuidString)
+            _ = try owner.applySpacesManager(
+                in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                operation: .exportSpace, space: source, row: nil, target: destination, text: "")
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, destination)
+            XCTAssertEqual(owner.regularWindowSnapshot(child.id)?.selectedSpaceID, source)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[0].folders.last?.name, "Inactive")
+            XCTAssertEqual(owner.rawSnapshot?.spaces[0].tabs.last?.url, original.spaces[1].tabs[0].url)
+        }
+    }
+    func testInactiveFolderUsesManagerScopeWithoutRelaxingOldReader() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let folder = space.folders[0]
+            let visitor: FolderVisitor = { _, _, _, _, _, _, _, _, _, _, _ in }
+            XCTAssertThrowsError(
+                try owner.visitFolder(
+                    in: nil, expectedSpace: space.id,
+                    expectedProfile: space.profileID, folder: folder.id, context: nil, visitor: visitor))
+            _ = try owner.visitFolder(
+                in: nil, expectedSpace: space.id, expectedProfile: space.profileID,
+                folder: folder.id, context: nil, visitor: visitor, manager: true)
+            XCTAssertEqual(owner.rawSnapshot, original)
+        }
+    }
+
+    func testInactiveClearReusesSharedMediaPolicyAndOldReaderStaysSelectedOnly() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0]
+            XCTAssertThrowsError(
+                try owner.canClearTab(
+                    in: nil, expectedSpace: space.id,
+                    tab: tab.id, sourceProfile: space.profileID, mediaFlags: 0))
+            XCTAssertTrue(
+                try owner.canClearTab(
+                    in: nil, expectedSpace: space.id,
+                    tab: tab.id, sourceProfile: space.profileID, mediaFlags: 0, manager: true))
+            for flag: UInt32 in [1, 2, 4] {
+                XCTAssertFalse(
+                    try owner.canClearTab(
+                        in: nil, expectedSpace: space.id,
+                        tab: tab.id, sourceProfile: space.profileID, mediaFlags: flag, manager: true))
+            }
+            XCTAssertEqual(owner.rawSnapshot, original)
+        }
+    }
+
+    func testSameWebsiteProfileAssignmentPinsInactiveBindingWithoutSelecting() throws {
+        try withWorkspace { owner, original in
+            let source = original.spaces[1]
+            let tab = source.tabs[0]
+            XCTAssertNil(tab.profileID)
+            _ = try owner.applySpacesManager(
+                in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                operation: .websiteProfile, space: source.id, row: tab.id, target: source.profileID, text: "")
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs[0].profileID, source.profileID)
+            XCTAssertEqual(owner.rawSnapshot?.selectedSpaceID, original.selectedSpaceID)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs[0].id, tab.id)
+        }
+    }
+
+}

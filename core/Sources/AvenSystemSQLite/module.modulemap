@@ -1,0 +1,4 @@
+module AvenSystemSQLite [system] {
+  header "shim.h"
+  export *
+}

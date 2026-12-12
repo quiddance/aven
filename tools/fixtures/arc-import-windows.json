@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "windows": [
+    {
+      "style": {"standard": {"sidebarContext": {"global": {}}}},
+      "expandedItems": [
+        "folder", {"expanded": {}},
+        "nested", {"peeked": {"_0": ["article"]}}
+      ]
+    }
+  ]
+}

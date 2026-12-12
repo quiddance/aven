@@ -1,0 +1,63 @@
+{
+  "package": "simple-icons",
+  "retrieved": "2026-11-26",
+  "license": "CC0-1.0",
+  "use": "Bundled monochrome search-provider identifiers. Trademarks remain with owners; no endorsement implied. Individual source/guideline metadata retained; absence of additional per-icon license metadata is not release clearance.",
+  "icons": [
+    {
+      "title": "Brave",
+      "hex": "FB542B",
+      "source": "https://brave.com/brave-branding-assets",
+      "guidelines": "https://brave.com/brave-branding-assets",
+      "slug": "brave",
+      "version": "16.38.1",
+      "url": "https://raw.githubusercontent.com/simple-icons/simple-icons/16.38.1/icons/brave.svg",
+      "sha256": "e32e023dbc07334bb967b1eafc8bca1ce184512b259f31edc71fa7d4a918e462"
+    },
+    {
+      "title": "DuckDuckGo",
+      "hex": "DE5833",
+      "source": "https://github.com/duckduckgo/duckduckgo-privacy-extension/blob/5c6ac8d6a07421adbfb97ee2ff855dd7655f8d71/shared/img/logo-small-grayscale.svg",
+      "guidelines": "https://duckduckgo.com/press#press-materials",
+      "slug": "duckduckgo",
+      "version": "16.38.1",
+      "url": "https://raw.githubusercontent.com/simple-icons/simple-icons/16.38.1/icons/duckduckgo.svg",
+      "sha256": "82648474f6ddd359747a4bdb843b326bca081d6c0fa15230d0fe3451d2316d63"
+    },
+    {
+      "title": "Ecosia",
+      "hex": "008009",
+      "source": "https://www.ecosia.org/imprint",
+      "guidelines": "https://www.ecosia.org/imprint",
+      "slug": "ecosia",
+      "version": "16.38.1",
+      "url": "https://raw.githubusercontent.com/simple-icons/simple-icons/16.38.1/icons/ecosia.svg",
+      "sha256": "0b57c7de1bb2251a1d8c284b27a28d205c6d7702e868319c171c645f3a0ab873"
+    },
+    {
+      "title": "Google",
+      "hex": "4285F4",
+      "source": "https://partnermarketinghub.withgoogle.com",
+      "guidelines": "https://about.google/brand-resource-center/brand-elements/",
+      "aliases": {
+        "loc": {
+          "ko-KR": "\uad6c\uae00"
+        }
+      },
+      "slug": "google",
+      "version": "16.38.1",
+      "url": "https://raw.githubusercontent.com/simple-icons/simple-icons/16.38.1/icons/google.svg",
+      "sha256": "d8cf9fb2d5e234e03254f1d6400d8cc8160c309b010d031a64f37084b5a21d01"
+    },
+    {
+      "title": "Microsoft Bing",
+      "hex": "258FFA",
+      "source": "https://www.bing.com/covid/",
+      "guidelines": "https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks",
+      "slug": "microsoftbing",
+      "version": "11.15.0",
+      "url": "https://raw.githubusercontent.com/simple-icons/simple-icons/11.15.0/icons/microsoftbing.svg",
+      "sha256": "09b4ebe4bb207182e70ce4b679a033dccfc471498a3c6de9ccf2826903e9fb37"
+    }
+  ]
+}

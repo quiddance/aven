@@ -1,0 +1,371 @@
+diff --git a/chrome/browser/ui/views/profiles/profile_picker_view.cc b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+--- a/chrome/browser/ui/views/profiles/profile_picker_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+@@ -8,4 +8,5 @@
+ 
+ #include "base/check_deref.h"
++#include "base/command_line.h"
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/feature_list.h"
+@@ -162,4 +163,9 @@
+ // static
+ void ProfilePicker::Show(Params&& params) {
++#if BUILDFLAG(IS_WIN)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    return;
++  }
++#endif
+   // Re-open with new params if necessary.
+   if (g_profile_picker_view && g_profile_picker_view->MaybeReopen(params)) {
+diff --git a/chrome/browser/profiles/profile_window.cc b/chrome/browser/profiles/profile_window.cc
+--- a/chrome/browser/profiles/profile_window.cc
++++ b/chrome/browser/profiles/profile_window.cc
+@@ -89,4 +89,9 @@
+     bool always_create,
+     bool open_command_line_urls) {
++#if BUILDFLAG(IS_WIN)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    return;
++  }
++#endif
+   CHECK(profile, base::NotFatalUntil::M162);
+   TRACE_EVENT1("browser", "FindOrCreateNewWindowForProfile", "profile_path",
+@@ -148,4 +153,9 @@
+     }
+   });
++#if BUILDFLAG(IS_WIN)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    return;
++  }
++#endif
+   chrome::startup::IsProcessStartup process_startup =
+       chrome::startup::IsProcessStartup::kNo;
+@@ -224,4 +234,12 @@
+                      base::OnceCallback<void(BrowserWindowInterface*)> callback,
+                      bool open_command_line_urls) {
++#if BUILDFLAG(IS_WIN)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    if (callback) {
++      std::move(callback).Run(nullptr);
++    }
++    return;
++  }
++#endif
+   base::OnceCallback<void(Profile*)> open_browser_callback =
+       base::BindOnce(&profiles::OpenBrowserWindowForProfile,
+diff --git a/chrome/browser/ui/webui/signin/profile_picker_ui.h b/chrome/browser/ui/webui/signin/profile_picker_ui.h
+--- a/chrome/browser/ui/webui/signin/profile_picker_ui.h
++++ b/chrome/browser/ui/webui/signin/profile_picker_ui.h
+@@ -27,4 +27,6 @@
+       : DefaultWebUIConfig(content::kChromeUIScheme,
+                            chrome::kChromeUIProfilePickerHost) {}
++
++  bool IsWebUIEnabled(content::BrowserContext* browser_context) override;
+ };
+ 
+diff --git a/chrome/browser/ui/webui/signin/profile_picker_ui.cc b/chrome/browser/ui/webui/signin/profile_picker_ui.cc
+--- a/chrome/browser/ui/webui/signin/profile_picker_ui.cc
++++ b/chrome/browser/ui/webui/signin/profile_picker_ui.cc
+@@ -6,7 +6,9 @@
+ 
+ #include "base/check_deref.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "build/build_config.h"
+ #include "build/buildflag.h"
+ #include "chrome/browser/browser_process.h"
+@@ -293,4 +295,15 @@
+ }  // namespace
+ 
++bool ProfilePickerUIConfig::IsWebUIEnabled(
++    content::BrowserContext* browser_context) {
++#if BUILDFLAG(IS_WIN)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    return false;
++  }
++#endif
++  return content::DefaultWebUIConfig<ProfilePickerUI>::IsWebUIEnabled(
++      browser_context);
++}
++
+ ProfilePickerUI::ProfilePickerUI(content::WebUI* web_ui)
+     : TopChromeWebUIController(web_ui, /*enable_chrome_send=*/true) {
+diff --git a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h
+--- a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h
++++ b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.h
+@@ -25,4 +25,6 @@
+   ProfileInternalsUIConfig()
+       : DefaultInternalWebUIConfig(chrome::kChromeUIProfileInternalsHost) {}
++
++  bool IsWebUIEnabled(content::BrowserContext* browser_context) override;
+ };
+ 
+diff --git a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc
+--- a/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc
++++ b/chrome/browser/ui/webui/profile_internals/profile_internals_ui.cc
+@@ -5,4 +5,6 @@
+ #include "chrome/browser/ui/webui/profile_internals/profile_internals_ui.h"
+ 
++#include "base/command_line.h"
++#include "build/build_config.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/webui/profile_internals/profile_internals_handler.h"
+@@ -19,4 +21,15 @@
+ #include "ui/webui/webui_util.h"
+ 
++bool ProfileInternalsUIConfig::IsWebUIEnabled(
++    content::BrowserContext* browser_context) {
++#if BUILDFLAG(IS_WIN)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    return false;
++  }
++#endif
++  return content::DefaultInternalWebUIConfig<
++      ProfileInternalsUI>::IsWebUIEnabled(browser_context);
++}
++
+ ProfileInternalsUI::ProfileInternalsUI(content::WebUI* web_ui)
+     : WebUIController(web_ui) {
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -12,6 +12,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/strings/strcat.h"
+@@ -230,6 +231,42 @@
+ 
+ namespace {
+ 
++// Aven owns profiles and has no Chromium sync/account controls. Manager pages
++// still need these read-only replies, including the clear-browsing-data dialog.
++class AvenAccountStatusHandler final : public SettingsPageUIHandler {
++ public:
++  void RegisterMessages() override {
++    web_ui()->RegisterMessageCallback(
++        "SyncSetupGetSyncStatus",
++        base::BindRepeating(&AvenAccountStatusHandler::Read,
++                            base::Unretained(this), false));
++    web_ui()->RegisterMessageCallback(
++        "SyncSetupGetStoredAccounts",
++        base::BindRepeating(&AvenAccountStatusHandler::Read,
++                            base::Unretained(this), true));
++  }
++
++ private:
++  void OnJavascriptAllowed() override {}
++  void OnJavascriptDisallowed() override {}
++  void Read(bool accounts, const base::ListValue& args) {
++    if (args.size() != 1 || !args[0].is_string())
++      return;
++    AllowJavascript();
++    if (accounts) {
++      ResolveJavascriptCallback(args[0], base::ListValue());
++    } else {
++      ResolveJavascriptCallback(
++          args[0], base::DictValue()
++                       .Set("syncSystemEnabled", false)
++                       .Set("disabled", true)
++                       .Set("signedInState", 0)
++                       .Set("statusAction", "noAction"));
++    }
++  }
++};
++
++
+ // Returns true if the Gemini Enterprise settings section should be shown. With
+ // `features::kGeicFre`, the section stays hidden until the GEiC FRE is
+ // completed.
+@@ -270,6 +307,13 @@
+       network::mojom::CSPDirectiveName::WorkerSrc,
+       "worker-src blob: chrome://resources 'self';");
+ 
++  bool aven_manages_profiles = false;
++#if BUILDFLAG(IS_WIN)
++  aven_manages_profiles =
++      base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop");
++#endif
++  html_source->AddBoolean("avenManagesProfiles", aven_manages_profiles);
++
+   AddSettingsPageUIHandler(std::make_unique<AppearanceHandler>(web_ui));
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -291,7 +335,9 @@
+   AddSettingsPageUIHandler(std::make_unique<DownloadsHandler>(profile));
+   AddSettingsPageUIHandler(std::make_unique<ExtensionControlHandler>());
+   AddSettingsPageUIHandler(std::make_unique<FontHandler>(profile));
+-  AddSettingsPageUIHandler(std::make_unique<ImportDataHandler>());
++  if (!aven_manages_profiles) {
++    AddSettingsPageUIHandler(std::make_unique<ImportDataHandler>());
++  }
+   AddSettingsPageUIHandler(std::make_unique<HatsHandler>());
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -308,8 +354,13 @@
+   AddSettingsPageUIHandler(std::make_unique<OnDeviceAiSettingsHandler>());
+ #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+   AddSettingsPageUIHandler(std::make_unique<OnStartupHandler>(profile));
+-  AddSettingsPageUIHandler(std::make_unique<PeopleHandler>(profile));
+-  AddSettingsPageUIHandler(std::make_unique<ProfileInfoHandler>(profile));
++  if (!aven_manages_profiles) {
++    AddSettingsPageUIHandler(std::make_unique<PeopleHandler>(profile));
++    AddSettingsPageUIHandler(std::make_unique<ProfileInfoHandler>(profile));
++  }
++  if (aven_manages_profiles) {
++    AddSettingsPageUIHandler(std::make_unique<AvenAccountStatusHandler>());
++  }
+   AddSettingsPageUIHandler(std::make_unique<ProtocolHandlersHandler>(profile));
+   AddSettingsPageUIHandler(std::make_unique<SearchEnginesHandler>(profile));
+   AddSettingsPageUIHandler(
+@@ -335,7 +386,9 @@
+   AddSettingsPageUIHandler(
+       std::make_unique<CaptionsHandler>(profile->GetPrefs()));
+   AddSettingsPageUIHandler(std::make_unique<DefaultBrowserHandler>());
+-  AddSettingsPageUIHandler(std::make_unique<ManageProfileHandler>(profile));
++  if (!aven_manages_profiles) {
++    AddSettingsPageUIHandler(std::make_unique<ManageProfileHandler>(profile));
++  }
+   AddSettingsPageUIHandler(std::make_unique<SystemHandler>());
+ 
+ #endif
+diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/browser/resources/settings/page_visibility.ts
+--- a/chrome/browser/resources/settings/page_visibility.ts
++++ b/chrome/browser/resources/settings/page_visibility.ts
+@@ -44,4 +44,9 @@
+ 
+ function createPageVisibility(): PageVisibility|undefined {
++  if (loadTimeData.valueExists('avenManagesProfiles') &&
++      loadTimeData.getBoolean('avenManagesProfiles') &&
++      !loadTimeData.getBoolean('isGuest')) {
++    return {people: false};
++  }
+   if (!loadTimeData.getBoolean('isGuest')) {
+     return undefined;
+diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
+--- a/chrome/browser/resources/settings/route.ts
++++ b/chrome/browser/resources/settings/route.ts
+@@ -341,5 +341,6 @@
+ // Returns the "effective" route when at chrome://settings/.
+ export function getTopLevelRoute(): Route {
+-  if (!loadTimeData.getBoolean('isGuest')) {
++  if (!loadTimeData.getBoolean('isGuest') &&
++      pageVisibility?.people !== false) {
+     return routes.PEOPLE;
+   }
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -5807,4 +5807,7 @@
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForCommitWithoutUrlLoader(registry);
++#if defined(AVEN_DESKTOP) && BUILDFLAG(IS_WIN)
++  aven::AddDesktopNavigationThrottle(registry);
++#endif
+ }
+diff --git a/chrome/common/chrome_paths_win.cc b/chrome/common/chrome_paths_win.cc
+--- a/chrome/common/chrome_paths_win.cc
++++ b/chrome/common/chrome_paths_win.cc
+@@ -8,6 +8,10 @@
+ #include <shellapi.h>
+ #include <shlobj.h>
+ 
++#include <set>
++
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
+ #include "base/files/file_path.h"
+ #include "base/path_service.h"
+ #include "base/win/scoped_co_mem.h"
+@@ -20,6 +24,16 @@
+ 
+ namespace {
+ 
++struct AvenProfileCaches {
++  base::Lock lock;
++  std::set<base::FilePath> profiles;
++};
++
++AvenProfileCaches& GetAvenProfileCaches() {
++  static base::NoDestructor<AvenProfileCaches> caches;
++  return *caches;
++}
++
+ // Generic function to call SHGetFolderPath().
+ bool GetUserDirectory(int csidl_folder, base::FilePath* result) {
+   // We need to go compute the value. It would be nice to support paths
+@@ -57,4 +71,23 @@
+ 
++void SetAvenProfileCacheInside(const base::FilePath& profile, bool inside) {
++  auto& caches = GetAvenProfileCaches();
++  base::AutoLock hold(caches.lock);
++  if (inside)
++    caches.profiles.insert(profile);
++  else
++    caches.profiles.erase(profile);
++}
++
++bool AvenProfileCacheInside(const base::FilePath& path) {
++  auto& caches = GetAvenProfileCaches();
++  base::AutoLock hold(caches.lock);
++  for (const auto& profile : caches.profiles) {
++    if (profile == path || profile.IsParent(path))
++      return true;
++  }
++  return false;
++}
++
+ void GetUserCacheDirectory(const base::FilePath& profile_dir,
+                            base::FilePath* result) {
+   // This function does more complicated things on Mac/Linux.
+diff --git a/chrome/common/chrome_paths_internal.h b/chrome/common/chrome_paths_internal.h
+--- a/chrome/common/chrome_paths_internal.h
++++ b/chrome/common/chrome_paths_internal.h
+@@ -50,6 +50,12 @@
+ // just |profile_dir|.
+ void GetUserCacheDirectory(const base::FilePath& profile_dir, base::FilePath* result);
+ 
++#if BUILDFLAG(IS_WIN)
++// Aven's admitted encrypted profiles retain partition caches and cookies.
++void SetAvenProfileCacheInside(const base::FilePath& profile, bool inside);
++bool AvenProfileCacheInside(const base::FilePath& path);
++#endif
++
+ // Get the path to the user's documents directory.
+ bool GetUserDocumentsDirectory(base::FilePath* result);
+ 
+diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -1389,7 +1389,11 @@
+     chrome::GetUserCacheDirectory(path, &base_cache_path);
+     const base::FilePath disk_cache_dir =
+         chrome_browser_net::GetDiskCacheDir(local_state);
+-    if (!disk_cache_dir.empty()) {
++    bool cache_inside_profile = false;
++#if BUILDFLAG(IS_WIN)
++    cache_inside_profile = chrome::AvenProfileCacheInside(path);
++#endif
++    if (!disk_cache_dir.empty() && !cache_inside_profile) {
+       base_cache_path = disk_cache_dir.Append(base_cache_path.BaseName());
+     }
+     const int disk_cache_size = local_state->GetInteger(prefs::kDiskCacheSize);
+@@ -1457,6 +1461,12 @@
+       // Copy behavior of ProfileImplIOData::InitializeAppRequestContext.
+       network_context_params->restore_old_session_cookies = false;
+       network_context_params->persist_session_cookies = false;
++    }
++
++    // A sealed encrypted Space resumes its browsing session after unlock.
++    if (cache_inside_profile) {
++      network_context_params->restore_old_session_cookies = true;
++      network_context_params->persist_session_cookies = true;
+     }
+ 
+     network_context_params->file_paths->transport_security_persister_file_name =

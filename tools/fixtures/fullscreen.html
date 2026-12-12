@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+  body { margin: 0; background: #234; color: white; }
+  main { width: 100vw; height: 100vh; background: #234; }
+  button { position: fixed; top: 90px; width: 140px; height: 40px; }
+  #element { left: 20px; } #exit { left: 180px; } #video { left: 340px; }
+  video { width: 400px; height: 200px; margin-top: 150px; }
+  iframe { position: absolute; left: 20px; top: 350px; width: 500px; height: 180px; border: 0; }
+</style>
+<main id="surface">
+  <button id="element">Fullscreen page</button>
+  <button id="exit">Exit fullscreen</button>
+  <button id="video">Fullscreen video</button>
+  <video id="player" muted playsinline controls></video>
+  <iframe id="nested" allowfullscreen></iframe>
+</main>
+<script>
+  const surface = document.querySelector('#surface'), player = document.querySelector('video');
+  document.querySelector('iframe').src = `http://localhost:${location.port}/fullscreen-child`;
+  const report = event => fetch('/fullscreen-event?' + encodeURIComponent(JSON.stringify({
+    origin: location.origin, event, element: document.fullscreenElement?.id || null
+  })));
+  document.addEventListener('click', event => report('click-' + event.target.id));
+  document.addEventListener('fullscreenchange', () => report('change'));
+  let nestedReady = false;
+  const update = () => {
+    const id = document.fullscreenElement?.id;
+    if (id !== 'nested') nestedReady = false;
+    document.title = id ? (id === 'nested' && !nestedReady ? 'nested-pending' : 'fullscreen-' + id)
+      : 'ready-' + document.fullscreenEnabled;
+  };
+  addEventListener('message', event => {
+    const child = document.querySelector('iframe');
+    if (event.source === child.contentWindow && event.origin === new URL(child.src).origin
+        && event.data?.type === 'fullscreen-ready'
+        && event.data.width === innerWidth && event.data.height === innerHeight) {
+      nestedReady = true; update();
+    }
+  });
+  document.addEventListener('fullscreenchange', update);
+  document.addEventListener('fullscreenerror', () => document.title = 'fullscreen-error');
+  document.querySelector('#element').onclick = () => {
+    document.title = 'requesting-element';
+    surface.requestFullscreen().catch(error => document.title = 'request-error-' + error.name);
+  };
+  document.querySelector('#video').onclick = () => {
+    document.title = 'requesting-video';
+    player.requestFullscreen().catch(error => document.title = 'request-error-' + error.name);
+  };
+  document.querySelector('#exit').onclick = () => document.exitFullscreen();
+  const canvas = document.createElement('canvas'); canvas.width = 400; canvas.height = 200;
+  const context = canvas.getContext('2d');
+  setInterval(() => { context.fillStyle = '#c53'; context.fillRect(0, 0, 400, 200); }, 40);
+  player.srcObject = canvas.captureStream(25); player.play();
+  update();
+</script>

@@ -1,0 +1,224 @@
+# Space VPN regression fixture (macOS)
+
+Aven requirement, 7 December 2026: test a small VPN with a private origin and a
+public origin, VPN on/off, and both disconnected-traffic policies. Run browser
+checks without visible windows or application activation, with disposable data.
+Never restart or automate the user's current browser for these checks.
+
+## Topology and scope
+
+`network/vpn/internal/vpntest` implements one loopback TLS/CSTP gateway and a
+userspace IP network. The private HTTP/HTTPS origin and DNS server listen only
+inside that network at `10.98.0.1`; there is no host interface, route, port
+forward, privileged service, or public deployment. The public origin also has
+loopback HTTP/HTTPS listeners. Both origins count requests, including requests
+whose response was subsequently discarded. The gateway refuses concurrent
+clients because the fixture assigns a single test address.
+
+The browser fixture uses Aven's real helper IPC, flow broker, OpenConnect
+post-authentication tunnel, packet framing, DNS, sockets, TLS and route changes.
+The `vpnfixtures` Go build tag supplies a loopback-only test trust anchor and a
+dummy authenticated session. It **does not exercise corporate sign-in or MFA**.
+The production helper cannot select that path through flags, configuration or
+environment. `--fixture-version` succeeds only in a fixture binary.
+
+| Space VPN | Tunnel | Disconnected policy | Public origin | Private origin |
+| --- | --- | --- | --- | --- |
+| Off | None | Either | Reachable directly | Unreachable |
+| On | Connected, full routes | Either | Reachable through VPN | Reachable through VPN |
+| On | Connected, split routes | Either | Reachable directly | Reachable through VPN |
+| On | Disconnected | Block traffic | Blocked, zero requests | Blocked, zero requests |
+| On | Disconnected | Allow normal internet | Reachable directly | Unreachable |
+
+The runner executes the entire matrix with full routes and again with split
+routes, each in a fresh browser profile. The split server advertises its private
+subnet and resolves the public origin to its separate loopback listener. Origin
+counters prove connected public traffic takes the expected route; successful
+responses alone are insufficient. Full routing resolves both origins inside the
+tunnel. The matrix checks both HTTP and HTTPS, a private HTTPS page, manual disconnect,
+server-initiated tunnel loss, cancellation of an in-flight HTTPS response, and
+turning VPN off again. While connected, it also opens sixteen auxiliary page
+owners in the same Space, closes half during navigation, waits for the retained
+pages to load, and checks a fresh tunneled request. This covers page creation
+and connection bursts without displaying a Glance window or changing focus.
+The packet-pump test deliberately fills a local datagram receive buffer, checks
+that the tunnel survives, then drains it and verifies delivery and cancellation.
+Go transport tests additionally exercise larger encrypted
+responses, DNS failures, default UDP negotiation falling back to TLS, explicit
+TLS-only mode, and existing IPv4/IPv6, broker and revocation cases. A temporary
+transport interruption is distinct from a server termination: the former
+retains the authenticated stack and existing/new HTTP connections after recovery;
+the latter ends the session. A changed DNS configuration during recovery also
+retires the old stack; the authenticated Go fixture also verifies retirement
+when split routes change. Mixed TCP/UDP transport tests verify that ordinary
+sockets close with their generation and full-tunnel failures never retry directly.
+This fixture
+does not emulate DTLS, every supported VPN protocol, corporate split DNS, a
+system VPN, or hardware-protected Space unlock. Existing
+`SpaceNetworkPolicyTests` and `SpaceVPNTests` cover locked-profile admission;
+this browser matrix uses a regular Space protected by its VPN policy.
+
+## Run locally
+
+Use the existing inactive macOS staging slot and matching compiled Aven UI.
+Preserve the current build and rollback. Compilation remains on the host and
+uses the normal shared compiler coordination. Do not modify an active app.
+
+1. Build the tagged helper and server into the reusable `.local/vpn-test` folder:
+
+   ```sh
+   mkdir -p .local/vpn-test
+   CGO_CPPFLAGS=-I/opt/homebrew/include CGO_LDFLAGS=-L/opt/homebrew/lib \
+     go build -C network/vpn -tags vpnfixtures -o ../../.local/vpn-test/aven-vpn ./cmd/aven-vpn
+   go build -C network/vpn -tags vpnfixtures -o ../../.local/vpn-test/vpn-test-server ./cmd/vpn-test-server
+   ```
+
+2. Start the owned server once to emit `ca.pem`, then stop and await that exact
+   process. In the inactive staging app, use `tools/vpn.py`'s
+   `stage(app, binary=fixture_helper)` to bundle the helper and its licensed
+   dependencies. Copy `ca.pem` to `Contents/Resources/VPNFixture/ca.pem`.
+   Sign the changed VPN libraries, helper and app with the configured development
+   identity using the existing `engine.sign_code`/`verify_signatures` helpers.
+   Record this as a test-only candidate; never install or promote it as a normal
+   build. Normal packaging calls `vpn.stage(app)` without a fixture binary.
+
+3. Run the signed test app, passing its exact Chromium version:
+
+   ```sh
+   python3 tools/vpn_smoke.py /absolute/path/to/inactive/out/Aven.app 158.0.8127.18
+   ```
+
+The runner starts/stops its own server, checks the fixture helper and matching
+certificate, refuses old UI builds and active apps before launching a browser,
+and monitors window visibility and activation. It has no headed fallback. It
+uses temporary profiles and workspace data, terminates only its owned process
+group, waits for helper retirement, and writes `.local/vpn-test/routing-results.json`
+for both routing modes, with the latest individual run in `result.json`,
+and bounded current logs. If owned processes do not retire, their temporary
+data is retained for inspection rather than removed while active.
+
+## CI
+
+`.github/workflows/vpn.yml` runs the tagged Go race tests and runner refusal
+checks on changes. OpenConnect 9.21 is checked explicitly; a provider upgrade
+must update the qualified dependency cohort rather than silently change it.
+
+The same workflow is callable after an existing macOS packaging job. Supply
+`fixture-artifact` and `chromium-version` to enable its browser job. The artifact
+must contain `vpn-fixture.tar.gz`, holding `out/Aven.app`, sibling component
+libraries and `fixture-revision.txt` containing the tested commit SHA. The app
+must already be signed and prepared as above. The archive preserves executable
+permissions and symlinks; the browser job verifies signatures before running.
+There is currently no versioned macOS Chromium packaging workflow producing
+that artifact in this checkout. Accordingly, transport CI is configured to run
+automatically, while browser CI requires that signed build input. No hosted CI
+run is claimed by local validation.
+
+Runner platform and artifact commands follow GitHub's official
+[runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+and [artifact download CLI](https://cli.github.com/manual/gh_run_download),
+reviewed 7 December 2026.
+
+## Provenance and investigation
+
+Implementation is independently authored from the explicit Aven requirement,
+Aven's existing transport/packaging code, Go's standard library HTTP/TLS test
+servers and public OpenConnect 9.21 APIs. Reviewed upstream sources on
+7 December 2026:
+[packet adapter](https://gitlab.com/openconnect/openconnect/-/blob/v9.21/tun.c),
+[library](https://gitlab.com/openconnect/openconnect/-/blob/v9.21/library.c), and
+[public test server](https://gitlab.com/openconnect/openconnect/-/blob/v9.21/tests/fake-cisco-server.py).
+No proprietary implementation research was used. This fixture is not a vendor
+server implementation, full authentication emulator or release clearance.
+
+The initial real HTTP/HTTPS matrix and Go race suite passed locally. Those
+results did not reproduce the reported corporate VPN stall. A later user
+observation also reproduces it with Aven's VPN disconnected and normal internet
+allowed while a system VPN is active. The separate direct diagnostic
+`--aven-smoke-vpn-direct-url=HTTPS_URL`, used only with the hidden VPN suite,
+fetches that explicitly supplied URL with VPN off and in direct fallback. It
+records status/error only, uses disposable data, and submits no credentials.
+The standard loopback fixture URLs remain required for smoke initialization.
+
+
+Final local fixture result: all twelve reported checks passed with the real
+bundled OpenConnect helper, no visible windows and no activation. The Go race
+suite and Python runner/packaging checks passed. Receipts are in
+`.local/vpn-test/result.json` and `.local/vpn-connected/`.
+
+After the recovery and credential-editor changes, the matrix passed again on
+7 December 2026: twelve reported checks, zero exit, 6,263 visibility samples
+with no visible window or activation. The same inactive staging slot was used
+serially for the fixture, then restored to the production helper; its fixture
+certificate was removed, signatures reverified and the production helper's
+fixture flag rejected. The resulting normal build remains staged, awaiting the
+user's restart instruction. The running browser, Via configuration and user
+Keychain were not modified. The corporate VPN and DTLS remain unverified on
+this successor; this local result does not resolve corporate public-site egress.
+
+The separate corporate direct request reproduced the timeout. DNS returned the
+correct private address; TCP did not complete. Read-only inspection then found
+Aven explicitly excluded by the active Via profile. The old saved Aven build's
+code-signing requirement validates both the current and diagnostic app, and
+Via's application matcher applies that requirement to containing app bundles.
+This explains why the system-VPN comparison bypasses Via for Aven while other
+browsers work. The rule, running apps and VPN session were left unchanged.
+This finding does not establish the cause of the original connected Space-VPN
+failure. No fresh corporate authentication was attempted.
+
+Server split-routing verification, 7 December 2026: both complete browser
+matrices passed with the signed candidate and real OpenConnect helper, twelve
+reported checks per mode. The observer recorded 517 samples with no visible
+window or activation. Each mode made twelve public and four private probe
+requests: eight public requests were direct in full mode (the off/disconnected
+cases), versus all twelve in split mode. The runner asserts these counter
+differences as well as each browser policy case. The race-enabled Go suite,
+Go vet and nine runner/packaging checks also passed. Receipts are in
+`.local/vpn-test/routing-results.json` and `.local/vpn-public/`.
+The test helper and trust anchor were removed afterward, normal signatures
+reverified, and the production helper rejected the fixture flag. The current
+user browser and VPN were not restarted or modified. Talk on the actual
+corporate server remains unverified until the updated app is used with a new
+connection; no corporate route advertisement was captured.
+
+Additional permitted investigation sources, 7 December 2026: the user's own
+Via `Profile.swift`, `AppExclusions.swift`, `ApplicationMatcher.swift` and
+`ProxyProvider.swift`; saved routing metadata only (no credentials); Aven's
+native resolver/socket adapters; and the pinned official Chromium 158 source.
+Apple's [local-network privacy definition](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
+was reviewed to distinguish local-link restrictions from VPN routes. No routing
+policy or OS privacy setting was bypassed or modified.
+
+### Keep-alive qualification — 8 December 2026
+
+The `vpnfixtures` gateway can now impose a data-idle timeout. Only tunneled IP
+packets reset it; CSTP keep-alives do not. The race-enabled
+`TestAuthenticatedTunnelKeepAlivePreventsIdleDisconnect` passed with real
+OpenConnect: disabled sends no data and is disconnected; enabled sends exactly
+two ping round trips at the production 30-second cadence and survives the
+35-second idle limit. An explicit server logout still retires the helper.
+The transport tests cover IPv4/IPv6 echo packets, exclusion-route isolation,
+DNS target preference, gateway fallback, cancellation and stack retirement.
+All Go packages passed with `-race -tags vpnfixtures`, and vet passed.
+
+The hidden browser VPN matrix enables this option on its disposable connection,
+so normal page routing, disconnected blocking and auxiliary-page lifetime tests
+also exercise the new helper setup payload. Swift configuration and helper-IPC
+checks cover old-file default-off, enabled persistence, transport revision and
+explicit enabled/disabled delivery; the existing restored-session test retains
+its no-auto-connect requirement. Editor rendering is checked offscreen in both
+appearances. Task receipts: `.local/macos-vpn-keepalive/`. Browser and render
+results are appended after completion. No live corporate server is qualified by
+these local checks; its ICMP and timeout policy may differ.
+
+Completion: 16 selected Swift tests, scoped lint/format and the signed release
+build passed. Both full and split hidden browser matrices passed all 14 checks
+on the final run, with 501 total visibility observations and no visible window
+or activation. The first split run timed out on the existing auxiliary-page
+readiness check while the VPN remained Connected; seven of nine private pages
+reached the origin. Its logs/result are retained. The identical candidate passed
+both matrices on retry without changing assertions or deadlines; the first
+failure's cause is not established. Production helper/signatures were restored,
+the fixture trust anchor removed, and owned test actors retired. The current
+personal PID 68244 and its build/profile were unchanged. The update remains
+staged; no corporate VPN, visible UI or personal relaunch was tested.

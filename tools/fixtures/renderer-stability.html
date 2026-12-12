@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>renderer-stability-starting</title>
+<style>
+  body { margin: 0; background: #e9edf0; }
+  section { min-height: 160px; }
+  #moving { content-visibility: auto; contain-intrinsic-size: 128px 128px; }
+  img { width: 128px; height: 128px; }
+</style>
+<section id="first"><div id="moving"><img id="image" alt="Generated fixture image"></div></section>
+<section id="second"></section>
+<script>
+  (async () => {
+    try {
+      const first = document.querySelector('#first');
+      const second = document.querySelector('#second');
+      const moving = document.querySelector('#moving');
+      const image = document.querySelector('#image');
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 64;
+      const context = canvas.getContext('2d');
+      if (typeof first.moveBefore !== 'function') throw new Error('Atomic DOM move is unavailable');
+      document.title = 'renderer-stability-running';
+      for (let index = 0; index < 120; index++) {
+        context.clearRect(0, 0, 64, 64);
+        context.fillStyle = index % 2 ? '#426887' : '#b1c4d580';
+        context.fillRect(0, 0, 64, 64);
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+        const url = URL.createObjectURL(blob);
+        image.src = url;
+        await image.decode();
+        const bitmap = await createImageBitmap(image);
+        context.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        URL.revokeObjectURL(url);
+        moving.style.marginTop = index % 3 ? '0' : '120vh';
+        moving.getBoundingClientRect();
+        getComputedStyle(moving).contentVisibility;
+        (index % 2 ? first : second).moveBefore(moving, null);
+        moving.getBoundingClientRect();
+        await new Promise(requestAnimationFrame);
+      }
+      document.title = 'renderer-stability-ok';
+    } catch (error) {
+      document.title = 'renderer-stability-failed';
+    }
+  })();
+</script>

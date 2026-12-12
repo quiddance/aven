@@ -1,0 +1,713 @@
+--- a/components/leveldb_proto/BUILD.gn
++++ b/components/leveldb_proto/BUILD.gn
+@@ -16,6 +16,7 @@
+     "internal/leveldb_proto_feature_list.h",
+     "internal/migration_delegate.cc",
+     "internal/migration_delegate.h",
++    "internal/proto_database_close_lease.h",
+     "internal/proto_database_impl.cc",
+     "internal/proto_database_impl.h",
+     "internal/proto_database_selector.cc",
+@@ -75,3 +76,16 @@
+     "//testing/gtest",
+   ]
+ }
++
++if (is_win) {
++  executable("private_profile_close_test") {
++    testonly = true
++    sources = [ "internal/proto_database_close_test.cc" ]
++    deps = [
++      ":leveldb_proto",
++      "//base/test:test_support",
++      "//components/leveldb_proto/testing/proto",
++      "//testing/gtest",
++    ]
++  }
++}
+--- a/components/leveldb_proto/internal/leveldb_database.h
++++ b/components/leveldb_proto/internal/leveldb_database.h
+@@ -11,8 +11,10 @@
+ #include <vector>
+ 
+ #include "base/component_export.h"
++#include "base/check.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/strings/string_split.h"
++#include "components/leveldb_proto/internal/proto_database_close_lease.h"
+ #include "components/leveldb_proto/public/proto_database.h"
+ #include "third_party/leveldatabase/env_chromium.h"
+ 
+@@ -128,6 +130,20 @@
+   virtual leveldb::Status Destroy();
+ 
+  private:
++#if BUILDFLAG(IS_WIN)
++  friend class UniqueProtoDatabase;
++  friend class SharedProtoDatabase;
++
++  void SetCloseLease(const ProtoDatabaseCloseLease& close_lease) {
++    if (!close_lease)
++      return;
++    CHECK(!close_lease_ || close_lease_ == close_lease);
++    close_lease_ = close_lease;
++  }
++
++  // Declared first: release only after db_, env_ and all other members close.
++  ProtoDatabaseCloseLease close_lease_;
++#endif
+   DFAKE_MUTEX(thread_checker_);
+ 
+   // The declaration order of these members matters: |db_| depends on |env_| and
+--- /dev/null
++++ b/components/leveldb_proto/internal/proto_database_close_lease.h
+@@ -0,0 +1,23 @@
++// Copyright 2026 Aven Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_LEVELDB_PROTO_INTERNAL_PROTO_DATABASE_CLOSE_LEASE_H_
++#define COMPONENTS_LEVELDB_PROTO_INTERNAL_PROTO_DATABASE_CLOSE_LEASE_H_
++
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "base/functional/callback_helpers.h"
++#include "base/memory/ref_counted.h"
++
++namespace leveldb_proto {
++
++// The final owner posts close completion after every backend has retired.
++using ProtoDatabaseCloseLease =
++    scoped_refptr<base::RefCountedData<base::ScopedClosureRunner>>;
++
++}  // namespace leveldb_proto
++#endif
++
++#endif  // COMPONENTS_LEVELDB_PROTO_INTERNAL_PROTO_DATABASE_CLOSE_LEASE_H_
+--- /dev/null
++++ b/components/leveldb_proto/internal/proto_database_close_test.cc
+@@ -0,0 +1,187 @@
++// Copyright 2026 Aven Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include <memory>
++
++#include "base/check.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/functional/bind.h"
++#include "base/run_loop.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/test/scoped_feature_list.h"
++#include "base/test/task_environment.h"
++#include "base/test/test_simple_task_runner.h"
++#include "base/test/test_suite.h"
++#include "components/leveldb_proto/internal/leveldb_proto_feature_list.h"
++#include "components/leveldb_proto/public/proto_database_provider.h"
++#include "components/leveldb_proto/testing/proto/test_db.pb.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/leveldatabase/env_chromium.h"
++#include "third_party/leveldatabase/src/include/leveldb/db.h"
++
++namespace {
++
++using leveldb_proto::ProtoDatabaseProvider;
++using leveldb_proto::ProtoDbType;
++using leveldb_proto::TestProto;
++
++bool CanOpen(const base::FilePath& path) {
++  std::unique_ptr<leveldb::DB> db;
++  return leveldb_env::OpenDB(leveldb_proto::CreateSimpleOptions(),
++                             path.AsUTF8Unsafe(), &db)
++      .ok();
++}
++
++struct PendingDatabase {
++  explicit PendingDatabase(const base::FilePath& path)
++      : path(path),
++        runner(base::MakeRefCounted<base::TestSimpleTaskRunner>()),
++        provider(std::make_unique<ProtoDatabaseProvider>(
++            path.AppendASCII("profile"))),
++        db(provider->GetDB<TestProto>(ProtoDbType::TEST_DATABASE0,
++                                      path,
++                                      runner)) {
++    db->Init(base::BindOnce([](leveldb_proto::Enums::InitStatus) {}));
++    // The Init request executes, but its UI/shared-provider continuation stays
++    // queued. The real backend has acquired its LevelDB file lock.
++    runner->RunUntilIdle();
++    CHECK(base::PathExists(path.AppendASCII("LOCK")));
++    CHECK(!CanOpen(path));
++    CHECK(provider->ObserveClose(base::BindOnce(
++        [](PendingDatabase* owner) {
++          CHECK(owner->provider_retired);
++          CHECK(CanOpen(owner->path));
++          ++owner->closed;
++        },
++        base::Unretained(this))));
++    CHECK(!provider->ObserveClose(base::DoNothing()));
++  }
++
++  void Retire() {
++    db.reset();
++    provider.reset();
++    provider_retired = true;
++  }
++
++  base::FilePath path;
++  scoped_refptr<base::TestSimpleTaskRunner> runner;
++  std::unique_ptr<ProtoDatabaseProvider> provider;
++  std::unique_ptr<leveldb_proto::ProtoDatabase<TestProto>> db;
++  bool provider_retired = false;
++  int closed = 0;
++};
++
++void PendingInitAndIndependentProviders(base::test::TaskEnvironment& tasks,
++                                        const base::FilePath& root) {
++  base::test::ScopedFeatureList features;
++  features.InitAndDisableFeature(leveldb_proto::kProtoDBSharedMigration);
++  PendingDatabase first(root.AppendASCII("first"));
++  PendingDatabase second(root.AppendASCII("second"));
++  first.Retire();
++  second.Retire();
++  tasks.RunUntilIdle();
++  CHECK_EQ(first.closed, 0);
++  CHECK_EQ(second.closed, 0);
++  CHECK(!CanOpen(first.path));
++  CHECK(!CanOpen(second.path));
++  first.runner->RunUntilIdle();
++  tasks.RunUntilIdle();
++  CHECK_EQ(first.closed, 1);
++  CHECK_EQ(second.closed, 0);
++  CHECK(!CanOpen(second.path));
++  second.runner->RunUntilIdle();
++  tasks.RunUntilIdle();
++  CHECK_EQ(second.closed, 1);
++}
++
++void SharedAndMetadata(base::test::TaskEnvironment& tasks,
++                       const base::FilePath& root) {
++  base::test::ScopedFeatureList features;
++  features.InitAndEnableFeature(leveldb_proto::kProtoDBSharedMigration);
++  CHECK(base::CreateDirectory(root));
++  auto runner = base::SequencedTaskRunner::GetCurrentDefault();
++  auto provider = std::make_unique<ProtoDatabaseProvider>(root);
++  auto db = provider->GetDB<TestProto>(ProtoDbType::TEST_DATABASE0,
++                                       root.AppendASCII("unique"), runner);
++  base::RunLoop initialized;
++  db->Init(base::BindOnce(
++      [](base::OnceClosure done, leveldb_proto::Enums::InitStatus status) {
++        CHECK_EQ(status, leveldb_proto::Enums::kOK);
++        std::move(done).Run();
++      },
++      initialized.QuitClosure()));
++  initialized.Run();
++  const auto shared = root.AppendASCII("shared_proto_db");
++  const auto metadata = shared.AppendASCII("metadata");
++  CHECK(!CanOpen(shared));
++  CHECK(!CanOpen(metadata));
++  int closed = 0;
++  CHECK(provider->ObserveClose(base::BindOnce(
++      [](base::FilePath shared, base::FilePath metadata, int* closed) {
++        CHECK(CanOpen(shared));
++        CHECK(CanOpen(metadata));
++        ++*closed;
++      },
++      shared, metadata, &closed)));
++  db.reset();
++  provider.reset();
++  CHECK_EQ(closed, 0);
++  tasks.RunUntilIdle();
++  CHECK_EQ(closed, 1);
++}
++
++void FailedInit(base::test::TaskEnvironment& tasks,
++                const base::FilePath& root) {
++  base::test::ScopedFeatureList features;
++  features.InitAndDisableFeature(leveldb_proto::kProtoDBSharedMigration);
++  CHECK(base::CreateDirectory(root));
++  const auto blocked = root.AppendASCII("file");
++  CHECK(base::WriteFile(blocked, "not a directory"));
++  auto runner = base::MakeRefCounted<base::TestSimpleTaskRunner>();
++  auto provider = std::make_unique<ProtoDatabaseProvider>(root);
++  auto db = provider->GetDB<TestProto>(ProtoDbType::TEST_DATABASE0,
++                                       blocked.AppendASCII("db"), runner);
++  int closed = 0;
++  CHECK(provider->ObserveClose(
++      base::BindOnce([](int* closed) { ++*closed; }, &closed)));
++  db->Init(base::BindOnce([](leveldb_proto::Enums::InitStatus status) {
++    CHECK_NE(status, leveldb_proto::Enums::kOK);
++  }));
++  db.reset();
++  provider.reset();
++  CHECK_EQ(closed, 0);
++  do {
++    runner->RunUntilIdle();
++    tasks.RunUntilIdle();
++  } while (runner->HasPendingTask());
++  CHECK_EQ(closed, 1);
++}
++
++TEST(PrivateProfileProtoClose, PendingInitAndIndependentProviders) {
++  base::test::TaskEnvironment tasks;
++  base::ScopedTempDir root;
++  CHECK(root.CreateUniqueTempDir());
++  PendingInitAndIndependentProviders(tasks, root.GetPath());
++}
++
++TEST(PrivateProfileProtoClose, SharedAndMetadata) {
++  base::test::TaskEnvironment tasks;
++  base::ScopedTempDir root;
++  CHECK(root.CreateUniqueTempDir());
++  SharedAndMetadata(tasks, root.GetPath().AppendASCII("shared"));
++}
++
++TEST(PrivateProfileProtoClose, FailedInit) {
++  base::test::TaskEnvironment tasks;
++  base::ScopedTempDir root;
++  CHECK(root.CreateUniqueTempDir());
++  FailedInit(tasks, root.GetPath().AppendASCII("failed"));
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++  return base::RunUnitTestsUsingBaseTestSuite(argc, argv);
++}
+--- a/components/leveldb_proto/internal/proto_database_impl.h
++++ b/components/leveldb_proto/internal/proto_database_impl.h
+@@ -16,6 +16,7 @@
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "components/leveldb_proto/internal/proto_database_close_lease.h"
+ #include "components/leveldb_proto/internal/leveldb_database.h"
+ #include "components/leveldb_proto/internal/proto_database_selector.h"
+ #include "components/leveldb_proto/internal/shared_proto_database_provider.h"
+@@ -71,6 +72,19 @@
+                     const base::FilePath& db_dir,
+                     const scoped_refptr<base::SequencedTaskRunner>& task_runner,
+                     std::unique_ptr<SharedProtoDatabaseProvider> db_provider);
++
++#if BUILDFLAG(IS_WIN)
++  ProtoDatabaseImpl(
++      ProtoDatabaseCloseLease close_lease,
++      ProtoDbType db_type,
++      const base::FilePath& db_dir,
++      const scoped_refptr<base::SequencedTaskRunner>& task_runner);
++  ProtoDatabaseImpl(ProtoDbType db_type,
++                    const base::FilePath& db_dir,
++                    const scoped_refptr<base::SequencedTaskRunner>& task_runner,
++                    std::unique_ptr<SharedProtoDatabaseProvider> db_provider,
++                    ProtoDatabaseCloseLease close_lease);
++#endif
+ 
+   virtual ~ProtoDatabaseImpl() = default;
+ 
+@@ -342,6 +356,39 @@
+       task_runner_(task_runner),
+       db_dir_(db_dir) {}
+ 
++#if BUILDFLAG(IS_WIN)
++template <typename P, typename T>
++ProtoDatabaseImpl<P, T>::ProtoDatabaseImpl(
++    ProtoDatabaseCloseLease close_lease,
++    ProtoDbType db_type,
++    const base::FilePath& db_dir,
++    const scoped_refptr<base::SequencedTaskRunner>& task_runner)
++    : db_type_(db_type),
++      db_wrapper_(new ProtoDatabaseSelector(db_type_,
++                                            task_runner,
++                                            nullptr,
++                                            std::move(close_lease))),
++      force_unique_db_(true),
++      task_runner_(task_runner),
++      db_dir_(db_dir) {}
++
++template <typename P, typename T>
++ProtoDatabaseImpl<P, T>::ProtoDatabaseImpl(
++    ProtoDbType db_type,
++    const base::FilePath& db_dir,
++    const scoped_refptr<base::SequencedTaskRunner>& task_runner,
++    std::unique_ptr<SharedProtoDatabaseProvider> db_provider,
++    ProtoDatabaseCloseLease close_lease)
++    : db_type_(db_type),
++      db_wrapper_(new ProtoDatabaseSelector(db_type_,
++                                            task_runner,
++                                            std::move(db_provider),
++                                            std::move(close_lease))),
++      force_unique_db_(false),
++      task_runner_(task_runner),
++      db_dir_(db_dir) {}
++#endif
++
+ template <typename P, typename T>
+ void ProtoDatabaseImpl<P, T>::Init(
+     typename Callbacks::InitStatusCallback callback) {
+--- a/components/leveldb_proto/internal/proto_database_selector.cc
++++ b/components/leveldb_proto/internal/proto_database_selector.cc
+@@ -46,6 +46,21 @@
+   DETACH_FROM_SEQUENCE(sequence_checker_);
+ }
+ 
++#if BUILDFLAG(IS_WIN)
++ProtoDatabaseSelector::ProtoDatabaseSelector(
++    ProtoDbType db_type,
++    scoped_refptr<base::SequencedTaskRunner> task_runner,
++    std::unique_ptr<SharedProtoDatabaseProvider> db_provider,
++    ProtoDatabaseCloseLease close_lease)
++    : close_lease_(std::move(close_lease)),
++      db_type_(db_type),
++      task_runner_(task_runner),
++      db_provider_(std::move(db_provider)),
++      migration_delegate_(std::make_unique<MigrationDelegate>()) {
++  DETACH_FROM_SEQUENCE(sequence_checker_);
++}
++#endif
++
+ ProtoDatabaseSelector::~ProtoDatabaseSelector() {
+   if (db_)
+     task_runner_->DeleteSoon(FROM_HERE, std::move(db_));
+@@ -59,7 +74,12 @@
+     Callbacks::InitStatusCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   if (!db_)
+-    db_ = std::make_unique<UniqueProtoDatabase>(task_runner_);
++    db_ = std::make_unique<UniqueProtoDatabase>(task_runner_
++#if BUILDFLAG(IS_WIN)
++                                                ,
++                                                close_lease_
++#endif
++    );
+ 
+   unique_database_dir_ = database_dir;
+ 
+@@ -99,8 +119,13 @@
+     unique_options.create_if_missing = false;
+   }
+ 
+-  auto unique_db = std::make_unique<UniqueProtoDatabase>(db_dir, unique_options,
+-                                                         task_runner_);
++  auto unique_db =
++      std::make_unique<UniqueProtoDatabase>(db_dir, unique_options, task_runner_
++#if BUILDFLAG(IS_WIN)
++                                            ,
++                                            close_lease_
++#endif
++      );
+   auto* unique_db_ptr = unique_db.get();
+   unique_db_ptr->Init(
+       client_name, base::BindOnce(&ProtoDatabaseSelector::OnInitUniqueDB, this,
+--- a/components/leveldb_proto/internal/proto_database_selector.h
++++ b/components/leveldb_proto/internal/proto_database_selector.h
+@@ -14,6 +14,7 @@
+ #include "base/memory/ref_counted.h"
+ #include "base/sequence_checker.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "components/leveldb_proto/internal/proto_database_close_lease.h"
+ #include "components/leveldb_proto/internal/proto_leveldb_wrapper.h"
+ #include "components/leveldb_proto/public/shared_proto_database_client_list.h"
+ 
+@@ -76,6 +77,14 @@
+       scoped_refptr<base::SequencedTaskRunner> task_runner,
+       std::unique_ptr<SharedProtoDatabaseProvider> db_provider);
+ 
++#if BUILDFLAG(IS_WIN)
++  ProtoDatabaseSelector(
++      ProtoDbType db_type,
++      scoped_refptr<base::SequencedTaskRunner> task_runner,
++      std::unique_ptr<SharedProtoDatabaseProvider> db_provider,
++      ProtoDatabaseCloseLease close_lease);
++#endif
++
+   void InitWithDatabase(
+       LevelDB* database,
+       const base::FilePath& database_dir,
+@@ -199,6 +208,9 @@
+       Callbacks::InitStatusCallback,
+       bool shared_cleared);
+ 
++#if BUILDFLAG(IS_WIN)
++  ProtoDatabaseCloseLease close_lease_;
++#endif
+   ProtoDbType db_type_;
+   const scoped_refptr<base::SequencedTaskRunner> task_runner_;
+   const std::unique_ptr<SharedProtoDatabaseProvider> db_provider_;
+--- a/components/leveldb_proto/internal/shared_proto_database.cc
++++ b/components/leveldb_proto/internal/shared_proto_database.cc
+@@ -80,6 +80,34 @@
+               task_runner_)) {
+   DETACH_FROM_SEQUENCE(on_task_runner_);
+ }
++
++#if BUILDFLAG(IS_WIN)
++SharedProtoDatabase::SharedProtoDatabase(const std::string& client_db_id,
++                                         const base::FilePath& db_dir,
++                                         ProtoDatabaseCloseLease close_lease)
++    : close_lease_(std::move(close_lease)),
++      task_runner_(base::ThreadPool::CreateSequencedTaskRunner(
++          {base::MayBlock(),
++           // crbug/1006954 and crbug/976223 explain why one of the clients
++           // needs run in visible priority. Download DB is always loaded to
++           // check for in progress downloads at startup. So, always load shared
++           // db in USER_VISIBLE priority.
++           base::TaskPriority::USER_VISIBLE,
++           base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})),
++      db_dir_(db_dir),
++      db_(std::make_unique<LevelDB>(client_db_id.c_str())),
++      db_wrapper_(std::make_unique<ProtoLevelDBWrapper>(task_runner_)),
++      metadata_db_wrapper_(
++          ProtoDatabaseProvider::GetUniqueDB<SharedDBMetadataProto>(
++              ProtoDbType::SHARED_DB_METADATA,
++              db_dir_.Append(base::FilePath(kMetadataDatabasePath)),
++              task_runner_,
++              close_lease_)) {
++  db_->SetCloseLease(close_lease_);
++  DETACH_FROM_SEQUENCE(on_task_runner_);
++}
++
++#endif
+ 
+ // All init functionality runs on the same SequencedTaskRunner, so any caller of
+ // this after a database Init will receive the correct status of the database.
+@@ -298,9 +326,8 @@
+   DCHECK_CALLED_ON_VALID_SEQUENCE(on_task_runner_);
+ 
+   // TODO: figure out destroy on corruption param
+-  metadata_db_wrapper_->Init(
+-      base::BindOnce(&SharedProtoDatabase::OnMetadataInitComplete, this,
+-                     attempt, corruption));
++  metadata_db_wrapper_->Init(base::BindOnce(
++      &SharedProtoDatabase::OnMetadataInitComplete, this, attempt, corruption));
+ }
+ 
+ void SharedProtoDatabase::OnMetadataInitComplete(
+--- a/components/leveldb_proto/internal/shared_proto_database.h
++++ b/components/leveldb_proto/internal/shared_proto_database.h
+@@ -19,6 +19,7 @@
+ #include "base/synchronization/lock.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
++#include "components/leveldb_proto/internal/proto_database_close_lease.h"
+ #include "components/leveldb_proto/internal/proto/shared_db_metadata.pb.h"
+ #include "components/leveldb_proto/internal/shared_proto_database_client.h"
+ #include "components/leveldb_proto/public/proto_database.h"
+@@ -65,6 +66,11 @@
+   SharedProtoDatabase(const std::string& client_db_id,
+                       const base::FilePath& db_dir);
+ 
++#if BUILDFLAG(IS_WIN)
++  SharedProtoDatabase(const std::string& client_db_id,
++                      const base::FilePath& db_dir,
++                      ProtoDatabaseCloseLease close_lease);
++#endif
+   virtual ~SharedProtoDatabase();
+ 
+  private:
+@@ -180,6 +186,9 @@
+   // This TaskRunner is used to properly sequence Init calls and checks for the
+   // current init state. When clients request the current InitState as part of
+   // their call to their Init function, the request is put into this TaskRunner.
++#if BUILDFLAG(IS_WIN)
++  ProtoDatabaseCloseLease close_lease_;
++#endif
+   scoped_refptr<base::SequencedTaskRunner> task_runner_;
+ 
+   base::FilePath db_dir_;
+--- a/components/leveldb_proto/internal/unique_proto_database.cc
++++ b/components/leveldb_proto/internal/unique_proto_database.cc
+@@ -31,6 +31,24 @@
+   options_ = options;
+ }
+ 
++#if BUILDFLAG(IS_WIN)
++UniqueProtoDatabase::UniqueProtoDatabase(
++    const scoped_refptr<base::SequencedTaskRunner>& task_runner,
++    ProtoDatabaseCloseLease close_lease)
++    : close_lease_(std::move(close_lease)),
++      db_wrapper_(std::make_unique<ProtoLevelDBWrapper>(task_runner)) {}
++
++UniqueProtoDatabase::UniqueProtoDatabase(
++    const base::FilePath& database_dir,
++    const leveldb_env::Options& options,
++    const scoped_refptr<base::SequencedTaskRunner>& task_runner,
++    ProtoDatabaseCloseLease close_lease)
++    : UniqueProtoDatabase(task_runner, std::move(close_lease)) {
++  database_dir_ = database_dir;
++  options_ = options;
++}
++#endif
++
+ UniqueProtoDatabase::~UniqueProtoDatabase() {
+   if (db_.get() &&
+       !db_wrapper_->task_runner()->DeleteSoon(FROM_HERE, db_.release())) {
+@@ -52,6 +70,9 @@
+     const leveldb_env::Options& options,
+     bool destroy_on_corruption,
+     Callbacks::InitStatusCallback callback) {
++#if BUILDFLAG(IS_WIN)
++  database->SetCloseLease(close_lease_);
++#endif
+   // We set |destroy_on_corruption| to true to preserve the original behaviour
+   // where database corruption led to automatic destruction.
+   db_wrapper_->InitWithDatabase(database, database_dir, options,
+--- a/components/leveldb_proto/internal/unique_proto_database.h
++++ b/components/leveldb_proto/internal/unique_proto_database.h
+@@ -12,6 +12,7 @@
+ #include "base/functional/bind.h"
+ #include "base/sequence_checker.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "components/leveldb_proto/internal/proto_database_close_lease.h"
+ #include "components/leveldb_proto/internal/proto_leveldb_wrapper.h"
+ #include "components/leveldb_proto/public/proto_database.h"
+ 
+@@ -30,6 +31,17 @@
+       const base::FilePath& database_dir,
+       const leveldb_env::Options& options,
+       const scoped_refptr<base::SequencedTaskRunner>& task_runner);
++
++#if BUILDFLAG(IS_WIN)
++  UniqueProtoDatabase(
++      const scoped_refptr<base::SequencedTaskRunner>& task_runner,
++      ProtoDatabaseCloseLease close_lease);
++  UniqueProtoDatabase(
++      const base::FilePath& database_dir,
++      const leveldb_env::Options& options,
++      const scoped_refptr<base::SequencedTaskRunner>& task_runner,
++      ProtoDatabaseCloseLease close_lease);
++#endif
+ 
+   virtual void Init(const std::string& client_name,
+                     Callbacks::InitStatusCallback callback);
+@@ -96,6 +108,11 @@
+                             const std::string& target_prefix,
+                             Callbacks::UpdateCallback callback);
+ 
++#if BUILDFLAG(IS_WIN)
++ private:
++  ProtoDatabaseCloseLease close_lease_;
++#endif
++
+  protected:
+   std::unique_ptr<ProtoLevelDBWrapper> db_wrapper_;
+ 
+--- a/components/leveldb_proto/public/proto_database_provider.cc
++++ b/components/leveldb_proto/public/proto_database_provider.cc
+@@ -11,6 +11,7 @@
+ #include "base/memory/ptr_util.h"
+ #include "base/synchronization/lock.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "base/task/bind_post_task.h"
+ #include "components/leveldb_proto/internal/shared_proto_database.h"
+ 
+ namespace leveldb_proto {
+@@ -34,6 +35,17 @@
+     db_->Shutdown();
+ }
+ 
++#if BUILDFLAG(IS_WIN)
++bool ProtoDatabaseProvider::ObserveClose(base::OnceClosure callback) {
++  if (!client_task_runner_->RunsTasksInCurrentSequence() || !callback ||
++      close_lease_->data)
++    return false;
++  close_lease_->data.ReplaceClosure(
++      base::BindPostTask(client_task_runner_, std::move(callback)));
++  return true;
++}
++#endif
++
+ void ProtoDatabaseProvider::GetSharedDBInstance(
+     GetSharedDBInstanceCallback callback,
+     scoped_refptr<base::SequencedTaskRunner> callback_task_runner) {
+@@ -42,7 +54,12 @@
+     if (!db_) {
+       db_ = base::WrapRefCounted(new SharedProtoDatabase(
+           kSharedProtoDatabaseClientName,
+-          profile_dir_.AppendASCII(kSharedProtoDatabaseDirectory)));
++          profile_dir_.AppendASCII(kSharedProtoDatabaseDirectory)
++#if BUILDFLAG(IS_WIN)
++              ,
++          close_lease_
++#endif
++          ));
+     }
+   }
+ 
+--- a/components/leveldb_proto/public/proto_database_provider.h
++++ b/components/leveldb_proto/public/proto_database_provider.h
+@@ -6,6 +6,7 @@
+ #define COMPONENTS_LEVELDB_PROTO_PUBLIC_PROTO_DATABASE_PROVIDER_H_
+ 
+ #include <memory>
++#include <utility>
+ 
+ #include "base/component_export.h"
+ #include "base/files/file_path.h"
+@@ -13,6 +14,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "components/keyed_service/core/keyed_service.h"
++#include "components/leveldb_proto/internal/proto_database_close_lease.h"
+ #include "components/leveldb_proto/internal/proto_database_impl.h"
+ #include "components/leveldb_proto/internal/shared_proto_database_provider.h"
+ #include "components/leveldb_proto/public/proto_database.h"
+@@ -43,6 +45,22 @@
+     return std::make_unique<ProtoDatabaseImpl<P, T>>(db_type, db_dir,
+                                                      task_runner);
+   }
++
++#if BUILDFLAG(IS_WIN)
++  template <typename P, typename T = P>
++  static std::unique_ptr<ProtoDatabase<P, T>> GetUniqueDB(
++      ProtoDbType db_type,
++      const base::FilePath& db_dir,
++      const scoped_refptr<base::SequencedTaskRunner>& task_runner,
++      ProtoDatabaseCloseLease close_lease) {
++    return std::make_unique<ProtoDatabaseImpl<P, T>>(
++        std::move(close_lease), db_type, db_dir, task_runner);
++  }
++
++  // Register once on the provider's creation sequence, before destruction.
++  // Completion is posted there only after all retained backends close.
++  bool ObserveClose(base::OnceClosure callback);
++#endif
+ 
+   // Do not create this directly, instead retrieve from StoragePartition (or
+   // BrowserState in iOS) to ensure there's only one per context.
+@@ -79,6 +97,10 @@
+       GetSharedDBInstanceCallback callback,
+       scoped_refptr<base::SequencedTaskRunner> callback_task_runner);
+ 
++#if BUILDFLAG(IS_WIN)
++  ProtoDatabaseCloseLease close_lease_ =
++      base::MakeRefCounted<base::RefCountedData<base::ScopedClosureRunner>>();
++#endif
+   base::FilePath profile_dir_;
+   const bool is_in_memory_;
+   scoped_refptr<SharedProtoDatabase> db_;
+@@ -99,12 +121,22 @@
+     const scoped_refptr<base::SequencedTaskRunner>& task_runner) {
+   if (is_in_memory_) {
+     DLOG(ERROR) << "In memory database cannot use the given database directory";
+-    return GetUniqueDB<P, T>(db_type, base::FilePath(), task_runner);
++    return GetUniqueDB<P, T>(db_type, base::FilePath(), task_runner
++#if BUILDFLAG(IS_WIN)
++                             ,
++                             close_lease_
++#endif
++    );
+   }
+   return std::make_unique<ProtoDatabaseImpl<P, T>>(
+       db_type, unique_db_dir, task_runner,
+       base::WrapUnique(new SharedProtoDatabaseProvider(
+-          client_task_runner_, weak_factory_.GetWeakPtr())));
++          client_task_runner_, weak_factory_.GetWeakPtr()))
++#if BUILDFLAG(IS_WIN)
++          ,
++      close_lease_
++#endif
++  );
+ }
+ 
+ }  // namespace leveldb_proto

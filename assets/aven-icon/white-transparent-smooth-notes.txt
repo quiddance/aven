@@ -11,6 +11,9 @@ Intermediate surface pass exec-5b468b7c-925b-4ab3-8b6d-a38eee0273e4.png was reje
 Deliverables: fold/white-transparent-smooth.png and fold/white-transparent-smooth.icns. Previous icon files are preserved. No application code or runtime picker changes.
 Validation: native PNG inspection for actual background/face alpha; compare surface variation within the same interior region after removing a smooth lighting gradient. The selected result has lower irregular variation than the previous version. A generated raster is not an exact vector reconstruction. Installed Dock rendering remains unchecked.
 
+Windows and Linux regular browser menu mark, derived 2026-11-14:
+Extract the selected PNG's alpha channel, crop its transparent padding to 697 × 548 at (167, 233), downsample proportionally with Lanczos to fit 22 × 22, and center it on a transparent 24 × 24 mask. The shared array in platforms/desktop/prototype/aven_menu_mark.h stores these 8-bit alpha values. Each client uses its current foreground color. The app icon files and other artwork keep their existing uses.
+
 Surface correction prompt
 Use case: precise-object-edit.
 Edit target: the supplied FULL Aven Fold white transparent app icon. This is a surface correction, NOT a redesign.

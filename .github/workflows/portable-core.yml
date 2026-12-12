@@ -4,14 +4,24 @@ on:
   push:
     paths:
       - "Package.swift"
-      - "Sources/AvenCore/**"
-      - "Tests/AvenCoreTests/**"
+      - "core/Sources/AvenCore/**"
+      - "core/Sources/AvenCoreDesktopBridge/**"
+      - "core/Tests/AvenCoreTests/**"
+      - "platforms/desktop/prototype/aven_core_bridge.h"
+      - "platforms/desktop/prototype/downloads.h"
+      - "platforms/desktop/prototype/workspace.h"
+      - "platforms/desktop/prototype/Tests/workspace_test.cc"
       - ".github/workflows/portable-core.yml"
   pull_request:
     paths:
       - "Package.swift"
-      - "Sources/AvenCore/**"
-      - "Tests/AvenCoreTests/**"
+      - "core/Sources/AvenCore/**"
+      - "core/Sources/AvenCoreDesktopBridge/**"
+      - "core/Tests/AvenCoreTests/**"
+      - "platforms/desktop/prototype/aven_core_bridge.h"
+      - "platforms/desktop/prototype/downloads.h"
+      - "platforms/desktop/prototype/workspace.h"
+      - "platforms/desktop/prototype/Tests/workspace_test.cc"
       - ".github/workflows/portable-core.yml"
   workflow_dispatch:
 
@@ -38,3 +48,18 @@ jobs:
       - run: swift --version
       - run: swift package describe
       - run: swift test --scratch-path .local/aven-core-build
+      - run: swift build --scratch-path .local/aven-core-build --product AvenCoreDesktopBridge
+      - name: Exercise the desktop Workspace ABI
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bridge=$(swift build --scratch-path .local/aven-core-build --show-bin-path)
+          LD_LIBRARY_PATH=$(swiftc -print-target-info | jq -er '.paths.runtimeLibraryPaths | join(":")')
+          export LD_LIBRARY_PATH
+          c++ -std=c++20 -Wall -Wextra -Werror -pedantic \
+            platforms/desktop/prototype/Tests/workspace_test.cc \
+            -L"$bridge" -Wl,-rpath,"$bridge" -lAvenCoreDesktopBridge \
+            -o "$bridge/workspace_test"
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          "$bridge/workspace_test" "$fixture"

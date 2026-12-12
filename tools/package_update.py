@@ -20,6 +20,39 @@ PLATFORMS = ("darwin", "linux", "windows")
 ARCHITECTURES = ("amd64", "arm64")
 
 
+def check_linux_vault(root, arch):
+    receipt = json.loads((root / "aven-vault-runtime.json").read_text(encoding="utf-8"))
+    if receipt.get("architecture") != {"amd64": "x64", "arm64": "arm64"}[arch]:
+        raise ValueError("The private Space runtime architecture does not match the release")
+    sdk = json.loads((root / "custos-linux.json").read_text(encoding="utf-8"))
+    if (
+        receipt.get("securityCore") != "custos"
+        or receipt.get("abi") != 1
+        or sdk.get("abi") != 1
+        or sdk.get("sqlite") is not True
+        or sdk.get("hardware") != "tpm2-tss"
+        or sdk.get("architecture") != receipt["architecture"]
+    ):
+        raise ValueError("Missing architecture-matched custos SDK receipt")
+    if sdk.get("files", {}).get("custos-owner") != receipt.get("files", {}).get("custos-owner"):
+        raise ValueError("SDK owner checksum does not match release runtime")
+    machine = {"amd64": 62, "arm64": 183}[arch]
+    for name in ("custos-owner", "gocryptfs"):
+        path = root / name
+        if path.is_symlink() or not path.is_file() or not path.stat().st_mode & 0o111:
+            raise ValueError(f"Missing regular executable for private Spaces: {name}")
+        data = path.read_bytes()
+        if (
+            len(data) < 64
+            or data[:6] != b"\x7fELF\x02\x01"
+            or int.from_bytes(data[18:20], "little") != machine
+            or hashlib.sha256(data).hexdigest() != receipt.get("files", {}).get(name)
+        ):
+            raise ValueError(f"Private Space runtime architecture or checksum mismatch: {name}")
+    if not (root / "CustosVault-LICENSE.txt").read_text(encoding="utf-8").strip():
+        raise ValueError("The private Space runtime license notices are missing")
+
+
 def https(value):
     parsed = urlsplit(value)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.fragment:
@@ -81,6 +114,8 @@ def pack(args):
     executable, helper, config = paths(root, args.os)
     if not all(path.is_file() for path in (executable, helper, config)):
         raise ValueError("Configure the release installation before packaging")
+    if args.os == "linux":
+        check_linux_vault(root, args.arch)
     if args.os == "darwin":
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(root)], check=True)
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix=".aven-artifact-", delete=False) as stream:

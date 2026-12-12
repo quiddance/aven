@@ -1,0 +1,95 @@
+#ifndef AVEN_WINDOWS_SETTINGS_SHORTCUT_ICON_BRIDGE_H_
+#define AVEN_WINDOWS_SETTINGS_SHORTCUT_ICON_BRIDGE_H_
+
+#include "ui_bridge.h"
+#include "application_quit_bridge.h"
+
+namespace aven {
+
+struct ApplicationIconDisplay {
+  const char* selected;
+  const wchar_t* status;
+};
+using ApplicationIconSnapshot = void (*)(void*, const ApplicationIconDisplay&);
+using ShortcutCatalogSnapshot = void (*)(void*, const char* json);
+struct SettingsShortcutIconCallbacks {
+  bool (*read_icon)(void*, HWND settings, void*, ApplicationIconSnapshot);
+  bool (*set_icon)(void*,
+                   HWND settings,
+                   const char* expected,
+                   const char* choice,
+                   void*,
+                   void (*error)(void*, const wchar_t*));
+  bool (*read_shortcuts)(void*,
+                         HWND,
+                         const char* query,
+                         void*,
+                         ShortcutCatalogSnapshot) = nullptr;
+  bool (*set_shortcut)(void*,
+                       HWND,
+                       const char* token,
+                       int32_t action,
+                       const char* command,
+                       const char* key,
+                       uint64_t modifiers,
+                       void*,
+                       void (*error)(void*, const wchar_t*)) = nullptr;
+  bool (*record_shortcut)(void*,
+                          HWND,
+                          const char* token,
+                          const char* command) = nullptr;
+  void (*cancel_recording)(void*, HWND) = nullptr;
+  bool operator==(const SettingsShortcutIconCallbacks&) const = default;
+};
+// One complete pre-delivery Settings domain. Old deployed tables are unchanged;
+// Native checks this version, size and every entry before taking shortcut
+// input.
+struct BrowserShortcutLabel {
+  const char* command;
+  const wchar_t* label;
+};
+struct PinnedSettingsShortcutIconApi {
+  uint32_t version;
+  uint32_t size;
+  bool (*bind)(HWND owner, void* context, SettingsShortcutIconCallbacks);
+  bool (*admit)(HWND owner, void* context, HWND settings, bool write);
+  bool (*validate_icon)(const char* choice);
+  bool (*apply_icon)(const char* choice);
+  bool (*bind_route)(ShortcutRouteKey key);
+  bool (*can_route)(ShortcutRouteKey key, const char* command);
+  bool (*perform_ui)(ShortcutRouteKey key, const char* command);
+  bool (*record_state)(HWND owner,
+                       void* context,
+                       HWND settings,
+                       const char* command,
+                       bool recording,
+                       const wchar_t* error);
+  bool (*refresh_shortcuts)(HWND owner, void* context);
+  bool (*admit_shortcuts)(HWND owner, void* context, HWND settings, bool write);
+  // One pre-delivery application-close extension on the same94 domain.
+  // All three entries are required together; no old91/87 table is changed.
+  bool (*quit_ui)(ShortcutRouteKey source,
+                  const PreparedCloseKey&,
+                  int32_t action);
+  bool (*quit_draft)(ShortcutRouteKey source,
+                     const PreparedCloseKey&,
+                     void*,
+                     void (*visit)(void*,
+                                   const SpaceStyleDisplay*,
+                                   const SpaceStyleDisplay*));
+  bool (*confirm_application_quit)(ShortcutRouteKey source,
+                                   const PreparedCloseKey&,
+                                   bool restore_session,
+                                   bool can_close_tab,
+                                   void*,
+                                   void (*resolved)(void*, QuitAction, bool));
+  bool (*labels)(ShortcutRouteKey, const BrowserShortcutLabel*, size_t);
+};
+inline constexpr uint32_t kPinnedSettingsShortcutIconVersion = 1;
+using GetPinnedSettingsShortcutIconApi =
+    const PinnedSettingsShortcutIconApi* (*)();
+inline constexpr char kGetPinnedSettingsShortcutIconSymbol[] =
+    "AvenGetPinnedSettingsShortcutIconApi1";
+
+}  // namespace aven
+#endif

@@ -1,0 +1,1550 @@
+{
+  "schema": 1,
+  "family": "Aven Interface Icons",
+  "upstream": {
+    "package": "@phosphor-icons/react",
+    "version": "2.1.10",
+    "url": "https://github.com/phosphor-icons/react",
+    "license": "MIT",
+    "reviewed": "2026-11-24"
+  },
+  "icons": {
+    "airplane": {
+      "source": "Airplane",
+      "weight": "regular"
+    },
+    "app": {
+      "source": "AppWindow",
+      "weight": "regular"
+    },
+    "archivebox": {
+      "source": "Archive",
+      "weight": "regular"
+    },
+    "arrow.clockwise": {
+      "source": "ArrowClockwise",
+      "weight": "regular"
+    },
+    "arrow.counterclockwise": {
+      "source": "ArrowCounterClockwise",
+      "weight": "regular"
+    },
+    "arrow.down": {
+      "source": "ArrowDown",
+      "weight": "regular"
+    },
+    "arrow.down.circle": {
+      "source": "ArrowCircleDown",
+      "weight": "regular"
+    },
+    "arrow.down.to.line": {
+      "source": "DownloadSimple",
+      "weight": "regular"
+    },
+    "arrow.left": {
+      "source": "ArrowLeft",
+      "weight": "regular"
+    },
+    "arrow.right": {
+      "source": "ArrowRight",
+      "weight": "regular"
+    },
+    "arrow.triangle.branch": {
+      "source": "GitBranch",
+      "weight": "regular"
+    },
+    "arrow.up": {
+      "source": "ArrowUp",
+      "weight": "regular"
+    },
+    "arrow.up.left.and.arrow.down.right": {
+      "source": "ArrowsOutSimple",
+      "weight": "regular"
+    },
+    "arrow.up.right": {
+      "source": "ArrowUpRight",
+      "weight": "regular"
+    },
+    "arrow.up.right.square": {
+      "source": "ArrowSquareOut",
+      "weight": "regular"
+    },
+    "arrow.uturn.backward": {
+      "source": "ArrowUUpLeft",
+      "weight": "regular"
+    },
+    "atom": {
+      "source": "Atom",
+      "weight": "regular"
+    },
+    "backward.end.fill": {
+      "source": "SkipBack",
+      "weight": "fill"
+    },
+    "barbell": {
+      "source": "Barbell",
+      "weight": "regular"
+    },
+    "bell.fill": {
+      "source": "Bell",
+      "weight": "fill"
+    },
+    "bicycle": {
+      "source": "Bicycle",
+      "weight": "regular"
+    },
+    "bolt.fill": {
+      "source": "Lightning",
+      "weight": "fill"
+    },
+    "book": {
+      "source": "BookOpen",
+      "weight": "regular"
+    },
+    "book.closed.fill": {
+      "source": "Book",
+      "weight": "fill"
+    },
+    "book.fill": {
+      "source": "BookOpen",
+      "weight": "fill"
+    },
+    "bookmark.fill": {
+      "source": "BookmarkSimple",
+      "weight": "fill"
+    },
+    "books.vertical": {
+      "source": "Books",
+      "weight": "regular"
+    },
+    "brain": {
+      "source": "Brain",
+      "weight": "regular"
+    },
+    "briefcase.fill": {
+      "source": "Briefcase",
+      "weight": "fill"
+    },
+    "bug": {
+      "source": "Bug",
+      "weight": "regular"
+    },
+    "building.2.fill": {
+      "source": "Buildings",
+      "weight": "regular"
+    },
+    "camera": {
+      "source": "Camera",
+      "weight": "regular"
+    },
+    "car.fill": {
+      "source": "Car",
+      "weight": "regular"
+    },
+    "cart.fill": {
+      "source": "ShoppingCart",
+      "weight": "regular"
+    },
+    "character.bubble": {
+      "source": "ChatText",
+      "weight": "regular"
+    },
+    "chart.bar.fill": {
+      "source": "ChartBar",
+      "weight": "regular"
+    },
+    "checkmark": {
+      "source": "Check",
+      "weight": "regular"
+    },
+    "checkmark.circle.fill": {
+      "source": "CheckCircle",
+      "weight": "fill"
+    },
+    "chevron.down": {
+      "source": "CaretDown",
+      "weight": "regular"
+    },
+    "chevron.left": {
+      "source": "CaretLeft",
+      "weight": "regular"
+    },
+    "chevron.left.forwardslash.chevron.right": {
+      "source": "Code",
+      "weight": "regular"
+    },
+    "chevron.right": {
+      "source": "CaretRight",
+      "weight": "regular"
+    },
+    "chevron.up": {
+      "source": "CaretUp",
+      "weight": "regular"
+    },
+    "circle": {
+      "source": "Circle",
+      "weight": "regular"
+    },
+    "circle.fill": {
+      "source": "Circle",
+      "weight": "fill"
+    },
+    "circle.lefthalf.filled": {
+      "source": "CircleHalf",
+      "weight": "regular"
+    },
+    "clock": {
+      "source": "Clock",
+      "weight": "regular"
+    },
+    "clock.badge.exclamationmark": {
+      "source": "ClockCountdown",
+      "weight": "regular"
+    },
+    "cloud.fill": {
+      "source": "Cloud",
+      "weight": "regular"
+    },
+    "code": {
+      "source": "Code",
+      "weight": "regular"
+    },
+    "coins": {
+      "source": "Coins",
+      "weight": "regular"
+    },
+    "confetti": {
+      "source": "Confetti",
+      "weight": "regular"
+    },
+    "creditcard.fill": {
+      "source": "CreditCard",
+      "weight": "fill"
+    },
+    "cup.and.saucer.fill": {
+      "source": "Coffee",
+      "weight": "fill"
+    },
+    "curlybraces": {
+      "source": "BracketsCurly",
+      "weight": "regular"
+    },
+    "desktopcomputer": {
+      "source": "Desktop",
+      "weight": "regular"
+    },
+    "doc": {
+      "source": "File",
+      "weight": "regular"
+    },
+    "doc.fill": {
+      "source": "File",
+      "weight": "fill"
+    },
+    "doc.on.doc": {
+      "source": "Files",
+      "weight": "regular"
+    },
+    "doc.text": {
+      "source": "FileText",
+      "weight": "regular"
+    },
+    "doc.viewfinder": {
+      "source": "FileMagnifyingGlass",
+      "weight": "regular"
+    },
+    "download": {
+      "source": "DownloadSimple",
+      "weight": "regular"
+    },
+    "drop.fill": {
+      "source": "Drop",
+      "weight": "regular"
+    },
+    "egg": {
+      "source": "Egg",
+      "weight": "regular"
+    },
+    "ellipsis": {
+      "source": "DotsThree",
+      "weight": "regular"
+    },
+    "envelope.fill": {
+      "source": "Envelope",
+      "weight": "regular"
+    },
+    "exclamationmark": {
+      "source": "Warning",
+      "weight": "regular"
+    },
+    "exclamationmark.circle": {
+      "source": "WarningCircle",
+      "weight": "regular"
+    },
+    "exclamationmark.shield": {
+      "source": "ShieldWarning",
+      "weight": "regular"
+    },
+    "exclamationmark.triangle": {
+      "source": "Warning",
+      "weight": "regular"
+    },
+    "exclamationmark.triangle.fill": {
+      "source": "Warning",
+      "weight": "fill"
+    },
+    "eye": {
+      "source": "Eye",
+      "weight": "regular"
+    },
+    "eye.slash.fill": {
+      "source": "EyeSlash",
+      "weight": "fill"
+    },
+    "face.smiling": {
+      "source": "Smiley",
+      "weight": "regular"
+    },
+    "film": {
+      "source": "FilmStrip",
+      "weight": "regular"
+    },
+    "fish": {
+      "source": "Fish",
+      "weight": "regular"
+    },
+    "flag.fill": {
+      "source": "Flag",
+      "weight": "regular"
+    },
+    "flame.fill": {
+      "source": "Flame",
+      "weight": "regular"
+    },
+    "flask": {
+      "source": "Flask",
+      "weight": "regular"
+    },
+    "folder": {
+      "source": "Folder",
+      "weight": "regular"
+    },
+    "fork.knife": {
+      "source": "ForkKnife",
+      "weight": "regular"
+    },
+    "forward.end.fill": {
+      "source": "SkipForward",
+      "weight": "fill"
+    },
+    "gamecontroller.fill": {
+      "source": "GameController",
+      "weight": "fill"
+    },
+    "gearshape": {
+      "source": "Gear",
+      "weight": "regular"
+    },
+    "gift.fill": {
+      "source": "Gift",
+      "weight": "regular"
+    },
+    "github": {
+      "source": "GithubLogo",
+      "weight": "regular"
+    },
+    "globe": {
+      "source": "Globe",
+      "weight": "regular"
+    },
+    "graduationcap.fill": {
+      "source": "GraduationCap",
+      "weight": "regular"
+    },
+    "hammer.fill": {
+      "source": "Hammer",
+      "weight": "regular"
+    },
+    "hand.raised": {
+      "source": "HandPalm",
+      "weight": "regular"
+    },
+    "headphones": {
+      "source": "Headphones",
+      "weight": "regular"
+    },
+    "heart.fill": {
+      "source": "Heart",
+      "weight": "fill"
+    },
+    "house.fill": {
+      "source": "House",
+      "weight": "fill"
+    },
+    "info.circle": {
+      "source": "Info",
+      "weight": "regular"
+    },
+    "key": {
+      "source": "Key",
+      "weight": "regular"
+    },
+    "key.fill": {
+      "source": "Key",
+      "weight": "fill"
+    },
+    "keyboard": {
+      "source": "Keyboard",
+      "weight": "regular"
+    },
+    "laptopcomputer": {
+      "source": "Laptop",
+      "weight": "regular"
+    },
+    "leaf": {
+      "source": "Leaf",
+      "weight": "regular"
+    },
+    "leaf.fill": {
+      "source": "Leaf",
+      "weight": "fill"
+    },
+    "lightbulb.fill": {
+      "source": "Lightbulb",
+      "weight": "regular"
+    },
+    "line.3.horizontal": {
+      "source": "List",
+      "weight": "regular"
+    },
+    "line.3.horizontal.decrease.circle": {
+      "source": "FunnelSimple",
+      "weight": "regular"
+    },
+    "link": {
+      "source": "LinkSimple",
+      "weight": "regular"
+    },
+    "location": {
+      "source": "MapPin",
+      "weight": "regular"
+    },
+    "lock": {
+      "source": "Lock",
+      "weight": "regular"
+    },
+    "lock.fill": {
+      "source": "Lock",
+      "weight": "fill"
+    },
+    "lock.open.fill": {
+      "source": "LockOpen",
+      "weight": "fill"
+    },
+    "lock.shield": {
+      "source": "ShieldCheck",
+      "weight": "regular"
+    },
+    "macwindow": {
+      "source": "AppWindow",
+      "weight": "regular"
+    },
+    "macwindow.on.rectangle": {
+      "source": "Browsers",
+      "weight": "regular"
+    },
+    "magnifyingglass": {
+      "source": "MagnifyingGlass",
+      "weight": "regular"
+    },
+    "map": {
+      "source": "MapTrifold",
+      "weight": "regular"
+    },
+    "map.fill": {
+      "source": "MapTrifold",
+      "weight": "fill"
+    },
+    "megaphone.fill": {
+      "source": "Megaphone",
+      "weight": "regular"
+    },
+    "microphone": {
+      "source": "Microphone",
+      "weight": "regular"
+    },
+    "minus": {
+      "source": "Minus",
+      "weight": "regular"
+    },
+    "minus.circle": {
+      "source": "MinusCircle",
+      "weight": "regular"
+    },
+    "moon.fill": {
+      "source": "Moon",
+      "weight": "regular"
+    },
+    "mountain.2.fill": {
+      "source": "Mountains",
+      "weight": "regular"
+    },
+    "music.note": {
+      "source": "MusicNote",
+      "weight": "regular"
+    },
+    "network": {
+      "source": "Graph",
+      "weight": "regular"
+    },
+    "paintpalette": {
+      "source": "Palette",
+      "weight": "regular"
+    },
+    "paintpalette.fill": {
+      "source": "Palette",
+      "weight": "fill"
+    },
+    "paperplane.fill": {
+      "source": "PaperPlaneTilt",
+      "weight": "regular"
+    },
+    "pause": {
+      "source": "Pause",
+      "weight": "regular"
+    },
+    "pause.fill": {
+      "source": "Pause",
+      "weight": "fill"
+    },
+    "pawprint.fill": {
+      "source": "PawPrint",
+      "weight": "regular"
+    },
+    "pencil": {
+      "source": "PencilSimple",
+      "weight": "regular"
+    },
+    "person": {
+      "source": "User",
+      "weight": "regular"
+    },
+    "person.2.fill": {
+      "source": "Users",
+      "weight": "regular"
+    },
+    "person.crop.circle.badge.exclamationmark": {
+      "source": "UserCircleMinus",
+      "weight": "regular"
+    },
+    "person.crop.circle.fill": {
+      "source": "UserCircle",
+      "weight": "fill"
+    },
+    "photo": {
+      "source": "Image",
+      "weight": "regular"
+    },
+    "photo.fill": {
+      "source": "Image",
+      "weight": "fill"
+    },
+    "photo.on.rectangle": {
+      "source": "Images",
+      "weight": "regular"
+    },
+    "pin": {
+      "source": "PushPin",
+      "weight": "regular"
+    },
+    "pin.fill": {
+      "source": "PushPin",
+      "weight": "fill"
+    },
+    "pip": {
+      "source": "PictureInPicture",
+      "weight": "regular"
+    },
+    "pip.enter": {
+      "source": "PictureInPicture",
+      "weight": "regular"
+    },
+    "planet": {
+      "source": "Planet",
+      "weight": "regular"
+    },
+    "play.circle.fill": {
+      "source": "PlayCircle",
+      "weight": "fill"
+    },
+    "play.fill": {
+      "source": "Play",
+      "weight": "fill"
+    },
+    "plus": {
+      "source": "Plus",
+      "weight": "regular"
+    },
+    "plus.square.on.square": {
+      "source": "SquaresFour",
+      "weight": "regular"
+    },
+    "printer": {
+      "source": "Printer",
+      "weight": "regular"
+    },
+    "puzzlepiece.extension": {
+      "source": "PuzzlePiece",
+      "weight": "regular"
+    },
+    "questionmark": {
+      "source": "Question",
+      "weight": "regular"
+    },
+    "rectangle.dashed": {
+      "source": "Selection",
+      "weight": "regular"
+    },
+    "rectangle.on.rectangle": {
+      "source": "Browsers",
+      "weight": "regular"
+    },
+    "rectangle.split.2x1": {
+      "source": "Columns",
+      "weight": "regular"
+    },
+    "return": {
+      "source": "ArrowElbowDownLeft",
+      "weight": "regular"
+    },
+    "rocket.fill": {
+      "source": "Rocket",
+      "weight": "regular"
+    },
+    "rss": {
+      "source": "Rss",
+      "weight": "regular"
+    },
+    "scope": {
+      "source": "Crosshair",
+      "weight": "regular"
+    },
+    "shapes": {
+      "source": "Shapes",
+      "weight": "regular"
+    },
+    "shield.lefthalf.filled": {
+      "source": "ShieldCheck",
+      "weight": "regular"
+    },
+    "sidebar.left": {
+      "source": "SidebarSimple",
+      "weight": "regular"
+    },
+    "sidebar.right": {
+      "source": "SidebarSimple",
+      "weight": "regular",
+      "mirror": true
+    },
+    "skull": {
+      "source": "Skull",
+      "weight": "regular"
+    },
+    "slider.horizontal.3": {
+      "source": "SlidersHorizontal",
+      "weight": "regular"
+    },
+    "soccerball": {
+      "source": "SoccerBall",
+      "weight": "regular"
+    },
+    "sparkle": {
+      "source": "Sparkle",
+      "weight": "regular"
+    },
+    "sparkles": {
+      "source": "Sparkle",
+      "weight": "regular"
+    },
+    "speaker.slash.fill": {
+      "source": "SpeakerSlash",
+      "weight": "fill"
+    },
+    "speaker.wave.2.fill": {
+      "source": "SpeakerHigh",
+      "weight": "fill"
+    },
+    "speedometer": {
+      "source": "Gauge",
+      "weight": "regular"
+    },
+    "square.and.arrow.up": {
+      "source": "Export",
+      "weight": "regular"
+    },
+    "square.grid.2x2": {
+      "source": "SquaresFour",
+      "weight": "regular"
+    },
+    "square.grid.3x3": {
+      "source": "GridNine",
+      "weight": "regular"
+    },
+    "square.on.square": {
+      "source": "Copy",
+      "weight": "regular"
+    },
+    "star.fill": {
+      "source": "Star",
+      "weight": "fill"
+    },
+    "sun.max.fill": {
+      "source": "Sun",
+      "weight": "regular"
+    },
+    "terminal": {
+      "source": "Terminal",
+      "weight": "regular"
+    },
+    "text.alignleft": {
+      "source": "TextAlignLeft",
+      "weight": "regular"
+    },
+    "text.cursor": {
+      "source": "TextT",
+      "weight": "regular"
+    },
+    "text.page": {
+      "source": "TextAlignLeft",
+      "weight": "regular"
+    },
+    "textformat.size": {
+      "source": "TextAa",
+      "weight": "regular"
+    },
+    "ticket": {
+      "source": "Ticket",
+      "weight": "regular"
+    },
+    "transform.scale": {
+      "source": "CornersOut",
+      "weight": "regular"
+    },
+    "trash": {
+      "source": "Trash",
+      "weight": "regular"
+    },
+    "tray.fill": {
+      "source": "Tray",
+      "weight": "regular"
+    },
+    "tshirt.fill": {
+      "source": "TShirt",
+      "weight": "regular"
+    },
+    "wallet": {
+      "source": "Wallet",
+      "weight": "regular"
+    },
+    "waveform.circle.fill": {
+      "source": "Waveform",
+      "weight": "fill"
+    },
+    "wrench.and.screwdriver.fill": {
+      "source": "Wrench",
+      "weight": "fill"
+    },
+    "xmark": {
+      "source": "X",
+      "weight": "regular"
+    },
+    "xmark.circle.fill": {
+      "source": "XCircle",
+      "weight": "fill"
+    }
+  },
+  "windows": {
+    "E700": "line.3.horizontal",
+    "E70D": "chevron.down",
+    "E70E": "chevron.up",
+    "E710": "plus",
+    "E711": "xmark",
+    "E712": "ellipsis",
+    "E714": "gearshape",
+    "E71B": "link",
+    "E71C": "line.3.horizontal.decrease.circle",
+    "E721": "magnifyingglass",
+    "E72A": "arrow.right",
+    "E72B": "arrow.left",
+    "E72C": "arrow.clockwise",
+    "E735": "star.fill",
+    "E738": "minus",
+    "E73E": "checkmark",
+    "E74B": "trash",
+    "E751": "return",
+    "E756": "terminal",
+    "E768": "play.fill",
+    "E769": "pause.fill",
+    "E76B": "chevron.left",
+    "E76C": "chevron.right",
+    "E774": "globe",
+    "E777": "arrow.uturn.backward",
+    "E783": "exclamationmark.triangle",
+    "E785": "lock.fill",
+    "E790": "paintpalette.fill",
+    "E7B8": "archivebox",
+    "E7BA": "person.crop.circle.badge.exclamationmark",
+    "E7FC": "gamecontroller.fill",
+    "E80A": "square.grid.2x2",
+    "E80F": "house.fill",
+    "E821": "briefcase.fill",
+    "E82D": "book.closed.fill",
+    "E838": "magnifyingglass",
+    "E896": "arrow.down",
+    "E89F": "sidebar.left",
+    "E8A4": "book",
+    "E8A5": "doc",
+    "E8A7": "arrow.up.left.and.arrow.down.right",
+    "E8B2": "bolt.fill",
+    "E8B7": "folder",
+    "E8BE": "leaf.fill",
+    "E8C8": "doc.on.doc",
+    "E8D6": "music.note",
+    "E8F4": "macwindow.on.rectangle",
+    "E90F": "wrench.and.screwdriver.fill",
+    "E91F": "circle.fill",
+    "E943": "chevron.left.forwardslash.chevron.right",
+    "E945": "film",
+    "E9E9": "slider.horizontal.3",
+    "EB52": "heart.fill",
+    "EB9F": "photo.on.rectangle",
+    "EC32": "cup.and.saucer.fill",
+    "EC4F": "star.fill"
+  },
+  "spaces": [
+    {
+      "symbol": "circle.fill",
+      "name": "Circle",
+      "aliases": [
+        "circle",
+        "dot"
+      ]
+    },
+    {
+      "symbol": "house.fill",
+      "name": "Home",
+      "aliases": [
+        "house",
+        "home",
+        "bed"
+      ]
+    },
+    {
+      "symbol": "briefcase.fill",
+      "name": "Briefcase",
+      "aliases": [
+        "briefcase",
+        "business",
+        "work"
+      ]
+    },
+    {
+      "symbol": "terminal",
+      "name": "Terminal",
+      "aliases": [
+        "terminal",
+        "console"
+      ]
+    },
+    {
+      "symbol": "globe",
+      "name": "Globe",
+      "aliases": [
+        "globe",
+        "globe-1",
+        "earth",
+        "world"
+      ]
+    },
+    {
+      "symbol": "book.closed.fill",
+      "name": "Book",
+      "aliases": [
+        "book",
+        "books",
+        "reading"
+      ]
+    },
+    {
+      "symbol": "heart.fill",
+      "name": "Heart",
+      "aliases": [
+        "heart"
+      ]
+    },
+    {
+      "symbol": "star.fill",
+      "name": "Star",
+      "aliases": [
+        "star",
+        "star-1",
+        "favorite"
+      ]
+    },
+    {
+      "symbol": "leaf.fill",
+      "name": "Leaf",
+      "aliases": [
+        "leaf",
+        "nature"
+      ]
+    },
+    {
+      "symbol": "paintpalette.fill",
+      "name": "Palette",
+      "aliases": [
+        "palette",
+        "brush",
+        "paint"
+      ]
+    },
+    {
+      "symbol": "gamecontroller.fill",
+      "name": "Game Controller",
+      "aliases": [
+        "game-controller",
+        "gamepad",
+        "game",
+        "gaming"
+      ]
+    },
+    {
+      "symbol": "cup.and.saucer.fill",
+      "name": "Coffee",
+      "aliases": [
+        "cafe",
+        "coffee",
+        "cup"
+      ]
+    },
+    {
+      "symbol": "bookmark.fill",
+      "name": "Bookmark",
+      "aliases": [
+        "bookmark",
+        "bookmarks"
+      ]
+    },
+    {
+      "symbol": "bolt.fill",
+      "name": "Lightning",
+      "aliases": [
+        "flash",
+        "lightning",
+        "bolt"
+      ]
+    },
+    {
+      "symbol": "code",
+      "name": "Code",
+      "aliases": [
+        "code",
+        "code-slash"
+      ]
+    },
+    {
+      "symbol": "planet",
+      "name": "Planet",
+      "aliases": [
+        "planet"
+      ]
+    },
+    {
+      "symbol": "github",
+      "name": "GitHub",
+      "aliases": [
+        "github",
+        "logo-github"
+      ]
+    },
+    {
+      "symbol": "hammer.fill",
+      "name": "Construction",
+      "aliases": [
+        "construction",
+        "construct",
+        "build",
+        "hammer"
+      ]
+    },
+    {
+      "symbol": "laptopcomputer",
+      "name": "Laptop",
+      "aliases": [
+        "laptop",
+        "laptopcomputer"
+      ]
+    },
+    {
+      "symbol": "desktopcomputer",
+      "name": "Computer",
+      "aliases": [
+        "desktop",
+        "computer",
+        "desktopcomputer",
+        "monitor"
+      ]
+    },
+    {
+      "symbol": "building.2.fill",
+      "name": "Buildings",
+      "aliases": [
+        "building",
+        "buildings",
+        "city",
+        "office"
+      ]
+    },
+    {
+      "symbol": "graduationcap.fill",
+      "name": "Study",
+      "aliases": [
+        "school",
+        "graduation-cap",
+        "graduationcap",
+        "study"
+      ]
+    },
+    {
+      "symbol": "camera",
+      "name": "Camera",
+      "aliases": [
+        "camera"
+      ]
+    },
+    {
+      "symbol": "film",
+      "name": "Video",
+      "aliases": [
+        "video",
+        "film",
+        "cinema"
+      ]
+    },
+    {
+      "symbol": "music.note",
+      "name": "Music",
+      "aliases": [
+        "music",
+        "musical-notes",
+        "music-note"
+      ]
+    },
+    {
+      "symbol": "headphones",
+      "name": "Headphones",
+      "aliases": [
+        "headphones",
+        "headset"
+      ]
+    },
+    {
+      "symbol": "photo.fill",
+      "name": "Pictures",
+      "aliases": [
+        "image",
+        "images",
+        "photo",
+        "photos",
+        "picture"
+      ]
+    },
+    {
+      "symbol": "map.fill",
+      "name": "Map",
+      "aliases": [
+        "map",
+        "maps"
+      ]
+    },
+    {
+      "symbol": "location",
+      "name": "Location",
+      "aliases": [
+        "location",
+        "map-pin",
+        "pin-location"
+      ]
+    },
+    {
+      "symbol": "creditcard.fill",
+      "name": "Card",
+      "aliases": [
+        "card",
+        "credit-card",
+        "creditcard"
+      ]
+    },
+    {
+      "symbol": "wallet",
+      "name": "Wallet",
+      "aliases": [
+        "wallet"
+      ]
+    },
+    {
+      "symbol": "coins",
+      "name": "Money",
+      "aliases": [
+        "coins",
+        "money",
+        "cash",
+        "logo-usd"
+      ]
+    },
+    {
+      "symbol": "person.crop.circle.fill",
+      "name": "Person",
+      "aliases": [
+        "person",
+        "user",
+        "profile",
+        "contact"
+      ]
+    },
+    {
+      "symbol": "person.2.fill",
+      "name": "People",
+      "aliases": [
+        "people",
+        "users",
+        "team"
+      ]
+    },
+    {
+      "symbol": "brain",
+      "name": "Brain",
+      "aliases": [
+        "brain",
+        "thinking"
+      ]
+    },
+    {
+      "symbol": "atom",
+      "name": "Science",
+      "aliases": [
+        "atom",
+        "nuclear",
+        "science"
+      ]
+    },
+    {
+      "symbol": "flask",
+      "name": "Research",
+      "aliases": [
+        "flask",
+        "beaker",
+        "research"
+      ]
+    },
+    {
+      "symbol": "lightbulb.fill",
+      "name": "Idea",
+      "aliases": [
+        "bulb",
+        "lightbulb",
+        "idea"
+      ]
+    },
+    {
+      "symbol": "flame.fill",
+      "name": "Flame",
+      "aliases": [
+        "flame",
+        "fire"
+      ]
+    },
+    {
+      "symbol": "sun.max.fill",
+      "name": "Sun",
+      "aliases": [
+        "sun",
+        "sunny",
+        "sun-max"
+      ]
+    },
+    {
+      "symbol": "moon.fill",
+      "name": "Moon",
+      "aliases": [
+        "moon",
+        "night"
+      ]
+    },
+    {
+      "symbol": "cloud.fill",
+      "name": "Cloud",
+      "aliases": [
+        "cloud"
+      ]
+    },
+    {
+      "symbol": "airplane",
+      "name": "Travel",
+      "aliases": [
+        "airplane",
+        "plane",
+        "travel"
+      ]
+    },
+    {
+      "symbol": "car.fill",
+      "name": "Car",
+      "aliases": [
+        "car"
+      ]
+    },
+    {
+      "symbol": "bicycle",
+      "name": "Bicycle",
+      "aliases": [
+        "bicycle",
+        "bike"
+      ]
+    },
+    {
+      "symbol": "rocket.fill",
+      "name": "Rocket",
+      "aliases": [
+        "rocket",
+        "launch"
+      ]
+    },
+    {
+      "symbol": "mountain.2.fill",
+      "name": "Mountains",
+      "aliases": [
+        "mountain",
+        "mountains",
+        "outdoors"
+      ]
+    },
+    {
+      "symbol": "pawprint.fill",
+      "name": "Pets",
+      "aliases": [
+        "paw",
+        "paw-print",
+        "pawprint",
+        "pets"
+      ]
+    },
+    {
+      "symbol": "gift.fill",
+      "name": "Gift",
+      "aliases": [
+        "present",
+        "gift"
+      ]
+    },
+    {
+      "symbol": "cart.fill",
+      "name": "Shopping",
+      "aliases": [
+        "cart",
+        "basket",
+        "shopping",
+        "shopping-cart"
+      ]
+    },
+    {
+      "symbol": "flag.fill",
+      "name": "Flag",
+      "aliases": [
+        "flag"
+      ]
+    },
+    {
+      "symbol": "bell.fill",
+      "name": "Bell",
+      "aliases": [
+        "bell",
+        "notifications"
+      ]
+    },
+    {
+      "symbol": "character.bubble",
+      "name": "Chat",
+      "aliases": [
+        "chat",
+        "message",
+        "chatbubble",
+        "speech-bubble"
+      ]
+    },
+    {
+      "symbol": "envelope.fill",
+      "name": "Mail",
+      "aliases": [
+        "mail",
+        "email",
+        "envelope"
+      ]
+    },
+    {
+      "symbol": "tray.fill",
+      "name": "Inbox",
+      "aliases": [
+        "inbox",
+        "tray"
+      ]
+    },
+    {
+      "symbol": "rss",
+      "name": "Feeds",
+      "aliases": [
+        "logo-rss",
+        "rss",
+        "feed"
+      ]
+    },
+    {
+      "symbol": "megaphone.fill",
+      "name": "Announcement",
+      "aliases": [
+        "megaphone",
+        "announcement"
+      ]
+    },
+    {
+      "symbol": "eye",
+      "name": "Eye",
+      "aliases": [
+        "eye"
+      ]
+    },
+    {
+      "symbol": "lock.fill",
+      "name": "Lock",
+      "aliases": [
+        "lock",
+        "lock-closed"
+      ]
+    },
+    {
+      "symbol": "key",
+      "name": "Key",
+      "aliases": [
+        "key"
+      ]
+    },
+    {
+      "symbol": "folder",
+      "name": "Folder",
+      "aliases": [
+        "folder"
+      ]
+    },
+    {
+      "symbol": "square.grid.2x2",
+      "name": "Grid",
+      "aliases": [
+        "grid-2x2",
+        "grid-3x3",
+        "squares",
+        "apps",
+        "grid"
+      ]
+    },
+    {
+      "symbol": "square.on.square",
+      "name": "Layers",
+      "aliases": [
+        "layers",
+        "stack"
+      ]
+    },
+    {
+      "symbol": "doc",
+      "name": "Page",
+      "aliases": [
+        "page",
+        "document",
+        "file"
+      ]
+    },
+    {
+      "symbol": "speaker.wave.2.fill",
+      "name": "Sound",
+      "aliases": [
+        "volume-high",
+        "volume",
+        "sound",
+        "speaker"
+      ]
+    },
+    {
+      "symbol": "clock",
+      "name": "Time",
+      "aliases": [
+        "time",
+        "clock"
+      ]
+    },
+    {
+      "symbol": "ticket",
+      "name": "Ticket",
+      "aliases": [
+        "ticket"
+      ]
+    },
+    {
+      "symbol": "drop.fill",
+      "name": "Water",
+      "aliases": [
+        "water",
+        "drop"
+      ]
+    },
+    {
+      "symbol": "barbell",
+      "name": "Fitness",
+      "aliases": [
+        "weight",
+        "barbell",
+        "fitness"
+      ]
+    },
+    {
+      "symbol": "fork.knife",
+      "name": "Food",
+      "aliases": [
+        "cutlery",
+        "fast-food",
+        "pizza",
+        "ice-cream",
+        "food",
+        "restaurant"
+      ]
+    },
+    {
+      "symbol": "fish",
+      "name": "Fish",
+      "aliases": [
+        "fish"
+      ]
+    },
+    {
+      "symbol": "egg",
+      "name": "Egg",
+      "aliases": [
+        "egg"
+      ]
+    },
+    {
+      "symbol": "tshirt.fill",
+      "name": "Clothes",
+      "aliases": [
+        "shirt",
+        "tshirt",
+        "clothes"
+      ]
+    },
+    {
+      "symbol": "skull",
+      "name": "Skull",
+      "aliases": [
+        "skull"
+      ]
+    },
+    {
+      "symbol": "soccerball",
+      "name": "Sports",
+      "aliases": [
+        "american-football",
+        "baseball",
+        "football",
+        "soccer",
+        "sports"
+      ]
+    },
+    {
+      "symbol": "chart.bar.fill",
+      "name": "Chart",
+      "aliases": [
+        "stats-chart",
+        "chart",
+        "bar-chart",
+        "analytics"
+      ]
+    },
+    {
+      "symbol": "confetti",
+      "name": "Celebration",
+      "aliases": [
+        "tada",
+        "confetti",
+        "celebration"
+      ]
+    },
+    {
+      "symbol": "shapes",
+      "name": "Shapes",
+      "aliases": [
+        "shapes",
+        "square",
+        "triangle"
+      ]
+    },
+    {
+      "symbol": "bug",
+      "name": "Bug",
+      "aliases": [
+        "bug"
+      ]
+    },
+    {
+      "symbol": "checkmark.circle.fill",
+      "name": "Check",
+      "aliases": [
+        "checkbox",
+        "check",
+        "checkmark"
+      ]
+    },
+    {
+      "symbol": "exclamationmark.triangle",
+      "name": "Warning",
+      "aliases": [
+        "warning",
+        "alert"
+      ]
+    },
+    {
+      "symbol": "trash",
+      "name": "Trash",
+      "aliases": [
+        "trash"
+      ]
+    },
+    {
+      "symbol": "paperplane.fill",
+      "name": "Navigation",
+      "aliases": [
+        "navigate",
+        "navigation",
+        "paperplane",
+        "paper-plane"
+      ]
+    },
+    {
+      "symbol": "wrench.and.screwdriver.fill",
+      "name": "Tools",
+      "aliases": [
+        "tools",
+        "wrench",
+        "settings"
+      ]
+    }
+  ]
+}

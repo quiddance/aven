@@ -1,0 +1,14 @@
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -560,6 +560,11 @@
+   }
+ #endif
+ 
++#if defined(AVEN_DESKTOP) && BUILDFLAG(IS_WIN)
++  if (aven::HandleDesktopExternalCommandLine(command_line))
++    return;
++#endif
++
+   StartupProfilePathInfo startup_profile_path_info =
+       GetStartupProfilePath(current_directory, command_line,
+                             /*ignore_profile_picker=*/false);

@@ -1,0 +1,23 @@
+{
+  "Folders": {
+    "prompt": "The input image is Aven's OWN app icon, used ONLY as the exact visual STYLE reference. Create a matching onboarding illustration in this SAME app-icon artwork language: soft simple geometric shapes, smooth restrained blue gradients, a pale periwinkle folded corner, warm ivory surfaces, softly rounded silhouettes. The subject is a compact stack of THREE BROWSER TAB / FOLDER shapes seen straight from the front, with the front shape cobalt blue and one softly folded periwinkle corner; the two shapes behind are ivory and slightly offset upward/right. Broad simple surfaces and very few details; one small ivory horizontal rule on the blue front is enough. This should feel like another icon made by the SAME designer as the input app icon. No graphite outlines. NO perspective, NO isometric camera, NO realistic objects, NO sculptural still life, NO extra ribbon or A logo. No outer rounded-square app-icon container, no floor, no scene, no text, no letters, no numbers, no watermark. Transparent background. Square composition, subject occupying central 80 percent, suitable for a native onboarding illustration at 220px.",
+    "tool": "image_gen.imagegen",
+    "date": "2026-11-26",
+    "reference": "assets/aven-icon/fold/ivory.png",
+    "output": "exec-07f04df7-cee5-4b6b-901a-542ddc1cb1f4.png",
+    "packaged_sha256": "52173e9a1dca543cbd4366f192563a3bd3a7569702c4b801cc44ff8e1a678efa"
+  },
+  "Shield": {
+    "prompt": "Use the provided Aven app icon ONLY as the exact STYLE reference. Create a matching icon-style onboarding illustration of a single protective SHIELD: broad softly rounded cobalt blue shield silhouette, a pale periwinkle folded lower-right edge, one small ivory checkmark centered. The SAME soft simple geometric artwork language as Aven's app icon, smooth restrained blue gradients, softly shaded flat frontal surfaces, extremely simple silhouette. Straight-on front view, no perspective or isometric camera. No hard outlines, no surrounding objects, no real-world materials or scene, no extra A, no outer app-icon rounded square, no floor, no text or watermark. Transparent background, square composition, subject centered occupying about 75 percent of canvas. It should look like an icon by the same designer as the input.",
+    "tool": "image_gen.imagegen",
+    "date": "2026-11-26",
+    "reference": "assets/aven-icon/fold/ivory.png",
+    "output": "exec-05cffc4e-ceb8-4765-8250-a0f7f22b676a.png",
+    "packaged_sha256": "a737216f944bf20156c018b4622486fda01ea3a936bf34cfcf2ccbc5da9fb9b3"
+  },
+  "App": {
+    "origin": "assets/aven-icon/fold/ivory.png",
+    "usage": "Existing Aven-owned artwork; copied with origin metadata embedded. Pixel artwork unchanged.",
+    "date": "2026-11-26"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "sidebar": {
+    "containers": [
+      {"global": {}},
+      {
+        "spaces": [
+          "personal", {"title": "Personal", "profile": {"default": true}, "containerIDs": ["pinned", "personal-pins", "unpinned", "personal-tabs"]},
+          "reading", {"title": "Reading", "profile": {"default": true}, "newContainerIDs": [{"pinned": {}}, "reading-pins", {"unpinned": {}}, "reading-tabs"]},
+          "work", {"title": "Work", "profile": {"custom": {"_0": {"directoryBasename": "Profile 2"}}}, "containerIDs": ["pinned", "work-pins", "unpinned", "work-tabs"]}
+        ],
+        "items": [
+          "favorites", {"data": {"itemContainer": {"containerType": {"topApps": {"_0": {"default": true}}}}}, "childrenIds": ["mail"]},
+          "mail", {"parentID": "favorites", "title": "My Mail", "data": {"tab": {"savedURL": "https://mail.example.test/", "savedTitle": "Mail"}}},
+          "personal-pins", {"childrenIds": ["folder", "unsafe"]},
+          "folder", {"parentID": "personal-pins", "title": "Projects", "data": {"list": {}}, "childrenIds": ["nested", "empty"]},
+          "nested", {"parentID": "folder", "title": "Research", "data": {"list": {}}, "childrenIds": ["article"]},
+          "article", {"parentID": "nested", "title": "Renamed article", "data": {"tab": {"savedURL": "https://reading.example.test/story", "savedTitle": "Article"}}},
+          "empty", {"parentID": "folder", "title": "Empty", "data": {"list": {}}, "childrenIds": []},
+          "unsafe", {"parentID": "personal-pins", "data": {"tab": {"savedURL": "file:///private/secret"}}},
+          "personal-tabs", {"childrenIds": ["today"]},
+          "today", {"parentID": "personal-tabs", "data": {"tab": {"savedURL": "https://today.example.test/", "savedTitle": "Today"}}},
+          "reading-pins", {"childrenIds": []}, "reading-tabs", {"childrenIds": []},
+          "work-pins", {"childrenIds": ["work-pin"]},
+          "work-pin", {"parentID": "work-pins", "data": {"tab": {"savedURL": "https://work.example.test/", "savedTitle": "Work link"}}},
+          "work-tabs", {"childrenIds": []}
+        ]
+      }
+    ]
+  }
+}

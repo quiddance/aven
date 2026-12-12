@@ -1,0 +1,583 @@
+#ifndef AVEN_WINDOWS_CHROMIUM_PINNED_PRIVATE_SPLIT_H_
+#define AVEN_WINDOWS_CHROMIUM_PINNED_PRIVATE_SPLIT_H_
+
+namespace aven {
+
+inline bool PinnedPrivatePage::SplitAvailable() const {
+  return split_ui_ && tabs_ && !tabs_->busy() && CanAcceptTabInput() &&
+         !command_open_ && !tab_command_ && !recent_presented_ &&
+         !page_library_ && (!split_board_ || !split_board_->blocked());
+}
+
+inline bool PinnedPrivatePage::SplitRow(const base::Uuid& id,
+                                        uint64_t ticket) const {
+  const auto row = split_rows_.find(id);
+  return id.is_valid() && row != split_rows_.end() &&
+         (!ticket || row->second == ticket);
+}
+
+inline bool PinnedPrivatePage::BindSplit(const PinnedSplitDropApi* api,
+                                         void* context) {
+  if (!api || !api->private_bind || !api->private_update ||
+      !api->private_hover || !api->private_captured || !context || !tabs_ ||
+      !tabs_->splits() || !IsOwnedWindow())
+    return false;
+  PrivateSplitCallbacks callbacks{
+      .context = this,
+      .owner_context = context,
+      .query =
+          [](void* p, HWND owner, const char* id, uint64_t row,
+             PinnedSplitAction action, const char* value) {
+            auto& self = *static_cast<PinnedPrivatePage*>(p);
+            return owner == self.key_.window &&
+                   self.PrepareSplitAction(id, row, action, value) != 0;
+          },
+      .prepare =
+          [](void* p, HWND owner, const char* id, uint64_t row,
+             PinnedSplitAction action, const char* value) {
+            auto& self = *static_cast<PinnedPrivatePage*>(p);
+            return owner == self.key_.window
+                       ? self.PrepareSplitAction(id, row, action, value)
+                       : 0;
+          },
+      .commit =
+          [](void* p, HWND owner, uint64_t token) {
+            auto& self = *static_cast<PinnedPrivatePage*>(p);
+            return owner == self.key_.window && self.CommitSplitAction(token);
+          },
+      .preview =
+          [](void* p, HWND owner, const char* id, uint64_t row, uint64_t serial,
+             POINT point, bool released) {
+            auto& self = *static_cast<PinnedPrivatePage*>(p);
+            return owner == self.key_.window
+                       ? self.PreviewSplit(id, row, serial, point, released)
+                       : 0;
+          },
+      .drop =
+          [](void* p, HWND owner, uint64_t serial, uint64_t token) {
+            auto& self = *static_cast<PinnedPrivatePage*>(p);
+            return owner == self.key_.window &&
+                   self.CommitSplitDrop(serial, token);
+          },
+      .cancel =
+          [](void* p, HWND owner, uint64_t serial) {
+            auto& self = *static_cast<PinnedPrivatePage*>(p);
+            if (owner == self.key_.window)
+              self.CancelSplit(serial);
+          },
+      .source =
+          [](void* p, HWND owner, const char* id, uint64_t serial, void* sink,
+             VisitPinnedSplitDragSource visitor) {
+            auto& self = *static_cast<PinnedPrivatePage*>(p);
+            return owner == self.key_.window &&
+                   self.ReadSplitSource(id, serial, sink, visitor);
+          },
+      .sidebar =
+          [](void* p, HWND owner, const char* id, uint64_t serial,
+             int32_t placement, const char* anchor, uint64_t row,
+             bool released) {
+            auto& self = *static_cast<PinnedPrivatePage*>(p);
+            return owner == self.key_.window
+                       ? self.PrepareSplitSidebar(id, serial, placement, anchor,
+                                                  row, released)
+                       : 0;
+          },
+      .placement =
+          [](void* p, HWND owner, const char* id, uint64_t row,
+             int32_t placement, const char* anchor) {
+            auto& self = *static_cast<PinnedPrivatePage*>(p);
+            return owner == self.key_.window ? self.PreparePrivatePlacement(
+                                                   id, row, placement, anchor)
+                                             : 0;
+          },
+      .row =
+          [](void* p, HWND owner, const char*, uint64_t ticket, bool close) {
+            auto& self = *static_cast<PinnedPrivatePage*>(p);
+            if (owner != self.key_.window || !self.SplitAvailable() ||
+                GetCapture())
+              return;
+            const auto found =
+                std::ranges::find(self.split_rows_, ticket,
+                                  [](const auto& item) { return item.second; });
+            if (found == self.split_rows_.end())
+              return;
+            const auto id = found->first.AsLowercaseString();
+            self.HandleTabAction(self.key_,
+                                 close ? Action::kClose : Action::kSelect,
+                                 id.c_str());
+          },
+      .blocked =
+          [](void* p, HWND owner, bool blocked) {
+            auto& self = *static_cast<PinnedPrivatePage*>(p);
+            if (owner == self.key_.window && self.IsOwnedWindow() &&
+                self.split_board_) {
+              if (blocked && self.split_gesture_)
+                self.CancelSplit(0);
+              self.split_board_->Block(blocked);
+            }
+          }};
+  const auto weak = weak_.GetWeakPtr();
+  if (!api->private_bind(key_.window, key_.generation, callbacks) || !weak)
+    return false;
+  split_ui_ = api;
+  split_ui_context_ = context;
+  return PublishSplit();
+}
+
+inline bool PinnedPrivatePage::PublishSplit() {
+  if (!split_ui_ || !tabs_ || !IsOwnedWindow())
+    return false;
+  const auto groups = tabs_->splits();
+  if (!groups)
+    return false;
+  const auto& tabs = tabs_->rows();
+  std::erase_if(split_rows_, [&](const auto& item) {
+    return std::ranges::find(tabs, item.first, &PinnedPrivateTab::id) ==
+           tabs.end();
+  });
+  for (const auto& tab : tabs) {
+    if (!split_rows_.contains(tab.id)) {
+      if (split_row_serial_ >= (uint64_t{1} << 62) - 1)
+        return false;
+      split_rows_.emplace(tab.id, ++split_row_serial_);
+    }
+  }
+  struct GroupDisplay {
+    std::string id, anchor;
+    std::vector<SplitPaneDisplay> panes;
+  };
+  std::vector<std::string> ids;
+  std::vector<std::wstring> titles;
+  std::vector<PinnedSidebarTarget> targets;
+  ids.reserve(tabs.size());
+  titles.reserve(tabs.size());
+  targets.reserve(tabs.size());
+  for (const auto& tab : tabs) {
+    ids.push_back(tab.id.AsLowercaseString());
+    titles.push_back(base::UTF16ToWide(tab.title));
+    targets.push_back({ids.back().c_str(), split_rows_.at(tab.id)});
+  }
+  std::vector<GroupDisplay> stored;
+  stored.reserve(groups->size());
+  for (const auto& group : *groups) {
+    auto& display = stored.emplace_back(GroupDisplay{
+        group.id.AsLowercaseString(), group.anchor.AsLowercaseString(), {}});
+    for (const auto& member : group.panes) {
+      const auto tab = std::ranges::find(tabs, member, &PinnedPrivateTab::id);
+      if (tab == tabs.end())
+        return false;
+      const auto index = static_cast<size_t>(tab - tabs.begin());
+      display.panes.push_back(
+          {ids[index].c_str(), titles[index].c_str(), tab->selected});
+    }
+  }
+  const auto scope =
+      "private-generation:" + base::NumberToString(key_.generation);
+  std::vector<SidebarRowDisplay> rows;
+  rows.push_back(
+      {SidebarRowKind::kNewTab, "", L"New Tab", L"", false, false, false});
+  for (size_t index = 0; index < tabs.size(); ++index) {
+    const auto group = std::ranges::find_if(*groups, [&](const auto& item) {
+      return std::ranges::find(item.panes, tabs[index].id) != item.panes.end();
+    });
+    if (group != groups->end()) {
+      if (group->anchor != tabs[index].id)
+        continue;
+      const auto& display = stored[group - groups->begin()];
+      rows.push_back({SidebarRowKind::kSplit, display.anchor.c_str(),
+                      L"Split View", L"", false, false, false, scope.c_str(),
+                      display.id.c_str(), display.panes.data(),
+                      display.panes.size()});
+    } else {
+      rows.push_back({SidebarRowKind::kRegular, ids[index].c_str(),
+                      titles[index].c_str(), L"", tabs[index].selected, false,
+                      false, scope.c_str(), nullptr, nullptr, 0, true});
+    }
+  }
+  std::vector<PinnedSplitPaneDisplay> panes;
+  if (split_board_ && widget_ && !widget_->IsClosed()) {
+    const auto group = std::ranges::find_if(*groups, [&](const auto& item) {
+      return tabs_->selected_id() &&
+             std::ranges::find(item.panes, *tabs_->selected_id()) !=
+                 item.panes.end();
+    });
+    if (group != groups->end()) {
+      const HWND viewport = views::HWNDForWidget(widget_.get());
+      const auto dpi = GetDpiForWindow(key_.window);
+      if (!dpi || GetDpiForWindow(viewport) != dpi)
+        return false;
+      for (const auto& member : group->panes) {
+        const auto frame = split_board_->Frame(tabs_->Page(member));
+        if (frame.IsEmpty())
+          continue;  // Initial layout publishes after the viewport has real
+                     // bounds.
+        POINT a{MulDiv(frame.x(), dpi, 96), MulDiv(frame.y(), dpi, 96)};
+        POINT b{MulDiv(frame.right(), dpi, 96),
+                MulDiv(frame.bottom(), dpi, 96)};
+        if (!ClientToScreen(viewport, &a) || !ClientToScreen(viewport, &b) ||
+            !ScreenToClient(key_.window, &a) ||
+            !ScreenToClient(key_.window, &b))
+          return false;
+        const auto index =
+            std::ranges::find(tabs, member, &PinnedPrivateTab::id) -
+            tabs.begin();
+        panes.push_back({ids[index].c_str(),
+                         {a.x, a.y, b.x, b.y},
+                         tabs_->selected_id() == member});
+      }
+      if (!panes.empty() && panes.size() != group->panes.size())
+        panes.clear();
+    }
+  }
+  const auto weak = weak_.GetWeakPtr();
+  const bool updated = split_ui_->private_update(
+      key_.window, key_.generation, split_ui_context_, rows.data(), rows.size(),
+      targets.data(), targets.size(), panes.data(), panes.size());
+  if (weak && updated)
+    PublishSplitResize();
+  return updated;
+}
+
+inline uint64_t PinnedPrivatePage::PrepareSplitAction(const char* text,
+                                                      uint64_t row,
+                                                      PinnedSplitAction action,
+                                                      const char* value) {
+  if (!text || !value || !SplitAvailable() || GetCapture())
+    return 0;
+  const auto id = base::Uuid::ParseCaseInsensitive(text);
+  if (!SplitRow(id, row))
+    return 0;
+  if (action == PinnedSplitAction::kClosePane) {
+    return tabs_->Page(id) ? split_rows_.at(id) | (uint64_t{1} << 63) : 0;
+  }
+  PrivateSplitRequest request;
+  request.target = id;
+  if (action == PinnedSplitAction::kAddPane) {
+    const auto groups = tabs_->splits();
+    if (!groups || !tabs_->selected_id())
+      return 0;
+    const auto group = std::ranges::find_if(*groups, [&](const auto& item) {
+      return std::ranges::find(item.panes, id) != item.panes.end();
+    });
+    if (group == groups->end() && tabs_->selected_id() != id)
+      return 0;
+    const auto url = tabs_->SplitNewTabURL();
+    if (!url.is_valid())
+      return 0;
+    request.operation = 12;
+    request.value = url.spec();
+  } else {
+    request.operation = static_cast<int32_t>(action);
+    if (request.operation < 0 || request.operation > 8)
+      return 0;
+    if (action != PinnedSplitAction::kOpen &&
+        action != PinnedSplitAction::kDetach) {
+      const auto groups = tabs_->splits();
+      if (!groups)
+        return 0;
+      const auto group = std::ranges::find_if(*groups, [&](const auto& item) {
+        return std::ranges::find(item.panes, id) != item.panes.end();
+      });
+      if (group == groups->end())
+        return 0;
+      request.target = group->id;
+    }
+    request.value = value;
+  }
+  const auto token = tabs_->PrepareSplit(std::move(request));
+  return token && action == PinnedSplitAction::kAddPane
+             ? token | (uint64_t{1} << 62)
+             : token;
+}
+
+inline bool PinnedPrivatePage::CommitSplitAction(uint64_t token) {
+  if (!SplitAvailable() || GetCapture() || !token)
+    return false;
+  if (token & (uint64_t{1} << 62)) {
+    if (!tabs_->UseSplitOrigin(token & ~(uint64_t{1} << 62)))
+      return false;
+    split_command_ = true;
+    HandleTabbedWindowAction(Action::kNewTab);
+    if (!command_open_) {
+      split_command_ = false;
+      tabs_->CancelSplit();
+      return false;
+    }
+    if (split_board_)
+      split_board_->PreviewAdd();
+    return true;
+  }
+  if (token & (uint64_t{1} << 63)) {
+    const auto ticket = token & ~(uint64_t{1} << 63);
+    const auto row = std::ranges::find(
+        split_rows_, ticket, [](const auto& item) { return item.second; });
+    return row != split_rows_.end() && tabs_->RequestTabClose(key_, row->first);
+  }
+  const auto weak = weak_.GetWeakPtr();
+  const bool saved = tabs_->CommitSplit(token);
+  if (weak && saved)
+    Focus();
+  return saved;
+}
+
+inline bool PinnedPrivatePage::BeginSplitGesture(const base::Uuid& id,
+                                                 uint64_t row,
+                                                 uint64_t serial,
+                                                 bool released) {
+  if (!serial || !SplitAvailable() || !widget_ || !split_board_ ||
+      !SplitRow(id, row) ||
+      !split_ui_->private_captured(key_.window, key_.generation,
+                                   split_ui_context_, serial, GetCapture(),
+                                   released))
+    return false;
+  if (split_gesture_)
+    return split_gesture_->source == id && MatchSplitGesture(serial, released);
+  if (released || !GetCapture() || !tabs_->CaptureSplitOrigin(id))
+    return false;
+  auto* page = tabs_->Page(id);
+  if (!page || page->IsCrashed() || !page->GetPrimaryMainFrame() ||
+      page->GetController().GetPendingEntry())
+    return false;
+  split_gesture_ =
+      SplitGesture{serial,
+                   0,
+                   id,
+                   page->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
+                   page->GetWeakPtr(),
+                   tabs_->selected_id().value_or(base::Uuid()),
+                   split_board_->GetLocalBounds(),
+                   false};
+  return true;
+}
+
+inline bool PinnedPrivatePage::MatchSplitGesture(uint64_t serial,
+                                                 bool released) const {
+  if (!split_gesture_ || split_gesture_->serial != serial ||
+      split_gesture_->released || !SplitAvailable() || !split_board_ ||
+      split_gesture_->bounds != split_board_->GetLocalBounds() ||
+      split_gesture_->selected != tabs_->selected_id().value_or(base::Uuid()))
+    return false;
+  auto* page = split_gesture_->page.get();
+  const auto* document = split_gesture_->document.AsRenderFrameHostIfValid();
+  return page && tabs_->Page(split_gesture_->source) == page && document &&
+         page->GetPrimaryMainFrame() == document &&
+         !page->GetController().GetPendingEntry() &&
+         split_ui_->private_captured(key_.window, key_.generation,
+                                     split_ui_context_, serial, GetCapture(),
+                                     released);
+}
+
+inline uint64_t PinnedPrivatePage::PreviewSplit(const char* text,
+                                                uint64_t row,
+                                                uint64_t serial,
+                                                POINT screen,
+                                                bool released) {
+  const auto refuse = [&] {
+    CancelSplit(serial);
+    return uint64_t{0};
+  };
+  const auto id = text ? base::Uuid::ParseCaseInsensitive(text) : base::Uuid();
+  if (!BeginSplitGesture(id, row, serial, released))
+    return refuse();
+  const auto groups = tabs_->splits();
+  if (!groups)
+    return refuse();
+  const auto group = std::ranges::find_if(*groups, [&](const auto& item) {
+    return tabs_->selected_id() &&
+           std::ranges::find(item.panes, *tabs_->selected_id()) !=
+               item.panes.end();
+  });
+  const auto source_group =
+      std::ranges::find_if(*groups, [&](const auto& item) {
+        return std::ranges::find(item.panes, id) != item.panes.end();
+      });
+  if (source_group != groups->end() && source_group != group)
+    return refuse();
+  std::vector<std::string> ids;
+  if (group != groups->end())
+    for (const auto& pane : group->panes)
+      ids.push_back(pane.AsLowercaseString());
+  else if (tabs_->selected_id())
+    ids.push_back(tabs_->selected_id()->AsLowercaseString());
+  const auto viewport = views::HWNDForWidget(widget_.get());
+  const auto dpi = GetDpiForWindow(key_.window);
+  if (!dpi || GetDpiForWindow(viewport) != dpi ||
+      GetParent(viewport) != key_.window || !ScreenToClient(viewport, &screen))
+    return refuse();
+  const auto plan = PreviewSplitDrop(
+      id.AsLowercaseString(),
+      gfx::Point(MulDiv(screen.x, 96, dpi), MulDiv(screen.y, 96, dpi)),
+      split_board_->GetLocalBounds(), ids,
+      group == groups->end() ? std::nullopt : std::optional(group->layout));
+  if (!plan) {
+    // Keep a grip's affinity while the same captured Sidebar loop resolves its
+    // row destination.
+    tabs_->RestoreSplit();
+    split_gesture_->ticket = 0;
+    return 0;
+  }
+  constexpr const char* names[] = {
+      "sideBySide",     "stacked", "columns",   "leadingColumn",
+      "trailingColumn", "topRow",  "bottomRow", "grid"};
+  PrivateSplitRequest request;
+  request.operation = 9;
+  request.target = id;
+  request.value = names[static_cast<size_t>(plan->layout)];
+  for (const auto& pane : plan->panes)
+    request.order.push_back(base::Uuid::ParseCaseInsensitive(pane));
+  const auto token = tabs_->PrepareSplit(request);
+  if (!token || !tabs_->PreviewSplit(request))
+    return refuse();
+  split_gesture_->ticket = token;
+  split_gesture_->released = released;
+  return token;
+}
+
+inline bool PinnedPrivatePage::CommitSplitDrop(uint64_t serial,
+                                               uint64_t ticket) {
+  if (!split_gesture_ || !split_gesture_->released ||
+      split_gesture_->serial != serial || split_gesture_->ticket != ticket ||
+      GetCapture() || !SplitAvailable())
+    return false;
+  split_gesture_.reset();
+  const bool saved = CommitSplitAction(ticket);
+  if (!saved && tabs_)
+    tabs_->RestoreSplit();
+  return saved;
+}
+
+inline void PinnedPrivatePage::CancelSplit(uint64_t serial) {
+  if (split_gesture_ && serial && split_gesture_->serial != serial)
+    return;
+  const bool preview = split_gesture_.has_value();
+  split_gesture_.reset();
+  if (tabs_ && IsOwnedWindow()) {
+    tabs_->CancelSplit();
+    if (preview)
+      tabs_->RestoreSplit();
+  }
+}
+
+inline bool PinnedPrivatePage::ReadSplitSource(
+    const char* text,
+    uint64_t serial,
+    void* context,
+    VisitPinnedSplitDragSource visitor) {
+  const auto id = text ? base::Uuid::ParseCaseInsensitive(text) : base::Uuid();
+  if (!visitor || !BeginSplitGesture(id, 0, serial, false))
+    return false;
+  const auto key = id.AsLowercaseString();
+  const auto scope =
+      "private-generation:" + base::NumberToString(key_.generation);
+  const PinnedSplitDragSourceDisplay display{key.c_str(), scope.c_str(),
+                                             split_rows_.at(id)};
+  visitor(context, &display);
+  return true;
+}
+
+inline uint64_t PinnedPrivatePage::PreparePrivatePlacement(const char* text,
+                                                           uint64_t row,
+                                                           int32_t placement,
+                                                           const char* anchor) {
+  if (!text || !anchor || !SplitAvailable())
+    return 0;
+  const auto id = base::Uuid::ParseCaseInsensitive(text);
+  if (!SplitRow(id, row))
+    return 0;
+  const auto kind = static_cast<PinnedTabPlacement>(placement);
+  if (kind == PinnedTabPlacement::kBefore && text == std::string_view(anchor))
+    return tabs_->CaptureSplitOrigin(id) ? row
+                                         : 0;  // Source qualification only.
+  if (kind != PinnedTabPlacement::kTabs &&
+      kind != PinnedTabPlacement::kBefore && kind != PinnedTabPlacement::kAfter)
+    return 0;
+  PrivateSplitRequest request;
+  request.target = id;
+  request.operation = kind == PinnedTabPlacement::kBefore ? 10 : 11;
+  if (*anchor) {
+    const auto target = base::Uuid::ParseCaseInsensitive(anchor);
+    if (!SplitRow(target, 0))
+      return 0;
+    request.order = {target};
+  }
+  return tabs_->PrepareSplit(std::move(request));
+}
+
+inline uint64_t PinnedPrivatePage::PrepareSplitSidebar(const char* text,
+                                                       uint64_t serial,
+                                                       int32_t placement,
+                                                       const char* anchor,
+                                                       uint64_t row,
+                                                       bool released) {
+  if (!text || !anchor || !split_gesture_ ||
+      !MatchSplitGesture(serial, released) ||
+      split_gesture_->source != base::Uuid::ParseCaseInsensitive(text) ||
+      (*anchor && !SplitRow(base::Uuid::ParseCaseInsensitive(anchor), row)))
+    return 0;
+  const auto token = PreparePrivatePlacement(
+      text, split_rows_.at(split_gesture_->source), placement, anchor);
+  if (token) {
+    split_gesture_->ticket = token;
+    split_gesture_->released = released;
+  }
+  return token;
+}
+
+inline bool PinnedPrivatePage::RunSplitShortcut(int32_t action) {
+  if (!SplitAvailable() || GetCapture() || !tabs_->selected_id() ||
+      action < 0 || action > 6 || RecentTabsComposition())
+    return false;
+  const auto id = tabs_->selected_id()->AsLowercaseString();
+  const PinnedSplitAction actions[] = {
+      PinnedSplitAction::kAddPane,   PinnedSplitAction::kMoveLeft,
+      PinnedSplitAction::kMoveRight, PinnedSplitAction::kMoveUp,
+      PinnedSplitAction::kMoveDown,  PinnedSplitAction::kRotate,
+      PinnedSplitAction::kDetach};
+  const auto token = PrepareSplitAction(id.c_str(), 0, actions[action], "");
+  return token && CommitSplitAction(token);
+}
+
+inline bool PinnedPrivatePage::ObserveSplit(const MSG& message) {
+  const auto resize_weak = weak_.GetWeakPtr();
+  const bool resized = ObserveSplitResize(message);
+  if (!resize_weak || resized)
+    return resized;
+  if (!SplitAvailable()) {
+    CancelSplit(0);
+    return false;
+  }
+  if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE)
+    CancelSplit(0);
+  if (message.message != WM_MOUSEMOVE && message.message != WM_NCMOUSEMOVE)
+    return false;
+  if (split_gesture_ || split_resize_)
+    return false;
+  POINT screen = message.pt;
+  if (!widget_ || !split_board_ ||
+      !ScreenToClient(views::HWNDForWidget(widget_.get()), &screen))
+    return false;
+  const auto dpi = GetDpiForWindow(key_.window);
+  if (!dpi)
+    return false;
+  const gfx::Point point(MulDiv(screen.x, 96, dpi), MulDiv(screen.y, 96, dpi));
+  std::string hovered;
+  const auto groups = tabs_->splits();
+  if (!groups)
+    return false;
+  for (const auto& group : *groups) {
+    if (!tabs_->selected_id() ||
+        std::ranges::find(group.panes, *tabs_->selected_id()) ==
+            group.panes.end())
+      continue;
+    for (const auto& id : group.panes)
+      if (split_board_->Frame(tabs_->Page(id)).Contains(point))
+        hovered = id.AsLowercaseString();
+  }
+  PublishSplit();
+  split_ui_->private_hover(key_.window, key_.generation, split_ui_context_,
+                           hovered.c_str());
+  return false;
+}
+
+}  // namespace aven
+#endif

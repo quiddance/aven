@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Exercise the actual embedded Chromium renderer with local HTTP fixtures."""
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ctypes
+import fcntl
 import json
 import os
-from pathlib import Path
+import plistlib
+import re
+import shutil
 import signal
 import ssl
 import subprocess
@@ -12,10 +15,106 @@ import sys
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+def seal_private_storage_fixture(directory):
+    """Run only after this fixture's browser exited, before deleting its temporary tree."""
+    root = directory.resolve()
+    for attempt in range(60):
+        inventory = plistlib.loads(subprocess.check_output(["/usr/bin/hdiutil", "info", "-plist"], timeout=15))
+        mounted = [
+            item
+            for item in inventory.get("images", [])
+            if item.get("image-path") and Path(item["image-path"]).resolve().is_relative_to(root)
+        ]
+        if not mounted:
+            return
+        if attempt >= 10:
+            for item in mounted:
+                device = next(
+                    (
+                        part["dev-entry"]
+                        for part in item.get("system-entities", [])
+                        if re.fullmatch(r"/dev/disk[0-9]+", part.get("dev-entry", ""))
+                    ),
+                    None,
+                )
+                if device is None:
+                    raise RuntimeError("Disposable encrypted fixture has no owned device")
+                subprocess.run(["/usr/bin/hdiutil", "detach", "-force", device], check=True, timeout=30)
+        time.sleep(0.2)
+    raise RuntimeError("Disposable encrypted fixture did not seal")
 
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/glance-colors":
+            body = (
+                "<!doctype html><title>Aven color fixture</title>"
+                "<style>html,body{margin:0;width:100%;height:100%}body{display:flex}"
+                "div{width:16.666667%;height:100%}</style>"
+                + "".join(
+                    f'<div style="background:{color}"></div>'
+                    for color in ["#f00", "#0f0", "#00f", "#0ff", "#fff", "#000"]
+                )
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path in ("/tab-opener-source", "/tab-opener-child", "/tab-opener-next"):
+            page = self.path.removeprefix("/tab-")
+            links = (
+                '<a href="/tab-opener-child" target="_blank" rel="noopener">Open a new tab</a>'
+                '<a href="/tab-opener-child">Command-click a new tab</a>'
+                if page == "opener-source"
+                else '<a href="/tab-opener-next">Continue in this tab</a>'
+            )
+            body = (
+                f"<!doctype html><title>{page}</title>"
+                "<style>body{margin:0}a{display:block;width:260px;height:60px;line-height:60px}</style>" + links
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/allow-error-retry":
+            self.server.error_retry_ready = True
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path == "/error-page-retry":
+            if not self.server.error_retry_ready:
+                self.close_connection = True
+                return
+            body = b"<!doctype html><title>aven-error-recovered</title><p>Connection restored.</p>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.startswith("/fullscreen-event?") and len(self.path) < 2048:
+            events = self.server.fullscreen_events
+            if len(events) < 64:
+                events.append(self.path)
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path in ("/media-panel", "/renderer-stability", "/fullscreen", "/fullscreen-child"):
+            body = (Path(__file__).resolve().parent / "fixtures" / (self.path[1:] + ".html")).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/developer-capture":
             body = (
                 b"<!doctype html><title>Aven Capture Fixture</title>"
@@ -87,6 +186,12 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if self.path == "/transparency-slow":
             time.sleep(2)
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path == "/extension-popup-pending":
+            self.server.extension_popup_pending_requests += 1
+            self.server.extension_popup_release.wait(timeout=60)
             self.send_response(204)
             self.end_headers()
             return
@@ -262,13 +367,23 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if isinstance(self.server.socket, ssl.SSLSocket):
             self.server.requests += 1
-        self.send_response(200)
-        self.send_header("Content-Type", "image/svg+xml" if self.path == "/favicon.svg" else "text/html; charset=utf-8")
+        self.send_response({"/command-history-404": 404, "/command-history-500": 500}.get(self.path, 200))
+        self.send_header(
+            "Content-Type",
+            {"/favicon.svg": "image/svg+xml", "/live-folder-feed": "application/rss+xml"}.get(
+                self.path, "text/html; charset=utf-8"
+            ),
+        )
         self.send_header("Cache-Control", "no-store")
         if self.path == "/favicon.svg":
             body = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path fill="#1945D8" d="M0 0h16v16H0z"/></svg>'
+        elif self.path == "/live-folder-feed":
+            body = '<rss version="2.0"><channel><title>Aven fixture</title><item><guid>fixture-article</guid><title>Aven fixture article</title><link>https://example.test/article</link></item></channel></rss>'
         elif self.path == "/command-history":
             body = '<link rel="icon" href="/favicon.svg"><title>Aven historical page</title><p>History fixture</p>'
+        elif self.path in ("/command-history-404", "/command-history-500"):
+            code = self.path.rsplit("-", 1)[1]
+            body = f'<link rel="icon" href="/favicon.svg"><title>Aven history error {code}</title><p>Error fixture</p>'
         elif self.path in ("/private-regular", "/private-write", "/private-read"):
             value = {"/private-regular": "regular", "/private-write": "private"}.get(self.path)
             write = (
@@ -310,7 +425,7 @@ class Fixture(BaseHTTPRequestHandler):
             body = (
                 "<title>quick-view-style-loading</title>"
                 "<style>html,body{background:rgb(44,88,132)}</style><script>"
-                'function sample(){const css=getComputedStyle(document.documentElement);'
+                "function sample(){const css=getComputedStyle(document.documentElement);"
                 'document.title=css.backgroundColor==="rgb(44, 88, 132)"'
                 '&&!css.getPropertyValue("--aven-test-style")'
                 '?(innerWidth>=850&&innerHeight>=490?"quick-view-native-style-large-viewport":"quick-view-native-style")'
@@ -336,6 +451,23 @@ class Fixture(BaseHTTPRequestHandler):
             body = (
                 f"<title>shortcut-page-{self.server.shortcut_requests}</title><p>needle</p><p>needle</p><p>needle</p>"
             )
+        elif self.path == "/" and self.server.extension_frames:
+            body = (
+                "<title>Aven framed login fixture</title><h1>Extension frame access</h1>"
+                '<iframe title="Same-site login" src="/extension-login"></iframe>'
+                f'<iframe id="cross" title="Cross-site login" '
+                f'src="http://localhost:{self.server.server_port}/extension-login"></iframe>'
+            )
+        elif self.path.startswith("/extension-login"):
+            body = (
+                "<title>Aven login fields</title><main></main><script>setTimeout(() => {"
+                'document.querySelector("main").innerHTML = '
+                '\'<form><label>Username<input autocomplete="username"></label>'
+                '<label>Password<input type="password" autocomplete="current-password"></label></form>\';'
+                "}, 100);</script>"
+            )
+        elif self.path == "/first":
+            body = "<title>first-ready</title><h1>First warm tab</h1>"
         else:
             title = "next-one" if "aven_smoke=one" in self.headers.get("Cookie", "") else "next-empty"
             body = f"<title>{title}</title><h1>{title}</h1>"
@@ -346,20 +478,101 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
 
+def verify_helper_sandboxes(process, wrapper, deadline):
+    check = ctypes.CDLL(None).sandbox_check
+    check.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int)
+    check.restype = ctypes.c_int
+    wrapper_path = ctypes.c_char_p(os.fsencode(wrapper.resolve(strict=True)))
+    required = {"renderer", "gpu", "network"}
+    seen = set()
+    starting = {}
+    while process.poll() is None and time.monotonic() < deadline:
+        process_rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,ppid="], text=True)
+        children = [
+            pid for pid, parent in (row.split() for row in process_rows.splitlines()) if int(parent) == process.pid
+        ]
+        if children:
+            # Inspect command lines only for children of the disposable browser.
+            child_rows = subprocess.run(
+                ["/bin/ps", "-ww", "-p", ",".join(children), "-o", "pid=,command="],
+                check=False,
+                capture_output=True,
+                text=True,
+            ).stdout
+            for row in child_rows.splitlines():
+                pid, *command = row.split()
+                if "--type=renderer" in command:
+                    role = "renderer"
+                elif "--type=gpu-process" in command:
+                    role = "gpu"
+                elif "--utility-sub-type=network.mojom.NetworkService" in command:
+                    role = "network"
+                else:
+                    continue
+                # Darwin's path filter is 1. Chromium uses filter 0 to query sandbox presence.
+                checks = (
+                    check(int(pid), None, 0),
+                    check(int(pid), b"file-read-data", 1, wrapper_path),
+                    check(int(pid), b"file-map-executable", 1, wrapper_path),
+                )
+                if -1 in checks:  # A helper may have exited during the query.
+                    continue
+                if checks[0] == 0:
+                    now = time.monotonic()
+                    if now - starting.setdefault(pid, now) < 2:
+                        continue  # Seatbelt is installed inside the helper's entry point.
+                if checks != (1, 1, 1):
+                    raise RuntimeError(f"Unexpected {role} sandbox state, wrapper read and mapping results: {checks}")
+                seen.add(role)
+            if required <= seen:
+                return sorted(seen)
+        time.sleep(0.5)
+    raise RuntimeError(f"Could not verify helper sandbox policies for {', '.join(sorted(required - seen))}")
+
+
 def main(
     app,
     expected_version,
     pip_only=False,
+    meeting_pip_only=False,
     roadmap_only=False,
     tab_media_only=False,
     website_profiles_only=False,
     quick_view_hover_only=False,
     developer_mode_only=False,
+    protected_page_only=False,
+    private_storage_only=False,
+    private_storage_interactive=False,
+    media_panel_only=False,
+    check_helper_sandboxes=False,
+    history_only=False,
+    arc_import_only=False,
+    renderer_stability_only=False,
+    tab_switch_only=False,
+    glance_focus_only=False,
+    glance_colors_only=False,
+    fullscreen_only=False,
+    dock_only=False,
+    extension_actions_only=False,
+    error_page_only=False,
+    headless=False,
 ):
     app = Path(app).resolve()
     executable = app / "Contents/MacOS/Aven"
+    if headless:
+        require_headless_app(app)
+        if (
+            glance_colors_only
+            and b"aven-local-headless-glance-colors-v1" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes()
+        ):
+            raise RuntimeError("This build cannot run hidden Glance color checks; no app was launched.")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     server.website_profile_requests = 0
+    server.fullscreen_events = []
+    server.extension_popup_pending_requests = 0
+    server.extension_frames = extension_actions_only
+    server.error_retry_ready = False
+    server.extension_popup_release = threading.Event()
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     process = None
@@ -370,6 +583,11 @@ def main(
             temporary = Path(temporary)
             result = temporary / "result.json"
             (temporary / "Downloads").mkdir()
+            media = temporary / "Media"
+            media.mkdir()
+            (media / "media-fixture.svg").write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="#dce8f1"/><circle cx="150" cy="100" r="55" fill="#376c91"/></svg>'
+            )
             (temporary / "navigation.html").write_text(
                 "<title>local-page-ready</title><h1>Local navigation fixture</h1>"
             )
@@ -403,8 +621,21 @@ def main(
             tls_server.socket = context.wrap_socket(tls_server.socket, server_side=True)
             tls_worker = threading.Thread(target=tls_server.serve_forever, daemon=True)
             tls_worker.start()
-            env = os.environ.copy()
+            env = (
+                {"PATH": os.defpath, "TMPDIR": str(temporary) + "/", "CFFIXED_USER_HOME": str(temporary)}
+                if check_helper_sandboxes
+                else os.environ.copy()
+            )
             env["AVEN_WORKSPACE_PATH"] = str(temporary / "workspace.json")
+            env["AVEN_MEDIA_FIXTURE_DIR"] = str(media)
+            extensions = temporary / "extensions"
+            shutil.copytree(Path(__file__).parent / "fixtures/extensions", extensions)
+            popup_html = extensions / "popup/popup.html"
+            popup_html.write_text(
+                popup_html.read_text().replace(
+                    "__AVEN_PENDING_POPUP__", f"http://127.0.0.1:{server.server_port}/extension-popup-pending"
+                )
+            )
             args = [
                 str(executable),
                 "--no-first-run",
@@ -415,11 +646,7 @@ def main(
                 "--use-mock-keychain",
                 "--mute-audio",
                 "--use-fake-device-for-media-stream",
-                "--load-extension="
-                + ",".join(
-                    str((Path(__file__).parent / "fixtures/extensions" / name).resolve())
-                    for name in ("popup", "button")
-                ),
+                "--load-extension=" + ",".join(str((extensions / name).resolve()) for name in ("popup", "button")),
                 "--host-resolver-rules=MAP pagead2.googlesyndication.com 127.0.0.1, MAP tracker.aven.test 127.0.0.1",
                 f"--user-data-dir={temporary / 'profiles'}",
                 f"--aven-smoke-result={result}",
@@ -427,24 +654,71 @@ def main(
                 f"--aven-smoke-bad-tls-url=https://127.0.0.1:{tls_server.server_port}",
                 "about:blank",
             ]
+            if headless:
+                args.append("--aven-smoke-headless")
             if pip_only:
                 args.append("--aven-smoke-pip-only")
+            if meeting_pip_only:
+                args.append("--aven-smoke-meeting-pip-only")
             if roadmap_only:
                 args.append("--aven-smoke-roadmap-only")
             if tab_media_only:
                 args.append("--aven-smoke-tab-media-only")
             if website_profiles_only:
                 args.append("--aven-smoke-website-profiles-only")
+            if history_only:
+                args.append("--aven-smoke-history-only")
+            if arc_import_only:
+                args.append("--aven-smoke-arc-import-only")
             if quick_view_hover_only:
                 args.append("--aven-smoke-quick-view-hover-only")
             if developer_mode_only:
                 args.append("--aven-smoke-developer-mode-only")
+            if protected_page_only:
+                args.append("--aven-smoke-protected-page-only")
+            if private_storage_only:
+                args.append("--aven-smoke-private-storage-only")
+                if private_storage_interactive:
+                    args.append("--aven-smoke-private-storage-interactive")
+            if media_panel_only:
+                args.append("--aven-smoke-media-panel-only")
+            if renderer_stability_only:
+                args.append("--aven-smoke-renderer-stability-only")
+            if tab_switch_only:
+                args.append("--aven-smoke-tab-switch-only")
+            if glance_colors_only:
+                args.append("--aven-smoke-glance-colors-only")
+            if glance_focus_only:
+                args.append("--aven-smoke-glance-focus-only")
+            if fullscreen_only:
+                args.append("--aven-smoke-fullscreen-only")
+            if dock_only:
+                args.append("--aven-smoke-dock-only")
+            if extension_actions_only:
+                args.append("--aven-smoke-extension-actions-only")
+            if error_page_only:
+                args.append("--aven-smoke-error-page-only")
+                args.append("--host-resolver-rules=MAP error.aven.invalid ~NOTFOUND")
+                scheme = "0" if os.environ.get("AVEN_ERROR_PAGE_DARK") == "1" else "1"
+                args.append("--blink-settings=preferredColorScheme=" + scheme)
+            if check_helper_sandboxes:
+                profiles = temporary / "profiles"
+                profiles.mkdir()
+                (profiles / "Local State").write_text(
+                    json.dumps(
+                        {"net": {"network_service_failed_launch_major_version": int(expected_version.split(".")[0])}}
+                    )
+                )
+                args.append("--enable-features=NetworkServiceInProcess,RestartNetworkServiceUnsandboxedForFailedLaunch")
             with (temporary / "process.log").open("w+") as log:
                 process = subprocess.Popen(args, env=env, stdout=log, stderr=log, start_new_session=True)
+                deadline = time.monotonic() + 600
+                if check_helper_sandboxes:
+                    helpers = verify_helper_sandboxes(process, app / "Contents/Frameworks/AvenUI.dylib", deadline)
                 try:
                     # Cold macOS validation of component libraries precedes the UI test's own deadline.
-                    code = process.wait(timeout=600)
-                except subprocess.TimeoutExpired:
+                    code = process.wait(timeout=max(0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired as error:
                     os.killpg(process.pid, signal.SIGTERM)
                     try:
                         process.wait(timeout=10)
@@ -454,11 +728,18 @@ def main(
                     log.seek(0)
                     raise RuntimeError(
                         f"Chromium smoke test timed out during startup or shutdown: {log.read()[-8000:]}"
-                    )
+                    ) from error
+                finally:
+                    if private_storage_only and process.poll() is not None:
+                        seal_private_storage_fixture(temporary)
                 if code != 0 or not result.exists():
                     log.seek(0)
                     raise RuntimeError(f"Aven smoke test failed ({code}): {log.read()[-8000:]}")
                 report = json.loads(result.read_text())
+                if headless and (
+                    report.get("headless") is not True or report.get("headlessProtocol") != "aven-local-headless-v1"
+                ):
+                    raise RuntimeError("The app did not execute the local headless protocol")
                 expected = {
                     "bridge-version",
                     "renderer-javascript",
@@ -471,6 +752,9 @@ def main(
                     "content-blocking",
                     "content-blocking-counts",
                     "native-extension-actions",
+                    "extension-popup-click-new-tab",
+                    "extension-permission-prompt-and-contexts",
+                    "native-password-suggestion-setting",
                     "same-profile-cookies",
                     "profile-isolation",
                     "favicon",
@@ -529,6 +813,8 @@ def main(
                     "command-history-search",
                     "command-history-profile-isolation",
                     "command-history-favicon",
+                    "command-history-http-errors",
+                    "command-history-after-error",
                     "glance-page-transfer",
                     "quick-view-dismissal",
                     "quick-view-triggers",
@@ -548,7 +834,9 @@ def main(
                     "document-pip",
                     "meeting-pip",
                     "meeting-pip-chat",
-                    "meeting-pip-size-toggle",
+                    "meeting-pip-resize",
+                    "meeting-pip-unsupported",
+                    "meeting-pip-lock",
                     "pip-return-to-space",
                     "pip-interaction-keeps-focus",
                     "pip-dismissal",
@@ -556,8 +844,21 @@ def main(
                     "media-device-denial",
                     "site-permission-bubble",
                 }
+                if extension_actions_only:
+                    expected = {
+                        "bridge-version",
+                        "native-extension-actions",
+                        "extension-popup-click-new-tab",
+                        "extension-permission-prompt-and-contexts",
+                        "native-password-suggestion-setting",
+                    }
                 if pip_only:
                     expected = {check for check in expected if "pip" in check} | {"bridge-version"}
+                if meeting_pip_only:
+                    expected = {check for check in expected if check.startswith("meeting-pip")} | {
+                        "bridge-version",
+                        "pip-dismissal",
+                    }
                 if roadmap_only:
                     expected = {
                         "bridge-version",
@@ -569,11 +870,77 @@ def main(
                     }
                 if tab_media_only:
                     expected = {"bridge-version", "tab-audio-controls", "tab-video-controls", "tab-media-lifecycle"}
+                if renderer_stability_only:
+                    expected = {
+                        "bridge-version",
+                        "renderer-dom-move-image-decode",
+                        "renderer-resize-visibility",
+                        "renderer-painted-frame",
+                    }
+                if glance_focus_only:
+                    expected = {
+                        "bridge-version",
+                        "glance-direct-activation",
+                        "glance-external-direct-activation",
+                        "glance-reuse-direct-activation",
+                        "glance-dock-reopen-and-window-list",
+                    }
+                if dock_only:
+                    expected = {
+                        "bridge-version",
+                        "dock-native-window-menu",
+                        "dock-browser-window-listed",
+                        "dock-window-selected",
+                        "dock-closed-window-removed",
+                    }
+                if fullscreen_only:
+                    expected = {
+                        "bridge-version",
+                        "fullscreen-element-and-script-exit",
+                        "fullscreen-nested-frame-origin",
+                        "fullscreen-browser-exit",
+                        "fullscreen-video-and-escape",
+                        "fullscreen-hidden-page-exit",
+                        "fullscreen-lock-exit",
+                        "fullscreen-navigation-exit",
+                    }
+                if tab_switch_only:
+                    expected = {
+                        "bridge-version",
+                        "tab-switch-native-handoff",
+                        "tab-switch-no-transition",
+                        "space-swipe-page-before-settling",
+                        "space-switch-native-handoff",
+                        "drawer-back-swipe-transition",
+                    }
                 if website_profiles_only:
                     expected = {
                         "bridge-version",
                         "website-profile-storage-isolation",
                         "website-profile-redirect-before-request",
+                    }
+                if glance_colors_only:
+                    expected = {"bridge-version", "glance-renderer-colors"}
+                if arc_import_only:
+                    expected = {
+                        "bridge-version",
+                        "arc-password-anonymous-descriptor",
+                        "arc-password-conflicts-kept",
+                        "arc-password-profile-isolation",
+                        "arc-cookie-profile-isolation",
+                        "live-folder-native-feed-refresh",
+                    }
+                if history_only:
+                    expected = {
+                        "bridge-version",
+                        "command-history-search",
+                        "command-history-profile-isolation",
+                        "command-history-favicon",
+                        "command-history-http-errors",
+                        "command-history-after-error",
+                        "tab-opener-target-blank",
+                        "tab-opener-command-click",
+                        "tab-opener-background-toast",
                     }
                 if quick_view_hover_only:
                     expected = {
@@ -591,7 +958,59 @@ def main(
                         "developer-screenshot",
                         "developer-region-interaction",
                         "developer-tools",
+                        "developer-pane-isolation",
+                        "developer-pane-toolbar-layout",
                         "site-permission-bubble",
+                    }
+                if protected_page_only:
+                    expected = {
+                        "bridge-version",
+                        "protected-page-hidden",
+                        "protected-page-muted",
+                        "protected-page-capture-denied",
+                        "protected-page-resumed",
+                    }
+                if media_panel_only:
+                    expected = {
+                        "bridge-version",
+                        "media-live-page",
+                        "media-page-resize",
+                        "media-text-insertion",
+                        "media-file-discovery",
+                        "media-preview-dismissal",
+                        "media-clipboard-preserved",
+                    }
+                if private_storage_only:
+                    expected = {
+                        "bridge-version",
+                        "private-profile-encrypted",
+                        "private-export-excluded",
+                        "private-manual-lock-sealed",
+                        "private-password-remount",
+                        "private-protection-removal",
+                        "private-removal-fresh-auth",
+                        "private-in-place-password-change",
+                        "private-recovery-key-reset",
+                        "private-relocated-backup-recovery",
+                        "private-wrong-kit-retry",
+                        "private-hardware-rebind-recovery",
+                    }
+                if error_page_only:
+                    expected = {
+                        "bridge-version",
+                        "custom-network-error",
+                        "error-page-reload",
+                        "custom-dns-error",
+                        "security-error-preserved",
+                    }
+                if private_storage_interactive:
+                    expected = {
+                        "bridge-version",
+                        "private-device-enrollment",
+                        "private-device-password-replacement",
+                        "private-device-password-fallback",
+                        "private-mac-lock-sleep",
+                        "private-device-restore-organization",
                     }
                 if (
                     report.get("passed") is not True
@@ -599,11 +1018,19 @@ def main(
                     or report.get("chromiumVersion") != expected_version
                 ):
                     log.seek(0)
-                    raise RuntimeError(f"Incomplete or failed browser smoke test: {report}\n{log.read()[-8000:]}")
+                    raise RuntimeError(
+                        f"Incomplete or failed browser smoke test: {report}\n"
+                        f"Fullscreen fixture events: {server.fullscreen_events}\n"
+                        f"Pending popup resources: {server.extension_popup_pending_requests}\n{log.read()[-8000:]}"
+                    )
+                if "native-extension-actions" in expected and server.extension_popup_pending_requests != 2:
+                    raise RuntimeError("The popup sizing check did not hold its first load pending")
                 if tls_server.requests:
                     raise RuntimeError(
                         "The untrusted HTTPS fixture received a request; certificate verification was bypassed"
                     )
+                if check_helper_sandboxes:
+                    report["sandboxedHelpers"] = helpers
                 print(json.dumps(report, indent=2))
     finally:
         if process is not None:
@@ -617,6 +1044,7 @@ def main(
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
+        server.extension_popup_release.set()
         server.shutdown()
         server.server_close()
         worker.join()
@@ -627,17 +1055,116 @@ def main(
             tls_server.server_close()
 
 
+def run_in_vm(vm, app, smoke_args):
+    tart = shutil.which("tart")
+    if tart is None:
+        raise RuntimeError(
+            "Headless macOS smoke tests require Tart and the aven-test guest (or AVEN_SMOKE_VM). No host UI was opened. See docs/CHROMIUM_UPDATES.md#run-smoke-tests-off-your-desktop"
+        )
+    runner = Path(__file__).resolve()
+    share = runner.parents[1] / ".local/smoke-share"
+    share.mkdir(parents=True, exist_ok=True)
+    app = Path(app).resolve(strict=True)
+    runtime = [
+        path
+        for pattern in ("*.dylib", "*.so", "*.pak", "*.bin", "*.dat", "MEIPreload")
+        for path in app.parent.glob(pattern)
+    ]
+    with (share / ".lock").open("a") as lock:
+        # The focus and PiP checks need exclusive use of the guest desktop.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(prefix="run-", dir=share) as directory:
+            staging = Path(directory)
+            staging.chmod(0o755)
+            subprocess.run(["/bin/cp", "-cRP", app, *runtime, staging], check=True)
+            shutil.copy2(runner, staging)
+            shutil.copytree(runner.parent / "fixtures", staging / "fixtures")
+            guest_source = f"/Volumes/My Shared Files/aven-smoke/{staging.name}"
+            # Run on the guest disk so Chromium's helpers and fixtures see a normal filesystem.
+            guest_script = """
+set -eu
+if [ "$(/bin/launchctl managername)" != Aqua ]; then
+    echo "Sign in to the test VM's macOS desktop and start the Tart Guest Agent there." >&2
+    exit 1
+fi
+source_dir="$1"
+shift
+if [ ! -r "$source_dir/smoke.py" ]; then
+    echo "Restart the test VM with the checkout's read-only aven-smoke directory share." >&2
+    exit 1
+fi
+work=$(/usr/bin/mktemp -d)
+trap '/bin/rm -rf "$work"' EXIT
+/usr/bin/ditto "$source_dir" "$work"
+cd "$work"
+/usr/bin/env -u AVEN_SMOKE_VM python3 smoke.py "$@" --headed
+"""
+            return subprocess.run(
+                [tart, "exec", vm, "/bin/sh", "-c", guest_script, "aven-smoke", guest_source, app.name, *smoke_args],
+                check=False,
+            ).returncode
+
+
+LOCAL_HEADLESS_SUITES = {"--arc-import-only", "--history-only", "--glance-colors-only"}
+
+
+def require_headless_app(app):
+    library = Path(app) / "Contents/Frameworks/AvenUI.dylib"
+    if b"aven-local-headless-v1" not in library.read_bytes():
+        raise RuntimeError(
+            "This app predates local headless testing. Rebuild it or use AVEN_SMOKE_VM; no app was launched."
+        )
+
+
+def run_cli(args):
+    if len(args) < 2:
+        raise ValueError("Usage: smoke.py APP VERSION [SUITE] [--headless | --headed]")
+    headed = "--headed" in args[2:]
+    requested_headless = "--headless" in args[2:]
+    if headed and requested_headless:
+        raise ValueError("Choose --headless or --headed, not both")
+    args = [arg for arg in args if arg not in {"--headed", "--headless"}]
+    suites = {arg for arg in args[2:] if arg.endswith("-only")}
+    local_headless = len(args[2:]) == 1 and suites <= LOCAL_HEADLESS_SUITES and bool(suites)
+    if not headed:
+        if vm := os.environ.get("AVEN_SMOKE_VM"):
+            return run_in_vm(vm, args[0], args[1:])
+        if requested_headless and not local_headless:
+            raise ValueError("This suite needs a real desktop. Use the hidden macOS VM; no app was launched.")
+        if not local_headless and sys.platform == "darwin":
+            return run_in_vm("aven-test", args[0], args[1:])
+    main(
+        args[0],
+        args[1],
+        pip_only="--pip-only" in args[2:],
+        meeting_pip_only="--meeting-pip-only" in args[2:],
+        roadmap_only="--roadmap-only" in args[2:],
+        tab_media_only="--tab-media-only" in args[2:],
+        website_profiles_only="--website-profiles-only" in args[2:],
+        quick_view_hover_only="--quick-view-hover-only" in args[2:],
+        developer_mode_only="--developer-mode-only" in args[2:],
+        protected_page_only="--protected-page-only" in args[2:],
+        private_storage_only="--private-storage-only" in args[2:] or "--private-storage-interactive" in args[2:],
+        private_storage_interactive="--private-storage-interactive" in args[2:],
+        media_panel_only="--media-panel-only" in args[2:],
+        check_helper_sandboxes="--check-helper-sandboxes" in args[2:],
+        history_only="--history-only" in args[2:],
+        arc_import_only="--arc-import-only" in args[2:],
+        renderer_stability_only="--renderer-stability-only" in args[2:],
+        tab_switch_only="--tab-switch-only" in args[2:],
+        glance_focus_only="--glance-focus-only" in args[2:],
+        glance_colors_only="--glance-colors-only" in args[2:],
+        fullscreen_only="--fullscreen-only" in args[2:],
+        dock_only="--dock-only" in args[2:],
+        extension_actions_only="--extension-actions-only" in args[2:],
+        error_page_only="--error-page-only" in args[2:],
+        headless=not headed and local_headless,
+    )
+    return 0
+
+
 if __name__ == "__main__":
     try:
-        main(
-            sys.argv[1],
-            sys.argv[2],
-            pip_only="--pip-only" in sys.argv[3:],
-            roadmap_only="--roadmap-only" in sys.argv[3:],
-            tab_media_only="--tab-media-only" in sys.argv[3:],
-            website_profiles_only="--website-profiles-only" in sys.argv[3:],
-            quick_view_hover_only="--quick-view-hover-only" in sys.argv[3:],
-            developer_mode_only="--developer-mode-only" in sys.argv[3:],
-        )
-    except (RuntimeError, OSError, ValueError) as error:
+        sys.exit(run_cli(sys.argv[1:]))
+    except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

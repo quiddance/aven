@@ -21,6 +21,7 @@ Default macOS bindings. ⌘ is Command, ⌥ Option, ⌃ Control, and ⇧ Shift. 
 | Add / remove split | ⇧⌃= / ⇧⌃- |
 | Toggle sidebar | ⌘S |
 | Toggle Library / Downloads | ⇧⌘L / ⇧⌘J |
+| Toggle Media panel | ⇧⌘M |
 | History / page source | ⌘Y / ⌥⌘U |
 | Back / forward | ⌘[ / ⌘]; aliases ⌘← / ⌘→ |
 | Reload / force reload / stop | ⌘R / ⇧⌘R / ⌘. |
@@ -38,6 +39,8 @@ Default macOS bindings. ⌘ is Command, ⌥ Option, ⌃ Control, and ⇧ Shift. 
 | Hide Aven / hide other apps / quit | ⌘H / ⌥⌘H / ⌘Q |
 | Minimize / full screen | ⌘M / ⌃⌘F |
 
+On macOS, Shift-click selects the inclusive visible range from the active tab; Command-click toggles individual tabs and pins; Command-Shift-click adds a range. Command-W closes the selected group after page approvals. The existing dismissal shortcut clears tab selection after transient features. A plain tab click returns to one active tab. These click modifiers are not configurable shortcut bindings.
+
 The recent switcher freezes its ordering while held. Release the controlling modifier to select, press Escape to cancel, or ⌃W to close its highlighted tab. It includes tabs across spaces. Sidebar order is Essentials, top-level pins, children of expanded folders, then regular tabs; collapsed children remain available in the recent switcher. Repeating ⌘T or ⌘L dismisses the open command bar. Enter/⇧Enter advances/reverses Find results and Escape closes Find. Normal editing shortcuts continue through the native responder chain in web pages and SwiftUI text fields.
 
 ## Customization boundary
@@ -48,4 +51,4 @@ Workspace JSON persists optional `shortcutOverrides`; an absent command inherits
 
 Native Settings uses this customization API, and ⌘, opens Aven Settings. Bindable commands without a default key remain available for assignment. Unsupported browser features have no placeholder bindings. The Settings list supports search by category, action, or binding.
 
-[Command definitions](../Sources/AvenCore/Shortcuts.swift) · [macOS bindings](../Sources/AvenKit/Shortcuts.swift) · [Shortcut tests](../Tests/AvenKitTests/ShortcutTests.swift)
+[Command definitions](../core/Sources/AvenCore/Shortcuts.swift) · [macOS bindings](../platforms/macos/Sources/AvenKit/Shortcuts.swift) · [Shortcut tests](../platforms/macos/Tests/AvenKitTests/ShortcutTests.swift)

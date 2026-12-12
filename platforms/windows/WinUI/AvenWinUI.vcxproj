@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|ARM64"><Configuration>Release</Configuration><Platform>ARM64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{036C5414-3E73-41E6-B3F0-97B54D61208D}</ProjectGuid>
+    <RootNamespace>AvenWinUI</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.28000.0</WindowsTargetPlatformVersion>
+    <WindowsTargetPlatformMinVersion>10.0.17763.0</WindowsTargetPlatformMinVersion>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- Chromium is the executable host for this self-contained WinUI deployment. -->
+    <WindowsAppSDKSelfContainedAudit>false</WindowsAppSDKSelfContainedAudit>
+    <WindowsAppSdkUndockedRegFreeWinRTInitialize>true</WindowsAppSdkUndockedRegFreeWinRTInitialize>
+    <UseWinUI>true</UseWinUI>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(MSBuildProjectDirectory)\out\$(Platform)\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\out\$(Platform)\obj\</IntDir>
+    <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <ModuleDefinitionFile>$(MSBuildProjectDirectory)\AvenWinUI-private-tabs-ordinals.def</ModuleDefinitionFile>
+      <AdditionalDependencies>windowsapp.lib;runtimeobject.lib;comctl32.lib;Shcore.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <Target Name="CopyAvenAppIcon" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\Assets\Aven.ico" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <AvenApplicationIcon Include="$(MSBuildProjectDirectory)\..\Assets\AvenIcons\*.ico;$(MSBuildProjectDirectory)\..\Assets\AvenIcons\*.png" />
+    </ItemGroup>
+    <Copy SourceFiles="@(AvenApplicationIcon)" DestinationFolder="$(OutDir)AvenIcons" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyAvenSharedIcons" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\..\assets\icons\AvenIcons.ttf" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\..\assets\icons\LICENSE" DestinationFiles="$(OutDir)AvenIcons-LICENSE.txt" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Windows.CppWinRT" Version="3.0.260818.1" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.5" />
+    <ClCompile Include="window.cpp" />
+    <ClInclude Include="AppIcon.h" />
+    <ClInclude Include="AddressBar.h" />
+    <ClInclude Include="AvenView.h" />
+    <ClInclude Include="BrowserBackground.h" />
+    <ClInclude Include="CommandBar.h" />
+    <ClInclude Include="CommandScrim.h" />
+    <ClInclude Include="TitleBar.h" />
+    <ClInclude Include="PageFindBar.h" />
+    <ClInclude Include="QuickView.h" />
+    <ClInclude Include="LinkHoverPreview.h" />
+    <ClInclude Include="..\chromium\link_hover_bridge.h" />
+    <ClInclude Include="PrivateWindow.h" />
+    <ClInclude Include="GlanceWindow.h" />
+    <ClInclude Include="RecentTabs.h" />
+    <ClInclude Include="SettingsWindow.h" />
+    <ClInclude Include="ProfileSearchSettings.h" />
+    <ClInclude Include="ProfileDownloadSettings.h" />
+    <ClInclude Include="LibraryView.h" />
+    <ClInclude Include="MediaPanel.h" />
+    <ClInclude Include="SpacesManager.h" />
+    <ClInclude Include="DownloadViews.h" />
+    <ClInclude Include="SplitBoard.h" />
+    <ClInclude Include="SidebarStyle.h" />
+    <ClInclude Include="SidebarIcons.h" />
+    <ClInclude Include="FolderPreview.h" />
+    <ClInclude Include="..\chromium\pinned_folder_bridge.h" />
+    <ClInclude Include="SidebarSpaces.h" />
+    <ClInclude Include="SpaceEditor.h" />
+    <ClInclude Include="TabSidebar.h" />
+    <ClInclude Include="..\..\desktop\prototype\appearance.h" />
+    <ClInclude Include="..\..\desktop\prototype\aven_store.h" />
+    <ClInclude Include="..\chromium\ui_bridge.h" />
+    <ClInclude Include="..\chromium\private_window_bridge.h" />
+    <ClInclude Include="..\chromium\sidebar_favicon_bridge.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

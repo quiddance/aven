@@ -66,12 +66,15 @@ The Mac build targets Apple Silicon Macs running macOS 14 or later. You'll need 
 ### Get Chromium after cloning
 
 ```sh
-gh repo clone aven-browser/aven
+gh repo clone quiddance/aven
+gh repo clone quiddance/custos
 cd aven
 python3 tools/engine.py sync
 ```
 
-The first sync requires at least 100 GiB of free space. It downloads Chromium, its dependencies, and depot_tools at the revisions in [chromium/lock.json](chromium/lock.json). The engine checkout and build outputs live in the ignored `.local/` directory.
+Keep the private `custos` checkout beside the browser checkout. macOS builds link its Custos Rust library and Swift APFS/Keychain adapter. `tools/engine.py` builds the locked, offline Rust dependencies and records SDK source hashes; populate the Cargo cache explicitly before an offline build. Direct Swift builds/tests first need `MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --locked` in `../custos`.
+
+The first sync requires at least 100 GiB of free space. It downloads Chromium, its dependencies, and depot_tools at the revisions in [platforms/macos/chromium/lock.json](platforms/macos/chromium/lock.json). The engine checkout and build outputs live in the ignored `.local/` directory.
 
 ### Run the browser
 
@@ -85,6 +88,26 @@ python3 tools/engine.py run
 ```
 
 Once you've accepted a build, `python3 tools/engine.py dev --run` reuses its Chromium runtime for Swift changes. [Engine build and update guide](docs/CHROMIUM_UPDATES.md)
+
+For the current local Mac snapshot:
+
+```sh
+make macos-build  # Build the Swift UI/core, sign, and relaunch with the saved profile
+make macos-run    # Open the latest built snapshot; no browser rebuild
+```
+
+The targets preserve the snapshot's profile and workspace, reopen an existing instance, and keep one rollback. A build failure leaves the running browser intact. Normal quit and unsaved-page confirmations still apply. These are incremental targets for a qualified Chromium/Custos build; native or SDK changes require separate qualification. Installed Homebrew Python is selected when macOS's system Python is too old.
+
+### Windows Custos package
+
+Every Windows runtime bundles the matching `custos.dll`, its Windows adapter, and license/build receipts. Build the private SDK with SQLite enabled from the existing Visual Studio developer environment for the target architecture:
+
+```powershell
+python tools/windows_custos.py build ..\custos --arch arm64 --target-dir ..\custos\target\windows --cargo <rust-toolchain>\bin\cargo.exe
+python platforms/desktop/build.py <chromium-src> windows --arch arm64 --custos-sdk ..\custos\target\windows\aarch64-pc-windows-msvc\package
+```
+
+Use `--arch x64` and the `x86_64-pc-windows-msvc` package for x64. Rust and both target standard libraries must already be installed; the tool does not install dependencies. Package creation checks the actual DLL's architecture, public exports, ABI1, SQLite journal creation/reopen, C ABI fixture, source stability and dependency notices. Staging rejects an incomplete or mismatched package. A missing or damaged installed SDK disables private storage; it is not a supported delivered package. These build checks do not qualify the native storage backend or clear a release for publication.
 
 ### Preview the interface
 
@@ -106,8 +129,10 @@ python3 -m unittest discover -s tools/tests -v
 
 ## Project docs
 
-- [Architecture](docs/ARCHITECTURE.md) covers the native app, Chromium integration, and current development limits.
+- [Platform development](docs/PLATFORM_DEVELOPMENT.md) defines dedicated worktrees, required updates from main, and commits and pushes after user confirmation.
+- [Architecture and repository layout](docs/ARCHITECTURE.md) cover the shared core, platform clients, and Chromium integration.
 - [Product requirements](REQUIREMENTS.md) and [UI behavior](docs/UI_BEHAVIOR.md) describe how Aven works.
+- [Desktop feature parity](docs/FEATURE_PARITY.md) maps macOS workflows to the Windows and Linux ports.
 - [Site controls](docs/SITE_FEATURES.md) covers content blocking, site styles, permissions, and browser services.
 - [Code style](docs/CODE_STYLE.md) covers formatting and lint checks.
 - [Research policy](AGENTS.md) and [source and release checks](docs/PROVENANCE.md) record the project's sources and provenance.

@@ -1,0 +1,114 @@
+"""Exercise actual native hover transfer actions with inert download peers."""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def method(source, name):
+    # Match the definition, not its declaration.
+    start = source.rfind("inline ", 0, source.index("PinnedDownloads::" + name))
+    opening = source.index("{", start)
+    depth = 1
+    end = opening + 1
+    while depth:
+        depth += (source[end] == "{") - (source[end] == "}")
+        end += 1
+    return source[start:end]
+
+
+class DownloadHoverOpenTests(unittest.TestCase):
+    def test_explicit_open_requires_current_visible_safe_completed_transfer(self):
+        path = Path(os.environ.get("AVEN_DOWNLOADS_SOURCE", ROOT / "platforms/windows/chromium/pinned_downloads.h"))
+        source = path.read_text()
+        fixture = r"""
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+struct Profile {};
+enum class DownloadAction { kPause, kResume, kCancel, kOpen };
+struct Item {
+  enum State { IN_PROGRESS, COMPLETE, CANCELLED, INTERRUPTED };
+  State state = COMPLETE;
+  bool included = true, removed = false, can_open = true, paused = false;
+  int opens = 0, pauses = 0, resumes = 0, cancels = 0;
+  State GetState() { return state; }
+  bool GetFileExternallyRemoved() { return removed; }
+  bool CanOpenDownload() { return can_open; }
+  bool IsPaused() { return paused; }
+  bool CanResume() { return state == INTERRUPTED || paused; }
+  void OpenDownload() { ++opens; }
+  void Pause() { ++pauses; paused = true; }
+  void Resume(bool) { ++resumes; paused = false; }
+  void Cancel(bool) { ++cancels; state = CANCELLED; }
+};
+struct Manager {
+  Profile* profile;
+  Item* item;
+  Profile* GetBrowserContext() { return profile; }
+  Item* GetDownloadByGuid(const std::string& guid) { return guid == "visible" ? item : nullptr; }
+};
+struct PinnedDownloads {
+  using Item = ::Item;
+  ::Manager* manager;
+  std::map<std::string, uint64_t> visible_tokens_{{"visible", 7}};
+  bool Allows(Profile* profile) const { return profile != nullptr; }
+  ::Manager* Manager() const { return manager; }
+  static bool Includes(const Item& item) { return item.included; }
+  static bool CanOpen(Item&);
+  std::vector<uint64_t> OpenableTokens(Profile*) const;
+  void Act(Profile*, DownloadAction, uint64_t);
+};
+METHODS
+int main() {
+  Profile current, other; Item item; Manager manager{&current, &item};
+  PinnedDownloads downloads{&manager};
+  assert(downloads.OpenableTokens(&current) == std::vector<uint64_t>{7});
+  downloads.Act(&current, DownloadAction::kOpen, 7); assert(item.opens == 1);
+  downloads.Act(&other, DownloadAction::kOpen, 7);
+  downloads.Act(nullptr, DownloadAction::kOpen, 7);
+  downloads.Act(&current, DownloadAction::kOpen, 99); assert(item.opens == 1);
+  for (auto state : {Item::IN_PROGRESS, Item::CANCELLED, Item::INTERRUPTED}) {
+    item.state = state; assert(downloads.OpenableTokens(&current).empty());
+    downloads.Act(&current, DownloadAction::kOpen, 7); assert(item.opens == 1);
+  }
+  item.state = Item::COMPLETE;
+  for (bool* gate : {&item.included, &item.can_open}) {
+    *gate = false; assert(downloads.OpenableTokens(&current).empty());
+    downloads.Act(&current, DownloadAction::kOpen, 7); assert(item.opens == 1); *gate = true;
+  }
+  item.removed = true; downloads.Act(&current, DownloadAction::kOpen, 7);
+  assert(item.opens == 1 && downloads.OpenableTokens(&current).empty());
+  item.removed = false; downloads.visible_tokens_.clear();
+  downloads.Act(&current, DownloadAction::kOpen, 7); assert(item.opens == 1);
+  downloads.visible_tokens_["visible"] = 8; item.state = Item::IN_PROGRESS;
+  downloads.Act(&current, DownloadAction::kPause, 8); assert(item.pauses == 1);
+  downloads.Act(&current, DownloadAction::kResume, 8); assert(item.resumes == 1);
+  downloads.Act(&current, DownloadAction::kCancel, 8); assert(item.cancels == 1);
+  manager.item = nullptr; downloads.Act(&current, DownloadAction::kOpen, 8);
+  assert(downloads.OpenableTokens(&current).empty());
+}
+"""
+        fixture = fixture.replace(
+            "METHODS", "\n".join(method(source, name) for name in ("CanOpen", "OpenableTokens", "Act"))
+        )
+        with tempfile.TemporaryDirectory(prefix="aven-hover-open-") as temp:
+            source_file = Path(temp) / "test.cc"
+            binary = Path(temp) / "test"
+            source_file.write_text(fixture)
+            subprocess.run(
+                ["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", str(source_file), "-o", str(binary)],
+                check=True,
+            )
+            subprocess.run([str(binary)], check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

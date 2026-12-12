@@ -1,0 +1,59 @@
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index ac910f4..ef83609 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -4522,6 +4522,11 @@ bool ChromeContentBrowserClient::CanCreateWindow(
+   DCHECK(profile);
+   *no_javascript_access = false;
+
++#if defined(AVEN_DESKTOP) && BUILDFLAG(IS_WIN)
++  if (aven::IsPinnedPrivateBrowserContext(profile))
++    return false;
++#endif
++
+   // A privileged WebContents (see //chrome's PrivilegedWebContents) must not
+   // create related windows: the new window would share an opener relationship
+   // (and, for same-site targets, a process) with the privileged page. Deny
+@@ -5727,6 +5732,13 @@ void ChromeContentBrowserClient::OpenURL(
+
+   content::BrowserContext* browser_context = site_instance->GetBrowserContext();
+
++#if defined(AVEN_DESKTOP) && BUILDFLAG(IS_WIN)
++  if (aven::IsPinnedPrivateBrowserContext(browser_context)) {
++    std::move(callback).Run(nullptr);
++    return;
++  }
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+   ServiceTabLauncher::GetInstance()->LaunchTab(browser_context, params,
+                                                std::move(callback));
+@@ -7544,6 +7556,17 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+     mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) {
+   CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+
++#if defined(AVEN_DESKTOP) && BUILDFLAG(IS_WIN)
++  auto* private_source = web_contents_getter.Run();
++  if ((private_source &&
++       aven::IsPinnedPrivateBrowserContext(private_source->GetBrowserContext())) ||
++      (initiator_document && aven::IsPinnedPrivateBrowserContext(
++                                 initiator_document->GetSiteInstance()
++                                     ->GetBrowserContext()))) {
++    return true;  // Cancel without creating a loader or invoking the OS.
++  }
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+     BUILDFLAG(IS_WIN)
+   // Handle the google-chrome:// scheme (and chromium://).
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -479,6 +479,7 @@
+     ]
+
+     configs += [ "//build/config/win:delayloads" ]
++    libs = [ "comctl32.lib" ]
+
+     if (use_aura) {
+       deps += [ "//ui/compositor" ]

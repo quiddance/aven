@@ -1,0 +1,73 @@
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/chrome_browser_main.h"
++
++#if defined(AVEN_DESKTOP)
++#include "aven_desktop/desktop.h"
++#endif
+ 
+ #include <memory>
+ #include <string>
+@@ -820,6 +824,20 @@
+ #endif
+ #endif
+ 
++#if defined(AVEN_DESKTOP)
++  if (!is_integration_test &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop")) {
++    auto* command = base::CommandLine::ForCurrentProcess();
++    command->AppendSwitch(switches::kNoFirstRun);
++    command->AppendSwitch(switches::kNoDefaultBrowserCheck);
++    command->AppendSwitch(switches::kNoStartupWindow);
++#if BUILDFLAG(IS_WIN)
++    command->AppendSwitchASCII("profile-directory", "Default");
++#endif
++    main_parts->AddParts(aven::CreateDesktopParts());
++  }
++#endif
++
+ #if BUILDFLAG(IS_MAC)
+   main_parts->AddParts(std::make_unique<ChromeBrowserMainExtraPartsMac>());
+ #endif
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1702,6 +1702,29 @@
+       "//chrome/browser/on_device_translation",
+       "//components/on_device_translation",
+       "//components/on_device_translation:features",
++    ]
++  }
++
++  if (is_linux || is_win) {
++    defines += [ "AVEN_DESKTOP" ]
++    sources += [
++      "//aven_desktop/desktop.cc",
++      "//aven_desktop/desktop.h",
++      "//aven_desktop/window.cc",
++    ]
++    deps += [
++      "//chrome/browser/profiles/keep_alive",
++      "//chrome/browser/ui/views:message_box_dialog",
++      "//components/javascript_dialogs",
++      "//components/keep_alive_registry",
++      "//components/url_formatter",
++      "//ui/views/controls/webview",
+     ]
++    if (is_win) {
++      deps += [
++        "//components/leveldb_proto",
++        "//components/zoom",
++      ]
++    }
+   }
+ 
+@@ -1724,3 +1747,6 @@
+       # Needed for _variant_t used in browser_dm_token_storage_win.cc
+       "comsuppw.lib",
++      "bcrypt.lib",
++      "normaliz.lib",
++      "runtimeobject.lib",
+     ]

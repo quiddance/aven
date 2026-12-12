@@ -10,12 +10,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = (
     "Package.swift",
-    "Sources",
-    "Tests",
+    "core/Sources",
+    "core/Tests",
+    "platforms/macos/Sources",
+    "platforms/macos/Tests",
     "tools",
-    "chromium/bridge",
-    "chromium/embedder",
-    "chromium/args.gn",
+    "platforms/macos/chromium/bridge",
+    "platforms/macos/chromium/embedder",
+    "platforms/macos/chromium/args.gn",
+    "platforms/desktop",
+    "platforms/linux",
+    "platforms/windows/chromium",
+    "platforms/windows/prototype",
+    "platforms/windows/WinUI/window.cpp",
+    "platforms/windows/Tests",
+    "platforms/windows/args.gn",
 )
 LANGUAGES = {
     ".swift": "swift",
@@ -70,7 +79,7 @@ def commands(action, groups):
         if native:
             result.append(["clang-format", "--style=file", *(["-i"] if write else ["--dry-run", "--Werror"]), *native])
         if gn:
-            commit = json.loads((ROOT / "chromium/lock.json").read_text())["commit"]
+            commit = json.loads((ROOT / "platforms/macos/chromium/lock.json").read_text())["commit"]
             executable = ROOT / ".local/engines" / commit / "src/buildtools/mac/gn"
             for name in gn:
                 result.append([str(executable), "format", *([] if write else ["--dry-run"]), name])

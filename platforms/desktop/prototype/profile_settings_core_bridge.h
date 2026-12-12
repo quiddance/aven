@@ -1,0 +1,133 @@
+#ifndef AVEN_DESKTOP_PROFILE_SETTINGS_CORE_BRIDGE_H_
+#define AVEN_DESKTOP_PROFILE_SETTINGS_CORE_BRIDGE_H_
+
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Owning UI sequence only. Visitors synchronously copy borrowed UTF-8 strings.
+// Explicit stale profile IDs refuse; callers supply their current source
+// profile for initial selection. No browser credential/site data is accessed.
+typedef void (*AvenCoreSettingsProfileVisitor)(void*,
+                                               const char* id,
+                                               const char* name,
+                                               const char* icon,
+                                               int64_t spaces,
+                                               int32_t accessible);
+typedef void (*AvenCoreProfileSettingsVisitor)(void*,
+                                               const char* id,
+                                               int32_t archive_hours,
+                                               const char* new_document,
+                                               int64_t archived_count,
+                                               int32_t can_remove);
+int32_t aven_core_profile_settings_visit(void* workspace,
+                                         const char* profile,
+                                         void*,
+                                         AvenCoreSettingsProfileVisitor,
+                                         AvenCoreProfileSettingsVisitor);
+int32_t aven_core_profile_settings_set_archive_hours(void*,
+                                                     const char* profile,
+                                                     int32_t expected,
+                                                     int32_t value,
+                                                     char** error);
+int32_t aven_core_profile_settings_set_document(void*,
+                                                const char* profile,
+                                                const char* expected,
+                                                const char* value,
+                                                char** error);
+
+enum AvenCoreProfileSettingsEdit {
+  AVEN_PROFILE_CREATE,
+  AVEN_PROFILE_EDIT,
+  AVEN_PROFILE_REMOVE,
+  AVEN_PROFILE_CLEAR_ARCHIVE,
+};
+// A draft captures the exact original profile and (for clearing) archive IDs.
+// Cancel only releases it. Save revalidates profile/access/refs and atomically
+// persists before publication; failures leave the entire durable state intact.
+void* aven_core_profile_settings_draft_open(void*,
+                                            const char* profile,
+                                            int32_t kind);
+typedef void (*AvenCoreProfileEditVisitor)(void*,
+                                           const char* name,
+                                           const char* icon,
+                                           int32_t valid);
+int32_t aven_core_profile_settings_draft_visit(void*,
+                                               void*,
+                                               AvenCoreProfileEditVisitor);
+int32_t aven_core_profile_settings_draft_edit(void*,
+                                              const char* name,
+                                              const char* icon);
+char* aven_core_profile_settings_draft_save(void*,
+                                            int32_t* status,
+                                            char** error);
+void aven_core_profile_settings_draft_close(void*);
+
+enum AvenCoreProfileSettingsPage {
+  AVEN_PROFILE_PAGE_SEARCH,
+  AVEN_PROFILE_PAGE_PRIVACY,
+  AVEN_PROFILE_PAGE_COOKIES,
+  AVEN_PROFILE_PAGE_PASSWORDS,
+  AVEN_PROFILE_PAGE_PAYMENTS,
+  AVEN_PROFILE_PAGE_NOTIFICATIONS,
+  AVEN_PROFILE_PAGE_CLEAR_DATA,
+  AVEN_PROFILE_PAGE_ADDRESSES,
+  AVEN_PROFILE_PAGE_NEW_DOCUMENT,
+};
+// Additive command-bar opt-in for the matching Windows host. It appends one
+// navigation-kind New Document row, preserving all existing row indexes. Only
+// opted-in non-split sessions may return submission kind4 (owned value
+// "newDocument" for regular, the admitted HTTPS URL for private). Old command
+// ABI values0..3 and old sessions are unchanged.
+enum { AVEN_PROFILE_COMMAND_NEW_DOCUMENT = 4 };
+int32_t aven_core_command_enable_new_document(void* session);
+// Read-only private intent: exact ephemeral generation/current selection and
+// inherited initiating-profile preference. Never writes the regular Workspace.
+struct AvenCorePrivateWindow;
+char* aven_core_private_window_new_document(struct AvenCorePrivateWindow*,
+                                            const char* generation,
+                                            const char* expected_selected);
+// Fixed destinations only. NEW_DOCUMENT uses BrowserCommand.newDocument's
+// existing intent/preference in the requested profile's Space.
+char* aven_core_profile_settings_page_url(void*,
+                                          const char* profile,
+                                          int32_t page);
+// Existing locked-Space entry only; no authentication/provider operation.
+char* aven_core_profile_settings_locked_space(void*, const char* profile);
+char* aven_core_profile_settings_open_page(void*,
+                                           void* child,
+                                           const char* expected_space,
+                                           const char* expected_tab,
+                                           const char* profile,
+                                           int32_t page,
+                                           int32_t* status,
+                                           char** error);
+
+typedef void (*AvenCoreArchiveCandidateVisitor)(void*,
+                                                const char* tab,
+                                                const char* space,
+                                                const char* profile,
+                                                const char* url,
+                                                double visited_at);
+// Shared age/selection/pin/split/locked/pending-close policy, followed by host
+// media/unload/visibility checks. Commit rechecks the exact candidate and all
+// live regular-window selections. The host retires a loaded page only on OK.
+int32_t aven_core_profile_settings_visit_archive_candidates(
+    void*,
+    double now,
+    void*,
+    AvenCoreArchiveCandidateVisitor);
+int32_t aven_core_profile_settings_archive_candidate(void*,
+                                                     const char* tab,
+                                                     const char* space,
+                                                     const char* profile,
+                                                     const char* url,
+                                                     double visited_at,
+                                                     double now,
+                                                     char** error);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

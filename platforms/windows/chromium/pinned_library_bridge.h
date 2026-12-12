@@ -1,0 +1,119 @@
+#ifndef AVEN_WINDOWS_CHROMIUM_PINNED_LIBRARY_BRIDGE_H_
+#define AVEN_WINDOWS_CHROMIUM_PINNED_LIBRARY_BRIDGE_H_
+
+#include <objidl.h>
+
+#include "download_library_bridge.h"
+#include "ui_bridge.h"
+
+namespace aven {
+
+// Optional keyed successor. The context must match this regular owner's
+// UiCallbacks. Borrowed rows never outlive a call; callbacks retire with it.
+using PinnedLibraryActivation = void (*)(void*, bool active);
+struct PinnedLibraryApi {
+  bool (*bind)(HWND,
+               void*,
+               ArchiveActionCallback,
+               DownloadLibraryCallback,
+               LibrarySectionCallback,
+               PinnedLibraryActivation);
+  bool (*available)(HWND, void*, bool downloads);
+  bool (*open)(HWND, void*, LibrarySection);
+  bool (*select)(HWND, void*, LibrarySection, const wchar_t* query);
+  bool (*close)(HWND, void*, bool focus_empty);
+  bool (*archive)(HWND,
+                  void*,
+                  const ArchiveRowDisplay*,
+                  size_t,
+                  const wchar_t*,
+                  bool restoring);
+  bool (*downloads)(HWND,
+                    void*,
+                    const CompletedDownloadDisplay*,
+                    const uint64_t*,
+                    const double*,
+                    size_t,
+                    const wchar_t*,
+                    bool more);
+};
+using GetPinnedLibraryApi = const PinnedLibraryApi* (*)();
+inline constexpr char kGetPinnedLibraryApiSymbol[] = "AvenGetPinnedLibraryApi1";
+
+// Additive full Downloads/Media contract; the published Library table above
+// remains unchanged. All strings/arrays and IStream are borrowed for the call.
+// UI retains a file stream only through COM AddRef; it never opens a path.
+enum class MediaLibraryAction {
+  kSelect,
+  kKind,
+  kState,
+  kProfile,
+  kReset,
+  kMore,
+  kOpen,
+  kReveal,
+  kPause,
+  kResume,
+  kCancel,
+  kCopyLink,
+  kRemove,
+  kThumbnail,
+};
+using MediaLibraryCallback = bool (*)(void*,
+                                      MediaLibraryAction,
+                                      uint64_t,
+                                      const wchar_t*);
+enum class MediaPreviewState {
+  kNone,
+  kLoading,
+  kFile,
+  kBlocked,
+  kProgress,
+  kPaused,
+  kMissing,
+  kIncomplete,
+};
+struct MediaLibraryRow {
+  uint64_t token;
+  const wchar_t* name;
+  const wchar_t* detail;
+  const wchar_t* kind;
+  double started, progress;
+  int32_t state;
+  uint32_t actions;
+  bool selected;
+};
+struct MediaLibraryProfile {
+  uint64_t token;
+  const wchar_t* title;
+  bool selected;
+};
+struct PinnedMediaLibraryApi {
+  bool (*bind)(HWND, void*, MediaLibraryCallback);
+  bool (*update)(HWND,
+                 void*,
+                 LibrarySection,
+                 const MediaLibraryRow*,
+                 size_t,
+                 const MediaLibraryProfile*,
+                 size_t,
+                 const wchar_t* kind,
+                 int32_t state,
+                 const wchar_t* message,
+                 bool more);
+  bool (*preview)(HWND,
+                  void*,
+                  uint64_t token,
+                  MediaPreviewState,
+                  const wchar_t* name,
+                  const wchar_t* detail,
+                  const wchar_t* mime,
+                  IStream*,
+                  bool thumbnail);
+};
+using GetPinnedMediaLibraryApi = const PinnedMediaLibraryApi* (*)();
+inline constexpr char kGetPinnedMediaLibraryApiSymbol[] =
+    "AvenGetPinnedMediaLibraryApi1";
+
+}  // namespace aven
+#endif  // AVEN_WINDOWS_CHROMIUM_PINNED_LIBRARY_BRIDGE_H_

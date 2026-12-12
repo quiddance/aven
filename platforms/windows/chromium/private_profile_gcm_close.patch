@@ -1,0 +1,762 @@
+--- a/google_apis/gcm/engine/gcm_store.h
++++ b/google_apis/gcm/engine/gcm_store.h
+@@ -14,10 +14,22 @@
+ #include <vector>
+ 
+ #include "base/functional/callback_forward.h"
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "base/functional/callback_helpers.h"
++#include "base/memory/ref_counted.h"
++#endif
+ #include "base/time/time.h"
+ #include "google_apis/gcm/base/gcm_export.h"
+ 
+ namespace gcm {
++
++#if BUILDFLAG(IS_WIN)
++// The final backend owner posts completion after its storage has closed.
++using GCMStoreCloseLease =
++    scoped_refptr<base::RefCountedData<base::ScopedClosureRunner>>;
++#endif
+ 
+ class MCSMessage;
+ 
+--- a/components/gcm_driver/gcm_driver.h
++++ b/components/gcm_driver/gcm_driver.h
+@@ -123,6 +123,11 @@
+   GCMDriver& operator=(const GCMDriver&) = delete;
+ 
+   virtual ~GCMDriver();
++
++#if BUILDFLAG(IS_WIN)
++  // Observe once, on the driver creation thread, before service shutdown.
++  bool ObserveStorageClose(base::OnceClosure callback);
++#endif
+ 
+   // Registers |sender_ids| for an app. *Use |InstanceID| instead in new code.*
+   //
+@@ -281,6 +286,10 @@
+   virtual void RemoveHeartbeatInterval(const std::string& scope) = 0;
+ 
+  protected:
++#if BUILDFLAG(IS_WIN)
++  const GCMStoreCloseLease& storage_close_lease() const { return close_lease_; }
++#endif
++
+   // Ensures that the GCM service starts (if necessary conditions are met).
+   virtual GCMClient::Result EnsureStarted(GCMClient::StartMode start_mode) = 0;
+ 
+@@ -338,6 +347,13 @@
+                        const IncomingMessage& message);
+ 
+  private:
++#if BUILDFLAG(IS_WIN)
++  // Declared first so encryption storage retires before this owner.
++  GCMStoreCloseLease close_lease_ =
++      base::MakeRefCounted<base::RefCountedData<base::ScopedClosureRunner>>();
++  scoped_refptr<base::SequencedTaskRunner> close_task_runner_;
++#endif
++
+   // Stores unhandled incoming messages and receipt timestamps for TTL pruning.
+   struct BufferedMessage {
+     IncomingMessage message;
+--- a/components/gcm_driver/gcm_driver.cc
++++ b/components/gcm_driver/gcm_driver.cc
+@@ -16,6 +16,7 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "base/task/bind_post_task.h"
+ #include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
+ #include "components/fcm/crypto/fcm_decryption_result.h"
+@@ -56,11 +57,32 @@
+     const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner) {
+   // The |blocking_task_runner| can be nullptr for tests that do not need the
+   // encryption capabilities of the GCMDriver class.
++#if BUILDFLAG(IS_WIN)
++  if (base::SequencedTaskRunner::HasCurrentDefault())
++    close_task_runner_ = base::SequencedTaskRunner::GetCurrentDefault();
++#endif
+   if (blocking_task_runner)
+-    encryption_provider_.Init(store_path, blocking_task_runner);
++    encryption_provider_.Init(store_path, blocking_task_runner
++#if BUILDFLAG(IS_WIN)
++                              ,
++                              close_lease_
++#endif
++    );
+ }
+ 
+ GCMDriver::~GCMDriver() = default;
++
++#if BUILDFLAG(IS_WIN)
++bool GCMDriver::ObserveStorageClose(base::OnceClosure callback) {
++  if (!close_task_runner_ ||
++      !close_task_runner_->RunsTasksInCurrentSequence() || !callback ||
++      close_lease_->data)
++    return false;
++  close_lease_->data.ReplaceClosure(
++      base::BindPostTask(close_task_runner_, std::move(callback)));
++  return true;
++}
++#endif
+ 
+ void GCMDriver::Register(const std::string& app_id,
+                          const std::vector<std::string>& sender_ids,
+--- a/components/gcm_driver/gcm_client.h
++++ b/components/gcm_driver/gcm_client.h
+@@ -13,6 +13,10 @@
+ 
+ #include "base/memory/scoped_refptr.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "google_apis/gcm/engine/gcm_store.h"
++#endif
+ #include "components/fcm/fcm_activity.h"
+ #include "components/gcm_driver/common/gcm_message.h"
+ #include "components/gcm_driver/registration_info.h"
+@@ -193,6 +197,11 @@
+ 
+   GCMClient();
+   virtual ~GCMClient();
++
++#if BUILDFLAG(IS_WIN)
++  // Set once on the IO sequence before Initialize creates storage.
++  void SetStorageCloseLease(GCMStoreCloseLease close_lease);
++#endif
+ 
+   // Begins initialization of the GCM Client. This will not trigger a
+   // connection. Must be called on |io_task_runner|.
+@@ -302,6 +311,13 @@
+   virtual void AddHeartbeatInterval(const std::string& scope,
+                                     int interval_ms) = 0;
+   virtual void RemoveHeartbeatInterval(const std::string& scope) = 0;
++#if BUILDFLAG(IS_WIN)
++ protected:
++  const GCMStoreCloseLease& storage_close_lease() const { return close_lease_; }
++
++ private:
++  GCMStoreCloseLease close_lease_;
++#endif
+ };
+ 
+ }  // namespace gcm
+--- a/components/gcm_driver/gcm_client.cc
++++ b/components/gcm_driver/gcm_client.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "components/gcm_driver/gcm_client.h"
++
++#include "base/check.h"
+ 
+ namespace gcm {
+ 
+@@ -30,4 +32,12 @@
+ 
+ GCMClient::~GCMClient() = default;
+ 
++#if BUILDFLAG(IS_WIN)
++void GCMClient::SetStorageCloseLease(GCMStoreCloseLease close_lease) {
++  CHECK(close_lease);
++  CHECK(!close_lease_);
++  close_lease_ = std::move(close_lease);
++}
++#endif
++
+ }  // namespace gcm
+--- a/components/gcm_driver/gcm_driver_desktop.cc
++++ b/components/gcm_driver/gcm_driver_desktop.cc
+@@ -39,7 +39,12 @@
+  public:
+   // Called on UI thread.
+   IOWorker(const scoped_refptr<base::SequencedTaskRunner>& ui_thread,
+-           const scoped_refptr<base::SequencedTaskRunner>& io_thread);
++           const scoped_refptr<base::SequencedTaskRunner>& io_thread
++#if BUILDFLAG(IS_WIN)
++           ,
++           GCMStoreCloseLease close_lease
++#endif
++  );
+ 
+   IOWorker(const IOWorker&) = delete;
+   IOWorker& operator=(const IOWorker&) = delete;
+@@ -122,6 +127,10 @@
+   GCMClient* gcm_client_for_testing() const { return gcm_client_.get(); }
+ 
+  private:
++#if BUILDFLAG(IS_WIN)
++  // Retained before the asynchronous OSCrypt initialization starts.
++  GCMStoreCloseLease close_lease_;
++#endif
+   scoped_refptr<base::SequencedTaskRunner> ui_thread_;
+   scoped_refptr<base::SequencedTaskRunner> io_thread_;
+ 
+@@ -133,8 +142,18 @@
+ 
+ GCMDriverDesktop::IOWorker::IOWorker(
+     const scoped_refptr<base::SequencedTaskRunner>& ui_thread,
+-    const scoped_refptr<base::SequencedTaskRunner>& io_thread)
+-    : ui_thread_(ui_thread), io_thread_(io_thread) {
++    const scoped_refptr<base::SequencedTaskRunner>& io_thread
++#if BUILDFLAG(IS_WIN)
++    ,
++    GCMStoreCloseLease close_lease
++#endif
++    )
++    :
++#if BUILDFLAG(IS_WIN)
++      close_lease_(std::move(close_lease)),
++#endif
++      ui_thread_(ui_thread),
++      io_thread_(io_thread) {
+   DCHECK(ui_thread_->RunsTasksInCurrentSequence());
+ }
+ 
+@@ -157,6 +176,9 @@
+   DCHECK(io_thread_->RunsTasksInCurrentSequence());
+ 
+   auto gcm_client = gcm_client_factory->BuildInstance();
++#if BUILDFLAG(IS_WIN)
++  gcm_client->SetStorageCloseLease(close_lease_);
++#endif
+ 
+   scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_for_io =
+       network::SharedURLLoaderFactory::Create(
+@@ -498,7 +520,12 @@
+       io_thread_(io_thread) {
+   // Create and initialize the GCMClient. Note that this does not initiate the
+   // GCM check-in.
+-  io_worker_ = std::make_unique<IOWorker>(ui_thread, io_thread);
++  io_worker_ = std::make_unique<IOWorker>(ui_thread, io_thread
++#if BUILDFLAG(IS_WIN)
++                                          ,
++                                          storage_close_lease()
++#endif
++  );
+   os_crypt_async->GetInstance(base::BindOnce(
+       &GCMDriverDesktop::OnOsCryptReady, weak_ptr_factory_.GetWeakPtr(),
+       base::BindOnce(
+--- a/components/gcm_driver/gcm_client_impl.cc
++++ b/components/gcm_driver/gcm_client_impl.cc
+@@ -198,7 +198,12 @@
+   network_connection_tracker_ = network_connection_tracker;
+   chrome_build_info_ = chrome_build_info;
+   gcm_store_ = std::make_unique<GCMStoreImpl>(path, blocking_task_runner,
+-                                              std::move(encryptor));
++                                              std::move(encryptor)
++#if BUILDFLAG(IS_WIN)
++                                                  ,
++                                              storage_close_lease()
++#endif
++  );
+   delegate_ = delegate;
+   io_task_runner_ = std::move(io_task_runner);
+   recorder_.SetDelegate(this);
+--- a/google_apis/gcm/engine/gcm_store_impl.h
++++ b/google_apis/gcm/engine/gcm_store_impl.h
+@@ -29,6 +29,12 @@
+   GCMStoreImpl(const base::FilePath& path,
+                scoped_refptr<base::SequencedTaskRunner> blocking_task_runner,
+                std::unique_ptr<Encryptor> encryptor);
++#if BUILDFLAG(IS_WIN)
++  GCMStoreImpl(const base::FilePath& path,
++               scoped_refptr<base::SequencedTaskRunner> blocking_task_runner,
++               std::unique_ptr<Encryptor> encryptor,
++               GCMStoreCloseLease close_lease);
++#endif
+ 
+   GCMStoreImpl(const GCMStoreImpl&) = delete;
+   GCMStoreImpl& operator=(const GCMStoreImpl&) = delete;
+--- a/google_apis/gcm/engine/gcm_store_impl.cc
++++ b/google_apis/gcm/engine/gcm_store_impl.cc
+@@ -198,7 +198,12 @@
+  public:
+   Backend(const base::FilePath& path,
+           scoped_refptr<base::SequencedTaskRunner> foreground_runner,
+-          std::unique_ptr<Encryptor> encryptor);
++          std::unique_ptr<Encryptor> encryptor
++#if BUILDFLAG(IS_WIN)
++          ,
++          GCMStoreCloseLease close_lease = nullptr
++#endif
++  );
+ 
+   // Blocking implementations of GCMStoreImpl methods.
+   void Load(StoreOpenMode open_mode, LoadCallback callback);
+@@ -261,6 +266,10 @@
+   // Removes deprecated entries from the database on load.
+   void RemoveDeprecatedData();
+ 
++#if BUILDFLAG(IS_WIN)
++  // Declared first: db_ and its environment retire before close completion.
++  GCMStoreCloseLease close_lease_;
++#endif
+   const base::FilePath path_;
+   scoped_refptr<base::SequencedTaskRunner> foreground_task_runner_;
+   std::unique_ptr<Encryptor> encryptor_;
+@@ -271,10 +280,20 @@
+ GCMStoreImpl::Backend::Backend(
+     const base::FilePath& path,
+     scoped_refptr<base::SequencedTaskRunner> foreground_task_runner,
+-    std::unique_ptr<Encryptor> encryptor)
+-    : path_(path),
++    std::unique_ptr<Encryptor> encryptor
++#if BUILDFLAG(IS_WIN)
++    ,
++    GCMStoreCloseLease close_lease
++#endif
++    )
++    :
++#if BUILDFLAG(IS_WIN)
++      close_lease_(std::move(close_lease)),
++#endif
++      path_(path),
+       foreground_task_runner_(foreground_task_runner),
+-      encryptor_(std::move(encryptor)) {}
++      encryptor_(std::move(encryptor)) {
++}
+ 
+ GCMStoreImpl::Backend::~Backend() {}
+ 
+@@ -1108,6 +1127,19 @@
+                            std::move(encryptor))),
+       blocking_task_runner_(blocking_task_runner) {}
+ 
++#if BUILDFLAG(IS_WIN)
++GCMStoreImpl::GCMStoreImpl(
++    const base::FilePath& path,
++    scoped_refptr<base::SequencedTaskRunner> blocking_task_runner,
++    std::unique_ptr<Encryptor> encryptor,
++    GCMStoreCloseLease close_lease)
++    : backend_(new Backend(path,
++                           base::SingleThreadTaskRunner::GetCurrentDefault(),
++                           std::move(encryptor),
++                           std::move(close_lease))),
++      blocking_task_runner_(std::move(blocking_task_runner)) {}
++#endif
++
+ GCMStoreImpl::~GCMStoreImpl() {
+   // |backend_| owns an sql::Database object, which may perform IO when
+   // |destroyed.
+--- a/components/gcm_driver/crypto/gcm_encryption_provider.h
++++ b/components/gcm_driver/crypto/gcm_encryption_provider.h
+@@ -13,6 +13,10 @@
+ #include "base/functional/callback_forward.h"
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/weak_ptr.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "google_apis/gcm/engine/gcm_store.h"
++#endif
+ #include "components/gcm_driver/crypto/gcm_message_cryptographer.h"
+ #include "crypto/keypair.h"
+ 
+@@ -70,6 +74,12 @@
+   void Init(
+       const base::FilePath& store_path,
+       const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner);
++#if BUILDFLAG(IS_WIN)
++  void Init(
++      const base::FilePath& store_path,
++      const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner,
++      GCMStoreCloseLease close_lease);
++#endif
+ 
+   // Retrieves the public key and authentication secret associated with the
+   // |app_id| + |authorized_entity| pair. Will create this info if necessary.
+--- a/components/gcm_driver/crypto/gcm_encryption_provider.cc
++++ b/components/gcm_driver/crypto/gcm_encryption_provider.cc
+@@ -58,9 +58,22 @@
+ // static
+ const char GCMEncryptionProvider::kContentCodingAes128Gcm[] = "aes128gcm";
+ 
++#if BUILDFLAG(IS_WIN)
+ void GCMEncryptionProvider::Init(
+     const base::FilePath& store_path,
+     const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner) {
++  Init(store_path, blocking_task_runner, nullptr);
++}
++
++void GCMEncryptionProvider::Init(
++    const base::FilePath& store_path,
++    const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner,
++    GCMStoreCloseLease close_lease) {
++#else
++void GCMEncryptionProvider::Init(
++    const base::FilePath& store_path,
++    const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner) {
++#endif
+   DCHECK(!key_store_);
+ 
+   base::FilePath encryption_store_path = store_path;
+@@ -70,8 +83,13 @@
+   if (!store_path.empty())
+     encryption_store_path = store_path.Append(kEncryptionDirectoryName);
+ 
+-  key_store_ = std::make_unique<GCMKeyStore>(encryption_store_path,
+-                                             blocking_task_runner);
++  key_store_ =
++      std::make_unique<GCMKeyStore>(encryption_store_path, blocking_task_runner
++#if BUILDFLAG(IS_WIN)
++                                    ,
++                                    std::move(close_lease)
++#endif
++      );
+ }
+ 
+ void GCMEncryptionProvider::GetEncryptionInfo(
+--- a/components/gcm_driver/crypto/gcm_key_store.h
++++ b/components/gcm_driver/crypto/gcm_key_store.h
+@@ -15,6 +15,10 @@
+ #include "base/functional/callback_forward.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "google_apis/gcm/engine/gcm_store.h"
++#endif
+ #include "components/gcm_driver/crypto/proto/gcm_encryption_data.pb.h"
+ #include "components/gcm_driver/gcm_delayed_task_controller.h"
+ #include "components/leveldb_proto/public/proto_database.h"
+@@ -42,6 +46,12 @@
+   GCMKeyStore(
+       const base::FilePath& key_store_path,
+       const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner);
++#if BUILDFLAG(IS_WIN)
++  GCMKeyStore(
++      const base::FilePath& key_store_path,
++      const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner,
++      GCMStoreCloseLease close_lease);
++#endif
+ 
+   GCMKeyStore(const GCMKeyStore&) = delete;
+   GCMKeyStore& operator=(const GCMKeyStore&) = delete;
+@@ -116,6 +126,11 @@
+   // and empty string) to the new format, where it's unencrypted.
+   bool DecryptPrivateKey(const std::string& to_decrypt, std::string* decrypted);
+ 
++#if BUILDFLAG(IS_WIN)
++  // Keep the owner until any retained ProtoDB initialization also retires.
++  GCMStoreCloseLease close_lease_;
++#endif
++
+   // Path in which the key store database will be saved.
+   base::FilePath key_store_path_;
+ 
+--- a/components/gcm_driver/crypto/gcm_key_store.cc
++++ b/components/gcm_driver/crypto/gcm_key_store.cc
+@@ -55,10 +55,24 @@
+    FAILED
+ };
+ 
++#if BUILDFLAG(IS_WIN)
+ GCMKeyStore::GCMKeyStore(
+     const base::FilePath& key_store_path,
+     const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner)
+-    : key_store_path_(key_store_path),
++    : GCMKeyStore(key_store_path, blocking_task_runner, nullptr) {}
++
++GCMKeyStore::GCMKeyStore(
++    const base::FilePath& key_store_path,
++    const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner,
++    GCMStoreCloseLease close_lease)
++    : close_lease_(std::move(close_lease)),
++#else
++GCMKeyStore::GCMKeyStore(
++    const base::FilePath& key_store_path,
++    const scoped_refptr<base::SequencedTaskRunner>& blocking_task_runner)
++    :
++#endif
++      key_store_path_(key_store_path),
+       blocking_task_runner_(blocking_task_runner),
+       state_(State::UNINITIALIZED) {
+   DCHECK(blocking_task_runner);
+@@ -280,7 +294,12 @@
+ 
+   database_ = leveldb_proto::ProtoDatabaseProvider::GetUniqueDB<EncryptionData>(
+       leveldb_proto::ProtoDbType::GCM_KEY_STORE, key_store_path_,
+-      blocking_task_runner_);
++      blocking_task_runner_
++#if BUILDFLAG(IS_WIN)
++      ,
++      close_lease_
++#endif
++  );
+ 
+   database_->Init(
+       leveldb_proto::CreateSimpleOptions(),
+--- a/components/gcm_driver/crypto/BUILD.gn
++++ b/components/gcm_driver/crypto/BUILD.gn
+@@ -22,6 +22,10 @@
+     "rfc8291_util.cc",
+     "rfc8291_util.h",
+   ]
++
++  if (is_win) {
++    public_deps = [ "//google_apis/gcm" ]
++  }
+ 
+   deps = [
+     "//base",
+--- a/components/gcm_driver/BUILD.gn
++++ b/components/gcm_driver/BUILD.gn
+@@ -197,3 +197,22 @@
+     ]
+   }
+ }
++
++if (is_win) {
++  executable("private_profile_close_test") {
++    testonly = true
++    output_name = "private_profile_gcm_close_test"
++    sources = [ "private_profile_close_test.cc" ]
++    deps = [
++      ":gcm_driver",
++      ":test_support",
++      "//base",
++      "//base/test:test_support",
++      "//components/leveldb_proto",
++      "//google_apis/gcm",
++      "//google_apis/gcm:test_support",
++      "//testing/gtest",
++      "//third_party/leveldatabase",
++    ]
++  }
++}
+--- /dev/null
++++ b/components/gcm_driver/private_profile_close_test.cc
+@@ -0,0 +1,187 @@
++// Copyright 2026 Aven Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include <memory>
++
++#include "base/check.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/functional/bind.h"
++#include "base/run_loop.h"
++#include "base/task/thread_pool.h"
++#include "base/test/task_environment.h"
++#include "base/test/test_simple_task_runner.h"
++#include "base/test/test_suite.h"
++#include "components/gcm_driver/fake_gcm_driver.h"
++#include "components/leveldb_proto/public/proto_database.h"
++#include "google_apis/gcm/base/fake_encryptor.h"
++#include "google_apis/gcm/engine/gcm_store_impl.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/leveldatabase/env_chromium.h"
++#include "third_party/leveldatabase/src/include/leveldb/db.h"
++
++namespace {
++
++class CloseDriver : public gcm::FakeGCMDriver {
++ public:
++  using FakeGCMDriver::FakeGCMDriver;
++  gcm::GCMStoreCloseLease lease() const { return storage_close_lease(); }
++};
++
++bool CanOpen(const base::FilePath& path) {
++  std::unique_ptr<leveldb::DB> db;
++  return leveldb_env::OpenDB(leveldb_proto::CreateSimpleOptions(),
++                             path.AsUTF8Unsafe(), &db)
++      .ok();
++}
++
++void MainAndEncryption(base::test::TaskEnvironment& tasks,
++                       const base::FilePath& path,
++                       bool main_first) {
++  auto main_runner = base::MakeRefCounted<base::TestSimpleTaskRunner>();
++  auto runner = base::MakeRefCounted<base::TestSimpleTaskRunner>();
++  auto driver = std::make_unique<CloseDriver>(path, runner);
++  auto store = std::make_unique<gcm::GCMStoreImpl>(
++      path, main_runner, std::make_unique<gcm::FakeEncryptor>(),
++      driver->lease());
++  const auto encryption = path.AppendASCII("Encryption");
++  int closed = 0;
++  // This is the real production observer. A wrong-sequence registration cannot
++  // consume it, and a duplicate cannot replace the accepted callback.
++  base::RunLoop wrong_sequence;
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(
++          [](CloseDriver* driver) {
++            return driver->ObserveStorageClose(base::DoNothing());
++          },
++          base::Unretained(driver.get())),
++      base::BindOnce(
++          [](base::OnceClosure done, bool accepted) {
++            CHECK(!accepted);
++            std::move(done).Run();
++          },
++          wrong_sequence.QuitClosure()));
++  wrong_sequence.Run();
++  CHECK(driver->ObserveStorageClose(base::BindOnce(
++      [](base::FilePath main, base::FilePath encryption, int* closed) {
++        CHECK(CanOpen(main));
++        CHECK(CanOpen(encryption));
++        ++*closed;
++      },
++      path, encryption, &closed)));
++  CHECK(!driver->ObserveStorageClose(base::DoNothing()));
++  store->Load(
++      gcm::GCMStore::CREATE_IF_MISSING,
++      base::BindOnce([](std::unique_ptr<gcm::GCMStore::LoadResult>) {}));
++  driver->GetEncryptionInfo("close-test",
++                            base::BindOnce([](std::string, std::string) {}));
++  // Both real backends hold LOCK, but the Encryption Init continuation is still
++  // queued on the foreground sequence, retaining its Selector.
++  main_runner->RunUntilIdle();
++  runner->RunUntilIdle();
++  CHECK(base::PathExists(path.AppendASCII("LOCK")));
++  CHECK(base::PathExists(encryption.AppendASCII("LOCK")));
++  CHECK(!CanOpen(path));
++  CHECK(!CanOpen(encryption));
++  driver.reset();
++  store.reset();
++  tasks.RunUntilIdle();
++  CHECK_EQ(closed, 0);
++  CHECK(!CanOpen(path));
++  CHECK(!CanOpen(encryption));
++  auto first = main_first ? main_runner : runner;
++  auto second = main_first ? runner : main_runner;
++  do {
++    first->RunUntilIdle();
++    tasks.RunUntilIdle();
++  } while (first->HasPendingTask());
++  // Either backend must independently retain completion while the other closes.
++  CHECK_EQ(closed, 0);
++  CHECK(CanOpen(main_first ? path : encryption));
++  CHECK(!CanOpen(main_first ? encryption : path));
++  do {
++    second->RunUntilIdle();
++    tasks.RunUntilIdle();
++  } while (second->HasPendingTask());
++  CHECK_EQ(closed, 1);
++  tasks.RunUntilIdle();
++  CHECK_EQ(closed, 1);
++}
++
++void FailedInit(base::test::TaskEnvironment& tasks,
++                const base::FilePath& path) {
++  CHECK(base::WriteFile(path, "not a directory"));
++  auto runner = base::MakeRefCounted<base::TestSimpleTaskRunner>();
++  auto driver = std::make_unique<CloseDriver>(path, runner);
++  auto store = std::make_unique<gcm::GCMStoreImpl>(
++      path.AppendASCII("db"), runner, std::make_unique<gcm::FakeEncryptor>(),
++      driver->lease());
++  int closed = 0;
++  CHECK(driver->ObserveStorageClose(
++      base::BindOnce([](int* closed) { ++*closed; }, &closed)));
++  bool load_failed = false;
++  bool encryption_failed = false;
++  store->Load(
++      gcm::GCMStore::CREATE_IF_MISSING,
++      base::BindOnce(
++          [](bool* failed, std::unique_ptr<gcm::GCMStore::LoadResult> result) {
++            CHECK(!result->success);
++            *failed = true;
++          },
++          &load_failed));
++  driver->GetEncryptionInfo(
++      "close-test", base::BindOnce(
++                        [](bool* failed, std::string key, std::string secret) {
++                          CHECK(key.empty());
++                          CHECK(secret.empty());
++                          *failed = true;
++                        },
++                        &encryption_failed));
++  do {
++    runner->RunUntilIdle();
++    tasks.RunUntilIdle();
++  } while (runner->HasPendingTask());
++  CHECK(load_failed);
++  CHECK(encryption_failed);
++  driver.reset();
++  store.reset();
++  CHECK_EQ(closed, 0);
++  do {
++    runner->RunUntilIdle();
++    tasks.RunUntilIdle();
++  } while (runner->HasPendingTask());
++  CHECK_EQ(closed, 1);
++}
++
++TEST(PrivateProfileGCMClose, MainClosesFirst) {
++  base::test::TaskEnvironment tasks(
++      base::test::TaskEnvironment::MainThreadType::IO);
++  base::ScopedTempDir root;
++  CHECK(root.CreateUniqueTempDir());
++  MainAndEncryption(tasks, root.GetPath().AppendASCII("main-first"), true);
++}
++
++TEST(PrivateProfileGCMClose, EncryptionClosesFirst) {
++  base::test::TaskEnvironment tasks(
++      base::test::TaskEnvironment::MainThreadType::IO);
++  base::ScopedTempDir root;
++  CHECK(root.CreateUniqueTempDir());
++  MainAndEncryption(tasks, root.GetPath().AppendASCII("encryption-first"),
++                    false);
++}
++
++TEST(PrivateProfileGCMClose, FailedInit) {
++  base::test::TaskEnvironment tasks(
++      base::test::TaskEnvironment::MainThreadType::IO);
++  base::ScopedTempDir root;
++  CHECK(root.CreateUniqueTempDir());
++  FailedInit(tasks, root.GetPath().AppendASCII("failed"));
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++  return base::RunUnitTestsUsingBaseTestSuite(argc, argv);
++}
+--- a/chrome/browser/gcm/gcm_profile_service_factory.h
++++ b/chrome/browser/gcm/gcm_profile_service_factory.h
+@@ -6,7 +6,10 @@
+ #define CHROME_BROWSER_GCM_GCM_PROFILE_SERVICE_FACTORY_H_
+ 
+ #include "base/no_destructor.h"
++#include "build/build_config.h"
+ #include "chrome/browser/profiles/profile_keyed_service_factory.h"
++
++class Profile;
+ 
+ namespace gcm {
+ 
+@@ -23,6 +26,10 @@
+           content::BrowserContext*)>;
+ 
+   static GCMProfileService* GetForProfile(content::BrowserContext* profile);
++#if BUILDFLAG(IS_WIN)
++  // Returns an existing service without starting storage during profile close.
++  static GCMProfileService* GetForProfileIfExists(Profile* profile);
++#endif
+   static GCMProfileServiceFactory* GetInstance();
+ 
+   // Helper registering a testing factory. Needs to be instantiated before the
+--- a/chrome/browser/gcm/gcm_profile_service_factory.cc
++++ b/chrome/browser/gcm/gcm_profile_service_factory.cc
+@@ -125,6 +125,15 @@
+   return static_cast<GCMProfileService*>(
+       GetInstance()->GetServiceForBrowserContext(profile, true));
+ }
++
++#if BUILDFLAG(IS_WIN)
++// static
++GCMProfileService* GCMProfileServiceFactory::GetForProfileIfExists(
++    Profile* profile) {
++  return static_cast<GCMProfileService*>(
++      GetInstance()->GetServiceForBrowserContext(profile, false));
++}
++#endif
+ 
+ // static
+ GCMProfileServiceFactory* GCMProfileServiceFactory::GetInstance() {

@@ -1,0 +1,20 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1707,6 +1707,7 @@
+   if (is_win) {
+     sources += [
++      "//aven_desktop/custos_windows_hardware.cc",
+       "chrome_browser_main_win.cc",
+       "chrome_browser_main_win.h",
+       "font_prewarmer_tab_helper.cc",
+       "fullscreen_win.cc",
+@@ -1720,6 +1721,9 @@
+ 
+     libs = [
++      # custos hardware keys and Windows credential records.
++      "advapi32.lib",
++      "ncrypt.lib",
+       "secur32.lib",
+ 
+       # Needed for _variant_t used in browser_dm_token_storage_win.cc
+       "comsuppw.lib",

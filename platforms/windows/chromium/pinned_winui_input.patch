@@ -1,0 +1,108 @@
+diff --git a/base/message_loop/message_pump_win.cc b/base/message_loop/message_pump_win.cc
+--- a/base/message_loop/message_pump_win.cc
++++ b/base/message_loop/message_pump_win.cc
+@@ -11,6 +11,7 @@
+ #include <cstdint>
+ #include <memory>
+ #include <type_traits>
++#include <utility>
+ 
+ #include "base/auto_reset.h"
+ #include "base/check.h"
+@@ -174,6 +175,15 @@
+   if (application_tasks_desired) {
+     ScheduleWork();
+   }
++  return true;
++}
++
++bool MessagePumpForUI::SetNativeMessagePretranslator(
++    NativeMessagePretranslator pretranslator) {
++  DCHECK_CALLED_ON_VALID_THREAD(bound_thread_);
++  if (native_message_pretranslator_ && pretranslator)
++    return false;
++  native_message_pretranslator_ = std::move(pretranslator);
+   return true;
+ }
+ 
+@@ -648,8 +658,17 @@
+     native_event_observer_->WillRunNativeEvent(
+         reinterpret_cast<uintptr_t>(&msg));
+   }
+-  ::TranslateMessage(&msg);
+-  ::DispatchMessage(&msg);
++  bool handled = false;
++  if (native_message_pretranslator_ && !pretranslating_native_message_) {
++    AutoReset<bool> pretranslating(&pretranslating_native_message_, true);
++    // A WinUI callback may enter a nested loop or revoke its registration.
++    const auto pretranslator = native_message_pretranslator_;
++    handled = pretranslator.Run(msg);
++  }
++  if (!handled) {
++    ::TranslateMessage(&msg);
++    ::DispatchMessage(&msg);
++  }
+   if (native_event_observer_) {
+     native_event_observer_->DidRunNativeEvent(
+         reinterpret_cast<uintptr_t>(&msg));
+diff --git a/base/message_loop/message_pump_win.h b/base/message_loop/message_pump_win.h
+--- a/base/message_loop/message_pump_win.h
++++ b/base/message_loop/message_pump_win.h
+@@ -13,6 +13,7 @@
+ 
+ #include "base/base_export.h"
+ #include "base/compiler_specific.h"
++#include "base/functional/callback.h"
+ #include "base/location.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/message_loop/message_pump.h"
+@@ -142,6 +143,12 @@
+   bool HandleNestedNativeLoopWithApplicationTasks(
+       bool application_tasks_desired) override;
+ 
++  using NativeMessagePretranslator = RepeatingCallback<bool(const MSG&)>;
++
++  // Registers the owning UI thread's optional pretranslator. A non-null
++  // registration cannot replace an existing one. A null callback clears it.
++  bool SetNativeMessagePretranslator(NativeMessagePretranslator pretranslator);
++
+   // An observer interface to give the scheduler an opportunity to log
+   // information about MSGs before and after they are dispatched.
+   // There is at most one observer at a time.
+@@ -211,6 +218,8 @@
+   WakeupState wakeup_state_ = WakeupState::kInactive;
+ 
+   raw_ptr<NativeEventObserver> native_event_observer_ = nullptr;
++  NativeMessagePretranslator native_message_pretranslator_;
++  bool pretranslating_native_message_ = false;
+ 
+   uintptr_t next_peek_message_event_id_ = reinterpret_cast<uintptr_t>(this);
+ };
+diff --git a/base/task/current_thread.cc b/base/task/current_thread.cc
+--- a/base/task/current_thread.cc
++++ b/base/task/current_thread.cc
+@@ -180,6 +180,12 @@
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+ #if BUILDFLAG(IS_WIN)
++bool CurrentUIThread::SetNativeMessagePretranslator(
++    MessagePumpForUI::NativeMessagePretranslator pretranslator) {
++  return GetMessagePumpForUI()->SetNativeMessagePretranslator(
++      std::move(pretranslator));
++}
++
+ void CurrentUIThread::RegisterNativeEventObserver(
+     MessagePumpForUI::NativeEventObserver* observer) {
+   GetMessagePumpForUI()->RegisterNativeEventObserver(observer);
+diff --git a/base/task/current_thread.h b/base/task/current_thread.h
+--- a/base/task/current_thread.h
++++ b/base/task/current_thread.h
+@@ -276,6 +276,8 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)
++  bool SetNativeMessagePretranslator(
++      MessagePumpForUI::NativeMessagePretranslator pretranslator);
+   void RegisterNativeEventObserver(
+       MessagePumpForUI::NativeEventObserver* observer);
+   void UnregisterNativeEventObserver(

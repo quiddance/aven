@@ -11,11 +11,13 @@ The acceptance condition is the existing Swift and browser suites passing as-is 
 
 ## Freeze the existing tests
 
-Keep the 16 AvenKit and 26 AvenUI test files, Python test sources, existing Go and Rust test cases, all browser fixtures, `tools/smoke.py`, and the in-app `Sources/AvenUI/EngineSmoke.swift` driver unchanged. Preserve target/module names and test-visible initializers, methods, setters, publisher projections, native access and reference identities. Portable tests go in `Tests/AvenCoreTests`. Do not add skips, relax expected results, or change E2E selectors, labels, check IDs, timeout or fixture inputs as part of extracting the core.
+Keep the 16 AvenKit and 26 AvenUI test files, Python test sources, existing Go and Rust test cases, all browser fixtures, `tools/smoke.py`, and the in-app `platforms/macos/Sources/AvenUI/EngineSmoke.swift` driver unchanged. Preserve target/module names and test-visible initializers, methods, setters, publisher projections, native access and reference identities. Portable tests go in `core/Tests/AvenCoreTests`. Do not add skips, relax expected results, or change E2E selectors, labels, check IDs, timeout or fixture inputs as part of extracting the core.
 
 The completed [phase 0 baseline](README.md#phase-0-completion-12-november-2026) freezes **62 files** at digest `f3179d9f7affb590833216878750312542fd6388d39b1ac4620305b348fc6b16`. The baseline includes 229 legacy Swift tests and the approved in-app smoke setup adjustments. Existing assertions, check IDs, test cases, and fixture files are preserved.
 
 The [final phase](README.md#phase-6-completion-12-november-2026) verifies the approved phase 1 setup and separately published fixture README at digest `39caeacd7e1acb6a508a47082033957f774bead36da02e80c5b4e74c788da2b0`. The original test logic, targets, fixture payloads, and check IDs were preserved.
+
+Those historical digests include the paths used at the time. The script below uses the current layout, so compare historical digests on the corresponding historical tree.
 
 Rust test cases live in `chromium/adblock/src/lib.rs`, which is outside this extraction. Freeze that source separately at phase 0 if comparing by hash. Save individual path hashes before editing so any divergence is locatable. Run this from the root before and after each phase. It excludes the new portable target's tests and Python caches.
 
@@ -24,8 +26,8 @@ python3 - <<'PY'
 from pathlib import Path
 from hashlib import sha256
 
-directories = ('Tests/AvenKitTests', 'Tests/AvenUITests', 'tools/tests', 'tools/fixtures')
-paths = {Path('Sources/AvenUI/EngineSmoke.swift'), Path('tools/smoke.py')}
+directories = ('platforms/macos/Tests/AvenKitTests', 'platforms/macos/Tests/AvenUITests', 'tools/tests', 'tools/fixtures')
+paths = {Path('platforms/macos/Sources/AvenUI/EngineSmoke.swift'), Path('tools/smoke.py')}
 paths.update(Path('updater').glob('*_test.go'))
 for directory in directories:
     paths.update(p for p in Path(directory).rglob('*')
@@ -35,7 +37,7 @@ print(len(paths), sha256(manifest.encode()).hexdigest())
 PY
 ```
 
-Use the pre-migration source as the comparison point if other contributors legitimately update the suites before work begins. Record and review the changed files and establish a fresh baseline before starting the extraction. Avoid concurrent source edits while the verifier is fingerprinting the tree. `tools/engine.py:95–121` includes Sources, Tests, package manifest, bridge, patches and fixtures in the input fingerprint and checks it again after smoke.
+Use the pre-migration source as the comparison point if other contributors legitimately update the suites before work begins. Record and review the changed files and establish a fresh baseline before starting the extraction. Avoid concurrent source edits while the verifier is fingerprinting the tree. The [engine tool](../tools/engine.py) includes core and macOS sources and tests, the package manifest, bridge, patches, and fixtures in the input fingerprint and checks it again after smoke.
 
 ## Baseline and gates
 
@@ -63,7 +65,7 @@ Use a development signing identity and an available Apple Silicon macOS desktop 
 Run the remaining focused modes serially on the newly verified signed app. The command below obtains the saved-copy app and version from the same fresh passing receipt. It keeps using the existing Python runner and fixture assertions.
 
 ```sh
-aven_commit=$(python3 -c 'import json; print(json.load(open("chromium/lock.json"))["commit"])')
+aven_commit=$(python3 -c 'import json; print(json.load(open("platforms/macos/chromium/lock.json"))["commit"])')
 aven_receipt=".local/engines/$aven_commit/verification.json"
 aven_app=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["passed"] is True; print(r["app"])' "$aven_receipt")
 aven_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["lock"]["version"])' "$aven_receipt")
@@ -110,7 +112,7 @@ Run from the browser repository root. Use the checkout-local `AVEN_TEST_SCRATCH`
    from pathlib import Path
    sys.path.insert(0, 'tools')
    import engine
-   lock = engine.read_lock(Path('chromium/lock.json'))
+   lock = engine.read_lock(Path('platforms/macos/chromium/lock.json'))
    receipt = json.loads((engine.workspace(lock) / 'verification.json').read_text())
    engine.validate_receipt(receipt, lock, engine.inputs(lock))
    print(receipt['app'])

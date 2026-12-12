@@ -34,3 +34,6 @@ __pycache__/
 *.py[cod]
 .venv/
 .ruff_cache/
+
+# Native Windows build output
+/platforms/windows/WinUI/out/

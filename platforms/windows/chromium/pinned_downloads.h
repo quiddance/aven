@@ -1,0 +1,305 @@
+#ifndef AVEN_WINDOWS_CHROMIUM_PINNED_DOWNLOADS_H_
+#define AVEN_WINDOWS_CHROMIUM_PINNED_DOWNLOADS_H_
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "aven_desktop/desktop.h"
+#include "aven_desktop/ui_bridge.h"
+#include "base/functional/callback.h"
+#include "base/functional/function_ref.h"
+#include "base/location.h"
+#include "base/logging.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
+#include "base/uuid.h"
+#include "chrome/browser/profiles/profile.h"
+#include "components/download/content/public/all_download_item_notifier.h"
+#include "components/download/public/common/download_item.h"
+#include "content/public/browser/download_manager.h"
+
+namespace aven {
+
+// A popup binds either one Swift-registered regular profile or one enrolled
+// off-the-record private session. Action tokens refer only to its own rows.
+class PinnedDownloads final
+    : private download::AllDownloadItemNotifier::Observer {
+ public:
+  enum class Scope { kRegular, kPrivate };
+  using Sink =
+      base::FunctionRef<void(const DownloadDisplay*, size_t, size_t, double)>;
+
+  explicit PinnedDownloads(base::RepeatingClosure refresh,
+                           Scope scope = Scope::kRegular);
+  ~PinnedDownloads() override;
+
+  bool SetProfile(Profile* profile);
+  bool ready() const { return Manager() != nullptr; }
+  void Publish(const UiApi& ui) { Publish(ui.downloads); }
+  void Publish(Sink sink);
+  using PublishRows =
+      void (*)(void*, const DownloadDisplay*, size_t, size_t, double);
+  void Publish(void* context, PublishRows publish) {
+    Publish([&](const DownloadDisplay* rows, size_t count, size_t active,
+                double progress) {
+      publish(context, rows, count, active, progress);
+    });
+  }
+  void Act(Profile* current, DownloadAction action, uint64_t token);
+  std::vector<uint64_t> OpenableTokens(Profile* current) const;
+
+ private:
+  using Item = download::DownloadItem;
+  bool Allows(Profile* profile) const;
+  static bool Includes(const Item& item);
+  static bool CanOpen(Item& item);
+  static const wchar_t* Status(const Item& item);
+
+  content::DownloadManager* Manager() const {
+    return notifier_ ? notifier_->GetManager() : nullptr;
+  }
+  void SchedulePublish(content::DownloadManager* manager);
+  void OnManagerInitialized(content::DownloadManager* manager) override;
+  void OnManagerGoingDown(content::DownloadManager* manager) override;
+  void OnDownloadCreated(content::DownloadManager* manager, Item*) override;
+  void OnDownloadUpdated(content::DownloadManager* manager, Item*) override;
+  void OnDownloadRemoved(content::DownloadManager* manager, Item*) override;
+  void OnDownloadDestroyed(content::DownloadManager* manager, Item*) override;
+
+  const Scope scope_;
+  std::optional<download::AllDownloadItemNotifier> notifier_;
+  std::map<std::string, uint64_t> visible_tokens_;
+  uint64_t next_token_ = 0;
+  base::RepeatingClosure refresh_;
+  base::OneShotTimer publish_timer_;
+};
+
+inline bool PinnedDownloads::Allows(Profile* profile) const {
+  return scope_ == Scope::kPrivate ? IsPinnedPrivateBrowserContext(profile)
+                                   : profile && profile->IsRegularProfile() &&
+                                         !profile->IsOffTheRecord();
+}
+
+inline bool PinnedDownloads::SetProfile(Profile* profile) {
+  content::DownloadManager* manager =
+      Allows(profile) ? profile->GetDownloadManager() : nullptr;
+  if (manager && manager->GetBrowserContext() != profile)
+    manager = nullptr;
+  if (manager == Manager())
+    return false;
+  publish_timer_.Stop();
+  visible_tokens_.clear();
+  notifier_.reset();
+  if (manager)
+    notifier_.emplace(
+        manager,
+        static_cast<download::AllDownloadItemNotifier::Observer*>(this));
+  return true;
+}
+
+inline bool PinnedDownloads::Includes(const Item& item) {
+  return !item.IsTransient() && !item.IsTemporary() &&
+         !item.IsSavePackageDownload() && !item.IsDangerous() &&
+         !item.IsInsecure() &&
+         base::Uuid::ParseCaseInsensitive(item.GetGuid()).is_valid();
+}
+
+inline const wchar_t* PinnedDownloads::Status(const Item& item) {
+  switch (item.GetState()) {
+    case Item::IN_PROGRESS:
+      return item.IsPaused() ? L"Paused" : L"Downloading";
+    case Item::COMPLETE:
+      return L"Completed";
+    case Item::CANCELLED:
+      return L"Cancelled";
+    case Item::INTERRUPTED:
+      return L"Interrupted";
+    case Item::MAX_DOWNLOAD_STATE:
+      return L"Status unavailable";
+  }
+  return L"Status unavailable";
+}
+
+inline void PinnedDownloads::Publish(Sink sink) {
+  content::DownloadManager::DownloadVector items;
+  if (auto* manager = Manager())
+    manager->GetAllDownloads(&items);
+  if (scope_ == Scope::kPrivate && VLOG_IS_ON(1)) {
+    VLOG(1) << "Aven private downloads manager_ready=" << (Manager() != nullptr)
+            << " raw_empty=" << items.empty();
+    for (const auto& item : items) {
+      if (!item) {
+        VLOG(1) << "Aven private download null_item=1";
+        continue;
+      }
+      VLOG(1) << "Aven private download state="
+              << static_cast<int>(item->GetState())
+              << " interrupt=" << static_cast<int>(item->GetLastReason())
+              << " transient=" << item->IsTransient()
+              << " temporary=" << item->IsTemporary()
+              << " save_package=" << item->IsSavePackageDownload()
+              << " dangerous=" << item->IsDangerous()
+              << " insecure=" << item->IsInsecure() << " valid_guid="
+              << base::Uuid::ParseCaseInsensitive(item->GetGuid()).is_valid();
+    }
+  }
+  std::erase_if(items,
+                [](const auto& item) { return !item || !Includes(*item); });
+  constexpr size_t kRecentCount = 12;
+  const size_t count = std::min(kRecentCount, items.size());
+  const auto running = [](const Item& item) {
+    return item.GetState() == Item::IN_PROGRESS;
+  };
+  std::partial_sort(items.begin(), items.begin() + count, items.end(),
+                    [&](const auto& left, const auto& right) {
+                      if (running(*left) != running(*right))
+                        return running(*left);
+                      return left->GetStartTime() > right->GetStartTime();
+                    });
+  size_t active = 0;
+  bool indeterminate = false;
+  double received = 0, total = 0;
+  for (const auto& item : items) {
+    if (!running(*item))
+      continue;
+    ++active;
+    if (item->GetTotalBytes() <= 0) {
+      indeterminate = true;
+    } else {
+      received += std::clamp(item->GetReceivedBytes(), int64_t{0},
+                             item->GetTotalBytes());
+      total += item->GetTotalBytes();
+    }
+  }
+
+  std::vector<std::wstring> names;
+  std::vector<DownloadDisplay> rows;
+  std::map<std::string, uint64_t> current_tokens;
+  names.reserve(count);
+  rows.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    const auto& item = *items[i];
+    const auto name = item.GetFileNameToReportUser().BaseName().value();
+    names.push_back(name.empty() ? L"Download" : name);
+    const auto& guid = item.GetGuid();
+    const auto previous = visible_tokens_.find(guid);
+    const uint64_t token =
+        previous == visible_tokens_.end() ? ++next_token_ : previous->second;
+    current_tokens.emplace(guid, token);
+    const bool active_item = running(item);
+    const int percent = item.PercentComplete();
+    rows.push_back({token, names.back().c_str(), Status(item),
+                    percent < 0 ? -1 : std::clamp(percent, 0, 100) / 100.0,
+                    active_item, active_item && !item.IsPaused(),
+                    item.CanResume() && (!active_item || item.IsPaused()),
+                    active_item});
+  }
+  visible_tokens_ = std::move(current_tokens);
+  sink(rows.data(), rows.size(), active,
+       indeterminate || !total ? -1 : received / total);
+}
+
+inline bool PinnedDownloads::CanOpen(Item& item) {
+  return Includes(item) && item.GetState() == Item::COMPLETE &&
+         !item.GetFileExternallyRemoved() && item.CanOpenDownload();
+}
+
+inline std::vector<uint64_t> PinnedDownloads::OpenableTokens(
+    Profile* current) const {
+  std::vector<uint64_t> tokens;
+  auto* manager = Manager();
+  if (!Allows(current) || !manager || manager->GetBrowserContext() != current)
+    return tokens;
+  for (const auto& [guid, token] : visible_tokens_) {
+    auto* item = manager->GetDownloadByGuid(guid);
+    if (item && CanOpen(*item))
+      tokens.push_back(token);
+  }
+  return tokens;
+}
+
+inline void PinnedDownloads::Act(Profile* current,
+                                 DownloadAction action,
+                                 uint64_t token) {
+  auto* manager = Manager();
+  if (!Allows(current) || !manager || manager->GetBrowserContext() != current) {
+    return;
+  }
+  const auto row = std::ranges::find(
+      visible_tokens_, token, &std::pair<const std::string, uint64_t>::second);
+  if (row == visible_tokens_.end())
+    return;
+  auto* item = manager->GetDownloadByGuid(row->first);
+  if (!item || !Includes(*item))
+    return;
+  const bool running = item->GetState() == Item::IN_PROGRESS;
+  switch (action) {
+    case DownloadAction::kOpen:
+      if (CanOpen(*item))
+        item->OpenDownload();
+      return;
+    case DownloadAction::kPause:
+      if (running && !item->IsPaused())
+        item->Pause();
+      return;
+    case DownloadAction::kResume:
+      if (item->CanResume() && (!running || item->IsPaused()))
+        item->Resume(true);
+      return;
+    case DownloadAction::kCancel:
+      if (running)
+        item->Cancel(true);
+      return;
+  }
+}
+
+inline void PinnedDownloads::SchedulePublish(
+    content::DownloadManager* manager) {
+  if (manager && manager == Manager() && !publish_timer_.IsRunning())
+    publish_timer_.Start(FROM_HERE, base::Milliseconds(100), refresh_);
+}
+
+inline void PinnedDownloads::OnManagerInitialized(
+    content::DownloadManager* manager) {
+  SchedulePublish(manager);
+}
+
+inline void PinnedDownloads::OnManagerGoingDown(
+    content::DownloadManager* manager) {
+  visible_tokens_.clear();
+  SchedulePublish(manager);
+}
+
+inline void PinnedDownloads::OnDownloadCreated(
+    content::DownloadManager* manager,
+    Item*) {
+  SchedulePublish(manager);
+}
+
+inline void PinnedDownloads::OnDownloadUpdated(
+    content::DownloadManager* manager,
+    Item*) {
+  SchedulePublish(manager);
+}
+
+inline void PinnedDownloads::OnDownloadRemoved(
+    content::DownloadManager* manager,
+    Item*) {
+  SchedulePublish(manager);
+}
+
+inline void PinnedDownloads::OnDownloadDestroyed(
+    content::DownloadManager* manager,
+    Item*) {
+  SchedulePublish(manager);
+}
+
+}  // namespace aven
+
+#endif  // AVEN_WINDOWS_CHROMIUM_PINNED_DOWNLOADS_H_

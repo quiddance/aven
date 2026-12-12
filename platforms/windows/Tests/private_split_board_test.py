@@ -1,0 +1,248 @@
+"""Compile private board attachment/preview methods with explicit owned peers.
+
+Stable WebView identity and pre-mutation refusal are checked here. Native Views,
+Windows rendering, timer motion and physical interaction still need guest tests.
+"""
+
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def method(source: str, marker: str) -> str:
+    start = source.index(marker)
+    opening = source.index("{", start)
+    depth = 1
+    end = opening + 1
+    while depth:
+        depth += (source[end] == "{") - (source[end] == "}")
+        end += 1
+    return source[start:end]
+
+
+def main() -> None:
+    source = (ROOT / "platforms/windows/chromium/private_split_board.h").read_text()
+    methods = "\n".join(
+        method(source, marker)
+        for marker in (
+            "  views::WebView* selected_view() const",
+            "  std::vector<content::WebContents::ScopedIgnoreInputEvents> HoldInput()",
+            "  std::vector<std::unique_ptr<views::WebView::ScopedAxDisconnectLock>>\n  HoldAccessibility()",
+            "  void Block(bool blocked)",
+            "  bool Present(",
+            "  bool Preview(",
+            "  bool PreviewAdd(",
+            "  void Detach(",
+            "  void Apply(",
+        )
+    )
+    frames = (
+        (ROOT / "platforms/desktop/chromium/split_frames.h")
+        .read_text()
+        .replace('#include "ui/gfx/geometry/rect.h"', "")
+    )
+    harness = r"""
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+#include <utility>
+namespace gfx {
+struct Rect {
+  int left=0,top=0,w=0,h=0;
+  Rect()=default; Rect(int width,int height):w(width),h(height){}
+  Rect(int x,int y,int width,int height):left(x),top(y),w(width),h(height){}
+  int x() const{return left;} int y() const{return top;}
+  int width() const{return w;} int height() const{return h;}
+  auto operator<=>(const Rect&)const=default;
+};
+}
+struct Profile{};
+namespace content { struct WebContents; }
+struct WeakPage {
+  content::WebContents* value=nullptr;
+  WeakPage()=default; WeakPage(std::nullptr_t){}
+  WeakPage(content::WebContents* page):value(page){}
+  content::WebContents* get()const{return value;}
+  void reset(){value=nullptr;}
+};
+namespace content {
+struct WebContents {
+  struct ScopedIgnoreInputEvents {
+    int* count=nullptr;
+    explicit ScopedIgnoreInputEvents(int* value):count(value){++*count;}
+    ScopedIgnoreInputEvents(ScopedIgnoreInputEvents&& other)noexcept:count(std::exchange(other.count,nullptr)){}
+    ScopedIgnoreInputEvents& operator=(ScopedIgnoreInputEvents&&)=delete;
+    ~ScopedIgnoreInputEvents(){if(count)--*count;}
+  };
+  Profile* context; bool destroyed=false; int input=0;
+  ScopedIgnoreInputEvents IgnoreInputEvents(std::nullopt_t){return ScopedIgnoreInputEvents(&input);}
+  Profile* GetBrowserContext()const{return context;}
+  bool IsBeingDestroyed()const{return destroyed;}
+  WeakPage GetWeakPtr(){return {this};}
+};
+}
+namespace views {
+inline std::unique_ptr<int> CreateRoundedRectBorder(int,int,int){return std::make_unique<int>(0);}
+struct View {
+  bool visible=false; int changes=0;
+  gfx::Rect bounds;
+  void SetVisible(bool value){visible=value;}
+  bool GetVisible()const{return visible;}
+  void SetBorder(std::unique_ptr<int>){ }
+  void SetText(const char16_t*){ }
+  void SetBoundsRect(gfx::Rect value){bounds=value;}
+  gfx::Rect GetLocalBounds()const{return {bounds.w,bounds.h};}
+};
+struct WebView : View {
+  struct ScopedAxDisconnectLock {
+    int* count; explicit ScopedAxDisconnectLock(int* value):count(value){++*count;}
+    ~ScopedAxDisconnectLock(){--*count;}
+  };
+  int ax_count=0; bool refuse_ax=false;
+  std::unique_ptr<ScopedAxDisconnectLock> DisconnectWebContentsAccessibility(){
+    return refuse_ax?nullptr:std::make_unique<ScopedAxDisconnectLock>(&ax_count);
+  }
+  content::WebContents* page=nullptr;
+  content::WebContents* web_contents()const{return page;}
+  void SetWebContents(content::WebContents* value){if(page!=value)++changes;page=value;}
+};
+}
+"""
+    harness += frames
+    harness += r"""
+namespace aven {
+struct Board {
+  struct ProfileRef { Profile* value; Profile& operator*()const{return *value;} } profile_;
+  struct Slot {
+    views::View* frame; views::WebView* web; views::View* selection;
+    std::unique_ptr<views::WebView::ScopedAxDisconnectLock> ax;
+    std::optional<content::WebContents::ScopedIgnoreInputEvents> input;
+  };
+  std::array<views::View,4> frame_storage;
+  std::array<views::WebView,4> web_storage;
+  std::array<views::View,4> selection_storage;
+  std::array<Slot,4> slots_;
+  views::View placeholder_storage;
+  views::View* placeholder_=&placeholder_storage;
+  std::vector<size_t> order_;
+  std::optional<SplitLayout> layout_;
+  WeakPage selected_;
+  bool has_selection_=false,blocked_=false,adding_=false;
+  gfx::Rect bounds_;
+  struct Lifetime { bool GetWeakPtr()const{return true;} } weak_;
+  std::array<gfx::Rect,kSplitLimit> target;
+  int arrangements=0;
+  Board(Profile& profile):profile_{&profile}{
+    for(size_t i=0;i<4;++i){slots_[i].frame=&frame_storage[i];slots_[i].web=&web_storage[i];slots_[i].selection=&selection_storage[i];}
+  }
+  void Arrange(bool){++arrangements;}
+  void Animate(const std::array<gfx::Rect,kSplitLimit>& frames,bool){target=frames;}
+  gfx::Rect GetLocalBounds()const{return {900,600};}
+"""
+    harness += methods + "\n};\n}\n"
+    harness += r"""
+int main(){
+  using namespace aven;
+  Profile profile,other;
+  content::WebContents a{&profile},b{&profile},c{&profile},d{&profile},foreign{&other};
+  Board board(profile);
+  std::array<content::WebContents*,2> pair{&a,&b};
+  assert(board.Present(pair,SplitLayout::kSideBySide,&a,true));
+  auto* first=board.selected_view();
+  assert(first==board.slots_[0].web);
+  const auto layout=SplitFrames(board.GetLocalBounds(),SplitLayout::kSideBySide);
+  std::array<gfx::Rect,kSplitLimit> frames{};std::copy(layout.begin(),layout.end(),frames.begin());
+  board.Apply(frames);
+  assert(board.slots_[0].selection->GetVisible()&&!board.slots_[1].selection->GetVisible());
+  const auto original_bounds=first->bounds;
+  assert(original_bounds==board.slots_[0].frame->GetLocalBounds());
+  assert(board.Present(pair,SplitLayout::kSideBySide,&b,false));board.Apply(frames);
+  assert(first->bounds==original_bounds&&!board.slots_[0].selection->GetVisible()&&board.slots_[1].selection->GetVisible());
+  assert(board.slots_[1].web->bounds==board.slots_[1].frame->GetLocalBounds());
+  const auto changes=first->changes;
+  std::array<content::WebContents*,2> reversed{&b,&a};
+  assert(board.Present(reversed,SplitLayout::kStacked,&a,true));
+  assert(board.selected_view()==first && first->changes==changes);
+  assert(board.slots_[1].web->web_contents()==&b && board.order_[0]==1);
+  std::array<content::WebContents*,2> duplicate{&a,&a};
+  assert(!board.Present(duplicate,SplitLayout::kSideBySide,&a,true));
+  std::array<content::WebContents*,2> wrong{&a,&foreign};
+  assert(!board.Present(wrong,SplitLayout::kSideBySide,&a,true));
+  assert(board.selected_view()==first && first->changes==changes);
+  std::array<content::WebContents*,3> incoming{&b,&c,&a};
+  assert(board.Preview(incoming,SplitLayout::kColumns,&c));
+  assert(board.placeholder_->GetVisible());
+  assert(board.slots_[0].web->web_contents()==&a && board.slots_[1].web->web_contents()==&b);
+  assert(board.slots_[2].web->web_contents()==nullptr);
+  assert(board.selected_view()==first && first->changes==changes);
+  assert(board.PreviewAdd() && board.placeholder_->GetVisible());
+  assert(board.slots_[2].web->web_contents()==nullptr && first->changes==changes);
+  assert(board.Preview(pair,SplitLayout::kSideBySide,&a));
+  assert(!board.placeholder_->GetVisible());
+  board.selected_.reset();
+  assert(board.selected_view()==nullptr); // Never borrow a sibling's source.
+  assert(board.Present(pair,SplitLayout::kSideBySide,&b,false));
+  std::array<content::WebContents*,4> four{&a,&b,&c,&d};
+  assert(board.Present(four,SplitLayout::kGrid,&b,false));
+  {
+    auto input=board.HoldInput();auto ax=board.HoldAccessibility();
+    assert(input.size()==4&&ax.size()==4);
+    for(size_t i=0;i<4;++i)assert(four[i]->input==1&&board.slots_[i].web->ax_count==1);
+    board.Block(true);
+    for(size_t i=0;i<4;++i)assert(four[i]->input==2&&board.slots_[i].web->ax_count==2);
+    board.Block(false);
+    for(size_t i=0;i<4;++i)assert(four[i]->input==1&&board.slots_[i].web->ax_count==1);
+  }
+  for(size_t i=0;i<4;++i)assert(four[i]->input==0&&board.slots_[i].web->ax_count==0);
+  board.slots_[2].web->refuse_ax=true;
+  assert(board.HoldAccessibility().empty());
+  for(size_t i=0;i<4;++i)assert(board.slots_[i].web->ax_count==0);
+  board.slots_[2].web->refuse_ax=false;c.destroyed=true;
+  assert(board.HoldInput().empty());
+  for(auto* page:four)assert(page->input==0);
+  c.destroyed=false;
+  board.Block(true);
+  board.Detach(&a);
+  assert(board.slots_[0].web->web_contents()==nullptr && !board.slots_[0].ax && !board.slots_[0].input);
+  assert(board.selected_view()==board.slots_[1].web && board.slots_[1].web->web_contents()==&b);
+  assert(a.input==0&&board.slots_[0].web->ax_count==0&&b.input==1&&c.input==1&&d.input==1);
+  board.Block(false);
+  for(size_t i=0;i<4;++i)assert(four[i]->input==0&&board.slots_[i].web->ax_count==0);
+  const std::vector<content::WebContents*> empty;
+  assert(board.Present(empty,std::nullopt,nullptr,false));
+  assert(board.HoldInput().empty()&&board.HoldAccessibility().empty());
+  board.Block(true);board.Block(false);
+  for(size_t i=0;i<4;++i)assert(four[i]->input==0&&board.slots_[i].web->ax_count==0);
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="aven-private-board-test-") as directory:
+        directory = Path(directory)
+        cpp = directory / "board.cpp"
+        binary = directory / "board"
+        cpp.write_text(harness)
+        subprocess.run(
+            [
+                "clang++",
+                "-std=c++20",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-fsanitize=address,undefined",
+                str(cpp),
+                "-o",
+                str(binary),
+            ],
+            check=True,
+        )
+        subprocess.run([str(binary)], check=True)
+    print("private_split_board=stable_views_preview_selected_affinity_zero_and_four_pane_scoped_holds_passed")
+
+
+if __name__ == "__main__":
+    main()

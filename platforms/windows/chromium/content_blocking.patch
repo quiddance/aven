@@ -1,0 +1,32 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1736,6 +1736,7 @@
+       "//ui/views/controls/webview",
+     ]
+     if (is_win) {
++      sources += [ "//aven_desktop/content_blocking.cc", "//aven_desktop/content_blocking.h" ]
+       deps += [
+         "//aven_desktop:windows_site_style_mojom",
+         "//components/leveldb_proto",
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -6,6 +6,9 @@
+ 
+ #if defined(AVEN_DESKTOP)
+ #include "aven_desktop/desktop.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/content_blocking.h"
++#endif
+ #endif
+ 
+ #include <algorithm>
+@@ -6953,6 +6956,9 @@
+     network::mojom::URLLoaderFactoryOverridePtr* factory_override,
+     scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
+     bool is_for_network_service) {
++#if defined(AVEN_DESKTOP) && BUILDFLAG(IS_WIN)
++  aven::ProxyContentBlockingFactory(frame, factory_builder);
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   auto* web_request_api =
+       extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(

@@ -1,0 +1,26 @@
+module aven.mojom;
+
+import "mojo/public/mojom/base/file.mojom";
+import "services/network/public/mojom/ip_address.mojom";
+
+enum NetworkMode { kBlocked, kDirect, kTunnel };
+enum FlowOperation { kTCP, kUDP };
+
+// Closing this capability revokes its data stream in the browser.
+interface NetworkFlow {};
+
+// Owner and lease are browser-minted capabilities, never renderer input.
+struct NetworkRoute {
+  int64 owner;
+  int64 lease;
+  NetworkMode mode;
+  array<network.mojom.IPAddress> addresses;
+};
+
+// One receiver belongs to one canonical browser-profile NetworkContext.
+interface NetworkBroker {
+  OpenFlow(int64 lease, FlowOperation operation, string endpoint)
+      => (mojo_base.mojom.File? stream, pending_remote<NetworkFlow>? lifetime);
+  Resolve(int64 lease, string host)
+      => (int32 result, array<network.mojom.IPAddress> addresses);
+};

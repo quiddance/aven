@@ -1,0 +1,224 @@
+#ifndef AVEN_WINDOWS_WINUI_BROWSER_BACKGROUND_H_
+#define AVEN_WINDOWS_WINUI_BROWSER_BACKGROUND_H_
+
+#include <algorithm>
+#include <array>
+#include <optional>
+#include <string_view>
+
+#include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
+
+#include "../chromium/ui_bridge.h"
+#include "SidebarStyle.h"
+
+namespace aven::winui {
+
+inline std::optional<Windows::UI::Color> ParseSpaceTint(
+    std::wstring_view tint) {
+  const auto color = appearance::ParseSpaceTint(tint);
+  return color ? std::optional(Color(*color)) : std::nullopt;
+}
+
+inline Windows::UI::Color SpaceHue(double hue,
+                                   double saturation,
+                                   double value) {
+  const auto component = [=](double offset) {
+    const double sector = std::fmod(hue * 6 + offset, 6);
+    return Byte(
+        value *
+        (1 - saturation * std::clamp(std::min(sector, 4 - sector), 0.0, 1.0)));
+  };
+  return {255, component(5), component(3), component(1)};
+}
+
+class BrowserBackground {
+ public:
+  void Attach(const Grid& root) {
+    // Painting must not make the empty page area an Island input target.
+    base_.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        base_, Automation::Peers::AccessibilityView::Raw);
+    root.Background(nullptr);
+    root.Children().Append(base_);
+    bottom_.IsHitTestVisible(false);
+    bottom_.Visibility(Visibility::Collapsed);
+    Automation::AutomationProperties::SetAccessibilityView(
+        bottom_, Automation::Peers::AccessibilityView::Raw);
+    root.Children().Append(bottom_);
+  }
+
+  Grid Detach(const Grid& root) {
+    detached_ = Grid();
+    detached_.RequestedTheme(root.RequestedTheme());
+    detached_.IsHitTestVisible(false);
+    for (const auto& element : {base_, bottom_}) {
+      uint32_t index = 0;
+      if (!root.Children().IndexOf(element, index))
+        throw_hresult(E_UNEXPECTED);
+      root.Children().RemoveAt(index);
+      detached_.Children().Append(element);
+    }
+    return detached_;
+  }
+
+  template <class Host>
+  void Install(const Host& window) {
+    using Microsoft::UI::Composition::SystemBackdrops::DesktopAcrylicController;
+    try {
+      if (DesktopAcrylicController::IsSupported()) {
+        window.SystemBackdrop(DesktopAcrylicBackdrop());
+        acrylic_ = true;
+      }
+    } catch (const hresult_error&) {
+      // Composition is optional. The browser surface can remain opaque.
+    }
+  }
+
+  bool SetSpaceStyle(const SpaceStyleDisplay& style) {
+    const auto tint = ParseSpaceTint(style.tint);
+    const auto gradient_count = std::clamp(style.gradient_count, 0, 3);
+    if (style_appearance_ == style.appearance &&
+        space_opacity_ == style.effective_opacity && tint_ == tint &&
+        gradient_count_ == gradient_count && hues_[0] == style.hue &&
+        hues_[1] == style.second_hue && hues_[2] == style.third_hue &&
+        saturation_ == style.saturation)
+      return false;
+    style_appearance_ = style.appearance;
+    space_opacity_ = style.effective_opacity;
+    tint_ = tint;
+    gradient_count_ = gradient_count;
+    hues_[0] = style.hue;
+    hues_[1] = style.second_hue;
+    hues_[2] = style.third_hue;
+    saturation_ = style.saturation;
+    return true;
+  }
+
+  Windows::UI::Color caption_foreground() const { return caption_foreground_; }
+
+  void Apply(const Grid& root, const Grid& sidebar, bool native) {
+    using namespace Windows::UI::ViewManagement;
+    const UISettings settings;
+    const bool high_contrast = AccessibilitySettings().HighContrast();
+    const auto requested =
+        high_contrast                                  ? ElementTheme::Default
+        : style_appearance_ == SpaceAppearance::kDark  ? ElementTheme::Dark
+        : style_appearance_ == SpaceAppearance::kLight ? ElementTheme::Light
+                                                       : ElementTheme::Default;
+    if (root.RequestedTheme() != requested)
+      root.RequestedTheme(requested);
+    if (detached_ && detached_.RequestedTheme() != requested)
+      detached_.RequestedTheme(requested);
+    const bool dark = root.ActualTheme() == ElementTheme::Dark;
+    const auto system = settings.GetColorValue(UIColorType::Background);
+    const Windows::UI::Color primary =
+        high_contrast ? settings.GetColorValue(UIColorType::Foreground)
+        : dark        ? Windows::UI::Color{255, 245, 247, 250}
+                      : Windows::UI::Color{255, 26, 32, 43};
+    caption_foreground_ = primary;
+    surface_ = high_contrast ? system
+               : dark        ? Color(appearance::kDarkBackground)
+                             : Windows::UI::Color{255, 255, 255, 255};
+    const auto surface = surface_;
+    const double opacity = native && acrylic_ && !high_contrast &&
+                                   settings.AdvancedEffectsEnabled()
+                               ? space_opacity_
+                               : 1.0;
+    const auto alphas = appearance::SpaceBackdropAlphas(opacity);
+    LinearGradientBrush bottom_fade{nullptr};
+    if (!high_contrast && gradient_count_ > 1) {
+      const auto colors = appearance::SpaceGradientColors(
+          hues_, saturation_, dark, gradient_count_ == 3);
+      base_.Background(TwoColorGradient(
+          {0, static_cast<float>(appearance::kSpaceGradientStartY)},
+          {1, static_cast<float>(appearance::kSpaceGradientEndY)},
+          Overlay(surface, opacity, Color(colors.pair[0]), alphas.gradient),
+          Overlay(surface, opacity, Color(colors.pair[1]), alphas.gradient)));
+      if (colors.bottom) {
+        auto color = Color(*colors.bottom);
+        color.A = Byte(alphas.gradient);
+        auto clear = color;
+        clear.A = 0;
+        bottom_fade = TwoColorGradient(
+            {0.5f, 1},
+            {0.5f,
+             static_cast<float>(appearance::kSpaceGradientBottomFadeEndY)},
+            color, clear);
+      }
+    } else if (!high_contrast && tint_) {
+      base_.Background(SolidColorBrush(
+          Overlay(surface, opacity, *tint_, alphas.solid_tint)));
+    } else {
+      base_.Background(Brush(surface, opacity));
+    }
+    bottom_.Background(bottom_fade);
+    bottom_.Visibility(bottom_fade ? Visibility::Visible
+                                   : Visibility::Collapsed);
+    sidebar.Background(style_.clear());
+    const auto tint =
+        tint_ ? std::optional(appearance::RGB{
+                    tint_->R / 255.0, tint_->G / 255.0, tint_->B / 255.0})
+              : std::nullopt;
+    const auto accent = appearance::SpaceAccent(
+        dark, gradient_count_ > 1 ? std::optional(hues_[0]) : std::nullopt,
+        saturation_, tint);
+    style_.Apply(primary, high_contrast, Color(accent));
+    command_surface_ = high_contrast ? system
+                       : dark        ? Windows::UI::Color{255, 35, 39, 46}
+                                     : Windows::UI::Color{255, 248, 249, 252};
+  }
+
+  const SidebarStyle& style() const { return style_; }
+  Windows::UI::Color command_surface() const { return command_surface_; }
+  Windows::UI::Color surface() const { return surface_; }
+
+ private:
+  static LinearGradientBrush TwoColorGradient(Windows::Foundation::Point start,
+                                              Windows::Foundation::Point end,
+                                              Windows::UI::Color first,
+                                              Windows::UI::Color last) {
+    LinearGradientBrush gradient;
+    gradient.StartPoint(start);
+    gradient.EndPoint(end);
+    GradientStop start_stop;
+    start_stop.Offset(0);
+    start_stop.Color(first);
+    gradient.GradientStops().Append(start_stop);
+    GradientStop end_stop;
+    end_stop.Offset(1);
+    end_stop.Color(last);
+    gradient.GradientStops().Append(end_stop);
+    return gradient;
+  }
+
+  static Windows::UI::Color Overlay(Windows::UI::Color background,
+                                    double base_opacity,
+                                    Windows::UI::Color foreground,
+                                    double alpha) {
+    const double base_alpha = base_opacity * (1 - alpha);
+    const auto component = [=](uint8_t a, uint8_t b) {
+      return static_cast<uint8_t>(
+          std::lround((a * base_alpha + b * alpha) / (base_alpha + alpha)));
+    };
+    return {Byte(base_alpha + alpha), component(background.R, foreground.R),
+            component(background.G, foreground.G),
+            component(background.B, foreground.B)};
+  }
+
+  Grid detached_{nullptr};
+  Border base_, bottom_;
+  SidebarStyle style_;
+  Windows::UI::Color command_surface_{}, surface_{};
+  Windows::UI::Color caption_foreground_{};
+  SpaceAppearance style_appearance_ = SpaceAppearance::kAutomatic;
+  std::optional<Windows::UI::Color> tint_;
+  double space_opacity_ = appearance::kDefaultBackgroundOpacity;
+  std::array<double, 3> hues_{};
+  int gradient_count_ = 0;
+  double saturation_ = 0.0;
+  bool acrylic_ = false;
+};
+
+}  // namespace aven::winui
+
+#endif

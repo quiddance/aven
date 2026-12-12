@@ -1,0 +1,20 @@
+diff --git a/chrome/common/chrome_paths_linux.cc b/chrome/common/chrome_paths_linux.cc
+--- a/chrome/common/chrome_paths_linux.cc
++++ b/chrome/common/chrome_paths_linux.cc
+@@ -9,4 +9,5 @@
+ #include "base/base_paths.h"
++#include "base/command_line.h"
+ #include "base/environment.h"
+ #include "base/files/file_path.h"
+ #include "base/nix/xdg_util.h"
+@@ -117,6 +118,10 @@
+   // Default value in cases where any of the following fails.
+   *result = profile_dir;
+ 
++  // Aven's exclusive Space profiles keep every partition cache in its vault.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("aven-desktop"))
++    return;
++
+   std::unique_ptr<base::Environment> env(base::Environment::Create());
+ 
+   base::FilePath cache_dir;
