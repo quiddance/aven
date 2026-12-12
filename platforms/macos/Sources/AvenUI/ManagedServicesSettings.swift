@@ -9,19 +9,31 @@ struct ManagedServicesSettings: View {
     @State private var savingName = false
     @State private var devicesExpanded = false
     @State private var editingName = false
+    @State private var editingRights: ManagedDevice?
+    @State private var checkingKit = false
     @State private var warning: Warning?
     @State private var message: String?
     private enum Warning: String, Identifiable {
         case start = "Save a recovery kit and connect?"
-        case recover = "Revoke all previous devices?"
+        case preview = "Check a recovery kit?"
+        case check = "Verify your backup?"
+        case resume = "Resume recovery?"
+        case takeover = "Disconnect all previous devices?"
+        case close = "Permanently close this identity?"
         case rotate = "Replace your recovery kit?"
         var id: String { rawValue }
         var detail: String {
             switch self {
             case .start:
                 "Aven will create a private identity for subscriptions. Sync stays off. Keep the kit offline. Anyone with it can restore your identity. If you lose every device and the kit, support cannot restore access."
-            case .recover:
-                "Restoring from a kit disconnects your other devices. Their downloaded data remains. Replace the kit after recovery."
+            case .preview, .check:
+                "Aven will check the selected kit against your provider’s records. The kit stays on this Mac. Checking it won’t disconnect any devices."
+            case .resume:
+                "Choose the current kit to finish the recovery you already approved. This disconnects previous devices."
+            case .takeover:
+                "Only this Mac will retain access. Downloaded data stays on other devices. Replace your kit after recovery."
+            case .close:
+                "All devices will lose access, including this Mac. Recovery kits will stop working. Closing your identity does not cancel your subscription or erase local data."
             case .rotate:
                 "Save the replacement separately. Keep both files until you verify the new generation. The previous kit then stops working."
             }
@@ -33,7 +45,9 @@ struct ManagedServicesSettings: View {
             SettingsGroup("Your Aven") {
                 if let task {
                     HStack {
-                        if savingName {
+                        if checkingKit {
+                            Text("Checking the recovery kit…")
+                        } else if savingName {
                             Text("Saving device name on this Mac…")
                         } else {
                             Text(inspecting ? "Checking this Mac…" : "Contacting your provider…")
@@ -42,7 +56,11 @@ struct ManagedServicesSettings: View {
                             task.cancel()
                             self.task = nil
                             message =
-                                inspecting ? "Local check canceled." : "Refresh to check whether the change completed."
+                                inspecting
+                                ? "Local check canceled."
+                                : checkingKit
+                                    ? "Kit check canceled. No devices were changed."
+                                    : "Refresh to check whether the change completed."
                         }
                     }
                 } else if let snapshot {
@@ -52,7 +70,13 @@ struct ManagedServicesSettings: View {
                             if snapshot.canSetUp {
                                 Button("Set up subscriptions…") { warning = .start }
                             }
-                            Button("Recover identity…") { warning = .recover }
+                            if managedProvider.supportsRecoveryReview {
+                                if case .pendingRecovery = snapshot {
+                                    Button("Resume recovery…") { warning = .resume }
+                                } else {
+                                    Button("Recover identity…") { warning = .preview }
+                                }
+                            }
                         }
                     }
                     if snapshot.canRefresh {
@@ -72,14 +96,27 @@ struct ManagedServicesSettings: View {
                 snapshot = nil
                 warning = nil
                 editingName = false
+                editingRights = nil
                 devicesExpanded = false
                 message = nil
             }
             .alert(item: $warning) { action in
-                Alert(
+                let button: Alert.Button
+                switch action {
+                case .takeover:
+                    button = .destructive(Text("Recover identity")) {
+                        if case .recoveryReview(let review) = snapshot { run(.confirmRecovery(review)) }
+                    }
+                case .close:
+                    button = .destructive(Text("Close identity")) {
+                        if case .connected(let membership) = snapshot { run(.manage(membership, .close)) }
+                    }
+                default:
+                    button = .default(Text("Choose file…")) { choose(action) }
+                }
+                return Alert(
                     title: Text(action.rawValue), message: Text(action.detail),
-                    primaryButton: .default(Text("Choose file…")) { choose(action) },
-                    secondaryButton: .cancel())
+                    primaryButton: button, secondaryButton: .cancel())
             }
         }
     }
@@ -98,6 +135,15 @@ struct ManagedServicesSettings: View {
             Text("Another change took precedence. Use the current kit to recover this identity.")
         case .closed:
             Text("This identity is closed. Closing an identity does not cancel billing.")
+        case .checkedKit(let generation, let revision):
+            Text("Kit \(generation) verified at membership revision \(revision). No devices were changed.")
+        case .recoveryReview(let review):
+            Text("Verified kit \(review.generation) · Membership revision \(review.revision)")
+            Text("Recovery will replace all connected devices (\(review.deviceCount)) with this Mac.")
+            HStack {
+                Button("Cancel") { run(.inspect) }
+                Button("Recover identity…", role: .destructive) { warning = .takeover }
+            }
         case .connected(let membership):
             Text("Recovery kit \(membership.generation) · Membership revision \(membership.revision)")
             DisclosureGroup("Connected devices (\(membership.devices.count))", isExpanded: $devicesExpanded) {
@@ -115,6 +161,17 @@ struct ManagedServicesSettings: View {
                     if device == membership.current, managedProvider.supportsDeviceRenaming {
                         Button("Rename device…") { editingName = true }
                     }
+                    if membership.canManageIdentity {
+                        Button("Edit permissions…") { editingRights = device }
+                            .accessibilityLabel(
+                                "Edit permissions for \(device == membership.current ? "this Mac" : device.id)")
+                    }
+                }
+            }
+            .sheet(item: $editingRights) { device in
+                ManagedPermissionsEditor(membership: membership, device: device) { change in
+                    editingRights = nil
+                    run(.manage(membership, change))
                 }
             }
             .sheet(isPresented: $editingName) {
@@ -139,8 +196,14 @@ struct ManagedServicesSettings: View {
                     Button("Manage subscription…") { run(.portal) }
                 }
             }
+            if managedProvider.supportsRecoveryReview {
+                Button("Check recovery kit…") { warning = .check }
+            }
             if membership.current.canAdminister {
                 Button("Replace recovery kit…") { warning = .rotate }
+            }
+            if membership.permits(.close) {
+                Button("Close identity…", role: .destructive) { warning = .close }
             }
         }
     }
@@ -152,13 +215,17 @@ struct ManagedServicesSettings: View {
     }
 
     @MainActor private func choose(_ action: Warning) {
-        let panel: NSSavePanel = action == .recover ? NSOpenPanel() : NSSavePanel()
-        if action != .recover { panel.nameFieldStringValue = "Aven recovery kit.tessera" }
-        guard panel.runModal() == .OK, let file = panel.url else { return }
-        switch action {
-        case .start: run(.activateAndSave(file))
-        case .recover: run(.recoverAndRevokeOthers(file))
-        case .rotate: run(.replaceKit(file))
+        let save = action == .start || action == .rotate
+        let panel: NSSavePanel = save ? NSSavePanel() : NSOpenPanel()
+        if save { panel.nameFieldStringValue = "Aven recovery kit.tessera" }
+        guard panel.runModal() == .OK, let file = panel.url, let snapshot else { return }
+        switch (action, snapshot) {
+        case (.start, .empty): run(.activateAndSave(file))
+        case (.preview, .empty), (.preview, .recoveryRequired): run(.previewRecovery(file))
+        case (.resume, .pendingRecovery): run(.resumeRecovery(file))
+        case (.check, .connected): run(.checkKit(file))
+        case (.rotate, .connected(let membership)) where membership.current.canAdminister: run(.replaceKit(file))
+        default: break
         }
     }
 
@@ -168,6 +235,10 @@ struct ManagedServicesSettings: View {
         message = nil
         if case .inspect = operation { inspecting = true } else { inspecting = false }
         if case .renameCurrentDevice = operation { savingName = true } else { savingName = false }
+        switch operation {
+        case .checkKit, .previewRecovery: checkingKit = true
+        default: checkingKit = false
+        }
         task = Task { @MainActor in
             defer { if !Task.isCancelled { task = nil } }
             do {
@@ -184,8 +255,12 @@ struct ManagedServicesSettings: View {
                     if case .renameCurrentDevice(_, let name) = operation {
                         message = name.isEmpty ? "Local device name cleared." : "Device name saved on this Mac."
                     }
-                    if case .recoverAndRevokeOthers = operation, case .connected = update {
-                        message = "Identity recovered. Replace your recovery kit and store the new file offline."
+                    switch operation {
+                    case .confirmRecovery, .resumeRecovery:
+                        message = "Identity recovered. Refresh, then replace your kit and store the new file offline."
+                    case .manage(_, .permissions), .manage(_, .remove):
+                        message = "Device access updated. Refresh to verify the latest permissions."
+                    default: break
                     }
                 }
             } catch {
@@ -198,11 +273,15 @@ struct ManagedServicesSettings: View {
                     message = "Couldn’t confirm the device name. Refresh to check the latest name before editing again."
                     return
                 }
+                if checkingKit {
+                    message = "Couldn’t verify this kit. Check the file and your connection. No devices were changed."
+                    return
+                }
                 switch error {
                 case ManagedError.storage:
                     message = "Check Keychain access and choose a new file for exports."
                 case ManagedError.conflict:
-                    message = "An identity or pending change already exists. Refresh before retrying."
+                    message = "Identity data changed or a request is pending. Refresh and review the latest status."
                 case ManagedError.refused:
                     message = "Access couldn’t be verified. Keep your recovery kit and refresh to check this device."
                 default:
@@ -246,6 +325,59 @@ private struct ManagedDeviceNameEditor: View {
         .onAppear {
             draft = original
             focused = true
+        }
+    }
+}
+
+private struct ManagedPermissionsEditor: View {
+    let membership: ManagedMembership
+    let device: ManagedDevice
+    let save: (ManagedChange) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var rights: Int
+    @State private var removing = false
+
+    init(membership: ManagedMembership, device: ManagedDevice, save: @escaping (ManagedChange) -> Void) {
+        self.membership = membership
+        self.device = device
+        self.save = save
+        _rights = State(initialValue: device.rights)
+    }
+
+    private func permission(_ bit: Int) -> Binding<Bool> {
+        Binding(
+            get: { rights & bit != 0 },
+            set: { enabled in rights = enabled ? rights | bit : rights & ~bit })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(device == membership.current ? "Permissions for this Mac" : "Device permissions")
+                .font(.headline).accessibilityAddTraits(.isHeader)
+            Text(device.id).font(.caption.monospaced()).textSelection(.enabled)
+            Toggle("Administration", isOn: permission(1))
+            Toggle("Billing", isOn: permission(2))
+            Toggle("Services", isOn: permission(4))
+            if rights & 1 == 0 && !membership.devices.contains(where: { $0 != device && $0.canAdminister }) {
+                Text("At least one device must keep administration access.").foregroundStyle(.secondary)
+            }
+            HStack {
+                if membership.permits(.remove(device)) {
+                    Button("Remove device…", role: .destructive) { removing = true }
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save permissions") { save(.permissions(device, rights: rights)) }
+                    .disabled(!membership.permits(.permissions(device, rights: rights)))
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+        .alert("Remove this device?", isPresented: $removing) {
+            Button("Remove device", role: .destructive) { save(.remove(device)) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The device will lose access to this identity. Downloaded data will remain on it.")
         }
     }
 }

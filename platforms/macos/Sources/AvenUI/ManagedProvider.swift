@@ -9,9 +9,14 @@ import AvenCore
         }
 
         var supportsDeviceRenaming: Bool { true }
+        var supportsRecoveryReview: Bool { true }
 
         private struct Response: Decodable {
             let state: String
+            let identity: String?
+            let head: String?
+            let deviceCount: Int?
+            let canRecover: Bool?
             let device: String?
             let currentDeviceName: String?
             let devices: [ManagedDevice]?
@@ -23,9 +28,44 @@ import AvenCore
             let active: Bool?
         }
 
+        private static func identifier(_ text: String?) throws -> String {
+            guard let text, text.utf8.count == 43,
+                !text.contains("+"), !text.contains("/"),
+                let bytes = Data(
+                    base64Encoded: text.replacingOccurrences(of: "-", with: "+")
+                        .replacingOccurrences(of: "_", with: "/") + "="),
+                bytes.count == 32, bytes.contains(where: { $0 != 0 }),
+                bytes.base64EncodedString().dropLast().replacingOccurrences(of: "+", with: "-")
+                    .replacingOccurrences(of: "/", with: "_") == text
+            else { throw ManagedError.invalid }
+            return text
+        }
+
         static func decode(_ data: Data, for operation: ManagedOperation) throws -> ManagedSnapshot {
             let response = try JSONDecoder().decode(Response.self, from: data)
             switch (operation, response.state) {
+            case (.checkKit(let file), "recoveryPreview"), (.previewRecovery(let file), "recoveryPreview"):
+                guard let count = response.deviceCount, let eligible = response.canRecover,
+                    let revision = response.revision, let generation = response.generation
+                else { throw ManagedError.invalid }
+                let review = try ManagedRecoveryReview(
+                    file: file, head: identifier(response.head), generation: generation,
+                    revision: revision, deviceCount: count)
+                if case .checkKit = operation {
+                    return .checkedKit(generation: generation, revision: revision)
+                }
+                guard eligible else { throw ManagedError.conflict }
+                return .recoveryReview(review)
+            case (.confirmRecovery, "recovered"), (.resumeRecovery, "recovered"):
+                guard let revision = response.revision, let generation = response.generation,
+                    generation > 0, revision > generation
+                else { throw ManagedError.invalid }
+                return .saved
+            case (.manage(_, .close), "closed"): return .closed
+            case (.manage(_, .permissions), "permissionsChanged"), (.manage(_, .remove), "revoked"):
+                return .saved
+            case (.manage, _), (.previewRecovery, _), (.checkKit, _), (.confirmRecovery, _), (.resumeRecovery, _):
+                throw ManagedError.invalid
             case (.renameCurrentDevice(let membership, let name), "renamed"):
                 return .connected(try membership.renamingCurrentDevice(to: name))
             case (.renameCurrentDevice, _): throw ManagedError.invalid
@@ -51,11 +91,14 @@ import AvenCore
                 let devices = response.devices, let revision = response.revision,
                 let generation = response.generation
             else { throw ManagedError.invalid }
+            let checkpoint = try ManagedCheckpoint(
+                identity: identifier(response.identity), head: identifier(response.head))
             return .connected(
                 try ManagedMembership(
                     current: ManagedDevice(id: id, rights: rights), devices: devices, revision: revision,
                     generation: generation, service: response.capability, active: response.active,
-                    hostedPage: response.url, currentDeviceName: response.currentDeviceName ?? ""))
+                    hostedPage: response.url, currentDeviceName: response.currentDeviceName ?? "",
+                    checkpoint: checkpoint))
         }
 
         func perform(_ operation: ManagedOperation) async throws -> ManagedSnapshot {
@@ -65,8 +108,42 @@ import AvenCore
             return try await perform(operation, in: root)
         }
 
+        private func startManagement(
+            _ change: ManagedChange, membership: ManagedMembership, database: URL
+        ) throws -> OpaquePointer? {
+            guard membership.permits(change), let checkpoint = membership.checkpoint else {
+                throw ManagedError.refused
+            }
+            let identity = try Self.identifier(checkpoint.identity)
+            let head = try Self.identifier(checkpoint.head)
+            switch change {
+            case .close:
+                return tessera_manage_v1(TESSERA_CLOSE_IDENTITY.rawValue, database.path, identity, head, "", 0)
+            case .remove(let device):
+                return tessera_manage_v1(
+                    TESSERA_REVOKE_DEVICE.rawValue, database.path, identity, head, try Self.identifier(device.id), 0)
+            case .permissions(let device, let rights):
+                return tessera_manage_v1(
+                    TESSERA_SET_PERMISSIONS.rawValue, database.path, identity, head, try Self.identifier(device.id),
+                    UInt32(rights))
+            }
+        }
+
         private func start(_ operation: ManagedOperation, in root: URL) throws -> OpaquePointer? {
+            func path(_ url: URL) throws -> String {
+                guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost",
+                    url.path.hasPrefix("/"), !url.path.utf8.contains(0), url.path.utf8.count <= 4096
+                else { throw ManagedError.invalid }
+                return url.path
+            }
+            func prepareDirectory() throws {
+                do {
+                    try FileManager.default.createDirectory(
+                        at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                } catch { throw ManagedError.storage }
+            }
             let database = root.appendingPathComponent("identity.sqlite")
+            _ = try path(database)
             let request: (UInt32, String)
             switch operation {
             case .renameCurrentDevice(let membership, let name):
@@ -77,16 +154,24 @@ import AvenCore
                     database.path, membership.current.id, UInt64(membership.revision), membership.currentDeviceName,
                     name)
             case .inspect: request = (0, "")
-            case .activateAndSave(let file): request = (1, file.path)
-            case .recoverAndRevokeOthers(let file): request = (2, file.path)
+            case .activateAndSave(let file):
+                request = (1, try path(file))
+                try prepareDirectory()
+            case .checkKit(let file), .previewRecovery(let file):
+                return tessera_preview_recovery_v1(database.path, try path(file))
+            case .confirmRecovery(let review):
+                let file = try path(review.file)
+                let head = try Self.identifier(review.head)
+                try prepareDirectory()
+                return tessera_recover_confirmed_v1(database.path, file, head)
+            case .resumeRecovery(let file):
+                return tessera_resume_recovery_v1(database.path, try path(file))
+            case .manage(let membership, let change):
+                return try startManagement(change, membership: membership, database: database)
             case .refresh: request = (3, "")
-            case .replaceKit(let file): request = (4, file.path)
+            case .replaceKit(let file): request = (4, try path(file))
             case .checkout: request = (5, "")
             case .portal: request = (6, "")
-            }
-            if request.0 == 1 || request.0 == 2 {
-                try FileManager.default.createDirectory(
-                    at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             }
             return tessera_start_v2(request.0, database.path, request.1)
         }
@@ -96,13 +181,17 @@ import AvenCore
             guard let handle = try start(operation, in: root) else {
                 throw ManagedError.unavailable
             }
-            defer { tessera_release_v1(handle) }
+            defer {
+                if Task.isCancelled { tessera_cancel_v1(handle) }
+                tessera_release_v1(handle)
+            }
             var buffer = [UInt8](repeating: 0, count: 16384)
             while true {
                 try Task.checkCancellation()
                 let result = buffer.withUnsafeMutableBufferPointer { bytes in
                     tessera_poll_v1(handle, bytes.baseAddress, bytes.count)
                 }
+                try Task.checkCancellation()
                 switch result {
                 case 0: try await Task.sleep(for: .milliseconds(50))
                 case -2: throw ManagedError.refused
@@ -110,6 +199,7 @@ import AvenCore
                 case -4: throw ManagedError.unavailable
                 case -5: throw ManagedError.unsupported
                 case -6: throw ManagedError.conflict
+                case -7: throw CancellationError()
                 case 1...16384:
                     return try Self.decode(Data(buffer.prefix(Int(result))), for: operation)
                 default: throw ManagedError.invalid

@@ -7,7 +7,8 @@ import Foundation
     #expect(provider.availability == .excluded)
     let url = URL(fileURLWithPath: "/must-not-be-created")
     for operation: ManagedOperation in [
-        .inspect, .refresh, .checkout, .portal, .activateAndSave(url), .replaceKit(url), .recoverAndRevokeOthers(url),
+        .inspect, .refresh, .checkout, .portal, .activateAndSave(url), .replaceKit(url), .previewRecovery(url),
+        .checkKit(url), .resumeRecovery(url),
     ] {
         await #expect(throws: ManagedError.unsupported) {
             try await provider.perform(operation)
@@ -95,5 +96,52 @@ import Foundation
     #expect(!provider.supportsDeviceRenaming)
     await #expect(throws: ManagedError.unsupported) {
         try await provider.perform(.renameCurrentDevice(membership, name: newName))
+    }
+}
+
+@Test func managedIdentityChangesRequireVerifiedAdministratorAndKnownTarget() async throws {
+    let me = ManagedDevice(id: "me", rights: 7)
+    let other = ManagedDevice(id: "other", rights: 4)
+    let proof = try ManagedCheckpoint(identity: "identity", head: "head")
+    let verified = try ManagedMembership(
+        current: me, devices: [me, other], revision: 2, generation: 1, checkpoint: proof)
+    #expect(verified.permits(.close))
+    #expect(verified.permits(.remove(other)))
+    #expect(!verified.permits(.remove(me)))
+    #expect(!verified.permits(.remove(ManagedDevice(id: other.id, rights: 7))))
+    #expect(!verified.permits(.permissions(me, rights: 6)))
+    #expect(!verified.permits(.permissions(other, rights: 4)))
+    #expect(!verified.permits(.permissions(other, rights: 8)))
+    #expect(verified.permits(.permissions(me, rights: 1)))
+    #expect(verified.permits(.permissions(other, rights: 7)))
+    let nonAdmin = try ManagedMembership(
+        current: other, devices: [me, other], revision: 2, generation: 1, checkpoint: proof)
+    #expect(!nonAdmin.permits(.close))
+    #expect(!nonAdmin.permits(.permissions(other, rights: 7)))
+    let missing = try ManagedMembership(current: me, devices: [me], revision: 1, generation: 1)
+    #expect(!missing.permits(.close))
+    let hosted = try ManagedMembership(
+        current: me, devices: [me], revision: 1, generation: 1,
+        hostedPage: URL(string: "https://billing.stripe.com/"), checkpoint: proof)
+    #expect(!hosted.permits(.close))
+    let standalone = StandaloneProvider()
+    #expect(!standalone.supportsRecoveryReview)
+    await #expect(throws: ManagedError.unsupported) { try await standalone.perform(.manage(verified, .close)) }
+}
+
+@Test func managedIdentityReviewKeepsItsFileAndCannotEnableSetup() async throws {
+    let file = URL(fileURLWithPath: "/synthetic.kit")
+    let review = try ManagedRecoveryReview(file: file, head: "h", generation: 2, revision: 3, deviceCount: 1)
+    #expect(review.file == file)
+    #expect(!ManagedSnapshot.recoveryReview(review).canSetUp)
+    #expect(!ManagedSnapshot.checkedKit(generation: 2, revision: 3).canRecover)
+    #expect(throws: ManagedError.invalid) {
+        try ManagedRecoveryReview(file: file, head: "h", generation: 2, revision: 1, deviceCount: 1)
+    }
+    #expect(throws: ManagedError.invalid) {
+        try ManagedRecoveryReview(file: file, head: "", generation: 1, revision: 1, deviceCount: 0)
+    }
+    await #expect(throws: ManagedError.unsupported) {
+        try await StandaloneProvider().perform(.confirmRecovery(review))
     }
 }
