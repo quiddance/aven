@@ -287,6 +287,7 @@ private struct AvenSettings: View {
                         navigation.showsSiteTransparency = true
                     }
                 }
+                ManagedServicesSettings()
                 SettingsGroup("Updates") {
                     SettingsToggle("Download updates automatically", isOn: $updates.automatic)
                 }

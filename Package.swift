@@ -57,6 +57,16 @@ if downloadsEnabled {
 
 #if os(macOS)
     let macOS = "platforms/macos"
+    var uiDependencies: [Target.Dependency] = ["AvenCore", "AvenKit", "AvenBridge"]
+    var uiLinker: [LinkerSetting] = []
+    var uiFlags: [SwiftSetting] = []
+    if let sdk = ProcessInfo.processInfo.environment["AVEN_TESSERA_PATH"] {
+        precondition(sdk.hasPrefix("/"), "Use an absolute Tessera checkout path")
+        packageDependencies.append(.package(name: "Tessera", path: sdk))
+        uiDependencies.append(.product(name: "CTessera", package: "Tessera"))
+        uiLinker.append(.unsafeFlags(["-L", "\(sdk)/target/release", "-ltessera"]))
+        uiFlags.append(.define("AVEN_TESSERA"))
+    }
     packageDependencies.append(.package(path: "../custos"))
     products += [
         .library(name: "AvenKit", targets: ["AvenKit"]),
@@ -73,7 +83,9 @@ if downloadsEnabled {
                 "AvenCore", "AvenBridge", "CSQLite", .product(name: "CustosMac", package: "custos"),
             ], path: "\(macOS)/Sources/AvenKit",
             resources: [.copy("Resources")]),
-        .target(name: "AvenUI", dependencies: ["AvenCore", "AvenKit", "AvenBridge"], path: "\(macOS)/Sources/AvenUI"),
+        .target(
+            name: "AvenUI", dependencies: uiDependencies, path: "\(macOS)/Sources/AvenUI",
+            swiftSettings: uiFlags, linkerSettings: uiLinker),
         .executableTarget(name: "AvenPreview", dependencies: ["AvenUI"], path: "\(macOS)/Sources/AvenPreview"),
         .executableTarget(
             name: "CustosGuardian", dependencies: [.product(name: "CustosMac", package: "custos")],
