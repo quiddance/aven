@@ -4,25 +4,54 @@
 
 <h1 align="center">Aven</h1>
 
-<p align="center">A native Mac browser built around a sidebar.</p>
+<p align="center">Aven is an independent, privacy-focused browser built on Chromium.<br>
+It’s a spiritual successor to Arc.</p>
 
 <p align="center">
-  <a href="#how-it-works">How it works</a> ·
+  <a href="docs/ARC_COMPARISON.md">Arc vs. Aven</a> ·
+  <a href="#features-by-platform">Features by platform</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="docs/SHORTCUTS.md">Keyboard shortcuts</a> ·
   <a href="https://aven.space/discord">Discord</a>
 </p>
 
+On macOS, Aven stores your workspace locally and [blocks ads and trackers](docs/SITE_FEATURES.md#content-blocking) by default. No Aven account is required. You can [import your Spaces, folders, pins and open tabs from Arc](https://github.com/quiddance/aven/blob/61b2fba3cbcbc3bf57b77f396e6a4c3be73e3ca7/docs/ARC_IMPORT.md).
+
 <!-- Screenshot source: the user-supplied Aven capture from 7 December 2026, copied unchanged from aven-web/public/aven-window.webp. See assets/readme/README.md for provenance. -->
 ![Aven on macOS with a Travel Space, trip-planning tabs, Booking.com and Airbnb Essentials, and the Kyoto City Official Guide open beside the sidebar](assets/readme/aven-window.webp)
 
-## How it works
+## Features by platform
 
-Give a project its own Space. Keep the sites you visit every day in Essentials and group pinned tabs into folders. You can give a Space its own browser profile to stay signed in with a different account.
+Aven will launch on macOS first. Windows, Linux, iOS, Android and iPadOS will follow. See the [Roadmap](ROADMAP.md) for each platform’s milestones.
 
-Shift-click a link to peek at it in Quick View. Use Split View to keep a map next to your itinerary. Press ⌘T to search the web or jump to an open tab in your current Space. [Quick View](docs/UI_BEHAVIOR.md#quick-view) · [Command bar](docs/UI_BEHAVIOR.md#command-bar)
+The desktop apps use Chromium. The iPhone and iPad apps use WebKit.
 
-Aven blocks ads and trackers by default. You can allow either on a site that needs it. [Content blocking settings](docs/SITE_FEATURES.md#content-blocking)
+**✓** Included in the development version · **—** Currently unavailable
+
+| Feature | macOS | Windows | Linux | iOS | Android | iPadOS |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Tab navigation | Sidebar | Sidebar | Sidebar | Drawer | — | Sidebar or drawer |
+| Command bar | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| Spaces and profiles | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| Essentials, pins and folders | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| Split View | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| Quick View | ✓ | ✓ | — | ✓ | — | ✓ |
+| Glance | Window | Window | — | Sheet | — | Sheet |
+| Downloads and archived tabs | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| Workspace backup and restore | ✓ | — | — | ✓ | — | ✓ |
+| Private browsing | Window | Window | — | Mode | — | Mode |
+| Lockable Private Spaces | ✓ | Conditional | Conditional | — | — | — |
+| Ad and tracker blocking | ✓ | ✓ | — | ✓ | — | ✓ |
+| Website styles | CSS editor | CSS editor | — | CSS import¹ | — | CSS import¹ |
+| Reader | ✓ | — | — | ✓ | — | ✓ |
+| Live Folders | ✓ | — | — | — | — | — |
+| Dynamic Essentials | ✓ | — | — | — | — | — |
+| Space VPN | ✓ | — | — | — | — | — |
+
+Private browsing is temporary. Private Spaces persist and can be locked. On Windows and Linux, they require a compatible storage setup.
+
+¹ Website styles on iPhone and iPad require iOS or iPadOS 18.4 or later and a folder containing a manifest and CSS files.
 
 ## Community
 
@@ -32,7 +61,7 @@ Something not working? [Report a problem](https://github.com/quiddance/aven/issu
 
 ## Build from source
 
-Aven is in development. The current build targets Apple Silicon Macs running macOS 14 or later. You'll need Xcode, Python 3.11 or later, Git, and Rust with Cargo.
+The Mac build targets Apple Silicon Macs running macOS 14 or later. You'll need Xcode, Python 3.11 or later, Git, and Rust with Cargo.
 
 ### Get Chromium after cloning
 
