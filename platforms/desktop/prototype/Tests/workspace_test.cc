@@ -723,7 +723,8 @@ void CheckSearchProviderSettings(const std::filesystem::path& root) {
   };
   const auto selected = browser_rows();
   const auto initial = Read(path);
-  Check(rows(work.c_str()) == std::pair(AVEN_WORKSPACE_OK, Providers{}) &&
+  const auto [list_status, providers] = rows(work.c_str());
+  Check(list_status == AVEN_WORKSPACE_OK && providers.empty() &&
             rows(absent).first == AVEN_WORKSPACE_INVALID &&
             rows(nullptr).first == AVEN_WORKSPACE_INVALID &&
             aven_core_workspace_visit_search_providers(
