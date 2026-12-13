@@ -48,6 +48,7 @@ inline const wchar_t* SettingsSectionTitle(SettingsSection section) {
 
 struct SettingsCapabilities {
   bool glance_open = false;
+  bool glance_shortcut = false;
   bool general = false, styles = false, profiles = false, search = false;
   bool profile_pages = false, pinned_links = false, shift_click = false;
   bool providers = false, downloads = false, autofill = false, links = false;
@@ -133,6 +134,8 @@ inline StackPanel SettingsPlaceholders(
     block.Children().Append(explanation);
     StackPanel rows;
     for (const auto* feature : features) {
+      if (!feature)
+        continue;
       SettingsDivider(rows);
       auto text = SettingsText(feature);
       text.Margin({16, 12, 16, 12});
@@ -241,7 +244,8 @@ inline StackPanel SettingsPlaceholders(
       if (!c.links && c.glance_open)
         group(L"More Glance options", missing,
               L"These Glance preferences are not connected yet.",
-              {L"Use the Glance shortcut in any app",
+              {c.glance_shortcut ? nullptr
+                                 : L"Use the Glance shortcut in any app",
                L"Open Glance with a modifier-click",
                L"Links from other apps open in Glance",
                L"Archive inactive Glance windows after"});

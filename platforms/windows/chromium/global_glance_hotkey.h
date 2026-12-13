@@ -16,13 +16,8 @@ class GlobalGlanceHotKey final {
     bool operator==(const Chord&) const = default;
   };
   GlobalGlanceHotKey(base::RepeatingCallback<void(uint64_t)> pressed,
-                     base::RepeatingCallback<void(const wchar_t*)> failed)
-      : pressed_(std::move(pressed)), failed_(std::move(failed)) {}
-  ~GlobalGlanceHotKey() {
-    Unregister(false);
-    if (window_)
-      DestroyWindow(window_);
-  }
+                     base::RepeatingCallback<void(const wchar_t*)> failed);
+  ~GlobalGlanceHotKey();
   bool Sync(std::optional<Chord> desired) {
     if (registered_ && armed_ && desired == chord_)
       return true;
@@ -45,6 +40,9 @@ class GlobalGlanceHotKey final {
     return true;
   }
   bool registered() const { return registered_ && armed_; }
+  bool Matches(const std::optional<Chord>& current) const {
+    return registered() && chord_ == current;
+  }
   bool released() const { return !registered_; }
 
  private:

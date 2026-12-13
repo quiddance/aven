@@ -22,5 +22,27 @@ struct GlanceLauncherSettingsApi {
 using GetGlanceLauncherSettingsApi = const GlanceLauncherSettingsApi* (*)();
 inline constexpr char kGetGlanceLauncherSettingsSymbol[] =
     "AvenGetGlanceLauncherSettingsApi1";
+// Optional extension for launchers that support global registration without
+// requiring the rest of the Links editor. Snapshot strings are borrowed only
+// for the duration of the synchronous visit.
+using GlanceShortcutSnapshot = void (*)(void*,
+                                        bool enabled,
+                                        bool available,
+                                        const wchar_t* shortcut,
+                                        const wchar_t* status);
+struct GlanceShortcutCallbacks {
+  bool (*read)(void*, HWND, void*, GlanceShortcutSnapshot);
+  bool (*change)(void*,
+                 HWND,
+                 bool expected,
+                 bool value,
+                 void*,
+                 void (*report)(void*, const wchar_t*));
+  bool complete() const { return read && change; }
+  bool operator==(const GlanceShortcutCallbacks&) const = default;
+};
+using BindGlanceShortcut = bool (*)(HWND, void*, GlanceShortcutCallbacks);
+inline constexpr char kBindGlanceShortcutSymbol[] =
+    "AvenBindGlanceShortcutSettings1";
 }  // namespace aven
 #endif

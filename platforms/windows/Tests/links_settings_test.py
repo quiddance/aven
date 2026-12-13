@@ -52,6 +52,42 @@ class LinksSettingsTests(unittest.TestCase):
             )
             subprocess.run([executable], check=True)
 
+    def test_glance_preference_does_not_require_the_full_links_editor(self):
+        headers = {
+            "aven_desktop/" + name: (ROOT / "platforms/desktop/prototype" / name).read_text()
+            for name in ("aven_core_bridge.h", "settings_links_core_bridge.h")
+        }
+        headers["base/memory/raw_ptr.h"] = "template<class T> using raw_ptr = T*;\n"
+        self.compile_run(
+            r"""
+#include "platforms/desktop/chromium/links_settings_core.h"
+#include <cassert>
+int main() {
+  int32_t global = 0;
+  aven::LinksSettingsCore core;
+  core.workspace = &global;
+  core.visit = [](void* source, void* sink, AvenCoreLinksSettingsVisitor visit) {
+    visit(sink, *static_cast<int32_t*>(source), 0, 1, 0, 6);
+    return int32_t{1};
+  };
+  core.dispose = [](char*) {};
+  assert(!aven::ReadLinksSettings(core));
+  core.set = [](void*, int32_t, int32_t, int32_t, char**) { return int32_t{0}; };
+  assert(core.preferences_available() && !core.complete());
+  auto saved = aven::ReadLinksSettings(core);
+  assert(saved && !saved->flags[AVEN_LINKS_GLOBAL_GLANCE]);
+  assert(saved->flags[AVEN_LINKS_EXTERNAL_GLANCE]);
+  global = 1;
+  assert(aven::ReadLinksSettings(core)->flags[AVEN_LINKS_GLOBAL_GLANCE]);
+  global = 2;
+  assert(!aven::ReadLinksSettings(core));
+  core.workspace = nullptr;
+  assert(!core.preferences_available() && !aven::ReadLinksSettings(core));
+}
+""",
+            headers,
+        )
+
     def test_actual_hotkey_registration_and_house_keepalive_boundaries(self):
         native = (ROOT / "platforms/windows/chromium/window.cc").read_text()
         desktop = (ROOT / "platforms/desktop/chromium/desktop.cc").read_text()
@@ -109,6 +145,16 @@ template<class R,class... A> class RepeatingCallback<R(A...)> {
         source = (
             r"""
 #include "platforms/windows/chromium/global_glance_hotkey.h"
+namespace aven {
+"""
+            + native[
+                native.index("GlobalGlanceHotKey::GlobalGlanceHotKey(") : native.index(
+                    "\n}", native.index("GlobalGlanceHotKey::~GlobalGlanceHotKey(")
+                )
+                + 2
+            ]
+            + r"""
+}
 #include <array>
 #include <cassert>
 #include <deque>
@@ -129,7 +175,7 @@ struct WindowsWindow {
   std::unique_ptr<GlobalGlanceHotKey> links_hotkey_;
   std::unique_ptr<ScopedKeepAlive> links_keep_alive_;
   std::wstring links_status_; unsigned notifications=0,publications=0;
-  std::optional<Core> GetLinksSettingsCore() {
+  std::optional<Core> GetLinksPreferencesCore() {
     return Core{nullptr,+[](void*,int,int expected,int value,char**){++writes;if(refuse||global_preference!=bool(expected))return 1;global_preference=value;return 0;},+[](char*){}};
   }
   void NotifyOtherWindowOfWorkspaceChange(){++notifications;}
@@ -155,6 +201,10 @@ int main() {
   auto& hotkey=*owner->links_hotkey_;
   assert(hotkey.Sync(std::nullopt)&&registers==0);
   assert(hotkey.Sync(GlobalGlanceHotKey::Chord{78,3,1})&&registers==1);
+  assert(hotkey.Matches(GlobalGlanceHotKey::Chord{78,3,1}));
+  assert(!hotkey.Matches(GlobalGlanceHotKey::Chord{78,3,2}));
+  assert(!hotkey.Matches(GlobalGlanceHotKey::Chord{79,3,1}));
+  assert(!hotkey.Matches(std::nullopt));
   assert(hotkey.Sync(GlobalGlanceHotKey::Chord{78,3,1})&&registers==1);
   Press(78,3); assert(pressed==1&&generation==1); Press(79,3); assert(pressed==1);
   owner->SyncLinksKeepAlive(true,false,false); assert(keepalives==1);

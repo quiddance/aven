@@ -16246,11 +16246,15 @@ Desktop::OpenModifierGlanceSession(const ModifierGlanceRequest& request) {
              : nullptr;
 }
 
-std::optional<LinksSettingsCore> Desktop::GetLinksSettingsCore() const {
+std::optional<LinksSettingsCore> Desktop::GetLinksPreferencesCore() const {
   if (!swift_workspace_)
     return std::nullopt;
   auto result = swift_workspace_->GetLinksSettingsCore();
-  return result.complete() ? std::optional(result) : std::nullopt;
+  return result.preferences_available() ? std::optional(result) : std::nullopt;
+}
+std::optional<LinksSettingsCore> Desktop::GetLinksSettingsCore() const {
+  const auto result = GetLinksPreferencesCore();
+  return result && result->complete() ? result : std::nullopt;
 }
 bool Desktop::CanOpenGlobalGlanceSession() const {
   return parts_ && parts_->GlobalGlanceOwner(this) && SupportsPinnedGlance() &&

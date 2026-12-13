@@ -3957,3 +3957,59 @@ Once focused, Glance routes keyboard input to its editor or ready page. Opening 
 Implementation and provenance: Nick's report that external Glance stayed behind the source app; Aven's `platforms/windows/WinUI/GlanceWindow.h`; official Chromium `chrome/browser/win/chrome_process_finder.cc`; Microsoft's public [WinUI activation behavior](https://learn.microsoft.com/en-us/windows/apps/develop/ui/windowing-overview) and [foreground permission handoff](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-allowsetforegroundwindow), reviewed 11 December 2026. No proprietary implementation research was used. `platforms/windows/Tests/glance_foreground_test.py` executes the actual focus/editor methods with documented platform peers: the background-focus case fails before correction and passes afterward for canonical and qualified sources, alongside guard/denial/no-repeat cases.
 
 The final Windows ARM64 UI cross-build `960C4DB4…` and scoped style checks pass. Disposable VM checks verify an independent source-app click after Aven has been backgrounded, immediate Glance foreground on the source desktop, keyboard focus and Ctrl+L without a test activation helper, repeated links with the main window minimized on its original desktop, and closure without main activation or desktop switching. The fixture uses the handler command shape with an isolated profile; it does not change personal default associations or automate the user's source app. Cold entry also focuses only Glance on the source desktop, loads its page and exits normally when closed. All owned fixture processes retire in two observations, and the temporary desktop is removed. The exact final UI is installed and normally relaunched as PID 10716 with the original profile and unchanged Native/Core libraries. Receipts are maintained in `.local/windows-glance-foreground/` and `.local/windows-e2e/windows-glance-foreground/`. Physical source-app confirmation remains pending.
+
+### Windows global Glance shortcut — 12 December 2026
+
+In a regular window, open **Settings → Links → Glance**. **Use the Glance
+shortcut in any app** is off by default. The switch displays the effective
+Windows **New Glance** binding alongside it, initially **Ctrl+Alt+N**.
+Settings → Shortcuts owns that binding. Reassigning or resetting it updates
+global registration without a restart. Recording a shortcut temporarily
+releases the key so the recorder can receive it. Disabling the switch leaves
+the binding in Shortcuts intact. The global switch and **Links from other
+apps open in Glance** are independent preferences.
+
+While Aven is running and the switch is on, pressing the binding in another
+app opens a fresh, independent Glance on the current Windows desktop. The
+address editor receives keyboard focus. The main Aven window stays on its
+desktop and does not take focus on entry or close. The session uses the
+current accessible Space and its profile. Existing Glance navigation,
+promotion, close, keyboard, animation and reduced-motion behavior apply.
+Holding the key does not repeatedly open windows. Application quit releases
+the registration. Aven reads the saved choice again at startup.
+
+The switch has an accessible name, exposes the binding as help text and
+uses a polite status message for errors. An unassigned or unsupported
+binding requires selecting another shortcut. Windows-key combinations, F12
+and Print Screen are excluded from global registration. If another app owns
+the combination, Aven reports the conflict and restores the saved switch
+to off. If saving fails, the switch reflects the last readable preference
+and reports the error. A stale key, a blocked profile or a pending quit
+cannot redirect entry to the main window. A build without the optional
+shortcut bridge retains the placeholder alongside the independent launcher.
+
+**Implementation and provenance.** Nick requested Windows Settings parity
+and current-desktop Glance entry. The 12 December review used Aven's
+[Settings map](../plans/windows-settings-parity.md) L01b, Core's
+`ShortcutDefaults.swift`, `DesktopShortcuts.swift`, `DesktopLinksSettings.swift`
+and existing Glance sessions. The Windows implementation uses
+`platforms/desktop/chromium/links_settings_core.h` and `desktop.cc` for the
+preference capability, `platforms/windows/chromium/window.cc` and
+`global_glance_hotkey.h` for registration and dispatch, and the optional
+`settings_glance_launcher_bridge.h` binding to WinUI's `window.cpp`,
+`SettingsWindow.h` and `SettingsParity.h`. The full Links editor still
+requires its complete set of operations.
+
+**Verification.** Nine host checks passed across `links_settings_test.py`,
+`glance_foreground_test.py`, `glance_links_test.py` and
+`glance_promotion_access_test.py`. The Windows ARM64 candidate was built on
+macOS using the incremental Windows delivery inputs. The separate Windows
+VM fixture verified saved state after restart, Ctrl+Alt+N, reassignment to
+Ctrl+Alt+Y, release of the original key, recorder precedence, reset,
+disable, a second process reserving the key, conflict feedback and recovery.
+Scripted keystrokes produced inconsistent focus readings for the custom
+binding. Two subsequent native input runs verified foreground and address
+focus on the source app's desktop with the main window on a different
+desktop. The disposable app quit normally. The relaunched Windows browser
+loaded native `68A4B548…`, WinUI `C3BFED8D…` and Core `763AC660…`.
+Physical keyboard and screen-reader use remain unverified.

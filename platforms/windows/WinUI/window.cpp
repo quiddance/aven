@@ -2507,6 +2507,14 @@ class AvenWindow {
            !regular_close_queued_ &&
            settings_.BindGlanceLauncher(owner, context, callbacks);
   }
+  bool BindGlanceShortcutSettings(HWND owner,
+                                  void* context,
+                                  GlanceShortcutCallbacks callbacks) {
+    return pinned_settings_open_ && OwnsPinnedTabFocus(context, owner) &&
+           !unload_dialog_ && !primary_close_queued_ &&
+           !regular_close_queued_ &&
+           settings_.BindGlanceShortcutSettings(owner, context, callbacks);
+  }
   bool AdmitGlanceLauncher(HWND owner,
                            void* context,
                            HWND settings,
@@ -5827,6 +5835,15 @@ const PinnedSettingsLinksApi pinned_settings_links_api = {
       }
     }};
 
+bool BindGlobalGlanceSettings(HWND owner,
+                              void* context,
+                              GlanceShortcutCallbacks callbacks) {
+  const auto target = pinned_browser_application
+                          ? FindPinnedRegularOwner(owner, context)
+                          : nullptr;
+  return target &&
+         target->BindGlanceShortcutSettings(owner, context, callbacks);
+}
 const GlanceLauncherSettingsApi glance_launcher_settings_api = {
     1,
     sizeof(GlanceLauncherSettingsApi),
@@ -9416,6 +9433,12 @@ AvenGetPinnedWebsiteSettingsApi1() {
   return &aven::pinned_website_settings_api;
 }
 
+extern "C" __declspec(dllexport) bool AvenBindGlanceShortcutSettings1(
+    HWND owner,
+    void* context,
+    aven::GlanceShortcutCallbacks callbacks) {
+  return aven::BindGlobalGlanceSettings(owner, context, callbacks);
+}
 extern "C" __declspec(dllexport) const aven::GlanceLauncherSettingsApi*
 AvenGetGlanceLauncherSettingsApi1() {
   return &aven::glance_launcher_settings_api;

@@ -299,6 +299,7 @@ class SettingsWindow {
         glance_launcher_error_,
         Automation::Peers::AutomationLiveSetting::Polite);
     StackPanel rows;
+    glance_launcher_rows_ = rows;
     AppendSettingsRow(rows, L"Open a small window for a quick lookup",
                       glance_launcher_);
     glance_launcher_section_.Children().Append(
@@ -328,6 +329,93 @@ class SettingsWindow {
     });
     UpdatePlaceholders(active_section_);
     return RefreshGlanceLauncher(owner, context);
+  }
+  bool BindGlanceShortcutSettings(HWND owner,
+                                  void* context,
+                                  GlanceShortcutCallbacks callbacks) {
+    if (!AdmitGlanceLauncher(owner, context, pinned_hwnd_, false) ||
+        !glance_launcher_rows_ || !callbacks.complete())
+      return false;
+    if (glance_shortcut_callbacks_.complete())
+      return glance_shortcut_callbacks_ == callbacks && RefreshGlanceShortcut();
+    glance_shortcut_callbacks_ = callbacks;
+    constexpr auto label = L"Use the Glance shortcut in any app";
+    glance_shortcut_ = ToggleSwitch();
+    glance_shortcut_.OnContent(box_value(L""));
+    glance_shortcut_.OffContent(box_value(L""));
+    Name(glance_shortcut_, label);
+    glance_shortcut_key_ = SettingsText(L"", 12, false, true);
+    glance_shortcut_key_.VerticalAlignment(VerticalAlignment::Center);
+    StackPanel controls;
+    controls.Orientation(Orientation::Horizontal);
+    controls.Spacing(12);
+    controls.Children().Append(glance_shortcut_key_);
+    controls.Children().Append(glance_shortcut_);
+    AppendSettingsRow(glance_launcher_rows_, label, controls);
+    glance_shortcut_status_ = SettingsText(L"", 12, false, true);
+    Automation::AutomationProperties::SetLiveSetting(
+        glance_shortcut_status_,
+        Automation::Peers::AutomationLiveSetting::Polite);
+    glance_launcher_section_.Children().Append(glance_shortcut_status_);
+    const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
+    glance_shortcut_.Toggled([this, life](auto&&, auto&&) {
+      if (life.expired() || glance_shortcut_updating_)
+        return;
+      std::wstring error;
+      const bool saved =
+          AdmitGlanceLauncher(pinned_owner_, context_, pinned_hwnd_, true) &&
+          glance_shortcut_callbacks_.change(
+              context_, pinned_hwnd_, glance_shortcut_value_,
+              glance_shortcut_.IsOn(), &error,
+              [](void* sink, const wchar_t* message) {
+                if (message)
+                  *static_cast<std::wstring*>(sink) = message;
+              });
+      if (life.expired())
+        return;
+      RefreshGlanceShortcut();
+      if (!saved && !life.expired()) {
+        glance_shortcut_status_.Text(
+            error.empty() ? L"Could not update the Glance shortcut. Try again."
+                          : error);
+        glance_shortcut_status_.Visibility(Visibility::Visible);
+      }
+    });
+    UpdatePlaceholders(active_section_);
+    return RefreshGlanceShortcut();
+  }
+  bool RefreshGlanceShortcut() {
+    struct Snapshot {
+      bool enabled = false;
+      bool available = false;
+      std::wstring key;
+      std::wstring status;
+    } current;
+    const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
+    const bool read = glance_shortcut_callbacks_.read(
+        context_, pinned_hwnd_, &current,
+        [](void* sink, bool enabled, bool available, const wchar_t* key,
+           const wchar_t* status) {
+          *static_cast<Snapshot*>(sink) = {enabled, available, key ? key : L"",
+                                           status ? status : L""};
+        });
+    if (life.expired())
+      return false;
+    if (!read)
+      current.status =
+          L"Could not read the Glance shortcut. Reopen Settings and try again.";
+    glance_shortcut_updating_ = true;
+    glance_shortcut_value_ = read && current.enabled;
+    glance_shortcut_.IsOn(glance_shortcut_value_);
+    glance_shortcut_.IsEnabled(read && (current.enabled || current.available));
+    glance_shortcut_key_.Text(current.key);
+    Automation::AutomationProperties::SetHelpText(glance_shortcut_,
+                                                  current.key);
+    glance_shortcut_status_.Text(current.status);
+    glance_shortcut_status_.Visibility(
+        current.status.empty() ? Visibility::Collapsed : Visibility::Visible);
+    glance_shortcut_updating_ = false;
+    return read;
   }
   bool AdmitGlanceLauncher(HWND owner,
                            void* context,
@@ -360,6 +448,8 @@ class SettingsWindow {
                     : L"Glance is unavailable in the current browsing context.")
              : L"Could not read Glance availability. Reopen Settings and try "
                L"again.");
+    if (glance_shortcut_callbacks_.complete())
+      RefreshGlanceShortcut();
     return read;
   }
   bool HideForGlanceLauncher(HWND owner, void* context, HWND settings) {
@@ -1971,6 +2061,7 @@ class SettingsWindow {
     capabilities.hover = !pinned_hwnd_ || hover_callbacks_.read;
     capabilities.traffic = traffic_launcher_ != nullptr;
     capabilities.glance_open = glance_launcher_callbacks_.complete();
+    capabilities.glance_shortcut = glance_shortcut_callbacks_.complete();
     capabilities.pinned_links = pinned_links_callbacks_.complete();
     capabilities.shift_click = quick_view_ != nullptr;
     capabilities.websites = website_launcher_ != nullptr;
@@ -2556,6 +2647,13 @@ class SettingsWindow {
     autofill_settings_.reset();
     profiles_callbacks_ = {};
     glance_launcher_callbacks_ = {};
+    glance_launcher_rows_ = nullptr;
+    glance_shortcut_callbacks_ = {};
+    glance_shortcut_ = nullptr;
+    glance_shortcut_key_ = nullptr;
+    glance_shortcut_status_ = nullptr;
+    glance_shortcut_value_ = false;
+    glance_shortcut_updating_ = false;
     glance_launcher_section_ = nullptr;
     glance_launcher_ = nullptr;
     glance_launcher_error_ = nullptr;
@@ -2665,6 +2763,13 @@ class SettingsWindow {
   bool updating_ = false;
   WebsiteSettingsCallbacks website_callbacks_{};
   GlanceLauncherCallbacks glance_launcher_callbacks_{};
+  StackPanel glance_launcher_rows_{nullptr};
+  GlanceShortcutCallbacks glance_shortcut_callbacks_{};
+  ToggleSwitch glance_shortcut_{nullptr};
+  TextBlock glance_shortcut_key_{nullptr};
+  TextBlock glance_shortcut_status_{nullptr};
+  bool glance_shortcut_value_ = false;
+  bool glance_shortcut_updating_ = false;
   StackPanel glance_launcher_section_{nullptr};
   Button glance_launcher_{nullptr};
   TextBlock glance_launcher_error_{nullptr};

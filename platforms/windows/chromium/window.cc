@@ -141,6 +141,7 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "components/keep_alive_registry/keep_alive_registry.h"
+#include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h"
 #include "components/input/native_web_keyboard_event.h"
@@ -211,6 +212,16 @@ std::mutex& PrivateMediaExportRecordsMutex() {
 }  // namespace aven::windows
 
 namespace aven {
+
+GlobalGlanceHotKey::GlobalGlanceHotKey(
+    base::RepeatingCallback<void(uint64_t)> pressed,
+    base::RepeatingCallback<void(const wchar_t*)> failed)
+    : pressed_(std::move(pressed)), failed_(std::move(failed)) {}
+GlobalGlanceHotKey::~GlobalGlanceHotKey() {
+  Unregister(false);
+  if (window_)
+    DestroyWindow(window_);
+}
 
 uint64_t NextSitePermissionToken() {
   static uint64_t next_token = 0;
@@ -1349,6 +1360,8 @@ class WindowsWindow final : public Desktop,
     blocking_settings_api_ = primary.blocking_settings_api_;
     pinned_settings_profiles_ = primary.pinned_settings_profiles_;
     website_settings_ui_ = primary.website_settings_ui_;
+    glance_launcher_settings_api_ = primary.glance_launcher_settings_api_;
+    bind_glance_shortcut_ = primary.bind_glance_shortcut_;
     pinned_links_settings_api_ = primary.pinned_links_settings_api_;
     pinned_settings_links_ = primary.pinned_settings_links_;
     pinned_settings_shortcut_icon_ = primary.pinned_settings_shortcut_icon_;
@@ -2416,16 +2429,20 @@ class WindowsWindow final : public Desktop,
         if (api && api->version == 1 && api->size == sizeof(ContentBlockingSettingsApi) && api->bind && api->admit)
           blocking_settings_api_ = api;
       }
-      const auto get_glance_launcher =
-          reinterpret_cast<GetGlanceLauncherSettingsApi>(
+        const auto get_glance_launcher =
+            reinterpret_cast<GetGlanceLauncherSettingsApi>(
+                base::GetFunctionPointerFromNativeLibrary(
+                    library, kGetGlanceLauncherSettingsSymbol));
+        if (const auto* api =
+                get_glance_launcher ? get_glance_launcher() : nullptr;
+            api && api->version == 1 &&
+            api->size == sizeof(GlanceLauncherSettingsApi) && api->bind &&
+            api->admit && api->refresh && api->hide) {
+          glance_launcher_settings_api_ = api;
+          bind_glance_shortcut_ = reinterpret_cast<BindGlanceShortcut>(
               base::GetFunctionPointerFromNativeLibrary(
-                  library, kGetGlanceLauncherSettingsSymbol));
-      if (const auto* api =
-              get_glance_launcher ? get_glance_launcher() : nullptr;
-          api && api->version == 1 &&
-          api->size == sizeof(GlanceLauncherSettingsApi) && api->bind &&
-          api->admit && api->refresh && api->hide)
-        glance_launcher_settings_api_ = api;
+                  library, kBindGlanceShortcutSymbol));
+        }
       const auto get_pinned_links = reinterpret_cast<GetPinnedLinksSettingsApi>(
           base::GetFunctionPointerFromNativeLibrary(
               library, kGetPinnedLinksSettingsSymbol));
@@ -7048,7 +7065,7 @@ class WindowsWindow final : public Desktop,
       owner->RefreshLinksEffects();
   }
   std::optional<BrowserShortcutBinding> GlobalGlanceBinding() const {
-    const auto bindings = BrowserShortcuts(2);
+    const auto bindings = BrowserShortcuts(0);
     if (!bindings)
       return std::nullopt;
     for (const auto& binding : *bindings)
@@ -7072,9 +7089,14 @@ class WindowsWindow final : public Desktop,
         ((binding->modifiers & (uint64_t{1} << 19)) ? MOD_ALT : 0);
     return GlobalGlanceHotKey::Chord{*key, modifiers, ShortcutGeneration()};
   }
+  bool SupportsGlobalGlanceShortcut() const {
+    return pinned_traffic_ && SupportsBrowserShortcuts() &&
+           (bind_glance_shortcut_ ||
+            (pinned_settings_links_ && GetLinksSettingsCore()));
+  }
   void EnsureLinksEffects() {
-    if (ApplicationPrimaryOwner() != this || !pinned_settings_links_ ||
-        !GetLinksSettingsCore())
+    if (ApplicationPrimaryOwner() != this || !SupportsGlobalGlanceShortcut() ||
+        !GetLinksPreferencesCore())
       return;
     LinksEffectsOwner() = weak_factory_.GetWeakPtr();
     if (!links_hotkey_)
@@ -7096,11 +7118,14 @@ class WindowsWindow final : public Desktop,
       if (window && window->pinned_settings_links_)
         window->pinned_settings_links_->refresh(
             window->host_, window->PinnedSettingsContext());
+      else if (window && window->glance_launcher_settings_api_)
+        window->glance_launcher_settings_api_->refresh(
+            window->host_, window->PinnedSettingsContext());
     }
   }
   void GlobalGlanceRegistrationFailed(const wchar_t* text) {
     links_status_ = text ? text : L"Could not register the Glance shortcut.";
-    const auto core = GetLinksSettingsCore();
+    const auto core = GetLinksPreferencesCore();
     const auto value = core ? ReadLinksSettings(*core) : std::nullopt;
     if (core && value && value->flags[0]) {
       char* message = nullptr;
@@ -7126,7 +7151,7 @@ class WindowsWindow final : public Desktop,
     if (!links_hotkey_ || links_syncing_)
       return;
     links_syncing_ = true;
-    const auto core = GetLinksSettingsCore();
+    const auto core = GetLinksPreferencesCore();
     const auto value = core ? ReadLinksSettings(*core) : std::nullopt;
     auto chord = GlobalGlanceChord();
     if (value && value->flags[0] && !ShortcutRecording() &&
@@ -7155,16 +7180,16 @@ class WindowsWindow final : public Desktop,
           KeepAliveOrigin::BROWSER, KeepAliveRestartOption::DISABLED);
   }
   bool CanOpenGlobalGlance() const {
-    const auto core = GetLinksSettingsCore();
+    const auto core = GetLinksPreferencesCore();
     const auto value = core ? ReadLinksSettings(*core) : std::nullopt;
     const auto selected = GlobalGlanceSelection();
-    return ApplicationPrimaryOwner() == this && pinned_traffic_ &&
-           pinned_glance_bound_ && pinned_glance_ui_ &&
-           pinned_glance_factory_ && links_hotkey_ &&
+    return ApplicationPrimaryOwner() == this &&
+           SupportsGlobalGlanceShortcut() && pinned_glance_bound_ &&
+           pinned_glance_ui_ && pinned_glance_factory_ && links_hotkey_ &&
            links_hotkey_->registered() && value && value->flags[0] &&
-           GlobalGlanceChord() && !ShortcutRecording() &&
-           !ApplicationQuitPending() && !pinned_quit_pending_ &&
-           !GetCapture() && !selected.first.empty() &&
+           links_hotkey_->Matches(GlobalGlanceChord()) &&
+           !ShortcutRecording() && !ApplicationQuitPending() &&
+           !pinned_quit_pending_ && !GetCapture() && !selected.first.empty() &&
            !selected.second.empty() &&
            IsWorkspaceProfileAccessible(selected.second) &&
            !javascript_dialogs::AppModalDialogQueue::GetInstance()
@@ -7240,8 +7265,21 @@ class WindowsWindow final : public Desktop,
                       bool value,
                       void* sink,
                       void (*report)(void*, const wchar_t*)) {
-    const auto core = GetLinksSettingsCore();
-    if (!core || !AdmitLinksSettings(settings, LinksSettingsAction::kEdit))
+    return GetLinksSettingsCore() &&
+           AdmitLinksSettings(settings, LinksSettingsAction::kEdit) &&
+           ApplyLinksPreference(key, expected, value, sink, report);
+  }
+  bool ApplyLinksPreference(int32_t key,
+                            bool expected,
+                            bool value,
+                            void* sink,
+                            void (*report)(void*, const wchar_t*)) {
+    const auto core = GetLinksPreferencesCore();
+    auto* primary = static_cast<WindowsWindow*>(ApplicationPrimaryOwner());
+    if (!core || ApplicationQuitPending() ||
+        (key == AVEN_LINKS_GLOBAL_GLANCE && value &&
+         (!primary || !primary->links_hotkey_ ||
+          !primary->GlobalGlanceChord() || ShortcutRecording())))
       return false;
     char* message = nullptr;
     const auto result =
@@ -7249,24 +7287,24 @@ class WindowsWindow final : public Desktop,
     const bool saved =
         ProfileActionErrorForLinks(*core, result, message, sink, report);
     if (saved) {
-      if (auto* primary =
-              static_cast<WindowsWindow*>(ApplicationPrimaryOwner()))
+      if (primary)
         primary->links_status_.clear();
       RefreshLinksEffects();
       NotifyOtherWindowOfWorkspaceChange();
       PublishLinksSettings();
     }
     const auto fresh = ReadLinksSettings(*core);
-    const auto* primary =
-        static_cast<WindowsWindow*>(ApplicationPrimaryOwner());
-    const bool effect = key != AVEN_LINKS_GLOBAL_GLANCE || value || !primary ||
-                        !primary->links_hotkey_ ||
-                        primary->links_hotkey_->released();
+    primary = static_cast<WindowsWindow*>(ApplicationPrimaryOwner());
+    const bool effect =
+        key != AVEN_LINKS_GLOBAL_GLANCE ||
+        (value
+             ? primary && primary->links_hotkey_ &&
+                   primary->links_hotkey_->Matches(primary->GlobalGlanceChord())
+             : !primary || !primary->links_hotkey_ ||
+                   primary->links_hotkey_->released());
     const bool effective = saved && fresh && key >= 0 && key < 4 &&
                            fresh->flags[key] == value && effect;
     if (!effective && saved && report) {
-      const auto* primary =
-          static_cast<WindowsWindow*>(ApplicationPrimaryOwner());
       report(sink, primary && !primary->links_status_.empty()
                        ? primary->links_status_.c_str()
                        : L"The preference could not take effect. Its current "
@@ -8294,6 +8332,52 @@ class WindowsWindow final : public Desktop,
     return true;
   }
 
+  bool ReadGlanceShortcut(void* sink, GlanceShortcutSnapshot visit) const {
+    const auto core = GetLinksPreferencesCore();
+    const auto value = core ? ReadLinksSettings(*core) : std::nullopt;
+    if (!visit || !value)
+      return false;
+    const auto binding = GlobalGlanceBinding();
+    const auto label =
+        binding ? DesktopShortcutText(
+                      {0, base::UTF8ToUTF16(binding->key), binding->modifiers})
+                : std::wstring();
+    auto* primary = static_cast<WindowsWindow*>(ApplicationPrimaryOwner());
+    const auto status =
+        primary && !primary->links_status_.empty() ? primary->links_status_
+        : !GlobalGlanceChord()                     ? std::wstring(
+                                                         L"Assign a supported Glance shortcut in "
+                                                         L"Shortcuts to enable it in other apps.")
+        : ShortcutRecording()
+            ? std::wstring(
+                  L"The global shortcut is paused while recording a shortcut.")
+            : std::wstring();
+    visit(sink, value->flags[0],
+          primary && primary->links_hotkey_ &&
+              primary->SupportsGlobalGlanceShortcut() &&
+              GlobalGlanceChord().has_value(),
+          label.c_str(), status.c_str());
+    return true;
+  }
+  template <class Context>
+  static GlanceShortcutCallbacks MakeGlanceShortcutCallbacks() {
+    return {
+        [](void* context, HWND settings, void* sink,
+           GlanceShortcutSnapshot visit) {
+          auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+          return window &&
+                 window->AdmitGlanceLauncherSettings(settings, false) &&
+                 window->ReadGlanceShortcut(sink, visit);
+        },
+        [](void* context, HWND settings, bool expected, bool value, void* sink,
+           void (*report)(void*, const wchar_t*)) {
+          auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+          return window &&
+                 window->AdmitGlanceLauncherSettings(settings, true) &&
+                 window->ApplyLinksPreference(AVEN_LINKS_GLOBAL_GLANCE,
+                                              expected, value, sink, report);
+        }};
+  }
   bool AdmitGlanceLauncherSettings(HWND settings, bool editing) {
     return glance_launcher_settings_api_ && SupportsPinnedGlance() &&
            CanUsePinnedSettings() &&
@@ -8648,13 +8732,21 @@ class WindowsWindow final : public Desktop,
             << "Aven application appearance Settings binding was refused";
     }
     if (window && glance_launcher_settings_api_ && SupportsPinnedGlance() &&
-        !pinned_settings_links_) {
+        (!pinned_settings_links_ || !GetLinksSettingsCore())) {
       const auto callbacks =
           IsRegularChild()
               ? MakeGlanceLauncherCallbacks<WindowPresentationContext>()
               : MakeGlanceLauncherCallbacks<WindowsWindow>();
-      if (!glance_launcher_settings_api_->bind(host_, context, callbacks))
+      if (!glance_launcher_settings_api_->bind(host_, context, callbacks)) {
         LOG(WARNING) << "Glance Settings launcher binding refused";
+      } else if (bind_glance_shortcut_ && GetLinksPreferencesCore()) {
+        const auto shortcut =
+            IsRegularChild()
+                ? MakeGlanceShortcutCallbacks<WindowPresentationContext>()
+                : MakeGlanceShortcutCallbacks<WindowsWindow>();
+        if (!bind_glance_shortcut_(host_, context, shortcut))
+          LOG(WARNING) << "Glance shortcut Settings binding refused";
+      }
     }
     if (window && pinned_links_settings_api_ && pinned_quick_view_api_ &&
         GetPinnedLinksPreview().has_value() &&
@@ -22272,6 +22364,7 @@ class WindowsWindow final : public Desktop,
   std::unique_ptr<WindowsBrowserUpdates> browser_updates_;
   std::unique_ptr<WindowsSiteStyles> site_styles_;
   raw_ptr<const PinnedWebsiteSettingsApi> website_settings_ui_ = nullptr;
+  BindGlanceShortcut bind_glance_shortcut_ = nullptr;
   raw_ptr<const GlanceLauncherSettingsApi> glance_launcher_settings_api_ =
       nullptr;
   raw_ptr<const PinnedLinksSettingsApi> pinned_links_settings_api_ = nullptr;
@@ -22560,7 +22653,7 @@ bool WindowsWindow::PinnedGlanceController::Open(
                                                   initial, external_profile,
                                                   external_chord, windowless);
   if (!window || !session) {
-    if (window)
+    if (window && !global_entry)
       window->ShowRegularWindowWarning(
           u"Glance", u"Could not create a Glance in this profile.");
     return false;

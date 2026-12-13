@@ -5,13 +5,14 @@
 #include <optional>
 #include "aven_desktop/aven_core_bridge.h"
 #include "aven_desktop/settings_links_core_bridge.h"
+#include "base/memory/raw_ptr.h"
 namespace aven {
 struct LinksSettingsValues {
   std::array<bool, 4> flags{};
   int32_t archive_hours = 6;
 };
 struct LinksSettingsCore {
-  void* workspace = nullptr;
+  raw_ptr<void> workspace = nullptr;
   decltype(&aven_core_links_settings_visit) visit = nullptr;
   decltype(&aven_core_links_settings_set) set = nullptr;
   decltype(&aven_core_links_settings_set_archive) set_archive = nullptr;
@@ -39,14 +40,16 @@ struct LinksSettingsCore {
       nullptr;
   decltype(&aven_core_links_assign_website) assign = nullptr;
   decltype(&aven_core_dispose_string) dispose = nullptr;
+  bool preferences_available() const {
+    return workspace && visit && set && dispose;
+  }
   bool complete() const {
-    return workspace && visit && set && set_archive && link &&
+    return preferences_available() && set_archive && link &&
            auxiliary_revision && auxiliary_child && auxiliary_plan &&
            auxiliary_plan_visit && auxiliary_plan_begin &&
            auxiliary_plan_destroy && reload_plan && reload_visit &&
            reload_save && reload_rollback && reload_ready && reload_destroy &&
-           touch && can_archive && archive && websites && can_assign &&
-           assign && dispose;
+           touch && can_archive && archive && websites && can_assign && assign;
   }
 };
 inline std::optional<LinksSettingsValues> ReadLinksSettings(
@@ -56,7 +59,7 @@ inline std::optional<LinksSettingsValues> ReadLinksSettings(
     unsigned calls = 0;
     bool valid = true;
   } read;
-  if (!core.complete() ||
+  if (!core.preferences_available() ||
       !core.visit(core.workspace, &read,
                   [](void* context, int32_t global, int32_t modifier,
                      int32_t external, int32_t pinned, int32_t hours) {
