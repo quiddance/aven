@@ -56,7 +56,14 @@ def build(bundle: Path, eidos: Path, test_example: bool) -> None:
             environment["AVEN_TEST_EXAMPLE_MODULES"] = "1"
         run("swift", "build", "--scratch-path", scratch, "--product", "AvenUI")
         if test_example:
-            run("swift", "test", "--scratch-path", scratch, "--filter", "ModuleSettingsTests|HeadlessSmokeTests")
+            run(
+                "swift",
+                "test",
+                "--scratch-path",
+                scratch,
+                "--filter",
+                "ModuleSettingsTests|HeadlessSmokeTests|ModuleRegistryTests",
+            )
 
 
 def main():

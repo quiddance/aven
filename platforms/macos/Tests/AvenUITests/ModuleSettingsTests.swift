@@ -1,4 +1,5 @@
 import AppKit
+import AvenCore
 import SwiftUI
 import XCTest
 
@@ -9,13 +10,14 @@ final class ModuleSettingsTests: XCTestCase {
     private struct Pane: View {
         let mounted: Bool
         let scheme: ColorScheme
+        var account: ModuleAccount = .excluded
         let navigate: () -> Void
 
         var body: some View {
             ScrollView {
                 VStack {
                     if mounted {
-                        ModuleSettingsSections(showShortcuts: navigate)
+                        ModuleSettingsSections(account: account, showShortcuts: navigate)
                     }
                 }
             }
@@ -29,6 +31,42 @@ final class ModuleSettingsTests: XCTestCase {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.012))
         }
     }
+
+    #if AVEN_EXAMPLE_MODULES
+        func testStatusProjectionAndRevocation() throws {
+            _ = NSApplication.shared
+            func pane(_ account: ModuleAccount) -> Pane {
+                Pane(mounted: true, scheme: .light, account: account) {}
+            }
+            let page = NSHostingView(rootView: pane(.excluded))
+            page.sizingOptions = []
+            page.frame = NSRect(x: 0, y: 0, width: 550, height: 600)
+            settle(page)
+            let toggle = try XCTUnwrap(page.moduleButton("Show details"))
+            toggle.performClick(nil)
+            settle(page)
+            XCTAssertFalse(page.hasModuleLabel("Account unverified"))
+            page.rootView = pane(ModuleAccount(provider: .inactive, snapshot: .saved))
+            settle(page)
+            XCTAssertTrue(page.hasModuleLabel("Account unverified"))
+            let device = ManagedDevice(id: "test-device", rights: 7)
+            let membership = try ManagedMembership(
+                current: device, devices: [device], revision: 1, generation: 1,
+                service: "test-service", active: true,
+                checkpoint: ManagedCheckpoint(identity: "test-id", head: "test-head"))
+            page.rootView = pane(ModuleAccount(provider: .inactive, snapshot: .connected(membership)))
+            settle(page)
+            XCTAssertTrue(page.hasModuleLabel("Subscription active"))
+            XCTAssertFalse(page.hasModuleLabel("Account unverified"))
+            page.rootView = pane(.excluded)
+            settle(page)
+            XCTAssertFalse(page.hasModuleLabel("Subscription active"))
+            XCTAssertTrue(toggle === page.moduleButton("Show details"))
+            XCTAssertEqual(toggle.state, .on)
+            page.rootView = Pane(mounted: false, scheme: .light) {}
+            settle(page)
+        }
+    #endif
 
     func testGeneralSlot() throws {
         let example = ProcessInfo.processInfo.environment["AVEN_TEST_EXAMPLE_MODULES"] == "1"

@@ -303,8 +303,7 @@ private struct AvenSettings: View {
                     }
                 }
                 if navigation.isPresented {
-                    ManagedServicesSettings()
-                    ModuleSettingsSections {
+                    ManagedServicesSettings {
                         guard navigation.isPresented, navigation.section == .general,
                             !navigation.showsSiteTransparency, store.isProfileAccessible(store.selectedProfileID)
                         else { return }

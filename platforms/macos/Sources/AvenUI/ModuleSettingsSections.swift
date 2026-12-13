@@ -1,3 +1,4 @@
+import AvenCore
 import SwiftUI
 
 #if AVEN_MODULES
@@ -6,16 +7,38 @@ import SwiftUI
     import EidosHost
 #endif
 
-/// General owns the scroll view, section styling and navigation. Each mount owns its Eidos state.
+/// A session lasts only while General is mounted. The parent owns navigation and account state.
 struct ModuleSettingsSections: View {
+    var account: ModuleAccount = .excluded
     let showShortcuts: () -> Void
+
+    #if AVEN_MODULES
+        @State private var registry: ModuleRegistry?
+        @State private var active: [ActiveModule] = []
+    #endif
 
     var body: some View {
         #if AVEN_MODULES
-            ForEach(GeneralContribution.all) { contribution in
-                SettingsGroup(contribution.title) {
-                    ModuleSurface(index: contribution.index, showShortcuts: showShortcuts)
+            VStack(alignment: .leading, spacing: 19) {
+                ForEach(active, id: \.selfID) { module in
+                    ForEach(Catalog.sections[module.id] ?? []) { section in
+                        SettingsGroup(section.title) {
+                            ModuleSurface(
+                                module: module, index: section.index, account: account, showShortcuts: showShortcuts)
+                        }
+                    }
                 }
+            }
+            .onChange(of: account, initial: true) {
+                let session = registry ?? Catalog.makeRegistry()
+                session.update(account: account, supportsShortcuts: true)
+                if registry == nil { registry = session }
+                active = session.active
+            }
+            .onDisappear {
+                registry?.close()
+                registry = nil
+                active = []
             }
         #else
             EmptyView()
@@ -24,31 +47,70 @@ struct ModuleSettingsSections: View {
 }
 
 #if AVEN_MODULES
-    private struct GeneralContribution: Identifiable {
-        let id: String
-        let title: String
-        let index: Int
+    extension ActiveModule {
+        fileprivate var selfID: ObjectIdentifier { ObjectIdentifier(self) }
+    }
 
-        static let all: [Self] = (0..<aven_general_count_v1()).map { index in
-            let info = aven_general_info_v1(index)
-            return Self(id: String(cString: info.id), title: String(cString: info.title), index: index)
+    private enum Catalog {
+        struct Section: Identifiable {
+            let id: String
+            let title: String
+            let index: Int
+        }
+
+        struct Entry {
+            let registration: ModuleRegistration
+            let sections: [Section]
+        }
+
+        static let entries: [Entry] = (0..<aven_module_count_v1()).map { index in
+            let info = aven_module_info_v1(index)
+            let dependencies = (0..<info.dependency_count).map {
+                String(cString: aven_module_dependency_v1(index, $0))
+            }
+            let registration = ModuleRegistration(
+                id: String(cString: info.id), requires: dependencies,
+                capabilities: ModuleCapabilities(rawValue: info.capabilities))
+            let sections = (0..<info.section_count).map { offset in
+                let position = info.first_section + offset
+                let metadata = aven_general_info_v1(position)
+                return Section(
+                    id: String(cString: metadata.id), title: String(cString: metadata.title), index: position)
+            }
+            return Entry(registration: registration, sections: sections)
+        }
+
+        static let sections = Dictionary(
+            entries.map { ($0.registration.id, $0.sections) }, uniquingKeysWith: { _, _ in [] })
+
+        @MainActor static func makeRegistry() -> ModuleRegistry {
+            ModuleRegistry(entries.map(\.registration)) { id in
+                guard let index = entries.firstIndex(where: { $0.registration.id == id }),
+                    let instance = aven_module_start_v1(index)
+                else { return nil }
+                return ModuleLifetime(
+                    accountChanged: { aven_module_account_v1(instance, $0.rawValue) },
+                    shutdown: { aven_module_stop_v1(instance) })
+            }
         }
     }
 
     private struct ModuleSurface: NSViewRepresentable {
         @Environment(\.colorScheme) private var appearance
+        let module: ActiveModule
         let index: Int
+        let account: ModuleAccount
         let showShortcuts: () -> Void
 
         func makeNSView(context: Context) -> Container {
-            Container(index: index)
+            Container(module: module, index: index)
         }
 
         func updateNSView(_ view: Container, context: Context) {
-            view.host?.onIntent = { data in
-                if data == Data([1, 1]) { showShortcuts() }
+            view.host?.onIntent = { [weak module] data in
+                if module?.intent(data) == .openShortcuts { showShortcuts() }
             }
-            view.updateAppearance(appearance)
+            view.update(module.snapshot(dark: appearance == .dark, account: account))
         }
 
         func sizeThatFits(_ proposal: ProposedViewSize, nsView: Container, context: Context) -> CGSize? {
@@ -62,10 +124,15 @@ struct ModuleSettingsSections: View {
 
         final class Container: NSView {
             private(set) var host: EidosHost?
-            private var lastAppearance: ColorScheme?
+            private var lastSnapshot: Data?
+            private let module: ActiveModule
+            private var token: UUID?
 
-            init(index: Int) {
+            init(module: ActiveModule, index: Int) {
+                self.module = module
                 super.init(frame: .zero)
+                token = module.attach { [weak self] in self?.close() }
+                guard token != nil else { return }
                 guard let app = aven_general_create_v1(index) else {
                     unavailable()
                     return
@@ -88,13 +155,15 @@ struct ModuleSettingsSections: View {
                 subviews.first?.frame = bounds
             }
 
-            func updateAppearance(_ scheme: ColorScheme) {
-                guard let host, lastAppearance != scheme else { return }
-                lastAppearance = scheme
-                guard host.updateSnapshot(Data([1, scheme == .dark ? 1 : 0])) else {
-                    unavailable()
+            func update(_ snapshot: Data?) {
+                guard let host else { return }
+                guard let snapshot else {
+                    close()
                     return
                 }
+                guard lastSnapshot != snapshot else { return }
+                lastSnapshot = snapshot
+                if !host.updateSnapshot(snapshot) { unavailable() }
             }
 
             private func unavailable() {
@@ -104,7 +173,8 @@ struct ModuleSettingsSections: View {
             }
 
             func close() {
-                host?.root.removeFromSuperview()
+                if let token { module.detach(token) }
+                token = nil
                 host?.close()
                 host = nil
             }

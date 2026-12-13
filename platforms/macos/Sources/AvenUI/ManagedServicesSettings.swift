@@ -3,6 +3,7 @@ import AvenCore
 import SwiftUI
 
 struct ManagedServicesSettings: View {
+    let showShortcuts: () -> Void
     @State private var snapshot: ManagedSnapshot?
     @State private var task: Task<Void, Never>?
     @State private var inspecting = false
@@ -119,6 +120,11 @@ struct ManagedServicesSettings: View {
                     primaryButton: button, secondaryButton: .cancel())
             }
         }
+        #if AVEN_MODULES
+            ModuleSettingsSections(
+                account: ModuleAccount(provider: managedProvider.availability, snapshot: snapshot),
+                showShortcuts: showShortcuts)
+        #endif
     }
 
     @ViewBuilder private func details(_ state: ManagedSnapshot) -> some View {
