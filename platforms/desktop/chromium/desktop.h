@@ -621,6 +621,7 @@ class Desktop : public content::WebContentsDelegate {
   void WebsiteCommandDismissed();
   std::optional<LinksSettingsCore> GetLinksSettingsCore() const;
   std::optional<LinksSettingsCore> GetLinksPreferencesCore() const;
+  std::optional<LinksSettingsCore> GetModifierGlanceCore() const;
   bool CanOpenGlobalGlanceSession() const;
   std::pair<std::string, std::string> GlobalGlanceSelection() const;
   Profile* SettingsProfileContext(const std::string&) const;

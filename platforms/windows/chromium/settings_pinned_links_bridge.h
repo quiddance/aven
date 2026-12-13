@@ -17,5 +17,9 @@ struct PinnedLinksSettingsApi {
 using GetPinnedLinksSettingsApi = const PinnedLinksSettingsApi* (*)();
 inline constexpr char kGetPinnedLinksSettingsSymbol[] =
     "AvenGetPinnedLinksSettingsApi1";
+// Optional Links preference for clients with the standalone Glance launcher.
+using BindGlanceModifier = bool (*)(HWND, void*, PinnedLinksSettingsCallbacks);
+inline constexpr char kBindGlanceModifierSymbol[] =
+    "AvenBindGlanceModifierSettings1";
 }  // namespace aven
 #endif

@@ -49,6 +49,7 @@ inline const wchar_t* SettingsSectionTitle(SettingsSection section) {
 struct SettingsCapabilities {
   bool glance_open = false;
   bool glance_shortcut = false;
+  bool glance_modifier = false;
   bool general = false, styles = false, profiles = false, search = false;
   bool profile_pages = false, pinned_links = false, shift_click = false;
   bool providers = false, downloads = false, autofill = false, links = false;
@@ -242,21 +243,23 @@ inline StackPanel SettingsPlaceholders(
       break;
     case Section::kLinks:
       if (!c.links && c.glance_open)
-        group(L"More Glance options", missing,
-              L"These Glance preferences are not connected yet.",
-              {c.glance_shortcut ? nullptr
-                                 : L"Use the Glance shortcut in any app",
-               L"Open Glance with a modifier-click",
-               L"Links from other apps open in Glance",
-               L"Archive inactive Glance windows after"});
+        group(
+            L"More Glance options", missing,
+            L"These Glance preferences are not connected yet.",
+            {c.glance_shortcut ? nullptr
+                               : L"Use the Glance shortcut in any app",
+             c.glance_modifier ? nullptr : L"Open Glance with a modifier-click",
+             L"Links from other apps open in Glance",
+             L"Archive inactive Glance windows after"});
       else if (!c.links)
-        group(L"Glance", partial,
-              L"The complete Glance workflow and its settings are not "
-              L"connected in this Windows build.",
-              {L"Open Glance", L"Use the Glance shortcut in any app",
-               L"Open Glance with a modifier-click",
-               L"Links from other apps open in Glance",
-               L"Archive inactive Glance windows after"});
+        group(
+            L"Glance", partial,
+            L"The complete Glance workflow and its settings are not "
+            L"connected in this Windows build.",
+            {L"Open Glance", L"Use the Glance shortcut in any app",
+             c.glance_modifier ? nullptr : L"Open Glance with a modifier-click",
+             L"Links from other apps open in Glance",
+             L"Archive inactive Glance windows after"});
       if (!c.hover) {
         if (c.shift_click)
           group(L"Hover previews", missing,

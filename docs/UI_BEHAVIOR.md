@@ -4103,3 +4103,50 @@ tested native DLL after a normal relaunch. The external click to foreground
 samples on this build ranged from 264 to 585 ms, including the isolated
 31-second background check. This small sample cannot rule out longer delays
 in other apps or sessions.
+
+### Windows Ctrl+Alt-click in Glance — 13 December 2026
+
+In a regular Windows browsing window, hold Ctrl+Alt and left-click a web
+link to open it in a focused, independent Glance. The original tab stays
+selected and keeps its page and unsent input. This also works for links
+that request a new tab. A website profile assignment takes precedence
+over the source profile. Closing Glance keeps the normal page confirmation
+and focus behavior. Promotion still uses **Open in [Space]**.
+
+**Settings → Links → Glance** includes **Open Glance with Ctrl+Alt-click**.
+The named Windows switch defaults to on and accepts keyboard focus and
+Space. The choice persists across launches. The switch is disabled if the
+preference cannot be read. A failed save refreshes the value and reports
+the problem through a polite live region. The Windows launcher can expose
+this switch independently of the full Links editor. Both use the same
+Core preference. This change adds no new motion or reduced-motion behavior.
+
+Ctrl+Alt takes priority over Shift-click Quick View. Turning the switch off
+lets Ctrl+Alt-click follow ordinary Ctrl-click into a background tab.
+Plain clicks and Shift-click retain their existing behavior. AltGr, context
+menus and non-web targets cannot trigger this gesture. Windows consumes
+a matching press once and checks that the initiating document is still
+current and the press is less than one second old. Preparing a profile
+rechecks the request and its owner. If the profile changes or a new page
+belongs to the wrong profile, the browser keeps the source page and warns
+instead of opening it under another identity.
+
+**Basis and verification.** Nick requested L01c on 13 December 2026.
+Aven's shared policy and preference are in `DesktopLinksSettings.swift`.
+In the pinned Windows Chromium checkout (20261115), see
+`ui/base/window_open_disposition_utils.cc` and
+`ui/base/mojom/window_open_disposition.mojom`. The initial Windows trial
+received both modifiers but missed the split disposition. Aven now handles
+that disposition in both `Desktop::OpenURLFromTab` and
+`Desktop::AddNewContents` in `platforms/desktop/chromium/desktop.cc`.
+The Windows binding is in `chromium/window.cc`,
+`chromium/settings_pinned_links_bridge.h` and
+`WinUI/{window.cpp,SettingsWindow.h,SettingsParity.h}` under `platforms/windows`.
+
+Nine `DesktopLinksSettingsTests` and twelve Windows host tests passed,
+including the gesture regression in `platforms/windows/Tests/glance_links_test.py`.
+The isolated Windows ARM64 run verified one load per link, a retained draft,
+a new-tab target, an assigned profile, extra Shift, ordinary click behavior,
+the disabled fallback and the saved setting after restart. Input was sent
+inside the guest. Physical modifier forwarding from the Mac remains
+unverified. Local receipts are in `.local/windows-modifier-glance/`.

@@ -16122,38 +16122,43 @@ std::optional<Desktop::BrowserUpdateEvent> Desktop::ParseBrowserUpdateEvent(
 
 void Desktop::ObserveModifierGlanceMouse(content::WebContents* page,
                                          const blink::WebMouseEvent& event) {
-  if (event.GetType() != blink::WebInputEvent::Type::kMouseDown ||
-      !GetLinksSettingsCore())
+  if (!page || event.GetType() != blink::WebInputEvent::Type::kMouseDown)
+    return;
+  auto* state = TabState::Get(page);
+  if (!state)
+    return;
+  state->links_glance_gesture.reset();
+  const int modifiers = event.GetModifiers();
+  constexpr int chord =
+      blink::WebInputEvent::kControlKey | blink::WebInputEvent::kAltKey;
+  if (event.button != blink::WebPointerProperties::Button::kLeft ||
+      (modifiers & chord) != chord ||
+      (modifiers & blink::WebInputEvent::kAltGrKey))
     return;
   const auto source = CaptureHoverSource(page);
-  auto* state = source ? TabState::Get(page) : nullptr;
-  if (source && state)
-    state->links_glance_gesture =
-        QuickViewGesture{base::TimeTicks::Now(), source->document,
-                         event.GetModifiers(), std::nullopt};
+  if (source)
+    state->links_glance_gesture = QuickViewGesture{
+        base::TimeTicks::Now(), source->document, modifiers, std::nullopt};
 }
 std::optional<Desktop::ModifierGlanceRequest> Desktop::ModifierGlanceLink(
     content::WebContents* page,
     const GURL& url,
     bool opens_new_page,
     bool context_menu) {
-  const auto core = GetLinksSettingsCore();
-  const auto values = core ? ReadLinksSettings(*core) : std::nullopt;
-  if (!values || !values->flags[1] || context_menu ||
-      !url.SchemeIsHTTPOrHTTPS())
+  auto* state = page ? TabState::Get(page) : nullptr;
+  if (!state || !state->links_glance_gesture)
+    return std::nullopt;
+  // Consume even a rejected intent. A later navigation must never inherit it.
+  const auto down = std::exchange(state->links_glance_gesture, std::nullopt);
+  const auto age = base::TimeTicks::Now() - down->at;
+  if (context_menu || !url.SchemeIsHTTPOrHTTPS() || age < base::TimeDelta() ||
+      age >= base::Seconds(1) ||
+      down->document.AsRenderFrameHostIfValid() != page->GetPrimaryMainFrame())
     return std::nullopt;
   const auto source = CaptureHoverSource(page);
-  auto* state = source ? TabState::Get(page) : nullptr;
-  if (!source || !state || !state->links_glance_gesture)
-    return std::nullopt;
-  const auto& down = *state->links_glance_gesture;
-  const auto age = base::TimeTicks::Now() - down.at;
-  const int chord =
-      blink::WebInputEvent::kControlKey | blink::WebInputEvent::kAltKey;
-  if (age < base::TimeDelta() || age >= base::Seconds(1) ||
-      down.document.AsRenderFrameHostIfValid() != page->GetPrimaryMainFrame() ||
-      (down.modifiers & chord) != chord ||
-      (down.modifiers & blink::WebInputEvent::kAltGrKey))
+  const auto core = GetModifierGlanceCore();
+  const auto values = core ? ReadLinksSettings(*core) : std::nullopt;
+  if (!source || !values || !values->flags[AVEN_LINKS_MODIFIER_GLANCE])
     return std::nullopt;
   const uint32_t flags =
       AVEN_LINK_GLANCE_CHORD | (opens_new_page ? AVEN_LINK_OPENS_NEW_PAGE : 0);
@@ -16163,14 +16168,13 @@ std::optional<Desktop::ModifierGlanceRequest> Desktop::ModifierGlanceLink(
                  source->tab_id.c_str(), source->profile_id.c_str(),
                  url.spec().c_str(), flags, nullptr, nullptr),
       core->dispose);
-  const auto observed_at = down.at;
-  state->links_glance_gesture.reset();
+  const auto observed_at = down->at;
   return ModifierGlanceRequest{*source, url, flags,
                                profile ? profile.get() : "", observed_at};
 }
 bool Desktop::MatchesModifierGlance(const ModifierGlanceRequest& request,
                                     bool presenting) const {
-  const auto core = GetLinksSettingsCore();
+  const auto core = GetModifierGlanceCore();
   const auto age = base::TimeTicks::Now() - request.observed_at;
   if (!core || request.profile.empty() || request.observed_at.is_null() ||
       age < base::TimeDelta() || age >= base::Seconds(1) ||
@@ -16256,6 +16260,12 @@ Desktop::OpenModifierGlanceSession(const ModifierGlanceRequest& request) {
              ? OpenPinnedGlanceSessionFor(request.profile, false, {}, {}, {},
                                           false, false, false, &request)
              : nullptr;
+}
+
+// The launcher can offer modifier-click without the archive or reload editor.
+std::optional<LinksSettingsCore> Desktop::GetModifierGlanceCore() const {
+  const auto core = GetLinksPreferencesCore();
+  return core && core->link ? core : std::nullopt;
 }
 
 std::optional<LinksSettingsCore> Desktop::GetLinksPreferencesCore() const {
@@ -22187,11 +22197,26 @@ content::WebContents* Desktop::FinishBackgroundLink(
 
 content::WebContents* Desktop::OpenURLFromTab(
     content::WebContents* source,
-    const content::OpenURLParams& params,
+    const content::OpenURLParams& incoming,
     base::OnceCallback<void(content::NavigationHandle&)> callback) {
 #if BUILDFLAG(IS_WIN)
   if (source && !IsWorkspacePageAccessible(source))
     return nullptr;
+  // Chromium reports Ctrl+Alt-click as a split request. Run it through
+  // the normal Ctrl-click route so Glance gets first refusal and disabling
+  // the preference still leaves the source tab intact.
+  std::optional<content::OpenURLParams> background;
+  if (incoming.disposition == WindowOpenDisposition::kNewSplitView &&
+      incoming.user_gesture && !incoming.started_from_context_menu &&
+      !incoming.post_data &&
+      ui::PageTransitionCoreTypeIs(incoming.transition,
+                                   ui::PAGE_TRANSITION_LINK)) {
+    background.emplace(incoming);
+    background->disposition = WindowOpenDisposition::kNewBackgroundTab;
+  }
+  const auto& params = background ? *background : incoming;
+#else
+  const auto& params = incoming;
 #endif
   if (closing_ || (source && source == retiring_profile_page_.get()) ||
       (IsRegularChild() && source && tab_closes_.contains(source)) ||
@@ -22656,6 +22681,8 @@ content::WebContents* Desktop::AddNewContents(
       *was_blocked = true;
     return nullptr;
   }
+  if (user_gesture && disposition == WindowOpenDisposition::kNewSplitView)
+    disposition = WindowOpenDisposition::kNewBackgroundTab;
 #endif
   const bool opens_new_page =
       disposition == WindowOpenDisposition::kNewForegroundTab ||

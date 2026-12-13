@@ -330,6 +330,65 @@ class SettingsWindow {
     UpdatePlaceholders(active_section_);
     return RefreshGlanceLauncher(owner, context);
   }
+  bool BindGlanceModifierSettings(HWND owner,
+                                  void* context,
+                                  PinnedLinksSettingsCallbacks callbacks) {
+    if (!AdmitGlanceLauncher(owner, context, pinned_hwnd_, false) ||
+        !glance_launcher_rows_ || !callbacks.complete())
+      return false;
+    if (glance_modifier_callbacks_.complete())
+      return glance_modifier_callbacks_ == callbacks && RefreshGlanceModifier();
+    glance_modifier_callbacks_ = callbacks;
+    constexpr auto label = L"Open Glance with Ctrl+Alt-click";
+    glance_modifier_ = ToggleSwitch();
+    glance_modifier_.OnContent(box_value(L""));
+    glance_modifier_.OffContent(box_value(L""));
+    Name(glance_modifier_, label);
+    AppendSettingsRow(glance_launcher_rows_, label, glance_modifier_);
+    glance_modifier_status_ = SettingsText(L"", 12, false, true);
+    Automation::AutomationProperties::SetLiveSetting(
+        glance_modifier_status_,
+        Automation::Peers::AutomationLiveSetting::Polite);
+    glance_launcher_section_.Children().Append(glance_modifier_status_);
+    const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
+    glance_modifier_.Toggled([this, life](auto&&, auto&&) {
+      if (life.expired() || glance_modifier_updating_)
+        return;
+      const bool saved =
+          AdmitGlanceLauncher(pinned_owner_, context_, pinned_hwnd_, true) &&
+          glance_modifier_callbacks_.change(context_, pinned_hwnd_,
+                                            glance_modifier_value_,
+                                            glance_modifier_.IsOn());
+      if (life.expired())
+        return;
+      RefreshGlanceModifier();
+      if (!saved && !life.expired()) {
+        glance_modifier_status_.Text(
+            L"Could not save Ctrl+Alt-click. Try again.");
+        glance_modifier_status_.Visibility(Visibility::Visible);
+      }
+    });
+    UpdatePlaceholders(active_section_);
+    return RefreshGlanceModifier();
+  }
+  bool RefreshGlanceModifier() {
+    bool value = false;
+    const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
+    const bool read =
+        glance_modifier_callbacks_.read(context_, pinned_hwnd_, &value);
+    if (life.expired())
+      return false;
+    glance_modifier_updating_ = true;
+    glance_modifier_value_ = read && value;
+    glance_modifier_.IsOn(glance_modifier_value_);
+    glance_modifier_.IsEnabled(read);
+    glance_modifier_status_.Text(
+        read ? L"" : L"Could not read the Ctrl+Alt-click preference.");
+    glance_modifier_status_.Visibility(read ? Visibility::Collapsed
+                                            : Visibility::Visible);
+    glance_modifier_updating_ = false;
+    return read;
+  }
   bool BindGlanceShortcutSettings(HWND owner,
                                   void* context,
                                   GlanceShortcutCallbacks callbacks) {
@@ -448,7 +507,9 @@ class SettingsWindow {
                     : L"Glance is unavailable in the current browsing context.")
              : L"Could not read Glance availability. Reopen Settings and try "
                L"again.");
-    if (glance_shortcut_callbacks_.complete())
+    if (glance_modifier_callbacks_.complete())
+      RefreshGlanceModifier();
+    if (!life.expired() && glance_shortcut_callbacks_.complete())
       RefreshGlanceShortcut();
     return read;
   }
@@ -2062,6 +2123,7 @@ class SettingsWindow {
     capabilities.traffic = traffic_launcher_ != nullptr;
     capabilities.glance_open = glance_launcher_callbacks_.complete();
     capabilities.glance_shortcut = glance_shortcut_callbacks_.complete();
+    capabilities.glance_modifier = glance_modifier_callbacks_.complete();
     capabilities.pinned_links = pinned_links_callbacks_.complete();
     capabilities.shift_click = quick_view_ != nullptr;
     capabilities.websites = website_launcher_ != nullptr;
@@ -2648,6 +2710,11 @@ class SettingsWindow {
     profiles_callbacks_ = {};
     glance_launcher_callbacks_ = {};
     glance_launcher_rows_ = nullptr;
+    glance_modifier_callbacks_ = {};
+    glance_modifier_ = nullptr;
+    glance_modifier_status_ = nullptr;
+    glance_modifier_value_ = false;
+    glance_modifier_updating_ = false;
     glance_shortcut_callbacks_ = {};
     glance_shortcut_ = nullptr;
     glance_shortcut_key_ = nullptr;
@@ -2764,6 +2831,11 @@ class SettingsWindow {
   WebsiteSettingsCallbacks website_callbacks_{};
   GlanceLauncherCallbacks glance_launcher_callbacks_{};
   StackPanel glance_launcher_rows_{nullptr};
+  PinnedLinksSettingsCallbacks glance_modifier_callbacks_{};
+  ToggleSwitch glance_modifier_{nullptr};
+  TextBlock glance_modifier_status_{nullptr};
+  bool glance_modifier_value_ = false;
+  bool glance_modifier_updating_ = false;
   GlanceShortcutCallbacks glance_shortcut_callbacks_{};
   ToggleSwitch glance_shortcut_{nullptr};
   TextBlock glance_shortcut_key_{nullptr};

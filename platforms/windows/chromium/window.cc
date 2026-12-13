@@ -1365,6 +1365,7 @@ class WindowsWindow final : public Desktop,
     website_settings_ui_ = primary.website_settings_ui_;
     glance_launcher_settings_api_ = primary.glance_launcher_settings_api_;
     bind_glance_shortcut_ = primary.bind_glance_shortcut_;
+    bind_glance_modifier_ = primary.bind_glance_modifier_;
     pinned_links_settings_api_ = primary.pinned_links_settings_api_;
     pinned_settings_links_ = primary.pinned_settings_links_;
     pinned_settings_shortcut_icon_ = primary.pinned_settings_shortcut_icon_;
@@ -2453,6 +2454,9 @@ class WindowsWindow final : public Desktop,
           bind_glance_shortcut_ = reinterpret_cast<BindGlanceShortcut>(
               base::GetFunctionPointerFromNativeLibrary(
                   library, kBindGlanceShortcutSymbol));
+          bind_glance_modifier_ = reinterpret_cast<BindGlanceModifier>(
+              base::GetFunctionPointerFromNativeLibrary(
+                  library, kBindGlanceModifierSymbol));
         }
       const auto get_pinned_links = reinterpret_cast<GetPinnedLinksSettingsApi>(
           base::GetFunctionPointerFromNativeLibrary(
@@ -8389,6 +8393,31 @@ class WindowsWindow final : public Desktop,
                                               expected, value, sink, report);
         }};
   }
+  template <class Context>
+  static PinnedLinksSettingsCallbacks MakeGlanceModifierCallbacks() {
+    return {
+        [](void* context, HWND settings, bool* enabled) {
+          auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+          if (!enabled || !window ||
+              !window->AdmitGlanceLauncherSettings(settings, false))
+            return false;
+          const auto core = window->GetModifierGlanceCore();
+          const auto value = core ? ReadLinksSettings(*core) : std::nullopt;
+          if (!value)
+            return false;
+          *enabled = value->flags[AVEN_LINKS_MODIFIER_GLANCE];
+          return true;
+        },
+        [](void* context, HWND settings, bool expected, bool value) {
+          auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+          return window &&
+                 window->AdmitGlanceLauncherSettings(settings, true) &&
+                 window->GetModifierGlanceCore() &&
+                 window->ApplyLinksPreference(AVEN_LINKS_MODIFIER_GLANCE,
+                                              expected, value, nullptr,
+                                              nullptr);
+        }};
+  }
   bool AdmitGlanceLauncherSettings(HWND settings, bool editing) {
     return glance_launcher_settings_api_ && SupportsPinnedGlance() &&
            CanUsePinnedSettings() &&
@@ -8750,13 +8779,23 @@ class WindowsWindow final : public Desktop,
               : MakeGlanceLauncherCallbacks<WindowsWindow>();
       if (!glance_launcher_settings_api_->bind(host_, context, callbacks)) {
         LOG(WARNING) << "Glance Settings launcher binding refused";
-      } else if (bind_glance_shortcut_ && GetLinksPreferencesCore()) {
-        const auto shortcut =
-            IsRegularChild()
-                ? MakeGlanceShortcutCallbacks<WindowPresentationContext>()
-                : MakeGlanceShortcutCallbacks<WindowsWindow>();
-        if (!bind_glance_shortcut_(host_, context, shortcut))
-          LOG(WARNING) << "Glance shortcut Settings binding refused";
+      } else {
+        if (bind_glance_shortcut_ && GetLinksPreferencesCore()) {
+          const auto shortcut =
+              IsRegularChild()
+                  ? MakeGlanceShortcutCallbacks<WindowPresentationContext>()
+                  : MakeGlanceShortcutCallbacks<WindowsWindow>();
+          if (!bind_glance_shortcut_(host_, context, shortcut))
+            LOG(WARNING) << "Glance shortcut Settings binding refused";
+        }
+        if (window && bind_glance_modifier_ && GetModifierGlanceCore()) {
+          const auto modifier =
+              IsRegularChild()
+                  ? MakeGlanceModifierCallbacks<WindowPresentationContext>()
+                  : MakeGlanceModifierCallbacks<WindowsWindow>();
+          if (!bind_glance_modifier_(host_, context, modifier))
+            LOG(WARNING) << "Glance modifier Settings binding refused";
+        }
       }
     }
     if (window && pinned_links_settings_api_ && pinned_quick_view_api_ &&
@@ -22376,6 +22415,7 @@ class WindowsWindow final : public Desktop,
   std::unique_ptr<WindowsSiteStyles> site_styles_;
   raw_ptr<const PinnedWebsiteSettingsApi> website_settings_ui_ = nullptr;
   BindGlanceShortcut bind_glance_shortcut_ = nullptr;
+  BindGlanceModifier bind_glance_modifier_ = nullptr;
   raw_ptr<const GlanceLauncherSettingsApi> glance_launcher_settings_api_ =
       nullptr;
   raw_ptr<const PinnedLinksSettingsApi> pinned_links_settings_api_ = nullptr;

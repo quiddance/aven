@@ -360,6 +360,128 @@ int main(){
 """
         self.compile_run(peers + actual + main)
 
+    def test_modifier_glance_consumes_only_fresh_left_clicks_and_normalizes_chromium_split_requests(self):
+        desktop = (ROOT / "platforms/desktop/chromium/desktop.cc").read_text()
+        observe = method(desktop, "void Desktop::ObserveModifierGlanceMouse(")
+        match = method(desktop, "std::optional<Desktop::ModifierGlanceRequest> Desktop::ModifierGlanceLink(")
+        open_tab = method(desktop, "content::WebContents* Desktop::OpenURLFromTab(")
+        created = method(desktop, "content::WebContents* Desktop::AddNewContents(")
+        direct = open_tab[
+            open_tab.index("  std::optional<content::OpenURLParams> background;") : open_tab.index("#else")
+        ]
+        adopted = created[created.index("  if (user_gesture && disposition ==") : created.index("#endif")]
+        for path in (open_tab, created):
+            self.assertLess(path.index("ModifierGlanceLink("), path.index("QuickViewLink("))
+        fixture = r"""
+#include <cassert>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+using std::optional;
+namespace base {
+using TimeDelta = int;
+constexpr int Seconds(int n) {return n*1000;}
+struct TimeTicks {static inline int now=10; static int Now(){return now;}};
+}
+namespace blink {
+struct WebInputEvent {
+ enum class Type {kMouseDown,kMouseUp};
+ enum {kControlKey=1,kAltKey=2,kShiftKey=4,kAltGrKey=8};
+};
+struct WebPointerProperties {enum class Button {kLeft,kRight,kMiddle};};
+struct WebMouseEvent {
+ int modifiers;
+ WebPointerProperties::Button button=WebPointerProperties::Button::kLeft;
+ auto GetType() const {return WebInputEvent::Type::kMouseDown;}
+ int GetModifiers() const {return modifiers;}
+};
+}
+namespace ui {
+enum {PAGE_TRANSITION_LINK};
+bool PageTransitionCoreTypeIs(int value,int expected){return value==expected;}
+}
+enum class WindowOpenDisposition {kNewSplitView,kNewBackgroundTab,kCurrentTab};
+namespace content {
+struct WebContents {int frame=10;int GetPrimaryMainFrame()const{return frame;}};
+struct OpenURLParams {
+ WindowOpenDisposition disposition=WindowOpenDisposition::kNewSplitView;
+ bool user_gesture=true,started_from_context_menu=false,post_data=false;
+ int transition=ui::PAGE_TRANSITION_LINK;
+};
+}
+auto Direct(content::OpenURLParams incoming){
+DIRECT
+ return params.disposition;
+}
+auto Created(WindowOpenDisposition disposition, bool user_gesture) {
+ADOPTED
+ return disposition;
+}
+struct GURL {
+ bool web=true;
+ bool SchemeIsHTTPOrHTTPS()const{return web;}
+ std::string spec()const{return "https://example.test/";}
+};
+struct Document {int frame;int AsRenderFrameHostIfValid()const{return frame;}};
+struct QuickViewGesture {int at;Document document;int modifiers;optional<int> anchor;};
+struct Source {Document document;std::string tab_id="a",profile_id="p";};
+struct TabState {
+ optional<QuickViewGesture> links_glance_gesture;
+ static TabState* Get(content::WebContents*){static TabState state;return &state;}
+};
+struct Core {
+ void* workspace=nullptr;
+ void (*dispose)(char*)=+[](char*){};
+ char* link(void*,void*,const char*,const char*,const char*,uint32_t,void*,void*) const {
+   static char profile[]="p";return profile;
+ }
+};
+enum {AVEN_LINK_GLANCE_CHORD=16, AVEN_LINK_OPENS_NEW_PAGE=4, AVEN_LINKS_MODIFIER_GLANCE=1};
+struct Desktop {
+ struct ModifierGlanceRequest {Source source;GURL url;uint32_t flags;std::string profile;int observed;};
+ struct Window {std::unique_ptr<int> handle;} *regular_window_=nullptr;
+ struct Preferences {bool flags[2];};
+ bool enabled=true;
+ optional<Core> GetModifierGlanceCore(){return Core{};}
+ optional<Preferences> ReadLinksSettings(const Core&){return Preferences{{false,enabled}};}
+ optional<Source> CaptureHoverSource(content::WebContents* page){return Source{{page->frame}};}
+ void ObserveModifierGlanceMouse(content::WebContents*,const blink::WebMouseEvent&);
+ optional<ModifierGlanceRequest> ModifierGlanceLink(content::WebContents*,const GURL&,bool,bool);
+};
+OBSERVE
+MATCH
+int main(){
+ using D=WindowOpenDisposition;
+ content::OpenURLParams p;
+ assert(Direct(p)==D::kNewBackgroundTab&&Created(D::kNewSplitView,true)==D::kNewBackgroundTab);
+ p.post_data=true;assert(Direct(p)==D::kNewSplitView);p.post_data=false;
+ p.started_from_context_menu=true;assert(Direct(p)==D::kNewSplitView);
+ assert(Created(D::kNewSplitView,false)==D::kNewSplitView);
+ Desktop d;content::WebContents page;
+ auto down=[&](int flags){d.ObserveModifierGlanceMouse(&page,{flags});};
+ auto request=[&](bool menu=false){return d.ModifierGlanceLink(&page,{},true,menu);};
+ down(3);auto link=request();assert(link&&link->flags==20&&link->profile=="p"&&!request());
+ down(7);assert(request());
+ for(int flags:{0,1,2,4,11}){down(3);down(flags);assert(!request());}
+ for(auto b:{blink::WebPointerProperties::Button::kRight,blink::WebPointerProperties::Button::kMiddle}){
+   d.ObserveModifierGlanceMouse(&page,{3,b});assert(!request());
+ }
+ down(3);assert(!request(true)&&!request());
+ down(3);++page.frame;assert(!request());
+ down(3);base::TimeTicks::now+=1000;assert(!request());
+ down(3);d.enabled=false;assert(!request());d.enabled=true;assert(!request());
+ down(3);assert(!d.ModifierGlanceLink(&page,{false},true,false)&&!request());
+}
+"""
+        self.compile_run(
+            fixture.replace("DIRECT", direct)
+            .replace("ADOPTED", adopted)
+            .replace("OBSERVE", observe)
+            .replace("MATCH", match)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
