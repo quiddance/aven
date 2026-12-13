@@ -28,7 +28,7 @@ class SmokeVMTests(unittest.TestCase):
                 if command[0] == "/bin/cp":
                     return run(command, **kwargs)
                 (staging,) = (root / ".local/smoke-share").glob("run-*")
-                self.assertIn('python3 smoke.py "$@" --headed', command[5])
+                self.assertIn(f'python3 smoke.py "$@" {mode}', command[5])
                 self.assertEqual(command[:5], ["/fake/tart", "exec", "aven-test", "/bin/sh", "-c"])
                 self.assertEqual(
                     command[6:], ["aven-smoke", f"/Volumes/My Shared Files/aven-smoke/{staging.name}", app.name, *args]
@@ -44,6 +44,10 @@ class SmokeVMTests(unittest.TestCase):
                 patch.object(smoke.shutil, "which", return_value="/fake/tart"),
                 patch.object(smoke.subprocess, "run", side_effect=run_command),
             ):
+                mode = "--headed"
+                self.assertEqual(smoke.run_in_vm("aven-test", app, args), 7)
+                mode = "--headless"
+                args = ["158.0.8127.18", "--module-settings-only"]
                 self.assertEqual(smoke.run_in_vm("aven-test", app, args), 7)
             self.assertEqual(list((root / ".local/smoke-share").glob("run-*")), [])
 
@@ -86,6 +90,19 @@ class SmokeRoutingTests(unittest.TestCase):
 
 
 class LocalHeadlessTests(unittest.TestCase):
+    def test_module_settings_requires_a_dedicated_hidden_example(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(smoke.subprocess, "Popen") as launch:
+            app = Path(folder) / "Aven.app"
+            binary = app / "Contents/Frameworks/AvenUI.dylib"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"aven-local-headless-v1")
+            with self.assertRaisesRegex(RuntimeError, "hidden example"):
+                smoke.main(app, "version", module_settings_only=True, headless=True)
+            for extra in ["--headed", "--history-only"]:
+                with self.assertRaisesRegex(ValueError, "hidden mode"):
+                    smoke.run_cli([str(app), "version", "--module-settings-only", extra])
+            launch.assert_not_called()
+
     def test_supported_suites_run_locally_hidden_unless_guest_or_headed_is_explicit(self):
         with (
             patch.object(smoke.sys, "platform", "darwin"),

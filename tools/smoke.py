@@ -546,6 +546,7 @@ def main(
     media_panel_only=False,
     check_helper_sandboxes=False,
     history_only=False,
+    module_settings_only=False,
     arc_import_only=False,
     renderer_stability_only=False,
     tab_switch_only=False,
@@ -559,6 +560,10 @@ def main(
 ):
     app = Path(app).resolve()
     executable = app / "Contents/MacOS/Aven"
+    if module_settings_only and (
+        not headless or b"aven-local-headless-modules-v1" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes()
+    ):
+        raise RuntimeError("Module checks require the hidden example build; no app was launched.")
     if headless:
         require_headless_app(app)
         if (
@@ -666,6 +671,8 @@ def main(
                 args.append("--aven-smoke-tab-media-only")
             if website_profiles_only:
                 args.append("--aven-smoke-website-profiles-only")
+            if module_settings_only:
+                args.append("--aven-smoke-module-settings-only")
             if history_only:
                 args.append("--aven-smoke-history-only")
             if arc_import_only:
@@ -930,6 +937,15 @@ def main(
                         "arc-cookie-profile-isolation",
                         "live-folder-native-feed-refresh",
                     }
+                if module_settings_only:
+                    expected = {
+                        "bridge-version",
+                        "module-settings-mount",
+                        "module-settings-resize-theme",
+                        "module-settings-navigation",
+                        "module-settings-remount-close",
+                        "aven-local-headless-modules-v1",
+                    }
                 if history_only:
                     expected = {
                         "bridge-version",
@@ -1097,15 +1113,15 @@ work=$(/usr/bin/mktemp -d)
 trap '/bin/rm -rf "$work"' EXIT
 /usr/bin/ditto "$source_dir" "$work"
 cd "$work"
-/usr/bin/env -u AVEN_SMOKE_VM python3 smoke.py "$@" --headed
-"""
+/usr/bin/env -u AVEN_SMOKE_VM python3 smoke.py "$@" {mode}
+""".format(mode="--headless" if "--module-settings-only" in smoke_args else "--headed")
             return subprocess.run(
                 [tart, "exec", vm, "/bin/sh", "-c", guest_script, "aven-smoke", guest_source, app.name, *smoke_args],
                 check=False,
             ).returncode
 
 
-LOCAL_HEADLESS_SUITES = {"--arc-import-only", "--history-only", "--glance-colors-only"}
+LOCAL_HEADLESS_SUITES = {"--arc-import-only", "--history-only", "--glance-colors-only", "--module-settings-only"}
 
 
 def require_headless_app(app):
@@ -1126,6 +1142,8 @@ def run_cli(args):
     args = [arg for arg in args if arg not in {"--headed", "--headless"}]
     suites = {arg for arg in args[2:] if arg.endswith("-only")}
     local_headless = len(args[2:]) == 1 and suites <= LOCAL_HEADLESS_SUITES and bool(suites)
+    if "--module-settings-only" in suites and (headed or not local_headless):
+        raise ValueError("Run --module-settings-only by itself in hidden mode")
     if not headed:
         if vm := os.environ.get("AVEN_SMOKE_VM"):
             return run_in_vm(vm, args[0], args[1:])
@@ -1149,6 +1167,7 @@ def run_cli(args):
         media_panel_only="--media-panel-only" in args[2:],
         check_helper_sandboxes="--check-helper-sandboxes" in args[2:],
         history_only="--history-only" in args[2:],
+        module_settings_only="--module-settings-only" in args[2:],
         arc_import_only="--arc-import-only" in args[2:],
         renderer_stability_only="--renderer-stability-only" in args[2:],
         tab_switch_only="--tab-switch-only" in args[2:],

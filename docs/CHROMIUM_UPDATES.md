@@ -79,6 +79,8 @@ python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --history-only
 
 Use the tested app's actual engine version. The local mode is selected by default for these suites. `--headless` requires a locally supported suite; it rejects focus-dependent suites. Before launch, the runner checks for the `aven-local-headless-v1` capability marker. The native result also attests that no Aven window is visible and the test app is not active at completion. This does not qualify real focus, input, window presentation or popup interaction.
 
+The [module Settings test](../modules/README.md#try-the-example) runs with `--module-settings-only --headless` on an isolated example build. It requires the `aven-local-headless-modules-v1` marker, runs alone and keeps the window hidden even in an explicitly selected guest.
+
 The `--glance-colors-only --headless` diagnostic compares Chromium-rendered color patches in an ordinary tab and a hidden Glance host. It additionally requires the `aven-local-headless-glance-colors-v1` binary marker and refuses older builds before launch. It checks renderer captures and host opacity, not the WindowServer's final on-screen color composition. `AVEN_COLOR_RENDERS` can name an existing output directory for the two synthetic captures; no real website or user profile is used.
 
 Other smoke suites default to the local Tart macOS VM named `aven-test`. Set `AVEN_SMOKE_VM` to select a configured guest explicitly, including for the import/history suites. The guest runs the same browser build, fixtures and assertions, including checks for native visibility, keyboard focus and switching between Aven and Finder for Picture in Picture. Its desktop remains available when Tart opens no host window.
