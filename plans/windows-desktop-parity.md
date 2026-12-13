@@ -294,17 +294,22 @@ to simplify installation. Refresh only the cohort components changed and qualifi
 
 ### 3. Traffic Control and external link routing
 
-- [ ] Reuse `TrafficRule`, `TrafficRulesDraft`, `Workspace.trafficSpace` and the existing Glance/profile routes.
+[Windows Settings L06](windows-settings-parity.md) was confirmed on 14 December 2026.
+The Windows editor omits the URL tester at Nick's request. The
+[verification notes](../docs/UI_BEHAVIOR.md#windows-traffic-control--14-december-2026)
+distinguish the confirmed flow from additional edge cases below.
+
+- [x] Reuse `TrafficRule`, `TrafficRulesDraft`, `Workspace.trafficSpace` and the existing Glance/profile routes.
   Provide the working Windows external-URL/default-browser activation adapter as well as the Settings editor.
-- [ ] Add enabled rules; Host/URL contains/URL starts with/URL equals; pattern and destination Space; up/down/remove;
-  ordered first-match behavior; fallback Glance/current/named Space; test-URL preview; draft save/cancel/validation.
+- [x] Add enabled rules; Host/URL contains/URL starts with/URL equals; pattern and destination Space; up/down/remove;
+  ordered first-match behavior; fallback Glance/current/named Space; draft save/cancel/validation.
 - [ ] Preserve exact-host Website Profile rules separately from Traffic Control's host/subdomain match. Ordered
   first enabled matching rules are case-insensitive and precede Glance/chord/fallback decisions. Save/Return validates
   every draft, including disabled rules; Cancel discards; missing saved targets are filtered when loading the draft.
   Locked/profile admission remains authoritative; stale targets never silently select another Space.
 - [ ] AC/tests: external activation reaches the chosen profile/Space, first-match ordering, disabled rules,
   case-normalization, all match modes, missing/locked destinations, fallback, invalid/non-web URL, cancellation,
-  concurrent Space removal, restart and existing Glance behavior. A test-field preview alone is not routing proof.
+  concurrent Space removal, restart and existing Glance behavior.
 
 ### 4. Modifier-held hover link preview
 
@@ -401,7 +406,7 @@ These are observable requirements derived from Aven source. Mark each row comple
 | Passwords & Autofill | Profile picker; save passwords, automatic sign-in, saved-password manager; address/contact fill+manager; payment fill+manager; managed/unavailable presentation. | S: shared presentation/native Chromium facilities. M/U: Windows profile-preference snapshot/set/readback and pane. |
 | Links → Glance | Open Glance; global shortcut; modifier-click; external-links default; archive Never/1/6/12/24h/7d/30d. | E: existing Glance browsing path. M/U: Settings controls and required global/external/archive adapters. |
 | Links → Quick View | Hover modifier Shift/Option/Control/Command/Off using Windows key labels; Shift-click; new-page links from pinned tabs. | E/S: shared decisions and Shift-click preference. M/U: pinned Links controls and hover runtime; motion is batch 1. |
-| Links → routing | Exact-host Website Profiles add/reassign/remove; ordered Traffic Control enabled/match/pattern/Space/reorder/remove; default Glance/current/named; URL test; save/cancel/validation. | S: existing website-profile bridge and shared Traffic draft/matcher. M/U: pinned UI and Windows external activation. |
+| Links → routing | Exact-host Website Profiles add/reassign/remove; ordered Traffic Control enabled/match/pattern/Space/reorder/remove; default Glance/current/named; save/cancel/validation. | Confirmed on Windows ARM64. See L05 and L06 in the Settings map. |
 | Live Folders | Space/profile selector; signed-in discovery; auto-refresh and 1/5/15/30m; GitHub/GitLab/Linear/Jira/Feeds status/refresh/connect/settings/new/add-to-Space; website/token/server/email/feed inputs; activity period; PR/MR/issues/assigned/authored/mentions/reviews; pause/restore dismissed/disconnect/save/cancel/errors. | S: shared models/parsers. M/U: Windows session/fetch/scheduler/secret adapter and presentation. |
 | Dynamic Essentials | Profile; hover previews, auto-refresh, badges, 1/5/15/30m; all services below. Per Essential: enable/service/filter/3–10 items/account-source address/save/cancel; signed-out/stale/failure/open/refresh/music behavior. | S: shared detection/configuration/source/filter policy. M/U: Windows readers/cache/media commands/preview UI. |
 | Shortcuts | Search actions/categories/bindings; every applicable catalog command; record/change/conflicts/disable/reset one/confirmed reset all; dynamic Space labels and compatibility bindings. | E/S: command dispatch and some shared projections. M/U: comprehensive editor/persistence bridge and rebinding. |

@@ -205,7 +205,22 @@ struct TrafficControlTest {
       open();
       const auto second = editor.rows_.at("second");
       const auto field = second.Children().GetAt(2).as<TextBox>();
+      const auto order = second.Children().GetAt(5).as<StackPanel>();
+      const auto destination = second.Children().GetAt(4).as<ComboBox>();
+      Check(order.Orientation() == Orientation::Horizontal &&
+                order.Visibility() == Visibility::Visible &&
+                field.VerticalAlignment() == VerticalAlignment::Center,
+            "Rule actions must not stretch the pattern field");
       field.Text(L"edited draft");
+      TrafficControl::ArrangeRule(second, true);
+      Check(Grid::GetRow(destination) == 1 && Grid::GetRow(order) == 1 &&
+                Grid::GetColumnSpan(field) > 1,
+            "Narrow rule did not move its destination below the pattern");
+      TrafficControl::ArrangeRule(second, false);
+      Check(Grid::GetRow(destination) == 0 && Grid::GetRow(order) == 0 &&
+                Grid::GetColumnSpan(field) == 1 &&
+                field.Text() == L"edited draft",
+            "Restoring the wide layout changed the rule or lost its pattern");
       Check(state.rules[1].pattern == "edited draft" &&
                 editor.rows_.at("second") == second,
             "Typing recreated the rule or lost the draft");
@@ -247,6 +262,13 @@ struct TrafficControlTest {
                 editor.error_.Visibility() == Visibility::Visible &&
                 state.writes == 0,
             "Save refusal closed or discarded the draft");
+      editor.Edit(AVEN_TRAFFIC_REMOVE, "first", {}, true);
+      Check(editor.rows_.size() == 1 &&
+                order.Visibility() == Visibility::Collapsed,
+            "A single rule retained unusable move buttons");
+      editor.Edit(AVEN_TRAFFIC_ADD, {}, {}, true);
+      Check(order.Visibility() == Visibility::Visible,
+            "Adding a second rule did not restore move buttons");
       editor.Close();
       PumpUntil([&] { return !second.IsLoaded(); });
       Check(state.closes == 1 && state.writes == 0,

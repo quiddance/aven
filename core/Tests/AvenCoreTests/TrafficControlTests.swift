@@ -54,6 +54,24 @@ final class TrafficControlTests: XCTestCase {
         XCTAssertEqual(destination(false), first)
     }
 
+    func testPreviewFollowsEffectiveFallbackAndRequiresAnHTTPHost() {
+        var workspace = Workspace()
+        var preferences = BrowserPreferences()
+        preferences.externalLinksInGlance = true
+        preferences.defaultLinkSpaceID = workspace.selectedSpaceID
+        workspace.preferences = preferences
+        var draft = TrafficRulesDraft(workspace: workspace, preferences: preferences)
+        for input in ["https:", "http:missing-host", "https:///path", "file:///tmp/test", ""] {
+            draft.testURL = input
+            XCTAssertNil(draft.preview(in: workspace), input)
+        }
+        draft.testURL = "HTTPS://example.test/path"
+        XCTAssertEqual(draft.preview(in: workspace), "Glance")
+        draft.apply(to: &preferences)
+        XCTAssertNil(preferences.defaultLinkSpaceID)
+        XCTAssertTrue(preferences.externalLinksInGlance)
+    }
+
     func testDraftFiltersMissingRulesValidatesDisabledAndReordersWithoutWriting() throws {
         var workspace = Workspace()
         let current = workspace.spaces[0].id

@@ -145,9 +145,9 @@ package struct TrafficRulesDraft {
 
     package init(workspace: Workspace, preferences: BrowserPreferences) {
         rules = preferences.trafficRules.filter { workspace.spaceIndex($0.spaceID) != nil }
+        // Match externalDestination when older preferences contain both choices.
         fallback =
-            preferences.defaultLinkSpaceID?.uuidString
-            ?? (preferences.externalLinksInGlance ? "glance" : "current")
+            preferences.externalLinksInGlance ? "glance" : preferences.defaultLinkSpaceID?.uuidString ?? "current"
     }
 
     package func isValid(in workspace: Workspace) -> Bool {
@@ -155,7 +155,9 @@ package struct TrafficRulesDraft {
     }
 
     package func preview(in workspace: Workspace) -> String? {
-        guard let url = URL(string: testURL), ["http", "https"].contains(url.scheme ?? "") else { return nil }
+        guard let url = URL(string: testURL), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+            url.host?.isEmpty == false
+        else { return nil }
         if let rule = rules.first(where: { $0.matches(url) }), let index = workspace.spaceIndex(rule.spaceID) {
             return workspace.spaces[index].name
         }

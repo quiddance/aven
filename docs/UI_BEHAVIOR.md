@@ -4278,3 +4278,102 @@ Live private Splits, physical modifier forwarding through the VM, Narrator
 and a real page vetoing dismissal were not exercised. Local test records
 are in `.local/windows-private-hover/` and
 `.local/windows-e2e/windows-private-hover/`.
+
+### Windows Traffic Control — 14 December 2026
+
+In a regular window, open **Settings → Links → Traffic Control → Manage**.
+The button's accessible name is **Manage Traffic Control**. The dialog
+starts with the saved rules in order. **Add Rule**
+focuses a new pattern field. Each rule has an enabled checkbox, a match
+type, a pattern, a destination Space and controls to move or remove it.
+The first enabled match wins. A host matches that host and its subdomains
+at a label boundary. URL contains, starts with and equals compare the
+whole address. All four match types ignore case and trim the pattern.
+
+**For all other links** selects Glance, Current Space or a named Space.
+A matching rule takes priority over the Glance preference and the external
+Glance modifier. With no matching rule the modifier can request Glance.
+These rules apply to HTTP and HTTPS links received from other apps.
+They leave browsing inside existing tabs and Windows default associations
+unchanged. A locked destination keeps its normal access checks.
+
+The fallback is the last setting before **Save** and **Cancel**. Windows
+does not show a URL test field or a live routing preview. When older
+preferences contain both Glance and a named fallback, the editor follows
+the same Glance preference as external routing. The disconnected
+placeholder in `WinUI/SettingsParity.h` also omits the URL tester.
+
+**Save** applies the order, enabled states and fallback together and
+refreshes the external Glance switch in Links. A blank pattern, even on
+a disabled rule, an unavailable destination or unfinished text composition
+prevents saving. A write failure leaves the draft open. If protected rules
+become unavailable, the editor hides the rules and asks the user to
+unlock and reopen. **Cancel** and Escape discard the draft. Closing the
+dialog restores focus to the launcher.
+
+The Windows dialog places **Add Rule** beside the matching instructions.
+The list grows with its contents up to 240 DIPs, then scrolls above the
+fallback picker. With no rules, a short message explains the fallback.
+Each rule aligns its checkbox, fields and actions in a single row. Below
+620 DIPs of row width, the destination and actions move to a second line.
+Resizing keeps the same controls and draft. With one rule, the reorder
+buttons disappear and the pattern field takes the spare width. With
+multiple rules, unavailable moves are dimmed. The text fields use a thin
+focus border and keep the native treatment in high contrast.
+
+The editor names controls for assistive technology and announces errors
+through a polite live region. It preserves row identity across edits
+and defers rebuilding during text composition. Dialog transitions follow
+Windows motion settings. The launcher replaces the placeholder only when
+the editor and its underlying operations are available.
+
+#### Sources and checks
+
+The behavioral basis is Nick's Windows Settings parity request and
+Aven's own macOS `TrafficSettings` in `ProfileSettings.swift`, reviewed
+14 December 2026. Windows work began at `f557d93d` with main at `31e50bc9`.
+The source editor already existed in `WinUI/TrafficControl.h` and
+`SettingsWindow.h`. The Windows ARM64 build now connects it through
+`traffic_control_bridge.h`, `window.cc`, `desktop.cc` and
+`DesktopTrafficControl.swift` to the existing external-link handler.
+`SettingsPresentation.swift` owns the shared draft. Windows uses only the
+rule and fallback fields from the shared interface.
+Nick's 14 December 2026 feedback requested the **Traffic Control** heading
+and an action label. His Windows Aven capture
+`codex-clipboard-bb3d63a9-7a95-4207-a8e4-a0328a315b60.png` showed a tall
+text field beside the pickers and unused space below a single rule.
+Nick subsequently requested removing the URL tester on Windows on
+14 December 2026. The editor uses Aven's WinUI settings controls and icons.
+No external implementation sources or new assets were used.
+
+Thirteen focused tests in `TrafficControlTests.swift` and
+`TrafficControlBridgeTests.swift` passed, along with 14 Windows
+external activation, Links and Glance host checks. In the isolated
+Windows ARM64 VM, six editor and three restart checks covered validation,
+rule order, toggles, removal, draft cancellation, Save, the Glance switch
+and persistence. Six clicks in a separate test app using the web-link
+launch arguments verified rule precedence, disabled rules and all three
+fallback choices. Each click produced one request. The test used the
+isolated handler directly and left the system default browser unchanged.
+
+The VM checks used the pinned Chromium 20261115 host build and a disposable
+two-Space workspace. After a normal Windows relaunch, the installed
+browser loaded the same native, WinUI and Core components tested in the VM.
+Local receipts are in `.local/windows-traffic-control/`
+and `.local/windows-e2e/windows-traffic-control/`. Locked destinations and
+retired child windows were tested in Core.
+
+After removing the URL tester, the Windows build passed 15 VM checks
+and 14 host checks. Windows UI Automation verified that the test field
+and its preview were absent on opening, editing and after restart. The
+checks included the fallback, saved rules and six external links. Dark-mode
+captures covered the launcher, empty, single, two and six-rule lists and
+draft retention across three widths. The installed UI matched the tested
+build after a normal relaunch. See `.local/windows-traffic-rules/` and
+`.local/windows-e2e/windows-traffic-rules/`.
+
+The separate mounted fixture in
+`platforms/windows/Tests/traffic_control_test.cpp` gained assertions for
+reflow and move controls but was not run independently. Live protected
+Spaces, Narrator, IME composition, light and high-contrast rendering and
+the x64 client remain unverified.

@@ -3,14 +3,14 @@
 
 #include <algorithm>
 #include <functional>
-#include <memory>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "../chromium/traffic_control_bridge.h"
-#include "SidebarStyle.h"
+#include "SettingsStyle.h"
 
 namespace aven::winui {
 
@@ -67,6 +67,12 @@ class TrafficControl {
       dialog_.Resources().Insert(box_value(L"ContentDialogMaxWidth"),
                                  box_value(850.0));
       Build();
+      FitToWindow();
+      root_changed_ =
+          xaml_root.Changed(auto_revoke, [this, weak](auto&&, auto&&) {
+            if (!weak.expired())
+              FitToWindow();
+          });
       dialog_.PrimaryButtonClick([this, weak](auto&&, const auto& event) {
         if (weak.expired())
           return;
@@ -91,6 +97,11 @@ class TrafficControl {
       Close();
       return false;
     }
+  }
+
+  void Dismiss() {
+    if (dialog_ && !composing_)
+      dialog_.Hide();
   }
 
   void Close() {
@@ -131,8 +142,6 @@ class TrafficControl {
   };
   struct Snapshot {
     std::string fallback;
-    hstring test_url;
-    hstring preview;
     hstring unavailable;
     bool valid = false;
     int state_count = 0;
@@ -164,13 +173,11 @@ class TrafficControl {
     }
     const bool read = callbacks_.visit(
         draft_, &next,
-        [](void* sink, const char* fallback, const char* test,
-           const char* preview, const char* unavailable, int32_t valid) {
+        [](void* sink, const char* fallback, const char*, const char*,
+           const char* unavailable, int32_t valid) {
           auto& value = *static_cast<Snapshot*>(sink);
           ++value.state_count;
           value.fallback = fallback;
-          value.test_url = to_hstring(test);
-          value.preview = to_hstring(preview);
           value.unavailable = to_hstring(unavailable);
           value.valid = valid != 0;
         },
@@ -255,7 +262,7 @@ class TrafficControl {
                        bool fallback) {
     ComboBox picker;
     Name(picker, name);
-    picker.MinWidth(140);
+    picker.MinWidth(0);
     picker.HorizontalAlignment(HorizontalAlignment::Stretch);
     FillDestination(picker, selected, fallback);
     return picker;
@@ -297,7 +304,14 @@ class TrafficControl {
     Name(button, name);
     ToolTipService::SetToolTip(button, box_value(name));
     button.Content(NamedGlyph(symbol, 13));
-    button.Padding({4, 4, 4, 4});
+    button.Width(30);
+    button.Height(30);
+    button.Padding({0, 0, 0, 0});
+    const auto clear = Brush({0, 0, 0, 0}, 0);
+    button.Background(clear);
+    button.BorderBrush(clear);
+    button.Resources().Insert(box_value(L"ButtonBackgroundDisabled"), clear);
+    button.Resources().Insert(box_value(L"ButtonBorderBrushDisabled"), clear);
     button.Click([this, weak = std::weak_ptr<int>(lifetime_), id, action](
                      auto&&, auto&&) {
       if (!weak.expired())
@@ -306,29 +320,55 @@ class TrafficControl {
     return button;
   }
 
+  // Keep the same controls and tab order when a narrow window needs two
+  // lines. The condition stays together and the destination moves below it.
+  static void ArrangeRule(const Grid& row, bool narrow) {
+    const auto children = row.Children();
+    const auto pattern = children.GetAt(2).as<FrameworkElement>();
+    const auto arrow = children.GetAt(3).as<FrameworkElement>();
+    const auto destination = children.GetAt(4).as<FrameworkElement>();
+    row.ColumnDefinitions().GetAt(4).Width(
+        {narrow ? 0.0 : 148.0, GridUnitType::Pixel});
+    row.RowSpacing(narrow ? 8 : 0);
+    Grid::SetColumnSpan(pattern, narrow ? 5 : 1);
+    Grid::SetColumn(arrow, narrow ? 0 : 3);
+    Grid::SetColumn(destination, narrow ? 1 : 4);
+    Grid::SetColumnSpan(destination, narrow ? 4 : 1);
+    for (uint32_t i = 3; i < children.Size(); ++i)
+      Grid::SetRow(children.GetAt(i).as<FrameworkElement>(), narrow ? 1 : 0);
+  }
+
   Grid MakeRule(const Rule& rule, size_t index) {
     const auto weak = std::weak_ptr<int>(lifetime_);
-    Grid row;
-    row.ColumnSpacing(8);
-    row.Padding({8, 8, 8, 8});
-    row.CornerRadius(Radius(8));
-    row.Background(Brush({255, 127, 127, 127}, .04));
-    const std::vector<GridLength> widths = {
-        {0, GridUnitType::Auto},    {135, GridUnitType::Pixel},
+    auto row =
+        Markup::XamlReader::Load(
+            LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"/>)")
+            .as<Grid>();
+    row.ColumnSpacing(6);
+    row.Padding({10, 10, 10, 10});
+    for (int i = 0; i < 2; ++i) {
+      RowDefinition line;
+      line.Height({0, GridUnitType::Auto});
+      row.RowDefinitions().Append(line);
+    }
+    const GridLength widths[] = {
+        {0, GridUnitType::Auto},    {144, GridUnitType::Pixel},
         {1, GridUnitType::Star},    {0, GridUnitType::Auto},
-        {145, GridUnitType::Pixel}, {0, GridUnitType::Auto},
+        {148, GridUnitType::Pixel}, {0, GridUnitType::Auto},
         {0, GridUnitType::Auto}};
     for (const auto width : widths) {
       ColumnDefinition column;
       column.Width(width);
       row.ColumnDefinitions().Append(column);
     }
-    const auto append = [&](const UIElement& control, int column) {
-      Grid::SetColumn(control.as<FrameworkElement>(), column);
+    const auto append = [&](const FrameworkElement& control, int column) {
+      control.VerticalAlignment(VerticalAlignment::Center);
+      Grid::SetColumn(control, column);
       row.Children().Append(control);
     };
     CheckBox enabled;
     Name(enabled, L"Enabled");
+    enabled.MinWidth(0);
     enabled.IsChecked(rule.enabled);
     enabled.Click([this, weak, id = rule.id](const auto& sender, auto&&) {
       if (!weak.expired())
@@ -338,18 +378,19 @@ class TrafficControl {
     append(enabled, 0);
     ComboBox match;
     Name(match, L"Match");
+    match.HorizontalAlignment(HorizontalAlignment::Stretch);
     for (const auto* title :
          {L"Host", L"URL contains", L"URL starts with", L"URL equals"})
       match.Items().Append(box_value(title));
     match.SelectedIndex(rule.match);
     append(match, 1);
     TextBox pattern;
-    pattern.MinWidth(110);
+    pattern.MinWidth(0);
     pattern.Text(rule.pattern);
     pattern.PlaceholderText(rule.match == AVEN_TRAFFIC_HOST ? L"example.com"
                                                             : L"URL text");
     Name(pattern, L"Pattern");
-    BindText(pattern, AVEN_TRAFFIC_PATTERN, rule.id);
+    BindPattern(pattern, rule.id);
     match.SelectionChanged([this, weak, id = rule.id,
                             field = make_weak(pattern)](const auto& sender,
                                                         auto&&) {
@@ -371,6 +412,8 @@ class TrafficControl {
     });
     append(space, 4);
     StackPanel order;
+    order.Orientation(Orientation::Horizontal);
+    order.Spacing(2);
     auto up =
         IconButton(L"Move Rule Up", L"arrow.up", rule.id, AVEN_TRAFFIC_UP);
     up.IsEnabled(index > 0);
@@ -380,19 +423,41 @@ class TrafficControl {
     order.Children().Append(up);
     order.Children().Append(down);
     append(order, 5);
-    append(IconButton(L"Remove Rule", L"minus.circle", rule.id,
-                      AVEN_TRAFFIC_REMOVE),
+    append(IconButton(L"Remove Rule", L"xmark", rule.id, AVEN_TRAFFIC_REMOVE),
            6);
+    row.SizeChanged([](const auto& sender, const SizeChangedEventArgs& event) {
+      const auto width = event.NewSize().Width;
+      const auto previous = event.PreviousSize().Width;
+      if (previous == 0 || (width < 620) != (previous < 620))
+        ArrangeRule(sender.template as<Grid>(), width < 620);
+    });
     return row;
   }
 
-  void BindText(const TextBox& text,
-                int32_t action,
-                const std::string& id = {}) {
+  void BindPattern(const TextBox& text, const std::string& id) {
     const auto weak = std::weak_ptr<int>(lifetime_);
-    text.TextChanged([this, weak, id, action](const auto& sender, auto&&) {
+    text.VerticalContentAlignment(VerticalAlignment::Center);
+    text.Padding({10, 5, 10, 5});
+    // A uniform stroke keeps a focused field aligned with the adjacent pickers.
+    using namespace Windows::UI::ViewManagement;
+    if (!AccessibilitySettings().HighContrast()) {
+      const auto outline = Brush({255, 127, 127, 127}, .22);
+      const auto focus =
+          Brush(UISettings().GetColorValue(UIColorType::Foreground), .58);
+      text.BorderThickness({1, 1, 1, 1});
+      text.BorderBrush(outline);
+      auto resources = text.Resources();
+      resources.Insert(box_value(L"TextControlElevationBorderBrush"), outline);
+      resources.Insert(box_value(L"TextControlElevationBorderFocusedBrush"),
+                       focus);
+      resources.Insert(box_value(L"TextControlBorderBrushFocused"), focus);
+      resources.Insert(box_value(L"TextControlBorderThemeThicknessFocused"),
+                       box_value(Thickness{1, 1, 1, 1}));
+    }
+    text.TextChanged([this, weak, id](const auto& sender, auto&&) {
       if (!weak.expired())
-        Edit(action, id, to_string(sender.template as<TextBox>().Text()));
+        Edit(AVEN_TRAFFIC_PATTERN, id,
+             to_string(sender.template as<TextBox>().Text()));
     });
     text.TextCompositionStarted([this, weak](auto&&, auto&&) {
       if (!weak.expired()) {
@@ -411,24 +476,55 @@ class TrafficControl {
     });
   }
 
+  void FitToWindow() {
+    // Leave room for dialog padding and a margin inside the Settings window.
+    content_.Width(
+        std::clamp(dialog_.XamlRoot().Size().Width - 96.0, 0.0, 672.0));
+  }
+
+  static Grid Option(const wchar_t* label, const FrameworkElement& field) {
+    Grid row;
+    row.ColumnSpacing(16);
+    ColumnDefinition title;
+    title.Width({148, GridUnitType::Pixel});
+    row.ColumnDefinitions().Append(title);
+    row.ColumnDefinitions().Append(ColumnDefinition());
+    auto text = SettingsText(label);
+    text.VerticalAlignment(VerticalAlignment::Center);
+    row.Children().Append(text);
+    Grid::SetColumn(field, 1);
+    row.Children().Append(field);
+    return row;
+  }
+
   void Build() {
     content_ = StackPanel();
-    content_.Spacing(14);
-    content_.MaxWidth(850);
+    content_.Spacing(12);
     if (!snapshot_.unavailable.empty()) {
       content_.Children().Append(Label(snapshot_.unavailable));
       dialog_.Content(content_);
       dialog_.IsPrimaryButtonEnabled(false);
       return;
     }
-    content_.Children().Append(
-        Label(L"Links from other apps follow the first matching rule, from top "
-              L"to bottom."));
     Grid header;
-    header.Children().Append(Label(L"Routing rules"));
+    header.ColumnSpacing(16);
+    header.ColumnDefinitions().Append(ColumnDefinition());
+    ColumnDefinition action;
+    action.Width({0, GridUnitType::Auto});
+    header.ColumnDefinitions().Append(action);
+    auto hint = SettingsText(
+        L"Links from other apps use the first matching rule.", 13, false, true);
+    hint.VerticalAlignment(VerticalAlignment::Center);
+    header.Children().Append(hint);
     add_ = Button();
-    add_.Content(box_value(L"Add Rule"));
-    add_.HorizontalAlignment(HorizontalAlignment::Right);
+    Grid::SetColumn(add_, 1);
+    StackPanel add_content;
+    add_content.Orientation(Orientation::Horizontal);
+    add_content.Spacing(8);
+    add_content.Children().Append(NamedGlyph(L"plus", 12));
+    add_content.Children().Append(SettingsText(L"Add Rule"));
+    add_.Content(add_content);
+    Name(add_, L"Add Rule");
     add_.Click([this, weak = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
       if (!weak.expired())
         Edit(AVEN_TRAFFIC_ADD, {}, {}, true);
@@ -438,27 +534,16 @@ class TrafficControl {
     list_ = StackPanel();
     list_.Spacing(8);
     ScrollViewer scroll;
-    scroll.MinHeight(150);
-    scroll.MaxHeight(250);
+    scroll.MaxHeight(240);
+    scroll.HorizontalScrollMode(ScrollMode::Disabled);
     scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
     scroll.Content(list_);
     content_.Children().Append(scroll);
+    SettingsDivider(content_);
     fallback_host_ = StackPanel();
-    fallback_host_.Spacing(8);
-    fallback_host_.Children().Append(Label(L"For all other links"));
-    content_.Children().Append(fallback_host_);
-    TextBox test;
-    test_ = test;
-    test.PlaceholderText(L"Test a URL…");
-    Name(test, L"Test a URL");
-    test.Text(snapshot_.test_url);
-    BindText(test, AVEN_TRAFFIC_TEST_URL);
-    content_.Children().Append(test);
-    preview_ = Label(L"");
-    Automation::AutomationProperties::SetLiveSetting(
-        preview_, Automation::Peers::AutomationLiveSetting::Polite);
-    content_.Children().Append(preview_);
+    content_.Children().Append(Option(L"For all other links", fallback_host_));
     error_ = Label(L"");
+    error_.Visibility(Visibility::Collapsed);
     Automation::AutomationProperties::SetLiveSetting(
         error_, Automation::Peers::AutomationLiveSetting::Polite);
     content_.Children().Append(error_);
@@ -476,9 +561,7 @@ class TrafficControl {
       fallback_host_ = nullptr;
       fallback_ = nullptr;
       add_ = nullptr;
-      preview_ = nullptr;
       error_ = nullptr;
-      test_ = nullptr;
       empty_ = nullptr;
       composing_ = false;
       pending_render_ = false;
@@ -513,9 +596,11 @@ class TrafficControl {
       empty_ = nullptr;
     }
     if (snapshot_.rules.empty()) {
-      empty_ =
-          Label(L"No routing rules\nLinks use the default destination below.");
-      empty_.Margin({8, 24, 8, 24});
+      empty_ = SettingsText(
+          L"No rules yet. Links use the default destination below.", 13, false,
+          true);
+      empty_.HorizontalAlignment(HorizontalAlignment::Center);
+      empty_.Margin({8, 16, 8, 16});
       list_.Children().Append(empty_);
     }
     const bool spaces_changed = rendered_spaces_ != snapshot_.spaces;
@@ -544,6 +629,8 @@ class TrafficControl {
                         false);
       }
       const auto order = row.Children().GetAt(5).as<StackPanel>();
+      order.Visibility(snapshot_.rules.size() > 1 ? Visibility::Visible
+                                                  : Visibility::Collapsed);
       order.Children().GetAt(0).as<Button>().IsEnabled(index > 0);
       order.Children().GetAt(1).as<Button>().IsEnabled(index + 1 <
                                                        snapshot_.rules.size());
@@ -560,8 +647,6 @@ class TrafficControl {
     } else if (spaces_changed || reset_controls_) {
       FillDestination(fallback_, snapshot_.fallback, true);
     }
-    if (reset_controls_ && test_)
-      test_.Text(snapshot_.test_url);
     reset_controls_ = false;
     rendered_spaces_ = snapshot_.spaces;
     updating_ = false;
@@ -583,15 +668,9 @@ class TrafficControl {
   void Validate() {
     if (!dialog_)
       return;
-    dialog_.IsPrimaryButtonEnabled(snapshot_.valid && !composing_ &&
+    dialog_.IsPrimaryButtonEnabled(snapshot_.unavailable.empty() &&
+                                   snapshot_.valid && !composing_ &&
                                    !suspended_ && !owner_.expired());
-    if (!preview_)
-      return;
-    preview_.Text(snapshot_.preview.empty()
-                      ? L""
-                      : hstring(L"Opens in ") + snapshot_.preview);
-    preview_.Visibility(snapshot_.preview.empty() ? Visibility::Collapsed
-                                                  : Visibility::Visible);
   }
 
   void ShowError(const hstring& message) {
@@ -685,11 +764,11 @@ class TrafficControl {
       return;
     suspended_ = false;
     dialog_.Content(content_);
-    if (preview_)
-      Validate();
+    Validate();
   }
 
   void Dispose() {
+    root_changed_.revoke();
     lifetime_.reset();
     if (dialog_ && closed_token_.value)
       dialog_.Closed(closed_token_);
@@ -699,9 +778,7 @@ class TrafficControl {
     list_ = nullptr;
     fallback_host_ = nullptr;
     add_ = nullptr;
-    preview_ = nullptr;
     error_ = nullptr;
-    test_ = nullptr;
     empty_ = nullptr;
     fallback_ = nullptr;
     rows_.clear();
@@ -734,13 +811,12 @@ class TrafficControl {
   std::function<void(bool)> closed_;
   ContentDialog dialog_{nullptr};
   event_token closed_token_{};
+  XamlRoot::Changed_revoker root_changed_;
   StackPanel content_{nullptr};
   StackPanel list_{nullptr};
   StackPanel fallback_host_{nullptr};
   Button add_{nullptr};
-  TextBlock preview_{nullptr};
   TextBlock error_{nullptr};
-  TextBox test_{nullptr};
   TextBlock empty_{nullptr};
   ComboBox fallback_{nullptr};
   std::map<std::string, Grid> rows_;

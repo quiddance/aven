@@ -857,17 +857,22 @@ class SettingsWindow {
       return traffic_callbacks_ == callbacks;
     traffic_callbacks_ = callbacks;
     EnsureLinksSection();
-    traffic_section_.Children().Append(Label(L"Link routing", 15, true));
+    traffic_section_.Children().Append(
+        SettingsText(L"Traffic Control", 14, true));
     traffic_launcher_ = Button();
-    traffic_launcher_.Content(box_value(L"Traffic Control\u2026"));
-    Name(traffic_launcher_, L"Traffic Control");
+    traffic_launcher_.Content(box_value(L"Manage"));
+    Name(traffic_launcher_, L"Manage Traffic Control");
     traffic_launcher_.Click(
         [this, weak = std::weak_ptr<int>(pinned_apply_lifetime_)](auto&&,
                                                                   auto&&) {
           if (!weak.expired())
             OpenTraffic();
         });
-    traffic_section_.Children().Append(traffic_launcher_);
+    StackPanel rows;
+    AppendSettingsRow(rows, L"Route links from other apps to Spaces",
+                      traffic_launcher_);
+    traffic_section_.Children().Append(SettingsCard(rows));
+    UpdatePlaceholders(active_section_);
     return true;
   }
 
@@ -1302,15 +1307,20 @@ class SettingsWindow {
     const auto weak = std::weak_ptr<int>(pinned_apply_lifetime_);
     const bool opened =
         next->Open(root_.XamlRoot(), pinned_hwnd_, context_, traffic_callbacks_,
-                   weak, [this, weak](bool) {
+                   weak, [this, weak](bool saved) {
                      if (weak.expired())
                        return;
                      // Closed is delivered on this XAML dispatcher. Keep the
                      // component alive until its handler has returned.
-                     root_.DispatcherQueue().TryEnqueue([this, weak] {
+                     root_.DispatcherQueue().TryEnqueue([this, weak, saved] {
                        if (weak.expired())
                          return;
                        traffic_.reset();
+                       if (saved) {
+                         RefreshLinks(pinned_owner_, context_);
+                         if (weak.expired())
+                           return;
+                       }
                        if (traffic_launcher_) {
                          traffic_launcher_.IsEnabled(true);
                          traffic_launcher_.Focus(FocusState::Programmatic);
@@ -2732,6 +2742,10 @@ class SettingsWindow {
           args.Handled(true);
           if (search_remove_dialog_) {
             search_remove_dialog_.Hide();
+            return;
+          }
+          if (traffic_) {
+            traffic_->Dismiss();
             return;
           }
           if (website_dialog_) {

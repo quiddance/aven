@@ -292,7 +292,7 @@ inline StackPanel SettingsPlaceholders(
               L"Route links from other apps to Spaces. This editor is not "
               L"connected here.",
               {L"Add, edit, enable and reorder rules", L"Default destination",
-               L"Test a URL", L"Apply or cancel changes"});
+               L"Apply or cancel changes"});
       break;
     case Section::kLiveFolders:
       group(
