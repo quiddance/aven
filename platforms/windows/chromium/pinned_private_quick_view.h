@@ -440,8 +440,8 @@ class PinnedPrivateQuickView final : private content::WebContentsDelegate,
     if (auto* current = owner_getter.Run()) {
       if (auto widget = current->RecentTabsWidget())
         widget->LayoutRootViewIfNecessary();
-      if (auto* current = owner_getter.Run())
-        current->FocusAfterRecentTabs(selected, document);
+      if (auto* live_owner = owner_getter.Run())
+        live_owner->FocusAfterRecentTabs(selected, document);
     }
     retired.Run();
   }
@@ -691,6 +691,7 @@ class PinnedPrivateQuickView final : private content::WebContentsDelegate,
            !checking_ && !closing_ && !page->IsLoading() &&
                page->IsDocumentOnLoadCompletedInPrimaryMainFrame()});
   }
+  using content::WebContentsObserver::BeforeUnloadFired;
   void BeforeUnloadFired(content::WebContents* page,
                          bool proceed,
                          bool* fire) override {
@@ -716,51 +717,53 @@ class PinnedPrivateQuickView final : private content::WebContentsDelegate,
       return;
     }
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       [](base::WeakPtr<PinnedPrivateQuickView> self) {
-                         if (!self || !self->closing_)
-                           return;
-                         if (self->callbacks_.action
-                                 .Run(3, self->id_, self->instance_,
-                                      self->close_token_, GURL(), {})
-                                 .empty()) {
-                           self->error_ =
-                               u"The private preview could not finish closing.";
-                           self->Refresh();
-                           if (self->application_close_ &&
-                               self->application_close_->committing) {
-                             self->application_failed_ = true;
-                             auto failed =
-                                 std::move(self->application_close_->retired);
-                             self->application_close_.reset();
-                             if (failed)
-                               std::move(failed).Run(false);
-                           }
-                           return;
-                         }
-                         self->core_retired_ = true;
-                         const auto source = self->source_;
-                         const auto document = self->document_;
-                         auto after = std::move(self->after_close_);
-                         const auto retired = self->callbacks_.retired;
-                         auto application_retired =
-                             self->application_close_
-                                 ? std::move(self->application_close_->retired)
-                                 : base::OnceCallback<void(bool)>();
-                         self->application_close_.reset();
-                         self->Retire(false);
-                         if (application_retired) {
-                           retired.Run();
-                           std::move(application_retired).Run(true);
-                           return;
-                         }
-                         if (auto* owner = self->callbacks_.owner.Run())
-                           owner->FocusAfterRecentTabs(source, document);
-                         retired.Run();
-                         if (after)
-                           std::move(after).Run();
-                       },
-                       weak_.GetWeakPtr()));
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<PinnedPrivateQuickView> self) {
+              if (!self || !self->closing_)
+                return;
+              if (self->callbacks_.action
+                      .Run(3, self->id_, self->instance_, self->close_token_,
+                           GURL(), {})
+                      .empty()) {
+                self->error_ = u"The private preview could not finish closing.";
+                self->Refresh();
+                if (self->application_close_ &&
+                    self->application_close_->committing) {
+                  self->application_failed_ = true;
+                  auto failed = std::move(self->application_close_->retired);
+                  self->application_close_.reset();
+                  if (failed)
+                    std::move(failed).Run(false);
+                }
+                return;
+              }
+              self->core_retired_ = true;
+              const auto source = self->source_;
+              const auto document = self->document_;
+              auto after = std::move(self->after_close_);
+              // Retire invalidates self. Resolve the live owner
+              // independently.
+              const auto owner_getter = self->callbacks_.owner;
+              const auto retired = self->callbacks_.retired;
+              auto application_retired =
+                  self->application_close_
+                      ? std::move(self->application_close_->retired)
+                      : base::OnceCallback<void(bool)>();
+              self->application_close_.reset();
+              self->Retire(false);
+              if (application_retired) {
+                retired.Run();
+                std::move(application_retired).Run(true);
+                return;
+              }
+              if (auto* owner = owner_getter.Run())
+                owner->FocusAfterRecentTabs(source, document);
+              retired.Run();
+              if (after)
+                std::move(after).Run();
+            },
+            weak_.GetWeakPtr()));
   }
   bool HandleKeyboardEvent(
       content::WebContents*,
@@ -824,7 +827,7 @@ class PinnedPrivateQuickView final : private content::WebContentsDelegate,
     std::string stamp;
     content::WeakDocumentPtr document;
     GURL url;
-    content::BrowserContext* profile = nullptr;
+    raw_ptr<content::BrowserContext> profile = nullptr;
     base::OnceCallback<void(bool)> ready, retired;
     bool prepared = false, committing = false;
   };
@@ -860,7 +863,7 @@ class PinnedPrivateQuickView final : private content::WebContentsDelegate,
   std::unique_ptr<views::WebView::ScopedAxDisconnectLock> application_ax_;
   bool application_failed_ = false;
   const PrivateWindowKey owner_;
-  void* const context_;
+  const raw_ptr<void> context_;
   const raw_ptr<const PinnedLinkHoverApi> ui_;
   const Callbacks callbacks_;
   PinnedQuickViewKey key_{};

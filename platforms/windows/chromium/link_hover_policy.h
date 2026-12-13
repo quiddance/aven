@@ -18,6 +18,12 @@ inline bool HoverCanExpand(int modifier, unsigned flags, bool shift_click) {
 inline bool HoverPressWithin(double dx, double dy, double scale) {
   return scale > 0 && std::hypot(dx, dy) <= 2 * scale;
 }
+// A pane laid out in whole DIPs can round past its pixel boundary by
+// half a DIP. Keep rejecting stale geometry beyond that rounding error.
+inline bool HoverEdgeMatches(int mapped, int visible, unsigned dpi) {
+  return dpi && std::abs(static_cast<double>(mapped) - visible) <=
+                    std::ceil(dpi / 192.0);
+}
 struct LinkHoverBounds {
   int x, y, width, height;
 };

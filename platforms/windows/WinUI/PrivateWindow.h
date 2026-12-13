@@ -336,8 +336,9 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       return false;
     if (IsShortcutEditing(command))
       return true;
-    if (quick_view_ && quick_view_->presented())
-      return command == "dismissFeature" || command == "closeTab";
+    if (quick_view_)
+      return quick_view_->presented() &&
+             (command == "dismissFeature" || command == "closeTab");
     if (ShortcutHasTextFocus(root_) &&
         (command == "back" || command == "forward" || command == "nextTab" ||
          command == "previousTab" || command.starts_with("tab") ||
@@ -350,6 +351,11 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       return false;
     if (IsShortcutEditing(command))
       return PerformShortcutEditing(root_, command);
+    if (quick_view_) {
+      // Keep the shell alive until the preview approves unload.
+      quick_view_callbacks_.request_close(quick_view_context_, quick_view_key_);
+      return true;
+    }
     if (command == "dismissFeature" && page_actions_ && page_actions_->open()) {
       page_action_(callbacks_.browser.context, PageAction::kDismiss);
       return true;
@@ -396,9 +402,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     else if (command == "privateWindow")
       Send(Action::kSelect);
     else if (command == "dismissFeature") {
-      if (quick_view_ && quick_view_->presented())
-        quick_view_->Close();
-      else if (command_open_ && command_)
+      if (command_open_ && command_)
         command_->Dismiss();
       else if (library_ && library_->open())
         library_->Dismiss();

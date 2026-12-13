@@ -50,7 +50,7 @@ Rows are independent acceptance units. Settings-only placeholders do not close f
 | L02 | Archive inactive Glance windows after | Windows Links picker and minute timer. An isolated ARM64 run with simulated inactivity archived one quiet page in its assigned profile, left the foreground and close-protected pages open, and retained the entry after restart. [Behavior and checks](../docs/UI_BEHAVIOR.md#windows-glance-auto-archive--13-december-2026). | Confirmed — 14 December 2026 |
 | L03a | Shift-click opens Quick View | Delivered: existing saved preference connected to the native Settings control. Two focused Core tests and five isolated Windows checks pass, including source-document retention, ordinary clicks and cold restart. Fresh build running. | Confirmed — 10 December 2026 |
 | L03b | Regular-window link hover previews; modifier selection | Delivered modifier control, passive live preview, profile-aware adoption and Alt-release guard. User reported Shift/Alt activation failure; reproduced when browser controls keep keyboard focus. Native admission corrected; Shift/Alt checks preserve control focus and open previews. All 15 isolated runtime/restart checks pass; fresh correction installed and running. | Confirmed* — 13 December 2026 |
-| L03c | Private-window link hover previews | Separate private page enrollment and ephemeral Quick View adoption remain unqualified; tracked independently from regular previews. | 6 |
+| L03c | Private-window link hover previews | Uses the Links modifier and the current private session. Shift-click reuses the page in Quick View. Maximize promotes it to a private tab. [Behavior and Windows ARM64 checks](../docs/UI_BEHAVIOR.md#windows-private-link-hover-previews--14-december-2026). | Confirmed* — 14 December 2026 |
 | L04 | Preview new-tab/window links from pinned tabs | Delivered: saved Pinned links toggle connected to existing Quick View policy. Two focused Core tests and five isolated Windows checks passed, including source-document retention, ordinary-tab behavior and cold restart. Fresh build running; broader Essential policy is unchanged and not separately qualified here. | Confirmed — 10 December 2026 |
 | L05 | Website Profiles: exact-host assignment, add/change/remove, validation | Delivered: existing editor connected, exact-profile routing and cookie isolation verified. Three focused Core tests and seven isolated Windows checks passed, including cold restart. Fresh build running. | Confirmed — 10 December 2026 |
 | L05a | Restore an existing tab after its host is assigned to another profile | Fixed page creation to resolve, load and atomically accept the assigned profile before restoring the saved URL; navigation isolation stays enforced. Selected/first-click tabs, destination/source cookie isolation and another cold start pass in the Windows VM. Fresh Native `306A04D3…` / Core `D217F90D…` delivered; evidence `.local/windows-profile-restore/`. | Confirmed — 11 December 2026 |
@@ -199,3 +199,10 @@ reliably pass held modifier keys through to Windows, so manual Shift and Alt
 input remains unverified. The isolated checks recorded on 10 December
 passed after the focus correction. This acceptance excludes private
 previews (L03c).
+
+### L03c private link previews confirmed with a caveat — 14 December 2026
+
+Nick accepted private previews with the same caveat as L03b. The VM
+does not reliably forward held modifier keys from the host. Fifteen
+isolated Windows ARM64 checks passed with input generated inside Windows.
+Physical Shift and Alt forwarding remains unverified.

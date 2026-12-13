@@ -19,6 +19,7 @@
 #include "aven_desktop/appearance.h"
 #include "aven_desktop/aven_core_bridge.h"
 #include "aven_desktop/desktop.h"
+#include "aven_desktop/link_hover_policy.h"
 #include "aven_desktop/native_command_presentation.h"
 #include "aven_desktop/native_size_move.h"
 #include "aven_desktop/pinned_private_download_origin.h"
@@ -128,10 +129,10 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     auto* view = page->GetRenderWidgetHostView();
     POINT point{};
     RECT bounds{};
-    const HWND focus = GetFocus();
-    if (!view || !view->HasFocus() || !GetCursorPos(&point) ||
-        !GetWindowRect(viewport, &bounds) || !PtInRect(&bounds, point) ||
-        (!focus || (focus != viewport && !IsChild(viewport, focus))))
+    // Like regular previews, follow the pointer without taking keyboard focus
+    // away from the foreground window's browser controls.
+    if (!view || !GetCursorPos(&point) || !GetWindowRect(viewport, &bounds) ||
+        !PtInRect(&bounds, point))
       return false;
     auto* frame = page->GetPrimaryMainFrame();
     const auto pane = frame
@@ -164,11 +165,16 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
         !ScreenToClient(key_.window, &a) || !ScreenToClient(key_.window, &b))
       return std::nullopt;
     const RECT pane{a.x, a.y, b.x, b.y};
-    RECT client{}, clipped{};
+    RECT client{}, visible{}, clipped{};
     if (!GetClientRect(key_.window, &client) ||
-        !IntersectRect(&clipped, &pane, &client) || !EqualRect(&clipped, &pane))
+        !IntersectRect(&visible, &page_layout_, &client) ||
+        !IntersectRect(&clipped, &pane, &visible) ||
+        !HoverEdgeMatches(pane.left, clipped.left, dpi) ||
+        !HoverEdgeMatches(pane.top, clipped.top, dpi) ||
+        !HoverEdgeMatches(pane.right, clipped.right, dpi) ||
+        !HoverEdgeMatches(pane.bottom, clipped.bottom, dpi))
       return std::nullopt;
-    return pane;
+    return clipped;
   }
   std::optional<base::Uuid> HoverSourceID() const {
     return tabs_ ? tabs_->selected_id() : std::nullopt;
@@ -1545,15 +1551,9 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
     ui_->close(key_);
   }
 
-  void UpdateTargetURL(content::WebContents* page, const GURL& url) override {
-    if (hover_link_)
-      hover_link_.Run(page, url);
-  }
+  void UpdateTargetURL(content::WebContents* page, const GURL& url) override;
   bool PreHandleMouseEvent(content::WebContents* page,
-                           const blink::WebMouseEvent& event) override {
-    return hover_mouse_ && hover_mouse_.Run(page, event);
-  }
-
+                           const blink::WebMouseEvent& event) override;
   content::WebContents* OpenURLFromTab(
       content::WebContents* source,
       const content::OpenURLParams& params,
@@ -2746,6 +2746,18 @@ inline void PinnedPrivatePage::ResetTabbedWindow() {
   split_board_ = nullptr;
   split_ui_ = nullptr;
   widget_.reset();
+}
+
+inline void PinnedPrivatePage::UpdateTargetURL(content::WebContents* page,
+                                               const GURL& url) {
+  if (hover_link_)
+    hover_link_.Run(page, url);
+}
+
+inline bool PinnedPrivatePage::PreHandleMouseEvent(
+    content::WebContents* page,
+    const blink::WebMouseEvent& event) {
+  return hover_mouse_ && hover_mouse_.Run(page, event);
 }
 
 inline content::WebContents* PinnedPrivatePage::OpenURLFromTab(

@@ -20,6 +20,12 @@ int main() {
   assert(HoverCanExpand(4, 1, true));
   assert(!HoverCanExpand(1, 2, true));
   assert(!HoverCanExpand(1, 7, true));
+  // A 601-pixel viewport at 200% can report 301 DIPs (602 pixels).
+  assert(HoverEdgeMatches(602, 601, 192));
+  assert(HoverEdgeMatches(601, 601, 96));
+  assert(HoverEdgeMatches(-1, 0, 144));
+  assert(!HoverEdgeMatches(603, 601, 192));
+  assert(!HoverEdgeMatches(601, 601, 0));
   assert(HoverPressWithin(2, 0, 1));
   assert(HoverPressWithin(0, 4, 2));
   assert(!HoverPressWithin(2.001, 0, 1));

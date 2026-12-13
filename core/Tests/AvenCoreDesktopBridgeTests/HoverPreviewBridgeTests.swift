@@ -91,6 +91,47 @@ final class HoverPreviewBridgeTests: XCTestCase {
         }
     }
 
+    func testPrivatePreviewCannotMoveBetweenSessionsOrUseWebsiteProfiles() throws {
+        try withWorkspace { owner, path in
+            let mapped = AvenProfile(name: "Regular")
+            try owner.mutate {
+                $0.profiles.append(mapped)
+                $0.websiteProfiles = ["target.test": mapped.id]
+            }
+            let before = try Data(contentsOf: path)
+            let snapshot = try XCTUnwrap(owner.snapshot)
+            let first = try DesktopPrivateWindow(owner: owner, source: snapshot)
+            let second = try DesktopPrivateWindow(owner: owner, source: snapshot)
+            let space = try XCTUnwrap(first.snapshot?.selectedSpaceID)
+            let source = try XCTUnwrap(
+                try first.apply(.addTab, id: space.uuidString, value: "https://source.test/", argument: "Source"))
+            let page = UUID()
+            let id = try XCTUnwrap(
+                first.hoverAction(
+                    generation: first.generation, action: 0, source: source, page: page,
+                    token: nil, address: "", title: ""))
+            let url = "https://target.test/private"
+            XCTAssertNil(
+                second.hoverAction(
+                    generation: second.generation, action: 5, source: id, page: page,
+                    token: nil, address: url, title: "Preview"))
+            XCTAssertNil(second.applicationQuitPreviewStamp(id: id, page: page))
+            XCTAssertNotNil(first.applicationQuitPreviewStamp(id: id, page: page))
+            XCTAssertEqual(
+                first.hoverAction(
+                    generation: first.generation, action: 5, source: id, page: page,
+                    token: nil, address: url, title: "Preview"), id)
+            let promoted = try XCTUnwrap(first.snapshot)
+            let profile = try XCTUnwrap(promoted.profile(forTab: id))
+            XCTAssertEqual(profile, promoted.spaces[0].profileID)
+            XCTAssertNotEqual(profile, mapped.id)
+            XCTAssertEqual(promoted.spaces[0].tabs.map(\.id), [source, id])
+            XCTAssertNil(first.applicationQuitPreviewStamp(id: id, page: page))
+            XCTAssertTrue(try XCTUnwrap(second.snapshot).spaces[0].tabs.isEmpty)
+            XCTAssertEqual(try Data(contentsOf: path), before)
+        }
+    }
+
     func testPrivateQuickViewUsesEphemeralLifecycleAndRestoresSameTabIdentity() throws {
         try withWorkspace { owner, path in
             let before = try Data(contentsOf: path)

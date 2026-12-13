@@ -37,6 +37,12 @@ def main() -> None:
     assert "web_->SetWebContents(page_.get())" in promotion
     assert "widget_->LayoutRootViewIfNecessary()" in promotion
     assert "page_->GetController().LoadURL" not in promotion
+    # Retire invalidates the observer's weak pointers before restoring focus.
+    close = controller[controller.index("  void CloseContents(") : controller.index("  bool HandleKeyboardEvent(")]
+    before, after = close.split("self->Retire(false);")
+    assert "const auto owner_getter = self->callbacks_.owner;" in before
+    assert "self->" not in after
+    assert "owner_getter.Run()" in after
     page_source = (ROOT / "platforms/windows/chromium/pinned_private_page.h").read_text()
     affinity_start = page_source.index("  bool OwnsHoverSource(")
     affinity_body = page_source.index("{", affinity_start)

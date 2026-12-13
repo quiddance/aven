@@ -19279,7 +19279,6 @@ class WindowsWindow final : public Desktop,
     if (pinned_link_hover_api_ && private_session_->hover_action &&
         private_tab_context_) {
       const auto weak = weak_factory_.GetWeakPtr();
-      const auto key = private_key_;
       private_page_->SetHoverHandlers(
           base::BindRepeating(
               [](base::WeakPtr<WindowsWindow> owner, PrivateWindowKey key,

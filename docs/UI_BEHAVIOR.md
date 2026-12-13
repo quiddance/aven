@@ -4214,3 +4214,67 @@ a minute check. The installed browser loaded the verified native, UI and
 normal Core components after a normal quit and relaunch. A full hour of
 wall-clock inactivity and live meeting capture were not exercised. The
 meeting guard was checked with controlled observer events.
+
+### Windows private link hover previews — 14 December 2026
+
+A private window uses the modifier and Shift-click preferences from
+**Settings → Links → Quick View**. Hold the selected modifier over an
+eligible HTTP(S) link for 400 ms. Off, a different modifier, a mouse
+button already down, an unavailable source or a competing dialog prevent
+the preview. The pointer must be over the current page in the foreground
+private window. Keyboard focus may remain in a page field or on a browser
+control. Moving away or switching windows dismisses the preview.
+
+The dark card follows the Windows regular preview's placement, loading
+and error states, entry and dismissal motion. Reduced Motion omits the
+slide. The page stays muted and outside keyboard and accessibility
+navigation until expanded. A private preview uses its own window's
+temporary browsing session, even for a site assigned to a regular profile.
+It never falls back to the regular session.
+
+With Shift-click enabled, Shift-click the link while the card is visible
+to open that live page in Quick View. Close, Escape and Ctrl+W request
+dismissal through the page's normal unload checks. A veto keeps the
+preview open. Maximize transfers the page to a private tab. A rejected
+transfer before commit leaves the original preview available. Private
+tabs and previews do not enter the regular workspace or reopen on restart.
+
+#### Implementation and verification
+
+The behavioral sources were the user's Windows Settings parity request,
+the 30 November Aven preview specification above and Aven's regular
+Windows preview focus fix. Source review on 14 December 2026 used
+the Windows worktree at `f6fe294f` with main at `31e50bc9` and the
+pinned Windows Chromium build dated 20261115. The implementation uses
+`platforms/windows/chromium/{window.cc,pinned_private_page.h,pinned_private_quick_view.h}`,
+`platforms/windows/WinUI/PrivateWindow.h` and the existing private action
+bridge in `DesktopHoverPreview.swift`. No external implementation research
+or assets were used.
+
+The Windows ARM64 VM reproduced a one-pixel overshoot at the bottom of
+the private page after converting whole DIPs to screen pixels. Aven now
+clips the pane to the visible page and client area and tolerates only
+rounding-sized differences. The close path resolves the source window
+independently after tearing down the preview. This avoids using the
+preview's invalidated reference when returning focus.
+
+Five cases in `HoverPreviewBridgeTests.swift` passed. The native
+`link_hover_policy_test.cpp` and `private_hover_adoption_test.py` checks
+covered modifier admission, the rounding boundary, staged adoption,
+rollback and dismissal. In a disposable Windows ARM64 browser, ten live
+checks and three restart checks passed against a local HTTP fixture.
+Separate session cookies distinguished private and regular loads on a
+host with a regular Website Profile. The source kept focus and the
+preview's request count stayed at one through Quick View and Maximize.
+Closing the private window and restarting left only the regular source.
+A fresh private context received neither earlier cookie. Two more live
+checks verified that Escape and Ctrl+W each dismissed Quick View and
+returned to the original private document.
+
+The installed Windows ARM64 browser loaded the same native, WinUI and Core
+components after a normal quit and relaunch. It uses the single-page private
+viewport. The worktree also resolves the selected pane for private Splits.
+Live private Splits, physical modifier forwarding through the VM, Narrator
+and a real page vetoing dismissal were not exercised. Local test records
+are in `.local/windows-private-hover/` and
+`.local/windows-e2e/windows-private-hover/`.
