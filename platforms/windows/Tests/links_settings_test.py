@@ -316,6 +316,104 @@ int main(){
         )
         self.compile_run(source)
 
+    def test_glance_archive_picker_uses_supported_unique_intervals(self):
+        self.compile_run(
+            r"""
+#include "platforms/windows/WinUI/GlanceArchiveChoices.h"
+#include <cassert>
+#include <string_view>
+int main() {
+  using namespace aven::winui;
+  constexpr int hours[] = {0, 1, 6, 12, 24, 168, 720};
+  constexpr std::wstring_view labels[] = {L"Never", L"1 hour", L"6 hours", L"12 hours", L"24 hours", L"7 days", L"30 days"};
+  static_assert(std::size(kGlanceArchiveChoices) == std::size(hours));
+  for (int index = 0; index < 7; ++index) {
+    assert(GlanceArchiveIndex(hours[index]) == index);
+    assert(kGlanceArchiveChoices[index].label == labels[index]);
+  }
+  assert(GlanceArchiveIndex(-1) == -1 && GlanceArchiveIndex(5) == -1);
+}
+"""
+        )
+
+    def test_glance_timer_renews_reading_time_and_only_closes_idle_background_pages(self):
+        window = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+        begin = window.index("void WindowsWindow::PinnedGlanceController::ArchiveInactiveAll()")
+        end = window.index("void WindowsWindow::PinnedGlanceController::RequestClose(", begin)
+        self.compile_run(
+            r"""
+#include <cassert>
+#include <map>
+#include <memory>
+#include <vector>
+using HWND = int;
+constexpr int GW_OWNER = 4;
+HWND foreground = 0, popupOwner = 0;
+HWND GetForegroundWindow() { return foreground; }
+HWND GetWindow(HWND, int) { return popupOwner; }
+bool quitting = false;
+bool ApplicationQuitPending() { return quitting; }
+struct Action {
+  int calls = 0;
+  bool value = true;
+  bool Run() { ++calls; return value; }
+  explicit operator bool() const { return true; }
+};
+struct Session { Action can_archive, archive, touch; };
+class WindowsWindow {
+ public:
+  struct PinnedGlanceController {
+    enum class Phase { kLive, kClosing };
+    Phase phase_ = Phase::kLive;
+    bool quiet = true, loaded = true, access_parked_ = false;
+    int hwnd = 0, closes = 0;
+    std::unique_ptr<Session> session_ = std::make_unique<Session>();
+    static auto& Registry() {
+      static std::map<int, std::shared_ptr<PinnedGlanceController>> entries;
+      return entries;
+    }
+    static auto Pin(int id) { return Registry().at(id); }
+    int ContextToken() { return hwnd; }
+    HWND Window() { return hwnd; }
+    bool Current() { return true; }
+    bool AccessAllowed() { return true; }
+    bool ArchiveDocumentSafe() { return quiet; }
+    bool ReadyDocument() { return loaded; }
+    void RequestClose(bool archive) { assert(archive); ++closes; phase_ = Phase::kClosing; }
+    static void ArchiveInactiveAll();
+  };
+};
+#include "archive_tick.inc"
+int main() {
+  using Glance = WindowsWindow::PinnedGlanceController;
+  auto& pages = Glance::Registry();
+  for (int id = 1; id <= 7; ++id) {
+    pages[id] = std::make_shared<Glance>();
+    pages[id]->hwnd = id;
+  }
+  foreground = 1;
+  pages[2]->quiet = false;
+  pages[3]->loaded = false;
+  pages[4]->access_parked_ = true;
+  pages[5]->session_->can_archive.value = false;
+  pages[6]->phase_ = Glance::Phase::kClosing;
+  quitting = true;
+  Glance::ArchiveInactiveAll();
+  assert(!pages[7]->closes);
+  quitting = false;
+  Glance::ArchiveInactiveAll();
+  foreground = 8;
+  popupOwner = 1;
+  Glance::ArchiveInactiveAll();
+  assert(pages[1]->session_->touch.calls == 2);
+  assert(pages[1]->session_->can_archive.calls == 0);
+  for (int id = 1; id <= 6; ++id) assert(!pages[id]->closes);
+  assert(pages[7]->closes == 1);
+}
+""",
+            {"archive_tick.inc": window[begin:end]},
+        )
+
     def test_actual_media_observer_refuses_active_unknown_unload_and_capture_pages(self):
         common = r"""
 #pragma once
@@ -327,7 +425,8 @@ struct WebContents;
 struct RenderFrameHost { int id=1;WebContents* owner=nullptr;int GetGlobalId()const{return id;}static RenderFrameHost* FromID(int); };
 inline RenderFrameHost frame;
 inline RenderFrameHost* RenderFrameHost::FromID(int id){return id==frame.id?&frame:nullptr;}
-struct NavigationController { int entries=0;int GetEntryCount()const{return entries;} };
+// Chromium seeds a blank page with a history entry before the first load.
+struct NavigationController { bool initial=true;bool IsInitialBlankNavigation()const{return initial;} };
 struct WebContents {
  NavigationController controller;bool destroyed=false,audible=false,captured=false,video=false,document=false,unload=false;
  NavigationController& GetController(){return controller;}
@@ -342,23 +441,41 @@ class WebContentsObserver {
  virtual void MediaStartedPlaying(const MediaPlayerInfo&,const MediaPlayerId&){}
  virtual void MediaStoppedPlaying(const MediaPlayerInfo&,const MediaPlayerId&,MediaStoppedReason){}
  virtual void MediaDestroyed(const MediaPlayerId&){}
- virtual void OnPeerConnectionUpdated(int,int,const std::string&,const std::string&){}
- virtual void OnPeerConnectionRemoved(int,int){}
  virtual void OnFrameIsCapturingMediaStreamChanged(RenderFrameHost*,bool){}
  virtual void RenderFrameDeleted(RenderFrameHost*){}
  private:WebContents* page_;
+};
+class PeerConnectionTrackerHostObserver {
+ public:
+ virtual ~PeerConnectionTrackerHostObserver()=default;
+ virtual void OnPeerConnectionUpdated(int,int,const std::string&,const std::string&){}
+ virtual void OnPeerConnectionRemoved(int,int){}
 };
 }
 """
         wrappers = {
             f"content/public/browser/{name}.h": '#include "common.h"\n'
-            for name in ["navigation_controller", "render_frame_host", "web_contents", "web_contents_observer"]
+            for name in [
+                "media_player_id",
+                "peer_connection_tracker_host_observer",
+                "navigation_controller",
+                "render_frame_host",
+                "web_contents",
+                "web_contents_observer",
+            ]
         }
         wrappers["common.h"] = common
+        window = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+        start = window.index("GlanceArchiveActivity::GlanceArchiveActivity(")
+        end = window.index("GlobalGlanceHotKey::GlobalGlanceHotKey(", start)
+        wrappers["activity.inc"] = window[start:end]
         self.compile_run(
             r"""
 #include <string>
 #include "platforms/windows/chromium/glance_archive_activity.h"
+namespace aven {
+#include "activity.inc"
+}
 #include <cassert>
 int main(){
  content::WebContents page;content::frame.owner=&page;aven::GlanceArchiveActivity activity(&page);
@@ -366,9 +483,11 @@ int main(){
  assert(activity.Quiet());page.audible=true;assert(!activity.Quiet());page.audible=false;
  for(bool* flag:{&page.captured,&page.video,&page.document,&page.unload,&page.destroyed}){*flag=true;assert(!activity.Quiet());*flag=false;}
  events->MediaStartedPlaying({},{});assert(!activity.Quiet());events->MediaStoppedPlaying({},{},content::WebContentsObserver::MediaStoppedReason::Stopped);assert(activity.Quiet());
- events->OnPeerConnectionUpdated(1,3,"connectionstatechange","connected");assert(!activity.Quiet());events->OnPeerConnectionRemoved(1,3);assert(activity.Quiet());
+ auto* peers=static_cast<content::PeerConnectionTrackerHostObserver*>(&activity);
+ peers->OnPeerConnectionUpdated(2,3,"connectionstatechange","connected");assert(activity.Quiet());
+ peers->OnPeerConnectionUpdated(1,3,"connectionstatechange","connected");assert(!activity.Quiet());peers->OnPeerConnectionRemoved(1,3);assert(activity.Quiet());
  events->OnFrameIsCapturingMediaStreamChanged(&content::frame,true);assert(!activity.Quiet());events->RenderFrameDeleted(&content::frame);assert(activity.Quiet());
- content::WebContents adopted;adopted.controller.entries=1;aven::GlanceArchiveActivity unknown(&adopted);assert(!unknown.Quiet());
+ content::WebContents adopted;adopted.controller.initial=false;aven::GlanceArchiveActivity unknown(&adopted);assert(!unknown.Quiet());
 }
 """,
             wrappers,

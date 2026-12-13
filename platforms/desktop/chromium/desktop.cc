@@ -7141,6 +7141,8 @@ Desktop::OpenPinnedGlanceSessionFor(const std::string& profile_id,
           return result;
         },
         state, *links);
+  }
+  if (const auto links = GetGlanceArchiveCore()) {
     session->touch = base::BindRepeating(
         [](std::shared_ptr<State> state, LinksSettingsCore links) {
           if (!state->retired && state->close_token.empty())
@@ -16260,6 +16262,14 @@ Desktop::OpenModifierGlanceSession(const ModifierGlanceRequest& request) {
              ? OpenPinnedGlanceSessionFor(request.profile, false, {}, {}, {},
                                           false, false, false, &request)
              : nullptr;
+}
+
+std::optional<LinksSettingsCore> Desktop::GetGlanceArchiveCore() const {
+  const auto core = GetLinksPreferencesCore();
+  return core && core->set_archive && core->touch && core->can_archive &&
+                 core->archive
+             ? core
+             : std::nullopt;
 }
 
 // The launcher can offer modifier-click without the archive or reload editor.

@@ -50,6 +50,7 @@ struct SettingsCapabilities {
   bool glance_open = false;
   bool glance_shortcut = false;
   bool glance_modifier = false;
+  bool glance_archive = false;
   bool general = false, styles = false, profiles = false, search = false;
   bool profile_pages = false, pinned_links = false, shift_click = false;
   bool providers = false, downloads = false, autofill = false, links = false;
@@ -142,6 +143,8 @@ inline StackPanel SettingsPlaceholders(
       text.Margin({16, 12, 16, 12});
       rows.Children().Append(text);
     }
+    if (!rows.Children().Size())
+      return;
     block.Children().Append(SettingsCard(rows));
     root.Children().Append(block);
   };
@@ -250,7 +253,8 @@ inline StackPanel SettingsPlaceholders(
                                : L"Use the Glance shortcut in any app",
              c.glance_modifier ? nullptr : L"Open Glance with a modifier-click",
              L"Links from other apps open in Glance",
-             L"Archive inactive Glance windows after"});
+             c.glance_archive ? nullptr
+                              : L"Archive inactive Glance windows after"});
       else if (!c.links)
         group(
             L"Glance", partial,
@@ -259,7 +263,8 @@ inline StackPanel SettingsPlaceholders(
             {L"Open Glance", L"Use the Glance shortcut in any app",
              c.glance_modifier ? nullptr : L"Open Glance with a modifier-click",
              L"Links from other apps open in Glance",
-             L"Archive inactive Glance windows after"});
+             c.glance_archive ? nullptr
+                              : L"Archive inactive Glance windows after"});
       if (!c.hover) {
         if (c.shift_click)
           group(L"Hover previews", missing,

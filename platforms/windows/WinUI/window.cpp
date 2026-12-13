@@ -2523,6 +2523,14 @@ class AvenWindow {
            !regular_close_queued_ &&
            settings_.BindGlanceModifierSettings(owner, context, callbacks);
   }
+  bool BindGlanceArchiveSettings(HWND owner,
+                                 void* context,
+                                 GlanceArchiveCallbacks callbacks) {
+    return pinned_settings_open_ && OwnsPinnedTabFocus(context, owner) &&
+           !unload_dialog_ && !primary_close_queued_ &&
+           !regular_close_queued_ &&
+           settings_.BindGlanceArchiveSettings(owner, context, callbacks);
+  }
   bool AdmitGlanceLauncher(HWND owner,
                            void* context,
                            HWND settings,
@@ -5860,6 +5868,14 @@ bool BindModifierGlanceSettings(HWND owner,
                           : nullptr;
   return target &&
          target->BindGlanceModifierSettings(owner, context, callbacks);
+}
+bool BindArchiveGlanceSettings(HWND owner,
+                               void* context,
+                               GlanceArchiveCallbacks callbacks) {
+  const auto target = pinned_browser_application
+                          ? FindPinnedRegularOwner(owner, context)
+                          : nullptr;
+  return target && target->BindGlanceArchiveSettings(owner, context, callbacks);
 }
 const GlanceLauncherSettingsApi glance_launcher_settings_api = {
     1,
@@ -9461,6 +9477,12 @@ extern "C" __declspec(dllexport) bool AvenBindGlanceModifierSettings1(
     void* context,
     aven::PinnedLinksSettingsCallbacks callbacks) {
   return aven::BindModifierGlanceSettings(owner, context, callbacks);
+}
+extern "C" __declspec(dllexport) bool AvenBindGlanceArchiveSettings1(
+    HWND owner,
+    void* context,
+    aven::GlanceArchiveCallbacks callbacks) {
+  return aven::BindArchiveGlanceSettings(owner, context, callbacks);
 }
 extern "C" __declspec(dllexport) const aven::GlanceLauncherSettingsApi*
 AvenGetGlanceLauncherSettingsApi1() {

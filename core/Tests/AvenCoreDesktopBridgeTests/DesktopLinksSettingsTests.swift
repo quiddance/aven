@@ -116,6 +116,31 @@ final class DesktopLinksSettingsTests: XCTestCase {
             }
         }
     }
+    func testGlanceArchiveRespectsNeverAndRenewsTheFullIntervalOnUse() throws {
+        try withWorkspace { owner, file in
+            let now = Date(timeIntervalSince1970: 2_000_000_000)
+            let ids = try registered(owner, now: now)
+            let workspace = handle(owner)
+            XCTAssertEqual(setDesktopGlanceArchiveHours(workspace, 6, 0, nil), 0)
+            XCTAssertEqual(canArchive(owner, ids, now: now.addingTimeInterval(365 * 86400)), 0)
+            let saved = try Data(contentsOf: file)
+            XCTAssertNotEqual(setDesktopGlanceArchiveHours(workspace, 6, 1, nil), 0)
+            XCTAssertNotEqual(setDesktopGlanceArchiveHours(workspace, 0, 2, nil), 0)
+            XCTAssertEqual(try Data(contentsOf: file), saved)
+            XCTAssertEqual(setDesktopGlanceArchiveHours(workspace, 0, 1, nil), 0)
+            XCTAssertEqual(canArchive(owner, ids, now: now), 1)
+            let touched = ids.0.uuidString.withCString { id in
+                ids.1.uuidString.withCString { page in
+                    ids.2.uuidString.withCString { profile in
+                        touchDesktopLinksGlance(workspace, id, page, profile, now.timeIntervalSince1970)
+                    }
+                }
+            }
+            XCTAssertEqual(touched, 1)
+            XCTAssertEqual(canArchive(owner, ids, now: now.addingTimeInterval(3600)), 0)
+            XCTAssertEqual(canArchive(owner, ids, now: now.addingTimeInterval(3601)), 1)
+        }
+    }
     func testArchiveUsesExistingAgeCloseTokenAndCurrentPageAndNeverDuplicates() throws {
         try withWorkspace { owner, file in
             let now = Date(timeIntervalSince1970: 2_000_000_000),

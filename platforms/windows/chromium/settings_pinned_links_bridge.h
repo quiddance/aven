@@ -21,5 +21,14 @@ inline constexpr char kGetPinnedLinksSettingsSymbol[] =
 using BindGlanceModifier = bool (*)(HWND, void*, PinnedLinksSettingsCallbacks);
 inline constexpr char kBindGlanceModifierSymbol[] =
     "AvenBindGlanceModifierSettings1";
+struct GlanceArchiveCallbacks {
+  bool (*read)(void*, HWND settings, int32_t* hours);
+  bool (*change)(void*, HWND settings, int32_t expected, int32_t hours);
+  bool complete() const { return read && change; }
+  bool operator==(const GlanceArchiveCallbacks&) const = default;
+};
+using BindGlanceArchive = bool (*)(HWND, void*, GlanceArchiveCallbacks);
+inline constexpr char kBindGlanceArchiveSymbol[] =
+    "AvenBindGlanceArchiveSettings1";
 }  // namespace aven
 #endif

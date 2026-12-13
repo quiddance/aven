@@ -34,6 +34,7 @@
 #include "LinksSettings.h"
 #include "../chromium/link_hover_bridge.h"
 #include "SidebarStyle.h"
+#include "GlanceArchiveChoices.h"
 #include "SettingsParity.h"
 #include "../chromium/settings_websites_bridge.h"
 #include "../chromium/settings_pinned_links_bridge.h"
@@ -330,6 +331,72 @@ class SettingsWindow {
     UpdatePlaceholders(active_section_);
     return RefreshGlanceLauncher(owner, context);
   }
+  bool BindGlanceArchiveSettings(HWND owner,
+                                 void* context,
+                                 GlanceArchiveCallbacks callbacks) {
+    if (!AdmitGlanceLauncher(owner, context, pinned_hwnd_, false) ||
+        !glance_launcher_rows_ || !callbacks.complete())
+      return false;
+    if (glance_archive_callbacks_.complete())
+      return glance_archive_callbacks_ == callbacks && RefreshGlanceArchive();
+    glance_archive_callbacks_ = callbacks;
+    constexpr auto label = L"Archive inactive Glance windows after";
+    glance_archive_ = ComboBox();
+    Name(glance_archive_, label);
+    for (const auto& choice : kGlanceArchiveChoices)
+      glance_archive_.Items().Append(box_value(choice.label));
+    AppendSettingsRow(glance_launcher_rows_, label, glance_archive_);
+    glance_archive_status_ = SettingsText(L"", 12, false, true);
+    Automation::AutomationProperties::SetLiveSetting(
+        glance_archive_status_,
+        Automation::Peers::AutomationLiveSetting::Polite);
+    glance_launcher_section_.Children().Append(glance_archive_status_);
+    const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
+    glance_archive_.SelectionChanged([this, life](auto&&, auto&&) {
+      if (life.expired() || glance_archive_updating_)
+        return;
+      const auto index = glance_archive_.SelectedIndex();
+      if (index < 0 ||
+          static_cast<size_t>(index) >= std::size(kGlanceArchiveChoices))
+        return;
+      const auto hours = kGlanceArchiveChoices[index].hours;
+      if (hours == glance_archive_hours_)
+        return;
+      const bool saved =
+          AdmitGlanceLauncher(pinned_owner_, context_, pinned_hwnd_, true) &&
+          glance_archive_callbacks_.change(context_, pinned_hwnd_,
+                                           glance_archive_hours_, hours);
+      if (life.expired())
+        return;
+      if (RefreshGlanceArchive() && !saved && !life.expired()) {
+        glance_archive_status_.Text(
+            L"Could not save the Glance archive interval. Try again.");
+        glance_archive_status_.Visibility(Visibility::Visible);
+      }
+    });
+    UpdatePlaceholders(active_section_);
+    return RefreshGlanceArchive();
+  }
+  bool RefreshGlanceArchive() {
+    int32_t hours = -1;
+    const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
+    const bool read =
+        glance_archive_callbacks_.read(context_, pinned_hwnd_, &hours);
+    if (life.expired())
+      return false;
+    const auto index = GlanceArchiveIndex(hours);
+    const bool valid = read && index >= 0;
+    glance_archive_updating_ = true;
+    glance_archive_hours_ = valid ? hours : -1;
+    glance_archive_.SelectedIndex(valid ? index : -1);
+    glance_archive_.IsEnabled(valid);
+    glance_archive_status_.Text(
+        valid ? L"" : L"Could not read the Glance archive interval.");
+    glance_archive_status_.Visibility(valid ? Visibility::Collapsed
+                                            : Visibility::Visible);
+    glance_archive_updating_ = false;
+    return valid;
+  }
   bool BindGlanceModifierSettings(HWND owner,
                                   void* context,
                                   PinnedLinksSettingsCallbacks callbacks) {
@@ -507,7 +574,9 @@ class SettingsWindow {
                     : L"Glance is unavailable in the current browsing context.")
              : L"Could not read Glance availability. Reopen Settings and try "
                L"again.");
-    if (glance_modifier_callbacks_.complete())
+    if (glance_archive_callbacks_.complete())
+      RefreshGlanceArchive();
+    if (!life.expired() && glance_modifier_callbacks_.complete())
       RefreshGlanceModifier();
     if (!life.expired() && glance_shortcut_callbacks_.complete())
       RefreshGlanceShortcut();
@@ -2124,6 +2193,7 @@ class SettingsWindow {
     capabilities.glance_open = glance_launcher_callbacks_.complete();
     capabilities.glance_shortcut = glance_shortcut_callbacks_.complete();
     capabilities.glance_modifier = glance_modifier_callbacks_.complete();
+    capabilities.glance_archive = glance_archive_callbacks_.complete();
     capabilities.pinned_links = pinned_links_callbacks_.complete();
     capabilities.shift_click = quick_view_ != nullptr;
     capabilities.websites = website_launcher_ != nullptr;
@@ -2710,6 +2780,11 @@ class SettingsWindow {
     profiles_callbacks_ = {};
     glance_launcher_callbacks_ = {};
     glance_launcher_rows_ = nullptr;
+    glance_archive_callbacks_ = {};
+    glance_archive_ = nullptr;
+    glance_archive_status_ = nullptr;
+    glance_archive_hours_ = -1;
+    glance_archive_updating_ = false;
     glance_modifier_callbacks_ = {};
     glance_modifier_ = nullptr;
     glance_modifier_status_ = nullptr;
@@ -2831,6 +2906,11 @@ class SettingsWindow {
   WebsiteSettingsCallbacks website_callbacks_{};
   GlanceLauncherCallbacks glance_launcher_callbacks_{};
   StackPanel glance_launcher_rows_{nullptr};
+  GlanceArchiveCallbacks glance_archive_callbacks_{};
+  ComboBox glance_archive_{nullptr};
+  TextBlock glance_archive_status_{nullptr};
+  int32_t glance_archive_hours_ = -1;
+  bool glance_archive_updating_ = false;
   PinnedLinksSettingsCallbacks glance_modifier_callbacks_{};
   ToggleSwitch glance_modifier_{nullptr};
   TextBlock glance_modifier_status_{nullptr};

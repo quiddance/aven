@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 #include "../chromium/settings_links_bridge.h"
+#include "GlanceArchiveChoices.h"
 #include "SidebarStyle.h"
 namespace aven::winui {
 class LinksSettings {
@@ -49,9 +50,8 @@ class LinksSettings {
     }
     archive_.Header(box_value(L"Archive inactive Glance windows after"));
     Name(archive_, L"Archive inactive Glance windows after");
-    for (const auto* label : {L"Never", L"1 hour", L"6 hours", L"12 hours",
-                              L"24 hours", L"7 days", L"30 days"})
-      archive_.Items().Append(box_value(label));
+    for (const auto& choice : kGlanceArchiveChoices)
+      archive_.Items().Append(box_value(choice.label));
     glance_.Children().Append(archive_);
     status_ = Label(L"");
     error_ = Label(L"");
@@ -64,12 +64,14 @@ class LinksSettings {
       if (life.expired() || updating_ || !CanEdit())
         return;
       const auto index = archive_.SelectedIndex();
-      if (index < 0 || index >= 7)
+      if (index < 0 ||
+          static_cast<size_t>(index) >= std::size(kGlanceArchiveChoices))
         return;
       std::wstring error;
       calling_ = true;
       const bool saved = callbacks_.set_archive(
-          context_, settings_, hours_, Hours()[index], &error, CopyError);
+          context_, settings_, hours_, kGlanceArchiveChoices[index].hours,
+          &error, CopyError);
       if (life.expired() || owner_.expired())
         return;
       calling_ = false;
@@ -123,9 +125,7 @@ class LinksSettings {
           read.flags = {value.global_glance, value.modifier_glance,
                         value.external_glance, value.pinned_quick_view};
           read.hours = value.archive_hours;
-          const auto hours = Hours();
-          read.valid =
-              std::ranges::find(hours, value.archive_hours) != hours.end();
+          read.valid = GlanceArchiveIndex(value.archive_hours) >= 0;
           read.open = value.can_open_glance;
           read.global = value.can_use_global;
           read.label = value.shortcut_label ? value.shortcut_label : L"";
@@ -171,7 +171,6 @@ class LinksSettings {
     }
     return label;
   }
-  static std::array<int32_t, 7> Hours() { return {0, 1, 6, 12, 24, 168, 720}; }
   static void CopyError(void* sink, const wchar_t* value) {
     if (value)
       *static_cast<std::wstring*>(sink) = value;
@@ -211,10 +210,7 @@ class LinksSettings {
                           : L"Open Glance with " + shortcut_ + L" in any app");
     toggles_[0].Header(box_value(label));
     Name(toggles_[0], label);
-    const auto hours = Hours();
-    const auto found = std::ranges::find(hours, hours_);
-    archive_.SelectedIndex(
-        found == hours.end() ? -1 : int32_t(found - hours.begin()));
+    archive_.SelectedIndex(GlanceArchiveIndex(hours_));
     archive_.IsEnabled(readable_);
     open_.IsEnabled(readable_ && can_open_);
     status_.Text(status_text_);

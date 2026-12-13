@@ -4150,3 +4150,67 @@ a new-tab target, an assigned profile, extra Shift, ordinary click behavior,
 the disabled fallback and the saved setting after restart. Input was sent
 inside the guest. Physical modifier forwarding from the Mac remains
 unverified. Local receipts are in `.local/windows-modifier-glance/`.
+
+### Windows Glance auto-archive — 13 December 2026
+
+In a regular window, open **Settings → Links → Glance → Archive inactive
+Glance windows after**. Choose **Never**, **1 hour**, **6 hours** (the
+default), **12 hours**, **24 hours**, **7 days**, or **30 days**. The
+choice applies to independent Glance windows across profiles. It leaves
+ordinary tab archiving and Quick View alone. The named Windows combo box
+sits in the Glance group and supports keyboard selection. It saves on
+selection and refreshes from the shared preference. An unreadable setting
+disables the control. If a write is refused, the picker reloads the saved
+value and announces the failure through a polite status message.
+
+The primary Windows window checks for inactive Glances once a minute.
+Never disables time-based closure. Keyboard input, clicks, scrolling and
+foreground reading renew activity. A foreground Glance or one with a
+focused owned popup stays open. After the chosen interval, the next check
+can move a quiet background web page to **Archived Tabs**, retaining its
+title, address and browsing profile. It does so without activating the
+main window, showing a consent dialog or adding an animation. Existing
+keyboard focus, manual close confirmation and reduced motion behavior
+are unchanged.
+
+Aven skips busy or inaccessible pages, including pending navigation,
+active media, capture, connected calls, picture-in-picture, page close
+handlers, unknown prior activity and pending window operations. It
+rechecks the exact document, close token, profile and saved interval
+before committing. If the document changes or saving fails, the page
+stays open. A save error appears in Glance. A normal manual close still
+uses the standard close path.
+
+**Provenance and checks.** The Windows Settings map L02 and Aven's own
+macOS `SettingsWindow.swift` and `Glance.swift` supplied the choices and
+behavior. On 13 December 2026, the Windows test exposed two issues in the
+earlier candidate. In the pinned Chromium source (20261115),
+`content/public/browser/peer_connection_tracker_host_observer.h` supplies
+connection events separately from WebContents. A newly created page can
+already have a history entry. The Windows guard now uses
+`NavigationController::IsInitialBlankNavigation()` from
+`content/public/browser/navigation_controller.h` to recognize it.
+
+Implementation spans `platforms/windows/WinUI/{GlanceArchiveChoices.h,LinksSettings.h,SettingsWindow.h,SettingsParity.h,window.cpp}`,
+`platforms/windows/chromium/{settings_pinned_links_bridge.h,glance_archive_activity.h,window.cc}`,
+`platforms/desktop/chromium/desktop.{h,cc}` and the existing
+`DesktopGlance.swift` and `DesktopLinksSettings.swift` bridge policy.
+The Windows worktree started from `da598d10` with `origin/main` at
+`31e50bc9`. Ten shared Links tests and fourteen focused Windows host tests
+passed, including `DesktopLinksSettingsTests.swift` and
+`links_settings_test.py`.
+
+In the isolated Windows ARM64 browser, a test-only Core advanced the two
+archive eligibility comparisons by two hours. With one hour selected,
+the production minute timer archived the quiet page once and preserved its
+assigned profile. The active page and a page with a beforeunload handler
+stayed open. The archived entry and preference survived restart. This
+exercise did not change the VM clock. Local build and test receipts are
+in `.local/windows-glance-archive/`.
+
+The normal Windows ARM64 build saved all seven choices, restored Never on
+restart and switched to one hour. All three fresh pages stayed open across
+a minute check. The installed browser loaded the verified native, UI and
+normal Core components after a normal quit and relaunch. A full hour of
+wall-clock inactivity and live meeting capture were not exercised. The
+meeting guard was checked with controlled observer events.

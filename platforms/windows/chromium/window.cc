@@ -213,6 +213,84 @@ std::mutex& PrivateMediaExportRecordsMutex() {
 
 namespace aven {
 
+GlanceArchiveActivity::GlanceArchiveActivity(content::WebContents* page)
+    : content::WebContentsObserver(page),
+      known_(page && page->GetController().IsInitialBlankNavigation()) {}
+
+GlanceArchiveActivity::~GlanceArchiveActivity() = default;
+
+bool GlanceArchiveActivity::Quiet() const {
+  auto* page = web_contents();
+  return known_ && page && !page->IsBeingDestroyed() &&
+         !page->IsCurrentlyAudible() && !page->IsBeingCaptured() &&
+         !page->HasPictureInPictureVideo() &&
+         !page->HasPictureInPictureDocument() && playing_.empty() &&
+         connections_.empty() && captures_.empty() &&
+         !page->NeedToFireBeforeUnloadOrUnloadEvents();
+}
+
+void GlanceArchiveActivity::MediaStartedPlaying(
+    const MediaPlayerInfo&,
+    const content::MediaPlayerId& id) {
+  playing_.insert(id);
+}
+
+void GlanceArchiveActivity::MediaStoppedPlaying(
+    const MediaPlayerInfo&,
+    const content::MediaPlayerId& id,
+    MediaStoppedReason) {
+  playing_.erase(id);
+}
+
+void GlanceArchiveActivity::MediaDestroyed(const content::MediaPlayerId& id) {
+  playing_.erase(id);
+}
+
+void GlanceArchiveActivity::OnPeerConnectionUpdated(
+    content::GlobalRenderFrameHostId frame,
+    int id,
+    const std::string& type,
+    const std::string& value) {
+  auto* host = content::RenderFrameHost::FromID(frame);
+  if (!host ||
+      content::WebContents::FromRenderFrameHost(host) != web_contents())
+    return;
+  if (type == "onconnectionstatechange" || type == "connectionstatechange") {
+    if (value == "connected" || value == "\"connected\"")
+      connections_.insert({frame, id});
+    else if (value == "closed" || value == "failed" || value == "\"closed\"" ||
+             value == "\"failed\"")
+      connections_.erase({frame, id});
+  } else if (type == "close")
+    connections_.erase({frame, id});
+}
+
+void GlanceArchiveActivity::OnPeerConnectionRemoved(
+    content::GlobalRenderFrameHostId frame,
+    int id) {
+  connections_.erase({frame, id});
+}
+
+void GlanceArchiveActivity::OnFrameIsCapturingMediaStreamChanged(
+    content::RenderFrameHost* frame,
+    bool capturing) {
+  if (capturing)
+    captures_.insert(frame->GetGlobalId());
+  else
+    captures_.erase(frame->GetGlobalId());
+}
+
+void GlanceArchiveActivity::RenderFrameDeleted(
+    content::RenderFrameHost* frame) {
+  std::erase_if(connections_, [frame](const auto& value) {
+    return value.first == frame->GetGlobalId();
+  });
+  std::erase_if(playing_, [frame](const auto& value) {
+    return value.frame_routing_id == frame->GetGlobalId();
+  });
+  captures_.erase(frame->GetGlobalId());
+}
+
 GlobalGlanceHotKey::GlobalGlanceHotKey(
     base::RepeatingCallback<void(uint64_t)> pressed,
     base::RepeatingCallback<void(const wchar_t*)> failed)
@@ -1365,6 +1443,7 @@ class WindowsWindow final : public Desktop,
     website_settings_ui_ = primary.website_settings_ui_;
     glance_launcher_settings_api_ = primary.glance_launcher_settings_api_;
     bind_glance_shortcut_ = primary.bind_glance_shortcut_;
+    bind_glance_archive_ = primary.bind_glance_archive_;
     bind_glance_modifier_ = primary.bind_glance_modifier_;
     pinned_links_settings_api_ = primary.pinned_links_settings_api_;
     pinned_settings_links_ = primary.pinned_settings_links_;
@@ -2457,6 +2536,9 @@ class WindowsWindow final : public Desktop,
           bind_glance_modifier_ = reinterpret_cast<BindGlanceModifier>(
               base::GetFunctionPointerFromNativeLibrary(
                   library, kBindGlanceModifierSymbol));
+          bind_glance_archive_ = reinterpret_cast<BindGlanceArchive>(
+              base::GetFunctionPointerFromNativeLibrary(
+                  library, kBindGlanceArchiveSymbol));
         }
       const auto get_pinned_links = reinterpret_cast<GetPinnedLinksSettingsApi>(
           base::GetFunctionPointerFromNativeLibrary(
@@ -7110,6 +7192,10 @@ class WindowsWindow final : public Desktop,
             (pinned_settings_links_ && GetLinksSettingsCore()));
   }
   void EnsureLinksEffects() {
+    if (ApplicationPrimaryOwner() == this && GetGlanceArchiveCore() &&
+        !profile_archive_timer_.IsRunning())
+      profile_archive_timer_.Start(FROM_HERE, base::Minutes(1), this,
+                                   &WindowsWindow::ArchiveInactiveForSettings);
     if (ApplicationPrimaryOwner() != this || !SupportsGlobalGlanceShortcut() ||
         !GetLinksPreferencesCore())
       return;
@@ -7120,11 +7206,6 @@ class WindowsWindow final : public Desktop,
                               weak_factory_.GetWeakPtr()),
           base::BindRepeating(&WindowsWindow::GlobalGlanceRegistrationFailed,
                               weak_factory_.GetWeakPtr()));
-    // Reuse the existing minute house clock, including when Profiles UI is not
-    // bound.
-    if (!profile_archive_timer_.IsRunning())
-      profile_archive_timer_.Start(FROM_HERE, base::Minutes(1), this,
-                                   &WindowsWindow::ArchiveInactiveForSettings);
     RefreshLinksEffects();
   }
   void PublishLinksSettings() {
@@ -7335,16 +7416,23 @@ class WindowsWindow final : public Desktop,
     const auto core = GetLinksSettingsCore();
     if (!core || !AdmitLinksSettings(settings, LinksSettingsAction::kEdit))
       return false;
+    return SaveGlanceArchiveHours(*core, expected, value, sink, report);
+  }
+  bool SaveGlanceArchiveHours(const LinksSettingsCore& core,
+                              int32_t expected,
+                              int32_t value,
+                              void* sink,
+                              void (*report)(void*, const wchar_t*)) {
     char* message = nullptr;
     const auto result =
-        core->set_archive(core->workspace, expected, value, &message);
+        core.set_archive(core.workspace, expected, value, &message);
     const bool saved =
-        ProfileActionErrorForLinks(*core, result, message, sink, report);
+        ProfileActionErrorForLinks(core, result, message, sink, report);
     if (saved) {
       NotifyOtherWindowOfWorkspaceChange();
       PublishLinksSettings();
     }
-    const auto fresh = ReadLinksSettings(*core);
+    const auto fresh = ReadLinksSettings(core);
     return saved && fresh && fresh->archive_hours == value;
   }
   static bool ProfileActionErrorForLinks(const LinksSettingsCore& core,
@@ -8418,6 +8506,30 @@ class WindowsWindow final : public Desktop,
                                               nullptr);
         }};
   }
+  template <class Context>
+  static GlanceArchiveCallbacks MakeGlanceArchiveCallbacks() {
+    return {
+        [](void* context, HWND settings, int32_t* hours) {
+          auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+          if (!hours || !window ||
+              !window->AdmitGlanceLauncherSettings(settings, false))
+            return false;
+          const auto core = window->GetGlanceArchiveCore();
+          const auto current = core ? ReadLinksSettings(*core) : std::nullopt;
+          if (!current)
+            return false;
+          *hours = current->archive_hours;
+          return true;
+        },
+        [](void* context, HWND settings, int32_t expected, int32_t hours) {
+          auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+          if (!window || !window->AdmitGlanceLauncherSettings(settings, true))
+            return false;
+          const auto core = window->GetGlanceArchiveCore();
+          return core && window->SaveGlanceArchiveHours(*core, expected, hours,
+                                                        nullptr, nullptr);
+        }};
+  }
   bool AdmitGlanceLauncherSettings(HWND settings, bool editing) {
     return glance_launcher_settings_api_ && SupportsPinnedGlance() &&
            CanUsePinnedSettings() &&
@@ -8795,6 +8907,14 @@ class WindowsWindow final : public Desktop,
                   : MakeGlanceModifierCallbacks<WindowsWindow>();
           if (!bind_glance_modifier_(host_, context, modifier))
             LOG(WARNING) << "Glance modifier Settings binding refused";
+        }
+        if (window && bind_glance_archive_ && GetGlanceArchiveCore()) {
+          const auto archive =
+              IsRegularChild()
+                  ? MakeGlanceArchiveCallbacks<WindowPresentationContext>()
+                  : MakeGlanceArchiveCallbacks<WindowsWindow>();
+          if (!bind_glance_archive_(host_, context, archive))
+            LOG(WARNING) << "Glance archive Settings binding refused";
         }
       }
     }
@@ -22415,6 +22535,7 @@ class WindowsWindow final : public Desktop,
   std::unique_ptr<WindowsSiteStyles> site_styles_;
   raw_ptr<const PinnedWebsiteSettingsApi> website_settings_ui_ = nullptr;
   BindGlanceShortcut bind_glance_shortcut_ = nullptr;
+  BindGlanceArchive bind_glance_archive_ = nullptr;
   BindGlanceModifier bind_glance_modifier_ = nullptr;
   raw_ptr<const GlanceLauncherSettingsApi> glance_launcher_settings_api_ =
       nullptr;
@@ -23986,7 +24107,8 @@ bool WindowsWindow::PinnedGlanceController::PreTranslate(const MSG& message) {
       GetForegroundWindow() == Window() &&
       (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN ||
        message.message == WM_LBUTTONDOWN || message.message == WM_RBUTTONDOWN ||
-       message.message == WM_MBUTTONDOWN ||
+       message.message == WM_MBUTTONDOWN || message.message == WM_MOUSEWHEEL ||
+       message.message == WM_MOUSEHWHEEL || message.message == WM_POINTERDOWN ||
        (message.message == WM_ACTIVATE &&
         LOWORD(message.wParam) != WA_INACTIVE)))
     session_->touch.Run();
@@ -24122,11 +24244,23 @@ void WindowsWindow::PinnedGlanceController::ArchiveInactiveAll() {
   for (const auto& [_, controller] : Registry())
     controllers.push_back(controller);
   for (const auto& controller : controllers) {
-    if (Pin(controller->ContextToken()) == controller &&
-        controller->phase_ == Phase::kLive &&
-        controller->ArchiveDocumentSafe() && controller->ReadyDocument() &&
-        controller->session_->can_archive && controller->session_->archive &&
-        controller->session_->can_archive.Run())
+    if (Pin(controller->ContextToken()) != controller ||
+        controller->phase_ != Phase::kLive || !controller->Current() ||
+        !controller->AccessAllowed() || controller->access_parked_)
+      continue;
+    const auto& session = controller->session_;
+    if (!session->can_archive || !session->archive)
+      continue;
+    // Reading a foreground page counts as use even without input.
+    const HWND foreground = GetForegroundWindow();
+    if (foreground == controller->Window() ||
+        GetWindow(foreground, GW_OWNER) == controller->Window()) {
+      if (session->touch)
+        session->touch.Run();
+      continue;
+    }
+    if (session->can_archive.Run() && controller->ArchiveDocumentSafe() &&
+        controller->ReadyDocument())
       controller->RequestClose(true);
   }
 }
