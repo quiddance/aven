@@ -7247,10 +7247,14 @@ Desktop::OpenPinnedGlanceSessionFor(const std::string& profile_id,
             std::rotate(owners.begin(), found, found + 1);
         }
         const auto* core = state->workspace.get();
+        std::optional<PinnedGlancePromotion> minimized;
         for (const auto& owner : owners) {
           if (!owner || owner->swift_workspace_ != core ||
-              !owner->CanTraversePageFocus() ||
-              !owner->RegularBrowsingContainerAvailable())
+              !owner->CanTraversePageFocus())
+            continue;
+          const bool available = owner->RegularBrowsingContainerAvailable();
+          if (!available &&
+              (minimized || !owner->CanRestoreGlanceDestination()))
             continue;
           PinnedGlancePromotion intent;
           intent.destination =
@@ -7275,10 +7279,12 @@ Desktop::OpenPinnedGlanceSessionFor(const std::string& profile_id,
           if (status == AVEN_WORKSPACE_OK && url &&
               IsPageURL(GURL(url.get()))) {
             intent.url = url.get();
-            return intent;
+            if (available)
+              return intent;
+            minimized = std::move(intent);
           }
         }
-        return std::nullopt;
+        return minimized;
       },
       state);
   session->prepare = prepare;
@@ -9534,8 +9540,9 @@ base::ScopedClosureRunner Desktop::AcquirePinnedGlanceAdoption(
     const std::string& instance) {
   auto owner = parts_ ? parts_->RetainRegisteredWindow(this) : nullptr;
   if (!owner || !CanTraversePageFocus() ||
-      !RegularBrowsingContainerAvailable() || instance.empty() ||
-      !glance_adoptions_.insert(instance).second)
+      (!RegularBrowsingContainerAvailable() &&
+       !CanRestoreGlanceDestination()) ||
+      instance.empty() || !glance_adoptions_.insert(instance).second)
     return {};
   return base::ScopedClosureRunner(base::BindOnce(
       [](const std::shared_ptr<Desktop>& owner, const std::string& instance) {
@@ -9565,7 +9572,9 @@ void Desktop::PreparePinnedGlanceDestination(
     const std::string& id,
     base::OnceCallback<void(std::string)> ready) {
   if (!parts_ || !parts_->RetainRegisteredWindow(this) ||
-      !CanTraversePageFocus() || !RegularBrowsingContainerAvailable()) {
+      !CanTraversePageFocus() ||
+      (!RegularBrowsingContainerAvailable() &&
+       !CanRestoreGlanceDestination())) {
     std::move(ready).Run("The destination window changed.");
     return;
   }
@@ -11407,6 +11416,9 @@ void Desktop::SaveRegularWindowPlacement(const PrimaryWindowPlacement& frame) {
 }
 
 bool Desktop::RegularBrowsingContainerAvailable() const {
+  return false;
+}
+bool Desktop::CanRestoreGlanceDestination() const {
   return false;
 }
 bool Desktop::RegularWindowHasForeground() const {

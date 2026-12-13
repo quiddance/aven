@@ -15,12 +15,13 @@ void QueueExternal(const GURL& url) {
   WakeExternal();
 }
 
-void WakeExternal() {
+// Ready work runs on the next UI turn. Only blocked requests need polling.
+void WakeExternal(bool retry = false) {
   if (!external_ready_ || external_links_.empty() ||
       external_retry_.IsRunning())
     return;
   external_retry_.Start(
-      FROM_HERE, base::Milliseconds(100),
+      FROM_HERE, base::Milliseconds(retry ? 100 : 0),
       base::BindOnce(&DesktopParts::DrainExternal, weak_.GetWeakPtr()));
 }
 
@@ -28,7 +29,7 @@ void DrainExternal() {
   if (!external_ready_ || external_links_.empty())
     return;
   if (ApplicationQuitPending()) {
-    WakeExternal();
+    WakeExternal(/*retry=*/true);
     return;
   }
   if (!external_assigned_) {
@@ -42,7 +43,7 @@ void DrainExternal() {
         break;
     }
     if (!external_owner_) {
-      WakeExternal();
+      WakeExternal(/*retry=*/true);
       return;
     }
     external_assigned_ = true;
@@ -51,7 +52,7 @@ void DrainExternal() {
   const auto owner = external_owner_;
   if (owner && RetainRegisteredWindow(owner.get())) {
     if (!owner->CanReceiveExternalLinks()) {
-      WakeExternal();
+      WakeExternal(/*retry=*/true);
       return;
     }
     if (!external_activated_) {
@@ -61,7 +62,7 @@ void DrainExternal() {
         return;
     }
     if (owner && !owner->RegularWindowHasForeground()) {
-      WakeExternal();
+      WakeExternal(/*retry=*/true);
       return;
     }
   }

@@ -3908,8 +3908,9 @@ The new Windows path resolves an incoming HTTP(S) URL with the shared Core
 external destination policy before activating any window. A Glance destination
 creates an independent, unowned top-level window on the current Windows desktop;
 it does not activate, restore, move or change the desktop of a regular Aven
-window. Each external opening creates a fresh Glance, including when the same
-URL has a Glance on another desktop. The regular source is used only for shared
+window. A Glance on another desktop never takes the user away from the
+current desktop. The repeat-link rule below governs reuse on the current
+desktop. The regular source is used only for shared
 workspace/profile policy. The page uses the resolved, accessible browsing
 profile; destination and profile are revalidated after asynchronous loading.
 A changed destination is refused rather than redirected to another profile.
@@ -4013,3 +4014,92 @@ focus on the source app's desktop with the main window on a different
 desktop. The disposable app quit normally. The relaunched Windows browser
 loaded native `68A4B548…`, WinUI `C3BFED8D…` and Core `763AC660…`.
 Physical keyboard and screen-reader use remain unverified.
+
+### Windows Glance destination focus — 12 December 2026
+
+Choosing **Open in [Space]** in a foreground Glance transfers the live
+page to the selected Space. For a same-profile transfer, Aven requests
+foreground activation of the receiving regular window before closing
+Glance. If that window is on another virtual desktop, Windows can switch
+to that desktop. The window stays assigned to its original desktop.
+Opening an external link in Glance, opening the Space menu or dismissing
+Glance alone does not request this switch.
+
+An available regular window takes precedence over a minimized fallback.
+Aven can list the fallback while it remains minimized. Only an explicit
+transfer restores it. If preparation or restoration fails, Glance keeps
+the page and reports the error. Once the tab is saved, losing foreground
+during the handoff or having Windows refuse activation does not cause
+a second activation attempt. Aven only routes focus to the adopted page
+while the receiving window is foreground and that page is still selected.
+The existing button, keyboard action, accessible name and Space menu
+remain in place. There is no new animation or reduced-motion exception.
+
+Nick reported that the page opened behind the previous application. An
+isolated Windows ARM64 VM reproduced this with an external link and a
+regular window on a different desktop. A separate minimized-window check
+found that the action was disabled. The implementation uses Aven's
+`platforms/desktop/chromium/desktop.{cc,h}` for destination eligibility
+and adoption, and `platforms/windows/chromium/window.cc` for Windows
+restore, staging and activation. `platforms/windows/Tests/glance_links_test.py`
+exercises successful adoption, a focus change during handoff, activation
+refusal, a disabled destination, and successful and failed restoration.
+
+Nine focused host tests passed. The Windows ARM64 build `6CB95175…`,
+cross-compiled on macOS, passed isolated VM checks using a separate app
+to open links.
+Clicking the primary action brought the receiving window to the foreground
+with keyboard focus inside it and preserved an unsaved form value on the
+same desktop, across desktops and with the regular window minimized.
+Dismissing a separate Glance on the source desktop left the main window
+in the background. These checks used the same profile for the transfer.
+They did not exercise a cross-profile reload or a screen reader.
+
+
+### Windows repeated external links — 13 December 2026
+
+Nick reported a sometimes long wait before a Glance appeared while Windows
+Aven was already running. Clicking the same link again during that wait
+could open several windows. The Windows client now checks for a matching
+external Glance on the current Windows desktop after resolving the link
+and its accessible profile. It brings that window forward without reloading
+the page, keeping form edits and history. An in-progress navigation can
+match its visible URL. A redirect can also match the original request of
+the current navigation. A different fragment, a different profile or a
+window on a different desktop does not qualify for reuse.
+
+A repeated request cannot force focus through a modal dialog or a pending
+close. If Windows declines foreground activation, Aven leaves the existing
+window intact. Closing it or navigating away allows a later request to open
+a new window. Aven does not bring the main window forward, change its
+desktop or restore it from minimized state. The existing keyboard, focus,
+screen reader, close and reduced-motion behavior of Glance still applies.
+No preference or shortcut was added.
+
+**Verification and provenance.** The reference is Nick's report, the
+existing Aven Glance behavior and Chromium's public NavigationEntry API.
+The Windows controller in `platforms/windows/chromium/window.cc` rechecks
+the live navigation after the Windows virtual desktop query.
+`pinned_external_activation_parts.h` schedules ready work on the next UI
+turn, reserving the Windows 100 ms retry timer for blocked requests.
+The full desktop dispatcher already posts ready requests directly.
+`glance_foreground_test.py` and `pinned_external_activation_test.py` cover
+the reuse decision, refusal, reentrancy and scheduling.
+
+A warm Windows ARM64 VM reproduced five Glances from five requests on
+`6CB95175…`. On `BAD249B7…`, the same external click and four follow-up
+handler launches opened one. The fixture verified the retained draft,
+distinct fragments, independent windows on separate virtual desktops and
+an unchanged minimized main window. The intermittent 10–15 second wait was
+not reproduced. Removing the fixed queue delay does not establish its cause.
+
+
+All eleven selected host tests passed under unittest discovery. The initial
+direct script runner skipped the queue test, so the final run used discovery
+and checked that each suite ran tests. A separate Swift build overlapped
+the first post-link check. The repeated Windows build verification completed
+with two clear compiler observations. The installed browser loaded the
+tested native DLL after a normal relaunch. The external click to foreground
+samples on this build ranged from 264 to 585 ms, including the isolated
+31-second background check. This small sample cannot rule out longer delays
+in other apps or sessions.

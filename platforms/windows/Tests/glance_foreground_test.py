@@ -128,6 +128,115 @@ int main() {
 """
         PEERS.BASE.LinksSettingsTests.compile_run(self, fixture.replace("FOCUS", focus).replace("EDIT", edit))
 
+    def test_repeated_external_link_uses_only_the_same_live_page_on_this_desktop(self):
+        source = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+        methods = "\n".join(
+            PEERS.method(source, "bool WindowsWindow::PinnedGlanceController::" + name + "(")
+            for name in ("MatchesExternalLink", "ReuseExternalLink")
+        )
+        fixture = r"""
+#include <cassert>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+using HWND = int;
+using GURL = std::string;
+using BOOL = bool;
+constexpr int FALSE = 0, CLSCTX_ALL = 1, SW_RESTORE = 9;
+#define FAILED(v) ((v)<0)
+#define __uuidof(x) 0
+#define IID_PPV_ARGS(x) x
+int foreground = 2, requests = 0, restores = 0, focuses = 0;
+bool grant = true, iconic = false, here = true, failed = false;
+void (*on_query)() = nullptr;
+struct IVirtualDesktopManager {
+  int IsWindowOnCurrentVirtualDesktop(HWND, BOOL* value) {
+    if (on_query) on_query();
+    *value = here;
+    return failed ? -1 : 0;
+  }
+};
+namespace Microsoft::WRL {
+template<class T> using ComPtr = std::unique_ptr<T>;
+}
+int CoCreateInstance(int,void*,int,std::unique_ptr<IVirtualDesktopManager>* out) {
+  *out = std::make_unique<IVirtualDesktopManager>();
+  return 0;
+}
+int GetForegroundWindow() { return foreground; }
+bool SetForegroundWindow(HWND w) { ++requests; if(grant)foreground=w; return grant; }
+void ShowWindow(HWND w,int mode) { assert(w==10&&mode==SW_RESTORE); ++restores; iconic=false; }
+bool IsIconic(HWND) { return iconic; }
+bool IsWindowEnabled(HWND) { return true; }
+bool IsWindowVisible(HWND) { return true; }
+bool GetCapture() { return false; }
+bool PinnedGlancePopupsClear(HWND) { return true; }
+bool ApplicationQuitPending() { return false; }
+namespace javascript_dialogs {
+struct AppModalDialogQueue {
+  static AppModalDialogQueue* GetInstance() { static AppModalDialogQueue q; return &q; }
+  bool HasActiveDialog() {return false;}
+};
+}
+struct Page {
+  GURL url="https://example.test/#one", original=url;
+  std::vector<int> chain{1};
+  bool IsCrashed() {return false;}
+  auto& GetController() {return *this;}
+  auto* GetVisibleEntry() {return this;}
+  GURL GetVisibleURL() {return url;}
+  GURL GetOriginalRequestURL() const {return original;}
+  const auto& GetRedirectChain() const {return chain;}
+};
+struct WindowsWindow {
+ struct PinnedGlanceController {
+  using Self=PinnedGlanceController;
+  bool from_external_link_=true,access_parked_=false,current=true,allowed=true;
+  bool prepared_=false,prompt_=false,dialog_=false;
+  enum class Phase {kLive,kClosing};
+  Phase phase_=Phase::kLive;
+  struct Key {int window=10;} key_;
+  struct Session {std::string profile_id="one";} session, *session_=&session;
+  struct UI {
+    bool (*focus)(void*,Key)=+[](void*,Key k){assert(k.window==foreground);++focuses;return true;};
+  } ui,*ui_=&ui;
+  Page page,*page_=&page;
+  bool Current() const {return current;}
+  bool AccessAllowed() const {return allowed;}
+  bool CanInteract() const {return current&&allowed&&foreground==key_.window;}
+  void* ContextToken() {return this;}
+  static auto& Registry(){static std::map<int,std::shared_ptr<Self>> entries;return entries;}
+  bool MatchesExternalLink(const GURL&,const std::string&)const;
+  static bool ReuseExternalLink(const GURL&,const std::string&);
+ };
+};
+METHODS
+int main(){
+ using Window=WindowsWindow::PinnedGlanceController;
+ auto g=std::make_shared<Window>();
+ Window::Registry()[1]=g;
+ const GURL url=g->page.url;
+ auto repeat=[&]{return Window::ReuseExternalLink(url,"one");};
+ assert(!Window::ReuseExternalLink(url,"two"));
+ assert(!Window::ReuseExternalLink("https://example.test/#two","one"));
+ here=false;assert(!repeat());here=true;
+ failed=true;assert(!repeat());failed=false;
+ g->from_external_link_=false;assert(!repeat());g->from_external_link_=true;
+ g->allowed=false;assert(!repeat());g->allowed=true;
+ g->page.url="https://example.test/other";assert(!repeat());
+ g->page.chain.push_back(2);
+ g->prepared_=true;assert(repeat()&&!requests);g->prepared_=false;
+ grant=false;assert(repeat()&&requests==1&&!focuses);
+ grant=true;iconic=true;
+ assert(repeat()&&requests==2&&focuses==1&&restores==1&&foreground==10);
+ foreground=2;
+ on_query=+[]{auto& entries=Window::Registry();entries.at(1)->current=false;entries.clear();};
+ assert(!repeat()&&requests==2&&foreground==2);
+}
+"""
+        PEERS.BASE.LinksSettingsTests.compile_run(self, fixture.replace("METHODS", methods))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -874,6 +874,8 @@ class WindowsWindow final : public Desktop,
                      bool windowless = false,
                      bool global_entry = false);
     static bool OpenFromGlance(PinnedGlanceController&);
+    static bool ReuseExternalLink(const GURL&, const std::string& profile);
+    bool MatchesExternalLink(const GURL&, const std::string& profile) const;
     static content::WebContents* OpenLink(
         WindowsWindow&,
         const ModifierGlanceRequest&,
@@ -1158,6 +1160,7 @@ class WindowsWindow final : public Desktop,
     const raw_ptr<const PinnedGlanceUiApi> ui_;
     const raw_ptr<const PinnedGlanceRegularFactoryApi> factory_;
     std::unique_ptr<PinnedGlanceSession> session_;
+    bool from_external_link_ = false;
     PinnedGlanceKey key_{};
     uintptr_t context_token_ = 0;
     void* ContextToken() const {
@@ -1836,13 +1839,21 @@ class WindowsWindow final : public Desktop,
   }
 
   bool RegularBrowsingContainerAvailable() const override {
+    return HasRegularBrowsingContainer() && !IsIconic(host_);
+  }
+
+  bool CanRestoreGlanceDestination() const override {
+    return HasRegularBrowsingContainer() && IsIconic(host_) &&
+           IsWindowEnabled(host_);
+  }
+
+  bool HasRegularBrowsingContainer() const {
     return CanTraversePageFocus() && !parked_ && !primary_ready_ &&
            !regular_child_ready_ && !pinned_close_queued_ &&
            !pinned_retire_failed_ && renderer_ && !renderer_->IsClosed() &&
            (IsRegularChild() ? RegisteredRegularSecondary()
                              : IsPrimaryOwner(host_)) &&
-           IsWindowVisible(host_) && !IsIconic(host_) &&
-           (!pinned_library_ || NativeMediaOpen());
+           IsWindowVisible(host_) && (!pinned_library_ || NativeMediaOpen());
   }
 
   bool RegularWindowHasForeground() const override {
@@ -22630,6 +22641,63 @@ WindowsWindow::PinnedGlanceController::~PinnedGlanceController() {
   session_.reset();
 }
 
+bool WindowsWindow::PinnedGlanceController::MatchesExternalLink(
+    const GURL& url,
+    const std::string& profile) const {
+  if (!from_external_link_ || phase_ != Phase::kLive || access_parked_ ||
+      !Current() || !page_ || page_->IsCrashed() ||
+      session_->profile_id != profile || !AccessAllowed())
+    return false;
+  // Use the live navigation, never a cached launch URL after navigating away.
+  const auto* entry = page_->GetController().GetVisibleEntry();
+  return page_->GetVisibleURL() == url ||
+         (entry && entry->GetOriginalRequestURL() == url &&
+          entry->GetRedirectChain().size() > 1);
+}
+
+bool WindowsWindow::PinnedGlanceController::ReuseExternalLink(
+    const GURL& url,
+    const std::string& profile) {
+  // COM and window activation can synchronously run window callbacks.
+  std::vector<std::shared_ptr<PinnedGlanceController>> candidates;
+  for (const auto& [_, current] : Registry()) {
+    if (current->from_external_link_)
+      candidates.push_back(current);
+  }
+  Microsoft::WRL::ComPtr<IVirtualDesktopManager> desktops;
+  for (const auto& current : candidates) {
+    if (!current->MatchesExternalLink(url, profile))
+      continue;
+    if (!desktops &&
+        FAILED(CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr,
+                                CLSCTX_ALL, IID_PPV_ARGS(&desktops))))
+      return false;
+    const HWND hwnd = current->key_.window;
+    BOOL here = FALSE;
+    if (FAILED(desktops->IsWindowOnCurrentVirtualDesktop(hwnd, &here)) ||
+        !here || current->key_.window != hwnd ||
+        !current->MatchesExternalLink(url, profile) || !IsWindowVisible(hwnd))
+      continue;
+    // A blocked activation must not create a duplicate or schedule a later
+    // foreground grab. Leave pending consent and keyboard focus intact.
+    if (ApplicationQuitPending() || current->prepared_ || current->prompt_ ||
+        current->dialog_ || GetCapture() || !IsWindowEnabled(hwnd) ||
+        !PinnedGlancePopupsClear(hwnd) ||
+        javascript_dialogs::AppModalDialogQueue::GetInstance()
+            ->HasActiveDialog())
+      return true;
+    if (IsIconic(hwnd))
+      ShowWindow(hwnd, SW_RESTORE);
+    if (GetForegroundWindow() != hwnd && current->Current() &&
+        current->key_.window == hwnd)
+      SetForegroundWindow(hwnd);
+    if (current->CanInteract() && current->ui_->focus)
+      current->ui_->focus(current->ContextToken(), current->key_);
+    return true;
+  }
+  return false;
+}
+
 bool WindowsWindow::PinnedGlanceController::Open(
     WindowsWindow& owner,
     const GURL& initial,
@@ -22646,7 +22714,11 @@ bool WindowsWindow::PinnedGlanceController::Open(
       (initial.is_valid() && !initial.SchemeIsHTTPOrHTTPS()))
     return false;
   const auto window = owner.weak_factory_.GetWeakPtr();
-  // External links always create a window on the current desktop.
+  const bool link = !external_profile.empty() && !global_entry;
+  if (link && ReuseExternalLink(initial, external_profile))
+    return true;
+  if (!window || owner.ApplicationQuitPending())
+    return false;
   auto session = global_entry               ? owner.OpenGlobalGlanceSession()
                  : external_profile.empty() ? owner.OpenPinnedGlanceSession()
                                             : owner.OpenExternalGlanceSession(
@@ -22669,6 +22741,7 @@ bool WindowsWindow::PinnedGlanceController::Open(
   self->external_windowless_ = windowless || global_entry || external;
   self->global_entry_ = global_entry;
   self->global_generation_ = global_entry ? ShortcutGeneration() : 0;
+  self->from_external_link_ = link;
   self->external_ui_ =
       self->external_windowless_ ? owner.pinned_traffic_ : nullptr;
   self->external_source_ = self->external_windowless_
@@ -24953,10 +25026,11 @@ bool WindowsWindow::PinnedGlanceController::StageDestination() {
     return false;
   auto destination =
       std::static_pointer_cast<WindowsWindow>(promotion_->destination);
-  const auto eligible = [&] {
+  const auto eligible = [&](bool allow_restore = false) {
     const HWND foreground = GetForegroundWindow();
     return AccessAllowed() && !access_parked_ && destination &&
-           destination->RegularBrowsingContainerAvailable() &&
+           (destination->RegularBrowsingContainerAvailable() ||
+            (allow_restore && destination->CanRestoreGlanceDestination())) &&
            destination->IsPinnedRegularOwner() && !destination->command_open_ &&
            !destination->private_Window() && !destination->pinned_library_ &&
            (!destination->pinned_quick_view_surface_ ||
@@ -24966,8 +25040,15 @@ bool WindowsWindow::PinnedGlanceController::StageDestination() {
            (foreground == Window() || foreground == destination->host_) &&
            !GetCapture() && !prompt_ && !dialog_;
   };
-  if (!eligible())
+  if (!eligible(true))
     return false;
+  if (destination->CanRestoreGlanceDestination()) {
+    // Restore only for an explicit handoff. Keep Glance active until commit.
+    ShowWindow(destination->host_, SW_SHOWNOACTIVATE);
+    if (!Current() || phase_ != Phase::kStaging || !promotion_document_ ||
+        !MatchesDocument(*promotion_document_) || !eligible())
+      return false;
+  }
   DestinationMount mount;
   mount.widget = destination->renderer_->GetWeakPtr();
   mount.visible = mount.widget->IsVisible();
@@ -25149,19 +25230,23 @@ void WindowsWindow::PinnedGlanceController::FinishPromotion() {
   if (!Current(true) || !AccessAllowed() || access_parked_ || !page ||
       !destination->RegularBrowsingContainerAvailable())
     return;
-  const HWND foreground = GetForegroundWindow();
-  const bool focus =
-      foreground == Window() && destination->active() == page.get();
+  const HWND target = destination->host_;
+  const auto still_selected = [&] {
+    return page && destination->host_ == target &&
+           destination->RegularBrowsingContainerAvailable() &&
+           destination->active() == page.get();
+  };
+  const bool focus = CanInteract() && still_selected();
   adoption_lease_.RunAndReset();
+
+  // Closing the foreground Glance lets Windows pick another application.
+  // Transfer activation first, unless focus or the adopted tab changed.
+  const bool activated = focus && CanInteract() && still_selected() &&
+                         IsWindowEnabled(target) && SetForegroundWindow(target);
   Retire();
-  if (focus && AccessAllowed() && !access_parked_ && page &&
-      GetForegroundWindow() == foreground &&
-      destination->RegularBrowsingContainerAvailable() &&
-      destination->active() == page.get()) {
-    destination->ActivateRegularWindow();
-    if (page && GetForegroundWindow() == destination->host_)
-      destination->FocusRegularTabWhenActive(page.get());
-  }
+  if (activated && !ApplicationQuitPending() && still_selected() &&
+      GetForegroundWindow() == target)
+    destination->FocusRegularTabWhenActive(page.get());
 }
 
 void WindowsWindow::PinnedGlanceController::ObserveLinkMouse(

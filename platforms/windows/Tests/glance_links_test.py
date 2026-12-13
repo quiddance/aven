@@ -123,7 +123,10 @@ struct Desktop:std::enable_shared_from_this<Desktop>{
  std::set<std::string>loaded{"base"};Profile context;base::OnceCallback<void(std::string)>profile_ready;std::vector<std::string>requested;
  static inline bool quitting=false;static bool ApplicationQuitPending(){return quitting;}
  explicit Desktop(Parts*parts,std::shared_ptr<Workspace>workspace):parts_(parts),swift_workspace_(workspace){}
- bool CanTraversePageFocus()const{return true;}bool RegularBrowsingContainerAvailable()const{return true;}
+ bool CanTraversePageFocus()const{return true;}
+ bool minimized=false,enabled=true;
+ bool RegularBrowsingContainerAvailable()const{return !minimized;}
+ bool CanRestoreGlanceDestination()const{return minimized&&enabled;}
  bool IsWorkspaceProfileAccessible(const std::string&)const{return true;}bool IsRegularChild()const{return false;}bool SupportsMultipleRegularWindows()const{return true;}
  bool OwnsTab(std::string_view id)const{return std::ranges::any_of(tabs_,[&](auto& p){return p->state.id==id;});}
  bool TabInOtherWindow(const std::string& id)const{for(auto&owner:parts_->owners)if(owner.get()!=this&&owner->OwnsTab(id))return true;return false;}
@@ -170,6 +173,16 @@ int main(){
  auto parts=std::make_shared<Parts>();auto workspace=std::make_shared<Workspace>();auto first=std::make_shared<Desktop>(parts.get(),workspace),other=std::make_shared<Desktop>(parts.get(),workspace);parts->owners={first,other};
  auto state=std::make_shared<State>();state->parts=parts;state->workspace=workspace;auto plan=std::static_pointer_cast<void>(workspace);auto saved=std::make_shared<std::string>();auto custody=std::make_shared<base::ScopedClosureRunner>();
  LinksSettingsCore core{workspace.get(),+[](void*,void*,Visitor){return valid?1:0;},+[](void* value,void*,char**)->char*{if(write_refused)return nullptr;auto&space=static_cast<Workspace*>(value)->space;space.tabs.push_back({"row","mapped","https://owned.test/",u"Owned",false,true});if(on_save)on_save();auto*id=new char[4];std::memcpy(id,"row",4);return id;},+[](void*){return 1;},+[](void*){++ready_calls;return valid?1:0;},+[](char*value){delete[]value;}};
+ // Acquiring custody precedes restoration. A disabled window still cannot
+ // be used and an existing adoption cannot be reserved a second time.
+ first->minimized=true;
+ first->enabled=false;
+ assert(!first->AcquirePinnedGlanceAdoption("preview"));
+ first->enabled=true;
+ auto lease=first->AcquirePinnedGlanceAdoption("preview");
+ assert(lease&&!first->AcquirePinnedGlanceAdoption("preview"));
+ lease.RunAndReset();
+ first->minimized=false;
  unsigned prepared=0;Prepare(state,plan,core,"space","mapped",[&](auto destination,std::string error){assert(destination==first&&error.empty());++prepared;});
  assert(prepared==0&&first->requested==std::vector<std::string>{"mapped"}&&loads==0);
  first->loaded.insert("mapped");std::move(first->profile_ready).Run({});assert(prepared==1);
@@ -220,7 +233,15 @@ int main(){
 #include <vector>
 #include "platforms/desktop/chromium/prepared_close.h"
 #define FROM_HERE 0
-using HWND=int; inline HWND foreground=10; inline HWND GetForegroundWindow(){return foreground;}inline bool GetCapture(){return false;}inline void SetForegroundWindow(HWND value){foreground=value;}
+using HWND=int; inline HWND foreground=10; inline HWND GetForegroundWindow(){return foreground;}inline bool GetCapture(){return false;}inline unsigned requests=0;inline bool enabled=true,grant=true;
+inline bool IsWindowEnabled(HWND){return enabled;}
+inline bool minimized=false,restore=true;inline unsigned restores=0;
+constexpr int SW_SHOWNOACTIVATE=4;
+void ShowWindow(HWND target,int how){
+ assert(target==20&&foreground==10&&how==SW_SHOWNOACTIVATE);
+ ++restores;if(restore)minimized=false;
+}
+inline bool SetForegroundWindow(HWND value){++requests;if(grant)foreground=value;return grant;}
 namespace base {
 template<class T>class WeakPtr {T* value=nullptr;public:WeakPtr()=default;WeakPtr(std::nullptr_t){}WeakPtr(T* v):value(v){}T*get()const{return value;}T*operator->()const{return value;}explicit operator bool()const{return value;} };
 template<class>class OnceCallback;template<class R,class...A>class OnceCallback<R(A...)>{struct Call{virtual~Call()=default;virtual R Run(A...)=0;};template<class F>struct Fn:Call{F f;explicit Fn(F value):f(std::move(value)){}R Run(A...a)override{return f(std::move(a)...);}};std::unique_ptr<Call> call;public:OnceCallback()=default;template<class F>OnceCallback(F f):call(std::make_unique<Fn<F>>(std::move(f))){}OnceCallback(OnceCallback&&)=default;OnceCallback&operator=(OnceCallback&&)=default;explicit operator bool()const{return !!call;}R Run(A...a){auto held=std::move(call);return held->Run(std::move(a)...);}};
@@ -245,10 +266,14 @@ struct WindowsWindow:Desktop{
  struct PinnedGlanceController;
  struct Pane{std::unique_ptr<Web>web=std::make_unique<Web>();};std::vector<Pane>panes_{2};std::unique_ptr<Widget>renderer_=std::make_unique<Widget>();struct Surface{bool access_parked=false;};std::unique_ptr<Surface>pinned_quick_view_surface_;
  HWND host_=20;bool command_open_=false,pinned_library_=false,available=true,registered=true;content::WebContents*active_page=nullptr;unsigned adopted=0,finished=0,warnings=0,leases=0;bool adoption_fails=false,finish_fails=false;
- bool RegularBrowsingContainerAvailable()const{return available;}bool IsPinnedRegularOwner()const{return registered;}bool private_Window()const{return false;}void ShowRegularWindowWarning(const char16_t*,const char16_t*){++warnings;}void PreparePinnedGlanceDestination(std::string,base::OnceCallback<void(std::string)>done){std::move(done).Run({});}
- base::ScopedClosureRunner AcquirePinnedGlanceAdoption(std::string){++leases;return base::ScopedClosureRunner([this]{--leases;});}
+ bool RegularBrowsingContainerAvailable()const{return available&&!minimized;}
+ bool CanRestoreGlanceDestination()const{return available&&minimized&&enabled;}
+ bool IsPinnedRegularOwner()const{return registered;}bool private_Window()const{return false;}void ShowRegularWindowWarning(const char16_t*,const char16_t*){++warnings;}void PreparePinnedGlanceDestination(std::string,base::OnceCallback<void(std::string)>done){std::move(done).Run({});}
+ base::ScopedClosureRunner AcquirePinnedGlanceAdoption(std::string){++leases;return base::ScopedClosureRunner([this]{--leases;if(switch_away)foreground=30;});}
  bool AdoptPinnedGlancePage(PinnedGlancePromotion,std::string,std::unique_ptr<content::WebContents>&page){if(adoption_fails)return false;++adopted;active_page=page.release();return true;}
- bool FinishPinnedGlancePage(PinnedGlancePromotion,std::string,content::WebContents*){++finished;return !finish_fails;}content::WebContents*active()const{return active_page;}void ActivateRegularWindow(){foreground=host_;}void FocusRegularTabWhenActive(content::WebContents*){}
+ bool FinishPinnedGlancePage(PinnedGlancePromotion,std::string,content::WebContents*){++finished;return !finish_fails;}content::WebContents*active()const{return active_page;}void ActivateRegularWindow(){}
+ unsigned focused=0;bool switch_away=false;
+ void FocusRegularTabWhenActive(content::WebContents*page){assert(foreground==host_&&page==active_page);++focused;}
  ~WindowsWindow(){delete active_page;}
 };
 struct WindowsWindow::PinnedGlanceController:std::enable_shared_from_this<PinnedGlanceController>{
@@ -256,8 +281,8 @@ struct WindowsWindow::PinnedGlanceController:std::enable_shared_from_this<Pinned
  std::unique_ptr<content::WebContents>page_=std::make_unique<content::WebContents>();std::unique_ptr<Widget>widget_=std::make_unique<Widget>();std::unique_ptr<Web>web_=std::make_unique<Web>();std::shared_ptr<Session>session_=std::make_shared<Session>();LinksUI*links_ui_=nullptr;
  std::optional<Document>promotion_document_;std::optional<PinnedGlancePromotion>promotion_;std::optional<DestinationMount>destination_mount_;std::optional<Prepared>prepared_;std::shared_ptr<PinnedGlanceReload>reload_plan_;std::shared_ptr<Desktop>reload_destination_;PreparedCloseKey reload_close_key_;uint64_t close_serial_=0;std::optional<int>reload_input_;std::unique_ptr<int>reload_ax_;bool reload_saved_=false;
  bool access_parked_=false,recovery_pending_=false,finish_running_=false,published_ready_=false,preview=false,current=true,allowed=true,prepare_admit=true,consent=true,commit_admit=true;uint64_t prompt_=0;bool dialog_=false;Phase phase_=Phase::kLive;std::string selected_space_,adopted_id_;std::u16string error_;PreviewKey preview_key_;struct Key{uint64_t generation=7;}key_;std::vector<Target>targets_{{}};base::WeakPtr<content::WebContents>adopted_page_;base::ScopedClosureRunner adoption_lease_;base::OnceCallback<void(bool)>retired;unsigned reports=0,retires=0,observations=0;
- static inline bool quitting=false;static bool ApplicationQuitPending(){return quitting;}static auto Pin(void*context){return static_cast<PinnedGlanceController*>(context)->shared_from_this();}void*ContextToken(){return this;}bool Current(bool=false)const{return current;}bool AccessAllowed()const{return allowed;}bool CanInteract()const{return current&&allowed&&!quitting;}bool Preview()const{return preview;}HWND Window()const{return 10;}bool PublishReady()const{return true;}std::optional<Document>ReadyDocument(){return Document{};}bool MatchesDocument(const Document&doc)const{return current&&doc.revision==1;}auto DestinationSource()const->::DestinationSource{return {};}
- void Report(std::u16string text){++reports;error_=std::move(text);}void Refresh(){}void Observe(content::WebContents*){++observations;}void Retire(){++retires;current=false;}void DetachViewport(){}bool BuildViewport(){widget_=std::make_unique<Widget>();web_=std::make_unique<Web>();web_->page=page_.get();return true;}bool Layout(){return true;}void FocusPage(){}
+ static inline bool quitting=false;static bool ApplicationQuitPending(){return quitting;}static auto Pin(void*context){return static_cast<PinnedGlanceController*>(context)->shared_from_this();}void*ContextToken(){return this;}bool Current(bool=false)const{return current;}bool AccessAllowed()const{return allowed;}bool CanInteract()const{return current&&allowed&&!quitting&&GetForegroundWindow()==Window();}bool Preview()const{return preview;}HWND Window()const{return 10;}bool PublishReady()const{return true;}std::optional<Document>ReadyDocument(){return Document{};}bool MatchesDocument(const Document&doc)const{return current&&doc.revision==1;}auto DestinationSource()const->::DestinationSource{return {};}
+ void Report(std::u16string text){++reports;error_=std::move(text);}void Refresh(){}void Observe(content::WebContents*){++observations;}void Retire(){++retires;current=false;if(foreground==Window())foreground=30;}void DetachViewport(){}bool BuildViewport(){widget_=std::make_unique<Widget>();web_=std::make_unique<Web>();web_->page=page_.get();return true;}bool Layout(){return true;}void FocusPage(){}
  bool PrepareClose(PreparedCloseKey key,base::OnceCallback<void(bool)>done){if(!prepare_admit)return false;prepared_=Prepared{key};phase_=Phase::kChecking;std::move(done).Run(consent);return true;}
  bool ValidatePreparedClose(PreparedCloseKey key)const{return prepared_&&prepared_->key==key&&!prepared_->committing&&consent;}
  bool CancelPreparedClose(PreparedCloseKey key){if(!prepared_||prepared_->key!=key||prepared_->committing)return false;prepared_.reset();phase_=Phase::kLive;return true;}
@@ -280,10 +305,49 @@ int main(){
  source->page_.reset();std::move(source->retired).Run(true);assert(publications==1&&!source->reload_plan_&&!source->reload_ax_&&undos==0);
  auto veto=make();veto->links_ui_=&ui;veto->session_->create_destination=source->session_->create_destination;veto->consent=false;veto->BeginReload(plan,{});veto->ReloadConfirmed(true);assert(saves==1&&publications==1&&veto->page_&&!veto->reload_plan_&&undos==0);
  auto commit_refused=make();commit_refused->links_ui_=&ui;commit_refused->session_->create_destination=source->session_->create_destination;commit_refused->commit_admit=false;commit_refused->BeginReload(plan,{});commit_refused->ReloadConfirmed(true);assert(saves==2&&publications==1&&undos==1&&commit_refused->page_&&!commit_refused->reload_plan_);
- // Same-object transfer calls actual Stage/Rollback/Commit/Finish bodies once.
- auto transfer=make();auto target=std::make_shared<WindowsWindow>();unsigned commits=0;
- transfer->session_->create_destination=[](auto,auto done){std::move(done).Run(true);};transfer->session_->prepare=[&](auto){return std::optional<PinnedGlancePromotion>{{target,"https://owned.test/"}};};transfer->session_->commit=[&](auto){++commits;return std::pair<std::string,std::u16string>{"live-row",{}};};
- auto*same_page=transfer->page_.get();transfer->Promote("space");assert(commits==1&&target->adopted==1&&target->finished==1&&target->active()==same_page&&!transfer->page_&&transfer->retires==1&&target->leases==0);
+ // Exercise the actual Stage/Rollback/Commit/Finish sequence. Closing
+ // foreground Glance returns focus to the external app in this fixture.
+ enum class Handoff { Normal, SwitchedAway, Disabled, Denied, Minimized, RestoreFailed };
+ for (const auto mode : {Handoff::Normal, Handoff::SwitchedAway, Handoff::Disabled,
+                         Handoff::Denied, Handoff::Minimized, Handoff::RestoreFailed}) {
+   auto transfer = make();
+   auto target = std::make_shared<WindowsWindow>();
+   unsigned commits = 0;
+   foreground = 10;
+   requests = restores = 0;
+   enabled = mode != Handoff::Disabled;
+   grant = mode != Handoff::Denied;
+   restore = mode != Handoff::RestoreFailed;
+   const bool needs_restore = mode == Handoff::Minimized || !restore;
+   minimized = needs_restore;
+   target->switch_away = mode == Handoff::SwitchedAway;
+   transfer->session_->create_destination = [](auto, auto done) { std::move(done).Run(true); };
+   transfer->session_->prepare = [&](auto) {
+     return std::optional<PinnedGlancePromotion>{{target,"https://owned.test/"}};
+   };
+   transfer->session_->commit = [&](auto) {
+     assert(!minimized && foreground == 10);
+     ++commits;
+     return std::pair<std::string,std::u16string>{"live-row",{}};
+   };
+   auto* live = transfer->page_.get();
+   transfer->Promote("space");
+   assert(restores == unsigned(needs_restore) && target->leases == 0);
+   if (!restore) {
+     assert(!commits && !transfer->retires && transfer->page_.get() == live);
+     assert(!requests && foreground == 10);
+     continue;
+   }
+   assert(commits == 1 && target->adopted == 1 && target->finished == 1);
+   assert(target->active() == live && !transfer->page_ && transfer->retires == 1);
+   const bool requested = !target->switch_away && enabled;
+   const bool activated = requested && grant;
+   assert(requests == unsigned(requested) && target->focused == unsigned(activated));
+   assert(foreground == (activated ? target->host_ : 30));
+ }
+ foreground = 10;
+ minimized = false;
+ enabled = grant = restore = true;
  // Complete nested reopen/recovery lambdas compile against the numeric epoch.
  auto recovery=make();auto unavailable=std::make_shared<WindowsWindow>();unavailable->available=false;recovery->promotion_=PinnedGlancePromotion{unavailable};recovery->phase_=Controller::Phase::kCommitted;recovery->adopted_id_="saved";base::OnceCallback<void(bool)> reopened;
  recovery->session_->reopen_destination=[&](auto,auto,auto done){reopened=std::move(done);};recovery->FinishPromotion();assert(recovery->recovery_pending_&&unavailable->adopted==1&&reopened);

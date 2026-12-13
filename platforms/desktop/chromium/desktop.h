@@ -1434,6 +1434,9 @@ class Desktop : public content::WebContentsDelegate {
       base::OnceCallback<void(bool)> ready);
   void SaveRegularWindowPlacement(const PrimaryWindowPlacement& frame);
   virtual bool RegularBrowsingContainerAvailable() const;
+  // Query only. A minimized window can accept an explicit Glance promotion
+  // without becoming available to unrelated regular-window operations.
+  virtual bool CanRestoreGlanceDestination() const;
   virtual bool RegularWindowHasForeground() const;
   virtual bool RegularPageMounted(content::WebContents* page) const;
   bool SelectCreatedTab(const std::string& space, const std::string& tab);

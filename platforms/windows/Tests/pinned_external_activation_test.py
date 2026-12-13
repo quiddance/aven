@@ -41,8 +41,9 @@ template<class T> auto BindOnce(void(T::*method)(),WeakPtr<T> p) {
 }
 struct OneShotTimer {
   std::function<void()> pending;
+  int delay=-1;
   bool IsRunning() const { return bool(pending); }
-  template<class F> void Start(int,int,F f) { pending=f; }
+  template<class F> void Start(int,int ms,F f) { pending=f;delay=ms; }
   void Fire() { auto f=std::move(pending);pending={};if(f)f(); }
 };
 }
@@ -76,12 +77,14 @@ int main() {
   p.QueueExternal({"https://example.test/one"});
   p.QueueExternal({"http://example.test/two"});
   assert(!p.external_retry_.IsRunning() && a.urls.empty());
-  p.external_ready_=true;b.active=true;p.WakeExternal();p.external_retry_.Fire();
+  p.external_ready_=true;b.active=true;p.WakeExternal();
+  assert(p.external_retry_.delay==0);p.external_retry_.Fire();
+  assert(p.external_retry_.IsRunning() && p.external_retry_.delay==0);
   assert(a.urls.empty() && b.urls.size()==1 && b.activations==1);
   p.external_retry_.Fire();assert(b.urls.size()==2 && p.external_links_.empty());
   assert(!p.external_retry_.IsRunning());
   b.ready=false;p.QueueExternal({"https://example.test/blocked"});p.external_retry_.Fire();
-  assert(p.external_assigned_ && b.urls.size()==2);
+  assert(p.external_assigned_ && b.urls.size()==2 && p.external_retry_.delay==100);
   a.active=true;b.active=false;b.ready=true;b.allow_activation=false;
   p.external_retry_.Fire();p.external_retry_.Fire();
   assert(a.urls.empty() && b.activations==3 && b.urls.size()==2);
