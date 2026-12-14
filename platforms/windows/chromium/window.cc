@@ -7694,6 +7694,46 @@ class WindowsWindow final : public Desktop,
     ++pinned_profile_presentation_;
     pinned_profile_states_ = {};
   }
+  template <typename Context>
+  BookmarkImportCallbacks BookmarkCallbacks() {
+    const auto core = GetProfileSettingsCore();
+    if (!core || !core->bookmark_targets || !core->bookmark_apply ||
+        !core->bookmark_parse || !core->bookmark_close)
+      return {};
+    return {
+        core->bookmark_parse, core->bookmark_close,
+        [](void* context, HWND settings, void* sink,
+           AvenBookmarkDestination visit) {
+          auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+          if (!window ||
+              !window->AdmitProfileSettings(
+                  settings, ProfileSettingsArea::kImport, nullptr, false))
+            return false;
+          const auto bridge = window->GetProfileSettingsCore();
+          return bridge && bridge->bookmark_targets &&
+                 bridge->bookmark_targets(bridge->workspace, sink, visit);
+        },
+        [](void* context, HWND settings, void* draft, const char* space,
+           const char* profile, bool commit, void* sink,
+           AvenBookmarkSummary visit) {
+          auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+          if (!window || !draft || !space || !profile ||
+              !window->AdmitProfileSettings(
+                  settings, ProfileSettingsArea::kImport, space, commit))
+            return false;
+          const auto bridge = window->GetProfileSettingsCore();
+          if (!bridge || !bridge->bookmark_apply ||
+              !bridge->bookmark_apply(bridge->workspace, draft, space, profile,
+                                      commit, sink, visit))
+            return false;
+          if (commit) {
+            window->NotifyOtherWindowOfWorkspaceChange();
+            window->Update();
+          }
+          return true;
+        }};
+  }
+
   void PublishProfileSettings() {
     for (const auto& owner : RegularWindowOwners()) {
       auto* window = owner ? static_cast<WindowsWindow*>(owner.get()) : nullptr;
@@ -8972,10 +9012,13 @@ class WindowsWindow final : public Desktop,
         LOG(WARNING) << "Website Profiles binding refused";
     }
     if (window && pinned_settings_profiles_ && GetProfileSettingsCore()) {
-      const auto callbacks =
+      auto callbacks =
           IsRegularChild()
               ? MakeProfilesSettingsCallbacks<WindowPresentationContext>()
               : MakeProfilesSettingsCallbacks<WindowsWindow>();
+      callbacks.bookmarks = IsRegularChild()
+                                ? BookmarkCallbacks<WindowPresentationContext>()
+                                : BookmarkCallbacks<WindowsWindow>();
       if (!pinned_settings_profiles_->bind(host_, context, callbacks))
         LOG(WARNING) << "Aven Profiles Settings binding was refused";
     }

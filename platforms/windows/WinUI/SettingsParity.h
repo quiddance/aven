@@ -49,6 +49,7 @@ inline const wchar_t* SettingsSectionTitle(SettingsSection section) {
 struct SettingsCapabilities {
   bool debugging = false;
   bool chromium_settings = false;
+  bool browser_import = false;
   bool glance_open = false;
   bool glance_shortcut = false;
   bool glance_modifier = false;
@@ -367,11 +368,13 @@ inline StackPanel SettingsPlaceholders(
         group(L"Chromium settings", missing,
               L"The profile-specific Settings launcher is not connected here.",
               {L"Profile", L"More Settings"});
-      group(L"Workspace data", missing,
-            L"These import, backup and recovery flows are not connected in "
-            L"Windows Settings. Private Spaces and profiles must be excluded "
-            L"from exports.",
-            {L"Import Browser Data", L"Restore Aven Backup",
+      if (!c.browser_import)
+        group(L"Workspace data", missing,
+              L"Browser import is unavailable in this build.",
+              {L"Import Browser Data"});
+      group(L"Backup and recovery", missing,
+            L"Backup and recovery are not available in Windows Settings yet.",
+            {L"Restore Aven Backup",
              L"Scheduled restore status and Cancel Restore",
              L"Export Aven Data", L"Show Recovery Backups in Explorer"});
       break;

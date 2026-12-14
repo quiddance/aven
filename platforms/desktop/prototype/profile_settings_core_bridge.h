@@ -64,6 +64,34 @@ char* aven_core_profile_settings_draft_save(void*,
                                             char** error);
 void aven_core_profile_settings_draft_close(void*);
 
+// Only parsing and releasing a detached parse result may run off the UI
+// sequence. Review and commit require the same workspace, Space and profile.
+enum AvenBookmarkSource {
+  AVEN_BOOKMARK_HTML,
+  AVEN_BOOKMARK_MARKDOWN,
+  AVEN_BOOKMARK_CHROMIUM,
+};
+typedef void (*AvenBookmarkDestination)(void*,
+                                        const char* space,
+                                        const char* profile,
+                                        const char* space_name,
+                                        const char* profile_name);
+typedef void (*AvenBookmarkSummary)(void*,
+                                    int32_t pins,
+                                    int32_t folders,
+                                    int32_t duplicates,
+                                    int32_t skipped);
+int32_t aven_core_bookmark_targets(void*, void*, AvenBookmarkDestination);
+void* aven_core_bookmark_parse(int32_t format, const uint8_t*, int32_t size);
+void aven_core_bookmark_close(void*);
+int32_t aven_core_bookmark_apply(void* workspace,
+                                 void* draft,
+                                 const char* space,
+                                 const char* profile,
+                                 int32_t commit,
+                                 void*,
+                                 AvenBookmarkSummary);
+
 enum AvenCoreProfileSettingsPage {
   AVEN_PROFILE_PAGE_SEARCH,
   AVEN_PROFILE_PAGE_PRIVACY,

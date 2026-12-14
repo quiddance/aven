@@ -15,6 +15,7 @@ enum class ProfileSettingsArea : uint32_t {
   kProfiles,
   kAutofill,
   kAdvanced,
+  kImport,
   kCount
 };
 
@@ -74,6 +75,22 @@ using ProfilesSettingsSnapshot = void (*)(void*,
                                           const char* selected,
                                           const ProfileSettingsDisplay&,
                                           const AutofillSettingsDisplay&);
+struct BookmarkImportCallbacks {
+  decltype(&aven_core_bookmark_parse) parse = nullptr;
+  decltype(&aven_core_bookmark_close) close = nullptr;
+  bool (*targets)(void*, HWND, void*, AvenBookmarkDestination) = nullptr;
+  bool (*apply)(void*,
+                HWND,
+                void*,
+                const char*,
+                const char*,
+                bool,
+                void*,
+                AvenBookmarkSummary) = nullptr;
+  explicit operator bool() const { return parse && close && targets && apply; }
+  bool operator==(const BookmarkImportCallbacks&) const = default;
+};
+
 // Management requires read plus all draft callbacks. The full preference/page
 // group is optional and is exposed only when its complete callback set exists.
 struct ProfilesSettingsCallbacks {
@@ -131,6 +148,7 @@ struct ProfilesSettingsCallbacks {
                      void (*saved)(void*, const char*),
                      void (*error)(void*, const wchar_t*));
   void (*close_draft)(void*);
+  BookmarkImportCallbacks bookmarks{};
   bool operator==(const ProfilesSettingsCallbacks&) const = default;
 };
 struct PinnedSettingsProfilesApi {
@@ -151,7 +169,7 @@ struct PinnedSettingsProfilesApi {
                               const char* profile);
 };
 using GetPinnedSettingsProfilesApi = const PinnedSettingsProfilesApi* (*)();
-inline constexpr uint32_t kPinnedSettingsProfilesVersion = 1;
+inline constexpr uint32_t kPinnedSettingsProfilesVersion = 2;
 inline constexpr char kGetPinnedSettingsProfilesApiSymbol[] =
     "AvenGetPinnedSettingsProfilesApi1";
 }  // namespace aven

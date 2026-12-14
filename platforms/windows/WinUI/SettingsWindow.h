@@ -25,6 +25,7 @@
 #include "ProfileSettings.h"
 #include "AutofillSettings.h"
 #include "ChromiumSettings.h"
+#include "BrowserImport.h"
 #include "DebuggingSettings.h"
 #include "GeneralSettings.h"
 #include "ApplicationIconSettings.h"
@@ -280,6 +281,8 @@ class SettingsWindow {
         profile_settings_->Dismiss();
       return true;
     }
+    if (browser_import_ && browser_import_->Dismiss())
+      return true;
     CloseFromControl()();
     return true;
   }
@@ -777,6 +780,11 @@ class SettingsWindow {
           context_, pinned_hwnd_, callbacks, life);
       chromium_settings_->Mount(chromium_section_);
     }
+    if (callbacks.bookmarks) {
+      browser_import_ = std::make_shared<BrowserImport>(
+          pinned_hwnd_, context_, callbacks.bookmarks, life);
+      browser_import_->Mount(import_section_);
+    }
     if (CompleteAutofillSettings(callbacks)) {
       autofill_settings_ = std::make_unique<AutofillSettings>(
           context_, pinned_hwnd_, callbacks, life,
@@ -810,13 +818,19 @@ class SettingsWindow {
         !OwnsPinnedInput(settings) ||
         (area != ProfileSettingsArea::kProfiles &&
          area != ProfileSettingsArea::kAutofill &&
-         area != ProfileSettingsArea::kAdvanced))
+         area != ProfileSettingsArea::kAdvanced &&
+         area != ProfileSettingsArea::kImport))
       return false;
     if (!editing)
       return true;
     if (!profile || !CanRoutePinnedInput(settings) || search_remove_dialog_ ||
         website_dialog_ || (site_styles_ && site_styles_->dialog_open()))
       return false;
+    if (area == ProfileSettingsArea::kImport) {
+      return !editing_draft && active_section_ == Section::kAdvanced &&
+             browser_import_ && browser_import_->Reviewing(profile) &&
+             (!profile_settings_ || !profile_settings_->has_draft());
+    }
     if (area == ProfileSettingsArea::kAdvanced) {
       return !editing_draft && active_section_ == Section::kAdvanced &&
              chromium_settings_ && chromium_settings_->Matches(profile) &&
@@ -2225,6 +2239,12 @@ class SettingsWindow {
 
   void ShowAdvanced(Section section) {
     const bool show = section == Section::kAdvanced;
+    if (browser_import_) {
+      if (!show)
+        browser_import_->Dismiss(false);
+      import_section_.Visibility(show ? Visibility::Visible
+                                      : Visibility::Collapsed);
+    }
     if (chromium_settings_) {
       chromium_section_.Visibility(show ? Visibility::Visible
                                         : Visibility::Collapsed);
@@ -2242,6 +2262,7 @@ class SettingsWindow {
     SettingsCapabilities capabilities;
     capabilities.debugging = debugging_ != nullptr;
     capabilities.chromium_settings = chromium_settings_ != nullptr;
+    capabilities.browser_import = browser_import_ != nullptr;
     capabilities.providers = SearchProvidersAvailable();
     capabilities.search = profile_search_ != nullptr;
     capabilities.downloads = profile_downloads_ != nullptr;
@@ -2623,6 +2644,9 @@ class SettingsWindow {
     chromium_section_ = StackPanel();
     chromium_section_.Visibility(Visibility::Collapsed);
     pane.Children().Append(chromium_section_);
+    import_section_ = StackPanel();
+    import_section_.Visibility(Visibility::Collapsed);
+    pane.Children().Append(import_section_);
     placeholders_ = Border();
     pane.Children().Append(placeholders_);
     error_ = Label(L"", 13, false);
@@ -2806,6 +2830,8 @@ class SettingsWindow {
     shortcut.Invoked(
         [this, request = CloseFromControl()](auto&&, const auto& args) {
           args.Handled(true);
+          if (browser_import_ && browser_import_->Dismiss())
+            return;
           if (search_remove_dialog_) {
             search_remove_dialog_.Hide();
             return;
@@ -2844,6 +2870,8 @@ class SettingsWindow {
     debugging_section_ = nullptr;
     chromium_settings_.reset();
     chromium_section_ = nullptr;
+    browser_import_.reset();
+    import_section_ = nullptr;
     CloseTraffic();
     traffic_callbacks_ = {};
     traffic_section_ = nullptr;
@@ -2964,6 +2992,8 @@ class SettingsWindow {
   StackPanel debugging_section_{nullptr};
   std::shared_ptr<ChromiumSettings> chromium_settings_;
   StackPanel chromium_section_{nullptr};
+  std::shared_ptr<BrowserImport> browser_import_;
+  StackPanel import_section_{nullptr};
   Border placeholders_{nullptr};
   Button traffic_launcher_{nullptr};
   SettingsShortcutIconCallbacks shortcut_icon_callbacks_{};

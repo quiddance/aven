@@ -66,7 +66,10 @@ Rows are independent acceptance units. Settings-only placeholders do not close f
 | D01 | Haptic feedback when dragging tabs | Platform capability difference: no qualified haptic adapter in this Windows client. Omit the Mac haptic setting from Windows Settings; track the capability here. Actual Windows hardware support is not established. | Capability backlog |
 | D02 | Session-only remote debugging | Advanced → Developer tools shows opt-in, endpoint, Copy Endpoint and connection status. Each local client needs approval. [Windows ARM64 behavior and checks](../docs/UI_BEHAVIOR.md#windows-session-debugging--14-december-2026). | Confirmed — 14 December 2026 |
 | D03 | Chromium settings by profile | Advanced → Chromium settings → More Settings… opens the selected profile’s Chromium page. [Windows ARM64 behavior and checks](../docs/UI_BEHAVIOR.md#windows-chromium-settings-by-profile--14-december-2026). | Confirmed — 14 December 2026 |
-| D04 | Import Browser Data: browser/source/category/profile/Space choices, validation/progress/result | Missing delivered Settings entry/full workflow. Existing import/Core models are candidates, not accepted Windows UX. | 7 |
+| D04a | Import Browser Data — bookmarks | Advanced → Workspace data opens a source and Space chooser with review, cancellation, import and results. [Windows formats](../docs/MIGRATION.md#windows-bookmarks) · [Behavior and checks](../docs/UI_BEHAVIOR.md#windows-bookmark-import--14-december-2026) | Confirmed\* — 15 December 2026 · [Revisit during onboarding](#windows-onboarding-follow-up) |
+| D04b | Import Browser Data — history | Missing Windows history source selection, profile destination, review, duplicate handling, progress and results. | 7 |
+| D04c | Import Browser Data — passwords and cookies | Missing Windows category-specific consent, profile store integration and count-only results. | 7 |
+| D04d | Additional browser sources and organization | Direct support beyond Chromium bookmarks and importing sessions, Spaces and other organization remain open. | 7 |
 | D05 | Restore Aven Backup: validation, replacement consent, scheduled status/cancel, restart/recovery | Missing delivered Settings flow. Shared workspace migration model exists. Preserve current session until approved. | 7 |
 | D06 | Export Aven Data: destination/result, private Space/profile exclusion | Missing delivered Settings flow. Shared exporter exists; Windows picker and privacy boundaries need verification. | 7 |
 | D07 | Show Recovery Backups (when present) | Missing delivered Settings route. Adapt Finder to Explorer; no fabricated folder or success. | 7 |
@@ -78,6 +81,14 @@ All ten sections stay in macOS order: General; Browsing → Privacy, Profiles, P
 Keep existing effective controls. For each disconnected feature group, show the actual feature names, an explicit **Not available yet** or **Partially available** status and a short explanation of the limit. These are read-only placeholder cards, not unchecked switches that could be mistaken for effective settings. Platform-inapplicable settings are omitted; the Mac haptic setting is tracked in this map rather than shown as a Windows placeholder. Missing profile-scoped groups describe their scope but do not invent a selected account or load protected data. Existing managed/locked/error behavior stays in the functional adapters. No new animation or shortcut is needed; switching sections resets the content scroll, normal refresh must not.
 
 Source candidates that already have a connected adapter render their actual controls instead of duplicate placeholders. The qualified delivery intentionally retains the existing native/Core cohort; this first step changes the Settings surface only. Preserve shortcut cancellation, owner/lifetime admission, close keys, editor input and native dialog focus.
+
+## Windows onboarding follow-up
+
+Nick confirmed D04a with an asterisk on 15 December 2026. Revisit bookmark
+import when Windows onboarding starts. Check the first-run path alongside
+the standalone Settings flow, including destination choices in a new
+workspace, skipping or cancelling import, and the handoff after review.
+The confirmation covers the current Settings bookmark importer only.
 
 ## Acceptance and next steps
 

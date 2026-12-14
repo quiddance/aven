@@ -4491,3 +4491,58 @@ picker to the active Space. The VM ran the host cross-build with these changes
 applied to the pinned Windows sources. The complete WinUI suite, locked-Space
 interaction, Narrator and x64 remain unverified. Local records are in
 `.local/windows-more-settings/` and `.local/windows-e2e/windows-more-settings/`.
+
+## Windows bookmark import — 14 December 2026
+
+In a regular Windows window, open **Settings → Advanced → Workspace data →
+Import Browser Data…**. The launcher expands into a card in the Advanced
+pane. Focus moves to **Import from**. Pick a local bookmark export or a
+supported Chromium browser, then choose the source profile when applicable.
+**Destination Space and profile** lists regular Spaces alongside their
+attached profiles. A single eligible destination is preselected. With several
+Spaces, select one explicitly. A private or protected Space cannot receive
+these pins. Missing sources and unavailable destinations show an explanation.
+
+**Review** becomes available when both ends are selected. Reading and parsing
+run in the background. The source and destination controls are disabled while
+reading. A malformed, oversized or unreadable file leaves the form editable.
+Review shows the source, Space, profile and counts for pins, new folders,
+duplicates and skipped entries. It does not change browsing data. **Import**
+commits the reviewed snapshot once. A changed destination, pin list or folder
+list requires another review. A failed save leaves existing pins intact.
+When nothing is new, the summary offers **Done** without a write.
+
+The result uses the same counts. **Done** or **Cancel** returns focus to the
+launcher. Escape dismisses an open picker first, then exits import. Leaving
+Advanced or closing Settings discards pending work. Late results from a
+dismissed review are ignored. The controls have keyboard and accessibility
+names, and progress and results use a polite live region. The native file
+picker opens after button invocation returns. No new shortcut or custom
+motion is introduced. Existing tabs keep their selection, and new pins stay
+unloaded. See [Windows import formats](MIGRATION.md#windows-bookmarks).
+
+**Behavioral sources.** Nick’s Windows Settings parity request, D04 in
+the [parity map](../plans/windows-settings-parity.md), and Aven’s macOS
+`SettingsWindow.swift` and migration guide at `5cfa9d5b`, reviewed
+14 December 2026. This Windows increment covers bookmarks. History,
+passwords, cookies and importing whole browser sessions remain separate.
+
+**Implementation.** WinUI `BrowserImport.h`, `BookmarkSources.h`,
+`SettingsWindow.h` and `SettingsParity.h` connect through the versioned
+profile callbacks in `settings_profiles_bridge.h`, `window.cc`, `desktop.cc`
+and the profile settings Core bridge. `DesktopBookmarkFile.swift` reads
+portable records, and `DesktopBookmarkImport.swift` uses Aven’s
+`BookmarkImport`, `BrowserImportFormats` and existing workspace transaction.
+
+**Checks.** Six focused host cases in `DesktopBookmarkImportTests.swift`
+cover formats, invalid input, protected destinations, changed pins, persistence
+failure and review consistency. The Windows ARM64 cross-build applied these
+changes to the pinned sources. In the disposable VM, 16 checks covered a
+synthetic Edge profile, the native file dialog, HTML and Markdown files,
+malformed input, preview, cancellation, repeat import, folder placement,
+keyboard focus, no page requests and persistence after restart. An initial
+synchronous file-picker invocation timed out in UI Automation. The final
+queued picker passed that same interaction. Production browser profiles,
+Narrator, Windows x64 and the complete WinUI suite remain unverified. Local
+records are under `.local/windows-browser-import/` and
+`.local/windows-e2e/windows-browser-import/`.

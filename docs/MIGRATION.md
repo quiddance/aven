@@ -8,6 +8,28 @@ For file-based import, choose **Advanced → Import from Files…** in this choo
 
 Bookmarks accept Netscape HTML, Markdown link exports, and Safari bookmark ZIPs. Only HTTP and HTTPS links without embedded credentials become pins. The importer skips duplicate destinations among the Space's existing pins and within the file. It reuses matching folder names and flattens nested paths into folder names such as `Work › Research`. Imported pins stay unloaded until selected. Markdown headings become folder paths in the chosen Space.
 
+## Windows bookmarks
+
+Open **Settings → Advanced → Workspace data → Import Browser Data…**.
+Choose a source and a destination Space. The profile shown beside each
+Space helps distinguish destinations. Use **Review** to check the counts
+before choosing **Import**. No other browsing data is copied.
+
+- **From a file** accepts local Netscape bookmark HTML, Markdown links
+  and Chromium bookmark JSON. Choose a file up to 16 MiB with at most
+  20,000 link records. Online-only files, network shares and redirected
+  paths are unsupported. Save a local copy first.
+- **Microsoft Edge, Google Chrome, Brave and Vivaldi** look for a
+  `Bookmarks` file under `Default` or `Profile N` in the selected browser’s
+  standard local user data directory. The picker shows the directory name.
+  For a browser installed elsewhere, export bookmarks to HTML.
+
+Aven adds HTTP and HTTPS links as pins. It skips unsafe links and existing
+pinned destinations. Matching folders are reused. Nested names become a
+single path such as **Work › Research**. New folders start collapsed.
+The source remains unchanged. Import does not open the links or switch
+the current Space. Only regular, unprotected Spaces are offered.
+
 ## Import during setup
 
 A fresh workspace opens the setup flow. **Help → Getting Started with Aven…** reopens it. Choose a detected browser for direct import, **Advanced** for file import or backup restore, or **Skip Import** to continue without migrating data. Only onboarding follows import results (or Skip Import) with blocking, default-browser and search-engine choices before the tour. Standalone migration keeps browser → summary → import → results and leaves browsing preferences alone. [First-run behavior](UI_BEHAVIOR.md#first-run-and-reopening-the-tour)
