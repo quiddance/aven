@@ -7658,8 +7658,7 @@ class WindowsWindow final : public Desktop,
     std::wstring status;
   };
   static bool KnownProfileArea(ProfileSettingsArea area) {
-    return area == ProfileSettingsArea::kProfiles ||
-           area == ProfileSettingsArea::kAutofill;
+    return area < ProfileSettingsArea::kCount;
   }
   bool AdmitProfileSettings(HWND settings,
                             ProfileSettingsArea area,
@@ -7950,14 +7949,7 @@ class WindowsWindow final : public Desktop,
                              int32_t page,
                              void* sink,
                              void (*report)(void*, const wchar_t*)) {
-    const bool valid = area == ProfileSettingsArea::kProfiles
-                           ? page >= AVEN_PROFILE_PAGE_PRIVACY &&
-                                 page <= AVEN_PROFILE_PAGE_CLEAR_DATA
-                           : area == ProfileSettingsArea::kAutofill &&
-                                 (page == AVEN_PROFILE_PAGE_PASSWORDS ||
-                                  page == AVEN_PROFILE_PAGE_ADDRESSES ||
-                                  page == AVEN_PROFILE_PAGE_PAYMENTS);
-    if (!valid || !profile ||
+    if (!AllowsProfilePage(area, page) || !profile ||
         !AdmitProfileSettings(settings, area, profile, true) ||
         !SettingsProfileContext(profile))
       return false;
@@ -22596,7 +22588,9 @@ class WindowsWindow final : public Desktop,
   std::unique_ptr<ScopedKeepAlive> links_keep_alive_;
   std::wstring links_status_;
   bool links_syncing_ = false;
-  std::array<PinnedProfileSettingsState, 2> pinned_profile_states_;
+  std::array<PinnedProfileSettingsState,
+             static_cast<size_t>(ProfileSettingsArea::kCount)>
+      pinned_profile_states_;
   uint64_t pinned_profile_presentation_ = 1, pinned_profile_ticket_ = 0;
   std::map<std::string, std::unique_ptr<WindowsProfilePreferences>>
       profile_preferences_;

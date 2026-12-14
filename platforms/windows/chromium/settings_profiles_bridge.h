@@ -11,7 +11,29 @@
 #endif
 
 namespace aven {
-enum class ProfileSettingsArea : uint32_t { kProfiles, kAutofill };
+enum class ProfileSettingsArea : uint32_t {
+  kProfiles,
+  kAutofill,
+  kAdvanced,
+  kCount
+};
+
+inline bool AllowsProfilePage(ProfileSettingsArea area, int32_t page) {
+  switch (area) {
+    case ProfileSettingsArea::kProfiles:
+      return page >= AVEN_PROFILE_PAGE_PRIVACY &&
+             page <= AVEN_PROFILE_PAGE_CLEAR_DATA;
+    case ProfileSettingsArea::kAutofill:
+      return page == AVEN_PROFILE_PAGE_PASSWORDS ||
+             page == AVEN_PROFILE_PAGE_ADDRESSES ||
+             page == AVEN_PROFILE_PAGE_PAYMENTS;
+    case ProfileSettingsArea::kAdvanced:
+      return page == AVEN_PROFILE_PAGE_SETTINGS;
+    default:
+      return false;
+  }
+}
+
 enum class ProfileSettingsAvailability : uint32_t {
   kLoading,
   kReady,

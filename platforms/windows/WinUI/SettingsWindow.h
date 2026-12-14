@@ -24,6 +24,7 @@
 #include "ProfileDownloadSettings.h"
 #include "ProfileSettings.h"
 #include "AutofillSettings.h"
+#include "ChromiumSettings.h"
 #include "DebuggingSettings.h"
 #include "GeneralSettings.h"
 #include "ApplicationIconSettings.h"
@@ -771,6 +772,11 @@ class SettingsWindow {
       profiles_controls_.Children().Append(profile_settings_->data());
     profiles_container_.Children().Append(profile_settings_->locked());
     profile_settings_->locked().Visibility(Visibility::Collapsed);
+    if (callbacks.open_page) {
+      chromium_settings_ = std::make_shared<ChromiumSettings>(
+          context_, pinned_hwnd_, callbacks, life);
+      chromium_settings_->Mount(chromium_section_);
+    }
     if (CompleteAutofillSettings(callbacks)) {
       autofill_settings_ = std::make_unique<AutofillSettings>(
           context_, pinned_hwnd_, callbacks, life,
@@ -803,13 +809,19 @@ class SettingsWindow {
         !IsWindowVisible(settings) || !IsWindowEnabled(settings) ||
         !OwnsPinnedInput(settings) ||
         (area != ProfileSettingsArea::kProfiles &&
-         area != ProfileSettingsArea::kAutofill))
+         area != ProfileSettingsArea::kAutofill &&
+         area != ProfileSettingsArea::kAdvanced))
       return false;
     if (!editing)
       return true;
     if (!profile || !CanRoutePinnedInput(settings) || search_remove_dialog_ ||
         website_dialog_ || (site_styles_ && site_styles_->dialog_open()))
       return false;
+    if (area == ProfileSettingsArea::kAdvanced) {
+      return !editing_draft && active_section_ == Section::kAdvanced &&
+             chromium_settings_ && chromium_settings_->Matches(profile) &&
+             (!profile_settings_ || !profile_settings_->has_draft());
+    }
     if (area == ProfileSettingsArea::kProfiles) {
       return active_section_ == Section::kProfiles && profile_settings_ &&
              profile_settings_->readable() && search_profile_id_ == profile &&
@@ -829,6 +841,9 @@ class SettingsWindow {
     RefreshFullProfiles();
     if (autofill_settings_ && IsWindowVisible(pinned_hwnd_))
       autofill_settings_->Refresh();
+    if (active_section_ == Section::kAdvanced && chromium_settings_ &&
+        IsWindowVisible(pinned_hwnd_))
+      chromium_settings_->Refresh();
     return true;
   }
   bool HideForProfileManagement(HWND owner,
@@ -860,7 +875,7 @@ class SettingsWindow {
       debugging_->Mount(debugging_section_);
       UpdatePlaceholders(active_section_);
     }
-    ShowDebugging(active_section_);
+    ShowAdvanced(active_section_);
     return true;
   }
 
@@ -2208,9 +2223,15 @@ class SettingsWindow {
     }
   }
 
-  void ShowDebugging(Section section) {
+  void ShowAdvanced(Section section) {
+    const bool show = section == Section::kAdvanced;
+    if (chromium_settings_) {
+      chromium_section_.Visibility(show ? Visibility::Visible
+                                        : Visibility::Collapsed);
+      if (show)
+        chromium_settings_->Refresh();
+    }
     if (debugging_) {
-      const bool show = section == Section::kAdvanced;
       debugging_section_.Visibility(show ? Visibility::Visible
                                          : Visibility::Collapsed);
       debugging_->Show(show);
@@ -2220,6 +2241,7 @@ class SettingsWindow {
   SettingsCapabilities Capabilities() const {
     SettingsCapabilities capabilities;
     capabilities.debugging = debugging_ != nullptr;
+    capabilities.chromium_settings = chromium_settings_ != nullptr;
     capabilities.providers = SearchProvidersAvailable();
     capabilities.search = profile_search_ != nullptr;
     capabilities.downloads = profile_downloads_ != nullptr;
@@ -2598,6 +2620,9 @@ class SettingsWindow {
     debugging_section_ = StackPanel();
     debugging_section_.Visibility(Visibility::Collapsed);
     pane.Children().Append(debugging_section_);
+    chromium_section_ = StackPanel();
+    chromium_section_.Visibility(Visibility::Collapsed);
+    pane.Children().Append(chromium_section_);
     placeholders_ = Border();
     pane.Children().Append(placeholders_);
     error_ = Label(L"", 13, false);
@@ -2618,7 +2643,7 @@ class SettingsWindow {
           if (profile_settings_ && section != Section::kProfiles)
             profile_settings_->Close();
           active_section_ = section;
-          ShowDebugging(section);
+          ShowAdvanced(section);
           const bool profiles = search_providers && section == Section::kProfiles;
           const bool autofill =
               autofill_settings_ && section == Section::kAutofill;
@@ -2817,6 +2842,8 @@ class SettingsWindow {
   void Reset() {
     debugging_.reset();
     debugging_section_ = nullptr;
+    chromium_settings_.reset();
+    chromium_section_ = nullptr;
     CloseTraffic();
     traffic_callbacks_ = {};
     traffic_section_ = nullptr;
@@ -2935,6 +2962,8 @@ class SettingsWindow {
   ListBox sections_{nullptr};
   std::shared_ptr<DebuggingSettings> debugging_;
   StackPanel debugging_section_{nullptr};
+  std::shared_ptr<ChromiumSettings> chromium_settings_;
+  StackPanel chromium_section_{nullptr};
   Border placeholders_{nullptr};
   Button traffic_launcher_{nullptr};
   SettingsShortcutIconCallbacks shortcut_icon_callbacks_{};

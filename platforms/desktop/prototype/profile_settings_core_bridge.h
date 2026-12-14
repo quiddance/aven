@@ -74,6 +74,7 @@ enum AvenCoreProfileSettingsPage {
   AVEN_PROFILE_PAGE_CLEAR_DATA,
   AVEN_PROFILE_PAGE_ADDRESSES,
   AVEN_PROFILE_PAGE_NEW_DOCUMENT,
+  AVEN_PROFILE_PAGE_SETTINGS,
 };
 // Additive command-bar opt-in for the matching Windows host. It appends one
 // navigation-kind New Document row, preserving all existing row indexes. Only

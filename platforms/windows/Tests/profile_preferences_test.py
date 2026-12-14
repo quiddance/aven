@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the actual five-flag adapter against explicit public-API peers.
+"""Check Windows profile page access and the preference adapter on the host.
 
 This host check reads no browser data and is not a Windows/Chromium build.
 """
@@ -15,6 +15,55 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class ProfilePreferencesTest(unittest.TestCase):
+    def test_chromium_settings_is_only_available_from_advanced(self):
+        compiler = os.environ.get("CXX") or shutil.which("clang++")
+        self.assertIsNotNone(compiler)
+        checks = r"""
+#include "settings_profiles_bridge.h"
+#include <cassert>
+#include <initializer_list>
+using namespace aven;
+int main() {
+  using Area = ProfileSettingsArea;
+  static_assert(AVEN_PROFILE_PAGE_SETTINGS == 9);
+  for (int page = -1; page <= AVEN_PROFILE_PAGE_SETTINGS + 1; ++page) {
+    assert(AllowsProfilePage(Area::kAdvanced, page) == (page == AVEN_PROFILE_PAGE_SETTINGS));
+    assert(!AllowsProfilePage(Area::kCount, page));
+  }
+  for (auto area : {Area::kAutofill, Area::kProfiles}) {
+    assert(!AllowsProfilePage(area, AVEN_PROFILE_PAGE_SETTINGS));
+    assert(!AllowsProfilePage(area, AVEN_PROFILE_PAGE_NEW_DOCUMENT));
+    assert(AllowsProfilePage(area, AVEN_PROFILE_PAGE_PASSWORDS));
+  }
+  assert(AllowsProfilePage(Area::kProfiles, AVEN_PROFILE_PAGE_CLEAR_DATA));
+  assert(!AllowsProfilePage(Area::kAutofill, AVEN_PROFILE_PAGE_CLEAR_DATA));
+  assert(AllowsProfilePage(Area::kAutofill, AVEN_PROFILE_PAGE_ADDRESSES));
+  assert(!AllowsProfilePage(Area::kProfiles, AVEN_PROFILE_PAGE_ADDRESSES));
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="aven-profile-pages-") as temporary:
+            folder = Path(temporary)
+            (folder / "windows.h").write_text("using HWND = void*;\n")
+            fixture = folder / "check.cc"
+            fixture.write_text(checks)
+            executable = folder / "check"
+            subprocess.run(
+                [
+                    compiler,
+                    "-std=c++20",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    f"-I{folder}",
+                    f"-I{ROOT}/platforms/windows/chromium",
+                    str(fixture),
+                    "-o",
+                    str(executable),
+                ],
+                check=True,
+            )
+            subprocess.run([executable], check=True)
+
     def test_effective_managed_stale_missing_and_destroyed_profiles(self):
         compiler = os.environ.get("CXX") or shutil.which("clang++")
         self.assertIsNotNone(compiler, "A C++ compiler is required for this focused check")

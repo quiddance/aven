@@ -238,9 +238,19 @@ public func closeDesktopProfileSettingsDraft(_ handle: UnsafeMutableRawPointer?)
 }
 
 package enum DesktopProfileSettingsPage: Int32 {
-    case search, privacy, cookies, passwords, payments, notifications, clearData, addresses, newDocument
+    case search, privacy, cookies, passwords, payments, notifications, clearData, addresses, newDocument, settings
     func url(in workspace: Workspace, profile: UUID) -> URL? {
-        if self == .newDocument {
+        switch self {
+        case .settings: return URL(string: "chrome://settings/")
+        case .search: return URL(string: "chrome://settings/searchEngines")
+        case .privacy: return URL(string: "chrome://settings/privacy")
+        case .cookies: return URL(string: "chrome://settings/cookies")
+        case .passwords: return URL(string: "chrome://password-manager/passwords")
+        case .payments: return URL(string: "chrome://settings/payments")
+        case .notifications: return URL(string: "chrome://settings/content/notifications")
+        case .clearData: return URL(string: "chrome://settings/clearBrowserData")
+        case .addresses: return URL(string: "chrome://settings/contactInfo")
+        case .newDocument:
             guard let space = workspace.spaces.first(where: { $0.profileID == profile }) else { return nil }
             var source = workspace; source.selectedSpaceID = space.id
             guard
@@ -252,13 +262,6 @@ package enum DesktopProfileSettingsPage: Int32 {
             else { return nil }
             return url
         }
-        let urls = [
-            "chrome://settings/searchEngines", "chrome://settings/privacy", "chrome://settings/cookies",
-            "chrome://password-manager/passwords", "chrome://settings/payments",
-            "chrome://settings/content/notifications",
-            "chrome://settings/clearBrowserData", "chrome://settings/contactInfo",
-        ]
-        return URL(string: urls[Int(rawValue)])
     }
 }
 @c(aven_core_private_window_new_document)

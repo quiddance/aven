@@ -4444,3 +4444,50 @@ clipboard peers. The real system clipboard was left untouched. Managed
 Windows environments, a live startup failure, Narrator and x64 remain
 unverified. Local records are in `.local/windows-debug-approval/` and
 `.local/windows-e2e/windows-debug-approval/`.
+
+## Windows Chromium settings by profile — 14 December 2026
+
+In a regular Windows browser window, open **Settings → Advanced → Chromium
+settings**. The card below **Developer tools** pairs a browsing profile picker
+with **More Settings…**. The first selection is the active Space’s profile.
+Choosing a profile here leaves the Space and the selections in **Profiles**
+and **Passwords & Autofill** alone. The choice survives a visit to another
+Settings section. Closing Settings without opening the page has no effect on
+tabs or profile preferences.
+
+**More Settings…** opens a new regular tab at `chrome://settings/` for the
+chosen profile. Aven uses the profile’s first Space or creates a Space for a
+standalone profile. On success, Settings hides and the originating browser
+window receives focus with the new tab selected. The tab can be restored like
+the other profile management pages. Windows checks the exact tab, profile and
+saved address before restoring this internal URL.
+
+The picker and button use native keyboard interaction and have accessible
+names **Chromium settings profile** and **More Settings**. There is no new
+shortcut or animation, including under reduced motion. The action stays
+disabled while loading, opening, locked or unavailable. A live status message
+reports loading and errors. A missing or stale selection cannot silently open
+a different profile. Builds without the profile page callback retain the
+unavailable placeholder.
+
+**Sources and verification.** Nick’s Windows Settings parity request and
+Aven’s macOS `SettingsWindow.swift` Advanced pane, reviewed 14 December 2026
+at `9ac99756`, supplied the behavior. Windows uses `WinUI/ChromiumSettings.h`,
+`SettingsWindow.h`, `SettingsParity.h`, `chromium/settings_profiles_bridge.h`
+and `window.cc`. The shared destination and restore checks are in
+`DesktopProfileSettings.swift`, `profile_settings_core_bridge.h` and
+`desktop.cc`. The fixed destination is specific to Advanced. The existing
+Profiles and Autofill launchers keep their own allowed pages.
+
+The focused `DesktopProfilePageTests`, `DesktopProfileSettingsTests` and
+`profile_preferences_test.py` cover the destination, profile selection,
+persistence and section boundaries. In the Windows ARM64 VM, two disposable
+profiles each opened the full Chromium page. Changing the download completion
+preference independently in each profile verified separate persisted values.
+The initial ten-second check expired before the first write became visible.
+A subsequent read and both changes in the other profile passed with a longer
+wait. A normal restart restored the selected Settings tab and defaulted the
+picker to the active Space. The VM ran the host cross-build with these changes
+applied to the pinned Windows sources. The complete WinUI suite, locked-Space
+interaction, Narrator and x64 remain unverified. Local records are in
+`.local/windows-more-settings/` and `.local/windows-e2e/windows-more-settings/`.

@@ -195,6 +195,8 @@ final class DesktopProfileSettingsTests: XCTestCase {
             for destination: Int32 in 0...7 {
                 XCTAssertTrue(page(owner, profile.id, destination)?.hasPrefix("chrome://") == true)
             }
+            XCTAssertEqual(page(owner, profile.id, 9), "chrome://settings/")
+            XCTAssertNil(page(owner, UUID(), 9))
             XCTAssertNil(page(owner, profile.id, -1)); XCTAssertNil(page(owner, profile.id, 99))
             let source = owner.rawSnapshot!.selectedSpaceID
             let before = try Data(contentsOf: path)

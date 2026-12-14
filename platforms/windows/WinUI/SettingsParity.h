@@ -48,6 +48,7 @@ inline const wchar_t* SettingsSectionTitle(SettingsSection section) {
 
 struct SettingsCapabilities {
   bool debugging = false;
+  bool chromium_settings = false;
   bool glance_open = false;
   bool glance_shortcut = false;
   bool glance_modifier = false;
@@ -362,9 +363,10 @@ inline StackPanel SettingsPlaceholders(
               L"connected in Settings.",
               {L"Allow remote debugging connections",
                L"Endpoint status and Copy Endpoint"});
-      group(L"Chromium settings", missing,
-            L"The profile-specific Settings launcher is not connected here.",
-            {L"Profile", L"More Settings"});
+      if (!c.chromium_settings)
+        group(L"Chromium settings", missing,
+              L"The profile-specific Settings launcher is not connected here.",
+              {L"Profile", L"More Settings"});
       group(L"Workspace data", missing,
             L"These import, backup and recovery flows are not connected in "
             L"Windows Settings. Private Spaces and profiles must be excluded "

@@ -25,11 +25,12 @@ final class DesktopProfilePageTests: XCTestCase {
         try body(DesktopWorkspace(path: path.path), path)
     }
 
-    func testEveryBrowsingDataDestinationUsesSelectedProfileAndPreservesArchive() throws {
+    func testSettingsAndBrowsingDataUseSelectedProfileAndPreserveArchive() throws {
         try withWorkspace { owner, path in
             let original = try XCTUnwrap(owner.snapshot)
             let target = original.profiles[1].id
             let destinations: [(DesktopProfileSettingsPage, String)] = [
+                (.settings, "chrome://settings/"),
                 (.privacy, "chrome://settings/privacy"),
                 (.cookies, "chrome://settings/cookies"),
                 (.passwords, "chrome://password-manager/passwords"),

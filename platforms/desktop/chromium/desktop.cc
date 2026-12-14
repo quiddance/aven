@@ -3463,12 +3463,20 @@ class Desktop::SwiftWorkspace {
     const auto settings = GetProfileSettingsCore();
     if (!settings_page && url.SchemeIs("chrome") &&
         settings.pages_complete()) {
-      for (int32_t page = AVEN_PROFILE_PAGE_PRIVACY;
-           page <= AVEN_PROFILE_PAGE_ADDRESSES && !settings_page; ++page) {
+      // Only the fixed Chromium destinations can be restored here. The
+      // document action between addresses and settings is a regular web URL.
+      for (const auto page :
+           {AVEN_PROFILE_PAGE_PRIVACY, AVEN_PROFILE_PAGE_COOKIES,
+            AVEN_PROFILE_PAGE_PASSWORDS, AVEN_PROFILE_PAGE_PAYMENTS,
+            AVEN_PROFILE_PAGE_NOTIFICATIONS, AVEN_PROFILE_PAGE_CLEAR_DATA,
+            AVEN_PROFILE_PAGE_ADDRESSES, AVEN_PROFILE_PAGE_SETTINGS}) {
         const std::unique_ptr<char, decltype(settings.dispose)> address(
             settings.page_url(settings.workspace, profile_id.c_str(), page),
             settings.dispose);
-        settings_page = address && url == GURL(address.get());
+        if (address && url == GURL(address.get())) {
+          settings_page = true;
+          break;
+        }
       }
     }
     if (settings_page && !tab_id.empty()) {
