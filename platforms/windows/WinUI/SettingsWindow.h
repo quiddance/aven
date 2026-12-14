@@ -24,6 +24,7 @@
 #include "ProfileDownloadSettings.h"
 #include "ProfileSettings.h"
 #include "AutofillSettings.h"
+#include "DebuggingSettings.h"
 #include "GeneralSettings.h"
 #include "ApplicationIconSettings.h"
 #include "ShortcutSettings.h"
@@ -845,6 +846,32 @@ class SettingsWindow {
       return false;
     }
     return true;
+  }
+
+  HWND DebuggingOwner() const { return open() ? pinned_hwnd_ : nullptr; }
+
+  bool BindDebugging(HWND owner, void* context, DebuggingControl control) {
+    if (!pinned_hwnd_ || owner != pinned_owner_ || context != context_ ||
+        !control || !debugging_section_ || !OwnsPinnedInput(pinned_hwnd_))
+      return false;
+    if (!debugging_) {
+      debugging_ =
+          std::make_shared<DebuggingSettings>(pinned_hwnd_, context, control);
+      debugging_->Mount(debugging_section_);
+      UpdatePlaceholders(active_section_);
+    }
+    ShowDebugging(active_section_);
+    return true;
+  }
+
+  bool AdmitDebugging(HWND owner, void* context, HWND settings,
+                      bool editing) const {
+    return debugging_ && open() && pinned_hwnd_ == settings &&
+           pinned_owner_ == owner && context_ == context &&
+           active_section_ == Section::kAdvanced && !application_quit_key_ &&
+           IsWindowVisible(settings) && IsWindowEnabled(settings) &&
+           OwnsPinnedInput(settings) &&
+           (!editing || CanRoutePinnedInput(GetForegroundWindow()));
   }
 
   bool BindTraffic(HWND owner,
@@ -2181,8 +2208,18 @@ class SettingsWindow {
     }
   }
 
+  void ShowDebugging(Section section) {
+    if (debugging_) {
+      const bool show = section == Section::kAdvanced;
+      debugging_section_.Visibility(show ? Visibility::Visible
+                                         : Visibility::Collapsed);
+      debugging_->Show(show);
+    }
+  }
+
   SettingsCapabilities Capabilities() const {
     SettingsCapabilities capabilities;
+    capabilities.debugging = debugging_ != nullptr;
     capabilities.providers = SearchProvidersAvailable();
     capabilities.search = profile_search_ != nullptr;
     capabilities.downloads = profile_downloads_ != nullptr;
@@ -2558,6 +2595,9 @@ class SettingsWindow {
     website_section_.Spacing(12);
     website_section_.Visibility(Visibility::Collapsed);
     pane.Children().Append(website_section_);
+    debugging_section_ = StackPanel();
+    debugging_section_.Visibility(Visibility::Collapsed);
+    pane.Children().Append(debugging_section_);
     placeholders_ = Border();
     pane.Children().Append(placeholders_);
     error_ = Label(L"", 13, false);
@@ -2578,6 +2618,7 @@ class SettingsWindow {
           if (profile_settings_ && section != Section::kProfiles)
             profile_settings_->Close();
           active_section_ = section;
+          ShowDebugging(section);
           const bool profiles = search_providers && section == Section::kProfiles;
           const bool autofill =
               autofill_settings_ && section == Section::kAutofill;
@@ -2774,6 +2815,8 @@ class SettingsWindow {
   }
 
   void Reset() {
+    debugging_.reset();
+    debugging_section_ = nullptr;
     CloseTraffic();
     traffic_callbacks_ = {};
     traffic_section_ = nullptr;
@@ -2890,6 +2933,8 @@ class SettingsWindow {
   std::unique_ptr<TrafficControl> traffic_;
   StackPanel traffic_section_{nullptr}, pane_{nullptr};
   ListBox sections_{nullptr};
+  std::shared_ptr<DebuggingSettings> debugging_;
+  StackPanel debugging_section_{nullptr};
   Border placeholders_{nullptr};
   Button traffic_launcher_{nullptr};
   SettingsShortcutIconCallbacks shortcut_icon_callbacks_{};

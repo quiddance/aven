@@ -47,6 +47,7 @@ inline const wchar_t* SettingsSectionTitle(SettingsSection section) {
 }
 
 struct SettingsCapabilities {
+  bool debugging = false;
   bool glance_open = false;
   bool glance_shortcut = false;
   bool glance_modifier = false;
@@ -355,11 +356,12 @@ inline StackPanel SettingsPlaceholders(
               {L"Ivory", L"Cobalt", L"Midnight", L"Ember"});
       break;
     case Section::kAdvanced:
-      group(L"Developer tools", missing,
-            L"Session-only remote debugging with connection approval is not "
-            L"connected in Settings.",
-            {L"Allow remote debugging connections",
-             L"Endpoint status and Copy Endpoint"});
+      if (!c.debugging)
+        group(L"Developer tools", missing,
+              L"Session-only remote debugging with connection approval is not "
+              L"connected in Settings.",
+              {L"Allow remote debugging connections",
+               L"Endpoint status and Copy Endpoint"});
       group(L"Chromium settings", missing,
             L"The profile-specific Settings launcher is not connected here.",
             {L"Profile", L"More Settings"});

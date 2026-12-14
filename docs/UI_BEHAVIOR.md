@@ -4377,3 +4377,70 @@ The separate mounted fixture in
 reflow and move controls but was not run independently. Live protected
 Spaces, Narrator, IME composition, light and high-contrast rendering and
 the x64 client remain unverified.
+
+### Windows session debugging — 14 December 2026
+
+In a regular browser window, open **Settings → Advanced → Developer tools**
+and turn on **Allow remote debugging connections**. The switch starts off.
+Enabling it starts Chromium's local approval-mode listener. The card warns
+that approved tools can read and control signed-in tabs. Closing Settings
+leaves the session running. Turning the switch off, closing the regular
+window that enabled it or quitting Aven ends access. Aven clears the
+unmanaged opt-in before Chromium starts the protocol handler on launch.
+
+While the listener starts, the card shows a progress message. After five
+seconds without an address it suggests switching off and trying again.
+Once Chromium reports its loopback address, the card shows a selectable
+monospaced WebSocket endpoint and **Copy Endpoint**. Copy gives brief
+inline feedback. A connected client is indicated in the card. Use a client
+that accepts a direct WebSocket endpoint. HTTP target discovery is
+unavailable in this mode. Ordinary tab DevTools remains independent.
+
+Each connection needs its own decision. The prompt appears above the
+enabling window's Settings if open, otherwise above that regular browser
+window. **Deny** is the default. Enter and Escape reject the request.
+**Allow** becomes available after 600 ms and requires an explicit action
+with the prompt's window in front. The prompt uses the existing Windows
+dialog and scrim, with system motion preferences and no additional
+animation. A concurrent request, a missing eligible owner, a conflicting
+dialog, a request left unanswered for 45 seconds or an invalidated
+approval cannot grant access. The endpoint and copy action disappear
+when debugging stops.
+
+The switch is unavailable while a Private Browsing window is open, when
+browser policy disallows control or when a launch option controls the
+listener. Private Browsing cannot start while debugging is on. The switch
+and copy action have accessible names. Status updates use a polite live
+region. Builds without the Windows adapter retain the informational
+placeholder.
+
+#### Sources and checks
+
+The behavior follows Aven's D02 Settings map, `DebuggingSettings.swift`,
+`AvenRequestDebuggingConnection` in the macOS embedder and the
+[debugging guide](CHROMIUM_UPDATES.md#remote-debugging), reviewed on
+14 December 2026. Windows started at `c356541b` with main at `31e50bc9`.
+Chromium revision `6449d9f9a6a906edff724b7b220199b3fde4615c` supplies the
+approval-mode listener, policy preferences and DevTools delegate. The
+Windows overlay wires `debugging_approval.patch` through
+`platforms/desktop/build.py`. See `desktop.cc` for startup,
+`debugging_session.h` and Windows `window.cc` for session lifetime and
+input, and `DebuggingSettings.h`, `DebuggingApproval.h` and
+`SettingsWindow.h` for WinUI. No new assets or dependencies were added.
+
+Nineteen checks passed in an isolated Windows ARM64 VM. A local client
+connected only to the test process. The checks covered the initial state,
+listener ownership, section changes, approval above Settings, independent
+denials, an approved protocol version request, a competing client,
+disconnect on disable, re-enabling, repeated Return and Escape in the
+regular window, restart, Private Browsing exclusion and closing the
+enabling window while another stayed open. An earlier Escape check timed
+out with the request still blocked. The final build rejects it before
+browser shortcuts can consume it.
+
+Sixteen host checks passed. `Tests/debugging_session_test.py` exercises the
+Windows session with controlled policies, timing, ownership, callback and
+clipboard peers. The real system clipboard was left untouched. Managed
+Windows environments, a live startup failure, Narrator and x64 remain
+unverified. Local records are in `.local/windows-debug-approval/` and
+`.local/windows-e2e/windows-debug-approval/`.

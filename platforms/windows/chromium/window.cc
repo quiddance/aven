@@ -92,6 +92,7 @@
 #include "aven_desktop/content_blocking.h"
 #include "aven_desktop/settings_content_blocking_bridge.h"
 #include "aven_desktop/profile_preferences.h"
+#include "aven_desktop/debugging_session.h"
 #include "aven_desktop/traffic_control_bridge.h"
 #include "aven_desktop/browser_registration.h"
 #include "base/auto_reset.h"
@@ -757,6 +758,7 @@ class WindowsWindow final : public Desktop,
   }
 
   ~WindowsWindow() override {
+    DebuggingSession::Get().OwnerClosed(host_);
     CancelPinnedSplitResize(0, false);
     if (LinksEffectsOwner().get() == this)
       LinksEffectsOwner().reset();
@@ -1450,6 +1452,7 @@ class WindowsWindow final : public Desktop,
     pinned_settings_shortcut_icon_ = primary.pinned_settings_shortcut_icon_;
     application_quit_menu_ui_ = primary.application_quit_menu_ui_;
     pinned_link_hover_api_ = primary.pinned_link_hover_api_;
+    debugging_settings_ = primary.debugging_settings_;
     pinned_traffic_ = primary.pinned_traffic_;
     bind_pinned_settings_ = primary.bind_pinned_settings_;
     regular_child_context_ = NewPresentationContext();
@@ -2505,6 +2508,13 @@ class WindowsWindow final : public Desktop,
             hover->private_quick_view_motion->frame &&
             hover->private_quick_view_motion->settle)
           pinned_link_hover_api_ = hover;
+        const auto get_debugging = reinterpret_cast<GetDebuggingSettingsApi>(
+            base::GetFunctionPointerFromNativeLibrary(library,
+                                                      kDebuggingSettingsSymbol));
+        if (const auto* api = get_debugging ? get_debugging() : nullptr;
+            api && api->size == sizeof(DebuggingSettingsApi) && api->bind &&
+            api->admit && api->prompt)
+          debugging_settings_ = api;
         const auto get_traffic = reinterpret_cast<GetPinnedTrafficControlApi>(
             base::GetFunctionPointerFromNativeLibrary(
                 library, kGetPinnedTrafficControlApiSymbol));
@@ -3469,6 +3479,14 @@ class WindowsWindow final : public Desktop,
                 [](base::RepeatingCallback<
                        std::vector<base::WeakPtr<Desktop>>()> dispatch,
                    const MSG& message) {
+                  // An island or page may still hold keyboard focus behind
+                  // the prompt. Resolve it before browser shortcuts run.
+                  if (message.message == WM_KEYDOWN &&
+                      (message.wParam == VK_RETURN ||
+                       message.wParam == VK_ESCAPE) &&
+                      DebuggingSession::Get().DenyForWindow(
+                          GetForegroundWindow()))
+                    return true;
                   if (PreTranslateShortcutRecording(message))
                     return true;
                   if (PinnedGlanceController::PreTranslateAll(message))
@@ -6595,6 +6613,30 @@ class WindowsWindow final : public Desktop,
     };
   }
 
+  template <typename Context>
+  static bool ControlDebugging(void* context,
+                               HWND settings,
+                               DebuggingAction action,
+                               DebuggingState* state) {
+    auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+    if (!window || !state || !window->debugging_settings_ ||
+        window->ApplicationQuitPending() || !window->CanUsePinnedSettings() ||
+        !settings || GetWindow(settings, GW_OWNER) != window->host_ ||
+        !window->debugging_settings_->admit(window->host_, context, settings,
+                                            action != DebuggingAction::kRead))
+      return false;
+    auto present = base::BindRepeating(
+        [](base::WeakPtr<WindowsWindow> owner, DebuggingRequest request) {
+          return owner && !owner->ApplicationQuitPending() &&
+                 owner->CanUsePinnedSettings() && !owner->private_session_ &&
+                 owner->debugging_settings_->prompt(
+                     owner->host_, owner->PinnedSettingsContext(), request);
+        },
+        window->weak_factory_.GetWeakPtr());
+    return DebuggingSession::Get().Control(window->host_, std::move(present),
+                                           action, *state);
+  }
+
   bool AdmitTrafficControl(HWND settings, bool editing) const {
     DWORD process = 0;
     if (!pinned_traffic_ || !SupportsTrafficControl() ||
@@ -8951,6 +8993,13 @@ class WindowsWindow final : public Desktop,
                            : HoverSettingsCallbacks<WindowsWindow>();
       if (!pinned_link_hover_api_->bind_settings(host_, context, callbacks))
         LOG(WARNING) << "Aven link preview Settings binding was refused";
+    }
+    if (window && debugging_settings_) {
+      const auto control = IsRegularChild()
+                               ? ControlDebugging<WindowPresentationContext>
+                               : ControlDebugging<WindowsWindow>;
+      if (!debugging_settings_->bind(host_, context, control))
+        LOG(WARNING) << "Aven debugging Settings binding was refused";
     }
     if (window && pinned_traffic_ && SupportsTrafficControl()) {
       const auto callbacks =
@@ -22178,6 +22227,7 @@ class WindowsWindow final : public Desktop,
   }
 
   void OnClosed() {
+    DebuggingSession::Get().OwnerClosed(host_);
     StopShortcutRecording();
     shortcut_settings_window_ = nullptr;
     update_owner_closed_ = update_close_approved_;
@@ -22517,6 +22567,7 @@ class WindowsWindow final : public Desktop,
   raw_ptr<const PinnedProfileDownloadSettingsApi> pinned_native_downloads_ =
       nullptr;
   bool external_regular_owner_ = false;
+  raw_ptr<const DebuggingSettingsApi> debugging_settings_ = nullptr;
   raw_ptr<const PinnedTrafficControlApi> pinned_traffic_ = nullptr;
   raw_ptr<const PinnedSettingsShortcutIconApi> pinned_settings_shortcut_icon_ =
       nullptr;
@@ -25999,6 +26050,28 @@ aura::Window* WindowsWindow::PinnedGlanceController::DialogParent(
 }
 
 }  // namespace
+
+DebuggingSession::DebuggingSession() = default;
+DebuggingSession::~DebuggingSession() = default;
+
+DebuggingSession& DebuggingSession::Get() {
+  static base::NoDestructor<DebuggingSession> session;
+  return *session;
+}
+
+bool IsRegularDebuggingPage(content::WebContents* page) {
+  return SitePermissionPage::Get(page) &&
+         !page->GetBrowserContext()->IsOffTheRecord();
+}
+
+void RequestDebuggingConnection(
+    content::DevToolsManagerDelegate::AcceptCallback callback) {
+  DebuggingSession::Get().Request(std::move(callback));
+}
+
+void DebuggingClientsChanged(size_t count) {
+  DebuggingSession::Get().Connected(count != 0);
+}
 
 bool CanOpenProtectedWorkspace(const base::FilePath& directory) {
   const auto path = directory.AppendASCII("AvenWinUI.dll");

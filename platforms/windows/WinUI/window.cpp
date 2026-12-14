@@ -2631,6 +2631,22 @@ class AvenWindow {
                                               profile);
   }
 
+  HWND DebuggingSettingsOwner() const { return settings_.DebuggingOwner(); }
+
+  bool BindDebugging(HWND owner, void* context, DebuggingControl control) {
+    return pinned_settings_open_ && OwnsPinnedTabFocus(context, owner) &&
+           !primary_close_queued_ && !regular_close_queued_ &&
+           settings_.BindDebugging(owner, context, control);
+  }
+
+  bool AdmitDebugging(HWND owner, void* context, HWND settings,
+                      bool editing) const {
+    return pinned_settings_open_ && OwnsPinnedTabFocus(context, owner) &&
+           !primary_close_queued_ && !regular_close_queued_ &&
+           !unload_dialog_ &&
+           settings_.AdmitDebugging(owner, context, settings, editing);
+  }
+
   bool BindPinnedTraffic(HWND owner,
                          void* context,
                          TrafficControlCallbacks callbacks) {
@@ -6684,6 +6700,7 @@ bool PerformBrowserShortcutRoute(ShortcutRouteKey key, const char* command) {
 }
 
 #include "ApplicationQuitUi.h"
+#include "DebuggingApproval.h"
 
 const ApplicationQuitUiApi application_quit_ui_api = {
     kApplicationQuitUiVersion, sizeof(ApplicationQuitUiApi),
@@ -9419,6 +9436,11 @@ AvenGetSpacesManagerApi2() {
 extern "C" __declspec(dllexport) const aven::PinnedSettingsGeneralApi*
 AvenGetPinnedSettingsGeneralApi1() {
   return &aven::pinned_settings_general_api;
+}
+
+extern "C" __declspec(dllexport) const aven::DebuggingSettingsApi*
+AvenGetDebuggingSettings1() {
+  return &aven::debugging_settings_api;
 }
 
 extern "C" __declspec(dllexport) const aven::PinnedTrafficControlApi*

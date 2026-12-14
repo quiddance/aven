@@ -868,6 +868,17 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
   }
 #endif
 
+#if BUILDFLAG(IS_WIN)
+  void PreProfileInit() override {
+    // Before Chromium creates its protocol handler, discard any previous
+    // session's opt-in, including after a crash. Respect managed settings.
+    auto* state = g_browser_process->local_state();
+    if (state && state->FindPreference(prefs::kDevToolsRemoteDebuggingEnabled) &&
+        !state->IsManagedPreference(prefs::kDevToolsRemoteDebuggingEnabled))
+      state->ClearPref(prefs::kDevToolsRemoteDebuggingEnabled);
+  }
+#endif
+
   void PostBrowserStart() override {
     auto* profile = ProfileManager::GetLastUsedProfile();
     if (!profile || !profile->IsRegularProfile()) {
