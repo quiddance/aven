@@ -17,6 +17,8 @@ struct ProfileSettingsCore {
   decltype(&aven_core_bookmark_parse) bookmark_parse = nullptr;
   decltype(&aven_core_bookmark_close) bookmark_close = nullptr;
   decltype(&aven_core_bookmark_apply) bookmark_apply = nullptr;
+  decltype(&aven_core_workspace_recovery_directory) recovery_directory =
+      nullptr;
   decltype(&aven_core_workspace_export_capture) export_capture = nullptr;
   decltype(&aven_core_workspace_export_write) export_write = nullptr;
   decltype(&aven_core_workspace_export_close) export_close = nullptr;

@@ -2146,6 +2146,9 @@ class Desktop::SwiftWorkspace {
         Symbol<&aven_core_bookmark_close>(library, "aven_core_bookmark_close");
     profile_settings_core_.bookmark_apply =
         Symbol<&aven_core_bookmark_apply>(library, "aven_core_bookmark_apply");
+    profile_settings_core_.recovery_directory =
+        Symbol<&aven_core_workspace_recovery_directory>(
+            library, "aven_core_workspace_recovery_directory");
     profile_settings_core_.export_capture =
         Symbol<&aven_core_workspace_export_capture>(
             library, "aven_core_workspace_export_capture");

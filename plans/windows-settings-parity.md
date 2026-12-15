@@ -72,7 +72,7 @@ Rows are independent acceptance units. Settings-only placeholders do not close f
 | D04d | Additional browser sources and organization | Revisit additional browser sources, sessions, Spaces and other organization. | [Deferred to onboarding](#windows-onboarding-follow-up) |
 | D05 | Restore Aven Backup: validation, replacement consent, scheduled status/cancel, restart/recovery | Handle backup restore alongside onboarding, including preview, replacement consent, cancel and recovery on restart. | [Deferred to onboarding](#windows-onboarding-follow-up) |
 | D06 | Export Aven Data | Advanced → Workspace data saves portable JSON with the native Save dialog. Private Spaces and their profiles are excluded. [Behavior and checks](../docs/UI_BEHAVIOR.md#windows-workspace-export--15-december-2026) | Confirmed — 15 December 2026 |
-| D07 | Show Recovery Backups (when present) | Missing delivered Settings route. Adapt Finder to Explorer; no fabricated folder or success. | 7 |
+| D07 | Show Recovery Backups (when present) | Advanced → Workspace data → Recovery backups → Show in Explorer opens the existing folder. Hidden when unavailable. [Behavior and checks](../docs/UI_BEHAVIOR.md#windows-recovery-backups--15-december-2026) | Confirmed — 15 December 2026 |
 
 ## Settings-first implementation contract
 

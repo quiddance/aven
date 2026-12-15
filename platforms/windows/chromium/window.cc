@@ -7761,6 +7761,49 @@ class WindowsWindow final : public Desktop,
             core->export_write, core->export_close};
   }
 
+  template <typename Context>
+  static RecoveryFolderStatus RecoveryFolder(void* context,
+                                             HWND settings,
+                                             bool open) {
+    auto* window = context ? CallbackWindow<Context>(context) : nullptr;
+    if (!window || !window->AdmitProfileSettings(
+                       settings, ProfileSettingsArea::kRecovery, nullptr, open))
+      return RecoveryFolderStatus::kUnavailable;
+    const auto core = window->GetProfileSettingsCore();
+    base::FilePath path;
+    if (!core || !core->recovery_directory ||
+        !core->recovery_directory(core->workspace, &path,
+                                  [](void* sink, const char* name) {
+                                    *static_cast<base::FilePath*>(sink) =
+                                        base::FilePath::FromUTF8Unsafe(name)
+                                            .NormalizePathSeparators()
+                                            .StripTrailingSeparators();
+                                  }) ||
+        !path.IsAbsolute() || path.ReferencesParent())
+      return RecoveryFolderStatus::kUnavailable;
+
+    // Resolve again on every click. Never create a directory just to make
+    // the command available or follow a junction in place of the backups.
+    const DWORD attributes = GetFileAttributesW(path.value().c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES ||
+        !(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+      return RecoveryFolderStatus::kUnavailable;
+    if (!open)
+      return RecoveryFolderStatus::kReady;
+    // Open the directory itself. The download drawer's select-item
+    // operation would reveal this directory in its parent instead.
+    SHELLEXECUTEINFOW request{};
+    request.cbSize = sizeof(request);
+    request.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+    request.hwnd = settings;
+    request.lpVerb = L"explore";
+    request.lpFile = path.value().c_str();
+    request.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&request) ? RecoveryFolderStatus::kOpened
+                                     : RecoveryFolderStatus::kFailed;
+  }
+
   void PublishProfileSettings() {
     for (const auto& owner : RegularWindowOwners()) {
       auto* window = owner ? static_cast<WindowsWindow*>(owner.get()) : nullptr;
@@ -9043,6 +9086,9 @@ class WindowsWindow final : public Desktop,
           IsRegularChild()
               ? MakeProfilesSettingsCallbacks<WindowPresentationContext>()
               : MakeProfilesSettingsCallbacks<WindowsWindow>();
+      callbacks.recovery_folder =
+          IsRegularChild() ? &RecoveryFolder<WindowPresentationContext>
+                           : &RecoveryFolder<WindowsWindow>;
       callbacks.workspace_export =
           IsRegularChild() ? ExportCallbacks<WindowPresentationContext>()
                            : ExportCallbacks<WindowsWindow>();

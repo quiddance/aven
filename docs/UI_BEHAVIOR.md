@@ -4600,3 +4600,51 @@ synthetic regular profiles. Protected data exclusion was tested in Core.
 Narrator, overwrite confirmation, Windows x64 and the full WinUI suite
 remain unverified. Local evidence is in `.local/windows-workspace-export/`
 and `.local/windows-e2e/windows-workspace-export/`.
+
+## Windows recovery backups — 15 December 2026
+
+In a regular window, **Settings → Advanced → Workspace data** shows a
+**Recovery backups** row with **Show in Explorer** when the workspace’s
+recovery folder exists. Missing folders, files in place of folders and
+reparse points leave the row hidden. There is no placeholder for this
+conditional action. Choosing a file in **Export Aven Data…** does not
+create a recovery folder. Restore remains deferred to Windows onboarding.
+
+The native button has the accessible name **Show Recovery Backups in
+Explorer** and accepts normal keyboard activation. Windows handles focus
+when opening File Explorer. Aven keeps the same Space and tab. There is
+no new shortcut or animation, including under reduced motion.
+
+The client checks the directory on entering Advanced and again on
+activation. It never creates the directory or opens a backup file. If the
+folder disappears, the button hides and a polite live region explains
+that the folder is unavailable. A shell failure leaves the button available
+to retry. Leaving Advanced clears the message. Returning to Advanced
+refreshes availability.
+
+**Behavioral sources.** The Windows parity request and D07, the existing
+macOS **Show Recovery Backups in Finder** rule in `SettingsWindow.swift`
+and the Aven recovery location in `WorkspaceFileMigration.swift`, reviewed
+at `96fb2fb0` on 15 December 2026. The Windows branch included
+`origin/main` at `31e50bc9` before this change.
+
+**Implementation.** `WorkspaceRestorePolicy.recoveryDirectory(for:)` in
+`WorkspaceSnapshot.swift` supplies the same path to file migration and
+`WorkspaceFile.swift`. `DesktopRecoveryFolder.swift` exposes it to the
+desktop profile settings bridge. The Windows host in `window.cc` checks
+the active Settings owner and requests the `explore` verb
+through `ShellExecuteExW`. WinUI `SettingsWindow.h` and `SettingsParity.h`
+control visibility and feedback.
+
+**Verification.** Twelve focused cases passed in
+`DesktopRecoveryFolderTests`, `DesktopWorkspaceExportTests` and
+`WorkspaceFileMigrationTests`. The first Windows implementation selected
+the directory in its parent. The corrected Windows ARM64 build passed
+seven disposable checks, including actual Explorer location on keyboard
+activation, absent and wrong-type paths, removal between display and
+activation, cleanup and unchanged tab and Space selection. Both test
+sessions retired normally. The VM used a temporary empty directory.
+A real restore, shell failure, Narrator, Windows x64 and the full WinUI
+suite remain unverified. Local records are in
+`.local/windows-recovery-folder/` and
+`.local/windows-e2e/windows-recovery-folder/`.

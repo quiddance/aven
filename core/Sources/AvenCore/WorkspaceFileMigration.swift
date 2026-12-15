@@ -71,15 +71,11 @@ package enum WorkspaceFileMigration {
 
     package static func recoveryFiles(for file: URL) -> [URL] {
         let files = try? FileManager.default.contentsOfDirectory(
-            at: recoveryDirectory(for: file), includingPropertiesForKeys: [.isRegularFileKey],
+            at: WorkspaceRestorePolicy.recoveryDirectory(for: file), includingPropertiesForKeys: [.isRegularFileKey],
             options: .skipsHiddenFiles)
         return (files ?? []).filter { url in
             url.pathExtension == "json" && (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         }.sorted { $0.lastPathComponent > $1.lastPathComponent }
-    }
-
-    private static func recoveryDirectory(for file: URL) -> URL {
-        file.deletingLastPathComponent().appendingPathComponent("Workspace Backups", isDirectory: true)
     }
 
     private static func makeRecovery(_ current: Workspace, file: URL, canSave: Bool) throws -> URL {
@@ -91,7 +87,8 @@ package enum WorkspaceFileMigration {
             }
         }
         let date = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let recovery = recoveryDirectory(for: file).appendingPathComponent("Aven Workspace \(date) \(UUID()).json")
+        let recovery = WorkspaceRestorePolicy.recoveryDirectory(for: file)
+            .appendingPathComponent("Aven Workspace \(date) \(UUID()).json")
         try files.createDirectory(at: recovery.deletingLastPathComponent(), withIntermediateDirectories: true)
         if canSave {
             let data = try WorkspaceSnapshot.encode(current, includeSessionHistory: false)

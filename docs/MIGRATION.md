@@ -43,6 +43,12 @@ cookies, navigation trails and window placement. Export leaves the current
 workspace open. Restoring an Aven backup on Windows is deferred to the
 onboarding port.
 
+If the current workspace already has a **Workspace Backups** folder,
+**Settings → Advanced → Workspace data → Recovery backups → Show in
+Explorer** opens it. This folder holds recovery copies. A manual export
+goes to the location you chose in the Save dialog. Opening Settings
+does not create a folder or a backup.
+
 ## Import during setup
 
 A fresh workspace opens the setup flow. **Help → Getting Started with Aven…** reopens it. Choose a detected browser for direct import, **Advanced** for file import or backup restore, or **Skip Import** to continue without migrating data. Only onboarding follows import results (or Skip Import) with blocking, default-browser and search-engine choices before the tour. Standalone migration keeps browser → summary → import → results and leaves browsing preferences alone. [First-run behavior](UI_BEHAVIOR.md#first-run-and-reopening-the-tour)

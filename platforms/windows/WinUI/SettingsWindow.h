@@ -786,15 +786,53 @@ class SettingsWindow {
           pinned_hwnd_, context_, callbacks.bookmarks, life);
       browser_import_->Mount(import_section_);
     }
+    if (!browser_import_ &&
+        (callbacks.workspace_export || callbacks.recovery_folder)) {
+      import_section_.Spacing(10);
+      import_section_.Children().Append(
+          SettingsText(L"Workspace data", 15, true));
+    }
     if (callbacks.workspace_export) {
       workspace_export_ = std::make_shared<WorkspaceExport>(
           pinned_hwnd_, context_, callbacks.workspace_export, life);
-      if (!browser_import_) {
-        import_section_.Spacing(10);
-        import_section_.Children().Append(
-            SettingsText(L"Workspace data", 15, true));
-      }
       workspace_export_->Mount(import_section_);
+    }
+    if (callbacks.recovery_folder) {
+      Button reveal;
+      reveal.Content(box_value(L"Show in Explorer"));
+      Name(reveal, L"Show Recovery Backups in Explorer");
+      recovery_row_ = SettingsCard(SettingsRow(L"Recovery backups", reveal));
+      recovery_row_.Visibility(Visibility::Collapsed);
+      import_section_.Children().Append(recovery_row_);
+      recovery_message_ = SettingsText(L"", 13, false, true);
+      Automation::AutomationProperties::SetLiveSetting(
+          recovery_message_, Automation::Peers::AutomationLiveSetting::Polite);
+      recovery_message_.Visibility(Visibility::Collapsed);
+      import_section_.Children().Append(recovery_message_);
+      reveal.Click([this, life](auto&&, auto&&) {
+        if (life.expired() || !profiles_callbacks_.recovery_folder ||
+            active_section_ != Section::kAdvanced ||
+            !CanRoutePinnedInput(pinned_hwnd_))
+          return;
+        const auto status =
+            profiles_callbacks_.recovery_folder(context_, pinned_hwnd_, true);
+        if (life.expired() || active_section_ != Section::kAdvanced)
+          return;
+        if (status == RecoveryFolderStatus::kOpened) {
+          recovery_message_.Visibility(Visibility::Collapsed);
+          return;
+        }
+        if (status == RecoveryFolderStatus::kUnavailable) {
+          recovery_row_.Visibility(Visibility::Collapsed);
+          recovery_message_.Text(
+              L"The recovery folder is no longer available.");
+        } else {
+          recovery_message_.Text(
+              L"Could not open the recovery folder in File Explorer. Try "
+              L"again.");
+        }
+        recovery_message_.Visibility(Visibility::Visible);
+      });
     }
     if (CompleteAutofillSettings(callbacks)) {
       autofill_settings_ = std::make_unique<AutofillSettings>(
@@ -831,10 +869,20 @@ class SettingsWindow {
          area != ProfileSettingsArea::kAutofill &&
          area != ProfileSettingsArea::kAdvanced &&
          area != ProfileSettingsArea::kImport &&
-         area != ProfileSettingsArea::kExport))
+         area != ProfileSettingsArea::kExport &&
+         area != ProfileSettingsArea::kRecovery))
       return false;
     if (!editing)
       return true;
+    if (area == ProfileSettingsArea::kRecovery) {
+      return !editing_draft && active_section_ == Section::kAdvanced &&
+             recovery_row_ &&
+             recovery_row_.Visibility() == Visibility::Visible &&
+             CanRoutePinnedInput(settings) && !search_remove_dialog_ &&
+             !website_dialog_ &&
+             (!site_styles_ || !site_styles_->dialog_open()) &&
+             (!profile_settings_ || !profile_settings_->has_draft());
+    }
     if (area == ProfileSettingsArea::kExport) {
       return !editing_draft && active_section_ == Section::kAdvanced &&
              workspace_export_ && workspace_export_->Picking() &&
@@ -2259,7 +2307,18 @@ class SettingsWindow {
 
   void ShowAdvanced(Section section) {
     const bool show = section == Section::kAdvanced;
-    if (browser_import_ || workspace_export_) {
+    if (recovery_row_) {
+      if (!show) {
+        recovery_message_.Visibility(Visibility::Collapsed);
+      } else {
+        const auto status =
+            profiles_callbacks_.recovery_folder(context_, pinned_hwnd_, false);
+        recovery_row_.Visibility(status == RecoveryFolderStatus::kReady
+                                     ? Visibility::Visible
+                                     : Visibility::Collapsed);
+      }
+    }
+    if (browser_import_ || workspace_export_ || recovery_row_) {
       if (!show && browser_import_)
         browser_import_->Dismiss(false);
       import_section_.Visibility(show ? Visibility::Visible
@@ -2893,6 +2952,8 @@ class SettingsWindow {
     chromium_section_ = nullptr;
     browser_import_.reset();
     workspace_export_.reset();
+    recovery_row_ = nullptr;
+    recovery_message_ = nullptr;
     import_section_ = nullptr;
     CloseTraffic();
     traffic_callbacks_ = {};
@@ -3016,6 +3077,8 @@ class SettingsWindow {
   StackPanel chromium_section_{nullptr};
   std::shared_ptr<BrowserImport> browser_import_;
   std::shared_ptr<WorkspaceExport> workspace_export_;
+  Border recovery_row_{nullptr};
+  TextBlock recovery_message_{nullptr};
   StackPanel import_section_{nullptr};
   Border placeholders_{nullptr};
   Button traffic_launcher_{nullptr};

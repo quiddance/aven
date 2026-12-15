@@ -71,6 +71,10 @@ package enum WorkspaceSnapshot {
 package enum WorkspaceRestorePolicy {
     package static let maximumBackupSize = 64 * 1024 * 1024
 
+    package static func recoveryDirectory(for file: URL) -> URL {
+        file.deletingLastPathComponent().appendingPathComponent("Workspace Backups", isDirectory: true)
+    }
+
     package static func decodeBackup(_ data: Data) throws -> Workspace {
         guard data.count <= maximumBackupSize else { throw WorkspaceMigrationError.oversizedFile }
         do {

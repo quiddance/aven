@@ -101,6 +101,11 @@ int32_t aven_core_workspace_export_write(void* snapshot,
                                          AvenWorkspaceExportBytes sink);
 void aven_core_workspace_export_close(void* snapshot);
 
+int32_t aven_core_workspace_recovery_directory(
+    void* workspace,
+    void* context,
+    void (*receive)(void*, const char* path));
+
 enum AvenCoreProfileSettingsPage {
   AVEN_PROFILE_PAGE_SEARCH,
   AVEN_PROFILE_PAGE_PRIVACY,

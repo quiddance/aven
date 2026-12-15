@@ -374,18 +374,17 @@ inline StackPanel SettingsPlaceholders(
               L"Browser import is unavailable in this build.",
               {L"Import Browser Data"});
       if (c.workspace_export) {
-        group(
-            L"Backup and recovery", missing,
-            L"Restore and recovery are not available in Windows Settings yet.",
-            {L"Restore Aven Backup",
-             L"Scheduled restore status and Cancel Restore",
-             L"Show Recovery Backups in Explorer"});
-      } else
-        group(L"Backup and recovery", missing,
-              L"Backup and recovery are not available in Windows Settings yet.",
+        group(L"Restore", missing,
+              L"Restoring a backup is not available in Windows Settings yet.",
+              {L"Restore Aven Backup",
+               L"Scheduled restore status and Cancel Restore"});
+      } else {
+        group(L"Backup and restore", missing,
+              L"Backup and restore are not available in Windows Settings yet.",
               {L"Restore Aven Backup",
                L"Scheduled restore status and Cancel Restore",
-               L"Export Aven Data", L"Show Recovery Backups in Explorer"});
+               L"Export Aven Data"});
+      }
       break;
   }
   root.Visibility(root.Children().Size() ? Visibility::Visible

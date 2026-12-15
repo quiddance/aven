@@ -17,6 +17,7 @@ enum class ProfileSettingsArea : uint32_t {
   kAdvanced,
   kImport,
   kExport,
+  kRecovery,
   kCount
 };
 
@@ -76,6 +77,16 @@ using ProfilesSettingsSnapshot = void (*)(void*,
                                           const char* selected,
                                           const ProfileSettingsDisplay&,
                                           const AutofillSettingsDisplay&);
+enum class RecoveryFolderStatus : uint32_t {
+  kUnavailable,
+  kReady,
+  kOpened,
+  kFailed
+};
+using RecoveryFolderAction = RecoveryFolderStatus (*)(void* context,
+                                                      HWND settings,
+                                                      bool open);
+
 struct WorkspaceExportCallbacks {
   void* (*capture)(void*,
                    HWND,
@@ -162,6 +173,7 @@ struct ProfilesSettingsCallbacks {
   void (*close_draft)(void*);
   BookmarkImportCallbacks bookmarks{};
   WorkspaceExportCallbacks workspace_export{};
+  RecoveryFolderAction recovery_folder = nullptr;
   bool operator==(const ProfilesSettingsCallbacks&) const = default;
 };
 struct PinnedSettingsProfilesApi {
@@ -182,7 +194,7 @@ struct PinnedSettingsProfilesApi {
                               const char* profile);
 };
 using GetPinnedSettingsProfilesApi = const PinnedSettingsProfilesApi* (*)();
-inline constexpr uint32_t kPinnedSettingsProfilesVersion = 4;
+inline constexpr uint32_t kPinnedSettingsProfilesVersion = 5;
 inline constexpr char kGetPinnedSettingsProfilesApiSymbol[] =
     "AvenGetPinnedSettingsProfilesApi1";
 }  // namespace aven
