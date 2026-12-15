@@ -7734,6 +7734,33 @@ class WindowsWindow final : public Desktop,
         }};
   }
 
+  template <typename Context>
+  WorkspaceExportCallbacks ExportCallbacks() {
+    const auto core = GetProfileSettingsCore();
+    if (!core || !core->export_capture || !core->export_write ||
+        !core->export_close)
+      return {};
+    return {[](void* context, HWND settings, void* sink,
+               void (*user_data)(void*, const wchar_t*)) -> void* {
+              auto* window =
+                  context ? CallbackWindow<Context>(context) : nullptr;
+              if (!window || !sink || !user_data || !g_browser_process ||
+                  !g_browser_process->profile_manager() ||
+                  !window->AdmitProfileSettings(
+                      settings, ProfileSettingsArea::kExport, nullptr, true))
+                return nullptr;
+              const auto bridge = window->GetProfileSettingsCore();
+              if (!bridge || !bridge->export_capture)
+                return nullptr;
+              user_data(sink, g_browser_process->profile_manager()
+                                  ->user_data_dir()
+                                  .value()
+                                  .c_str());
+              return bridge->export_capture(bridge->workspace);
+            },
+            core->export_write, core->export_close};
+  }
+
   void PublishProfileSettings() {
     for (const auto& owner : RegularWindowOwners()) {
       auto* window = owner ? static_cast<WindowsWindow*>(owner.get()) : nullptr;
@@ -9016,6 +9043,9 @@ class WindowsWindow final : public Desktop,
           IsRegularChild()
               ? MakeProfilesSettingsCallbacks<WindowPresentationContext>()
               : MakeProfilesSettingsCallbacks<WindowsWindow>();
+      callbacks.workspace_export =
+          IsRegularChild() ? ExportCallbacks<WindowPresentationContext>()
+                           : ExportCallbacks<WindowsWindow>();
       callbacks.bookmarks = IsRegularChild()
                                 ? BookmarkCallbacks<WindowPresentationContext>()
                                 : BookmarkCallbacks<WindowsWindow>();

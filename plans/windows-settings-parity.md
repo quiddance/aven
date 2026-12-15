@@ -67,11 +67,11 @@ Rows are independent acceptance units. Settings-only placeholders do not close f
 | D02 | Session-only remote debugging | Advanced → Developer tools shows opt-in, endpoint, Copy Endpoint and connection status. Each local client needs approval. [Windows ARM64 behavior and checks](../docs/UI_BEHAVIOR.md#windows-session-debugging--14-december-2026). | Confirmed — 14 December 2026 |
 | D03 | Chromium settings by profile | Advanced → Chromium settings → More Settings… opens the selected profile’s Chromium page. [Windows ARM64 behavior and checks](../docs/UI_BEHAVIOR.md#windows-chromium-settings-by-profile--14-december-2026). | Confirmed — 14 December 2026 |
 | D04a | Import Browser Data — bookmarks | Advanced → Workspace data opens a source and Space chooser with review, cancellation, import and results. [Windows formats](../docs/MIGRATION.md#windows-bookmarks) · [Behavior and checks](../docs/UI_BEHAVIOR.md#windows-bookmark-import--14-december-2026) | Confirmed\* — 15 December 2026 · [Revisit during onboarding](#windows-onboarding-follow-up) |
-| D04b | Import Browser Data — history | Missing Windows history source selection, profile destination, review, duplicate handling, progress and results. | 7 |
-| D04c | Import Browser Data — passwords and cookies | Missing Windows category-specific consent, profile store integration and count-only results. | 7 |
-| D04d | Additional browser sources and organization | Direct support beyond Chromium bookmarks and importing sessions, Spaces and other organization remain open. | 7 |
-| D05 | Restore Aven Backup: validation, replacement consent, scheduled status/cancel, restart/recovery | Missing delivered Settings flow. Shared workspace migration model exists. Preserve current session until approved. | 7 |
-| D06 | Export Aven Data: destination/result, private Space/profile exclusion | Missing delivered Settings flow. Shared exporter exists; Windows picker and privacy boundaries need verification. | 7 |
+| D04b | Import Browser Data — history | History import was tested with synthetic Windows profiles and shelved locally without user confirmation. | [Deferred to onboarding](#windows-onboarding-follow-up) |
+| D04c | Import Browser Data — passwords and cookies | Revisit category-specific consent, profile storage and count-only results. | [Deferred to onboarding](#windows-onboarding-follow-up) |
+| D04d | Additional browser sources and organization | Revisit additional browser sources, sessions, Spaces and other organization. | [Deferred to onboarding](#windows-onboarding-follow-up) |
+| D05 | Restore Aven Backup: validation, replacement consent, scheduled status/cancel, restart/recovery | Handle backup restore alongside onboarding, including preview, replacement consent, cancel and recovery on restart. | [Deferred to onboarding](#windows-onboarding-follow-up) |
+| D06 | Export Aven Data | Advanced → Workspace data saves portable JSON with the native Save dialog. Private Spaces and their profiles are excluded. [Behavior and checks](../docs/UI_BEHAVIOR.md#windows-workspace-export--15-december-2026) | Confirmed — 15 December 2026 |
 | D07 | Show Recovery Backups (when present) | Missing delivered Settings route. Adapt Finder to Explorer; no fabricated folder or success. | 7 |
 
 ## Settings-first implementation contract
@@ -83,6 +83,8 @@ Keep existing effective controls. For each disconnected feature group, show the 
 Source candidates that already have a connected adapter render their actual controls instead of duplicate placeholders. The qualified delivery intentionally retains the existing native/Core cohort; this first step changes the Settings surface only. Preserve shortcut cancellation, owner/lifetime admission, close keys, editor input and native dialog focus.
 
 ## Windows onboarding follow-up
+
+On 15 December 2026 Nick deferred all import work until the Windows onboarding port. Resume D04b–D04d and the backup restore flow (D05) there. Recheck the history candidate against the current branch before asking for confirmation. Export stays separate.
 
 Nick confirmed D04a with an asterisk on 15 December 2026. Revisit bookmark
 import when Windows onboarding starts. Check the first-run path alongside

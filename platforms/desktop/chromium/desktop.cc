@@ -2146,6 +2146,15 @@ class Desktop::SwiftWorkspace {
         Symbol<&aven_core_bookmark_close>(library, "aven_core_bookmark_close");
     profile_settings_core_.bookmark_apply =
         Symbol<&aven_core_bookmark_apply>(library, "aven_core_bookmark_apply");
+    profile_settings_core_.export_capture =
+        Symbol<&aven_core_workspace_export_capture>(
+            library, "aven_core_workspace_export_capture");
+    profile_settings_core_.export_write =
+        Symbol<&aven_core_workspace_export_write>(
+            library, "aven_core_workspace_export_write");
+    profile_settings_core_.export_close =
+        Symbol<&aven_core_workspace_export_close>(
+            library, "aven_core_workspace_export_close");
     profile_settings_core_.page_url =
         Symbol<&aven_core_profile_settings_page_url>(
             library, "aven_core_profile_settings_page_url");

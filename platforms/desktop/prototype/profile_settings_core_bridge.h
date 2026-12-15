@@ -92,6 +92,15 @@ int32_t aven_core_bookmark_apply(void* workspace,
                                  void*,
                                  AvenBookmarkSummary);
 
+// Capture on the workspace thread. The byte span is valid only during the
+// synchronous sink callback, which can run on a detached file worker.
+typedef int32_t (*AvenWorkspaceExportBytes)(void*, const uint8_t*, int32_t);
+void* aven_core_workspace_export_capture(void* workspace);
+int32_t aven_core_workspace_export_write(void* snapshot,
+                                         void* context,
+                                         AvenWorkspaceExportBytes sink);
+void aven_core_workspace_export_close(void* snapshot);
+
 enum AvenCoreProfileSettingsPage {
   AVEN_PROFILE_PAGE_SEARCH,
   AVEN_PROFILE_PAGE_PRIVACY,

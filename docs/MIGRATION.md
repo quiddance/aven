@@ -30,6 +30,19 @@ single path such as **Work › Research**. New folders start collapsed.
 The source remains unchanged. Import does not open the links or switch
 the current Space. Only regular, unprotected Spaces are offered.
 
+## Windows workspace backups
+
+Choose **Settings → Advanced → Workspace data → Export Aven Data…**.
+Save **Aven Workspace.json** to a local folder outside Aven’s browser data
+directory. Wait for the saved path to appear in Settings.
+
+The JSON contains regular Spaces, tabs, pins, folders, profile settings
+and other workspace data. Keep it private because it can include page
+addresses. It excludes private Spaces and their profiles, saved passwords,
+cookies, navigation trails and window placement. Export leaves the current
+workspace open. Restoring an Aven backup on Windows is deferred to the
+onboarding port.
+
 ## Import during setup
 
 A fresh workspace opens the setup flow. **Help → Getting Started with Aven…** reopens it. Choose a detected browser for direct import, **Advanced** for file import or backup restore, or **Skip Import** to continue without migrating data. Only onboarding follows import results (or Skip Import) with blocking, default-browser and search-engine choices before the tour. Standalone migration keeps browser → summary → import → results and leaves browsing preferences alone. [First-run behavior](UI_BEHAVIOR.md#first-run-and-reopening-the-tour)

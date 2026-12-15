@@ -16,6 +16,7 @@ enum class ProfileSettingsArea : uint32_t {
   kAutofill,
   kAdvanced,
   kImport,
+  kExport,
   kCount
 };
 
@@ -75,6 +76,17 @@ using ProfilesSettingsSnapshot = void (*)(void*,
                                           const char* selected,
                                           const ProfileSettingsDisplay&,
                                           const AutofillSettingsDisplay&);
+struct WorkspaceExportCallbacks {
+  void* (*capture)(void*,
+                   HWND,
+                   void* sink,
+                   void (*user_data)(void*, const wchar_t*)) = nullptr;
+  decltype(&aven_core_workspace_export_write) write = nullptr;
+  decltype(&aven_core_workspace_export_close) close = nullptr;
+  explicit operator bool() const { return capture && write && close; }
+  bool operator==(const WorkspaceExportCallbacks&) const = default;
+};
+
 struct BookmarkImportCallbacks {
   decltype(&aven_core_bookmark_parse) parse = nullptr;
   decltype(&aven_core_bookmark_close) close = nullptr;
@@ -149,6 +161,7 @@ struct ProfilesSettingsCallbacks {
                      void (*error)(void*, const wchar_t*));
   void (*close_draft)(void*);
   BookmarkImportCallbacks bookmarks{};
+  WorkspaceExportCallbacks workspace_export{};
   bool operator==(const ProfilesSettingsCallbacks&) const = default;
 };
 struct PinnedSettingsProfilesApi {
@@ -169,7 +182,7 @@ struct PinnedSettingsProfilesApi {
                               const char* profile);
 };
 using GetPinnedSettingsProfilesApi = const PinnedSettingsProfilesApi* (*)();
-inline constexpr uint32_t kPinnedSettingsProfilesVersion = 2;
+inline constexpr uint32_t kPinnedSettingsProfilesVersion = 4;
 inline constexpr char kGetPinnedSettingsProfilesApiSymbol[] =
     "AvenGetPinnedSettingsProfilesApi1";
 }  // namespace aven

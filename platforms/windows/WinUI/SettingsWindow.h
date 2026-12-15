@@ -26,6 +26,7 @@
 #include "AutofillSettings.h"
 #include "ChromiumSettings.h"
 #include "BrowserImport.h"
+#include "WorkspaceExport.h"
 #include "DebuggingSettings.h"
 #include "GeneralSettings.h"
 #include "ApplicationIconSettings.h"
@@ -785,6 +786,16 @@ class SettingsWindow {
           pinned_hwnd_, context_, callbacks.bookmarks, life);
       browser_import_->Mount(import_section_);
     }
+    if (callbacks.workspace_export) {
+      workspace_export_ = std::make_shared<WorkspaceExport>(
+          pinned_hwnd_, context_, callbacks.workspace_export, life);
+      if (!browser_import_) {
+        import_section_.Spacing(10);
+        import_section_.Children().Append(
+            SettingsText(L"Workspace data", 15, true));
+      }
+      workspace_export_->Mount(import_section_);
+    }
     if (CompleteAutofillSettings(callbacks)) {
       autofill_settings_ = std::make_unique<AutofillSettings>(
           context_, pinned_hwnd_, callbacks, life,
@@ -819,10 +830,19 @@ class SettingsWindow {
         (area != ProfileSettingsArea::kProfiles &&
          area != ProfileSettingsArea::kAutofill &&
          area != ProfileSettingsArea::kAdvanced &&
-         area != ProfileSettingsArea::kImport))
+         area != ProfileSettingsArea::kImport &&
+         area != ProfileSettingsArea::kExport))
       return false;
     if (!editing)
       return true;
+    if (area == ProfileSettingsArea::kExport) {
+      return !editing_draft && active_section_ == Section::kAdvanced &&
+             workspace_export_ && workspace_export_->Picking() &&
+             CanRoutePinnedInput(settings) && !search_remove_dialog_ &&
+             !website_dialog_ &&
+             (!site_styles_ || !site_styles_->dialog_open()) &&
+             (!profile_settings_ || !profile_settings_->has_draft());
+    }
     if (!profile || !CanRoutePinnedInput(settings) || search_remove_dialog_ ||
         website_dialog_ || (site_styles_ && site_styles_->dialog_open()))
       return false;
@@ -2239,8 +2259,8 @@ class SettingsWindow {
 
   void ShowAdvanced(Section section) {
     const bool show = section == Section::kAdvanced;
-    if (browser_import_) {
-      if (!show)
+    if (browser_import_ || workspace_export_) {
+      if (!show && browser_import_)
         browser_import_->Dismiss(false);
       import_section_.Visibility(show ? Visibility::Visible
                                       : Visibility::Collapsed);
@@ -2263,6 +2283,7 @@ class SettingsWindow {
     capabilities.debugging = debugging_ != nullptr;
     capabilities.chromium_settings = chromium_settings_ != nullptr;
     capabilities.browser_import = browser_import_ != nullptr;
+    capabilities.workspace_export = workspace_export_ != nullptr;
     capabilities.providers = SearchProvidersAvailable();
     capabilities.search = profile_search_ != nullptr;
     capabilities.downloads = profile_downloads_ != nullptr;
@@ -2871,6 +2892,7 @@ class SettingsWindow {
     chromium_settings_.reset();
     chromium_section_ = nullptr;
     browser_import_.reset();
+    workspace_export_.reset();
     import_section_ = nullptr;
     CloseTraffic();
     traffic_callbacks_ = {};
@@ -2993,6 +3015,7 @@ class SettingsWindow {
   std::shared_ptr<ChromiumSettings> chromium_settings_;
   StackPanel chromium_section_{nullptr};
   std::shared_ptr<BrowserImport> browser_import_;
+  std::shared_ptr<WorkspaceExport> workspace_export_;
   StackPanel import_section_{nullptr};
   Border placeholders_{nullptr};
   Button traffic_launcher_{nullptr};

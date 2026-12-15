@@ -50,6 +50,7 @@ struct SettingsCapabilities {
   bool debugging = false;
   bool chromium_settings = false;
   bool browser_import = false;
+  bool workspace_export = false;
   bool glance_open = false;
   bool glance_shortcut = false;
   bool glance_modifier = false;
@@ -372,11 +373,19 @@ inline StackPanel SettingsPlaceholders(
         group(L"Workspace data", missing,
               L"Browser import is unavailable in this build.",
               {L"Import Browser Data"});
-      group(L"Backup and recovery", missing,
-            L"Backup and recovery are not available in Windows Settings yet.",
+      if (c.workspace_export) {
+        group(
+            L"Backup and recovery", missing,
+            L"Restore and recovery are not available in Windows Settings yet.",
             {L"Restore Aven Backup",
              L"Scheduled restore status and Cancel Restore",
-             L"Export Aven Data", L"Show Recovery Backups in Explorer"});
+             L"Show Recovery Backups in Explorer"});
+      } else
+        group(L"Backup and recovery", missing,
+              L"Backup and recovery are not available in Windows Settings yet.",
+              {L"Restore Aven Backup",
+               L"Scheduled restore status and Cancel Restore",
+               L"Export Aven Data", L"Show Recovery Backups in Explorer"});
       break;
   }
   root.Visibility(root.Children().Size() ? Visibility::Visible

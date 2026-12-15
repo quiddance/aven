@@ -4546,3 +4546,57 @@ queued picker passed that same interaction. Production browser profiles,
 Narrator, Windows x64 and the complete WinUI suite remain unverified. Local
 records are under `.local/windows-browser-import/` and
 `.local/windows-e2e/windows-browser-import/`.
+
+## Windows workspace export — 15 December 2026
+
+A regular window’s **Settings → Advanced → Workspace data** offers
+**Export Aven Data…** in a wrapping settings row. The privacy notice
+explains that the JSON contains regular tabs and settings and excludes
+private Spaces and their profiles. An unavailable provider leaves the
+informational placeholder. Restore and recovery have separate controls.
+
+The named button opens the native Save dialog owned by Settings, initially
+suggesting **Aven Workspace.json**. Standard picker keyboard controls apply.
+Cancel or Escape closes the picker and returns focus to the button without
+saving. No new shortcut, custom animation or reduced-motion override applies.
+
+When the user accepts a destination, the active Settings window checks
+ownership and captures a detached workspace snapshot. Serialization and
+file writing run on a worker. Aven uses the shared portable export policy,
+which omits protected Spaces even while unlocked, their profiles and
+associated records, navigation trails and window placement. An all-private
+workspace exports an empty regular Space. The current Space and selected tab
+stay unchanged. See [Windows workspace backups](MIGRATION.md#windows-workspace-backups).
+
+The button is unavailable during saving. A polite live region reports
+progress and either the saved path or a retry message. Saving requires a
+local JSON target outside the running browser’s data directory. Aven
+resolves the selected directory, rejects an existing link or read-only
+target, and writes a temporary file in that directory. It reports success
+only after flushing and renaming the file. The native dialog asks before
+replacing an existing file. Closing Settings after accepting a save lets the
+write finish and drops late UI updates. Completion does not move focus.
+
+**Behavioral sources.** Nick’s Windows Settings parity request and
+15 December 2026 onboarding deferral, plus Aven’s macOS
+`SettingsWindow.swift`, `AvenKit/Workspace.swift` and
+`StoragePolicyTests.swift` at `1dfaaa13`, reviewed 15 December 2026.
+
+**Implementation.** WinUI `WorkspaceExport.h`, `SettingsWindow.h` and
+`SettingsParity.h` use the native Windows Save dialog and file APIs.
+`settings_profiles_bridge.h`, `window.cc`, `desktop.cc` and the
+profile settings Core bridge connect to `DesktopWorkspaceExport.swift`
+and the shared `WorkspaceSnapshot.export`. The platform branch included
+`origin/main` at `31e50bc9` before implementation.
+
+**Checks.** Nine selected `DesktopWorkspaceExportTests` and
+`StoragePolicyTests` cases passed, including protected and all-private
+workspaces, snapshot lifetime and a rejecting sink. Seven checks on a
+disposable Windows ARM64 build covered the notice, default filename and
+cancel focus, rejection of a destination inside the browser data folder,
+successful retry, JSON structure, omitted session state and unchanged
+selection. The build used the pinned Windows sources. The VM used
+synthetic regular profiles. Protected data exclusion was tested in Core.
+Narrator, overwrite confirmation, Windows x64 and the full WinUI suite
+remain unverified. Local evidence is in `.local/windows-workspace-export/`
+and `.local/windows-e2e/windows-workspace-export/`.
