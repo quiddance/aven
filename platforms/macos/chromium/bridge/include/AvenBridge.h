@@ -148,6 +148,10 @@ NS_SWIFT_UI_ACTOR
 @optional
 @property(nonatomic, readonly) BOOL hasDisplayFrame;
 @property(nonatomic, readonly, nullable) NSString* cachedDisplayFrameID;
+- (void)openEssentialItem:(NSURL*)item
+                onPageURL:(NSURL*)pageURL
+               completion:(void (^)(BOOL handled))completion
+    NS_SWIFT_NAME(openEssentialItem(_:on:completion:));
 - (void)extractEssentialPreview:
     (void (^)(NSString* _Nullable snapshot))completion;
 @end

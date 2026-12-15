@@ -116,7 +116,7 @@ final class EssentialDOMTests: XCTestCase {
         let mail = try await read(
             web, script: adapterScript(), address: "https://mail.google.com/mail/u/0/#search/is:unread")
         XCTAssertEqual(mail.items.first?.title, "Unread subject")
-        XCTAssertEqual(mail.items.count, 200)
+        XCTAssertEqual(mail.items.count, 1)
     }
 
     @MainActor
@@ -146,6 +146,120 @@ final class EssentialDOMTests: XCTestCase {
         XCTAssertEqual(snapshot.mediaTitle, "Fixture track")
         XCTAssertEqual(snapshot.mediaArtist, "Fixture artist")
         XCTAssertFalse(snapshot.items.contains { $0.title.contains("secret") || $0.detail.contains("password") })
+    }
+
+    @MainActor
+    func testGmailOnlyShowsVisibleThreadsAndNeverNavigationLabels() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 900, height: 700), configuration: configuration)
+        web.loadHTMLString(
+            """
+            <nav>
+            <a href="#category/purchases" aria-label="Purchases 272 unread has menu">Purchases</a>
+            <a href="#label/Notes" aria-label="Notes has menu">Notes</a>
+            </nav>
+            <table><tr class="zE"><td><span email="example">Sender</span></td>
+            <td><span data-thread-id="thread" data-legacy-thread-id="abc123">Real subject</span></td></tr>
+            <tr class="yO"><td><span data-legacy-thread-id="def456">Already read</span></td></tr>
+            <tr hidden><td><span data-legacy-thread-id="bad">Hidden</span></td></tr>
+            <tr><td><a href="#inbox/FMfcgzTest123">Another subject</a></td></tr></table>
+            """, baseURL: nil)
+        try await ready(web)
+        let address = "https://mail.google.com/mail/u/1/#search/is:unread%20in:inbox"
+        let snapshot = try await read(web, script: adapterScript(), address: address)
+        var tab = AvenTab(url: try XCTUnwrap(URL(string: address)), pinned: true)
+        tab.essential = true
+        let items = snapshot.preview(for: try XCTUnwrap(EssentialSource(tab: tab)))
+        XCTAssertEqual(items.map(\.title), ["Real subject", "Another subject"])
+        XCTAssertEqual(items.first?.detail, "Sender")
+        XCTAssertEqual(items.map(\.url.fragment), ["inbox/abc123", "inbox/FMfcgzTest123"])
+        XCTAssertEqual(snapshot.items.count, 3)
+        XCTAssertNil(web.window)
+    }
+
+    @MainActor
+    func testGmailActivatesTheLiveConversationBeforeChangingTheFragment() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 900, height: 700), configuration: configuration)
+        let address = "https://mail.google.com/mail/u/1/?theme=dark#label/Work"
+        web.loadHTMLString(
+            """
+            <input id="draft" value="unsent">
+            <table onclick="window.wrong=true">
+              <tr hidden><td data-legacy-thread-id="abc123">Hidden</td></tr>
+              <tr><td data-legacy-thread-id="abc1234">Same subject</td></tr>
+              <tr><td><button data-legacy-thread-id="abc123">Archive</button></td></tr>
+            </table>
+            <table><tr onclick="window.opened++;history.pushState(null,'','#label/Work/ThreadToken')">
+              <td><input type="checkbox" onclick="window.wrong=true"></td>
+              <td><span data-legacy-thread-id="abc123">Same subject</span></td>
+            </tr></table>
+            <script>
+              window.opened = 0;
+              window.wrong = false;
+              window.addEventListener('hashchange', () => window.wrong = true);
+            </script>
+            """, baseURL: try XCTUnwrap(URL(string: address)))
+        try await ready(web)
+        let script = try adapterScript(name: "open")
+        let handled: Bool = try await withCheckedThrowingContinuation { continuation in
+            web.evaluateJavaScript(
+                "(\(script))(location.href, new URL('#inbox/abc123', location.href).href)", in: nil,
+                in: .defaultClient
+            ) { result in
+                continuation.resume(with: result.map { $0 as? Bool == true })
+            }
+        }
+        XCTAssertTrue(handled)
+        let result = try await web.evaluateJavaScript(
+            """
+            window.opened === 1 && !window.wrong && location.hash === '#label/Work/ThreadToken' &&
+              document.querySelector('#draft').value === 'unsent'
+            """)
+        XCTAssertEqual(result as? Bool, true)
+        XCTAssertNil(web.window)
+    }
+
+    @MainActor
+    func testItemActivationUsesLiveHashOrExactServiceLink() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 900, height: 700), configuration: configuration)
+        web.loadHTMLString(
+            """
+            <div role="option" data-itemid="abc/123" onclick="window.mail=true">Message</div>
+            <div role="row" data-id="abcdefghijklmnop" onclick="window.doc=true">Document</div>
+            <div data-eventid="meeting" onclick="window.eventOpened=true">Event</div>
+            <a href="https://github.com/o/p/pull/1" hidden onclick="window.wrong=true">Hidden</a>
+            <a href="https://github.com/o/p/pull/1" target="_blank" onclick="window.wrong=true">New tab</a>
+            <a href="https://github.com/o/p/pull/1" onclick="window.clicked=true;return false">Open</a>
+            """, baseURL: nil)
+        try await ready(web)
+        let script = try adapterScript(name: "open")
+        let result = try await web.evaluateJavaScript(
+            """
+            (() => {
+              const location = new URL('https://mail.google.com/mail/u/1/?theme=dark#inbox');
+              const open = \(script);
+              const hash = open(location.href, location.href + '/abc123') && location.hash === '#inbox/abc123';
+              location.href = 'https://outlook.office.com/mail/';
+              const mail = open(location.href, location.href + 'inbox/id/abc%2F123') && window.mail;
+              location.href = 'https://docs.google.com/';
+              const doc = open(location.href, location.href + 'document/d/abcdefghijklmnop/edit') && window.doc;
+              location.href = 'https://calendar.google.com/';
+              const event = open(location.href, location.href + 'calendar/u/0/r/eventedit/meeting') && window.eventOpened;
+              location.href = 'https://github.com/';
+              const refused = !open(location.href, 'https://example.org/') &&
+                !open('https://github.com/old', 'https://github.com/o/p/pull/1') &&
+                !open(location.href, 'https://github.com/o/p/pull/2');
+              return hash && mail && doc && event && refused && open(location.href, 'https://github.com/o/p/pull/1') &&
+                window.clicked && !window.wrong;
+            })()
+            """)
+        XCTAssertEqual(result as? Bool, true)
+        XCTAssertNil(web.window)
     }
 
     @MainActor
@@ -234,14 +348,15 @@ final class EssentialDOMTests: XCTestCase {
         XCTAssertNil(linear.account)
     }
 
-    private func adapterScript() throws -> String {
+    private func adapterScript(name: String = "preview") throws -> String {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let text = try String(
             contentsOf: root.appendingPathComponent(
-                "platforms/macos/chromium/embedder/aven_essential_preview_script.inc"), encoding: .utf8)
+                "platforms/macos/chromium/embedder/aven_essential_\(name)_script.inc"), encoding: .utf8)
+        let delimiter = name == "preview" ? "aven_essential" : "aven_open"
         return try XCTUnwrap(
-            text.components(separatedBy: "R\"aven_essential(\n").last?.components(separatedBy: ")aven_essential\"")
+            text.components(separatedBy: "R\"\(delimiter)(\n").last?.components(separatedBy: ")\(delimiter)\"")
                 .first)
     }
     @MainActor

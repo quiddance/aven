@@ -19,6 +19,7 @@ class SidebarMediaTests(unittest.TestCase):
             "AVMediaKind MediaKind() const",
             "std::optional<bool> SidebarMediaPlaying() const",
             "AVMediaKind SidebarPlayerKind(",
+            "bool EnterPlayingVideoPictureInPicture()",
             "void MediaStoppedPlaying(",
         ):
             match = re.search(r"^  " + re.escape(signature) + r".*?^  \}", source, re.MULTILINE | re.DOTALL)
@@ -27,26 +28,64 @@ class SidebarMediaTests(unittest.TestCase):
         program = (
             r"""
 #include <cassert>
+#include <compare>
 #include <map>
 #include <optional>
 #include <set>
 namespace media { enum class MediaContentType { kPersistent, kTransient, kOneShot, kAmbient }; }
+namespace media_session::mojom { enum class MediaSessionAction { kEnterPictureInPicture }; }
 namespace content {
-using MediaPlayerId = int;
+struct MediaPlayerId {
+  int frame_routing_id;
+  MediaPlayerId(int id) : frame_routing_id(id) {}
+  auto operator<=>(const MediaPlayerId&) const = default;
+};
+struct RenderFrameHost {
+  bool active = true;
+  bool IsActive() { return active; }
+  static RenderFrameHost* FromID(int id) {
+    static RenderFrameHost frames[5];
+    return &frames[id];
+  }
+};
+struct WebContentsImpl;
+struct MediaSession {
+  static MediaSession* GetIfExists(WebContentsImpl*);
+};
+struct MediaSessionImpl : MediaSession {
+  bool registered = false;
+  int requests = 0;
+  RenderFrameHost* routed = nullptr;
+  bool ShouldRouteAction(media_session::mojom::MediaSessionAction) { return registered; }
+  RenderFrameHost* GetRoutedFrame() { return routed; }
+  void EnterPictureInPicture() { ++requests; }
+};
+struct Remote {
+  int requests = 0;
+  void RequestEnterPictureInPicture(std::nullopt_t) { ++requests; }
+};
 struct MediaObserver {
+  std::map<MediaPlayerId, Remote> remotes;
+  std::optional<MediaPlayerId> fullscreen;
+  auto GetFullscreenVideoMediaPlayerId() { return fullscreen; }
+  bool IsMediaPlayerRemoteAvailable(MediaPlayerId id) { return remotes.contains(id); }
+  Remote* GetMediaPlayerRemote(MediaPlayerId id) { return &remotes.at(id); }
   std::map<int, media::MediaContentType> types;
-  std::optional<media::MediaContentType> GetMediaPlayerContentType(int id) {
-    auto it = types.find(id);
+  std::optional<media::MediaContentType> GetMediaPlayerContentType(MediaPlayerId id) {
+    auto it = types.find(id.frame_routing_id);
     return it == types.end() ? std::nullopt : std::optional(it->second);
   }
 };
 struct WebContentsImpl {
   bool crashed = false, audible = false;
   MediaObserver observer;
+  MediaSessionImpl session;
+  bool HasActiveEffectivelyFullscreenVideo() { return observer.fullscreen.has_value(); }
   bool IsCrashed() { return crashed; }
   bool IsCurrentlyAudible() { return audible; }
   MediaObserver* media_web_contents_observer() { return &observer; }
 };
+MediaSession* MediaSession::GetIfExists(WebContentsImpl* contents) { return &contents->session; }
 }
 enum AVMediaKind { AVMediaKindNone, AVMediaKindAudio, AVMediaKindVideo };
 struct MediaPlayerInfo { bool has_video, has_audio; };
@@ -55,8 +94,8 @@ struct PageDelegate {
   content::WebContentsImpl contents;
   bool meeting = false, presented = false;
   int notifications = 0;
-  std::map<int, MediaPlayerInfo> media_players_;
-  std::set<int> players_, sidebar_videos_;
+  std::map<content::MediaPlayerId, MediaPlayerInfo> media_players_;
+  std::set<content::MediaPlayerId> players_, sidebar_videos_;
   content::WebContentsImpl* web_contents() const { return const_cast<content::WebContentsImpl*>(&contents); }
   bool IsMeeting() const { return meeting; }
   bool HasPresentedVideo() const { return presented; }
@@ -104,6 +143,40 @@ int main() {
   page.MediaStoppedPlaying({true,true},3,MediaStoppedReason::kReachedEndOfStream);
   assert(page.MediaKind() == AVMediaKindNone && !page.sidebar_videos_.contains(3));
   assert(page.notifications == 3);
+
+  auto& observer = page.contents.observer;
+  auto& session = page.contents.session;
+  session.registered = true;
+  session.routed = content::RenderFrameHost::FromID(3);
+  assert(!page.EnterPlayingVideoPictureInPicture()); // Notification, even with a handler.
+  page.media_players_[3] = {true, true}; page.players_.insert(3);
+  observer.remotes[3];
+  assert(!page.EnterPlayingVideoPictureInPicture()); // Decorative autoplay.
+  observer.fullscreen = 3;
+  assert(page.EnterPlayingVideoPictureInPicture() && session.requests == 1);
+  observer.fullscreen.reset();
+  session.registered = false;
+  assert(!page.EnterPlayingVideoPictureInPicture()); // No direct fallback either.
+  page.media_players_[4] = {true, false}; page.players_.insert(4);
+  page.sidebar_videos_.insert(4); // Deliberately played muted video.
+  assert(!page.EnterPlayingVideoPictureInPicture()); // No remote yet.
+  observer.remotes[4];
+  auto* frame = content::RenderFrameHost::FromID(4);
+  frame->active = false;
+  assert(!page.EnterPlayingVideoPictureInPicture());
+  frame->active = true;
+  assert(page.EnterPlayingVideoPictureInPicture() && observer.remotes[4].requests == 1);
+  session.registered = true; // Handler belongs to the decorative frame.
+  assert(page.EnterPlayingVideoPictureInPicture() && observer.remotes[4].requests == 2);
+  session.routed = frame;
+  assert(page.EnterPlayingVideoPictureInPicture() && session.requests == 2);
+  page.sidebar_videos_.insert(3);
+  assert(!page.EnterPlayingVideoPictureInPicture()); // Ambiguous players.
+  page.sidebar_videos_.erase(3);
+  page.MediaStoppedPlaying({true,false},4,MediaStoppedReason::kUnspecified);
+  assert(page.MediaKind() == AVMediaKindVideo);
+  assert(!page.EnterPlayingVideoPictureInPicture()); // Notification + decoration over paused video.
+  assert(!observer.remotes[3].requests && observer.remotes[4].requests == 2 && session.requests == 2);
 }
 """
         )

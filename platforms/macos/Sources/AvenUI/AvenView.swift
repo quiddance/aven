@@ -6,7 +6,6 @@ import SwiftUI
 struct AvenView: View {
     static let minimumWindowSize = NSSize(width: 560, height: 520)
     static let privateWindowColor = NSColor(srgbRed: 0.018, green: 0.024, blue: 0.033, alpha: 1)
-    static let windowedControlsInset: CGFloat = 52
 
     @ObservedObject var store: AvenStore
     @ObservedObject private var mediaLibrary: MediaLibrary
@@ -196,7 +195,7 @@ struct AvenView: View {
                 if store.sidebarPosition == .right && store.librarySection == nil {
                     WindowControlsPanel(
                         background: windowBackground.overlay(sidebarBackground),
-                        compact: leadingPaneDeveloperMode
+                        compact: store.findPresented || leadingPaneDeveloperMode
                             || (store.space.activeSplit == nil && store.readerArticle?.tabID == store.selectedTab?.id
                                 && store.readerArticle != nil)
                     )
@@ -839,24 +838,12 @@ struct AvenView: View {
                     store: store, acceptsDrop: !quickViewPresented && !store.selectingScreenshotRegion,
                     developerCapture: developerCapture, cornerRadius: fullScreen ? 0 : BrowserShape.cornerRadius)
             } else {
-                VStack(spacing: 16) {
-                    Image(avenSymbol: "globe", size: 30, weight: .ultraLight).foregroundStyle(.tertiary)
-                    if store.engine == nil {
-                        Text("Interface preview").font(.system(size: 16, weight: .medium))
-                        Text("Chromium is not connected in this preview.").font(.system(size: 12)).foregroundStyle(
-                            .secondary)
-                    } else {
-                        Text(store.isPrivate ? "Private Browsing" : "A little room to explore.")
-                            .font(.system(size: 17, weight: .medium))
-                        if store.isPrivate {
-                            Text("Cookies and browsing activity are cleared when this window closes.")
-                                .font(.system(size: 12)).foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center).padding(.horizontal, 12)
-                        }
-                        Button(store.shortcutHelp("Search or enter a URL", .newTab)) { store.showCommandBar() }
-                            .buttonStyle(AvenButtonStyle()).foregroundStyle(.secondary)
-                    }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                BrowserEmptyState(
+                    preview: store.engine == nil, isPrivate: store.isPrivate,
+                    newTabTitle: store.shortcutHelp("Search or enter a URL", .newTab)
+                ) {
+                    store.showCommandBar()
+                }
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -864,8 +851,7 @@ struct AvenView: View {
                 VPNButton(store: store, vpn: store.spaceVPN).padding(16)
             }
             if store.findPresented {
-                PageFindBar(store: store).padding(.top, Self.windowedControlsInset + developerHeaderInset)
-                    .padding(.trailing, 12)
+                PageFindBar(store: store).padding(.top, developerHeaderInset)
             }
         }
         .onPreferenceChange(DeveloperHeaderHeightKey.self) { developerHeaderInset = $0.values.max() ?? 0 }
@@ -946,4 +932,36 @@ struct AvenView: View {
     }
     private func begin(_ kind: SpaceSheet) { begin(kind, inSpace: store.space.id) }
     private func beginTab(_ edit: TabEdit, inSpace id: UUID) { tabEdit = TabEditRequest(edit: edit, spaceID: id) }
+}
+
+struct BrowserEmptyState: View {
+    let preview: Bool
+    let isPrivate: Bool
+    let newTabTitle: String
+    let openNewTab: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            if preview || isPrivate {
+                Image(avenSymbol: "globe", size: 30, weight: .ultraLight).foregroundStyle(.tertiary)
+            } else {
+                PaperPlaneIllustration().padding(.horizontal, 12)
+            }
+            if preview {
+                Text("Interface preview").font(.system(size: 16, weight: .medium))
+                Text("Chromium is not connected in this preview.").font(.system(size: 12)).foregroundStyle(.secondary)
+            } else {
+                Text(isPrivate ? "Private Browsing" : "A little room to explore.")
+                    .font(.system(size: 17, weight: .medium))
+                if isPrivate {
+                    Text("Cookies and browsing activity are cleared when this window closes.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center).padding(.horizontal, 12)
+                }
+                Button(newTabTitle, action: openNewTab)
+                    .buttonStyle(AvenButtonStyle()).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 }

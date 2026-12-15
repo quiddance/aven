@@ -56,6 +56,12 @@ final class TestPage: NSObject, AVPage {
     var postponeReaderExtraction = false
     var readerCallbacks = [@Sendable ([String: Any]?) -> Void]()
     var essentialSnapshot: String?
+    var essentialOpens: [URL] = []
+    var canOpenEssential = true
+    func openEssentialItem(_ item: URL, on pageURL: URL, completion: @escaping @Sendable (Bool) -> Void) {
+        if pageURL == committedURL { essentialOpens.append(item) }
+        completion(canOpenEssential && pageURL == committedURL)
+    }
     var essentialExtractions = 0
     var postponeEssentialExtraction = false
     var essentialCallbacks = [@Sendable (String?) -> Void]()

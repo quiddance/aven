@@ -35,6 +35,7 @@ let next = 0, previous = 0;
 audio.onplay = () => { navigator.mediaSession.playbackState = 'playing'; document.title = 'audio-playing'; };
 audio.onpause = () => { navigator.mediaSession.playbackState = 'paused'; document.title = 'audio-paused'; };
 start.onclick = () => {
+  navigator.mediaSession.setActionHandler('enterpictureinpicture', null);
   navigator.mediaSession.setActionHandler('nexttrack', () => document.title = 'next-' + ++next);
   navigator.mediaSession.setActionHandler('previoustrack', () => document.title = 'previous-' + ++previous);
   return audio.play().catch(error => document.title = 'media-error:' + error.name);
@@ -42,7 +43,14 @@ start.onclick = () => {
 const effectData = wav.slice(0, 44 + 8000 * 2), effectBytes = new DataView(effectData);
 effectBytes.setUint32(4, effectData.byteLength - 8, true); effectBytes.setUint32(40, effectData.byteLength - 44, true);
 const notification = new Audio(URL.createObjectURL(new Blob([effectData], {type:'audio/wav'})));
-notification.onended = () => document.title = 'effect-ended';
+let unexpectedPiP = false;
+navigator.mediaSession.setActionHandler('enterpictureinpicture', () => {
+  unexpectedPiP = true;
+  document.title = 'unexpected-pip';
+});
+notification.onended = () => {
+  if (!unexpectedPiP) document.title = 'effect-ended';
+};
 effect.onclick = async () => { await notification.play(); document.title = 'effect-playing'; };
 film.onclick = async () => {
   audio.pause();

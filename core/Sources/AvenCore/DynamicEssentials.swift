@@ -340,6 +340,49 @@ public struct EssentialSource: Equatable, Sendable {
             ?? Self.accountPath(url).split(separator: "/").last.map(String.init) ?? "0"
     }
 
+    private func acceptsMailbox(_ page: URL) -> Bool {
+        guard page.path.range(of: #"^/mail(?:/u/[^/]+)?/?$"#, options: .regularExpression) != nil,
+            account(page) == account(url)
+        else { return false }
+        let selectors =
+            URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.filter {
+                $0.name == "authuser"
+            } ?? []
+        guard selectors.count <= 1, selectors.allSatisfy({ $0.value?.isEmpty == false }) else { return false }
+        if page.pathComponents.contains("u"), let value = selectors.first?.value, Int(value) != nil {
+            return Self.accountPath(page) == "u/\(value)/"
+        }
+        return true
+    }
+
+    /// Reuse only a compatible live document. Preserve the loaded Gmail URL
+    /// byte for byte outside its fragment, including the account and query.
+    public func inPageURL(for item: URL, on page: URL) -> URL? {
+        guard acceptsItem(item), EssentialService.safe(page), item.host?.lowercased() == page.host?.lowercased(),
+            sameSite(page)
+        else { return nil }
+        if service == .fastmail {
+            guard let current = Self.fastmailAccounts(page), current == Self.fastmailAccounts(navigationURL(for: item)),
+                page.path.hasPrefix("/mail/")
+            else { return nil }
+        } else if !acceptsPage(page) {
+            return nil
+        }
+        if service == .gmail {
+            guard acceptsMailbox(page), var parts = URLComponents(url: page, resolvingAgainstBaseURL: false) else {
+                return nil
+            }
+            parts.fragment = item.fragment
+            return parts.url
+        }
+        if [.outlook, .outlookCalendar].contains(service),
+            Self.outlookAccount(page) != Self.outlookAccount(navigationURL(for: item))
+        {
+            return nil
+        }
+        return navigationURL(for: item)
+    }
+
     public func navigationURL(for item: URL) -> URL {
         if service == .fastmail, var parts = URLComponents(url: item, resolvingAgainstBaseURL: false) {
             let account = Self.fastmailAccounts(url)?.first ?? Self.fastmailAccounts(item)?.first
@@ -375,7 +418,9 @@ public struct EssentialSource: Equatable, Sendable {
             return (sameHost && (path.contains("/event") || item.query?.contains("eid=") == true))
                 || EssentialService.detect(item) == .meet
         case .gmail:
-            return sameHost && (item.fragment?.contains("/") == true) && !(item.fragment?.hasPrefix("search/") ?? false)
+            return sameHost && acceptsMailbox(item)
+                && item.fragment?.range(of: #"^(inbox|starred)/[a-zA-Z0-9_-]{1,256}$"#, options: .regularExpression)
+                    != nil
         case .fastmail:
             guard sameHost, let expected = Self.fastmailAccounts(url), let actual = Self.fastmailAccounts(item),
                 expected.isEmpty || actual.isEmpty || expected == actual

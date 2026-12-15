@@ -75,6 +75,7 @@
 #include "base/scoped_observation.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/task/bind_post_task.h"
+#include "base/json/string_escape.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -147,6 +148,7 @@
 #include "components/download/content/public/all_download_item_notifier.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/download_manager.h"
+#include "content/public/browser/file_select_listener.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -154,6 +156,7 @@
 #import "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
+#include "chrome/browser/file_select_helper.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/content/browser/history_context_helper.h"
@@ -902,9 +905,15 @@ class PageDelegate : public content::WebContentsObserver,
                       ->media_web_contents_observer();
     std::optional<content::MediaPlayerId> candidate;
     for (const auto& [id, info] : media_players_) {
+      if (!players_.contains(id) || !info.has_video)
+        continue;
+      if (SidebarPlayerKind(id, info) != AVMediaKindVideo &&
+          !(web_contents()->HasActiveEffectivelyFullscreenVideo() &&
+            media->GetFullscreenVideoMediaPlayerId() == id))
+        continue;
       auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
-      if (!info.has_video || !players_.contains(id) || !frame ||
-          !frame->IsActive() || !media->IsMediaPlayerRemoteAvailable(id))
+      if (!frame || !frame->IsActive() ||
+          !media->IsMediaPlayerRemoteAvailable(id))
         continue;
       if (candidate)
         return false;
@@ -912,6 +921,18 @@ class PageDelegate : public content::WebContentsObserver,
     }
     if (!candidate)
       return false;
+    // Chromium's default session action can pick a different player. Only
+    // delegate to an explicit site handler in the selected video's frame.
+    auto* session = static_cast<content::MediaSessionImpl*>(
+        content::MediaSession::GetIfExists(web_contents()));
+    constexpr auto action =
+        media_session::mojom::MediaSessionAction::kEnterPictureInPicture;
+    if (session && session->ShouldRouteAction(action) &&
+        session->GetRoutedFrame() ==
+            content::RenderFrameHost::FromID(candidate->frame_routing_id)) {
+      session->EnterPictureInPicture();
+      return true;
+    }
     media->GetMediaPlayerRemote(*candidate)
         ->RequestEnterPictureInPicture(std::nullopt);
     return true;
@@ -1174,6 +1195,24 @@ class PageDelegate : public content::WebContentsObserver,
             ? [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())]
             : nil;
     [page_->_engine.eventSink pageHoveredLink:page_.identifier URL:link];
+  }
+  void RunFileChooser(content::RenderFrameHost* frame,
+                      scoped_refptr<content::FileSelectListener> listener,
+                      const blink::mojom::FileChooserParams& params) override {
+    using Mode = blink::mojom::FileChooserParams::Mode;
+    AVPageImpl* page = page_;
+    NSView* view = web_contents()->GetNativeView().GetNativeNSView();
+    NSWindow* window = view.window;
+    // Folder uploads require a separate tab-modal confirmation.
+    if ((params.mode != Mode::kOpen && params.mode != Mode::kOpenMultiple) ||
+        !page || page->_closing || page->_accessLocked || page->_linkPreview ||
+        !page->_visible || !window.isVisible || window.attachedSheet ||
+        view.isHiddenOrHasHiddenAncestor || !frame || !frame->IsActive() ||
+        content::WebContents::FromRenderFrameHost(frame) != web_contents()) {
+      listener->FileSelectionCanceled();
+      return;
+    }
+    FileSelectHelper::RunFileChooser(frame, std::move(listener), params);
   }
   void CanDownload(const GURL& url,
                    const std::string& request_method,
@@ -2144,6 +2183,37 @@ class PageDelegate : public content::WebContentsObserver,
       }),
       ISOLATED_WORLD_ID_CHROME_INTERNAL);
 }
+- (void)openEssentialItem:(NSURL*)item
+                onPageURL:(NSURL*)pageURL
+               completion:(void (^)(BOOL))completion {
+  const GURL target(base::SysNSStringToUTF8(item.absoluteString));
+  const GURL expected(base::SysNSStringToUTF8(pageURL.absoluteString));
+  if (!_contents || _accessLocked || _closing || _linkPreview ||
+      _contents->IsLoading() || _contents->GetLastCommittedURL() != expected ||
+      !target.is_valid() || !target.SchemeIs("https") ||
+      target.has_username() || target.has_password() ||
+      !url::Origin::Create(expected).IsSameOriginWith(target) ||
+      !_contents->GetController().GetLastCommittedEntry() ||
+      _contents->GetController().GetLastCommittedEntry()->GetPageType() !=
+          content::PAGE_TYPE_NORMAL) {
+    completion(NO);
+    return;
+  }
+  auto* frame = _contents->GetPrimaryMainFrame();
+  const auto document = frame->GetWeakDocumentPtr();
+  const std::string open =
+#include "aven_embedder/aven_essential_open_script.inc"
+      ;
+  const auto script = open + "(" + base::GetQuotedJSONString(expected.spec()) +
+                      "," + base::GetQuotedJSONString(target.spec()) + ")";
+  frame->ExecuteJavaScriptInIsolatedWorld(
+      base::UTF8ToUTF16(script), base::BindOnce(^(base::Value result) {
+        // Only an explicit miss on the original document permits a fallback.
+        completion(!document.AsRenderFrameHostIfValid() || !result.is_bool() ||
+                   result.GetBool());
+      }),
+      ISOLATED_WORLD_ID_CHROME_INTERNAL);
+}
 - (void)extractEssentialPreview:(void (^)(NSString*))completion {
   if (_accessLocked || !_contents || _closing || _contents->IsLoading() ||
       !_contents->GetLastCommittedURL().SchemeIs("https") ||
@@ -2542,12 +2612,10 @@ class PageDelegate : public content::WebContentsObserver,
   if (!_contents || _closing || _accessLocked || _linkPreview ||
       self.pictureInPicture || (automatic && _pipDismissed))
     return;
-  auto* session = content::MediaSession::GetIfExists(_contents.get());
-  auto action =
-      media_session::mojom::MediaSessionAction::kEnterPictureInPicture;
   if (self.meeting) {
     if (!self.canFloatMeeting)
       return;
+    auto* session = content::MediaSession::GetIfExists(_contents.get());
     if (automatic) {
       auto* frame = session->GetRoutedFrame();
       if (!frame || !frame->IsInPrimaryMainFrame())
@@ -2567,11 +2635,9 @@ class PageDelegate : public content::WebContentsObserver,
       session->EnterAutoPictureInPicture();
     else
       session->EnterPictureInPicture();
-  } else if (_delegate->HasPlayingMedia()) {
+  } else {
     _pipAutomatic = automatic;
-    if (session && _delegate->HasAction(action))
-      session->EnterPictureInPicture();
-    else if (!_delegate->EnterPlayingVideoPictureInPicture())
+    if (!_delegate->EnterPlayingVideoPictureInPicture())
       _pipAutomatic = NO;
   }
 }

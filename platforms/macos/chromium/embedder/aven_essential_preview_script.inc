@@ -30,12 +30,32 @@ R"aven_essential(
     } catch {}
   };
   const label = node => clean(node.getAttribute('aria-label') || node.innerText || node.getAttribute('title'), 180);
-  if (location.hostname === 'mail.google.com') {
-    for (const row of Array.from(document.querySelectorAll('tr[data-legacy-thread-id]')).slice(0, 100)) {
-      const id = row.getAttribute('data-legacy-thread-id');
-      if (!visible(row) || !/^[a-f0-9]+$/i.test(id || '')) continue;
-      const subject = row.querySelector('[data-thread-id]') || row.querySelector('[role="link"]');
-      add(location.href.split('#')[0] + '#inbox/' + id, subject ? label(subject) : label(row), clean(row.innerText));
+  const gmail = location.hostname === 'mail.google.com';
+  if (gmail) {
+    // Gmail also exposes labels and menu controls as links. Only message
+    // rows can supply a thread, and the ID often lives on the subject span.
+    const view = new URL(location.href).hash.startsWith('#starred') ? 'starred' : 'inbox';
+    for (const node of Array.from(document.querySelectorAll('[data-legacy-thread-id],a[href*="#inbox/"],a[href*="#starred/"]')).slice(0, 500)) {
+      const row = node.closest('tr,[role="row"]');
+      if (!row || !visible(row) || !visible(node) || row.closest('nav,[role="navigation"],[role="menu"],article')) continue;
+      let id = node.getAttribute('data-legacy-thread-id');
+      if (!id && node.matches('a[href]')) {
+        try {
+          const link = new URL(node.getAttribute('href'), location.href);
+          const current = new URL(location.href);
+          if (link.origin !== current.origin || link.pathname !== current.pathname || link.search !== current.search) continue;
+          id = link.hash.match(/^#(?:inbox|starred)\/([A-Za-z0-9_-]{1,256})$/)?.[1];
+        } catch { continue; }
+      } else if (!/^[a-f0-9]{1,64}$/i.test(id || '')) continue;
+      if (!id) continue;
+      const subject = row.querySelector('[data-thread-id],[data-legacy-thread-id]') ||
+          row.querySelector('[role="link"]') || node;
+      const sender = row.querySelector('[email]');
+      const metadata = flags(row);
+      if (metadata.unread === null && row.matches('.zE')) metadata.unread = true;
+      if (metadata.unread === null && row.matches('.yO')) metadata.unread = false;
+      add(location.href.split('#')[0] + '#' + view + '/' + id,
+          subject.innerText || subject.textContent, sender && visible(sender) ? sender.innerText : '', metadata);
     }
   }
   if (location.hostname === 'calendar.google.com') {
@@ -131,7 +151,7 @@ R"aven_essential(
     }
   }
   for (const link of Array.from(document.querySelectorAll('a[href]')).slice(0, 5000)) {
-    if (konturTalk || fastmail || !visible(link)) continue;
+    if (gmail || konturTalk || fastmail || !visible(link)) continue;
     const row = link.closest('[role="row"],tr,article,[role="listitem"],li');
     const title = label(link);
     const detail = row ? clean(row.innerText).replace(title, '').trim() : '';

@@ -387,7 +387,10 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         copyLink(tab.url, title: tab.displayTitle, format: format)
     }
 
-    public func copyLink(_ address: URL, title originalTitle: String, format: BrowserCommand = .copyURL) {
+    public func copyLink(
+        _ address: URL, title originalTitle: String, format: BrowserCommand = .copyURL,
+        feedback: ((AvenToast) -> Void)? = nil
+    ) {
         guard [.copyURL, .copyMarkdown, .copyQuote].contains(format) else { return }
         let url = address.absoluteString
         let title = originalTitle.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(
@@ -397,16 +400,27 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         let text =
             format == .copyURL
             ? url : format == .copyMarkdown ? "[\(title)](\(markdownURL))" : "> \(originalTitle)\n\(url)"
-        copyLink(
-            text,
-            confirmation: format == .copyURL
-                ? "Link copied" : format == .copyMarkdown ? "Link copied as Markdown" : "Link copied as quote")
+        let confirmation =
+            format == .copyURL
+            ? "Link copied" : format == .copyMarkdown ? "Link copied as Markdown" : "Link copied as quote"
+        writeLink(text, confirmation: confirmation, feedback: feedback)
     }
 
     public func copyLink(_ text: String, confirmation: String = "Link copied") {
+        writeLink(text, confirmation: confirmation, feedback: nil)
+    }
+
+    private func writeLink(_ text: String, confirmation: String, feedback: ((AvenToast) -> Void)?) {
         pasteboard.clearContents()
-        guard pasteboard.setString(text, forType: .string) else { error = "Could not copy the link."; return }
-        showToast(confirmation, symbol: "link")
+        let copied = pasteboard.setString(text, forType: .string)
+        let message = copied ? confirmation : "Could not copy the link."
+        if let feedback {
+            feedback(AvenToast(message: message, symbol: copied ? "link" : "exclamationmark.triangle"))
+        } else if copied {
+            showToast(message, symbol: "link")
+        } else {
+            error = message
+        }
     }
 
     public func setBackgroundOpacity(_ opacity: Double?) throws {
