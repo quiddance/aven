@@ -1,4 +1,4 @@
-"""Exercise the actual current-page clipboard route with controlled native peers."""
+"""Exercise the current-page and row-specific clipboard routes with controlled native peers."""
 
 import importlib.util
 import subprocess
@@ -17,12 +17,15 @@ def main():
         PEERS.method(native, signature)
         for signature in (
             "bool CopyPinnedPageURL(",
+            "void CopyPinnedSidebarLink(",
             "std::optional<GURL> CurrentPinnedCopyURL(",
             "bool PreTranslateCopyURL(const MSG&",
         )
     )
     source = r"""
+#include <algorithm>
 #include <cassert>
+#include <vector>
 #include <functional>
 #include <optional>
 #include <string>
@@ -56,6 +59,13 @@ struct Page {
 bool IsWindowVisible(HWND){return true;}bool IsWindowEnabled(HWND){return true;}
 struct WeakFactory {bool alive=true;bool GetWeakPtr(){return alive;}};
 struct Owner {
+  struct SpacesManagerSnapshot {
+    struct Row { std::string id; std::u16string url; };
+    struct Column { std::string id; unsigned flags; std::vector<Row> rows; };
+    std::vector<Column> columns;
+  };
+  std::optional<SpacesManagerSnapshot> snapshot;
+  const auto& ReadSpacesManager() const { return snapshot; }
   HWND host_=1;bool set_pinned_page_action_copy_=true,pinned_page_actions_bound_=true,shortcut_regular_bound_=false;
   bool primary_ready_=false,regular_child_ready_=false,pinned_close_queued_=false,pinned_retire_failed_=false,command_open_=false;
   bool allowed=true,regular=true,composing=false;Page page;bool has_page=true;WeakFactory weak_factory_;
@@ -121,6 +131,27 @@ int main(){
   foreground=2;assert(!keyboard.PreTranslateCopyURL(key));foreground=1;
   keyboard.regular=false;assert(!keyboard.PreTranslateCopyURL(key));
   assert(writes==4&&toasts==3);
+
+  Owner sidebar;
+  sidebar.CopyPinnedSidebarLink("work","other");
+  sidebar.snapshot.emplace();
+  auto& columns=sidebar.snapshot->columns;
+  columns.push_back({"personal",0,{{"selected",u"https://other-space.test/"}}});
+  columns.push_back({"work",0,{{"selected",u"https://selected.test/"},
+                                {"other",u"https://row.test/path?query=1#section"},{"empty",u""}}});
+  sidebar.CopyPinnedSidebarLink("work","other");
+  assert(clipboard==u"https://row.test/path?query=1#section"&&writes==5&&toasts==4);
+  sidebar.has_page=false;
+  columns[1].rows[1].url=u"https://pin.test/away";
+  sidebar.CopyPinnedSidebarLink("work","other");
+  assert(clipboard==u"https://pin.test/away"&&writes==6&&toasts==5);
+  sidebar.CopyPinnedSidebarLink("missing","other");
+  sidebar.CopyPinnedSidebarLink("personal","other");
+  sidebar.CopyPinnedSidebarLink("work","");
+  sidebar.CopyPinnedSidebarLink("work","empty");
+  columns[1].flags=16;
+  sidebar.CopyPinnedSidebarLink("work","selected");
+  assert(clipboard==u"https://pin.test/away"&&writes==6&&toasts==5);
 }
 """.replace("ACTUAL", actual)
     with tempfile.TemporaryDirectory(prefix="aven-address-copy-") as directory:
@@ -131,7 +162,7 @@ int main(){
             check=True,
         )
         subprocess.run([str(path / "test")], check=True)
-    print("Address Copy: URL, ownership, shortcut scope/modifiers/IME/repeat and modal refusal PASS")
+    print("Address Copy: URL, ownership, shortcuts, sidebar targets and locked or missing rows PASS")
 
 
 if __name__ == "__main__":

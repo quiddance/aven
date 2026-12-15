@@ -1790,6 +1790,7 @@ class SidebarSpaces {
           targets, [id](const auto& row) { return id == row.id; });
       return target == targets.end() ? 0 : target->ticket;
     };
+    can_copy_link_ = !manager_menu_ && ticket(kPinnedSidebarCopyLink);
     std::vector<Row> next;
     next.reserve(display.size());
     for (const auto& row : display) {
@@ -2460,6 +2461,7 @@ class SidebarSpaces {
     bool pin_menu = false;
     bool rename_menu = false;
     bool move_menu = false;
+    bool copy_menu = false;
     bool duplicate_menu = false;
     bool window_menu = false;
     bool placement_menu = false;
@@ -6806,16 +6808,20 @@ class SidebarSpaces {
         if (manager_menu_)
           button.ContextFlyout(manager_menu_(pane.id, button));
         if (pinned() && !manager_menu_ &&
-            (!control.pane_menu_bound ||
+            (!control.pane_menu_bound || control.copy_menu != can_copy_link_ ||
              control.duplicate_menu != static_cast<bool>(duplicate_tab_) ||
              control.split_menu != static_cast<bool>(split_actions_.query))) {
           MenuFlyout menu;
+          if (can_copy_link_)
+            AddPinnedTabItem(menu, pane.id, button, TabMenuCommand::kCopyLink);
           if (duplicate_tab_)
-            AddPinnedDuplicateItem(menu, pane.id, button);
+            AddPinnedTabItem(menu, pane.id, button, TabMenuCommand::kDuplicate);
           if (split_actions_.query)
             AddPinnedSplitItems(menu, pane.id, button, true);
-          button.ContextFlyout(
-              duplicate_tab_ || split_actions_.query ? menu : nullptr);
+          button.ContextFlyout(can_copy_link_ || duplicate_tab_ ||
+                                       split_actions_.query
+                                   ? menu
+                                   : nullptr);
         }
         if (control.pane_visuals.size() < row.panes.size())
           control.pane_visuals.resize(row.panes.size());
@@ -6830,6 +6836,7 @@ class SidebarSpaces {
       if (pinned()) {
         RefreshSplitVisual(row, control);
         control.pane_menu_bound = true;
+        control.copy_menu = can_copy_link_;
         control.duplicate_menu = static_cast<bool>(duplicate_tab_);
         control.split_menu = static_cast<bool>(split_actions_.query);
       }
@@ -7851,9 +7858,9 @@ class SidebarSpaces {
         button.ContextFlyout(menu);
       }
     } else if (!control.pin_menu && !control.rename_menu &&
-               !control.move_menu && !control.duplicate_menu &&
-               !control.window_menu && !control.placement_menu &&
-               !control.split_menu) {
+               !control.move_menu && !control.copy_menu &&
+               !control.duplicate_menu && !control.window_menu &&
+               !control.placement_menu && !control.split_menu) {
       button.ContextFlyout(nullptr);
     }
   }
@@ -8028,8 +8035,8 @@ class SidebarSpaces {
     return {};
   }
 
-  uint64_t CurrentDuplicateTicket(const std::string& id,
-                                  const Button& button) const {
+  uint64_t CurrentTabMenuTicket(const std::string& id,
+                                const Button& button) const {
     if (!pinned() || !button || !button.IsEnabled() ||
         button.Visibility() != Visibility::Visible || inline_rename_ || drag_)
       return 0;
@@ -8140,41 +8147,54 @@ class SidebarSpaces {
     menu.Items().Append(item);
   }
 
-  void AddPinnedDuplicateItem(const MenuFlyout& menu,
-                              const std::string& id,
-                              const Button& button) {
+  enum class TabMenuCommand { kCopyLink, kDuplicate };
+
+  void AddPinnedTabItem(const MenuFlyout& menu,
+                        const std::string& id,
+                        const Button& button,
+                        TabMenuCommand command) {
+    const bool copy = command == TabMenuCommand::kCopyLink;
     MenuFlyoutItem item;
-    item.Text(L"Duplicate");
+    item.Text(copy ? L"Copy Link" : L"Duplicate");
     const auto lifetime = std::weak_ptr<int>(lifetime_);
     const auto anchor = make_weak(button);
     const auto flyout = make_weak(menu);
     const auto ticket = std::make_shared<uint64_t>(0);
     const auto chosen = std::make_shared<bool>(false);
-    menu.Opening([this, lifetime, id, anchor, ticket, chosen,
+    menu.Opening([this, lifetime, id, anchor, ticket, chosen, copy,
                   control = make_weak(item)](auto&&, auto&&) {
       if (lifetime.expired())
         return;
       *chosen = false;
-      *ticket = CurrentDuplicateTicket(id, anchor.get());
+      *ticket = CurrentTabMenuTicket(id, anchor.get());
       const bool available =
-          *ticket && duplicate_tab_ &&
-          duplicate_tab_(id, *ticket, PinnedDuplicateTabAction::kAvailable);
+          *ticket &&
+          (copy ? can_copy_link_
+                : duplicate_tab_ &&
+                      duplicate_tab_(id, *ticket,
+                                     PinnedDuplicateTabAction::kAvailable));
       if (const auto action = control.get())
         action.IsEnabled(available);
     });
     item.Click([chosen](auto&&, auto&&) { *chosen = true; });
-    menu.Closed([this, lifetime, id, anchor, flyout, ticket, chosen](auto&&,
-                                                                     auto&&) {
+    menu.Closed([this, lifetime, id, anchor, flyout, ticket, chosen, copy](
+                    auto&&, auto&&) {
       if (lifetime.expired() || !std::exchange(*chosen, false) || !*ticket)
         return;
       viewport_.DispatcherQueue().TryEnqueue([this, lifetime, id, anchor,
-                                              flyout, expected = *ticket] {
+                                              flyout, copy,
+                                              expected = *ticket] {
         if (lifetime.expired())
           return;
         const auto source = anchor.get();
         const auto menu = flyout.get();
-        if (menu && source && source.ContextFlyout() == menu &&
-            CurrentDuplicateTicket(id, source) == expected && duplicate_tab_) {
+        if (!menu || !source || source.ContextFlyout() != menu ||
+            CurrentTabMenuTicket(id, source) != expected)
+          return;
+        if (copy) {
+          if (can_copy_link_)
+            DispatchPinnedAction(PinnedSidebarAction::kCopyLink, id, expected);
+        } else if (duplicate_tab_) {
           duplicate_tab_(id, expected, PinnedDuplicateTabAction::kDuplicate);
         }
       });
@@ -8184,7 +8204,7 @@ class SidebarSpaces {
 
   uint64_t CurrentPinCloseTicket(const std::string& id,
                                  const Button& button) const {
-    if (!CurrentDuplicateTicket(id, button))
+    if (!CurrentTabMenuTicket(id, button))
       return 0;
     const auto row = std::ranges::find(last_, id, &Row::id);
     return row == last_.end() ? 0 : row->pin_close_ticket;
@@ -8458,6 +8478,7 @@ class SidebarSpaces {
                                               ? pinned_rename_text_ != nullptr
                                               : row.selected));
     const bool move = pinned_reorder_ && Draggable(row);
+    const bool copy = can_copy_link_ && row.ticket;
     const bool duplicate = duplicate_tab_ && row.ticket;
     const bool split = split_actions_.query && row.ticket;
     const bool window = row.kind == SidebarRowKind::kRegular && !row.pinned &&
@@ -8467,8 +8488,9 @@ class SidebarSpaces {
                         window_drag_callbacks_.cancel_detach;
     if (control.pinned_menu_kind == row.kind && pin == control.pin_menu &&
         rename == control.rename_menu && move == control.move_menu &&
-        duplicate == control.duplicate_menu && window == control.window_menu &&
-        placement == control.placement_menu && split == control.split_menu &&
+        copy == control.copy_menu && duplicate == control.duplicate_menu &&
+        window == control.window_menu && placement == control.placement_menu &&
+        split == control.split_menu &&
         row.pin_close_ticket == control.pin_close_menu_ticket) {
       return;
     }
@@ -8476,21 +8498,25 @@ class SidebarSpaces {
     control.pin_menu = pin;
     control.rename_menu = rename;
     control.move_menu = move;
+    control.copy_menu = copy;
     control.duplicate_menu = duplicate;
     control.window_menu = window;
     control.placement_menu = placement;
     control.split_menu = split;
     control.pin_close_menu_ticket = row.pin_close_ticket;
-    if (!pin && !rename && !move && !duplicate && !window && !placement &&
-        !split && !return_ticket && !row.pin_close_ticket) {
+    if (!pin && !rename && !move && !copy && !duplicate && !window &&
+        !placement && !split && !return_ticket && !row.pin_close_ticket) {
       control.button.ContextFlyout(nullptr);
       return;
     }
     MenuFlyout menu;
     if (row.kind == SidebarRowKind::kEssential && control.preview)
       control.preview->Menu(menu);
+    if (copy)
+      AddPinnedTabItem(menu, row.id, control.button, TabMenuCommand::kCopyLink);
     if (duplicate)
-      AddPinnedDuplicateItem(menu, row.id, control.button);
+      AddPinnedTabItem(menu, row.id, control.button,
+                       TabMenuCommand::kDuplicate);
     if (window)
       AddPinnedWindowItem(menu, row.id, control.button);
     if (split)
@@ -8609,6 +8635,7 @@ class SidebarSpaces {
   Microsoft::UI::Xaml::Media::Animation::Storyboard clear_motion_{nullptr};
   bool sidebar_hovered_ = false;
   uint64_t clear_ticket_ = 0;
+  bool can_copy_link_ = false;
   DuplicateTab duplicate_tab_;
   void* pinned_return_context_ = nullptr;
   RequestPinnedReturn request_pinned_return_ = nullptr;

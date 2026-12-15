@@ -13,8 +13,11 @@ enum class PinnedSidebarAction {
   kClose,
   kTogglePins,
   kToggleFolder,
-  kClear
+  kClear,
+  kCopyLink
 };
+// Presence advertises support. Dispatch still requires a current row ticket.
+inline constexpr char kPinnedSidebarCopyLink[] = "aven:sidebar-copy-link";
 enum class PinnedDuplicateTabAction { kAvailable, kDuplicate };
 using PinnedDuplicateTab =
     bool (*)(void*, HWND, const char*, uint64_t, PinnedDuplicateTabAction);

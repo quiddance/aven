@@ -4614,6 +4614,8 @@ class WindowsWindow final : public Desktop,
     auto projection = ProjectPinnedSidebar(groups, complete_splits);
     if (projection) {
       std::vector<PinnedSidebarTarget> targets;
+      if (SupportsSpacesManager())
+        targets.push_back({kPinnedSidebarCopyLink, 1});
       const auto clear_id = PinnedSidebarClearID(projection->space);
       if (can_invoke_pinned_return_)
         projection->clear = CaptureSidebarClear(projection->space);
@@ -10009,6 +10011,29 @@ class WindowsWindow final : public Desktop,
     return true;
   }
 
+  void CopyPinnedSidebarLink(const std::string& space, const std::string& tab) {
+    // Use the same current URL as Spaces Manager, including for unloaded pins.
+    // A sidebar row need not own a WebContents in the foreground window.
+    if (tab.empty())
+      return;
+    const auto snapshot = ReadSpacesManager();
+    if (!snapshot)
+      return;
+    const auto column = std::ranges::find(snapshot->columns, space,
+                                          &SpacesManagerSnapshot::Column::id);
+    if (column == snapshot->columns.end() || (column->flags & 16))
+      return;
+    const auto row =
+        std::ranges::find(column->rows, tab, &SpacesManagerSnapshot::Row::id);
+    if (row == column->rows.end() || row->url.empty())
+      return;
+    ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
+        .WriteText(row->url);
+    if (show_pinned_toast_)
+      show_pinned_toast_(host_, PresentationContext(), L"Link copied",
+                         PinnedToastSymbol::kLink);
+  }
+
   void RunPinnedSidebarAction(PinnedSidebarAction action, uint64_t ticket) {
     if (action == PinnedSidebarAction::kClear) {
       if (!ticket || ticket != pinned_sidebar_.clear_ticket ||
@@ -10072,6 +10097,14 @@ class WindowsWindow final : public Desktop,
       return;
     }
     const auto& row = target->second;
+    if (action == PinnedSidebarAction::kCopyLink) {
+      if (row.action == PinnedSidebarAction::kSelect) {
+        const auto tab =
+            row.page ? SidebarPageTabID(row.page.get()) : target->first;
+        CopyPinnedSidebarLink(current->space, tab);
+      }
+      return;
+    }
     if (action == PinnedSidebarAction::kClose && row.pin_action &&
         old->second.pin_close_ticket == ticket) {
       if (FinishPinnedSpaceEdit()) {
