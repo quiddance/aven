@@ -1,3 +1,4 @@
+import AvenCore
 import Darwin
 import Foundation
 import os
@@ -6,16 +7,7 @@ enum VPNHelperFailure: Error {
     case unavailable, invalidMessage, retired
 }
 
-struct VPNHelperConfiguration: Encodable, Sendable {
-    let gateway: String
-    let `protocol`: String
-    let disableUDP: Bool
-    var keepAlive: Bool = false
-
-    var isValid: Bool {
-        VPNCredentialScope(gateway: gateway, vpnProtocol: `protocol`, realm: "").isValid
-    }
-}
+typealias VPNHelperConfiguration = AvenCore.VPNHelperConfiguration
 
 struct VPNAuthenticationForm: Decodable, Sendable {
     struct Field: Decodable, Sendable {

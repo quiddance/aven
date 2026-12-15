@@ -1,45 +1,9 @@
+import AvenCore
 import Foundation
 import Security
 
-struct VPNCredentialScope: Codable, Equatable, Sendable {
-    let gateway: String
-    let vpnProtocol: String
-    let realm: String
-
-    var isValid: Bool {
-        guard gateway.utf8.count <= 2048, realm.utf8.count <= 1024,
-            !gateway.unicodeScalars.contains(where: {
-                CharacterSet.whitespacesAndNewlines.union(.controlCharacters).contains($0)
-            }),
-            !gateway.contains("\\"), !realm.utf8.contains(0),
-            let url = URLComponents(string: gateway), url.url != nil,
-            url.scheme == "https", let host = url.host, !host.isEmpty, !host.contains("%"),
-            url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-            !url.path.contains("\\"), !url.path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-            ["anyconnect", "gp", "nc", "pulse", "f5", "fortinet", "array"].contains(vpnProtocol)
-        else { return false }
-        let authority = gateway.dropFirst("https://".count).prefix { $0 != "/" }
-        return url.port.map { (1...65535).contains($0) } ?? !authority.hasSuffix(":")
-    }
-}
-
-public struct VPNLogin: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    public let username: String
-    public let password: String
-
-    public init(username: String, password: String) {
-        self.username = username
-        self.password = password
-    }
-
-    public var description: String { "VPN login (redacted)" }
-    public var debugDescription: String { description }
-
-    public var isValid: Bool {
-        (1...1024).contains(username.utf8.count) && (1...8192).contains(password.utf8.count)
-            && !username.utf8.contains(0) && !password.utf8.contains(0)
-    }
-}
+typealias VPNCredentialScope = AvenCore.VPNCredentialScope
+public typealias VPNLogin = AvenCore.VPNLogin
 
 struct VPNStoredLogin: Equatable, Sendable {
     let scope: VPNCredentialScope

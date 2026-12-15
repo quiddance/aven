@@ -15,9 +15,16 @@ type PacketFraming struct {
 	IPv6Family uint32
 }
 
-// Pump owns the descriptor and revokes the stack if either packet direction
+// PacketChannel preserves datagram boundaries. Close must interrupt blocked I/O.
+type PacketChannel interface {
+	ReadPacketInto([]byte) (int, bool, error)
+	Write([]byte) (int, error)
+	Close() error
+}
+
+// PumpPackets owns the descriptor and revokes the stack if either packet direction
 // fails. It uses no kernel TUN device, route script, or system DNS configuration.
-func (s *Stack) Pump(ctx context.Context, conn *net.UnixConn, framing PacketFraming) error {
+func (s *Stack) PumpPackets(ctx context.Context, conn PacketChannel, framing PacketFraming) error {
 	defer conn.Close()
 	defer s.Close()
 	ctx, cancel := context.WithCancel(ctx)
@@ -55,12 +62,12 @@ func (s *Stack) Pump(ctx context.Context, conn *net.UnixConn, framing PacketFram
 	go func() {
 		buffer := make([]byte, maxPacketSize+4)
 		for {
-			n, _, flags, _, err := conn.ReadMsgUnix(buffer, nil)
+			n, truncated, err := conn.ReadPacketInto(buffer)
 			if err != nil {
 				results <- err
 				return
 			}
-			if flags&syscall.MSG_TRUNC != 0 {
+			if truncated || n < 1 || n > len(buffer) {
 				continue
 			}
 			packet := buffer[:n]

@@ -86,6 +86,12 @@
 #include "aven_desktop/settings_shortcut_icon_bridge.h"
 #include "aven_desktop/shortcut_keys.h"
 #include "aven_desktop/shortcut_page_actions.h"
+#include "base/json/json_writer.h"
+#include "base/strings/string_number_conversions.h"
+#include "chrome/common/chrome_isolated_world_ids.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/weak_document_ptr.h"
+#include "crypto/hash.h"
 #include "base/json/json_reader.h"
 #include "aven_desktop/browser_updates.h"
 #include "aven_desktop/site_style_page.h"
@@ -763,6 +769,33 @@ SpaceStyleDisplay WinUISpaceBackdrop(const SpaceBackdropStyle& backdrop,
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(SiteStylePage);
 
+class SmartPageDelegate final : public content::WebContentsDelegate {
+ public:
+  bool ShouldSuppressDialogs(content::WebContents*) override;
+  void CanDownload(const GURL&, const std::string&,
+                   base::OnceCallback<void(bool)> callback) override;
+  bool IsWebContentsCreationOverridden(
+      content::RenderFrameHost*, content::SiteInstance*,
+      content::mojom::WindowContainerType, const GURL&, const std::string&,
+      const GURL&) override;
+};
+
+bool SmartPageDelegate::ShouldSuppressDialogs(content::WebContents*) {
+  return true;
+}
+
+void SmartPageDelegate::CanDownload(const GURL&, const std::string&,
+                                    base::OnceCallback<void(bool)> callback) {
+  std::move(callback).Run(false);
+}
+
+bool SmartPageDelegate::IsWebContentsCreationOverridden(
+    content::RenderFrameHost*, content::SiteInstance*,
+    content::mojom::WindowContainerType, const GURL&, const std::string&,
+    const GURL&) {
+  return true;
+}
+
 class WindowsWindow final : public Desktop,
                             private ui::EventHandler,
                             private content::WebContentsObserver,
@@ -774,6 +807,7 @@ class WindowsWindow final : public Desktop,
   }
 
   ~WindowsWindow() override {
+    StopSmartRead();
     DebuggingSession::Get().OwnerClosed(host_);
     CancelPinnedSplitResize(0, false);
     if (LinksEffectsOwner().get() == this)
@@ -3994,6 +4028,7 @@ class WindowsWindow final : public Desktop,
     if (pinned_quick_view_surface_)
       LayoutPinnedQuickView();
     RefreshShortcutRouting();
+    BindIntegrations();
     RefreshApplicationIcon();
     RefreshPinnedGeneralSettings();
     if (previous_selection_.get() != selected) {
@@ -6711,6 +6746,7 @@ class WindowsWindow final : public Desktop,
     return Desktop::ApplicationQuitPending();
   }
 
+#include "aven_desktop/integrations_native.h"
 #include "aven_desktop/shortcut_native.h"
 #include "aven_desktop/application_quit_native.h"
 

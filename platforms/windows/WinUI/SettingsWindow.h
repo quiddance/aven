@@ -20,6 +20,7 @@
 
 #include "../chromium/ui_bridge.h"
 #include "AppIcon.h"
+#include "IntegrationSettings.h"
 #include "ProfileSearchSettings.h"
 #include "ProfileDownloadSettings.h"
 #include "ProfileSettings.h"
@@ -94,6 +95,10 @@ class SettingsWindow {
                     (!site_styles_ || !site_styles_->dialog_open())));
   }
 
+  void BindIntegrations(integrations::Query query) {
+    integration_query_ = std::move(query);
+  }
+
   bool BindShortcutIcon(HWND owner,
                         void* context,
                         SettingsShortcutIconCallbacks callbacks) {
@@ -114,6 +119,20 @@ class SettingsWindow {
           });
       icon_settings_->root().Visibility(Visibility::Collapsed);
       pane_.Children().Append(icon_settings_->root());
+    }
+    if (integration_query_) {
+      integrations_ = std::make_unique<integrations::Panel>(
+          [this, life](const integrations::Object& input) {
+            if (!life.expired() && OwnsPinnedInput(pinned_hwnd_) &&
+                !application_quit_key_ && integration_query_ &&
+                (active_section_ == Section::kPrivacy ||
+                 active_section_ == Section::kLiveFolders ||
+                 active_section_ == Section::kEssentials))
+              return integration_query_(input);
+            return integrations::Call(nullptr, nullptr, input);
+          });
+      pane_.Children().InsertAt(0, integrations_->root());
+      UpdatePlaceholders(active_section_);
     }
     shortcuts_settings_ = std::make_unique<ShortcutSettings>(
         context_, pinned_hwnd_, callbacks, life, [this, life] {
@@ -284,6 +303,8 @@ class SettingsWindow {
         profile_settings_->Dismiss();
       return true;
     }
+    if (integrations_ && integrations_->Dismiss())
+      return true;
     if (browser_import_ && browser_import_->Dismiss())
       return true;
     CloseFromControl()();
@@ -1321,6 +1342,8 @@ class SettingsWindow {
         !OwnsPinnedInput(pinned_hwnd_))
       return false;
     Update(values);
+    if (integrations_)
+      integrations_->RefreshStatus();
     if (pinned_links_callbacks_.complete())
       RefreshPinnedLinksSettings(owner, context);
     return true;
@@ -2367,6 +2390,7 @@ class SettingsWindow {
     capabilities.shift_click = quick_view_ != nullptr;
     capabilities.websites = website_launcher_ != nullptr;
     capabilities.icon = icon_settings_ != nullptr;
+    capabilities.integrations = integrations_ != nullptr;
     return capabilities;
   }
 
@@ -2752,6 +2776,8 @@ class SettingsWindow {
           if (profile_settings_ && section != Section::kProfiles)
             profile_settings_->Close();
           active_section_ = section;
+          if (integrations_)
+            integrations_->Show(section);
           ShowAdvanced(section);
           const bool profiles = search_providers && section == Section::kProfiles;
           const bool autofill =
@@ -2920,6 +2946,8 @@ class SettingsWindow {
           if (args.KeyboardAccelerator().Key() == Windows::System::VirtualKey::Escape &&
               settings_header_ && settings_header_->DismissSearch())
             return;
+          if (integrations_ && integrations_->Dismiss())
+            return;
           if (browser_import_ && browser_import_->Dismiss())
             return;
           if (search_remove_dialog_) {
@@ -3020,6 +3048,7 @@ class SettingsWindow {
     profiles_container_ = nullptr;
     shortcuts_settings_.reset();
     icon_settings_.reset();
+    integrations_.reset();
     shortcut_icon_callbacks_ = {};
     active_section_ = Section::kGeneral;
     general_callbacks_ = {};
@@ -3096,6 +3125,8 @@ class SettingsWindow {
   Button traffic_launcher_{nullptr};
   SettingsShortcutIconCallbacks shortcut_icon_callbacks_{};
   std::unique_ptr<ApplicationIconSettings> icon_settings_;
+  integrations::Query integration_query_;
+  std::unique_ptr<integrations::Panel> integrations_;
   std::unique_ptr<ShortcutSettings> shortcuts_settings_;
   GeneralSettingsCallbacks general_callbacks_{};
   std::unique_ptr<GeneralSettings> general_settings_;

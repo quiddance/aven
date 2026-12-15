@@ -2277,6 +2277,8 @@ class Desktop::SwiftWorkspace {
         library, "aven_core_workspace_set_shortcut");
     visit_shortcuts_ = Symbol<&aven_core_workspace_visit_shortcuts>(
         library, "aven_core_workspace_visit_shortcuts");
+    integrations_ = Symbol<&aven_core_workspace_integrations>(
+        library, "aven_core_workspace_integrations");
     get_application_icon_ = Symbol<&aven_core_workspace_get_application_icon>(
         library, "aven_core_workspace_get_application_icon");
     set_application_icon_ = Symbol<&aven_core_workspace_set_application_icon>(
@@ -4450,6 +4452,13 @@ class Desktop::SwiftWorkspace {
   }
 
 #endif
+  std::optional<std::string> Integrations(const std::string& request) const {
+    if (!integrations_)
+      return std::nullopt;
+    const std::unique_ptr<char, decltype(dispose_)> response(
+        integrations_(workspace_, request.c_str()), dispose_);
+    return response ? std::optional<std::string>(response.get()) : std::nullopt;
+  }
   std::optional<std::string> ApplicationIcon() const {
     if (!get_application_icon_ || !set_application_icon_)
       return std::nullopt;
@@ -5525,6 +5534,7 @@ class Desktop::SwiftWorkspace {
       nullptr;
   decltype(&aven_core_workspace_set_shortcut) set_shortcut_ = nullptr;
   decltype(&aven_core_workspace_visit_shortcuts) visit_shortcuts_ = nullptr;
+  decltype(&aven_core_workspace_integrations) integrations_ = nullptr;
   decltype(&aven_core_workspace_get_application_icon) get_application_icon_ = nullptr;
   decltype(&aven_core_workspace_set_application_icon) set_application_icon_ = nullptr;
   decltype(&aven_core_workspace_get_browser_preference)
@@ -16060,6 +16070,13 @@ bool Desktop::SetBrowserShortcut(const std::string& token,
     return false;
   NotifyOtherWindowOfWorkspaceChange();
   return true;
+}
+
+std::optional<std::string> Desktop::IntegrationRequest(
+    const std::string& request) const {
+  if (closing_ || !swift_workspace_)
+    return std::nullopt;
+  return swift_workspace_->Integrations(request);
 }
 
 std::optional<std::string> Desktop::GetApplicationIcon() const {

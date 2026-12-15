@@ -163,16 +163,9 @@ public final class SpaceVPN: NSObject, ObservableObject, ASWebAuthenticationPres
     }
 
     public func saveConnection(_ value: VPNConnection) {
-        guard value.isValid else { error = VPNConfigurationError.invalid.localizedDescription; return }
-        var value = value, next = file.configuration
-        if let index = next.connections.firstIndex(where: { $0.id == value.id }) {
-            value.revision =
-                value.sameTransport(as: next.connections[index]) ? next.connections[index].revision : UUID()
-            next.connections[index] = value
-        } else {
-            next.connections.append(value)
-        }
+        var next = file.configuration
         do {
+            try next.saveConnection(value)
             try file.save(next)
             connections = next.connections
             configurationFailure = nil
@@ -224,7 +217,7 @@ public final class SpaceVPN: NSObject, ObservableObject, ASWebAuthenticationPres
     @discardableResult
     public func removeConnection(_ id: UUID) -> Bool {
         var next = file.configuration
-        next.connections.removeAll { $0.id == id }
+        next.removeConnection(id)
         do {
             try file.save(next)
             connections = next.connections

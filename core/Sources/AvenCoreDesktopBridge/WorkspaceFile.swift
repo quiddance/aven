@@ -25,6 +25,7 @@ enum WorkspaceStatus: Int32, Error {
 
 final class WorkspaceFile {
     private let url: URL
+    var vpnURL: URL { url.deletingLastPathComponent().appendingPathComponent("space-vpn.json") }
     var recoveryDirectory: URL { WorkspaceRestorePolicy.recoveryDirectory(for: url) }
     private let supportsProtection: Bool
     #if os(Linux) || os(Windows)

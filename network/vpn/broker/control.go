@@ -1,5 +1,5 @@
-// Package broker serves Space transport operations over an inherited Unix
-// socket. The browser gives sandboxed clients data descriptors, never control.
+// Package broker serves Space transport operations over platform-specific
+// channels. The browser gives sandboxed clients data descriptors, never control.
 package broker
 
 import (
@@ -11,12 +11,10 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"os"
 	"sync"
 	"time"
 	"unicode/utf8"
 
-	"golang.org/x/sys/unix"
 	"quiddance.com/aven/vpn/transport"
 )
 
@@ -45,9 +43,16 @@ type Response struct {
 	Addresses []netip.Addr `json:"addresses,omitempty"`
 }
 
-// Serve owns control and tunnel. Parent exit, cancellation, or control-channel
-// failure revokes all flows. Only the authenticated transport policy selects routes.
-func Serve(ctx context.Context, control *net.UnixConn, tunnel *transport.Stack, generation uint64) error {
+// Stream is one authenticated data channel from the native broker adapter.
+type Stream interface {
+	net.Conn
+	CloseWrite() error
+}
+
+// ServeFlows owns control and tunnel. Closing control must interrupt receive.
+// Channel transfer stays platform-specific. Policy, admission and flow lifetime
+// are common to all clients.
+func ServeFlows(ctx context.Context, control io.Closer, tunnel *transport.Stack, generation uint64, receive func() (Stream, []byte, error)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { control.Close(); tunnel.Close() })
@@ -61,32 +66,15 @@ func Serve(ctx context.Context, control *net.UnixConn, tunnel *transport.Stack, 
 		return errors.New("invalid VPN generation")
 	}
 	limit := make(chan struct{}, maxFlows)
-	marker := make([]byte, 1)
-	oob := make([]byte, unix.CmsgSpace(16*4))
 	for {
-		n, oobn, flags, _, err := control.ReadMsgUnix(marker, oob)
+		stream, data, err := receive()
 		if err != nil {
 			return err
 		}
-		files, rightsErr := receivedFiles(oob[:oobn])
-		data, frameErr := readFrame(control, maxRequest)
-		if frameErr != nil || n != 1 || marker[0] != Version || rightsErr != nil || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || len(files) != 1 {
-			for _, file := range files {
-				file.Close()
+		if stream == nil || len(data) > maxRequest {
+			if stream != nil {
+				stream.Close()
 			}
-			if frameErr != nil {
-				return frameErr
-			}
-			continue
-		}
-		conn, err := net.FileConn(files[0])
-		files[0].Close()
-		if err != nil {
-			continue
-		}
-		stream, ok := conn.(*net.UnixConn)
-		if !ok || stream.LocalAddr().Network() != "unix" {
-			conn.Close()
 			continue
 		}
 		var request Request
@@ -101,7 +89,7 @@ func Serve(ctx context.Context, control *net.UnixConn, tunnel *transport.Stack, 
 		select {
 		case limit <- struct{}{}:
 			flows.Add(1)
-			go func(stream *net.UnixConn, request Request) {
+			go func(stream Stream, request Request) {
 				defer flows.Done()
 				defer func() { <-limit }()
 				defer stream.Close()
@@ -130,28 +118,6 @@ func readFrame(conn io.Reader, maximum uint32) ([]byte, error) {
 	return data, err
 }
 
-func receivedFiles(oob []byte) ([]*os.File, error) {
-	messages, err := unix.ParseSocketControlMessage(oob)
-	if err != nil {
-		return nil, err
-	}
-	var files []*os.File
-	for _, message := range messages {
-		if message.Header.Level != unix.SOL_SOCKET || message.Header.Type != unix.SCM_RIGHTS {
-			continue
-		}
-		rights, err := unix.ParseUnixRights(&message)
-		if err != nil {
-			return files, err
-		}
-		for _, fd := range rights {
-			unix.CloseOnExec(fd)
-			files = append(files, os.NewFile(uintptr(fd), "aven-vpn-flow"))
-		}
-	}
-	return files, nil
-}
-
 func writeResponse(conn net.Conn, response Response) error {
 	data, err := json.Marshal(response)
 	if err != nil {
@@ -165,7 +131,7 @@ func writeResponse(conn net.Conn, response Response) error {
 	return err
 }
 
-func serveFlow(ctx context.Context, client *net.UnixConn, tunnel *transport.Stack, request Request) {
+func serveFlow(ctx context.Context, client Stream, tunnel *transport.Stack, request Request) {
 	if request.Operation == "resolve" {
 		if request.Endpoint != "" || len(request.Host) == 0 || len(request.Host) > 254 {
 			writeResponse(client, Response{Error: "invalid DNS request"})
@@ -276,7 +242,7 @@ func writeDatagram(conn io.Writer, payload []byte, address netip.AddrPort, tos b
 	return err
 }
 
-func udpFlow(client *net.UnixConn, remote *transport.UDPConn) {
+func udpFlow(client Stream, remote *transport.UDPConn) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

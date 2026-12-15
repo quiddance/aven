@@ -12,6 +12,7 @@ struct ApplicationIconDisplay {
 };
 using ApplicationIconSnapshot = void (*)(void*, const ApplicationIconDisplay&);
 using ShortcutCatalogSnapshot = void (*)(void*, const char* json);
+using IntegrationQuery = bool (*)(void*, const char*, void*, ShortcutCatalogSnapshot);
 struct SettingsShortcutIconCallbacks {
   bool (*read_icon)(void*, HWND settings, void*, ApplicationIconSnapshot);
   bool (*set_icon)(void*,
@@ -84,8 +85,9 @@ struct PinnedSettingsShortcutIconApi {
                                    void*,
                                    void (*resolved)(void*, QuitAction, bool));
   bool (*labels)(ShortcutRouteKey, const BrowserShortcutLabel*, size_t);
+  bool (*bind_integrations)(HWND, void*, IntegrationQuery);
 };
-inline constexpr uint32_t kPinnedSettingsShortcutIconVersion = 1;
+inline constexpr uint32_t kPinnedSettingsShortcutIconVersion = 2;
 using GetPinnedSettingsShortcutIconApi =
     const PinnedSettingsShortcutIconApi* (*)();
 inline constexpr char kGetPinnedSettingsShortcutIconSymbol[] =

@@ -124,10 +124,12 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
     for source in [*(DESKTOP / "chromium").glob("*"), *(client / "chromium").glob("*")]:
         if platform == "windows" and source.name in RETIRED_WINDOWS_INPUTS:
             continue
-        if source.suffix in {".cc", ".h"}:
+        if source.suffix in {".cc", ".h"} or source.name == "aven_essential_preview_script.inc":
             copy_if_changed(source, overlay / source.name)
     copy_if_changed(DESKTOP / "prototype/aven_core_bridge.h", overlay / "aven_core_bridge.h")
     copy_if_changed(DESKTOP / "prototype/traffic_control_core_bridge.h", overlay / "traffic_control_core_bridge.h")
+    for name in ("application_quit_core_bridge.h", "settings_shortcut_icon_core_bridge.h"):
+        copy_if_changed(DESKTOP / "prototype" / name, overlay / name)
     copy_if_changed(
         PLATFORMS.parent / "core/Sources/AvenDownloadRepositoryABI/aven_download_repository_bridge.h",
         overlay / "aven_download_repository_bridge.h",

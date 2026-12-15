@@ -34,11 +34,16 @@
 #include "SplitBoard.h"
 #include "SidebarIcons.h"
 #include "FolderPreview.h"
+#include "EssentialPreview.h"
 
 namespace aven::winui {
 
 class SidebarSpaces {
  public:
+  void BindIntegrations(integrations::Query query) {
+    integration_query_ = std::move(query);
+  }
+
   using Send =
       std::function<void(WorkspaceCommand, const char*, const wchar_t*)>;
   using OpenNewTab = std::function<void()>;
@@ -2430,7 +2435,9 @@ class SidebarSpaces {
     SidebarIcons::Visual icon;
   };
 
+  integrations::Query integration_query_;
   struct RowControls {
+    std::shared_ptr<integrations::Preview> preview;
     Grid root{nullptr};
     FrameworkElement drop_target{nullptr};
     Button button{nullptr};
@@ -6876,6 +6883,16 @@ class SidebarSpaces {
             button, row.collapsed ? L"Collapsed" : L"Expanded");
         return;
       case SidebarRowKind::kEssential: {
+        if (integration_query_ && pinned() && !manager_menu_) {
+          if (!control.preview) {
+            control.preview = std::make_shared<integrations::Preview>();
+            control.preview->Attach(button, control.root, to_hstring(row.id),
+                                    integration_query_);
+            control.pinned_menu_kind = SidebarRowKind::kRegular;
+          } else {
+            control.preview->Badge();
+          }
+        }
         if (pinned())
           UpdatePinnedTabMenu(row, control, 0);
         Name(button, hstring(L"Essential " + row.title));
@@ -8470,6 +8487,8 @@ class SidebarSpaces {
       return;
     }
     MenuFlyout menu;
+    if (row.kind == SidebarRowKind::kEssential && control.preview)
+      control.preview->Menu(menu);
     if (duplicate)
       AddPinnedDuplicateItem(menu, row.id, control.button);
     if (window)

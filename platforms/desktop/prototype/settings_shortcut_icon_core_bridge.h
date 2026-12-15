@@ -2,6 +2,7 @@
 #define AVEN_SETTINGS_SHORTCUT_ICON_CORE_BRIDGE_H_
 #include <stdint.h>
 extern "C" {
+char* aven_core_workspace_integrations(void* workspace, const char* request);
 char* aven_core_workspace_get_application_icon(void* workspace);
 int32_t aven_core_workspace_set_application_icon(void* workspace,
                                                  const char* expected,

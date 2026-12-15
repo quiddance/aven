@@ -499,6 +499,7 @@ class UpdateVerificationTests(unittest.TestCase):
                 "tools/macos_application.swift",
                 "core/Sources/AvenCore/Workspace.swift",
                 "platforms/macos/Sources/AvenUI/AvenWindow.swift",
+                engine.SMART_PAGE,
                 "platforms/macos/chromium/args.gn",
                 "assets/aven-icon/fold/ivory.icns",
             ]:
@@ -535,6 +536,11 @@ class UpdateVerificationTests(unittest.TestCase):
                         (root / name).write_bytes(b"source change")
                         self.assertNotEqual(previous, engine.inputs(self.lock))
                         self.assertEqual(native, engine.native_inputs(self.lock))
+                    previous = engine.inputs(self.lock)
+                    (root / engine.SMART_PAGE).write_text("updated preview reader")
+                    self.assertNotEqual(previous, engine.inputs(self.lock))
+                    self.assertNotEqual(native, engine.native_inputs(self.lock))
+                    native = engine.native_inputs(self.lock)
                     blocker = root / "chromium/adblock/Cargo.lock"
                     blocker.parent.mkdir(parents=True)
                     blocker.write_text("pinned blocker dependencies")
@@ -745,6 +751,9 @@ class DesktopStagingTests(unittest.TestCase):
                 "platforms/desktop/prototype/aven_menu_mark.h": "canonical Aven menu mark",
                 "platforms/desktop/prototype/aven_core_bridge.h": "core ABI",
                 "platforms/desktop/prototype/traffic_control_core_bridge.h": "traffic ABI",
+                "platforms/desktop/prototype/application_quit_core_bridge.h": "quit ABI",
+                "platforms/desktop/prototype/settings_shortcut_icon_core_bridge.h": "settings ABI",
+                "platforms/desktop/chromium/aven_essential_preview_script.inc": "shared service reader",
                 "assets/icons/LICENSE": "MIT icon notice",
                 "assets/licenses/Arc-Import-LICENSE.txt": "import notice",
                 "platforms/desktop/icons/aven_icons.h": "shared icon paths",
@@ -816,10 +825,10 @@ class DesktopStagingTests(unittest.TestCase):
                     for name in patches:
                         self.assertEqual((chromium / f"{name}.txt").read_bytes(), b"patched\n")
                     for name, content in sources.items():
-                        if name.endswith((".cc", ".h")):
+                        if name.endswith((".cc", ".h", ".inc")):
                             self.assertEqual((overlay / Path(name).name).read_bytes(), content.encode("utf-8"))
 
-            staged = {overlay / Path(name).name for name in sources if name.endswith((".cc", ".h"))}
+            staged = {overlay / Path(name).name for name in sources if name.endswith((".cc", ".h", ".inc"))}
             old_time = 1_600_000_000_000_000_000
             for target in staged:
                 engine.os.utime(target, ns=(old_time, old_time))

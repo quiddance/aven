@@ -46,6 +46,10 @@ namespace aven::winui {
 
 class AvenView {
  public:
+  void BindIntegrations(integrations::Query query) {
+    spaces_.BindIntegrations(std::move(query));
+  }
+
   AvenView(const UiCallbacks& callbacks,
            HWND native,
            bool pinned_sidebar_pointer,

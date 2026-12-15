@@ -222,21 +222,9 @@ public final class LiveFolders: ObservableObject {
                 refreshPolicy.accepts(request, profile: current.profileID, source: configuration)
             else { return }
             let open = Set(store.engineOwner.pages.keys)
-            let accountChanged = source.sessionURL != nil && source.sessionIdentity != identity
             let changed = store.applyWorkspace {
-                if accountChanged {
-                    _ = $0.refreshProfileLiveFolders(
-                        profile: space.profileID, connection: source.connectionID, revision: source.revision, items: [],
-                        openTabs: open)
-                    var updated = source; updated.sessionIdentity = identity
-                    _ = $0.configureLiveConnection(updated, profile: space.profileID)
-                }
-                return $0.refreshProfileLiveFolders(
-                    profile: space.profileID, connection: source.connectionID, revision: source.revision, items: items,
-                    openTabs: open,
-                    retainingMissing: source.sessionURL != nil && !accountChanged
-                        && (source.service != .github || source.activityPeriod == .allTime), removing: removed)
-                    || accountChanged
+                $0.publishLiveItems(
+                    items, removed: removed, identity: identity, source: source, profile: space.profileID, open: open)
             }
             if changed { store.persist() }
             for target in store.workspace.spaces where target.profileID == space.profileID {
@@ -387,12 +375,8 @@ public final class LiveFolders: ObservableObject {
     func loadWebsite(_ source: LiveFolderSource, profile: UUID, valid: @escaping () -> Bool) async throws -> (
         [LiveFolderItem], Set<String>, String?
     ) {
-        var queries = LiveFolderWebsiteQuery.queries(for: source)
-        guard !queries.isEmpty else { throw LiveFolderAPIError.invalid }
-        var items: [LiveFolderItem] = [], removed = Set<String>()
-        var identity: String?
-        while !queries.isEmpty {
-            let query = queries.removeFirst()
+        var read = try LiveWebsiteRead(source)
+        while let query = read.next {
             try Task.checkCancellation()
             guard valid(), let store else { throw CancellationError() }
             let snapshot: EssentialPageSnapshot
@@ -404,21 +388,11 @@ public final class LiveFolders: ObservableObject {
                     ready: { !query.items(in: $0).isEmpty }, valid: valid)
             }
             guard valid() else { throw CancellationError() }
-            guard query.acceptsPage(snapshot.url) else { throw DynamicEssentials.Failure.accountChanged }
-            guard !snapshot.signedOut else { throw DynamicEssentials.Failure.signedOut }
-            guard snapshot.signedIn == true else { throw DynamicEssentials.Failure.unavailable }
-            guard let account = snapshot.account?.trimmingCharacters(in: .whitespacesAndNewlines), !account.isEmpty,
-                account.utf8.count <= 512
-            else { throw DynamicEssentials.Failure.unavailable }
-            let observed = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
-            if let identity, identity != observed { throw DynamicEssentials.Failure.accountChanged }
-            identity = observed
-            items += query.items(in: snapshot)
-            removed.formUnion(query.items(in: snapshot, closedOnly: true).map(\.key))
-            if let next = query.nextPage(in: snapshot) { queries.insert(next, at: 0) }
+            try read.accept(snapshot) { account in
+                SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+            }
         }
-        guard items.count <= 5000 else { throw LiveFolderAPIError.tooMany }
-        return (items.filter { !removed.contains($0.key) }, removed, identity)
+        return try read.result()
     }
 
 }

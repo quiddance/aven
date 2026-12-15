@@ -527,3 +527,19 @@ Windows Split resizing source candidate, 3 December 2026: Nick's written request
 ## Custos naming, 3 December 2026
 
 The encrypted-storage SDK and Aven integration now use Custos following the product rename. Sources are the existing first-party SDK, packaging tools and platform callers; no external implementation material was used. The change preserves stored identities and recovery formats. Dated source references above describe their original builds; they are not evidence for rebuilt Custos artifacts.
+
+### Shared integration work, 15 December 2026
+
+Nick requested one Windows Settings batch and reuse of the macOS Live Folder, Dynamic Essential and Space VPN implementations. Behavioral sources were this request, Aven’s Windows Settings parity plan and Aven macOS Settings, coordinator and test sources at 4aad738b. Those sources show profile-scoped Live Folders, Space-specific preview preferences, session-only hover data and native VPN routes requiring browser acknowledgement. Live service and Windows VPN infrastructure coverage is incomplete.
+
+Implementation sources were Aven’s own Core, AvenKit, read-only DOM adapter, Go broker, packet stack, pinned Chromium public browser APIs and Windows SDK. The shared implementations now live under core/Sources/AvenCore, platforms/desktop/chromium and network/vpn, with AvenKit and WinUI consumers. See UI_BEHAVIOR.md and SPACE_VPN.md for scope and verification. Tests use synthetic content. No third-party application internals, provider credentials, artwork or new dependencies were used for this work.
+
+### Windows Space VPN dialogs, 15 December 2026
+
+Nick supplied five screenshots of Aven’s macOS Privacy page, new and existing connection editors, and Space controls with and without a selection. The behavioral references were his request and Aven’s own macOS VPNSettings.swift and ContentBlockingSettings.swift at 4aad738b. They show the saved connection list before the per-Space actions, separate connection editing and Space assignment, and a distinction between stored settings and connection state. The images supplied layout context only. No account data or server addresses from the images were used for tests.
+
+Windows implementation uses Aven’s SettingsStyle.h, shared shield glyph and native WinUI controls in SpaceVPNSettings.h, IntegrationSettings.h and SettingsWindow.h. DesktopIntegrations.swift supplies per-Space metadata and uses VPNConfiguration.swift for draft validation. IntegrationSettingsTests.swift and disposable Windows ARM64 fixture checks cover the configuration flow. Windows credentials, tunnel activation and traffic blocking remain unavailable. No third-party implementation material or new artwork was used.
+
+### Windows VPN editor scrolling, 15 December 2026
+
+Nick reported clipped controls with Advanced open in the Add and Edit VPN dialogs. In a shortened disposable Windows ARM64 Settings window, the Aven build with WinUI hash prefix 61F111A6 exposed neither a visible final switch nor a vertical scroll range in either editor. The source baseline was the Windows worktree at 4aad738b plus the pending Settings batch. The implementation in SpaceVPNSettings.h uses Aven's existing Settings layout and WinUI scrolling and focus APIs. The viewport regression in platforms/windows/Tests/pinned_settings_vpn.ps1 checks the scroll range, first and last fields and fixed footer in an owned test window. No external implementation or artwork was used.

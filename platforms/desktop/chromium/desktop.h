@@ -586,6 +586,7 @@ class Desktop : public content::WebContentsDelegate {
                           const std::string& key,
                           uint64_t modifiers,
                           std::string* error);
+  std::optional<std::string> IntegrationRequest(const std::string& request) const;
   std::optional<std::string> GetApplicationIcon() const;
   bool SetApplicationIcon(const std::string& expected, const std::string& choice);
   std::optional<bool> GetShowFullURL() const;

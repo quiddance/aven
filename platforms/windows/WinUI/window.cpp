@@ -2455,6 +2455,17 @@ class AvenWindow {
         !primary_close_queued_ && !regular_close_queued_ && settings_.AdmitContentBlocking(owner, context, settings, write);
   }
 
+  bool BindIntegrations(HWND owner, void* context, IntegrationQuery query) {
+    if (!view_ || !query || !OwnsPinnedTabFocus(context, owner))
+      return false;
+    auto request = [query, context](const winui::integrations::Object& data) {
+      return winui::integrations::Call(context, query, data);
+    };
+    settings_.BindIntegrations(request);
+    view_->BindIntegrations(request);
+    return true;
+  }
+
   bool BindPinnedShortcutIcon(HWND owner,
                               void* context,
                               SettingsShortcutIconCallbacks callbacks) {
@@ -6102,7 +6113,15 @@ const PinnedSettingsShortcutIconApi pinned_settings_shortcut_icon_api = {
     ApplicationQuitUi,
     ApplicationQuitDraft,
     ConfirmApplicationQuit,
-    SetBrowserShortcutLabels};
+    SetBrowserShortcutLabels,
+    [](HWND owner, void* context, IntegrationQuery query) {
+      try {
+        const auto target = FindPinnedRegularOwner(owner, context);
+        return target && target->BindIntegrations(owner, context, query);
+      } catch (...) {
+        return false;
+      }
+    }};
 
 const ContentBlockingSettingsApi content_blocking_settings_api = {
     1, sizeof(ContentBlockingSettingsApi),

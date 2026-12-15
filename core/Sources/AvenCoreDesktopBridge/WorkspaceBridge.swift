@@ -108,6 +108,7 @@ final class DesktopWorkspace {
     }
 
     let file: WorkspaceFile
+    let integrations = DesktopIntegrations()
     private let session: BrowserSession<UUID>
     private weak var privateWindow: DesktopPrivateWindow?
     var visiting = false
@@ -1220,6 +1221,7 @@ final class DesktopWorkspace {
     }
 
     func protectedAccessChanged() {
+        integrations.reads.prune(self)
         revision &+= 1
         commandContextRevision &+= 1
         for id in childRevisions.keys {

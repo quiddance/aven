@@ -213,7 +213,8 @@ inline StackPanel SettingsPlaceholders(
                L"Restart to Update"});
       break;
     case Section::kPrivacy:
-      group(L"Space VPN", missing,
+      if (!c.integrations)
+        group(L"Space VPN", missing,
             L"VPN connections and per-Space routing are not available in this "
             L"Windows client. This placeholder does not protect traffic.",
             {L"Add, edit and remove VPN connections",
@@ -326,6 +327,8 @@ inline StackPanel SettingsPlaceholders(
                L"Apply or cancel changes"});
       break;
     case Section::kLiveFolders:
+      if (c.integrations)
+        break;
       group(
           L"Profile updates", missing,
           L"Live Folder connections and updates are not implemented in this "
@@ -341,6 +344,8 @@ inline StackPanel SettingsPlaceholders(
              L"Pause updates, restore dismissed items and disconnect"});
       break;
     case Section::kEssentials:
+      if (c.integrations)
+        break;
       group(L"Previews", missing,
             L"Dynamic Essential previews are not implemented in this Windows "
             L"client. Preferences will be scoped to a profile.",

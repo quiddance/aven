@@ -5,6 +5,16 @@ includes the routing backend and controls. The local browser fixture verifies
 scoped direct/blocked behavior and connection retirement; this is not a
 completed corporate VPN, protocol-interoperability or traffic-leak qualification.
 
+## Shared implementation and Windows status, 15 December 2026
+
+AvenCore owns connection types, HTTPS validation, transport revisions, helper configuration, credential scope, file validation, routing policy and generation transitions. Both clients use that library. The macOS coordinator now delegates save and removal to the same configuration methods used by Windows Settings. The Mac file adapter retains its observable error state. Keychain and authentication UI stay native.
+
+The Go broker accepts an adapter-supplied stream per request. Aven checks the bounded request, generation, operation and concurrent flow limit. The Unix adapter still receives descriptors on the inherited control channel. The common packet pump takes a packet channel. Unix preserves packet boundaries and truncation handling with its domain socket. The Windows direct UDP adapter refuses unsupported nonzero traffic-class values. Cross-compiling these packages does not produce an OpenConnect client.
+
+Windows **Privacy → Space VPN** lists saved connections and one Configure action per accessible Space. Add and Edit validate the draft through AvenCore without touching the file. Advanced contains keep-alive and TLS-only preferences. Done in Configure stores a connection and disconnected traffic choice for that Space. Windows saves only non-secret metadata and inactive choices in `space-vpn.json` beside the workspace. It cannot connect, block traffic on disconnect or protect a Space. Normal network access continues. Server authentication, helper transport and per-owner network-service routing still require Windows implementations. The macOS provider uses Security and CoreFoundation, inherited sockets and descriptor passing. The Chromium network-service changes are Mac-specific. No system proxy or machine-wide route is installed. Keep this item open until the Windows provider and browser both acknowledge the route and scoped traffic tests pass.
+
+Verification uses IntegrationSettingsTests, VPNConfigurationTests, VPNCredentialsTests and Go broker and transport checks. Corporate authentication and Windows tunnel behavior are unverified.
+
 ## Mac development integration
 
 The helper, native TCP/UDP/resolver adapters, trusted browser broker, Mac
@@ -437,3 +447,7 @@ OpenConnect 9.21 public `oc_ip_info.gateway_addr`/DNS fields and licensed gVisor
 `tcpip.Endpoint` ICMP APIs, reviewed 8 December. The public timeout sources and
 UI behavior are linked in [UI behavior](UI_BEHAVIOR.md#optional-vpn-keep-alive--8-december-2026).
 No new dependency, proprietary research, or network permission was introduced.
+
+### Shared library verification on 15 December 2026
+
+The Mac helper built and rejected startup without its inherited control channel. The Go suite with the vpnfixtures tag and race detection passed including the authenticated OpenConnect loopback server. Go vet passed. The shared transport and broker libraries cross-compiled with CGO disabled for windows/arm64 and windows/amd64. The Windows ARM64 browser fixture saved and edited a connection, rejected an HTTP gateway, saved an inactive Space choice, reopened the application, read the saved name and removed the connection. No Windows tunnel was started or inferred from those results.

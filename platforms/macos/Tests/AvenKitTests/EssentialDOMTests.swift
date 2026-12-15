@@ -239,7 +239,7 @@ final class EssentialDOMTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let text = try String(
             contentsOf: root.appendingPathComponent(
-                "platforms/macos/chromium/embedder/aven_essential_preview_script.inc"), encoding: .utf8)
+                "platforms/desktop/chromium/aven_essential_preview_script.inc"), encoding: .utf8)
         return try XCTUnwrap(
             text.components(separatedBy: "R\"aven_essential(\n").last?.components(separatedBy: ")aven_essential\"")
                 .first)

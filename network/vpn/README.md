@@ -140,3 +140,14 @@ and the user's own Via routing wrapper. Aven's prefix selection and socket
 lifetime code are independently authored; no script implementation was copied.
 Tests cover prefix validation/precedence, full-tunnel refusal, mixed IPv4/IPv6 UDP,
 direct TCP cancellation, and a real OpenConnect server changing routes on recovery.
+
+## Shared transport and platform boundary
+
+The Swift clients share AvenCore connection configuration, credential scope and routing policy. In this module, broker.ServeFlows owns validation and flow lifetime. The Unix adapter accepts data descriptors and passes streams to it. Stack.PumpPackets owns the common packet lifecycle. The Unix packet adapter supplies complete datagrams and truncation flags. The Apple helper still uses those entry points through Serve and Pump.
+
+For the Windows ARM64 and x64 portability check, build the two libraries on the host.
+
+    GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build ./broker ./transport
+    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./broker ./transport
+
+These targets check shared library compilation only. The current OpenConnect provider, helper entry point and browser network-service integration still require Mac APIs. Windows needs its own authenticated channel, provider and scoped network-service adapters before it can advertise a connected Space. Nonzero UDP traffic-class requests on the Windows direct path are rejected until the socket adapter supports them. See [Space VPN](../../docs/SPACE_VPN.md).
