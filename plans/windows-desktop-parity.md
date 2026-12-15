@@ -1,6 +1,56 @@
 # Windows desktop parity delivery plan
 
-## Current Windows execution queue — 7 December 2026
+## Next Windows work
+
+**Mac and Windows review · 15 December 2026.** Start here for Windows tasks. Use the [Settings map](windows-settings-parity.md#current-position) for individual controls and the [desktop audit](../docs/DESKTOP_PARITY_AUDIT.md#feature-and-workflow-matrix) for stable feature IDs. The [release plan](desktop-parity-release-dec22.md#delivery-board) tracks broader gates. This queue proposes the next checks. It neither schedules a release nor treats a successful build as acceptance.
+
+**Where to resume.** The Settings window is confirmed. Test the two installed service features against real usage before expanding them. For the next independent implementation, start with **F20 and F21**. The main sidebar still offers fewer tab actions than Spaces Manager. A failing ownership or data-preservation check takes precedence.
+
+| Order | Status and work | Smallest useful test and exit |
+| --- | --- | --- |
+| 1 | **Ready for Nick** · Live Folders, desktop F30 | Connect one feed and one signed-in service. Attach the same source to two Spaces on one profile. Refresh, pause and disconnect, then switch to an unrelated profile. Preserve saved pins on errors. Record provider-specific failures against Settings F01–F03. |
+| 2 | **Ready for Nick** · Dynamic Essentials, F31 | Customize the view, limit and account. Disable a service in one Space, change the attached profile and sign out. Confirm the other Space is unchanged and no previous account’s items appear. Verify music only observes an existing player. Settings E01–E03. |
+| 3 | **Implementation gap** · tab and pin menus, F20–F21, U01 | Compare one ordinary tab, an away-from-home pin, a folder pin and an Essential in both surfaces. Start with **Copy Link** for an unselected sidebar row. Use the same URL and availability rules as Manager without activating that row. Then review mute, edit saved address, replace, custom icon and share one at a time. |
+| 4 | **Correctness checks** · F01–F03, F28–F29, F48, U09/U11 | Reproduce the recorded cross-window transfer failure with one regular tab, a draft and history. Check success, Escape and a refused destination. Then veto close on one dirty split tile. A rejected action keeps every original page and selection. Keep expanded tear-off and bulk close separate. |
+| 5 | **Verification** · F39, F54–F56, F65–F76 | Recheck offered trust actions by window and focused pane. Confirm a completed download opens from the footer without opening Library. Try a missing file and confirm safe recovery. Check that Media returns focus to the page and private clipboard items stay excluded. |
+| 6 | **Separate implementation** · F64, Q05 | Space VPN configuration is local and inactive. Resolve helper transport, login, browser routing and acknowledgement before enabling it. Test two Spaces sharing a profile, explicit direct vs blocked behavior, loss of the helper and no implicit reconnect. Keep traffic controls unavailable until proven. |
+| 7 | **Named follow-ups** · F05–F08, F22–F27, F34–F43, F60–F62, F88–F90 | Work through the remaining organization, page tools, playback and lifecycle gaps below. Keep the [release deferrals](desktop-parity-release-dec22.md#deliberately-later) explicit. Import and backup restore resume only with onboarding. |
+
+### Status by workflow
+
+| Desktop audit IDs | Already present | What is still open |
+| --- | --- | --- |
+| F01–F09 · windows and sidebar | Regular child windows, restore, quit warning and tab-opener return. [SidebarSpaces.h](../platforms/windows/WinUI/SidebarSpaces.h) has a selected-tab reveal control. | Verify combined restore and unload veto across windows. [SpacePicker.h](../platforms/windows/WinUI/SpacePicker.h) scrolls horizontally. Check edge cues and automatic Space reveal separately from tab reveal. Mac [interactive swipe](../platforms/macos/Sources/AvenUI/SidebarSwipe.swift) and full backdrop transitions remain gaps. |
+| F10–F18, F93 · Spaces and profiles | [Spaces Manager](../platforms/windows/WinUI/SpacesManager.h), profile editing and password-backed protected Spaces. Ordinary archival still calls `ArchiveInactiveProfileTabs`. | Check all entry points, conversion/removal and relock with retained pages. Real Windows Hello remains unqualified. The archive setting was removed from Profiles. A Space-specific editor and data scope remain unresolved. |
+| F19–F29 · tabs, pins and folders | Pin return, placement, rename, duplicate, folder preview and [ordinary-tab window drag](../platforms/windows/chromium/tab_window_drag_bridge.h) exist. | Compare [Mac selection](../platforms/macos/Sources/AvenUI/TabSelection.swift) and [tab layout](../platforms/macos/Sources/AvenUI/TabSidebar.swift) against `UpdatePinnedTabMenu` and `AddPinnedPlacementItems`. Check collapsed folders with open pins, group targets, dwell and cancellation. Multi-selection and atomic selection actions remain separate gaps. |
+| F32–F43 · commands and page tools | Shared shortcut editor, regular/private Find and Copy URL, private Site Actions, certificate inspection on eligible regular pages, DevTools and session debugging. | [Windows command admission](../core/Sources/AvenCoreDesktopBridge/DesktopShortcuts.swift) still excludes Open File, Share Page, Copy Markdown, Copy Quote, Paste as Tab, Mute, Replace Pin, Reset Space Pins, Clear Archive, Reader and Developer Mode. Audit menu availability independently. Reader/translation, the developer toolbar and capture workflows need Windows equivalents. |
+| F44–F54 · splits and previews | Regular divider and grip follow-up confirmed. [Resize controls](../platforms/windows/WinUI/SplitResizeControls.h), [private split surface](../platforms/windows/WinUI/PrivateSplitSurface.h), Quick View ownership, Glance and external routing exist. | Verify private/detached layouts and restricted group close. Retest two independent Quick Views without reload or replayed entry. Hover confirmation retains a held-modifier caveat. Check external activation latency and destination focus after promotion. |
+| F55–F64 · browser services | Regular permission and password prompts, ad/tracker blocking, per-host exceptions and web transparency. | Check split/private/auxiliary admission, real devices and multi-login flows. Mac [extension actions](../platforms/macos/Sources/AvenUI/ExtensionActions.swift), [live playback controls](../platforms/macos/Sources/AvenUI/TabMediaControls.swift) and automatic meeting PiP are separate from Windows local Media and Chromium video PiP. No protected-playback claim. |
+| F65–F77 · Library | Regular completed-file activation was confirmed. [Downloads](../platforms/windows/WinUI/DownloadViews.h) includes the later hover-open fix. [Media](../platforms/windows/WinUI/MediaPanel.h) and archive paths exist. | The 11 December hover-open record still awaits confirmation. Verify private and secondary owners, file replacement, physical drag targets, re-lock purging and archive actions. Respect deliberate folder and OCR differences. |
+| F78–F92 · setup and lifecycle | Settings, bookmark import, portable export, recovery-folder reveal and update controls have bounded acceptance. | No Windows setup tour or complete backup restore. Check About, notices, release notes, update badge and signed replacement/rollback. The optional Mac identity group has no Windows host. ARM64 VM checks do not establish x64 or OS-floor support. |
+
+### Settings crosswalk
+
+Settings IDs belong to their own map. **Settings F01** means Live Folders, while **desktop F01** means regular windows. The old Windows R00 Split label is unrelated to release R00, the artifact gate.
+
+| Settings rows | Desktop IDs | Decision |
+| --- | --- | --- |
+| S00, G01–G08 | F02–F04, F58–F59, F78–F79, F89–F91 | Preserve the new header, startup and General behavior. Update distribution still needs release testing. |
+| G09 | F78 | Optional Your Aven identity and recovery. Keep distinct from profiles and sign-in to websites. |
+| P01, P02–P03 | F64, F57 | VPN configuration only. Blocking and exceptions are confirmed separately. |
+| R01–R09, A01–A04 | F14, F18, F56, F80–F81 | Preserve browsing profiles and autofill. Keep R05, R06 and R09 out of Settings. |
+| L01a–L06 | F49–F54, F82, F91 | Glance, previews, routing and website profiles. Keep the two VM input caveats. |
+| F01–F03, E01–E03 | F30–F31, Q10 | Installed local candidates. Record hands-on results separately. |
+| K01, I01 | F34, F83 | Confirmed shortcut editor and app icon. Missing command implementations remain open. |
+| D01–D07 including D04a–d | F41, F84–F87 | Haptics omitted. Debugging, profile settings, bookmark import, export and recovery-folder reveal are distinct from onboarding and restore. |
+
+### Evidence boundary
+
+The review compared Aven’s Mac sources at `31e50bc9` with Windows `eae28571`, its pending integration changes and selected pinned host build inputs. The Windows ARM64 delivery record identifies UI `8FF8DC5B`, native `3FCB06E5` and Core `68A9C8F2`. The header commit excluded service implementations. The subsequent integration includes them at Nick’s request, with hands-on verification still pending. Local reports under `.local/windows-{integrations,vpn-ui,vpn-scroll,settings-shell,settings-caption}/` describe different builds. Preserve those boundaries when repeating a test. See [Settings evidence](windows-settings-parity.md#evidence-and-status) and [worktree rules](../docs/PLATFORM_DEVELOPMENT.md).
+
+## Historical queue and evidence through 7 December 2026
+
+The entries below preserve dated reproduction reports, acceptance and original build constraints. Use the queue above for current priorities. Old instructions to start, defer or retest a task apply to their recorded build only. Receipt paths below are relative to the original build host checkout. Those local files are outside the tracked repository.
 
 Nick renewed sequential Windows parity delivery on 5 December: recheck the
 existing implementations, work in priority order, rebuild and relaunch Windows
@@ -51,14 +101,14 @@ establish complete Windows parity or Nick's acceptance.
 | F44, F46, A14 | Native release handoff and queued UI capture-loss cancellation preserve the committed layout; hover recovers without a click. Fixed preview canvas removes repeated native-surface resizing during morphs. | **Regular-window fix accepted by Nick on 6 December** on Native `3D7070FA…` / WinUI `1C452BC5…`. This is not acceptance of all split owners, architectures or animation rows. |
 | F28, F29 | Current [tab-window drag bridge](../platforms/windows/chromium/tab_window_drag_bridge.h) and native `PreviewTabWindowDrag`/`CommitTabWindowDrag` routes exist. | **Implemented candidate, unresolved behavior.** The recorded cross-window transfer failure remains open; the old “no implementation found” statement is stale. General tear-off remains behind the current correctness queue under the ranked plan. |
 | F49, A11, A12 | [QuickView](../platforms/windows/WinUI/QuickView.h) has entry/exit motion, promotion and lifetime handling. [Current behavior](../docs/UI_BEHAVIOR.md#quick-view) records focused regular-window qualification and installation. | Reuse it. Private/auxiliary, interruption, accessibility, DPI and broader current-build acceptance are still separate; the historical unchecked motion batch is not a new implementation request. |
-| F03 | [BeginScopedApplicationQuit](../platforms/windows/chromium/application_quit_native.h) is now delivered through regular app menus, including secondary windows, and title-bar X on the last regular window, using optional UI98. The prompt stays above live Chromium content without hiding it, and the 6 December shadow follow-up removes the hard clipped edge; extra-window close retains its normal path. Nick confirmed this bounded delivery on 6 December: “yup, confirmed. go to the next gap”. Private windows, ordinary Glances and regular Quick Views participate. Actual consent/veto/normal exit and final cold restore checks pass; the corrected Native/WinUI pair is freshly installed with the unchanged qualified Core. | **Completed for the delivered menu/last-window warning and live-page prompt scope — Nick confirmed 6 December.** Configurable Quit shortcuts, updater restart, private/Glance Close Current Tab alternatives and absent private/auxiliary previews remain separate gaps. [Runtime and installation evidence](../.local/windows-app-quit-delivery/STATUS.md). |
-| F39 | Existing Windows connection classification was already present. Added **View Certificate** through Page Actions for eligible HTTPS documents in primary and secondary regular windows, using the Windows inspector without edit/install controls. Fixed the secondary owner’s Page Actions update/close route. Final ARM64 tests verified two distinct certificates, source-only modality, HTTP exclusion, live document/draft retention, zoom/Escape and normal Quit; installed Native `06F53AF5…` / WinUI `E1D72A33…` with unchanged Core `F5B7705A…`, fresh PID 3104. | **Completed for the delivered regular-window certificate scope — Nick confirmed “works” on 7 December.** Private/split owners, dangerous/internal/unavailable security states and broader trust/architecture qualification remain open. [Implementation, provenance and fresh-build evidence](../.local/windows-page-security/STATUS.md). |
-| F55 | The pinned regular client had no complete Aven permission presentation or attached request manager. Added originating-page registration, a Chromium prompt adapter and the existing Page Actions popup’s permission state in primary and secondary regular windows. Final ARM64 tests verify notification Allow/Don’t Allow, separate origins, persisted decisions, background hiding without a decision, quiet indicator/manual open/Escape and retained document/draft. Installed Native `C01D7821…` / WinUI `CB96C914…`, unchanged Core `F5B7705A…`, fresh PID 12672. | **Completed for the delivered regular-window prompt scope — Nick confirmed 7 December.** This delivery covers regular single-page request-manager prompts; private/split/auxiliary owners and camera/microphone integration remain open. Temporary grants, geolocation options and stale-document rejection have host tests, not full device/runtime qualification. [Implementation, provenance and fresh-build evidence](../.local/windows-site-permissions/STATUS.md). |
-| F56 | Existing Autofill settings/manager routes were present, but regular desktop pages lacked Chromium Autofill/password-client attachment and an Aven save/update path. Added secure top-level HTTPS/profile-store admission and the existing Page Actions popup’s credential state. Final ARM64 fixtures verify restart fill, explicit update and restarted updated fill, Cancel, inactive owner hide/reopen, distinct-origin secondary save/fill and preserved page/draft. Freshly installed Native `E3655E65…` / WinUI `299B01A7…`, unchanged Core `F5B7705A…`, PID 4464. | **Completed for the delivered regular save/update/fill scope — Nick confirmed 7 December.** Existing settings/manager routes are unchanged; real-site/multiple-login/OS-auth and private/split/auxiliary qualification remain open. [Implementation, provenance and fresh-build evidence](../.local/windows-password-prompts/STATUS.md). |
-| F68 | Guarded Open/reveal/preview existed; double-click activation was added. Nick then reported completed rows disappearing in the full drawer. Reproduced with the VM’s Mac-shared Downloads path and corrected UNC capture/verification plus Repository path admission. Final ARM64 checks verify running-to-completed retention, recovery of a previously hidden original, preview/default-app Open after restart, replacement refusal and normal fixture exit. Fresh Native `48D1EF40…` / Repository `2AF96791…`, unchanged UI `1A225C4E…` / Core `F5B7705A…`, PID 12328 and loaded hashes verified. | **Completed for delivered regular Downloads completion and activation — Nick confirmed 7 December, including double-click.** Other network providers, private/secondary owners, permission errors, host-side race stress and broader architectures remain unqualified. [Implementation, provenance and fresh-build evidence](../.local/windows-download-completion/STATUS.md). |
+| F03 | [BeginScopedApplicationQuit](../platforms/windows/chromium/application_quit_native.h) is now delivered through regular app menus, including secondary windows, and title-bar X on the last regular window, using optional UI98. The prompt stays above live Chromium content without hiding it, and the 6 December shadow follow-up removes the hard clipped edge; extra-window close retains its normal path. Nick confirmed this bounded delivery on 6 December: “yup, confirmed. go to the next gap”. Private windows, ordinary Glances and regular Quick Views participate. Actual consent/veto/normal exit and final cold restore checks pass; the corrected Native/WinUI pair is freshly installed with the unchanged qualified Core. | **Completed for the delivered menu/last-window warning and live-page prompt scope — Nick confirmed 6 December.** Configurable Quit shortcuts, updater restart, private/Glance Close Current Tab alternatives and absent private/auxiliary previews remain separate gaps. Runtime and installation evidence (`.local/windows-app-quit-delivery/STATUS.md`). |
+| F39 | Existing Windows connection classification was already present. Added **View Certificate** through Page Actions for eligible HTTPS documents in primary and secondary regular windows, using the Windows inspector without edit/install controls. Fixed the secondary owner’s Page Actions update/close route. Final ARM64 tests verified two distinct certificates, source-only modality, HTTP exclusion, live document/draft retention, zoom/Escape and normal Quit; installed Native `06F53AF5…` / WinUI `E1D72A33…` with unchanged Core `F5B7705A…`, fresh PID 3104. | **Completed for the delivered regular-window certificate scope — Nick confirmed “works” on 7 December.** Private/split owners, dangerous/internal/unavailable security states and broader trust/architecture qualification remain open. Implementation, provenance and fresh-build evidence (`.local/windows-page-security/STATUS.md`). |
+| F55 | The pinned regular client had no complete Aven permission presentation or attached request manager. Added originating-page registration, a Chromium prompt adapter and the existing Page Actions popup’s permission state in primary and secondary regular windows. Final ARM64 tests verify notification Allow/Don’t Allow, separate origins, persisted decisions, background hiding without a decision, quiet indicator/manual open/Escape and retained document/draft. Installed Native `C01D7821…` / WinUI `CB96C914…`, unchanged Core `F5B7705A…`, fresh PID 12672. | **Completed for the delivered regular-window prompt scope — Nick confirmed 7 December.** This delivery covers regular single-page request-manager prompts; private/split/auxiliary owners and camera/microphone integration remain open. Temporary grants, geolocation options and stale-document rejection have host tests, not full device/runtime qualification. Implementation, provenance and fresh-build evidence (`.local/windows-site-permissions/STATUS.md`). |
+| F56 | Existing Autofill settings/manager routes were present, but regular desktop pages lacked Chromium Autofill/password-client attachment and an Aven save/update path. Added secure top-level HTTPS/profile-store admission and the existing Page Actions popup’s credential state. Final ARM64 fixtures verify restart fill, explicit update and restarted updated fill, Cancel, inactive owner hide/reopen, distinct-origin secondary save/fill and preserved page/draft. Freshly installed Native `E3655E65…` / WinUI `299B01A7…`, unchanged Core `F5B7705A…`, PID 4464. | **Completed for the delivered regular save/update/fill scope — Nick confirmed 7 December.** Existing settings/manager routes are unchanged; real-site/multiple-login/OS-auth and private/split/auxiliary qualification remain open. Implementation, provenance and fresh-build evidence (`.local/windows-password-prompts/STATUS.md`). |
+| F68 | Guarded Open/reveal/preview existed; double-click activation was added. Nick then reported completed rows disappearing in the full drawer. Reproduced with the VM’s Mac-shared Downloads path and corrected UNC capture/verification plus Repository path admission. Final ARM64 checks verify running-to-completed retention, recovery of a previously hidden original, preview/default-app Open after restart, replacement refusal and normal fixture exit. Fresh Native `48D1EF40…` / Repository `2AF96791…`, unchanged UI `1A225C4E…` / Core `F5B7705A…`, PID 12328 and loaded hashes verified. | **Completed for delivered regular Downloads completion and activation — Nick confirmed 7 December, including double-click.** Other network providers, private/secondary owners, permission errors, host-side race stress and broader architectures remain unqualified. Implementation, provenance and fresh-build evidence (`.local/windows-download-completion/STATUS.md`). |
 
-The [5 December paired installation](../.local/windows-e2e/windows-tab-window-drag/split-release-handoff-resize-frame-pair-install.json)
-and its [retirement proof](../.local/windows-e2e/windows-tab-window-drag/split-release-handoff-resize-frame-pair-install-retirement.json)
+The 5 December paired installation (`.local/windows-e2e/windows-tab-window-drag/split-release-handoff-resize-frame-pair-install.json`)
+and its retirement proof (`.local/windows-e2e/windows-tab-window-drag/split-release-handoff-resize-frame-pair-install-retirement.json`)
 supersede the older R00 handoffs below. A fresh read-only VM check matched PID
 8208, birth ticks `639320803741406501`, a nonzero primary window and the installed
 Native/UI/Core hashes above; the process was responding. The release-handoff,
@@ -67,13 +117,13 @@ regressions, not physical Windows interaction or performance tests.
 
 Fresh-build verification, 6 December: Nick suspected an old runtime. The running
 process and desktop shortcut both targeted `C:\Users\nick\Aven Dev\chrome.exe`
-with the latest 5 December pair. The [fresh host rebuild](../.local/windows-fresh-build/receipt.json)
+with the latest 5 December pair. The fresh host rebuild (`.local/windows-fresh-build/receipt.json`)
 recompiled the Native window object, relinked Chromium, and recompiled/relinked
 WinUI in the fixed output slots. All phases exited zero; the 137 Native and 1,831
 WinUI/provider inputs and pinned tools remained unchanged and compilers retired.
 Native/launcher output is byte-identical; WinUI differs only in its two PE
-timestamp fields ([comparison](../.local/windows-fresh-build/pe-difference.json)).
-The [installation continuation](../.local/windows-e2e/windows-fresh-build/finish-install.json)
+timestamp fields (comparison (`.local/windows-fresh-build/pe-difference.json`)).
+The installation continuation (`.local/windows-e2e/windows-fresh-build/finish-install.json`)
 verified fresh PID 13196, birth ticks `639321093567378313`, a visible responding
 window and loaded Native `B80FC3AD…` / WinUI `D361814D…` / Core `B717731C…`.
 Profile data was not inspected or modified by the installer. The initial receipt
@@ -87,16 +137,16 @@ WinUI capture loss arriving before the matching grip release, which canceled the
 native drop. The queued, serial-checked capture-loss handler now lets release
 finish and still cancels genuine loss. Native hover retries publication when its
 pane-control cache is missing. Eight targeted host tests passed. The final
-[host build](../.local/windows-split-focus/final-build.json) removed temporary
+host build (`.local/windows-split-focus/final-build.json`) removed temporary
 tracing, preserved the pinned SDK/provider inputs, and retired its compilers.
-The final Windows fixture saved a [three-column → wide-bottom drop](../.local/windows-e2e/windows-split-focus/drop-final.json),
-retained the prior layout across [restart](../.local/windows-e2e/windows-split-focus/final-persistence.json),
-and showed [hover controls after restore before clicking a pane](../.local/windows-e2e/windows-split-focus/hover-final.json).
+The final Windows fixture saved a three-column → wide-bottom drop (`.local/windows-e2e/windows-split-focus/drop-final.json`),
+retained the prior layout across restart (`.local/windows-e2e/windows-split-focus/final-persistence.json`),
+and showed hover controls after restore before clicking a pane (`.local/windows-e2e/windows-split-focus/hover-final.json`).
 The exact reported hover failure was not reproduced live; its missing-cache path
-is covered by the actual-source regression. The earlier [two-pane swap](../.local/windows-e2e/windows-split-focus/drop-release.json)
+is covered by the actual-source regression. The earlier two-pane swap (`.local/windows-e2e/windows-split-focus/drop-release.json`)
 passed with the same release fix in the diagnostic candidate.
 
-The [final installation](../.local/windows-e2e/windows-split-focus/install-final.json)
+The final installation (`.local/windows-e2e/windows-split-focus/install-final.json`)
 compared all 1,249 unchanged package files, closed the old browser normally (exit
 0), and verified fresh PID **11960**, birth ticks `639321124344700450`, and loaded
 Native `B66E9500…` / WinUI `97003736…` / Core `B717731C…` from the installed app.
@@ -129,7 +179,7 @@ and return after drop/cancel. Escape now cancels while page focus is retained.
 Native avoids repeatedly showing an already-visible preview widget; WinUI avoids
 resetting unchanged slider limits. Physical cancellation/drop/handle checks and
 continuous resizing pass on Native `52F3A33D…` / WinUI `1C452BC5…`.
-The fresh paired build is installed and running; the [install receipt](../.local/windows-e2e/windows-split-motion/install-final.json) verifies loaded DLL hashes, normal restart and 1,249 unchanged package files.
+The fresh paired build is installed and running; the install receipt (`.local/windows-e2e/windows-split-motion/install-final.json`) verifies loaded DLL hashes, normal restart and 1,249 unchanged package files.
 Measured callback cost is lower, but frame intervals remain uneven; **smoothness
 is still open, and these new fixes await Nick's confirmation**. The clock experiment
 that worsened timings was removed. [Behavior and evidence](../docs/UI_BEHAVIOR.md#windows-split-drag-visibility-and-motion-follow-up--6-december-2026).
@@ -142,11 +192,11 @@ The new candidate keeps a fixed transparent native preview canvas while resizing
 the live page inside it. Matched VM traces show median submit-to-presentation
 52.85 → 18.73 ms, with 39 → 0 compositor display-size changes; physical and
 visual checks pass. **Await Nick's confirmation before closing this gap.**
-[Platform comparison and evidence](../docs/UI_BEHAVIOR.md#windows-split-aspect-ratio-morphing--6-december-2026). Fresh Native `3D7070FA…` is installed and its loaded hash verified; [installation](../.local/windows-e2e/windows-split-motion/install-canvas-final.json).
+[Platform comparison and evidence](../docs/UI_BEHAVIOR.md#windows-split-aspect-ratio-morphing--6-december-2026). Fresh Native `3D7070FA…` is installed and its loaded hash verified; installation (`.local/windows-e2e/windows-split-motion/install-canvas-final.json`).
 
 ### R01 producer reconciliation — 6 December 2026
 
-The [source audit](../.local/windows-split-focus/r01-reconciliation.json) matched
+The source audit (`.local/windows-split-focus/r01-reconciliation.json`) matched
 the mapped Native window and WinUI entry source hashes against the successful
 final-build receipt. The delivered Native path still uses `RequestWindowClose`,
 which preserves private owners, finishes the Space editor and delegates normal
@@ -178,7 +228,7 @@ These checks do not qualify Native/WinUI consent, page retirement or browser qui
 The new Core has **not been installed**. The next work remains integrating the
 existing coordinator with the delivered window/UI owners, followed by a fresh
 paired build and real Windows quit/restore tests. Evidence and provenance:
-[Core delivery notes](../.local/windows-app-quit-delivery/STATUS.md).
+Core delivery notes (`.local/windows-app-quit-delivery/STATUS.md`).
 
 ### Earlier R00 handoffs
 
@@ -190,7 +240,7 @@ with normal shutdown and a reversible same-volume directory swap; preserve the
 separate persistent profile and exact previous app. No mixed-cohort runtime is
 an accepted baseline.
 
-Current handoff, 4 December: [installation and relaunch](../.local/windows-e2e/windows-tab-window-drag/first-parity-whole-cohort-install-r3.json)
+Current handoff, 4 December: installation and relaunch (`.local/windows-e2e/windows-tab-window-drag/first-parity-whole-cohort-install-r3.json`)
 left installed Aven PID 9560 running with Native `AA95ED37…`, WinUI `31282951…`
 and Core `B717731C…`. The previous app closed normally; the complete candidate
 and previous-package file, directory and access checks passed. The previous app
@@ -206,7 +256,7 @@ sample geometry during movement, rather than relying only on settled endpoints.
 
 Manual handoff, 4 December: Nick chose to test the rebuilt candidate after the
 automated runs stopped during setup without reaching those three interactions.
-The [manual-preview installation](../.local/windows-e2e/windows-tab-window-drag/split-interaction-manual-preview-install.json)
+The manual-preview installation (`.local/windows-e2e/windows-tab-window-drag/split-interaction-manual-preview-install.json`)
 left PID 13248 running with Native `8B30AA0F…`, WinUI `BAC2C6C2…` and unchanged
 Core `B717731C…`. Normal shutdown, loaded modules, the two-file replacement and
 the 1,249 unchanged files passed their checks; the prior pair and known rollback
@@ -219,7 +269,7 @@ preview current across repeated moves, and flushes pending native page layout
 before publishing the resize indicator. Host Core sizing regressions and focused
 ASan/UBSan drag/resize peers pass; installed interaction acceptance remains open.
 
-Latest R00 handoff: the [Native-only follow-up](../.local/windows-e2e/windows-tab-window-drag/split-pointer-native-preview-install.json) is installed and running as PID 12372, Native `EB198A29…`, with the existing WinUI and Core. It adds the live-page drag preview and native page-layout flush before divider publication. The other 1,250 portable files and the separate working rollback are preserved; the preceding Native is retained for reversal. Host regressions, Native compilation and static/load compatibility checks pass. Nick reports that both swapping panes and changing three columns to a bottom-wide arrangement revert on release. The release/commit failure is the current R00 priority; proportion retention and resize smoothness remain unaccepted. R01 remains held.
+Latest R00 handoff: the Native-only follow-up (`.local/windows-e2e/windows-tab-window-drag/split-pointer-native-preview-install.json`) is installed and running as PID 12372, Native `EB198A29…`, with the existing WinUI and Core. It adds the live-page drag preview and native page-layout flush before divider publication. The other 1,250 portable files and the separate working rollback are preserved; the preceding Native is retained for reversal. Host regressions, Native compilation and static/load compatibility checks pass. Nick reports that both swapping panes and changing three columns to a bottom-wide arrangement revert on release. The release/commit failure is the current R00 priority; proportion retention and resize smoothness remain unaccepted. R01 remains held.
 
 Prepared **30 November 2026** from the user's requested order and Aven's own source.
 This is a source-derived implementation/provenance record, not a new live-observation report.
@@ -228,7 +278,7 @@ Browser-data import and onboarding are excluded. Aven backup export/restore, inc
 are included. No macOS or Linux source changes, private-Space crypto changes, or Hello/API2 promotion are authorized
 by this plan. Shared Core additions must preserve existing persistence and other-client contracts.
 
-## Scope, baseline and status vocabulary
+## Original scope, baseline and status vocabulary
 
 - **E — existing:** an applicable implementation is present; its exact coverage is stated separately.
 - **S — source-only:** prepared code, model or optional capability exists without matching Windows delivery proof.
@@ -244,8 +294,8 @@ by this plan. Shared Core additions must preserve existing persistence and other
 The qualified installed starting tuple is Windows ARM64 **WinUI A4986FCD… / Native E9040C0B… / Core 4BB7C13D… /
 SDK BEBBAD21… / shared font E9B78086…**, with the existing API1 boundary. Installed process 15368 was left running
 by the preceding footer-menu delivery; process identity must be checked again before any operation.
-The source-cohort authority is [F7083A21…](../.local/windows-e2e/windows-footer-space-menu/source-plan-editor-close.json)
-and the [79B7D0E1… installation receipt](../.local/windows-e2e/windows-footer-space-menu/actual-footer-ui-install.json).
+The source-cohort authority is F7083A21… (`.local/windows-e2e/windows-footer-space-menu/source-plan-editor-close.json`)
+and the 79B7D0E1… installation receipt (`.local/windows-e2e/windows-footer-space-menu/actual-footer-ui-install.json`).
 The earlier complete rollback and independent F1B7785F… UI rollback remain distinct assets.
 Current canonical files can contain unpromoted Hello/API2 drafts, and a later producer tuple is not this baseline.
 Resolve the exact E904 native source/overlay closure before a native rebuild; do not reconstruct it by guessing.
@@ -257,9 +307,11 @@ Record source/input hashes, compile/ABI/runtime receipts and deliberate retireme
 per-feature runtime, SDK or source mirrors. Never replace live files, weaken ACL/independence checks, or touch profiles
 to simplify installation. Refresh only the cohort components changed and qualified by the batch.
 
-## Ordered, assignable batches
+## Original batch specifications
 
-### 1. Quick View motion and presentation lifetime — first, currently being prepared
+These original test cases retain their historical checkbox states. Use the [current workflow table](#status-by-workflow) and [Settings decisions](windows-settings-parity.md#feature-map) before reusing a scenario. Omit Documents and profile archive controls, and leave import and restore for onboarding.
+
+### 1. Quick View motion and presentation lifetime
 
 - [ ] Keep source ownership, regular/profile/private boundaries, layout admission, unload approval and live-page
   transfer rules. WinUI `QuickView::Open` currently shows immediately and `Close` destroys immediately; the native
@@ -331,7 +383,7 @@ distinguish the confirmed flow from additional edge cases below.
 
 - [ ] Expose all ten Settings sections with native navigation, independent scrolling, headers, errors, keyboard
   dismissal and locked-profile gates. Reuse current `SettingsWindow` and its owner/profile/lifetime patterns.
-- [ ] General and Site Transparency controls in the checklist below must change real persisted preferences and
+- [ ] General and Site Transparency controls in the [Settings map](windows-settings-parity.md#feature-map) must change real persisted preferences and
   runtime effects. Keep the working sidebar/full-URL behavior and regular-child capability differences.
 - [ ] Extend existing shared preference/intents only as needed. `DesktopBrowserPreferences` currently exports only
   `showFullURL` and `quickViewShiftClick`; decoded Core fields alone do not provide a Windows operational adapter.
@@ -392,32 +444,7 @@ distinguish the confirmed flow from additional edge cases below.
 
 ## Complete Settings control and feature checklist
 
-These are observable requirements derived from Aven source. Mark each row complete only with its working feature.
-
-| Section | Required controls/features | Windows starting status and owning dependency |
-| --- | --- | --- |
-| General | Restore browsing windows; warn before quitting; Make Default; sidebar Left/Right; full URL; supported-site transparency; nested Site Transparency; automatic application updates. | E: sidebar/full URL. M/U: remaining controls and operational policies; Core preferences plus Windows session/default-app/updater adapters. |
-| General → Site Transparency | Search supported/community/custom hosts, count/license/errors, custom/off states, current/add site; domain/enabled/CSS editor; global enable; save/cancel/validation; confirmed reset; update-now/status/error; automatic community styles. | S: shared rules/catalog/update policy. M/U: Windows fetch/cache/page-style adapter and UI. |
-| Privacy → blocking | Independent ads/trackers; add exact-host exception; independent allow-ads/allow-trackers; remove/validation/save errors; reload guidance and bundled attribution. | S: shared policy/effects and licensed filter sources. M/U: connected Windows filter/preference/UI path. |
-| Privacy → VPN | List/add/edit/remove connection; name/gateway; AnyConnect/GlobalProtect/Network Connect/Pulse-Ivanti/F5/Fortinet/Array; TLS-only; per-Space status/configure/enable/connection; connect/disconnect; disconnected block/direct; auth fields/choices/remember/continue/cancel/errors. | S: shared network policy. M/U: Windows transport, credentials, auth/session lifecycle and all UI. |
-| Profiles → identity | Profile picker/emoji, Space count; create/edit name+emoji; guarded removal retaining site data. | E: some creation/reassignment outside Settings. M/U: complete Settings management; shared workspace validation plus Windows adapter. |
-| Profiles → Search | Native engine picker, Search Settings, suggestions; custom provider name/query add, validation/duplicate guidance and confirmed removal. | E/S/U: provider and optional real native-search callbacks exist; preserve capability, managed, loading, mirror-failure and refusal/readback states. |
-| Profiles → tabs/downloads/data | Auto-Archive Never/12h/24h/7d/30d; new documents Docs/Notion/Sheets/Slides; folder picker/ask-location; profile Privacy/Cookies/Passwords/Payments/Notifications/Clear Chromium Data destinations; confirmed profile archive clear. | E/S/U: optional native Downloads. M: other Settings controls and adapters; shared profile/archive policy is reusable. |
-| Passwords & Autofill | Profile picker; save passwords, automatic sign-in, saved-password manager; address/contact fill+manager; payment fill+manager; managed/unavailable presentation. | S: shared presentation/native Chromium facilities. M/U: Windows profile-preference snapshot/set/readback and pane. |
-| Links → Glance | Open Glance; global shortcut; modifier-click; external-links default; archive Never/1/6/12/24h/7d/30d. | E: existing Glance browsing path. M/U: Settings controls and required global/external/archive adapters. |
-| Links → Quick View | Hover modifier Shift/Option/Control/Command/Off using Windows key labels; Shift-click; new-page links from pinned tabs. | E/S: shared decisions and Shift-click preference. M/U: pinned Links controls and hover runtime; motion is batch 1. |
-| Links → routing | Exact-host Website Profiles add/reassign/remove; ordered Traffic Control enabled/match/pattern/Space/reorder/remove; default Glance/current/named; save/cancel/validation. | Confirmed on Windows ARM64. See L05 and L06 in the Settings map. |
-| Live Folders | Space/profile selector; signed-in discovery; auto-refresh and 1/5/15/30m; GitHub/GitLab/Linear/Jira/Feeds status/refresh/connect/settings/new/add-to-Space; website/token/server/email/feed inputs; activity period; PR/MR/issues/assigned/authored/mentions/reviews; pause/restore dismissed/disconnect/save/cancel/errors. | S: shared models/parsers. M/U: Windows session/fetch/scheduler/secret adapter and presentation. |
-| Dynamic Essentials | Profile; hover previews, auto-refresh, badges, 1/5/15/30m; all services below. Per Essential: enable/service/filter/3–10 items/account-source address/save/cancel; signed-out/stale/failure/open/refresh/music behavior. | S: shared detection/configuration/source/filter policy. M/U: Windows readers/cache/media commands/preview UI. |
-| Shortcuts | Search actions/categories/bindings; every applicable catalog command; record/change/conflicts/disable/reset one/confirmed reset all; dynamic Space labels and compatibility bindings. | E/S: command dispatch and some shared projections. M/U: comprehensive editor/persistence bridge and rebinding. |
-| Application icon | Ivory/Cobalt/Midnight/Ember; selected state, missing-art error, persistence and immediate platform-equivalent icon update. | E: fixed Windows Aven icon. M/U: chooser/taskbar-window adapter or explicit capability difference. |
-| Advanced | Drag haptics/capability difference; session remote-debugging allow/status/timeout/endpoint/copy and connection approval; profile More Chromium Settings; private-excluding export; backup restore/scheduled cancel; recovery-folder reveal. | E/S: underlying Chromium/workspace/dialog facilities. M/U: complete Windows Settings/effect adapters. Browser import/onboarding excluded only. |
-
-Dynamic Essential services: Google Meet, Calendar, Gmail, Docs, Sheets, Slides, Drive; Outlook Mail/Calendar;
-Microsoft Teams/365; Kontur Talk; GitHub, GitLab, Linear, Jira, Notion, Figma, Spotify and YouTube Music.
-Shortcut categories: Windows & App, Tabs & Pins, Spaces & Profiles, Split View, Navigation, Page Tools,
-Sidebar & Library, Editing & Clipboard. Include every applicable `BrowserCommand` from the existing catalog,
-with genuine OS-only differences recorded rather than dropping rows silently.
+Use the [Windows Settings feature map](windows-settings-parity.md#feature-map) for the current controls, status and exceptions. The [crosswalk](#settings-crosswalk) maps it to the desktop ledger. This replaces the duplicate November control list, whose entries predated the Documents decision, Space-scoped Essential preferences, the Windows integration batch and the onboarding deferral.
 
 ## Common acceptance and delivery gate
 

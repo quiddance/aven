@@ -2,6 +2,8 @@
 
 Prepared **2 December 2026** from the [desktop audit](../docs/DESKTOP_PARITY_AUDIT.md), targeted current-source checks, [UI behavior](../docs/UI_BEHAVIOR.md), and Nick's delivery constraints.
 
+**Progress review · 15 December 2026.** See the [updated board](#delivery-board), [Windows queue](windows-desktop-parity.md#next-windows-work) and [Settings map](windows-settings-parity.md#current-position). This review covers Mac and Windows source and existing evidence. It makes no new Linux or release acceptance claim.
+
 ## Target
 
 **Ready for public release on December 16. December 17–21 is contingency. December 22 is the hard deadline.** Ready means accepted installable artifacts, not just finished coding. Publication remains Nick's decision; this plan does not schedule or authorize it.
@@ -16,7 +18,7 @@ AI can produce changes faster than one person can integrate and accept them. Opt
 
 ## Changes since the audit
 
-The audit is a December 1 snapshot. These targeted updates affect scheduling:
+The following scheduling notes refer to the original 1 December snapshot. The [desktop audit](../docs/DESKTOP_PARITY_AUDIT.md) now includes a 15 December Windows review.
 
 - **Linux split dragging now exists.** Current [native source](../platforms/linux/chromium/window.cc) and the updated **Linux split controls and resizing** section in [UI behavior](../docs/UI_BEHAVIOR.md) cover sidebar center joins, content-board previews, pane-grip dragging and detach/rejoin. The December 2 record reports eleven native visual/drag checks on Ubuntu ARM64 Wayland; earlier resize checks passed too. Regress and complete this work instead of implementing old F46/F47/A14 missing statuses again. Whole-group-close parity and broader environment coverage remain open.
 - **Windows Library presentation has an installed cohort.** The dated **Windows Library and Media presentation — installed, 1 December 2026** record reports successful builds, component checks and installation. Actual-browser feature testing, scaling, contrast and assistive technology remain pending. Installation is progress, not final acceptance.
@@ -48,9 +50,11 @@ R07 and R08 are ordered options, not two simultaneous commitments. **At most one
 
 ## Deliberately later
 
+These are limits on release commitments. Some individual implementations have since advanced. In particular, Windows has an icon picker, bookmark import, portable export and inactive VPN configuration. Nick deferred further import and restore work to onboarding.
+
 | Work | Reason to defer / condition to promote |
 | --- | --- |
-| Full Live Folders and Dynamic Essentials ports | Many providers, authentication and live-site failure states. Promote one provider only if essential to launch. |
+| Live Folders and Dynamic Essentials across all providers | Local Windows candidates are ready for scoped testing. A feed or synthetic mailbox pass does not establish real service coverage. |
 | New VPN ports, Windows Hello qualification, new Linux biometric mode | Hardware/service dependencies and sensitive ownership. Qualify existing supported modes; avoid authentication redesign during final parity work. |
 | Full browser/credential/extension migration and backup UI parity | Broad source/category/recovery matrix. A reusable simple file-import path under R09 is a smaller, separate scope. |
 | Full extension API/window integration and new DRM provisioning | Significant native/external dependencies. Advertised existing support remains subject to the release-claim override. |
@@ -142,18 +146,20 @@ Each deliverable needs actual execution evidence. Appropriate native-architectur
 
 States: **Queued → Implementing → AI checks passed → Ready for Nick → Accepted**. Rejected batches return to Implementing with a reproduction. **Deferred** is a scope decision, not completion. Built/Installed are evidence fields. Record acceptance separately for each target architecture affected by an item.
 
-| Item | Scope | Initial state | Acceptance owner |
-| --- | --- | --- | --- |
-| R00 | Five artifacts, environment matrix, baseline failures | Queued | Nick |
-| R01 | Session/ownership/trust gates | Queued | Nick |
-| R02-W / R02-L | Common commands/tab/folder routes | Queued | Nick |
-| R03-W / R03-L | Windows settings acceptance / essential Linux settings | Queued | Nick |
-| R04-W / R04-L | Windows dividers / current Linux split regression | Queued | Nick |
-| R05-W / R05-L | Real Library/download/Media workflows | Queued | Nick |
-| R06 | UX/motion inside R02–R05; targeted Mac regressions | Queued | Nick |
-| R07 | Linux private browsing | Conditional | Nick |
-| R08 | Linux Quick View / existing Windows preview qualification | Conditional; exposed Windows paths still need regression | Nick |
-| R09 | One bounded remaining improvement | Conditional | Nick |
+| Item | Mac and Windows evidence through 15 December | Remaining decision for Nick |
+| --- | --- | --- |
+| R00 | Windows ARM64 development builds have installation and launch records. | **Open gate.** Obtain clean and upgrade evidence for all five artifacts, especially both x64 browsers. |
+| R01 | Windows regular quit/restore, HTTPS certificate viewer, permission and password prompts have scoped confirmation. | **Open gate.** Repeat dirty-page veto and exact ownership across protected, private, split and other windows. Test signed update recovery. |
+| R02-W / R02-L | Windows regular and private Find, Copy Link and the shortcut editor advanced. Sidebar menus still trail Spaces Manager. | Compare the same unselected row on both Windows surfaces. Linux retains its own acceptance path. |
+| R03-W / R03-L | Windows ten-section shell and its compact draggable header confirmed. Individual Settings decisions are in the [map](windows-settings-parity.md). | Keep Windows service candidates, provider-gated identity and VPN routing separate from shell acceptance. Linux Settings remains a separate decision. |
+| R04-W / R04-L | Windows regular divider and grip behavior confirmed for the reported fix. | Check exact-pane actions, dirty group veto, private and detached windows. Preserve the Linux regression plan. |
+| R05-W / R05-L | Regular completed downloads confirmed. Windows hover activation received a separate correction. | Verify hover-open, unavailable files, actual drop targets and Media focus return. |
+| R06 | Windows has new selection cues, retained previews and integrated Settings and Glance headers. | Verify reduced motion, accessibility, mixed DPI and rapid cancellation in each affected workflow. |
+| R07 | Linux private browsing remains conditional. | No Linux status change in this review. |
+| R08 | Windows regular/private hover accepted with a held-key caveat. | Repeat on physical input. Keep the Linux Quick View decision independent. |
+| R09 | Bounded Windows additions include bookmark import, export, recovery-folder reveal and app icon. | Do not infer full onboarding, backup restore or upgrade readiness. |
+
+**Readiness remains unproven.** This board records partial outcomes within the original ranking. The December dates are targets. The review did not produce a five-artifact release packet or authorize publication.
 
 Track accepted user journeys on actual targets and the age of the ready-for-test queue. Lines of code, AI task count and raw closed audit-row count are poor delivery measures.
 
