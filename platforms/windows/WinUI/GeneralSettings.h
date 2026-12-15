@@ -50,20 +50,24 @@ class GeneralSettings {
           false, true));
     }
     if (HasUpdates()) {
-      root_.Children().Append(Label(L"Updates", true));
-      automatic_.Header(box_value(L"Download updates automatically"));
+      updates_.Spacing(12);
+      updates_.Children().Append(SettingsText(L"Updates", 14, true));
+      StackPanel rows;
       Name(automatic_, L"Download updates automatically");
-      root_.Children().Append(automatic_);
+      AppendSettingsRow(rows, L"Download updates automatically", automatic_);
       check_.Content(box_value(L"Check for Updates"));
       Name(check_, L"Check for updates");
       restart_.Content(box_value(L"Restart to Update"));
       Name(restart_, L"Restart to update Aven");
-      root_.Children().Append(check_);
-      root_.Children().Append(restart_);
-      update_status_ = Label(L"");
+      Grid action;
+      action.Children().Append(check_);
+      action.Children().Append(restart_);
+      update_status_ = SettingsText(L"", 13, false, true);
       Automation::AutomationProperties::SetLiveSetting(
           update_status_, Automation::Peers::AutomationLiveSetting::Polite);
-      root_.Children().Append(update_status_);
+      SettingsDivider(rows);
+      rows.Children().Append(SettingsRow(update_status_, action));
+      updates_.Children().Append(SettingsCard(rows));
     }
     status_ = Label(L"");
     error_ = Label(L"");
@@ -102,6 +106,7 @@ class GeneralSettings {
 
   ~GeneralSettings() { lifetime_.reset(); }
   StackPanel root() const { return root_; }
+  StackPanel updates() const { return updates_; }
 
   static bool Available(GeneralSettingsCallbacks callbacks) {
     return callbacks.read && callbacks.set_restore_session &&
@@ -184,9 +189,9 @@ class GeneralSettings {
         : action == Action::kAutomaticUpdates
             ? HasUpdates() && values_.can_automatic_updates
         : action == Action::kCheckUpdates
-            ? HasUpdates() && values_.can_check_updates
+            ? HasUpdates() && !values_.update_ready && values_.can_check_updates
         : action == Action::kRestartUpdate
-            ? HasUpdates() && values_.can_restart_update
+            ? HasUpdates() && values_.update_ready && values_.can_restart_update
             : values_.can_restore_session;
     if (calling_ || updating_ || owner_.expired() || !readable_ || !available)
       return;
@@ -240,16 +245,18 @@ class GeneralSettings {
     if (automatic_.IsOn() != (readable_ && values_.automatic_updates))
       automatic_.IsOn(readable_ && values_.automatic_updates);
     automatic_.IsEnabled(readable_ && values_.can_automatic_updates);
-    check_.IsEnabled(readable_ && values_.can_check_updates);
-    restart_.Visibility(readable_ && values_.update_ready
-                            ? Visibility::Visible
-                            : Visibility::Collapsed);
-    restart_.IsEnabled(readable_ && values_.can_restart_update);
+    const bool ready = readable_ && values_.update_ready;
+    check_.Visibility(ready ? Visibility::Collapsed : Visibility::Visible);
+    check_.IsEnabled(!ready && readable_ && values_.can_check_updates);
+    restart_.Visibility(ready ? Visibility::Visible : Visibility::Collapsed);
+    restart_.IsEnabled(ready && values_.can_restart_update);
     if (update_status_) {
-      update_status_.Text(update_status_text_);
-      update_status_.Visibility(update_status_text_.empty()
-                                    ? Visibility::Collapsed
-                                    : Visibility::Visible);
+      if (!update_status_text_.empty())
+        update_status_.Text(update_status_text_);
+      else if (!readable_ || !values_.can_check_updates)
+        update_status_.Text(L"Waiting for update status\u2026");
+      else
+        update_status_.Text(L"Check for a new version of Aven.");
     }
     status_.Text(status_text_);
     status_.Visibility(status_text_.empty() ? Visibility::Collapsed
@@ -266,7 +273,7 @@ class GeneralSettings {
   std::weak_ptr<int> owner_;
   std::function<bool()> can_edit_;
   GeneralSettingsDisplay values_{};
-  StackPanel root_;
+  StackPanel root_, updates_;
   ToggleSwitch restore_, quit_warning_, automatic_;
   Button default_, check_, restart_;
   TextBlock status_{nullptr}, error_{nullptr}, update_status_{nullptr};

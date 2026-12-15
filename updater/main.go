@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"runtime"
@@ -19,9 +20,19 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx, os.Args[1:]); err != nil {
-		_ = json.NewEncoder(os.Stdout).Encode(updateEvent{Type: "error", Message: err.Error()})
+		_ = json.NewEncoder(os.Stdout).Encode(updateEvent{Type: "error", Message: updateErrorMessage(err)})
 		os.Exit(1)
 	}
+}
+
+// Network errors can include the full feed or download URL, including its query.
+// The helper's JSON message is shown directly in the browser.
+func updateErrorMessage(err error) string {
+	var requestError *url.Error
+	if errors.As(err, &requestError) {
+		return "Could not reach the update server. Try again later."
+	}
+	return err.Error()
 }
 
 func run(ctx context.Context, args []string) error {

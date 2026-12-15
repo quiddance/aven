@@ -214,6 +214,22 @@ std::mutex& PrivateMediaExportRecordsMutex() {
 
 namespace aven {
 
+WindowsBrowserUpdates::WindowsBrowserUpdates(base::FilePath support,
+                                             bool automatic,
+                                             Parse parse,
+                                             base::RepeatingClosure changed)
+    : support_(std::move(support)),
+      automatic_(automatic),
+      parse_(std::move(parse)),
+      changed_(std::move(changed)),
+      worker_(base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {
+  Setup();
+}
+WindowsBrowserUpdates::~WindowsBrowserUpdates() {
+  Cancel();
+}
+
 GlanceArchiveActivity::GlanceArchiveActivity(content::WebContents* page)
     : content::WebContentsObserver(page),
       known_(page && page->GetController().IsInitialBlankNavigation()) {}
@@ -8438,7 +8454,8 @@ class WindowsWindow final : public Desktop,
     auto* updates = BrowserUpdates();
     if (ApplicationQuitPending() || !OwnsPinnedGeneralSettings(settings) ||
         GetForegroundWindow() != settings ||
-        ApplicationPrimaryOwner() != this || !updates || !updates->Ready())
+        ApplicationPrimaryOwner() != this || private_key_.window ||
+        !ClosingExitsApplication() || !updates || !updates->Ready())
       return false;
     const auto weak = weak_factory_.GetWeakPtr();
     update_application_quit_serial_ = 0;

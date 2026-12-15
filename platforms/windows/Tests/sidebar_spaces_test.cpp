@@ -7684,7 +7684,10 @@ struct SidebarSpacesTest {
     auto lifetime = std::make_shared<int>(0);
     GeneralSettings general(&state, hwnd, callbacks, lifetime,
                             [&] { return state.allowed; });
-    owner.value.Content(general.root());
+    StackPanel sections;
+    sections.Children().Append(general.root());
+    sections.Children().Append(general.updates());
+    owner.value.Content(sections);
     PumpUntil([&] { return general.root().IsLoaded(); });
     Check(general.Refresh() && general.restore_.IsOn() &&
               general.restore_.IsEnabled() && general.default_.IsEnabled(),
@@ -7728,6 +7731,10 @@ struct SidebarSpacesTest {
           "An unavailable distribution exposed working update actions");
     state.update_capable = true;
     general.Refresh();
+    general.Invoke(GeneralSettings::Action::kCheckUpdates);
+    Check(general.restart_.Visibility() == Visibility::Visible &&
+              general.check_.Visibility() == Visibility::Collapsed,
+          "Prepared update did not replace the check action");
     general.Invoke(GeneralSettings::Action::kCheckUpdates);
     Check(state.checks == 1 && general.restart_.IsEnabled(),
           "Update check did not publish its actual ready capability");

@@ -1,8 +1,10 @@
 # Aven app updates
 
-The Go updater supports portable installations on macOS, Windows, and Linux on arm64 and x64. The current Aven host is macOS. The helper reads an HTTPS release feed, verifies its Ed25519 signature against the public key bundled with Aven, and offers a strictly newer release for the running platform and architecture. It checks the download against the signed byte count and SHA-256 before extracting it. On macOS it also verifies the candidate against the installed app’s designated code-signing requirement.
+The Go updater supports portable installations on macOS, Windows, and Linux on arm64 and x64. The macOS and Windows clients integrate the helper in configured releases. The helper reads an HTTPS release feed, verifies its Ed25519 signature against the public key bundled with Aven, and offers a strictly newer release for the running platform and architecture. It checks the download against the signed byte count and SHA-256 before extracting it. On macOS it also verifies the candidate against the installed app’s designated code-signing requirement.
 
 On macOS, Aven checks at startup and every four hours while automatic updates are enabled. The General settings toggle is browser-wide and defaults on. Aven stages updates in the background and shows a sidebar badge once verification and staging finish. Restart to Update checks for unsaved work before quitting. Aven opens a temporary What’s New tab on the first launch of the installed version. Chromium source synchronization and verification continue through the separate [Chromium workflow](CHROMIUM_UPDATES.md).
+
+On Windows, **Settings → General → Updates** shows the saved automatic download preference and the current status. With automatic downloads on, Aven checks at startup, when enabled and every four hours. **Check for Updates** also works when automatic downloads are off. A verified, staged update replaces that action with **Restart to Update**. Only the eligible main window can initiate restart. Aven requests normal quit approval before authorizing installation. A development build shows why updates are unavailable and makes no requests. See [Windows behavior and test limits](UI_BEHAVIOR.md#windows-app-updates--15-december-2026).
 
 ## Build a release artifact
 
@@ -21,6 +23,8 @@ python3 tools/package_update.py configure \
   --root /path/to/Aven.app --os darwin --arch arm64 --version 1.1.0 \
   --feed "$AVEN_RELEASE_FEED" --public-key "$AVEN_RELEASE_PUBLIC_KEY"
 ```
+
+For Windows, put the release executable at `Aven.exe` and make `llvm-rc` and `llvm-cvtres` available on the build host’s `PATH`. The `configure` command compiles [the helper manifest](../updater/aven-updater.exe.manifest) for the selected architecture in a temporary build directory. It embeds `asInvoker` so the helper runs with the browser’s permissions. Sign the packaged helper and application after configuration. Ship `aven-updater.exe` and `AvenUpdate.json` beside `Aven.exe`. A plain Go build omits the Windows resource and can fail to launch with Windows error 740. On startup, Aven copies the bundled helper into its private directory outside the installation.
 
 On macOS, sign the helper with the other nested code, sign the outer bundle with Aven’s distribution identity, and complete the release’s notarization steps. Verify the distributed artifact through the normal macOS release checks. The updater uses system code-signature validation and launches the replacement through Launch Services.
 

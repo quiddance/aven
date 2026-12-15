@@ -1341,15 +1341,15 @@ The owner-bound native **Quit Aven?** ContentDialog offers **Quit Aven**, **Canc
 
 The prepared WinUI component fixture extends `GeneralSettingsControls` with quit-switch saved-value/refusal checks and real ContentDialog cancellation/checkbox and capability/action mapping checks. All four focused [preference tests](../core/Tests/AvenCoreDesktopBridgeTests/GeneralBrowserPreferencesTests.swift) pass, including legacy/default/persisted quit state without changing restore or old preference keys. The exact Aven Parts/native predicate methods pass host ASan/UBSan assertions for primary/secondary, pending regular/windowless owners, primary retirement/missing keepalive and all Glance/Chromium/other-keepalive combinations using synthetic registries; this does not establish actual Windows registry integration. Native build, actual-exit/Glance/private/secondary matrix, modal/Quick View reachability, page-unload cancellation, restart and assistive-technology verification remain pending. This source packet does not complete General or the full Settings port; site-style effect adapters remain subsequent work, and the separately prepared updater connection below is not Windows runtime acceptance. [Quit dialog](../platforms/windows/WinUI/QuitConfirmation.h) · [Native close adapter](../platforms/windows/chromium/window.cc) · [Registered window ownership](../platforms/desktop/chromium/desktop.cc)
 
-Windows app-update connection, source prepared 30 November 2026: the unpublished General91 capability adds **Download updates automatically**, **Check for Updates**, update status and **Restart to Update**. The browser-wide automatic preference defaults on for older workspaces, is saved through shared bool key 4 and reread before its effect changes. The control is enabled only after a configured release's bundled updater and feed file have a usable private helper slot; ordinary unconfigured `chrome.exe` development builds show the release-capability explanation with update actions disabled. Configuration/setup/read errors remain visible and retryable where the release configuration exists. Existing General controls continue to work independently. Controls retain native keyboard/focus semantics, system appearance and polite status/error announcements; no shortcut or custom animation is added.
+Windows app-update connection, historical notes from 30 November 2026. See [15 December verification and current restart behavior](#windows-app-updates--15-december-2026). The General91 capability adds **Download updates automatically**, **Check for Updates**, update status and **Restart to Update**. The browser-wide automatic preference defaults on for older workspaces, is saved through shared bool key 4 and reread before its effect changes. The control is enabled only after a configured release's bundled updater and feed file have a usable private helper slot; ordinary unconfigured `chrome.exe` development builds show the release-capability explanation with update actions disabled. Configuration/setup/read errors remain visible and retryable where the release configuration exists. Existing General controls continue to work independently. Controls retain native keyboard/focus semantics, system appearance and polite status/error announcements; no shortcut or custom animation is added.
 
 One process-lifetime updater is retained by the existing Parts primary and shared by admitted regular Settings owners, including when only a secondary or Glance keeps Aven alive. Automatic polling starts once for a configured release and checks every four hours; switching automatic downloads off cancels an in-flight request through the approval pipe while retaining an already ready offer, matching the existing Mac policy. Explicit Check works with automatic polling off. Setup, independent helper copy and process launch run on the existing background task runner. UI polling reads at most 4,096 bytes already available from the output pipe, bounds the complete response to 131,072 bytes, and applies the existing shared offer/stage/expiry decoder. Checks and preparations have 30-second and 21-minute response deadlines in this Windows host; the existing Go network/transfer timeouts remain authoritative within those bounds. Cancellation drains output and retains the single request until the owned helper exits before permitting another request. A launch cancelled before publication receives no install approval. Current, checking, downloading, ready, unavailable, cancelled, expired and failed states remain distinct. A ready helper that exits or expires loses restart availability.
 
 The helper uses one fixed `AvenUpdates` leaf beneath the captured application user-data root, outside the installation. A protected owner/System ACL, non-reparse file/directory checks, independent copy and an exclusive guard prevent reuse of an active predecessor slot. Only the exact helper stdin/stdout/stderr, guard and directory hold are inherited; parent approval/output handles are not inheritable. The helper retains the guard through browser exit and relaunch. The existing Go updater owns signed-feed/artifact verification, selected-version/trust rechecks, candidate preparation, replacement/rollback and relaunch; its formats and trust policy are unchanged. The fixed helper leaf is reused rather than creating per-change helper archives. A prior bounded failure receipt is consumed into visible status. Feed/key provisioning and release packaging remain the existing distribution workflow; no synthetic production feed or key is introduced.
 
-Restart is offered only for a ready release and enabled in the sole eligible primary whose close would actually release Aven; remaining private, regular, Glance, windowless or Chromium owners keep it unavailable. The status asks the user to close other windows and use the main window. The action first closes its exact Settings surface, then queues the normal native close path so any unsaved-page dialog stays reachable. It bypasses the optional quit warning as Mac update restart does, while retaining all existing editor, unload, private-sealing and recovery vetoes. A refused close or page veto closes the approval pipe and keeps the working installation. Native close approval and actual UI closure are recorded separately. Only the existing main-loop shutdown hook, after Parts proves the primary closed with no regular/windowless owner and native checks prove no private/Glance/Chromium/other keepalive, can send `install` to the still-live unexpired helper. No browser termination is forced; helper approval is never sent by the Settings action or close intent. Shutdown refusal, expired staging or handoff failure cannot replace the running installation.
+Restart is offered only for a ready release and enabled in the sole eligible primary whose close would actually release Aven; remaining private, regular, Glance, windowless or Chromium owners keep it unavailable. The status asks the user to close other windows and use the main window. The current Windows restart request enters the shared application quit path from Settings. It respects the optional quit warning and existing editor, unload, private-sealing and recovery vetoes. A refused close or page veto closes the approval pipe and keeps the working installation. Native close approval and actual UI closure are recorded separately. Only the existing main-loop shutdown hook, after Parts proves the primary closed with no regular/windowless owner and native checks prove no private/Glance/Chromium/other keepalive, can send `install` to the still-live unexpired helper. No browser termination is forced; helper approval is never sent by the Settings action or close intent. Shutdown refusal, expired staging or handoff failure cannot replace the running installation.
 
-Verification is source/host only: five General preference tests and four [shared-protocol adapter tests](../core/Tests/AvenCoreDesktopBridgeTests/BrowserUpdateProtocolTests.swift) pass. The existing `GeneralSettingsControls` fixture prepares automatic-write refusal/readback, missing-capability, check/ready/restart and inactive-owner assertions. [Native process host](../platforms/windows/chromium/browser_updates.h), [shared decoder](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserUpdates.swift) and native lifecycle changes have not been Windows-compiled or run. Actual helper/ACL/handle inheritance, updater cancellation and signed update/relaunch/rollback, primary/secondary/Glance/private/windowless matrices, dialog/focus/reduced-motion and assistive technology remain unverified. This is another connected source batch, not acceptance of full General or all ten Settings sections; transparency/style effects and the remaining Settings adapters remain active work.
+As of 30 November, verification covered source and host checks only. Five General preference tests and four [shared-protocol adapter tests](../core/Tests/AvenCoreDesktopBridgeTests/BrowserUpdateProtocolTests.swift) pass. The existing `GeneralSettingsControls` fixture prepares automatic-write refusal/readback, missing-capability, check/ready/restart and inactive-owner assertions. [Native process host](../platforms/windows/chromium/browser_updates.h), [shared decoder](../core/Sources/AvenCoreDesktopBridge/DesktopBrowserUpdates.swift) and native lifecycle changes have not been Windows-compiled or run. Actual helper/ACL/handle inheritance, updater cancellation and signed update/relaunch/rollback, primary/secondary/Glance/private/windowless matrices, dialog/focus/reduced-motion and assistive technology remain unverified. This is another connected source batch, not acceptance of full General or all ten Settings sections; transparency/style effects and the remaining Settings adapters remain active work.
 
 Windows site transparency/style connection, source prepared 30 November 2026: the existing unpublished General91 callbacks now connect **Enable web transparency** and **Site Transparency…** to the shared preferences and actual page effects. The nested pane replaces the General controls while open, provides **Back to General**, a case-insensitive alphabetical catalog/custom-rule search, supported-site count, MIT credit and explicit **Custom**/**Off** state. No matches show **No sites found**. **Edit Current Site** is visible only for an admitted selected HTTP(S) page; it resolves the host again when invoked. **Add Site** starts an unsaved rule. The native ContentDialog edits host, enabled state and custom CSS, preserves existing cleanup choices, validates the shared 100,000-byte CSS limit and commits only on **Save**. Cancel/Escape discards the draft. An exact saved rule offers **Reset**, whose confirmation defaults to **Keep Editing**; confirmed reset removes only that host and resumes inherited/community behavior. An editor opened while the global preference is off offers **Enable Web Transparency**. Failed writes retain saved state and the editable draft. The ordinary toggle rereads its saved effective value before applying it. Exact Settings owner/context/thread, profile access and action-time foreground admission remain authoritative; refused passive reads clear cached rows and disable actions. Private-window Settings entry remains unavailable.
 
@@ -4648,3 +4648,81 @@ A real restore, shell failure, Narrator, Windows x64 and the full WinUI
 suite remain unverified. Local records are in
 `.local/windows-recovery-folder/` and
 `.local/windows-e2e/windows-recovery-folder/`.
+
+## Windows app updates — 15 December 2026
+
+In a regular window, open **Settings → General → Updates** below Web
+transparency. The first row shows **Download updates automatically**.
+The second pairs status with **Check for Updates** or, once a release
+is staged, **Restart to Update**. Narrow rows move the action below
+the wrapping text. The named switch and buttons use native focus, Tab
+navigation and keyboard activation. The status is a polite live region.
+Closing Settings with Escape or the window close button leaves the saved
+preference in effect. There is no new shortcut, focus change on background
+checks or custom motion in either motion setting.
+
+- The automatic preference is browser-wide, defaults on and is read back
+  after saving. If saving fails, the switch reflects the stored value.
+  Configured releases check on startup, when enabled and every four hours.
+  Turning the switch off stops scheduled checks and cancels work in
+  progress. A manual check can still fetch and stage a release.
+- Development builds explain why both controls are unavailable. A release
+  missing its helper or configuration also shows an explanation. When
+  setup is retryable the check button can retry. Other General controls
+  remain usable. During checks and preparation, status changes in place
+  and further checks are disabled. A network failure shows a short retry
+  message without the feed or download URL. The shared Go helper reports
+  this message to every host. Validation failures retain their explanation.
+- A verified offer replaces the check action only after staging. Restart
+  requires the current primary window and a live, unexpired helper. Aven
+  rechecks those conditions on activation. Settings participates in
+  normal application quit, including the quit warning when enabled.
+  Cancellation or a page veto withholds installation approval. Only the
+  final shutdown path can authorize replacement after successful quit.
+  Closing Settings alone never approves an installation.
+
+**Behavioral sources.** Windows Settings parity item G08, Aven's macOS
+`SettingsWindow.swift`, [app update protocol](APP_UPDATES.md) and Windows
+General91 adapter reviewed at `6e7164bb` on 15 December 2026 with
+`origin/main` at `31e50bc9`. A disposable Windows ARM64 run reproduced
+error 740 on both direct and browser launches of the original Go helper.
+Microsoft’s [application manifest reference](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests)
+describes the caller privilege level used here.
+
+**Implementation.** WinUI `GeneralSettings.h`, `SettingsStyle.h` and
+`SettingsWindow.h` present the controls. Windows `window.cc`,
+`browser_updates.h` and `application_quit_native.h` own startup, helper
+lifetime, Settings admission and restart. The development build now includes
+the shared automatic preference and `DesktopBrowserUpdates.swift` decoder
+alongside its existing quit coordinator. `tools/package_update.py` compiles
+the Windows helper’s application manifest in a temporary build directory.
+`updater/main.go` maps request errors to the display message. The pinned
+Windows build uses the existing desktop input set with these additions.
+It does not establish coverage of every canonical desktop client.
+
+**Verification.** The Windows ARM64 candidate passed 12 checks across
+three disposable launches. The development executable showed disabled
+actions without helper activity. A separate configured copy ran the
+packaged helper as the browser user. A loopback TLS refusal exercised
+retry, the network error message and absence of a restart offer. Switching
+off persisted across relaunch, suppressed the startup request and left
+manual checks enabled. Switching on triggered an immediate check. All
+three browsers closed normally. The temporary configuration, helper
+and local server were removed.
+
+Twelve focused cases in `GeneralBrowserPreferencesTests` and
+`BrowserUpdateProtocolTests` passed. The Go updater tests and vet passed,
+including signed release validation and rollback after launch failure.
+`test_windows_updater_package.py` checked the ARM64 and x64 packaged
+manifests. The existing Linux packaging check, 20 Windows host tests
+and the private DevTools check passed. The extended
+`GeneralSettingsControls` fixture in `sidebar_spaces_test.cpp` covers the
+ready action swap in source. The full WinUI suite, Narrator, Windows x64
+execution, elapsed four-hour polling, a production feed, actual Windows
+update staging, restart approval, replacement and rollback remain
+unverified. Local records are in `.local/windows-updates-settings/` and
+`.local/windows-e2e/windows-updates-settings/`.
+
+Nick confirmed G08 on 15 December 2026 after a normal Windows relaunch.
+The confirmation covers the Settings change. Release distribution and
+end-to-end Windows replacement still need a configured release.

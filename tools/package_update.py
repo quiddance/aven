@@ -74,6 +74,22 @@ def paths(root, platform):
     return root / "aven", root / "aven-updater", root / "AvenUpdate.json"
 
 
+def windows_updater_source(directory, arch):
+    # Go links .syso files from the package directory. Keep the target-specific
+    # resource in this build only, including during concurrent cross-builds.
+    source = shutil.copytree(ROOT / "updater", directory / "updater", ignore=shutil.ignore_patterns("*.syso"))
+    machine = {"arm64": "ARM64", "amd64": "X64"}[arch]
+    # Resource 1 (RT_MANIFEST) declares that the helper runs as the browser user.
+    (source / "helper.rc").write_text('1 24 "aven-updater.exe.manifest"\n', encoding="ascii")
+    subprocess.run(["llvm-rc", "/no-preprocess", "/FO", "helper.res", "helper.rc"], cwd=source, check=True)
+    subprocess.run(
+        ["llvm-cvtres", f"/MACHINE:{machine}", "/TIMESTAMP:0", "/OUT:helper.syso", "helper.res"],
+        cwd=source,
+        check=True,
+    )
+    return source
+
+
 def configure(args):
     root = args.root.resolve(strict=True)
     executable, helper, config = paths(root, args.os)
@@ -95,7 +111,7 @@ def configure(args):
         binary = Path(directory) / helper.name
         subprocess.run(
             ["go", "build", "-trimpath", "-o", str(binary), "."],
-            cwd=ROOT / "updater",
+            cwd=windows_updater_source(binary.parent, args.arch) if args.os == "windows" else ROOT / "updater",
             env={**os.environ, "GOOS": args.os, "GOARCH": args.arch, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local"},
             check=True,
         )

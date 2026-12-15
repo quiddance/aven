@@ -39,16 +39,8 @@ class WindowsBrowserUpdates {
   WindowsBrowserUpdates(base::FilePath support,
                         bool automatic,
                         Parse parse,
-                        base::RepeatingClosure changed)
-      : support_(std::move(support)),
-        automatic_(automatic),
-        parse_(std::move(parse)),
-        changed_(std::move(changed)),
-        worker_(base::ThreadPool::CreateSequencedTaskRunner(
-            {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {
-    Setup();
-  }
-  ~WindowsBrowserUpdates() { Cancel(); }
+                        base::RepeatingClosure changed);
+  ~WindowsBrowserUpdates();
 
   bool available() const { return !!slot_; }
   bool busy() const {
@@ -56,7 +48,9 @@ class WindowsBrowserUpdates {
            phase_ == Phase::kSetup || phase_ == Phase::kLaunching ||
            phase_ == Phase::kChecking || phase_ == Phase::kPreparing;
   }
-  bool can_check() const { return configured_ && !busy() && !restarting_; }
+  bool can_check() const {
+    return configured_ && !busy() && phase_ != Phase::kReady && !restarting_;
+  }
   bool restarting() const { return restarting_; }
   bool Ready() const {
     return phase_ == Phase::kReady && request_ &&
@@ -115,6 +109,8 @@ class WindowsBrowserUpdates {
   }
 
   void CancelRestart() {
+    if (!restarting_)
+      return;
     check_after_cancel_ = false;
     Cancel();
     restarting_ = false;
@@ -182,8 +178,7 @@ class WindowsBrowserUpdates {
     if (!base::PathService::Get(base::FILE_EXE, &executable) ||
         !base::EqualsCaseInsensitiveASCII(executable.BaseName().MaybeAsASCII(),
                                           "Aven.exe")) {
-      result.error =
-          L"Automatic updates are available in configured Aven release builds.";
+      result.error = L"Updates are unavailable in this development build.";
       return result;
     }
     const auto root = executable.DirName();

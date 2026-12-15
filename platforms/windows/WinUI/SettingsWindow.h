@@ -2520,6 +2520,8 @@ class SettingsWindow {
       general_controls.Children().Append(site_styles_->summary());
       general_container.Children().Append(site_styles_->root());
     }
+    if (general_settings_ && general_settings_->HasUpdates())
+      general_controls.Children().Append(general_settings_->updates());
     general_summary.Children().Append(SettingsPlaceholders(
         Section::kGeneral, Capabilities(), general_controls));
     pane.Children().Append(general_container);

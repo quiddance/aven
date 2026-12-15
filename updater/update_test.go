@@ -12,12 +12,24 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 )
+
+func TestUpdateErrorMessage(t *testing.T) {
+	request := &url.Error{Op: "Get", URL: "https://example.test/download?token=private", Err: context.DeadlineExceeded}
+	if got := updateErrorMessage(fmt.Errorf("download: %w", request)); got != "Could not reach the update server. Try again later." {
+		t.Fatalf("unexpected network message: %q", got)
+	}
+	validation := errors.New("invalid release signature")
+	if got := updateErrorMessage(validation); got != validation.Error() {
+		t.Fatalf("lost validation error: %q", got)
+	}
+}
 
 func TestSignedReleaseAndArtifact(t *testing.T) {
 	ctx := context.Background()

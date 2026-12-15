@@ -48,7 +48,8 @@ inline void SettingsDivider(const StackPanel& rows) {
   rows.Children().Append(line);
 }
 
-inline Grid SettingsRow(const wchar_t* title, const FrameworkElement& control) {
+inline Grid SettingsRow(const TextBlock& label,
+                        const FrameworkElement& control) {
   Grid row;
   row.Padding({16, 12, 16, 12});
   row.MinHeight(56);
@@ -61,7 +62,6 @@ inline Grid SettingsRow(const wchar_t* title, const FrameworkElement& control) {
     line.Height({0, GridUnitType::Auto});
     row.RowDefinitions().Append(line);
   }
-  const auto label = SettingsText(title);
   label.VerticalAlignment(VerticalAlignment::Center);
   row.Children().Append(label);
   if (const auto toggle = control.try_as<ToggleSwitch>()) {
@@ -89,6 +89,10 @@ inline Grid SettingsRow(const wchar_t* title, const FrameworkElement& control) {
   Grid::SetColumn(control, 1);
   control.Margin({16, 0, 0, 0});
   return row;
+}
+
+inline Grid SettingsRow(const wchar_t* title, const FrameworkElement& control) {
+  return SettingsRow(SettingsText(title), control);
 }
 
 inline void AppendSettingsRow(const StackPanel& rows,
