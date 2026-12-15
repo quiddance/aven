@@ -1073,6 +1073,13 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let command =
             (store.recentTabIDs.isEmpty
             ? shortcutController : self.store.shortcutController(scope: .recentTabs)).command(matching: binding)
+        // Docked DevTools has no Chrome BrowserWindow to return unhandled keystrokes to AppKit.
+        if command == .paste, let item = shortcutItems[.paste],
+            let page = activeGlances.activeSession?.page ?? store.selectedPage,
+            Self.pasteInDockedInspector(item, host: page.nativeView, window: keyWindow)
+        {
+            return nil
+        }
         // Resolve these commands before Chromium's inspector can take the keystroke.
         if let command, Self.windowShortcuts.contains(command),
             let item = shortcutItems[command], validateMenuItem(item)
@@ -1105,6 +1112,16 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return nil
         }
         return event
+    }
+
+    static func pasteInDockedInspector(_ item: NSMenuItem, host: NSView, window: NSWindow) -> Bool {
+        // AVPageImpl.layoutContent places the inspector below the inspected page in the host.
+        guard host.window === window, host.subviews.count == 2, let inspector = host.subviews.first,
+            let responder = window.firstResponder as? NSView, !responder.isHiddenOrHasHiddenAncestor,
+            responder === inspector || responder.isDescendant(of: inspector),
+            let action = item.action, responder.responds(to: action)
+        else { return false }
+        return NSApp.sendAction(action, to: responder, from: item)
     }
 
     private func showSettings() {
@@ -1335,6 +1352,10 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         state.page = MenuPageState(page: store.selectedPage)
         state.page.canGoBack = store.canGoBack
         if let session = activeGlances.activeSession {
+            if !session.quickView, command == .copyURL || command == .copyMarkdown {
+                return session.copyableURL(in: activeGlances.store) != nil
+                    && (key?.firstResponder as? NSTextView)?.hasMarkedText() != true
+            }
             state.auxiliary = MenuPageState(page: session.page)
             state.auxiliaryHandlesCommand = activeGlances.handles(command)
         }

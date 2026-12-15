@@ -30,8 +30,7 @@ struct SplitBoard: View {
             let planned = preview?.layout ?? (adding ? .automatic(tileCount: order.count) : layout)
             let plannedSizing = preview != nil || adding ? preview?.sizing : sizing
             let frames = planned?.frames(in: bounds, sizing: plannedSizing) ?? [bounds]
-            let paneControlsBottom =
-                layout == nil ? 0 : SplitTileControls.centerInset + SplitTileControls.size.height / 2
+            let paneControlsBottom = layout == nil ? 0 : SplitTileControls.bottomInset
             let splitAnimation = reduceMotion ? nil : Animation.easeOut(duration: 0.16)
             ZStack(alignment: .topLeading) {
                 if order.count == 1, let id = order.first {
@@ -214,7 +213,12 @@ struct SplitBoard: View {
                     {
                         VPNButton(store: store, vpn: store.spaceVPN)
                     }
-                }.padding(.top, width < 300 ? readerInset : 0)
+                }
+                .padding(
+                    .top,
+                    store.findPresented
+                        ? PageFindBar.topInset(for: store) + PageFindBar.height
+                        : (width < 300 ? readerInset : 0))
             }
         }
         .overlay {
@@ -375,6 +379,7 @@ private struct SplitPaneHover: NSViewRepresentable {
 struct SplitTileControls: NSViewRepresentable {
     static let size = CGSize(width: 73, height: 25)
     static let centerInset: CGFloat = 19
+    static let bottomInset = centerInset + size.height / 2
     static let gripOffset: CGFloat = -23
 
     let id: UUID

@@ -122,10 +122,8 @@ content::MediaSession* content::MediaSession::GetIfExists(Contents* contents) {
   return contents ? contents->session : nullptr;
 }
 struct Delegate {
-  bool playing = false, media_action = false, video_available = false;
+  bool video_available = false;
   int fallback = 0;
-  bool HasPlayingMedia() { return playing; }
-  bool HasAction(media_session::mojom::MediaSessionAction) { return media_action; }
   bool EnterPlayingVideoPictureInPicture() { ++fallback; return video_available; }
 };
 struct Profile {
@@ -167,7 +165,7 @@ int main() {
     page->_contents = std::make_unique<Contents>();
     page->_contents->session = &session;
     page.meeting = YES;
-    delegate.playing = delegate.media_action = delegate.video_available = true;
+    delegate.video_available = true;
     assert(!page.canFloatMeeting);
     [page enterPictureInPictureAutomatically:NO];
     [page enterPictureInPictureAutomatically:YES];
@@ -208,11 +206,10 @@ int main() {
     assert(delegate.fallback == 1);
     page->_contents->session = &session;
     [page enterPictureInPictureAutomatically:NO];
-    assert(session.manual == 4);
-    delegate.media_action = false;
+    assert(session.manual == 3 && delegate.fallback == 2);
     delegate.video_available = false;
     [page enterPictureInPictureAutomatically:YES];
-    assert(delegate.fallback == 2 && !page->_pipAutomatic);
+    assert(session.manual == 3 && delegate.fallback == 3 && !page->_pipAutomatic);
   }
 }
 """

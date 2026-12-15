@@ -2228,10 +2228,14 @@ final class EngineSmoke {
             page.nativeView.window?.title == "Glance — Aven", page.nativeView.bounds.width >= 400,
             page.nativeView.bounds.height >= 200, !page.nativeView.isHiddenOrHasHiddenAncestor
         else { coordinator.shutdown(); finish(error: "Glance did not load a native page"); return }
+        let glanceWindow = page.nativeView.window
         coordinator.promote(session, to: store.space)
         guard store.selectedPage === page, store.space.tabs.count == count + 1, coordinator.sessions.isEmpty,
-            await waitFor({ page.nativeView.window === self.window && !page.nativeView.isHiddenOrHasHiddenAncestor })
-        else { coordinator.shutdown(); finish(error: "Glance promotion reloaded or detached its page"); return }
+            await waitFor({
+                page.nativeView.window === self.window && !page.nativeView.isHiddenOrHasHiddenAncestor
+                    && self.window.isKeyWindow && glanceWindow?.isVisible == false
+            })
+        else { coordinator.shutdown(); finish(error: "Glance did not transfer focus and its live page"); return }
         checks.append("glance-page-transfer")
         coordinator.open(fixture.appendingPathComponent("next"), asQuickView: true)
         NSApp.activate(ignoringOtherApps: true)
@@ -3337,9 +3341,15 @@ final class EngineSmoke {
             await waitFor({ page.title == "effect-playing" || page.title == "effect-ended" }),
             page.mediaKind == .none, store.mediaTabs.isEmpty
         else { return fail("A notification sound exposed sidebar media controls") }
-        guard await waitFor({ page.title == "effect-ended" }), page.mediaKind == .none else {
-            return fail("A completed notification sound left stale media controls")
-        }
+        page.perform(.pictureInPicture)
+        store.addSpace(name: "Incidental Media Away", profileID: store.space.profileID)
+        guard await waitFor({ page.nativeView.isHiddenOrHasHiddenAncestor && page.title == "effect-ended" }),
+            page.mediaKind == .none, !page.pictureInPicture
+        else { return fail("Incidental media triggered PiP or left stale controls") }
+        store.pageRequestedActivation(page.identifier)
+        guard await waitFor({ page.nativeView.window === self.window && !page.nativeView.isHiddenOrHasHiddenAncestor })
+        else { return fail("Could not return to the incidental media fixture") }
+        checks.append("tab-incidental-pip-excluded")
         checks.append("tab-incidental-audio-excluded")
         guard await clickWebPage(page, x: 43, y: 28),
             await waitFor({

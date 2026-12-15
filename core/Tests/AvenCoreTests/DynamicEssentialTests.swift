@@ -196,6 +196,38 @@ final class DynamicEssentialTests: XCTestCase {
         XCTAssertEqual(futureSettings.limit, 5)
     }
 
+    func testGmailRejectsLabelsAndPreservesTheActiveMailboxDocument() throws {
+        let gmail = try source("https://mail.google.com/mail/u/1/#inbox")
+        let thread = try XCTUnwrap(URL(string: "https://mail.google.com/mail/u/1/?authuser=1#inbox/abc123"))
+        let page = try XCTUnwrap(URL(string: "https://mail.google.com/mail/u/1/?theme=dark#label/Notes"))
+        for fragment in ["label/Notes", "category/purchases", "settings/general", "search/unread", "inbox/a/b"] {
+            XCTAssertFalse(gmail.acceptsItem(URL(string: "https://mail.google.com/mail/u/1/#" + fragment)!))
+        }
+        XCTAssertEqual(
+            gmail.inPageURL(for: thread, on: page)?.absoluteString,
+            "https://mail.google.com/mail/u/1/?theme=dark#inbox/abc123")
+        for address in [
+            "https://mail.google.com/mail/u/0/", "https://mail.google.com/mail/u/0/?authuser=1",
+            "https://mail.google.com/mail/u/1/?authuser=1&authuser=2",
+            "https://accounts.google.com/mail/u/1/", "https://mail.google.com/other/u/1/",
+        ] {
+            XCTAssertNil(gmail.inPageURL(for: thread, on: URL(string: address)!))
+        }
+    }
+
+    func testInPageTargetsRequireTheMatchingServiceAndAccount() throws {
+        let fastmail = try source("https://app.fastmail.com/mail/Inbox/?u=work")
+        let item = URL(string: "https://app.fastmail.com/mail/Inbox/M123456789?u=work")!
+        XCTAssertEqual(fastmail.inPageURL(for: item, on: fastmail.url), item)
+        XCTAssertNil(fastmail.inPageURL(for: item, on: URL(string: "https://app.fastmail.com/mail/Inbox/?u=home")!))
+        let github = try source("https://github.com/")
+        let pull = URL(string: "https://github.com/example/project/pull/42")!
+        XCTAssertEqual(github.inPageURL(for: pull, on: github.url), pull)
+        XCTAssertNil(github.inPageURL(for: pull, on: URL(string: "https://elsewhere.example/")!))
+        let drive = try source("https://drive.google.com/drive/u/0/")
+        XCTAssertNil(drive.inPageURL(for: URL(string: "https://docs.google.com/document/d/abc/edit")!, on: drive.url))
+    }
+
     private func source(_ address: String) throws -> EssentialSource {
         var tab = AvenTab(url: try XCTUnwrap(URL(string: address)), pinned: true)
         tab.essential = true

@@ -30,7 +30,8 @@ Default macOS bindings. ⌘ is Command, ⌥ Option, ⌃ Control, and ⇧ Shift. 
 | Print / save page | ⌘P / ⇧⌘S |
 | Developer Tools / console / inspect | ⌥⌘I (also ⌘F12) / ⌥⌘J / ⌥⌘C |
 | Toggle Developer Mode | ⌃D |
-| Copy URL / Markdown link / quote | ⇧⌘C / ⇧⌥⌘C / ⇧⌃⌘C |
+| Copy URL / Markdown link (also in Glance) | ⇧⌘C / ⇧⌥⌘C |
+| Copy quote | ⇧⌃⌘C |
 | Paste as new tab | ⌥⌘V |
 | Browser settings | ⌘, |
 | Undo / redo | ⌘Z / ⇧⌘Z |

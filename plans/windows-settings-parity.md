@@ -40,7 +40,7 @@ The comparison uses Aven source and dated verification records. The original 7 D
 
 - **Pre-integration Windows baseline** at `eae28571` includes the confirmed Settings window and the earlier confirmed features. It contains fallback rows for the three unfinished integrations.
 - **Local Windows ARM64 delivery** also includes the integration batch. The last recorded launch loaded native `3FCB06E5`, UI `8FF8DC5B` and Core `68A9C8F2`. The host cross-build uses separately tracked inputs. Neither the branch tip nor a source file alone proves what ran.
-- **Mac reference** uses the Mac client at main `31e50bc9` plus the explicitly identified local library changes. The identity follow-up at `5f6c3688` expands recovery review and device access. It is a separate development branch.
+- **Mac reference** uses the Mac client at main `31e50bc9` plus the explicitly identified local library changes. The subsequent Mac handoff at `56ac2c36` includes the Gmail reader corrections. The identity and sync work stays outside this merge.
 - **Identifiers** here are local to Settings. For example, F01 here means Live Folders, while desktop F01 means regular windows. Use the [crosswalk](windows-desktop-parity.md#settings-crosswalk) when moving between lists.
 
 ### Windows ARM64 verification by build

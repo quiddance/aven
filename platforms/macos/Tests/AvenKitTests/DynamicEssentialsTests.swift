@@ -5,6 +5,44 @@ import XCTest
 
 final class DynamicEssentialsTests: XCTestCase {
     @MainActor
+    func testLiveMailSelectionUsesTheExistingPageAndRejectsStaleItems() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let engine = TestEngine()
+        let store = AvenStore(engine: engine, stateURL: directory.appendingPathComponent("workspace.json"))
+        defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
+        let inbox = URL(string: "https://mail.google.com/mail/u/1/#inbox")!
+        var tab = AvenTab(url: inbox, pinned: true)
+        tab.essential = true
+        store.workspace.spaces[0].tabs = [tab]
+        let live = TestPage(tab.id.uuidString)
+        live.url = inbox
+        store.pages[tab.id] = live
+        engine.deferred = true
+        store.dynamicEssentials.refresh(tab.id)
+        for _ in 0..<50 where engine.pending == nil { await Task.yield() }
+        let reader = try XCTUnwrap(engine.page)
+        reader.essentialSnapshot = """
+            {"url":"https://mail.google.com/mail/u/1/#search/is:unread","title":"Inbox","signedOut":false,
+             "items":[{"url":"https://mail.google.com/mail/u/1/?authuser=1#inbox/abc","title":"Mail","detail":""}]}
+            """
+        let callback = try XCTUnwrap(engine.pending)
+        callback(reader, nil)
+        for _ in 0..<80 where store.dynamicEssentials.previews[tab.id]?.refreshing == true {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let item = try XCTUnwrap(store.dynamicEssentials.previews[tab.id]?.items.first)
+        XCTAssertTrue(live.essentialOpens.isEmpty)
+        store.openEssentialItem(item, from: tab.id)
+        XCTAssertEqual(live.essentialOpens.map(\.absoluteString), ["https://mail.google.com/mail/u/1/#inbox/abc"])
+        XCTAssertTrue(store.selectedPage === live)
+        XCTAssertEqual(store.space.tabs.count, 1)
+        XCTAssertEqual(store.selectedTab?.pinnedURL, inbox)
+        store.dynamicEssentials.stop()
+        store.openEssentialItem(item, from: tab.id)
+        XCTAssertEqual(live.essentialOpens.count, 1)
+    }
+
+    @MainActor
     func testRemovingThePendingSourceLetsItsRemainingPeerRetryWithoutWaitingForTheInterval() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))

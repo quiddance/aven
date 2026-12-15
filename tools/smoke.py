@@ -822,6 +822,8 @@ def main(
                     "quick-view-maximize",
                     "quick-view-layout",
                     "web-context-menu",
+                    "tab-incidental-audio-excluded",
+                    "tab-incidental-pip-excluded",
                     "tab-audio-controls",
                     "tab-video-controls",
                     "tab-media-lifecycle",
@@ -869,7 +871,14 @@ def main(
                         "rapid-window-resize",
                     }
                 if tab_media_only:
-                    expected = {"bridge-version", "tab-audio-controls", "tab-video-controls", "tab-media-lifecycle"}
+                    expected = {
+                        "bridge-version",
+                        "tab-incidental-audio-excluded",
+                        "tab-incidental-pip-excluded",
+                        "tab-audio-controls",
+                        "tab-video-controls",
+                        "tab-media-lifecycle",
+                    }
                 if renderer_stability_only:
                     expected = {
                         "bridge-version",

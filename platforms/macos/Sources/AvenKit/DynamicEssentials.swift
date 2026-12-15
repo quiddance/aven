@@ -237,8 +237,43 @@ extension AvenStore {
             !isSpaceLocked(owner.id)
         else { return }
         let url = source.navigationURL(for: item.url)
-        selectSpace(owner.id)
-        guard let index = workspace.spaceIndex(owner.id) else { return }
+        let candidates =
+            [id]
+            + owner.tabs.filter {
+                $0.id != id && !$0.pinned
+                    && ($0.url == url || source.service == .gmail || $0.url == source.url
+                        || $0.url == source.requestURL)
+            }.map(\.id)
+        for target in candidates {
+            guard self.profile(forTab: target) == profile, let page = pages[target],
+                !page.accessLocked, !page.loading, page.failure == nil,
+                let current = page.committedURL, let route = source.inPageURL(for: item.url, on: current),
+                current == route || source.service == .gmail || !page.requiresCloseConfirmation,
+                page.responds(to: #selector(AVPage.openEssentialItem(_:on:completion:)))
+            else { continue }
+            selectTab(target)
+            librarySection = nil
+            focusBrowser()
+            guard current != route, selectedPage === page, page.committedURL == current else { return }
+            page.openEssentialItem?(route, on: current) { [weak self, weak page] handled in
+                MainActor.assumeIsolated {
+                    guard !handled, let self, let page, self.selectedPage === page,
+                        !page.accessLocked, !page.loading, page.committedURL == current,
+                        self.dynamicEssentials.owns(item, from: id), self.dynamicEssentialProfile(for: id) == profile,
+                        self.space(containingTab: id)?.id == owner.id, self.profile(forTab: target) == profile
+                    else { return }
+                    self.openEssentialTarget(url, in: owner.id, profile: profile)
+                }
+            }
+            return
+        }
+        openEssentialTarget(url, in: owner.id, profile: profile)
+    }
+
+    private func openEssentialTarget(_ url: URL, in spaceID: UUID, profile: UUID) {
+        selectSpace(spaceID)
+        guard let index = workspace.spaceIndex(spaceID), !isSpaceLocked(spaceID) else { return }
+        let owner = workspace.spaces[index]
         let target: UUID
         if let existing = owner.tabs.first(where: { $0.url == url && self.profile(forTab: $0.id) == profile }) {
             target = existing.id

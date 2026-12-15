@@ -13,6 +13,9 @@ final class GlanceSession: ObservableObject, Identifiable {
     @Published var error: String?
     @Published var addressFocusRequest = 0
     @Published var editingAddress = false
+    @Published var copyFeedback: AvenToast?
+    let startsEmpty: Bool
+
     @Published var phase = QuickViewPhase.origin
     @Published var contentRevealed = false
     @Published var closeHighlighted = false
@@ -27,12 +30,39 @@ final class GlanceSession: ObservableObject, Identifiable {
 
     init(
         record: GlanceRecord, quickView: Bool, sourceID: UUID? = nil,
-        lifecycle: AuxiliarySessions<ObjectIdentifier>
+        lifecycle: AuxiliarySessions<ObjectIdentifier>, browserCreated: Bool = false
     ) {
+        startsEmpty = browserCreated && !quickView && record.url.absoluteString == "about:blank"
         id = record.id
         self.record = record
         self.lifecycle = lifecycle
         kind = quickView ? .quickView(source: sourceID) : .glance(source: sourceID)
+    }
+
+    var showsEmptyState: Bool {
+        startsEmpty && record.url.absoluteString == "about:blank" && error == nil
+            && page?.failure == nil && page?.accessLocked != true
+    }
+
+    func copyableURL(in store: AvenStore) -> URL? {
+        guard !closing, store.isProfileAccessible(record.profileID), let page, !page.accessLocked,
+            let url = page.url, NavigationInput.isAllowed(url), url.absoluteString != "about:blank"
+        else { return nil }
+        return url
+    }
+
+    func copyLink(_ command: BrowserCommand, in store: AvenStore) {
+        guard let url = copyableURL(in: store) else { return }
+        store.copyLink(url, title: record.title, format: command) { [weak self] in self?.copyFeedback = $0 }
+    }
+
+    func handleCopyShortcut(_ binding: ShortcutBinding, in store: AvenStore, repeating: Bool) -> Bool {
+        guard !quickView, !store.shortcutRecording, binding.isValid,
+            let command = store.shortcutController(scope: .glance).command(matching: binding),
+            command == .copyURL || command == .copyMarkdown
+        else { return false }
+        if !repeating { copyLink(command, in: store) }
+        return true
     }
 }
 
@@ -151,11 +181,14 @@ final class GlanceCoordinator: NSObject, ObservableObject {
                 guard let self, !self.store.shortcutRecording, NSApp.isActive, NSApp.modalWindow == nil,
                     let window = NSApp.keyWindow, window.attachedSheet == nil, window.sheetParent == nil,
                     (window as? AvenPopoverWindow)?.popoverRegion?.dismiss == nil,
-                    let session = self.activeSession, session.quickView || session.editingAddress,
+                    let session = self.activeSession,
                     (window.firstResponder as? NSTextView)?.hasMarkedText() != true
                 else { return false }
                 let binding = ShortcutBinding(event.charactersIgnoringModifiers ?? "", event.modifierFlags)
-                guard self.store.shortcuts(for: .dismissFeature).contains(binding) else { return false }
+                if session.handleCopyShortcut(binding, in: self.store, repeating: event.isARepeat) { return true }
+                guard session.quickView || session.editingAddress,
+                    self.store.shortcuts(for: .dismissFeature).contains(binding)
+                else { return false }
                 if event.isARepeat { return true }
                 if session.editingAddress {
                     session.editingAddress = false
@@ -224,7 +257,8 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         if isQuickView, sourceID.map({ sessions[$0] != nil || store.tab($0) != nil }) != true { return }
         let record = store.presentationWorkspace.protectedSpace(forProfile: original.profileID) == nil
             ? original.resolved(profile: store.websiteProfile(for: original.url)) : original
-        let session = GlanceSession(record: record, quickView: isQuickView, sourceID: sourceID, lifecycle: lifecycle)
+        let session = GlanceSession(
+            record: record, quickView: isQuickView, sourceID: sourceID, lifecycle: lifecycle, browserCreated: true)
         let networkSpace =
             store.workspace.spaces.first(where: { $0.tabs.contains(where: { $0.id == sourceID }) })?.id
             ?? store.space.id
@@ -382,11 +416,14 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         }
     }
     func touched(_ id: UUID) { guard let session = sessions[id] else { return }; session.record.updatedAt = Date(); if !session.quickView { store.saveGlance(session.record) } }
-    func close(_ id: UUID, archive: Bool = true, completion: ((Bool) -> Void)? = nil) {
+    func close(
+        _ id: UUID, archive: Bool = true, reopenIn destination: UUID? = nil, completion: ((Bool) -> Void)? = nil
+    ) {
         guard let session = sessions[id], !session.promoting else { completion?(false); return }
         if let child = sessions.values.first(where: { $0.quickView && $0.sourceID == id }) {
             close(child.id) { [weak self] allowed in
-                if allowed { self?.close(id, archive: archive, completion: completion) } else { completion?(false) }
+                guard allowed else { completion?(false); return }
+                self?.close(id, archive: archive, reopenIn: destination, completion: completion)
             }
             return
         }
@@ -400,7 +437,8 @@ final class GlanceCoordinator: NSObject, ObservableObject {
             return
         case .closeChild(let child):
             close(child) { [weak self] allowed in
-                if allowed { self?.close(id, archive: archive, completion: completion) } else { completion?(false) }
+                guard allowed else { completion?(false); return }
+                self?.close(id, archive: archive, reopenIn: destination, completion: completion)
             }
             return
         case .approve(let token):
@@ -421,14 +459,18 @@ final class GlanceCoordinator: NSObject, ObservableObject {
                     return
                 }
                 session.page?.setVisible(false)
-                if let window = self.windows.removeValue(forKey: id)?.window {
+                let controller = self.windows.removeValue(forKey: id)
+                if destination == nil, let window = controller?.window {
                     NSApp.removeWindowsItem(window)
                     window.close()
                 }
                 self.sessions.removeValue(forKey: id); self.store.engine?.closePage(id.uuidString)
                 self.store.removeGlance(id, archive: archive && !session.quickView)
                 self.protectionChanged()
-                if session.quickView, session.sourceID == self.store.selectedTab?.id {
+                if let destination {
+                    self.store.openURL(session.record.url, inSpace: destination)
+                    self.finishPromotion(controller)
+                } else if session.quickView, session.sourceID == self.store.selectedTab?.id {
                     self.store.selectedPage?.focus()
                 } else if let source = session.sourceID, self.windows[source]?.window === NSApp.keyWindow {
                     self.sessions[source]?.page?.focus()
@@ -459,11 +501,7 @@ final class GlanceCoordinator: NSObject, ObservableObject {
                 message: "The page will reload with the destination profile’s cookies and logins.",
                 accept: "Open in Space"
             ).confirm(in: page.nativeView.window) { [weak self] in
-                self?.close(session.id) { [weak self] allowed in
-                    guard let self, allowed else { return }
-                    self.store.openURL(session.record.url, inSpace: space.id)
-                    self.showMain?()
-                }
+                self?.close(session.id, reopenIn: space.id)
             }
             return
         case .adopt:
@@ -472,11 +510,32 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         page.nativeView.removeFromSuperview(); session.page = nil
         guard store.adoptPage(page, profileID: session.record.profileID, inSpace: space.id) else { session.page = page; session.phase = .presented; return }
         page.ignoresSiteStyles = false
-        windows.removeValue(forKey: session.id)?.window?.close()
+        let controller = windows.removeValue(forKey: session.id)
         if session.quickView { objectWillChange.send() }
         lifecycle.remove(session.id)
-        sessions.removeValue(forKey: session.id); store.removeGlance(session.id, archive: false); showMain?()
+        sessions.removeValue(forKey: session.id)
+        store.removeGlance(session.id, archive: false)
+        finishPromotion(controller)
     }
+
+    private func finishPromotion(_ controller: GlanceWindowController?) {
+        guard let controller, let source = controller.window else {
+            showMain?()
+            return
+        }
+        NSApp.removeWindowsItem(source)
+        source.ignoresMouseEvents = true
+        source.contentView = nil
+        GlancePromotionFocus.transfer(
+            show: { self.showMain?() },
+            ready: { [weak mainWindow] in
+                guard let target = mainWindow else { return true }
+                return target.isKeyWindow && target.isOnActiveSpace
+                    && GlancePromotionFocus.isOnScreen(target.frame, screens: NSScreen.screens.map(\.frame))
+            },
+            close: { controller.window?.close() })
+    }
+
     func maximize(_ session: GlanceSession) {
         guard let space = store.presentationWorkspace.maximizeDestination(for: session.record, isPrivate: store.isPrivate) else {
             return
@@ -543,7 +602,12 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         case .forward: session.page?.goForward()
         case .reload: session.page?.reload()
         case .stop: session.page?.stop()
-        case .copyURL, .copyMarkdown: store.copyLink(session.record.url, title: session.record.title, format: command)
+        case .copyURL, .copyMarkdown:
+            if session.quickView {
+                store.copyLink(session.record.url, title: session.record.title, format: command)
+            } else {
+                session.copyLink(command, in: store)
+            }
         default:
             let actions: [BrowserCommand: AVPageAction] = [.forceReload: .reloadBypassingCache, .zoomIn: .zoomIn, .zoomOut: .zoomOut, .resetZoom: .resetZoom, .printPage: .print, .savePage: .savePage, .developerTools: .developerTools, .console: .javaScriptConsole, .inspectElements: .inspectElements]
             if let action = actions[command] { session.page?.perform(action) }
@@ -729,6 +793,7 @@ struct GlanceBrowser: View {
                         PageHost(
                             page: page,
                             focused: !session.editingAddress && session.record.url.absoluteString != "about:blank",
+                            contentVisible: !session.showsEmptyState, acceptsInput: !session.showsEmptyState
                         ).id(session.id).frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let error = session.error {
                         AvenUnavailableView(
@@ -736,13 +801,19 @@ struct GlanceBrowser: View {
                     } else {
                         Color.clear
                     }
+                    if session.showsEmptyState {
+                        GlanceEmptyState()
+                            .contentShape(Rectangle())
+                            .onTapGesture { editAddress() }
+                            .accessibilityHidden(true)
+                    }
                     if let failure = session.page?.failureNotice {
                         Text(failure).padding(14).background(.regularMaterial)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .topTrailing) {
                         PageStatusControls(
-                            loading: session.page?.failure == nil && session.error == nil
+                            loading: !session.showsEmptyState && session.page?.failure == nil && session.error == nil
                                 && (session.page?.loading ?? true),
                             progress: session.page?.loadingProgress ?? 0
                         ) {
@@ -755,18 +826,39 @@ struct GlanceBrowser: View {
                     }
             }
         }
-            .avenPopoverHost()
-            .onAppear { address = session.record.url.absoluteString == "about:blank" ? "" : session.record.url.absoluteString; if address.isEmpty { editAddress() } }
-            .onChange(of: session.addressFocusRequest) { editAddress() }
-            .onChange(of: addressFocused) { if !addressFocused { session.editingAddress = false } }
-            .onChange(of: session.record.url) {
-                if !session.editingAddress {
-                    address =
-                        session.record.url.absoluteString == "about:blank" ? "" : session.record.url.absoluteString
-                }
+        .overlay(alignment: .bottom) {
+            ToastPresentation(toast: session.copyFeedback) { id in
+                if session.copyFeedback?.matches(id) == true { session.copyFeedback = nil }
             }
-            .background { Button("") { if let active = coordinator.activeSession { coordinator.promote(active, to: coordinator.store.space) } }.keyboardShortcut("o").hidden() }
-            .alert("Glance", isPresented: Binding(get: { session.error != nil && session.page != nil }, set: { if !$0 { session.error = nil } })) { Button("OK") { session.error = nil } } message: { Text(session.error ?? "") }
+            .padding(.bottom, 22)
+        }
+        .avenPopoverHost()
+        .onAppear {
+            address = session.record.url.absoluteString == "about:blank" ? "" : session.record.url.absoluteString
+            if address.isEmpty { editAddress() }
+        }
+        .onChange(of: session.addressFocusRequest) { editAddress() }
+        .onChange(of: addressFocused) { if !addressFocused { session.editingAddress = false } }
+        .onChange(of: session.record.url) {
+            if !session.editingAddress {
+                address =
+                    session.record.url.absoluteString == "about:blank" ? "" : session.record.url.absoluteString
+            }
+        }
+        .background {
+            Button("") {
+                if let active = coordinator.activeSession { coordinator.promote(active, to: coordinator.store.space) }
+            }.keyboardShortcut("o").hidden()
+        }
+        .alert(
+            "Glance",
+            isPresented: Binding(
+                get: { session.error != nil && session.page != nil }, set: { if !$0 { session.error = nil } })
+        ) {
+            Button("OK") { session.error = nil }
+        } message: {
+            Text(session.error ?? "")
+        }
     }
     private var addressField: some View {
         TextField("Search or Enter URL…", text: $address).textFieldStyle(.plain).focused($addressFocused)
