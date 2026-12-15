@@ -47,8 +47,6 @@ class SiteTransparencySettings {
     summary_.Children().Append(SettingsCard(summary_rows));
     root_.Spacing(12);
     root_.Visibility(Visibility::Collapsed);
-    back_.Content(box_value(L"Back to General"));
-    root_.Children().Append(back_);
     root_.Children().Append(
         Label(L"Search website styles or add your own CSS. Subdomains inherit "
               L"the closest site rule."));
@@ -96,12 +94,6 @@ class SiteTransparencySettings {
         return;
       Show(true);
       search_.Focus(FocusState::Programmatic);
-    });
-    back_.Click([this, life](auto&&, auto&&) {
-      if (!life.expired()) {
-        Show(false);
-        launcher_.Focus(FocusState::Programmatic);
-      }
     });
     search_.TextChanged([this, life](auto&&, auto&&) {
       if (!life.expired() && !rendering_)
@@ -151,6 +143,12 @@ class SiteTransparencySettings {
   StackPanel summary() const { return summary_; }
   StackPanel root() const { return root_; }
   bool dialog_open() const { return !!dialog_; }
+  void BackToGeneral() {
+    if (shown_ && !dialog_) {
+      Show(false);
+      launcher_.Focus(FocusState::Programmatic);
+    }
+  }
   void Show(bool visible) {
     if (dialog_)
       return;
@@ -561,7 +559,7 @@ class SiteTransparencySettings {
   bool composing_ = false, reset_confirm_ = false, saved_ = false;
   StackPanel summary_, root_;
   ToggleSwitch transparent_, automatic_;
-  Button launcher_, back_, current_, add_, edit_, update_;
+  Button launcher_, current_, add_, edit_, update_;
   TextBox search_;
   ListView sites_;
   TextBlock count_{nullptr}, status_{nullptr}, error_{nullptr}, empty_{nullptr};

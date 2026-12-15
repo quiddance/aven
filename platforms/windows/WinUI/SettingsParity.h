@@ -47,6 +47,7 @@ inline const wchar_t* SettingsSectionTitle(SettingsSection section) {
 }
 
 struct SettingsCapabilities {
+  bool integrations = false;
   bool debugging = false;
   bool chromium_settings = false;
   bool browser_import = false;
@@ -62,18 +63,18 @@ struct SettingsCapabilities {
   bool icon = false, default_apps = false, updates = false, blocking = false;
 };
 
-inline ListBoxItem AppendSettingsSection(const ListBox& list,
+inline ListViewItem AppendSettingsSection(const ListView& list,
                                          SettingsSection section) {
   if (section == SettingsSection::kPrivacy ||
       section == SettingsSection::kShortcuts) {
-    ListBoxItem group;
+    ListViewItem group;
     group.Content(SettingsText(
-        section == SettingsSection::kPrivacy ? L"Browsing" : L"App", 12, true));
+        section == SettingsSection::kPrivacy ? L"Browsing" : L"App", 12, true, true));
     group.IsEnabled(false);
-    group.Padding({12, 16, 12, 6});
+    group.Padding({14, 14, 12, 4});
     list.Items().Append(group);
   }
-  ListBoxItem row;
+  ListViewItem row;
   const wchar_t* icons[] = {L"gearshape",
                             L"hand.raised",
                             L"person",
@@ -92,13 +93,39 @@ inline ListBoxItem AppendSettingsSection(const ListBox& list,
   auto icon = NamedGlyph(icons[static_cast<int32_t>(section)], 18);
   Automation::AutomationProperties::SetAccessibilityView(
       icon, Automation::Peers::AccessibilityView::Raw);
+  const auto tint = [section, weak = make_weak(icon)](auto&&, auto&&) {
+    const auto glyph = weak.get();
+    if (!glyph)
+      return;
+    if (Windows::UI::ViewManagement::AccessibilitySettings().HighContrast()) {
+      glyph.ClearValue(IconElement::ForegroundProperty());
+      return;
+    }
+    // Pair each Aven glyph with a tone that works on its current surface.
+    struct Tone {
+      uint32_t light;
+      uint32_t dark;
+    };
+    static constexpr Tone tones[] = {
+        {0x375AA7, 0x94BBFF}, {0x107361, 0x67D9BE}, {0x375AA7, 0x94BBFF},
+        {0x915200, 0xFFC066}, {0x17698E, 0x78D4FC}, {0x994715, 0xFFAB75},
+        {0x7048B0, 0xC4ABFF}, {0x465F80, 0xA7C7F0}, {0x7048B0, 0xC4ABFF},
+        {0x476075, 0xB0C6DE}};
+    const auto tone = tones[static_cast<int32_t>(section)];
+    const auto rgb = glyph.ActualTheme() == ElementTheme::Dark ? tone.dark : tone.light;
+    glyph.Foreground(Brush({255, static_cast<uint8_t>(rgb >> 16),
+                            static_cast<uint8_t>(rgb >> 8),
+                            static_cast<uint8_t>(rgb)}));
+  };
+  icon.Loaded(tint);
+  icon.ActualThemeChanged(tint);
   label.Children().Append(icon);
   const auto text = SettingsText(SettingsSectionTitle(section));
   text.Margin({12, 0, 0, 0});
   Grid::SetColumn(text, 1);
   label.Children().Append(text);
   row.Content(label);
-  row.Padding({12, 10, 12, 10});
+  row.Padding({14, 8, 10, 8});
   row.Margin({0, 1, 0, 1});
   row.CornerRadius(Radius(6));
   Name(row, SettingsSectionTitle(section));

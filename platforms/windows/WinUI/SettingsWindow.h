@@ -40,6 +40,7 @@
 #include "SidebarStyle.h"
 #include "GlanceArchiveChoices.h"
 #include "SettingsParity.h"
+#include "SettingsHeader.h"
 #include "../chromium/settings_websites_bridge.h"
 #include "../chromium/settings_pinned_links_bridge.h"
 #include "../chromium/settings_glance_launcher_bridge.h"
@@ -271,6 +272,9 @@ class SettingsWindow {
     if (IsShortcutEditing(command))
       return PerformShortcutEditing(window_.Content().as<FrameworkElement>(),
                                     command);
+    if (command == "dismissFeature" && settings_header_ &&
+        settings_header_->DismissSearch())
+      return true;
     if (search_profile_ && search_profile_.IsDropDownOpen()) {
       search_profile_.IsDropDownOpen(false);
       return true;
@@ -1179,6 +1183,8 @@ class SettingsWindow {
         hidden_for_management_ = false;
       }
       Update(values);
+      if (pinned_hwnd_ && IsIconic(pinned_hwnd_))
+        ShowWindow(pinned_hwnd_, SW_RESTORE);
       window_.Activate();
       if (general_settings_) {
         const auto lifetime = std::weak_ptr<int>(pinned_apply_lifetime_);
@@ -1210,12 +1216,6 @@ class SettingsWindow {
       }
       auto app_window = window_.AppWindow();
       app_window.IsShownInSwitchers(false);
-      if (auto presenter =
-              app_window.Presenter()
-                  .try_as<Microsoft::UI::Windowing::OverlappedPresenter>()) {
-        presenter.IsMaximizable(false);
-        presenter.IsMinimizable(false);
-      }
       if (pinned_browser) {
         pinned_supported_ = supported;
         pinned_owner_ = owner;
@@ -1231,6 +1231,7 @@ class SettingsWindow {
       Build();
       Update(values);
       window_.Content(root_);
+      settings_header_->Attach(window_, root_);
       const auto theme_root = make_weak(root_);
       const auto theme_window = make_weak(window_);
       const auto apply_theme = [theme_root, theme_window](auto&&, auto&&) {
@@ -2383,24 +2384,19 @@ class SettingsWindow {
     root_ = SettingsBackground();
     root_.KeyboardAcceleratorPlacementMode(
         Input::KeyboardAcceleratorPlacementMode::Hidden);
+    RowDefinition title_row;
+    title_row.Height({0, GridUnitType::Auto});
+    root_.RowDefinitions().Append(title_row);
+    root_.RowDefinitions().Append(RowDefinition());
     ColumnDefinition sidebar;
-    sidebar.Width({248, GridUnitType::Pixel});
+    sidebar.Width({256, GridUnitType::Pixel});
     root_.ColumnDefinitions().Append(sidebar);
     root_.ColumnDefinitions().Append(ColumnDefinition());
 
-    Grid sidebar_content;
-    sidebar_content.Margin({12, 24, 12, 12});
-    RowDefinition title_row;
-    title_row.Height({0, GridUnitType::Auto});
-    sidebar_content.RowDefinitions().Append(title_row);
-    sidebar_content.RowDefinitions().Append(RowDefinition());
-    const auto title = Label(L"Aven Settings", 20, true);
-    title.Margin({12, 0, 0, 20});
-    sidebar_content.Children().Append(title);
-    auto sections =
-        Markup::XamlReader::Load(
-            LR"(<ListBox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="Transparent"><ListBox.Resources><SolidColorBrush x:Key="ListBoxItemBackgroundSelected" Color="{ThemeResource SubtleFillColorSecondary}"/><SolidColorBrush x:Key="ListBoxItemBackgroundSelectedPointerOver" Color="{ThemeResource SubtleFillColorTertiary}"/><SolidColorBrush x:Key="ListBoxItemBackgroundSelectedPressed" Color="{ThemeResource SubtleFillColorTertiary}"/><SolidColorBrush x:Key="ListBoxItemForegroundSelected" Color="{ThemeResource TextFillColorPrimary}"/><SolidColorBrush x:Key="ListBoxItemForegroundSelectedPointerOver" Color="{ThemeResource TextFillColorPrimary}"/><SolidColorBrush x:Key="ListBoxItemForegroundSelectedPressed" Color="{ThemeResource TextFillColorPrimary}"/></ListBox.Resources></ListBox>)")
-            .as<ListBox>();
+    ListView sections;
+    sections.Margin({12, 12, 4, 12});
+    sections.Background(Brush({0, 0, 0, 0}, 0));
+    sections.SelectionMode(ListViewSelectionMode::Single);
     sections_ = sections;
     sections.BorderThickness({0, 0, 0, 0});
     sections.Padding({0, 0, 0, 0});
@@ -2411,18 +2407,18 @@ class SettingsWindow {
       AppendSettingsSection(sections, static_cast<Section>(value));
     const bool search_providers = SearchProvidersAvailable();
     Grid::SetRow(sections, 1);
-    sidebar_content.Children().Append(sections);
-    root_.Children().Append(sidebar_content);
+    root_.Children().Append(sections);
 
     Grid content;
     Grid::SetColumn(content, 1);
+    Grid::SetRow(content, 1);
     RowDefinition profile_row;
     profile_row.Height({0, GridUnitType::Auto});
     content.RowDefinitions().Append(profile_row);
     content.RowDefinitions().Append(RowDefinition());
     root_.Children().Append(content);
     StackPanel header;
-    header.Margin({28, 24, 28, 24});
+    header.Margin({24, 10, 26, 20});
     header.Spacing(20);
     const auto section_title = Label(L"General", 28, true);
     Automation::AutomationProperties::SetAutomationId(
@@ -2449,10 +2445,17 @@ class SettingsWindow {
     Grid::SetRow(scroll, 1);
     StackPanel pane;
     pane_ = pane;
-    pane.Margin({28, 0, 28, 24});
+    pane.Margin({24, 0, 26, 24});
     pane.Spacing(24);
     scroll.Content(pane);
     content.Children().Append(scroll);
+    settings_header_ = std::make_unique<SettingsHeader>(
+        root_, sections, scroll,
+        [this] {
+          if (site_styles_)
+            site_styles_->BackToGeneral();
+        },
+        [this] { return Capabilities(); });
 
     StackPanel general_controls;
     general_controls.Spacing(13);
@@ -2509,7 +2512,9 @@ class SettingsWindow {
             return !lifetime.expired() && !search_remove_dialog_ &&
                    !website_dialog_ && CanRoutePinnedInput(pinned_hwnd_);
           },
-          [general_summary, section_title, scroll](bool nested) {
+          [this, general_summary, section_title, scroll](bool nested) {
+            if (settings_header_)
+              settings_header_->Detail(nested);
             general_summary.Visibility(nested ? Visibility::Collapsed
                                               : Visibility::Visible);
             section_title.Text(nested ? L"Site Transparency" : L"General");
@@ -2739,8 +2744,8 @@ class SettingsWindow {
          profile_header, search_providers, scroll, section_title,
          lifetime = std::weak_ptr<int>(pinned_apply_lifetime_)](
             const auto& sender, auto&&) {
-          const auto item = sender.template as<ListBox>()
-                                .SelectedItem().template try_as<ListBoxItem>();
+          const auto item = sender.template as<ListView>()
+                                .SelectedItem().template try_as<ListViewItem>();
           if (!item || !item.Tag())
             return;
           const auto section = static_cast<Section>(unbox_value<int32_t>(item.Tag()));
@@ -2808,6 +2813,8 @@ class SettingsWindow {
                                           ? Visibility::Visible
                                           : Visibility::Collapsed);
           section_title.Text(SettingsSectionTitle(section));
+          if (settings_header_)
+            settings_header_->Selected(section);
           UpdatePlaceholders(section);
           scroll.ChangeView(nullptr, 0.0, nullptr, true);
           if (profiles && !lifetime.expired() && !search_profile_id_.empty())
@@ -2910,6 +2917,9 @@ class SettingsWindow {
     shortcut.Invoked(
         [this, request = CloseFromControl()](auto&&, const auto& args) {
           args.Handled(true);
+          if (args.KeyboardAccelerator().Key() == Windows::System::VirtualKey::Escape &&
+              settings_header_ && settings_header_->DismissSearch())
+            return;
           if (browser_import_ && browser_import_->Dismiss())
             return;
           if (search_remove_dialog_) {
@@ -2959,6 +2969,7 @@ class SettingsWindow {
     traffic_callbacks_ = {};
     traffic_section_ = nullptr;
     traffic_launcher_ = nullptr;
+    settings_header_.reset();
     sections_ = nullptr;
     placeholders_ = nullptr;
     pane_ = nullptr;
@@ -3070,7 +3081,8 @@ class SettingsWindow {
   TrafficControlCallbacks traffic_callbacks_{};
   std::unique_ptr<TrafficControl> traffic_;
   StackPanel traffic_section_{nullptr}, pane_{nullptr};
-  ListBox sections_{nullptr};
+  ListView sections_{nullptr};
+  std::unique_ptr<SettingsHeader> settings_header_;
   std::shared_ptr<DebuggingSettings> debugging_;
   StackPanel debugging_section_{nullptr};
   std::shared_ptr<ChromiumSettings> chromium_settings_;

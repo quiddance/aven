@@ -18,7 +18,7 @@ Rows are independent acceptance units. Settings-only placeholders do not close f
 
 | ID | Section / macOS control or flow | Delivered Windows gap and existing basis | Next feature priority |
 |---|---|---|---|
-| S00 | All ten sections, Browsing/App groups, consistent headings, profile scope, scrolling, close/focus | All ten sections and honest unavailable/partial placeholders delivered; **App Icon** on Windows. **Confirmed by Nick, 8 December 2026**, including fixed headings, Profiles spacing, native close and platform filtering. | **First: Settings surface** |
+| S00 | All ten sections, fixed headings, profile scope, scrolling and window controls | Confirmed 8 December. **Nick confirmed the integrated header, search, Back, compact controls and dragging on 15 December 2026.** [41 Windows ARM64 checks](../docs/UI_BEHAVIOR.md#windows-settings-header-and-search--15-december-2026) on UI `8FF8DC5B`. Acceptance covers the window and navigation only. | Confirmed |
 | G01 | Restore browsing windows when Aven opens | Implemented in the fresh startup slice: shared saved preference, enabled/disabled cold-window restoration checked. **Confirmed by Nick, 8 December 2026.** | 1 |
 | G02 | Warn before quitting | Implemented in the fresh startup slice: shared saved preference, prompt synchronization and enabled/disabled quit checked. **Confirmed by Nick, 8 December 2026.** | 1 |
 | G03 | Make Default… | Implemented candidate: register the current executable/profile, open Aven’s Windows Default Apps page, preserve user choices. Ordinary-tab cold/warm URL activation and the real Aven HTTP/HTTPS page pass disposable verification. **Confirmed by Nick, 8 December 2026:** Make Default works. | 1 |
