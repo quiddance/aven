@@ -7341,7 +7341,9 @@ struct SidebarSpacesTest {
               L"Selected",
           "Application Icon selection was not accessible");
     icons.Choose("cobalt");
-    Check(state.saves == 1 && icons.selected_ == "cobalt",
+    Check(state.saves == 1 && icons.selected_ == "cobalt" &&
+              icons.indicators_[0].Visibility() == Visibility::Collapsed &&
+              icons.indicators_[1].Visibility() == Visibility::Visible,
           "Application Icon did not publish a successful callback result");
     state.refuse = true;
     icons.Choose("ember");

@@ -93,6 +93,14 @@ codes remain compatible with the derived **Aven Interface Icons** font. The
 isolated `Tests/shared_icons.cpp` fixture renders the real font URI against a
 missing-file control so silent fallback cannot count as success.
 
+For **Settings → App Icon**, copy `Assets/Aven.ico` and the complete
+`Assets/AvenIcons/` directory beside the browser executable. Keep the
+matching PNG preview and ICO file for each of Ivory, Cobalt, Midnight
+and Ember. The WinUI project already stages these files. The PNGs are
+Aven's Fold masters, and each ICO contains nine Windows sizes. See
+[`tools/windows_icon.py`](../../tools/windows_icon.py) for regeneration
+and [the packaging tests](../../tools/tests/test_windows_icon.py) for checks.
+
 Sync Chromium and depot_tools to the revisions in the [Aven lock](../macos/chromium/lock.json) and run the Chromium dependency hooks in a dedicated checkout. At this revision Chromium requires Visual Studio 2026 C++ build tools, the ARM64 compiler and MFC components for the ARM64 target, and Windows SDK 10.0.28000.2270. The upstream ARM64 host instructions also require the x64 SDK debugger files. Windows 10 1809 x64 is the runtime target to verify. [Chromium build guide](https://chromium.googlesource.com/chromium/src/+/6449d9f9a6a906edff724b7b220199b3fde4615c/docs/windows_build_instructions.md) · [Windows SDK downloads](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/downloads)
 
 From the Aven checkout in a Visual Studio Developer PowerShell, with pinned depot_tools on your path:

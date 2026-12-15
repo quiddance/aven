@@ -9034,12 +9034,18 @@ class WindowsWindow final : public Desktop,
       if (!blocking_settings_api_->bind(host_, context, callbacks))
         LOG(WARNING) << "Content blocking settings binding was refused";
     }
-    if (window && pinned_settings_shortcut_icon_ && GetApplicationIcon() &&
+    if (window && pinned_settings_shortcut_icon_ &&
         SupportsBrowserShortcuts()) {
-      const auto callbacks =
+      auto callbacks =
           IsRegularChild()
               ? MakeShortcutIconCallbacks<WindowPresentationContext>()
               : MakeShortcutIconCallbacks<WindowsWindow>();
+      // The shared Settings route must still expose shortcuts if an older
+      // Core bridge lacks the optional icon preference.
+      if (!GetApplicationIcon()) {
+        callbacks.read_icon = nullptr;
+        callbacks.set_icon = nullptr;
+      }
       if (!pinned_settings_shortcut_icon_->bind(host_, context, callbacks))
         LOG(WARNING)
             << "Aven application appearance Settings binding was refused";

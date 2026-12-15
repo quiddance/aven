@@ -8,7 +8,7 @@
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include "../chromium/settings_shortcut_icon_bridge.h"
 #include "AppIcon.h"
-#include "SidebarStyle.h"
+#include "SettingsStyle.h"
 
 namespace aven::winui {
 class ApplicationIconSettings {
@@ -24,6 +24,9 @@ class ApplicationIconSettings {
         owner_(owner),
         can_edit_(std::move(can_edit)) {
     root_.Spacing(12);
+    root_.Children().Append(
+        SettingsText(L"Choose an icon for Aven windows and the taskbar."));
+
     for (int index = 0; index < 2; ++index) {
       grid_.ColumnDefinitions().Append(ColumnDefinition());
       grid_.RowDefinitions().Append(RowDefinition());
@@ -36,34 +39,55 @@ class ApplicationIconSettings {
       button = Button();
       button.HorizontalAlignment(HorizontalAlignment::Stretch);
       button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
-      button.Padding({14, 14, 14, 14});
-      button.CornerRadius(Radius(12));
+      button.Padding({0, 0, 0, 0});
+      button.CornerRadius(Radius(8));
       Grid face;
-      face.ColumnSpacing(14);
-      ColumnDefinition artwork;
-      artwork.Width({56, GridUnitType::Pixel});
-      face.ColumnDefinitions().Append(artwork);
-      face.ColumnDefinitions().Append(ColumnDefinition());
+      StackPanel content;
+      content.Margin({12, 18, 12, 16});
+      content.Spacing(10);
+      content.HorizontalAlignment(HorizontalAlignment::Center);
       Image image;
       image.Width(56);
       image.Height(56);
+      auto missing = SettingsText(L"Preview unavailable", 12, false, true);
+      missing.Visibility(Visibility::Collapsed);
+      image.ImageFailed([missing](auto&&, auto&&) {
+        missing.Visibility(Visibility::Visible);
+      });
       try {
         Microsoft::UI::Xaml::Media::Imaging::BitmapImage source;
+        source.DecodePixelWidth(168);
         source.UriSource(Windows::Foundation::Uri(
             L"file:///" +
             ApplicationIconPath(names_[index], true).generic_wstring()));
         image.Source(source);
       } catch (...) {
+        missing.Visibility(Visibility::Visible);
       }
       Automation::AutomationProperties::SetAccessibilityView(
           image, Automation::Peers::AccessibilityView::Raw);
-      face.Children().Append(image);
-      TextBlock title;
-      title.Text(titles_[index]);
-      title.FontSize(15);
-      title.VerticalAlignment(VerticalAlignment::Center);
-      Grid::SetColumn(title, 1);
-      face.Children().Append(title);
+      content.Children().Append(image);
+      content.Children().Append(missing);
+      auto title = SettingsText(titles_[index]);
+      title.HorizontalAlignment(HorizontalAlignment::Center);
+      content.Children().Append(title);
+      face.Children().Append(content);
+
+      // Keep the native button's focus and hover states, with a separate
+      // non-interactive outline and check so selection never shifts the layout.
+      auto outline =
+          Markup::XamlReader::Load(
+              LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" CornerRadius="7" IsHitTestVisible="False"/>)")
+              .as<Border>();
+      auto check = NamedGlyph(L"checkmark.circle.fill", 18);
+      check.HorizontalAlignment(HorizontalAlignment::Right);
+      check.VerticalAlignment(VerticalAlignment::Top);
+      check.Margin({0, 10, 10, 0});
+      Automation::AutomationProperties::SetAccessibilityView(
+          check, Automation::Peers::AccessibilityView::Raw);
+      outline.Child(check);
+      indicators_[index] = outline;
+      face.Children().Append(outline);
       button.Content(face);
       Name(button, titles_[index]);
       button.Click([this, life, index](auto&&, auto&&) {
@@ -75,6 +99,8 @@ class ApplicationIconSettings {
       grid_.Children().Append(button);
     }
     root_.Children().Append(grid_);
+    root_.Children().Append(SettingsText(
+        L"Pinned shortcuts may keep their original icon.", 13, false, true));
     for (const auto& label : {status_, error_}) {
       label.TextWrapping(TextWrapping::Wrap);
       Automation::AutomationProperties::SetLiveSetting(
@@ -143,12 +169,17 @@ class ApplicationIconSettings {
     for (size_t index = 0; index < names_.size(); ++index) {
       const bool selected = readable_ && selected_ == names_[index];
       buttons_[index].IsEnabled(readable_ && !calling_);
-      buttons_[index].BorderThickness(selected ? Thickness{2, 2, 2, 2}
-                                               : Thickness{1, 1, 1, 1});
+      indicators_[index].Visibility(selected ? Visibility::Visible
+                                             : Visibility::Collapsed);
       Automation::AutomationProperties::SetItemStatus(
           buttons_[index], selected ? L"Selected" : L"");
-      Name(buttons_[index],
-           std::wstring(titles_[index]) + (selected ? L", selected" : L""));
+      const auto name =
+          std::wstring(titles_[index]) + (selected ? L", selected" : L"");
+      Name(buttons_[index], name.c_str());
+    }
+    if (!readable_) {
+      status_text_.clear();
+      error_text_.clear();
     }
     status_.Text(status_text_);
     status_.Visibility(status_text_.empty() ? Visibility::Collapsed
@@ -166,6 +197,7 @@ class ApplicationIconSettings {
   StackPanel root_;
   Grid grid_;
   std::array<Button, 4> buttons_{nullptr, nullptr, nullptr, nullptr};
+  std::array<Border, 4> indicators_{nullptr, nullptr, nullptr, nullptr};
   TextBlock status_, error_;
   std::string selected_;
   std::wstring status_text_, error_text_;

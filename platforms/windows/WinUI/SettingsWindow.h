@@ -99,24 +99,21 @@ class SettingsWindow {
     if (!pinned_hwnd_ || owner != pinned_owner_ || context != context_ ||
         !OwnsPinnedInput(pinned_hwnd_) || !callbacks.read_shortcuts ||
         !callbacks.set_shortcut || !callbacks.record_shortcut ||
-        !callbacks.cancel_recording || !callbacks.read_icon ||
-        !callbacks.set_icon || !pane_)
+        !callbacks.cancel_recording || !pane_)
       return false;
-    if (icon_settings_)
+    if (shortcuts_settings_)
       return shortcut_icon_callbacks_ == callbacks;
     shortcut_icon_callbacks_ = callbacks;
     const auto life = std::weak_ptr<int>(pinned_apply_lifetime_);
-    icon_settings_ = std::make_unique<ApplicationIconSettings>(
-        context_, pinned_hwnd_, callbacks, life, [this, life] {
-          return !life.expired() && active_section_ == Section::kIcon &&
-                 CanRoutePinnedInput(pinned_hwnd_) && !search_remove_dialog_ &&
-                 !website_dialog_;
-        });
-    icon_settings_->root().Visibility(Visibility::Collapsed);
-    pane_.Children().Append(icon_settings_->root());
-    icon_settings_->Refresh();
-    if (life.expired())
-      return false;
+    if (callbacks.read_icon && callbacks.set_icon) {
+      icon_settings_ = std::make_unique<ApplicationIconSettings>(
+          context_, pinned_hwnd_, callbacks, life, [this, life] {
+            return !life.expired() && AdmitShortcutIcon(pinned_owner_, context_,
+                                                        pinned_hwnd_, true);
+          });
+      icon_settings_->root().Visibility(Visibility::Collapsed);
+      pane_.Children().Append(icon_settings_->root());
+    }
     shortcuts_settings_ = std::make_unique<ShortcutSettings>(
         context_, pinned_hwnd_, callbacks, life, [this, life] {
           return !life.expired() && active_section_ == Section::kShortcuts &&
@@ -139,9 +136,10 @@ class SettingsWindow {
            settings == pinned_hwnd_ && window_ && !hidden_for_management_ &&
            icon_settings_ && IsWindowVisible(settings) &&
            IsWindowEnabled(settings) && OwnsPinnedInput(settings) &&
-           (!write || (active_section_ == Section::kIcon &&
-                       CanRoutePinnedInput(settings) &&
-                       !search_remove_dialog_ && !website_dialog_));
+           active_section_ == Section::kIcon &&
+           (!write ||
+            (CanRoutePinnedInput(settings) && !search_remove_dialog_ &&
+             !website_dialog_ && !traffic_));
   }
 
   bool BindLinks(HWND owner, void* context, LinksSettingsCallbacks callbacks) {
