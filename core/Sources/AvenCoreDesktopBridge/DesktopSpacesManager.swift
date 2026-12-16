@@ -33,6 +33,10 @@ extension AvenTab {
         pinned && liveItem == nil && canReplacePinnedURL && pendingWebNavigation != true && isDesktopPage(url)
     }
 
+    var canSetDesktopWebsiteProfile: Bool {
+        liveItem == nil && pendingWebNavigation != true && isDesktopPage(url) && assignableWebsiteHost != nil
+    }
+
     var desktopPinnedAddressFlags: UInt32 {
         guard pinned, liveItem == nil else { return 0 }
         let edit: UInt32 = 1 << 9
@@ -127,6 +131,7 @@ extension DesktopWorkspace {
             case .websiteProfile:
                 let tab = try tab()
                 guard let source = space.tabs.first(where: { $0.id == tab }),
+                    space.protection == nil, source.canSetDesktopWebsiteProfile,
                     target == nil || self.profileIsAccessible(target!),
                     workspace.setWebsiteProfile(target, for: source.url.absoluteString, isPrivate: false)
                 else { throw WorkspaceStatus.invalid }
@@ -342,7 +347,8 @@ extension Workspace {
             websiteProfile: websiteProfile(for: tab.url, isPrivate: false)?.uuidString ?? "",
             flags: (tab.id == space.selectedTabID ? 1 : 0) | (tab.pinned ? 4 : 0)
                 | (isDesktopPage(tab.url) ? 0 : 8) | (tab.pendingWebNavigation == true ? 128 : 0)
-                | tab.desktopPinnedAddressFlags,
+                | tab.desktopPinnedAddressFlags
+                | (space.protection == nil && tab.canSetDesktopWebsiteProfile ? 1 << 11 : 0),
             muted: tab.muted == true, pinAway: tab.isAwayFromPinnedURL)
     }
 

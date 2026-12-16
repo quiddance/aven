@@ -196,7 +196,8 @@ class SpacesManager {
     auto ticket = std::make_shared<uint64_t>(0);
     const auto choose =
         [this, resolve, ticket, column, flyout = make_weak(menu),
-         anchor = make_weak(source)](SpacesManagerAction action) {
+         anchor = make_weak(source)](SpacesManagerAction action,
+                                     const std::string& profile = {}) {
           const auto row = resolve();
           const auto menu = flyout.get();
           const auto source = anchor.get();
@@ -211,7 +212,7 @@ class SpacesManager {
             else if (action == SpacesManagerAction::kEditPinnedURL)
               TextForm(space, target, action, L"Edit Pinned Page");
             else
-              Send(space, action, target, {}, {}, {},
+              Send(space, action, target, profile, {}, {},
                    SpacesManagerProtectionMethod::kNone, *ticket);
           });
         };
@@ -233,8 +234,11 @@ class SpacesManager {
       choose(SpacesManagerAction::kEditPinnedURL);
     }));
     menu.Items().Append(pinned);
-    menu.Opening([resolve, ticket, share, icon, pinned, replace](auto&&,
-                                                                 auto&&) {
+    MenuFlyoutSubItem profiles;
+    profiles.Text(L"Website Profile");
+    menu.Items().Append(profiles);
+    menu.Opening([this, resolve, ticket, share, icon, pinned, replace, profiles,
+                  choose, column](auto&&, auto&&) {
       const auto row = resolve();
       *ticket = row ? row->ticket : 0;
       share.IsEnabled(row && Allowed(*row, SpacesManagerAction::kShare));
@@ -247,6 +251,31 @@ class SpacesManager {
       icon.IsEnabled(can_change_icon);
       pinned.Visibility(can_edit ? Visibility::Visible : Visibility::Collapsed);
       replace.IsEnabled(can_replace);
+
+      // A sidebar button can outlive a navigation or an edit in Settings.
+      // Build the checked choices from the same snapshot as the row ticket.
+      profiles.Items().Clear();
+      const bool assignable =
+          row && Allowed(*row, SpacesManagerAction::kSetWebsiteProfile);
+      profiles.Visibility(assignable ? Visibility::Visible
+                                     : Visibility::Collapsed);
+      if (!assignable)
+        return;
+      const auto space = column.empty() ? SelectedSpace() : column;
+      const auto add = [&](const std::wstring& name, const std::string& id) {
+        ToggleMenuFlyoutItem item;
+        item.Text(name);
+        item.IsChecked(row->website_profile == id);
+        item.Click(
+            [choose, ticket, expected = row->ticket, id](auto&&, auto&&) {
+              if (*ticket == expected)
+                choose(SpacesManagerAction::kSetWebsiteProfile, id);
+            });
+        profiles.Items().Append(item);
+      };
+      add(L"No Website Rule", "");
+      for (const auto& profile : entries_.at(space)->profiles)
+        add(profile.name, profile.id);
     });
   }
 
@@ -1373,26 +1402,6 @@ class SpacesManager {
     append(L"Duplicate", SpacesManagerAction::kDuplicateTab);
     if (Allowed(row, SpacesManagerAction::kShowTabInWindow))
       append(L"Show in New Window", SpacesManagerAction::kShowTabInWindow);
-    if (Allowed(row, SpacesManagerAction::kSetWebsiteProfile)) {
-      MenuFlyoutSubItem profiles;
-      profiles.Text(L"Website Profile");
-      const auto add_profile = [&](const std::wstring& name,
-                                   const std::string& profile) {
-        ToggleMenuFlyoutItem item;
-        item.Text(name);
-        item.IsChecked(row.website_profile == profile);
-        item.Click([this, space, id, profile, menu, source](auto&&, auto&&) {
-          MenuChoice(menu, source, [this, space, id, profile] {
-            Send(space, SpacesManagerAction::kSetWebsiteProfile, id, profile);
-          });
-        });
-        profiles.Items().Append(item);
-      };
-      add_profile(L"No Website Rule", "");
-      for (const auto& profile : column->second->profiles)
-        add_profile(profile.name, profile.id);
-      menu.Items().Append(profiles);
-    }
     MenuFlyoutSubItem move;
     move.Text(L"Move to");
     for (const auto& target : ordered_) {

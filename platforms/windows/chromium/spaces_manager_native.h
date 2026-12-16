@@ -539,7 +539,6 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kOpenSplit,
                             SpacesManagerAction::kDuplicateTab,
                             SpacesManagerAction::kShowTabInWindow,
-                            SpacesManagerAction::kSetWebsiteProfile,
                             SpacesManagerAction::kMoveTab,
                             SpacesManagerAction::kCheckMoveTab,
                             SpacesManagerAction::kPinTab,
@@ -563,9 +562,9 @@ void PublishNativeSpaces() {
         if (row.muted || audible.contains(row.id))
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kToggleMute);
-        if (source.flags & 8)
-          capabilities &=
-              ~SpacesManagerCapability(SpacesManagerAction::kSetWebsiteProfile);
+        if (row.flags & AVEN_WORKSPACE_SET_WEBSITE_PROFILE)
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kSetWebsiteProfile);
         text.rows.push_back(
             {display, ticket, row.folder.c_str(), title.url.c_str(),
              title.pinned.c_str(), row.website_profile.c_str(), row.muted,
@@ -1505,12 +1504,15 @@ bool DispatchNativeSpacesMutation(const SpacesManagerRequest& request,
       operation = 19;
       break;
     case SpacesManagerAction::kSetWebsiteProfile:
+      if (!record || !(record->flags & AVEN_WORKSPACE_SET_WEBSITE_PROFILE) ||
+          (column.flags & 8))
+        return false;
       operation = 20;
       break;
     default:
       break;
   }
-  if (operation < 0 || (operation == 20 && ((column.flags & 8) || !record)))
+  if (operation < 0)
     return false;
   const auto expected = *native_spaces_.snapshot;
   std::string item = row;
@@ -1527,16 +1529,25 @@ bool DispatchNativeSpacesMutation(const SpacesManagerRequest& request,
   native_spaces_.succeeded = result.second.empty();
   native_spaces_.error = base::UTF16ToWide(result.second);
   if (result.second.empty()) {
-    if (operation == 20) {
+    // Removing a rule only affects future navigation. An assignment can
+    // replace the addressed page after its normal beforeunload decision.
+    if (operation == 20 && !target.empty()) {
       const auto weak = weak_factory_.GetWeakPtr();
       if (!RebindManagerWebsiteProfile(
               space, row,
               base::BindRepeating(
-                  [](base::WeakPtr<WindowsWindow> owner, std::string space) {
-                    return owner && owner->NativeSpacesCurrent() &&
+                  [](base::WeakPtr<WindowsWindow> owner, std::string space,
+                     bool manager_open) {
+                    // Admission checked focus before starting the switch.
+                    // During beforeunload that same switch blocks traversal.
+                    // Desktop rechecks the exact page, document and route.
+                    return owner && owner->NativeSpacesOwner() &&
+                           owner->native_spaces_.open == manager_open &&
+                           !owner->ApplicationQuitPending() &&
+                           !owner->WindowClosePending() &&
                            owner->IsWorkspaceSpaceAccessible(space);
                   },
-                  weak, space)))
+                  weak, space, native_spaces_.open)))
         native_spaces_.error =
             L"The website rule was saved, but this tab could not change "
             L"profile. Try again.";

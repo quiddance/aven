@@ -1802,6 +1802,7 @@ struct Desktop::BackgroundLink {
   std::optional<WorkspaceSpace::Tab> target;
   content::OpenURLParams params;
   base::OnceCallback<void(content::NavigationHandle&)> callback;
+  bool profile_replacement = false;
 };
 #endif
 
@@ -22109,6 +22110,7 @@ void Desktop::LoadRendererReplacement(std::unique_ptr<BackgroundLink> request,
                              u"Could not load this tab. Select it to retry.");
     return;
   }
+  request->profile_replacement = true;
   FinishBackgroundLink(std::move(request), {});
 }
 
@@ -22250,7 +22252,9 @@ content::WebContents* Desktop::FinishBackgroundLink(
   const auto owner = weak_.GetWeakPtr();
   // Resolve a current-Space selection through its existing loader now, rather
   // than dropping the durable request while another profile callback waits.
+  std::optional<bool> split_pane_selected;
   const auto selected_owner_acquired = [&]() {
+    split_pane_selected.reset();
     const auto owners = RegularWindowOwners();
     const auto host = RegularPageHost(request->tab, owners, false);
     if (!host || *host < -1 ||
@@ -22261,6 +22265,25 @@ content::WebContents* Desktop::FinishBackgroundLink(
     const auto selected = owners[*host];
     const auto expected =
         selected->swift_workspace_->Space({}, selected->regular_window_.get());
+    // The standalone selection loader excludes split panes. A replaced
+    // pane still belongs to its visible host, even when a sibling has focus.
+    // Recheck membership and selection again after creating the WebContents.
+    if (request->profile_replacement && selected.get() == this &&
+        expected.space_id == request->space) {
+      bool complete = false;
+      const auto groups =
+          swift_workspace_->SplitGroups(complete, regular_window_.get());
+      if (complete && std::ranges::any_of(groups, [&](const auto& group) {
+            return std::ranges::contains(group.panes, request->tab);
+          })) {
+        const auto pane = std::ranges::find(expected.tabs, request->tab,
+                                            &WorkspaceSpace::Tab::id);
+        if (pane == expected.tabs.end())
+          return true;
+        split_pane_selected = pane->selected;
+        return false;
+      }
+    }
     selected->FinishSavedRegularTabSelection(expected, request->tab, {});
     if (owner && selected.get() == this) {
       const auto acquired = std::ranges::find_if(tabs_, [&](const auto& page) {
@@ -22305,7 +22328,8 @@ content::WebContents* Desktop::FinishBackgroundLink(
   if (selected_owner_acquired())
     return nullptr;
   const auto retained = page->GetWeakPtr();
-  Add(std::move(page), false, tab.id, request->space, true);
+  Add(std::move(page), split_pane_selected.value_or(false), tab.id,
+      request->space, true);
   auto* state = TabState::Get(retained.get());
   state->back_opener = request->source;
   state->saved_url = tab.url;
@@ -22328,6 +22352,8 @@ content::WebContents* Desktop::FinishBackgroundLink(
   auto navigation = retained->GetController().LoadURLWithParams(load);
   if (request->callback && navigation)
     std::move(request->callback).Run(*navigation);
+  if (owner && retained && split_pane_selected.has_value())
+    Update();
   return retained.get();
 }
 #endif

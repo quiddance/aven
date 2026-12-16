@@ -154,6 +154,7 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_MUTED = 1u << 8,
   AVEN_WORKSPACE_EDIT_PINNED_URL = 1u << 9,
   AVEN_WORKSPACE_REPLACE_PINNED_URL = 1u << 10,
+  AVEN_WORKSPACE_SET_WEBSITE_PROFILE = 1u << 11,
 };
 
 enum AvenCoreWorkspaceAction {

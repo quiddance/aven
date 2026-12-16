@@ -181,6 +181,7 @@ final class DesktopSpacesManagerTests: XCTestCase {
         try withWorkspace { owner, original in
             final class Capture {
                 var columns: [String] = []
+                var profileTargets: [String] = []
                 var rows: [(kind: Int32, space: String, id: String, title: String)] = []
             }
             let captured = Capture()
@@ -191,12 +192,15 @@ final class DesktopSpacesManagerTests: XCTestCase {
                 { context, space, _, _, _, _, _, _, _ in
                     Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue().columns.append(String(cString: space))
                 },
-                { context, kind, space, id, _, _, title, _, _, _, _, _, _, _ in
-                    Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue().rows.append(
+                { context, kind, space, id, _, _, title, _, _, _, _, flags, _, _ in
+                    let capture = Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue()
+                    if flags & (1 << 11) != 0 { capture.profileTargets.append(String(cString: id)) }
+                    capture.rows.append(
                         (kind, String(cString: space), String(cString: id), String(cString: title)))
                 }, { _, _, _, _, _ in }, { _, _, _, _, _, _, _ in }, &revision, &rows)
             XCTAssertEqual(result, WorkspaceStatus.ok.rawValue)
             XCTAssertEqual(captured.columns, original.spaces.map { $0.id.uuidString })
+            XCTAssertEqual(captured.profileTargets, [original.spaces[1].tabs[0].id.uuidString])
             XCTAssertTrue(
                 captured.rows.contains { $0.space == original.spaces[1].id.uuidString && $0.title == "Inactive tab" })
             XCTAssertTrue(captured.rows.contains { $0.kind == 6 && $0.title == "Collapsed folder" })
@@ -257,6 +261,46 @@ final class DesktopSpacesManagerTests: XCTestCase {
                         tab: tab.id, sourceProfile: space.profileID, mediaFlags: flag, manager: true))
             }
             XCTAssertEqual(owner.rawSnapshot, original)
+        }
+    }
+
+    func testWebsiteProfileEligibilityFollowsTheCurrentPage() throws {
+        let address = try XCTUnwrap(URL(string: "https://site.example.test/path"))
+        var pin = AvenTab(url: address, title: "Site", pinned: true)
+        pin.pinnedURL = try XCTUnwrap(URL(string: "https://chromewebstore.google.com/"))
+        XCTAssertTrue(pin.canSetDesktopWebsiteProfile)
+        for input in ["about:blank", "https://name@site.example.test/", "https://ChromeWebStore.Google.com./"] {
+            pin.url = try XCTUnwrap(URL(string: input))
+            XCTAssertFalse(pin.canSetDesktopWebsiteProfile)
+        }
+        pin.url = address
+        pin.pendingWebNavigation = true
+        XCTAssertFalse(pin.canSetDesktopWebsiteProfile)
+        pin.pendingWebNavigation = false
+        pin.liveItem = LiveFolderItem(key: "managed", url: address, title: "Managed")
+        XCTAssertFalse(pin.canSetDesktopWebsiteProfile)
+    }
+
+    func testWebsiteProfileRuleRejectsStaleCommandsAndClearsWithoutChangingTheTab() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0]
+            let initial = owner.revision
+            func apply(_ target: UUID?, at revision: UInt64) throws {
+                _ = try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                    operation: .websiteProfile, space: space.id, row: tab.id, target: target, text: "")
+            }
+            try apply(space.profileID, at: initial)
+            let assigned = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(assigned.websiteProfiles, ["manager.example.test": space.profileID])
+            XCTAssertThrowsError(try apply(nil, at: initial))
+            XCTAssertThrowsError(try apply(UUID(), at: owner.revision))
+            XCTAssertEqual(owner.rawSnapshot, assigned)
+            try apply(nil, at: owner.revision)
+            XCTAssertNil(owner.rawSnapshot?.websiteProfiles)
+            XCTAssertEqual(owner.rawSnapshot?.spaces, assigned.spaces)
+            XCTAssertEqual(owner.rawSnapshot?.selectedSpaceID, original.selectedSpaceID)
         }
     }
 
