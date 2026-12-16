@@ -26,6 +26,21 @@ enum DesktopSpacesManagerOperation: Int32 {
     case pinTab, unpinTab, makeEssential, openSplit, dissolveSplit, duplicateTab, websiteProfile
 }
 
+extension AvenTab {
+    // A live folder owns its destinations. Ordinary pins and Essentials use
+    // the same saved-address policy in the sidebar and Spaces Manager.
+    var canReplaceDesktopPinnedAddress: Bool {
+        pinned && liveItem == nil && canReplacePinnedURL && pendingWebNavigation != true && isDesktopPage(url)
+    }
+
+    var desktopPinnedAddressFlags: UInt32 {
+        guard pinned, liveItem == nil else { return 0 }
+        let edit: UInt32 = 1 << 9
+        let replace: UInt32 = 1 << 10
+        return canReplaceDesktopPinnedAddress ? edit | replace : edit
+    }
+}
+
 extension DesktopWorkspace {
     func applySpacesManager(
         in window: UUID?, revision expected: UInt64, rows expectedRows: UInt64,
@@ -74,7 +89,9 @@ extension DesktopWorkspace {
             case .editPinnedURL: changed = workspace.editPinnedURL(try tab(), address: text)
             case .replacePinnedURL:
                 let tab = try tab()
-                guard let source = space.tabs.first(where: { $0.id == tab }), source.pinned else {
+                guard let source = space.tabs.first(where: { $0.id == tab }),
+                    source.canReplaceDesktopPinnedAddress
+                else {
                     throw WorkspaceStatus.invalid
                 }
                 changed = workspace.editPinnedURL(tab, address: source.url.absoluteString)
@@ -180,6 +197,11 @@ public func applyDesktopSpacesManager(
         let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
         let child = source.flatMap { owner.regularWindow(for: $0) }
         guard source == nil || child != nil else { throw WorkspaceStatus.invalid }
+        if operation == .editPinnedURL, BrowserEditorInput.pinnedURL(text) == nil {
+            status?.pointee = WorkspaceStatus.invalid.rawValue
+            error?.pointee = copyString("Enter a full address, such as https://example.com.")
+            return nil
+        }
         let result = try owner.applySpacesManager(
             in: child?.id, revision: revision, rows: rows, operation: operation, space: space,
             row: UUID(uuidString: rawRow), target: UUID(uuidString: rawTarget), text: text)
@@ -307,7 +329,8 @@ extension Workspace {
             pinnedURL: tab.pinnedDestination?.absoluteString ?? "",
             websiteProfile: websiteProfile(for: tab.url, isPrivate: false)?.uuidString ?? "",
             flags: (tab.id == space.selectedTabID ? 1 : 0) | (tab.pinned ? 4 : 0)
-                | (isDesktopPage(tab.url) ? 0 : 8) | (tab.pendingWebNavigation == true ? 128 : 0),
+                | (isDesktopPage(tab.url) ? 0 : 8) | (tab.pendingWebNavigation == true ? 128 : 0)
+                | tab.desktopPinnedAddressFlags,
             muted: tab.muted == true, pinAway: tab.isAwayFromPinnedURL)
     }
 

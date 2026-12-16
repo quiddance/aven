@@ -191,7 +191,13 @@ extension Workspace {
             spaces[position.space].tabs[position.tab].pinned,
             spaces[position.space].tabs[position.tab].liveItem == nil
         else { return false }
-        spaces[position.space].tabs[position.tab].pinnedURL = url
+        var tab = spaces[position.space].tabs[position.tab]
+        // Only the current document can supply a title for a new destination.
+        if url == tab.url, url != tab.pinnedURL {
+            tab.pinnedTitle = tab.title
+        }
+        tab.pinnedURL = url
+        spaces[position.space].tabs[position.tab] = tab
         return true
     }
 

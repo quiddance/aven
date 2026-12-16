@@ -36,6 +36,50 @@ final class DesktopSpacesManagerTests: XCTestCase {
         try body(DesktopWorkspace(path: url.path, supportsProtection: true), workspace)
     }
 
+    func testPinnedAddressEligibility() throws {
+        let saved = try XCTUnwrap(URL(string: "https://pin.example.test/"))
+        var pin = AvenTab(url: saved)
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 0)
+        pin = AvenTab(url: saved, pinned: true)
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 1 << 9)
+        pin.essential = true
+        pin.url = try XCTUnwrap(URL(string: "https://pin.example.test/next#section"))
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, (1 << 9) | (1 << 10))
+        pin.pendingWebNavigation = true
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 1 << 9)
+        pin.pendingWebNavigation = false
+        pin.essential = false
+        pin.liveItem = LiveFolderItem(key: "managed", url: saved, title: "Managed")
+        XCTAssertEqual(pin.desktopPinnedAddressFlags, 0)
+    }
+
+    func testEditAndReplacePinnedAddressPreserveLivePageAndSelection() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0]
+            func apply(_ operation: DesktopSpacesManagerOperation, _ text: String = "") throws {
+                _ = try owner.applySpacesManager(
+                    in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                    operation: operation, space: space.id, row: tab.id, target: nil, text: text)
+            }
+
+            let address = "https://pin.example.test/home?q=1#target"
+            XCTAssertThrowsError(try apply(.editPinnedURL, address))
+            try apply(.pinTab)
+            let pinned = try XCTUnwrap(owner.rawSnapshot?.spaces[1].tabs.first)
+            XCTAssertThrowsError(try apply(.editPinnedURL, "not a URL"))
+            XCTAssertThrowsError(try apply(.replacePinnedURL))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, pinned)
+            try apply(.editPinnedURL, "  \(address)  ")
+            var expected = pinned
+            expected.pinnedURL = URL(string: address)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, expected)
+            try apply(.replacePinnedURL)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, pinned)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+        }
+    }
+
     func testMuteTargetsOneTabAndRejectsStaleMenuWithoutChangingSelection() throws {
         try withWorkspace { owner, original in
             let space = original.spaces[1]

@@ -288,6 +288,13 @@ class LibraryView {
   bool CanInvokeSpacesManager(uint64_t request) const {
     return spaces_manager_.CanInvoke(request);
   }
+  bool SpacesFormPresented() const { return spaces_manager_.FormPresented(); }
+  void AppendPinnedPageMenu(const MenuFlyout& menu,
+                            const Button& anchor,
+                            const std::string& id,
+                            std::optional<size_t> pane) {
+    spaces_manager_.AppendPinnedPageMenu(menu, anchor, id, pane);
+  }
   bool DismissSpacesModal() { return spaces_manager_.DismissModal(); }
   bool HandleLockedSpaceEscape() { return spaces_manager_.HandleLockEscape(); }
   MenuFlyout SpacesSettingsMenu(const std::string& space,

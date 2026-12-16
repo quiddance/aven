@@ -145,6 +145,76 @@ class SpacesManager {
   void NewSpace(const std::string& space) {
     CreateForm(SpacesManagerAction::kCreateSpace, space);
   }
+  bool FormPresented() const { return dialog_ != nullptr; }
+
+  // Sidebar split panes have presentation IDs. Resolve the real pin in the
+  // current column when the menu opens and validate it again on activation.
+  void AppendPinnedPageMenu(const MenuFlyout& menu,
+                            const FrameworkElement& source,
+                            const std::string& id,
+                            std::optional<size_t> pane,
+                            const std::string& column = {}) {
+    const auto resolve = [this, life = std::weak_ptr<int>(lifetime_),
+                          binding = std::weak_ptr<int>(menu_binding_), column,
+                          id, pane]() -> const Row* {
+      if (life.expired() || binding.expired() || !bound() || dialog_ || busy_)
+        return nullptr;
+      const auto entry =
+          entries_.find(column.empty() ? SelectedSpace() : column);
+      if (entry == entries_.end() || entry->second->locked)
+        return nullptr;
+      const auto& rows = entry->second->rows;
+      auto row = std::ranges::find(rows, id, &Row::id);
+      if (pane && row != rows.end()) {
+        if (*pane >= row->panes.size())
+          return nullptr;
+        row = std::ranges::find(rows, row->panes[*pane].id, &Row::id);
+      }
+      return row != rows.end() &&
+                     Allowed(*row, SpacesManagerAction::kEditPinnedURL)
+                 ? &*row
+                 : nullptr;
+    };
+    auto ticket = std::make_shared<uint64_t>(0);
+    const auto choose =
+        [this, resolve, ticket, column, flyout = make_weak(menu),
+         anchor = make_weak(source)](SpacesManagerAction action) {
+          const auto row = resolve();
+          const auto menu = flyout.get();
+          const auto source = anchor.get();
+          if (!row || !menu || !source || source.ContextFlyout() != menu ||
+              row->ticket != *ticket || !Allowed(*row, action))
+            return;
+          const auto space = column.empty() ? SelectedSpace() : column;
+          const auto target = row->id;
+          MenuChoice(menu, source, [&] {
+            if (action == SpacesManagerAction::kEditPinnedURL)
+              TextForm(space, target, action, L"Edit Pinned Page");
+            else
+              Send(space, action, target, {}, {}, {},
+                   SpacesManagerProtectionMethod::kNone, *ticket);
+          });
+        };
+    MenuFlyoutSubItem pinned;
+    pinned.Text(L"Edit Pinned Page");
+    const auto replace =
+        MenuItem(L"Replace Pinned URL with Current", false,
+                 [choose] { choose(SpacesManagerAction::kReplacePinnedURL); });
+    pinned.Items().Append(replace);
+    pinned.Items().Append(MenuItem(L"Edit…", true, [choose] {
+      choose(SpacesManagerAction::kEditPinnedURL);
+    }));
+    menu.Items().Append(pinned);
+    menu.Opening([resolve, ticket, pinned, replace](auto&&, auto&&) {
+      const auto row = resolve();
+      *ticket = row ? row->ticket : 0;
+      const bool can_replace =
+          row && Allowed(*row, SpacesManagerAction::kReplacePinnedURL);
+      pinned.Visibility(row ? Visibility::Visible : Visibility::Collapsed);
+      replace.IsEnabled(can_replace);
+    });
+  }
+
   bool DismissModal() {
     if (dialog_) {
       DismissForms();
@@ -1249,23 +1319,8 @@ class SpacesManager {
                      Allowed(*current, SpacesManagerAction::kToggleMute));
     });
     menu.Items().Append(audio);
-    if (row.pinned) {
-      MenuFlyoutSubItem pinned;
-      pinned.Text(L"Edit Pinned Page");
-      pinned.Items().Append(
-          make_item(L"Replace Pinned URL with Current",
-                    Allowed(row, SpacesManagerAction::kReplacePinnedURL),
-                    [this, space, id] {
-                      Send(space, SpacesManagerAction::kReplacePinnedURL, id);
-                    }));
-      pinned.Items().Append(
-          make_item(L"Edit…", Allowed(row, SpacesManagerAction::kEditPinnedURL),
-                    [this, space, id] {
-                      TextForm(space, id, SpacesManagerAction::kEditPinnedURL,
-                               L"Edit Pinned Page");
-                    }));
-      menu.Items().Append(pinned);
-    }
+    if (Allowed(row, SpacesManagerAction::kEditPinnedURL))
+      AppendPinnedPageMenu(menu, source, id, std::nullopt, space);
     menu.Items().Append(MenuFlyoutSeparator());
     append(L"Open in Split View", SpacesManagerAction::kOpenSplit);
     append(L"Duplicate", SpacesManagerAction::kDuplicateTab);
@@ -1333,22 +1388,29 @@ class SpacesManager {
                 const std::string& id,
                 SpacesManagerAction action,
                 const wchar_t* title) {
-    form_space_ = space;
     const auto column = entries_.find(space);
     if (dialog_ || column == entries_.end())
       return;
     const auto row = std::ranges::find(column->second->rows, id, &Row::id);
     if (row == column->second->rows.end())
       return;
+    form_space_ = space;
+    const bool pin = action == SpacesManagerAction::kEditPinnedURL;
+    const auto ticket = pin ? row->ticket : 0;
     TextBox input;
-    Name(input, action == SpacesManagerAction::kEditPinnedURL ? L"Name or URL"
-                                                              : L"Name");
-    input.Text(action == SpacesManagerAction::kEditPinnedURL ? row->pinned_url
-                                                             : row->title);
-    ShowForm(title, input, L"Save", [this, space, id, action, input] {
-      const auto text = input.Text();
-      return Send(space, action, id, {}, {text.c_str(), text.size()});
-    });
+    Name(input, pin ? L"Pinned URL" : L"Name");
+    input.Text(pin ? (row->pinned_url.empty() ? row->url : row->pinned_url)
+                   : row->title);
+    if (pin)
+      input.Header(box_value(L"Pinned URL"));
+    ShowForm(
+        title, input, L"Save",
+        [this, space, id, action, input, ticket] {
+          const auto text = input.Text();
+          return Send(space, action, id, {}, {text.c_str(), text.size()}, {},
+                      SpacesManagerProtectionMethod::kNone, ticket);
+        },
+        pin);
   }
 
   void IconForm(const std::string& space, const std::string& id, bool folder) {
@@ -1425,7 +1487,8 @@ class SpacesManager {
   void ShowForm(const wchar_t* title,
                 const FrameworkElement& body,
                 const wchar_t* primary,
-                std::function<bool()> submit) {
+                std::function<bool()> submit,
+                bool pinned_address = false) {
     const auto xaml =
         root_.XamlRoot() ? root_.XamlRoot() : locked_root_.XamlRoot();
     if (dialog_ || !xaml)
@@ -1452,7 +1515,7 @@ class SpacesManager {
     RefreshFormValidity();
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto request = ++form_generation_;
-    dialog_.Opened([this, life, request, body = make_weak(body),
+    dialog_.Opened([this, life, request, pinned_address, body = make_weak(body),
                     dialog = make_weak(dialog_)](auto&&, auto&&) {
       if (life.expired() || request != form_generation_ ||
           dialog.get() != dialog_ || form_body_.get() != body.get())
@@ -1464,6 +1527,28 @@ class SpacesManager {
       const auto foreground = GetForegroundWindow();
       if (foreground != owner_ && GetWindow(foreground, GW_OWNER) != owner_)
         return;
+      if (pinned_address) {
+        // The flyout can return native focus to the page after XAML has
+        // logically selected the field. Restore both after the menu closes.
+        current.DispatcherQueue().TryEnqueue([this, life, request, body,
+                                              dialog] {
+          if (life.expired() || request != form_generation_ || !dialog_ ||
+              dialog.get() != dialog_ || GetForegroundWindow() != owner_)
+            return;
+          const auto field = body.get();
+          if (!field || !field.IsLoaded() || !field.XamlRoot())
+            return;
+          const auto island = field.XamlRoot().ContentIsland();
+          if (!island)
+            return;
+          const auto focus =
+              Microsoft::UI::Input::InputFocusController::GetForIsland(island);
+          if (focus && focus.TrySetFocus() && !life.expired() &&
+              dialog.get() == dialog_ && field.Focus(FocusState::Programmatic))
+            field.as<TextBox>().SelectAll();
+        });
+        return;
+      }
       const auto focused =
           Input::FocusManager::GetFocusedElement(current.XamlRoot());
       if (focused &&
@@ -1529,10 +1614,15 @@ class SpacesManager {
             return;
           ResetFormState();
           if (!life.expired() && request == form_generation_ &&
-              dialog.get() == dialog_)
+              dialog.get() == dialog_) {
             dialog_ = nullptr;
+            if (editor_layout_)
+              editor_layout_();
+          }
         });
     dialog_.ShowAsync();
+    if (!life.expired() && editor_layout_)
+      editor_layout_();
   }
 
   void CreateForm(SpacesManagerAction action,

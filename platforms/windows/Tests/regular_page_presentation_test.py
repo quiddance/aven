@@ -67,7 +67,22 @@ struct Surface {
   bool FolderOwnsPopup(UIElement) const {return false;}
 };
 struct Sidebar : Surface {
-  struct Item {UIElement get() const {return {123};}} tab_menu_item_;
+  struct MenuFlyoutSubItem;
+  struct Item {
+    int id;
+    operator UIElement() const {return {id};}
+    template<class T> T try_as() const {return T{id == 124};}
+  };
+  struct MenuFlyoutSubItem {
+    bool nested;
+    explicit operator bool() const {return nested;}
+    std::vector<Item> Items() const {return {{456}};}
+  };
+  struct Menu {
+    explicit operator bool() const {return true;}
+    std::vector<Item> Items() const {return {{123}, {124}};}
+    Menu get() const {return *this;}
+  } tab_menu_;
   ACTUAL_MENU
 };
 struct Browser {
@@ -107,6 +122,10 @@ int main() {
   assert(browser.CanPresentRegularPages());
   assert(!browser.BrowsingFocusAvailable(true));
   assert(!browser.BrowsingSurfaceAvailable(true, true));
+  // A second popup rooted at 4 hosts the pin actions, not a new page.
+  open.push_back({{4}});
+  assert(browser.CanPresentRegularPages());
+  assert(!browser.BrowsingFocusAvailable(true));
   open.push_back({{9}});
   assert(!browser.CanPresentRegularPages());
   open.clear();

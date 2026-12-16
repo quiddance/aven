@@ -536,8 +536,6 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kShare,
                             SpacesManagerAction::kChangeTabIcon,
                             SpacesManagerAction::kRenameTab,
-                            SpacesManagerAction::kReplacePinnedURL,
-                            SpacesManagerAction::kEditPinnedURL,
                             SpacesManagerAction::kOpenSplit,
                             SpacesManagerAction::kDuplicateTab,
                             SpacesManagerAction::kShowTabInWindow,
@@ -556,6 +554,12 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kCloseSplit,
                             SpacesManagerAction::kGroupTabs})
           capabilities |= SpacesManagerCapability(action);
+        if (row.flags & AVEN_WORKSPACE_EDIT_PINNED_URL)
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kEditPinnedURL);
+        if (row.flags & AVEN_WORKSPACE_REPLACE_PINNED_URL)
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kReplacePinnedURL);
         if (row.muted || audible.contains(row.id))
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kToggleMute);
@@ -1461,10 +1465,14 @@ bool DispatchNativeSpacesMutation(const SpacesManagerRequest& request,
       operation = 8;
       break;
     case SpacesManagerAction::kEditPinnedURL:
-      operation = 9;
+      if (!record || !(record->flags & AVEN_WORKSPACE_EDIT_PINNED_URL))
+        return false;
+      operation = AVEN_SPACES_EDIT_PINNED_URL;
       break;
     case SpacesManagerAction::kReplacePinnedURL:
-      operation = 10;
+      if (!record || !(record->flags & AVEN_WORKSPACE_REPLACE_PINNED_URL))
+        return false;
+      operation = AVEN_SPACES_REPLACE_PINNED_URL;
       break;
     case SpacesManagerAction::kToggleMute:
       if (!record || (!record->muted && !AudibleWorkspaceTabs().contains(row)))

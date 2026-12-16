@@ -63,6 +63,10 @@ class SidebarSpaces {
                          uint64_t)>;
   using DuplicateTab = std::function<
       bool(const std::string&, uint64_t, PinnedDuplicateTabAction)>;
+  using PinnedPageMenu = std::function<void(const MenuFlyout&,
+                                            const Button&,
+                                            const std::string&,
+                                            std::optional<size_t>)>;
   using ManagerMenu =
       std::function<MenuFlyout(const std::string&, const Button&)>;
 
@@ -584,14 +588,26 @@ class SidebarSpaces {
   // A media update can repaint the page while its tab menu is open. Match
   // only the popup containing an item from the current sidebar flyout.
   bool TabMenuOwnsPopup(const UIElement& child) const {
-    if (!child)
+    const auto menu = tab_menu_.get();
+    if (!child || !menu)
       return false;
-    for (DependencyObject node = tab_menu_item_.get(); node;
-         node = Microsoft::UI::Xaml::Media::VisualTreeHelper::GetParent(node)) {
-      if (node == child)
-        return true;
-    }
-    return false;
+    // WinUI gives each submenu its own popup. Match only visual ancestors
+    // of this menu's items, never an unrelated dialog or another window.
+    const auto owns = [&](auto&& self, const auto& items) -> bool {
+      for (const auto& item : items) {
+        for (DependencyObject node = item; node;
+             node = Microsoft::UI::Xaml::Media::VisualTreeHelper::GetParent(
+                 node)) {
+          if (node == child)
+            return true;
+        }
+        if (const auto sub = item.template try_as<MenuFlyoutSubItem>();
+            sub && self(self, sub.Items()))
+          return true;
+      }
+      return false;
+    };
+    return owns(owns, menu.Items());
   }
 
   bool FolderOwnsPopup(const UIElement& child) const {
@@ -623,6 +639,23 @@ class SidebarSpaces {
       return false;
     const auto source = CurrentDragSourceControl();
     return source && HasDragPointerCapture(source, drag_->pointer);
+  }
+
+  void BindPinnedPageMenu(PinnedPageMenu menu) {
+    pinned_page_menu_ = std::move(menu);
+    // The sidebar can publish its first rows before Spaces Manager binds.
+    const auto life = std::weak_ptr<int>(lifetime_);
+    for (size_t index = 0; index < last_.size(); ++index) {
+      if (!IsReturnPin(last_[index]) &&
+          last_[index].kind != SidebarRowKind::kEssential &&
+          last_[index].kind != SidebarRowKind::kSplit)
+        continue;
+      controls_[index].pinned_menu_kind.reset();
+      controls_[index].pane_menu_bound = false;
+      Refresh(last_[index], controls_[index]);
+      if (life.expired())
+        return;
+    }
   }
 
   void BindSpaceSettings(SpaceSettings menu) {
@@ -6833,6 +6866,8 @@ class SidebarSpaces {
           if (can_mute_)
             AddPinnedTabItem(menu, pane.id, button,
                              TabMenuCommand::kToggleMute);
+          if (!tabs_only_ && pinned_page_menu_)
+            pinned_page_menu_(menu, button, row.id, index);
           if (duplicate_tab_)
             AddPinnedTabItem(menu, pane.id, button, TabMenuCommand::kDuplicate);
           if (split_actions_.query)
@@ -8190,7 +8225,7 @@ class SidebarSpaces {
     const auto flyout = make_weak(menu);
     const auto ticket = std::make_shared<uint64_t>(0);
     const auto chosen = std::make_shared<bool>(false);
-    menu.Opening([this, lifetime, id, anchor, ticket, chosen, command,
+    menu.Opening([this, lifetime, id, anchor, flyout, ticket, chosen, command,
                   control = make_weak(item)](auto&&, auto&&) {
       if (lifetime.expired())
         return;
@@ -8200,7 +8235,7 @@ class SidebarSpaces {
       if (!action)
         return;
       if (*ticket)
-        tab_menu_item_ = control;
+        tab_menu_ = flyout;
       switch (command) {
         case TabMenuCommand::kCopyLink:
           action.IsEnabled(*ticket && can_copy_link_);
@@ -8590,6 +8625,9 @@ class SidebarSpaces {
       AddPinnedPinItem(menu, row, control.button);
     if (rename)
       AddPinnedRenameItem(menu, row, control.button);
+    if (pinned_page_menu_ && row.ticket &&
+        (IsReturnPin(row) || row.kind == SidebarRowKind::kEssential))
+      pinned_page_menu_(menu, control.button, row.id, std::nullopt);
     if (placement)
       AddPinnedPlacementItems(menu, row, control.button);
     if (move) {
@@ -8702,7 +8740,7 @@ class SidebarSpaces {
   uint64_t clear_ticket_ = 0;
   bool can_copy_link_ = false;
   bool can_mute_ = false;
-  weak_ref<MenuFlyoutItem> tab_menu_item_;
+  weak_ref<MenuFlyout> tab_menu_;
   DuplicateTab duplicate_tab_;
   void* pinned_return_context_ = nullptr;
   RequestPinnedReturn request_pinned_return_ = nullptr;
@@ -8747,6 +8785,7 @@ class SidebarSpaces {
   std::shared_ptr<SpaceSettingsScope> space_settings_scope_;
   std::function<bool(const std::string&)> can_edit_pinned_space_;
   std::string manager_space_;
+  PinnedPageMenu pinned_page_menu_;
   ManagerMenu manager_menu_;
   std::function<bool(std::string_view)> manager_blocked_;
   std::function<bool(const std::string&, uint64_t, const wchar_t*)> manager_rename_;

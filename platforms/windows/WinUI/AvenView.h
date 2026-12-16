@@ -555,8 +555,8 @@ class AvenView {
       return true;
     if (command == "dismissFeature" || command == "closeTab")
       return !unload_prompt_presented_ && !naming_presented_;
-    if (HasCompetingCommandSurface() || spaces_.InlineTabRenameActive() ||
-        recent_tabs_.open())
+    if (library_.SpacesFormPresented() || HasCompetingCommandSurface() ||
+        spaces_.InlineTabRenameActive() || recent_tabs_.open())
       return false;
     if (ShortcutHasTextFocus(root_) &&
         (command == "back" || command == "forward" || command == "nextTab" ||
@@ -604,6 +604,8 @@ class AvenView {
       return true;
     }
     if (command == "dismissFeature") {
+      if (library_.SpacesFormPresented())
+        return library_.DismissSpacesModal();
       if (quick_view_.presented())
         quick_view_.Close();
       else if (command_bar_.presented())
@@ -1466,6 +1468,11 @@ class AvenView {
         [this, lifetime = std::weak_ptr<int>(sidebar_motion_lifetime_)] {
           if (!lifetime.expired())
             LayoutPage();
+        });
+    spaces_.BindPinnedPageMenu(
+        [this](const MenuFlyout& menu, const Button& anchor,
+               const std::string& id, std::optional<size_t> pane) {
+          library_.AppendPinnedPageMenu(menu, anchor, id, pane);
         });
   }
   bool SpacesManagerBound() const { return library_.SpacesManagerBound(); }
@@ -3784,7 +3791,7 @@ class AvenView {
                           ? Visibility::Collapsed : Visibility::Visible);
     empty_.Margin({left_inset, top, right_inset, 0});
     const bool page_visible =
-        has_page_ && !library_.takeover() &&
+        has_page_ && !library_.takeover() && !library_.SpacesFormPresented() &&
         (!command_bar_.presented() || command_bar_.covers_page()) &&
         !unload_prompt_presented_ && !naming_presented_ &&
         (!editing_presented_ || editing_covers_page_);
