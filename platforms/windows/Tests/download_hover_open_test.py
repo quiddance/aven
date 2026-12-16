@@ -35,14 +35,14 @@ class DownloadHoverOpenTests(unittest.TestCase):
 struct Profile {};
 enum class DownloadAction { kPause, kResume, kCancel, kOpen };
 struct Item {
-  enum State { IN_PROGRESS, COMPLETE, CANCELLED, INTERRUPTED };
+  enum State { IN_PROGRESS, COMPLETE, CANCELLED, INTERRUPTED, MAX_DOWNLOAD_STATE };
   State state = COMPLETE;
   bool included = true, removed = false, can_open = true, paused = false;
   int opens = 0, pauses = 0, resumes = 0, cancels = 0;
-  State GetState() { return state; }
-  bool GetFileExternallyRemoved() { return removed; }
+  State GetState() const { return state; }
+  bool GetFileExternallyRemoved() const { return removed; }
   bool CanOpenDownload() { return can_open; }
-  bool IsPaused() { return paused; }
+  bool IsPaused() const { return paused; }
   bool CanResume() { return state == INTERRUPTED || paused; }
   void OpenDownload() { ++opens; }
   void Pause() { ++pauses; paused = true; }
@@ -62,6 +62,7 @@ struct PinnedDownloads {
   bool Allows(Profile* profile) const { return profile != nullptr; }
   ::Manager* Manager() const { return manager; }
   static bool Includes(const Item& item) { return item.included; }
+  static const wchar_t* Status(const Item&);
   static bool CanOpen(Item&);
   std::vector<uint64_t> OpenableTokens(Profile*) const;
   void Act(Profile*, DownloadAction, uint64_t);
@@ -70,6 +71,7 @@ METHODS
 int main() {
   Profile current, other; Item item; Manager manager{&current, &item};
   PinnedDownloads downloads{&manager};
+  assert(std::wstring(downloads.Status(item)) == L"Completed");
   assert(downloads.OpenableTokens(&current) == std::vector<uint64_t>{7});
   downloads.Act(&current, DownloadAction::kOpen, 7); assert(item.opens == 1);
   downloads.Act(&other, DownloadAction::kOpen, 7);
@@ -85,8 +87,14 @@ int main() {
     downloads.Act(&current, DownloadAction::kOpen, 7); assert(item.opens == 1); *gate = true;
   }
   item.removed = true; downloads.Act(&current, DownloadAction::kOpen, 7);
+  assert(std::wstring(downloads.Status(item)) == L"File missing");
+  item.state = Item::INTERRUPTED;
+  assert(std::wstring(downloads.Status(item)) == L"Interrupted");
+  item.state = Item::COMPLETE;
   assert(item.opens == 1 && downloads.OpenableTokens(&current).empty());
-  item.removed = false; downloads.visible_tokens_.clear();
+  item.removed = false;
+  assert(std::wstring(downloads.Status(item)) == L"Completed");
+  downloads.visible_tokens_.clear();
   downloads.Act(&current, DownloadAction::kOpen, 7); assert(item.opens == 1);
   downloads.visible_tokens_["visible"] = 8; item.state = Item::IN_PROGRESS;
   downloads.Act(&current, DownloadAction::kPause, 8); assert(item.pauses == 1);
@@ -97,7 +105,7 @@ int main() {
 }
 """
         fixture = fixture.replace(
-            "METHODS", "\n".join(method(source, name) for name in ("CanOpen", "OpenableTokens", "Act"))
+            "METHODS", "\n".join(method(source, name) for name in ("Status", "CanOpen", "OpenableTokens", "Act"))
         )
         with tempfile.TemporaryDirectory(prefix="aven-hover-open-") as temp:
             source_file = Path(temp) / "test.cc"

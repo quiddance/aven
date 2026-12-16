@@ -230,8 +230,10 @@ class DownloadViews {
   void SetOpenable(std::span<const uint64_t> tokens) {
     for (size_t i = 0; i < controls_.size(); ++i) {
       const bool available = std::ranges::find(tokens, ids_[i]) != tokens.end();
-      controls_[i].open.IsEnabled(available);
-      controls_[i].open.IsTabStop(available);
+      const auto& row = controls_[i];
+      row.open.IsEnabled(available);
+      row.open.IsTabStop(available);
+      UpdateOpenLabel(row, available);
     }
     MaskRetiringHover(content_);
   }
@@ -873,10 +875,16 @@ class DownloadViews {
     rows_.Children().Append(grid);
   }
 
+  static void UpdateOpenLabel(const Row& row, bool available) {
+    SetActionName(row.open, available ? L"Open " : L"",
+                  row.title.Text().c_str());
+  }
+
   void Refresh(const Row& row, const DownloadDisplay& item) {
-    SetActionName(row.open, L"Open ", item.name);
     row.title.Text(item.name);
     row.status.Text(item.status);
+    UpdateOpenLabel(row, row.open.IsEnabled());
+    Automation::AutomationProperties::SetItemStatus(row.open, item.status);
     row.progress.Visibility(item.running ? Visibility::Visible
                                          : Visibility::Collapsed);
     row.progress.IsIndeterminate(item.progress < 0);

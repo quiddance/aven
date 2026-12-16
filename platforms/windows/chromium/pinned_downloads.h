@@ -115,7 +115,7 @@ inline const wchar_t* PinnedDownloads::Status(const Item& item) {
     case Item::IN_PROGRESS:
       return item.IsPaused() ? L"Paused" : L"Downloading";
     case Item::COMPLETE:
-      return L"Completed";
+      return item.GetFileExternallyRemoved() ? L"File missing" : L"Completed";
     case Item::CANCELLED:
       return L"Cancelled";
     case Item::INTERRUPTED:
