@@ -215,6 +215,10 @@ class SpacesManager {
                    SpacesManagerProtectionMethod::kNone, *ticket);
           });
         };
+    const auto share = MenuItem(
+        L"Share…", false, [choose] { choose(SpacesManagerAction::kShare); });
+    menu.Items().Append(share);
+    menu.Items().Append(MenuFlyoutSeparator());
     const auto icon = MenuItem(L"Change Icon…", false, [choose] {
       choose(SpacesManagerAction::kChangeTabIcon);
     });
@@ -229,9 +233,11 @@ class SpacesManager {
       choose(SpacesManagerAction::kEditPinnedURL);
     }));
     menu.Items().Append(pinned);
-    menu.Opening([resolve, ticket, icon, pinned, replace](auto&&, auto&&) {
+    menu.Opening([resolve, ticket, share, icon, pinned, replace](auto&&,
+                                                                 auto&&) {
       const auto row = resolve();
       *ticket = row ? row->ticket : 0;
+      share.IsEnabled(row && Allowed(*row, SpacesManagerAction::kShare));
       const bool can_change_icon =
           row && Allowed(*row, SpacesManagerAction::kChangeTabIcon);
       const bool can_edit =
@@ -761,7 +767,8 @@ class SpacesManager {
   }
 
   static bool Allowed(const Row& row, SpacesManagerAction action) {
-    return row.ticket && (row.capabilities & SpacesManagerCapability(action));
+    return row.ticket && (row.capabilities & SpacesManagerCapability(action)) &&
+           (action != SpacesManagerAction::kShare || !row.url.empty());
   }
 
   std::unique_ptr<Column> MakeColumn(const std::string& id) {
@@ -1318,8 +1325,6 @@ class SpacesManager {
       return menu;
     }
     append(L"Copy Link", SpacesManagerAction::kCopyLink);
-    append(L"Share…", SpacesManagerAction::kShare);
-    menu.Items().Append(MenuFlyoutSeparator());
     AppendTabEditMenu(menu, source, id, std::nullopt, space);
     const auto rename_chosen = std::make_shared<bool>(false);
     append(L"Rename…", SpacesManagerAction::kRenameTab,

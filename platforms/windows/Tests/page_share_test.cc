@@ -188,7 +188,9 @@ void Checks() {
                       L"Fixture"));
   assert(!shows && !manager->adds);
 
-  std::wstring url = L"https://example.test/first", title = L"First fixture";
+  // A row can navigate after Share opens. Keep its full address and title.
+  const std::wstring address = L"https://example.test/first?source=pin#section";
+  std::wstring url = address, title = L"First fixture";
   assert(share.Share(url, title));
   url = L"https://example.test/changed";
   title = L"Changed fixture";
@@ -196,8 +198,7 @@ void Checks() {
   auto args = Make<Args>();
   assert(SUCCEEDED(manager->Fire(args.Get())));
   assert(args->request->writes == 1 && !manager->handler);
-  CheckData(args->request->data.Get(), L"https://example.test/first",
-            L"First fixture");
+  CheckData(args->request->data.Get(), address, L"First fixture");
   auto stale_args = Make<Args>();
   assert(SUCCEEDED(first->Invoke(manager.Get(), stale_args.Get())));
   assert(!stale_args->request->writes);

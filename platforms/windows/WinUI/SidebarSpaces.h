@@ -6867,11 +6867,11 @@ class SidebarSpaces {
           MenuFlyout menu;
           if (can_copy_link_)
             AddPinnedTabItem(menu, pane.id, button, TabMenuCommand::kCopyLink);
+          if (!tabs_only_ && tab_edit_menu_)
+            tab_edit_menu_(menu, button, row.id, index);
           if (can_mute_)
             AddPinnedTabItem(menu, pane.id, button,
                              TabMenuCommand::kToggleMute);
-          if (!tabs_only_ && tab_edit_menu_)
-            tab_edit_menu_(menu, button, row.id, index);
           if (duplicate_tab_)
             AddPinnedTabItem(menu, pane.id, button, TabMenuCommand::kDuplicate);
           if (split_actions_.query)
@@ -8614,6 +8614,8 @@ class SidebarSpaces {
       control.preview->Menu(menu);
     if (copy)
       AddPinnedTabItem(menu, row.id, control.button, TabMenuCommand::kCopyLink);
+    if (edit)
+      tab_edit_menu_(menu, control.button, row.id, std::nullopt);
     if (mute)
       AddPinnedTabItem(menu, row.id, control.button,
                        TabMenuCommand::kToggleMute);
@@ -8628,8 +8630,6 @@ class SidebarSpaces {
       AddPinnedPinItem(menu, row, control.button);
     if (rename)
       AddPinnedRenameItem(menu, row, control.button);
-    if (edit)
-      tab_edit_menu_(menu, control.button, row.id, std::nullopt);
     if (placement)
       AddPinnedPlacementItems(menu, row, control.button);
     if (move) {
