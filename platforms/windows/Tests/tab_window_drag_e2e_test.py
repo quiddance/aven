@@ -2,7 +2,6 @@
 
 import hashlib
 import importlib.util
-import json
 import re
 import unittest
 from pathlib import Path
@@ -15,7 +14,8 @@ INPUT = ROOT / "platforms/windows/Tests/pinned_input.cs"
 LEAF = ROOT / "platforms/windows/Tests/pinned_tab_window_drag.ps1"
 START = "    // Opt-in external tab-window witness;"
 END = "    // End opt-in external tab-window witness.\n"
-LEGACY_SHA = "663A6209F486B2A235CDA79CA8069AD91E6FB2EEC9D27E5737A8878B7E79118F"
+# Input outside the opt-in witness, as imported in e8609285.
+LEGACY_SHA = "D7A379BD449AF3413558E52E991286017700645E7541B0671342E9CF02F1E9E9"
 
 
 def extension():
@@ -171,7 +171,8 @@ class TabWindowDragE2ESourceTests(unittest.TestCase):
 
     def test_no_existing_case_or_fixture_caller_changes(self):
         expected = {
-            "pinned_features.ps1": "ED9B1D6D311352B5BAABD771F639FDFBFC402D6D32CCC034E9403F297E937019",
+            # Includes the picker label update in 7722c76c.
+            "pinned_features.ps1": "C20C3DD534BE740688D6CF0588E0A36965CA15A988A8D075EE1C8F03C678166C",
             "pinned_child_fixture.py": "AB1D19F97A8A38080DBFEEF4FA2A0080487AF82DB4B50DFDC5C0345EAC30E1AB",
         }
         for name, digest in expected.items():
@@ -179,14 +180,26 @@ class TabWindowDragE2ESourceTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((LEAF.parent / name).read_bytes()).hexdigest().upper(), digest)
 
     def test_task_binding_is_an_exact_reversible_single_case_seam(self):
-        recipe = ROOT / ".local/windows-tab-window-drag/e2e/binding-recipe.json"
-        data = json.loads(recipe.read_text())
-        source = (ROOT / data["path"]).read_text()
-        self.assertEqual(source.count(data["old"]), 1)
-        mapped = source.replace(data["old"], data["new"])
-        self.assertEqual(mapped.count(data["new"]), 1)
-        self.assertEqual(mapped.replace(data["new"], data["old"]), source)
-        self.assertNotIn("--force-renderer-accessibility", data["new"])
+        source = LEAF.with_name("pinned_features.ps1").read_text()
+        old = (
+            "            . (Join-Path $PSScriptRoot 'pinned_multiwindow.ps1')\n"
+            "            Invoke-PinnedMultiWindowWitness $original"
+        )
+        new = (
+            "            . (Join-Path $PSScriptRoot 'pinned_tab_window_drag.ps1')\n"
+            "            Invoke-PinnedTabWindowDragWitness $original $report.tab_window_drag_admission\n"
+            "            if ($feature.tab_window_drag.pending.Count) { $feature.pending.Add("
+            "'TabWindowDrag runtime admission or menu seam remains pending.'); return }"
+        )
+        self.assertEqual(source.count(old), 1)
+        mapped = source.replace(old, new)
+        self.assertEqual(
+            hashlib.sha256(mapped.encode()).hexdigest().upper(),
+            "7A90999883C320274ECE9147AF7E42CFC2108DD9A38EC548308B9ECE7CC9B666",
+        )
+        self.assertEqual(mapped.count(new), 1)
+        self.assertEqual(mapped.replace(new, old), source)
+        self.assertNotIn("--force-renderer-accessibility", new)
         for name in (INPUT, LEAF):
             raw = name.read_bytes()
             self.assertNotIn(b"\r", raw)

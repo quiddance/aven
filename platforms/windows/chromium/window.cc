@@ -3733,6 +3733,11 @@ class WindowsWindow final : public Desktop,
   }
 
   bool PreTranslate(const MSG& message) {
+    // The renderer can retain keyboard focus while the sidebar owns
+    // pointer capture. Cancel before the key reaches either input path.
+    if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE &&
+        EscapeTabWindowDrag())
+      return true;
     if (hover_preview_)
       hover_preview_->ObserveInput(message);
     if (private_hover_preview_)
@@ -11813,6 +11818,16 @@ class WindowsWindow final : public Desktop,
                                 old->owner, old->context, serial, nullptr);
     if (window && invalidate && tab_window_drag_api_)
       tab_window_drag_api_->invalidate(old->owner, old->context, serial);
+  }
+
+  bool EscapeTabWindowDrag() {
+    if (!tab_window_drag_ || !tab_window_drag_->serial ||
+        tab_window_drag_->from_menu || tab_window_drag_->released ||
+        tab_window_drag_->accepted || tab_window_drag_->owner != host_ ||
+        GetForegroundWindow() != host_)
+      return false;
+    RetireTabWindowDrag(tab_window_drag_->serial, true);
+    return true;
   }
 
   void CancelTabWindowDrag(uint64_t serial) {

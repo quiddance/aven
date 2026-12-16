@@ -163,7 +163,7 @@ int main(){
 
     def test_plain_target_ordinary_split_root_zero_and_pin_refusal(self):
         sidebar = (ROOT / "platforms/windows/WinUI/SidebarSpaces.h").read_text()
-        actual = PEER.method(sidebar, "bool PickTabWindowDrop(")
+        actual = "\n".join(PEER.method(sidebar, name) for name in ("static bool Ordinary(", "bool PickTabWindowDrop("))
         source = (
             r"""
 #include <algorithm>
@@ -174,7 +174,7 @@ int main(){
 namespace Windows::Foundation{struct Point{float X,Y;};struct Rect{float X,Y,Width,Height;};}
 enum class SidebarRowKind{kRegular,kSplit,kPin,kEssential,kNewTab};
 struct Sidebar{
- struct Row{SidebarRowKind kind;std::string id;uint64_t ticket;bool pinned=false;};
+ struct Row{SidebarRowKind kind;std::string id;uint64_t ticket;bool pinned=false;std::string profile_id="local",split_id="";};
  struct Control{size_t root;size_t drop_target=0;};
  struct Viewport{double ActualWidth()const{return 250;}double ActualHeight()const{return 100;}}viewport_;
  bool private_mode_=false,busy=false,rename=false,available=true;
@@ -195,6 +195,13 @@ int main(){
  assert(pick(37)&&before==s.last_[1].id&&ticket==0);
  assert(pick(70)&&before==s.last_[2].id&&ticket==13);
  assert(pick(200)&&before.empty()&&ticket==0&&cue.Y==98);
+ // A remote row has a live selection ticket but cannot receive a drop.
+ s.last_[2].profile_id.clear();
+ assert(pick(70)&&before.empty()&&!ticket&&cue.Y==74);
+ s.last_[2].profile_id="local";
+ s.last_[0].profile_id.clear();
+ assert(pick(0)&&before==s.last_[1].id&&!ticket&&cue.Y==37);
+ s.last_[0].profile_id="local";
  s.last_[0].ticket=0;assert(pick(0)&&before==s.last_[1].id&&ticket==0);
  s.last_[1].pinned=true;assert(pick(37)&&before==s.last_[2].id&&ticket==13);
  s.last_[0].kind=SidebarRowKind::kEssential;s.last_[1].kind=SidebarRowKind::kPin;

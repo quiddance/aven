@@ -253,6 +253,7 @@ int main(){
             for name in (
                 "bool CurrentTabWindowDrag(",
                 "void RetireTabWindowDrag(",
+                "bool EscapeTabWindowDrag(",
                 "void CancelTabWindowDrag(",
                 "bool ReadTabWindowDropTarget(",
                 "bool CommitTabWindowDrag(",
@@ -388,6 +389,20 @@ int main(){
  owner.RetireTabWindowDrag(7,true);assert(cleared==1&&invalidated==1&&owner.tab_window_drag_->serial==8);
  owner.CancelTabWindowDrag(7);assert(owner.tab_window_drag_->serial==8);
  owner.CancelTabWindowDrag(8);assert(!owner.tab_window_drag_&&invalidated==1);
+ // Escape revokes only an unreleased pointer gesture in the foreground owner.
+ {WindowsWindow s;s.Start();Api cancel;int calls=0;
+  cancel.invalidate=[&](auto,auto,uint64_t serial){
+    assert(serial==7&&!s.tab_window_drag_);++calls;return true;};
+  s.tab_window_drag_api_=&cancel;
+  assert(!s.EscapeTabWindowDrag());
+  s.tab_window_drag_->released=false;
+  foreground=2;assert(!s.EscapeTabWindowDrag());foreground=1;
+  s.tab_window_drag_->from_menu=true;assert(!s.EscapeTabWindowDrag());
+  s.tab_window_drag_->from_menu=false;
+  s.tab_window_drag_->accepted=true;assert(!s.EscapeTabWindowDrag());
+  s.tab_window_drag_->accepted=false;assert(s.EscapeTabWindowDrag());
+  assert(!s.CommitTabWindowDrag(s.host_,7,3));
+  assert(!s.EscapeTabWindowDrag()&&calls==1);}
  const std::string id="11111111-1111-4111-8111-111111111111";
  auto configure=[&](WindowsWindow&source,WindowsWindow&target,Api&callbacks){
   foreground=1;source.Start();target.host_=2;source.tab_window_drag_api_=&callbacks;target.tab_window_drag_api_=&callbacks;

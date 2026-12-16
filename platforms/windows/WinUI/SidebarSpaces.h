@@ -1067,9 +1067,10 @@ class SidebarSpaces {
       return false;
     for (size_t index = 0; index < last_.size(); ++index) {
       const auto& row = last_[index];
-      if ((row.kind != SidebarRowKind::kRegular &&
-           row.kind != SidebarRowKind::kSplit) ||
-          row.pinned || (row.kind == SidebarRowKind::kRegular && !row.ticket))
+      // Rows owned by another window have a selection ticket but no
+      // reorder profile. They cannot anchor a drop in this window.
+      if (row.kind == SidebarRowKind::kSplit ? row.pinned
+                                             : !row.ticket || !Ordinary(row))
         continue;
       const auto frame = DragListBounds(controls_[index].root);
       if (frame.Width <= 0 || frame.Height <= 0)
