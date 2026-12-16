@@ -228,6 +228,10 @@ class SpacesManager {
       choose(SpacesManagerAction::kChangeTabIcon);
     });
     menu.Items().Append(icon);
+    const auto reset = MenuItem(L"Reset to Original URL", false, [choose] {
+      choose(SpacesManagerAction::kReturnPinnedURL);
+    });
+    menu.Items().Append(reset);
     MenuFlyoutSubItem pinned;
     pinned.Text(L"Edit Pinned Page");
     const auto replace =
@@ -245,7 +249,7 @@ class SpacesManager {
     move.Text(L"Move to");
     menu.Items().Append(move);
     menu.Opening([this, resolve, ticket, share, icon, pinned, replace, profiles,
-                  move, choose, column](auto&&, auto&&) {
+                  reset, move, choose, column](auto&&, auto&&) {
       const auto row = resolve();
       *ticket = row ? row->ticket : 0;
       share.IsEnabled(row && Allowed(*row, SpacesManagerAction::kShare));
@@ -256,6 +260,10 @@ class SpacesManager {
       const bool can_replace =
           row && Allowed(*row, SpacesManagerAction::kReplacePinnedURL);
       icon.IsEnabled(can_change_icon);
+      const bool essential = row && row->kind == SidebarRowKind::kEssential;
+      reset.Visibility(essential ? Visibility::Visible : Visibility::Collapsed);
+      reset.IsEnabled(essential && row->away &&
+                      Allowed(*row, SpacesManagerAction::kReturnPinnedURL));
       pinned.Visibility(can_edit ? Visibility::Visible : Visibility::Collapsed);
       replace.IsEnabled(can_replace);
 

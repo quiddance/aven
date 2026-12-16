@@ -1194,7 +1194,8 @@ class Desktop : public content::WebContentsDelegate {
       std::string space,
       std::string profile,
       base::RepeatingCallback<bool(bool)> may_finish,
-      base::OnceCallback<void(std::u16string)> done);
+      base::OnceCallback<void(std::u16string)> done,
+      std::string essential_home = {});
 
   struct PinnedPrivateSession {
     base::ScopedClosureRunner close;
@@ -1806,6 +1807,13 @@ class Desktop : public content::WebContentsDelegate {
       SidebarSavedPinReturn expected,
       base::RepeatingCallback<bool()> can_activate,
       base::RepeatingCallback<bool()> can_present);
+  bool CommitPlaceholderReturn(const SidebarMetadataTarget& source,
+                               const std::string& destination,
+                               std::u16string& error);
+  bool SelectEssentialForReturn(const SidebarMetadataTarget& source,
+                                const std::string& destination,
+                                std::optional<SidebarPinReturn>& navigate,
+                                std::u16string& error);
   void FinishSavedSidebarPinReturn(SidebarSavedPinReturn expected,
                                    base::RepeatingCallback<bool()> can_activate,
                                    base::RepeatingCallback<bool()> can_present,
@@ -1821,6 +1829,8 @@ class Desktop : public content::WebContentsDelegate {
                   bool selected,
                   bool pending_web_navigation,
                   base::RepeatingCallback<bool()> can_restore = {});
+  bool NavigateToPinnedPage(base::WeakPtr<content::WebContents> page,
+                            const SidebarPinReturn& expected);
   bool CanNavigate(const GURL& url, content::WebContents* page) const;
   bool SupportsProfileReplacement() const;
   bool RouteProfileReplacement(content::NavigationHandle& navigation);

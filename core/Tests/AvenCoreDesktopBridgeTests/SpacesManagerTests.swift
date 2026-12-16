@@ -65,6 +65,42 @@ final class DesktopSpacesManagerTests: XCTestCase {
         }
     }
 
+    func testUnloadedEssentialReturnsDirectlyFromAnotherSpace() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            var tile = space.tabs[0]
+            let home = try XCTUnwrap(URL(string: "https://home.example.test/saved?test=1#top"))
+            tile.pinned = true
+            tile.essential = true
+            tile.pinnedURL = home
+            tile.pinnedTitle = "Original"
+            try owner.mutate { workspace in workspace.spaces[1].tabs[0] = tile }
+            let before = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertNil(desktopPinnedReturnURL(in: before, spaceID: space.id, tabID: tile.id))
+
+            func reset(_ address: String, to destination: String, in target: UUID) throws {
+                try owner.returnUnloadedPin(
+                    in: nil, expectedSpace: target, tab: tile.id, expectedURL: address,
+                    expectedDestination: destination, profile: space.profileID)
+            }
+            let away = tile.url.absoluteString
+            XCTAssertThrowsError(try reset(away, to: home.absoluteString, in: original.spaces[0].id))
+            XCTAssertThrowsError(try reset(home.absoluteString, to: home.absoluteString, in: space.id))
+            XCTAssertThrowsError(try reset(away, to: away, in: space.id))
+            XCTAssertEqual(owner.rawSnapshot, before)
+
+            try reset(away, to: home.absoluteString, in: space.id)
+            let after = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(after.selectedSpaceID, space.id)
+            XCTAssertEqual(after.spaces[1].selectedTabID, tile.id)
+            tile.url = home
+            tile.title = "Original"
+            tile.lastVisitedAt = try XCTUnwrap(after.spaces[1].tabs.first?.lastVisitedAt)
+            XCTAssertEqual(after.spaces[1].tabs.first, tile)
+            XCTAssertThrowsError(try reset(home.absoluteString, to: home.absoluteString, in: space.id))
+        }
+    }
+
     func testPinnedAddressEligibility() throws {
         let saved = try XCTUnwrap(URL(string: "https://pin.example.test/"))
         var pin = AvenTab(url: saved)

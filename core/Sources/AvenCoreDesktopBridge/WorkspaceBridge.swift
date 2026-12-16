@@ -1352,8 +1352,13 @@ final class DesktopWorkspace {
         expectedDestination: String, profile: UUID
     ) throws {
         try mutate(in: child ?? session.primaryWindowID) { workspace in
-            guard let destination = desktopPinnedReturnURL(in: workspace, spaceID: expectedSpace, tabID: tab),
-                destination == expectedDestination, let position = workspace.tabLocation(tab),
+            // The Manager may select a pin in another Space. Only an explicit return
+            // can open an Essential here. The ordinary sidebar query stays row-only.
+            guard let position = workspace.tabLocation(tab),
+                protectedAccess.isAccessible(workspace.spaces[position.space]),
+                let destination = desktopPinnedReturnURL(
+                    in: workspace, spaceID: expectedSpace, tabID: tab, selecting: true),
+                destination == expectedDestination,
                 workspace.spaces[position.space].tabs[position.tab].url.absoluteString == expectedURL,
                 workspace.spaces[position.space].tabs[position.tab].pendingWebNavigation != true,
                 let route = closeRoute(for: tab, in: workspace)
@@ -2017,11 +2022,14 @@ public func closeWorkspace(_ handle: UnsafeMutableRawPointer?) {
     if let handle { Unmanaged<DesktopWorkspace>.fromOpaque(handle).release() }
 }
 
-func desktopPinnedReturnURL(in workspace: Workspace, spaceID: UUID, tabID: UUID) -> String? {
-    guard workspace.selectedSpaceID == spaceID, let position = workspace.tabLocation(tabID) else { return nil }
+func desktopPinnedReturnURL(
+    in workspace: Workspace, spaceID: UUID, tabID: UUID, selecting: Bool = false
+) -> String? {
+    guard let position = workspace.tabLocation(tabID) else { return nil }
     let owner = workspace.spaces[position.space]
     let pin = owner.tabs[position.tab]
-    guard owner.id == spaceID, !pin.isEssential, owner.split(containing: tabID) == nil,
+    guard owner.id == spaceID, pin.isEssential ? selecting : workspace.selectedSpaceID == spaceID,
+        owner.split(containing: tabID) == nil,
         pin.isAwayFromPinnedURL, let destination = pin.pinnedDestination, isDesktopPage(destination)
     else { return nil }
     return destination.absoluteString

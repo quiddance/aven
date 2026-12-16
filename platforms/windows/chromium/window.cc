@@ -22434,6 +22434,16 @@ class WindowsWindow final : public Desktop,
             active()->Focus();
           }
         }
+        // A fast navigation can finish while the command bar still owns
+        // input. Re-evaluate returns that were unavailable at that point.
+        if (window && (primary_command || child_command) &&
+            std::ranges::any_of(pinned_sidebar_.targets, [](const auto& row) {
+              return row.second.pin_away && !row.second.return_ticket;
+            })) {
+          bool complete = false;
+          const auto groups = GetSplitGroups(&complete);
+          PublishPinnedSidebar(groups, complete);
+        }
         if (window)
           UpdatePinnedPageActions();
         if (window)

@@ -550,11 +550,14 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kRenameFolder,
                             SpacesManagerAction::kChangeFolderIcon,
                             SpacesManagerAction::kRemoveFolder,
-                            SpacesManagerAction::kReturnPinnedURL,
                             SpacesManagerAction::kDissolveSplit,
                             SpacesManagerAction::kCloseSplit,
                             SpacesManagerAction::kGroupTabs})
           capabilities |= SpacesManagerCapability(action);
+        if (row.pin_away && !row.pinned_url.empty() &&
+            !(row.flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION))
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kReturnPinnedURL);
         if (row.flags & AVEN_WORKSPACE_EDIT_PINNED_URL)
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kEditPinnedURL);
@@ -1268,33 +1271,57 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
             },
             weak, serial));
   }
-  if (request.action == SpacesManagerAction::kReturnPinnedURL &&
-      record != column->rows.end() && !record->pinned_url.empty()) {
+  if (request.action == SpacesManagerAction::kReturnPinnedURL) {
+    if (record == column->rows.end() || (column->flags & 16) ||
+        !record->pin_away || record->pinned_url.empty() ||
+        (record->flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION))
+      return false;
+    const bool essential = record->kind == AVEN_WORKSPACE_ESSENTIAL;
+    const bool manager = native_spaces_.open;
+    if (!manager && !essential)
+      return false;
     const auto weak = weak_factory_.GetWeakPtr();
-    const GURL url(base::UTF16ToUTF8(record->pinned_url));
+    const auto home = base::UTF16ToUTF8(record->pinned_url);
     auto prepare = PrepareRecentTabSelection(
         row, space, record->profile,
         base::BindRepeating(
-            [](base::WeakPtr<WindowsWindow> owner, bool) {
-              return owner && owner->NativeSpacesCurrent();
+            [](base::WeakPtr<WindowsWindow> owner, bool manager,
+               uint64_t revision, uint64_t rows, bool selected) {
+              if (!owner || !owner->NativeSpacesOwner() ||
+                  owner->native_spaces_.open != manager ||
+                  !owner->CanTraversePageFocus() ||
+                  !owner->OwnsPinnedLibraryForeground())
+                return false;
+              if (selected)
+                return true;
+              const auto current = owner->ReadSpacesManager();
+              return current && current->revision == revision &&
+                     current->rows_revision == rows;
             },
-            weak),
+            weak, manager, snapshot.revision, snapshot.rows_revision),
         base::BindOnce(
-            [](base::WeakPtr<WindowsWindow> owner, GURL url,
-               std::u16string error) {
+            [](base::WeakPtr<WindowsWindow> owner, bool manager, bool essential,
+               GURL url, std::u16string error) {
+              if (!owner || owner->native_spaces_.open != manager)
+                return;
+              if (error.empty() && !essential && !owner->Submit(url, false))
+                error = u"The pinned page could not be opened. Try again.";
               if (!owner)
                 return;
-              if (error.empty() && owner->NativeSpacesCurrent()) {
-                if (owner->Submit(url, false))
+              if (manager) {
+                if (error.empty())
                   owner->CloseNativeSpaces(true);
                 else
-                  owner->native_spaces_.error =
-                      L"The pinned page could not be opened. Try again.";
-              } else
-                owner->native_spaces_.error = base::UTF16ToWide(error);
-              owner->Update();
+                  owner->native_spaces_.error = base::UTF16ToWide(error);
+              } else if (!error.empty()) {
+                owner->ShowRegularWindowWarning(u"Reset to Original URL",
+                                                std::move(error));
+              }
+              if (owner)
+                owner->Update();
             },
-            weak, url));
+            weak, manager, essential, GURL(home)),
+        essential ? home : std::string());
     if (!prepare)
       return false;
     std::move(prepare).Run();
