@@ -474,6 +474,9 @@ void PublishNativeSpaces() {
       if (source.flags & 32)
         column_capabilities |=
             SpacesManagerCapability(SpacesManagerAction::kDeleteSpace);
+      if (source.flags & AVEN_WORKSPACE_ACCEPT_ESSENTIAL)
+        column_capabilities |=
+            SpacesManagerCapability(SpacesManagerAction::kMakeEssential);
       if (source.flags & 64)
         column_capabilities |=
             SpacesManagerCapability(SpacesManagerAction::kExportSpace);
@@ -539,7 +542,6 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kOpenSplit,
                             SpacesManagerAction::kDuplicateTab,
                             SpacesManagerAction::kShowTabInWindow,
-                            SpacesManagerAction::kMoveTab,
                             SpacesManagerAction::kCheckMoveTab,
                             SpacesManagerAction::kPinTab,
                             SpacesManagerAction::kUnpinTab,
@@ -562,6 +564,9 @@ void PublishNativeSpaces() {
         if (row.muted || audible.contains(row.id))
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kToggleMute);
+        if (row.flags & AVEN_WORKSPACE_MOVE_TO_SPACE)
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kMoveTab);
         if (row.flags & AVEN_WORKSPACE_SET_WEBSITE_PROFILE)
           capabilities |=
               SpacesManagerCapability(SpacesManagerAction::kSetWebsiteProfile);
@@ -1228,11 +1233,14 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
       request.action == SpacesManagerAction::kGroupTabs ||
       (request.action == SpacesManagerAction::kCreateSpace &&
        request.method == SpacesManagerProtectionMethod::kNone)) {
-    const int operation = request.action == SpacesManagerAction::kCreateSpace
-                              ? AVEN_SPACE_CHANGE_CREATE_SPACE
-                          : request.action == SpacesManagerAction::kGroupTabs
-                              ? AVEN_SPACE_CHANGE_GROUP_TABS
-                              : AVEN_SPACE_CHANGE_TRANSFER;
+    int operation = AVEN_SPACE_CHANGE_TRANSFER;
+    if (request.action == SpacesManagerAction::kCreateSpace)
+      operation = AVEN_SPACE_CHANGE_CREATE_SPACE;
+    else if (request.action == SpacesManagerAction::kGroupTabs)
+      operation = AVEN_SPACE_CHANGE_GROUP_TABS;
+    else if (request.action == SpacesManagerAction::kMoveTab &&
+             !native_spaces_.open)
+      operation = AVEN_SPACE_CHANGE_MOVE_TO_SPACE;
     auto prepared = PrepareSpaceChange(
         operation, operation == AVEN_SPACE_CHANGE_CREATE_SPACE ? "" : space,
         text, 0, row, target, request.folder ? request.folder : "",

@@ -197,7 +197,7 @@ class SpacesManager {
     const auto choose =
         [this, resolve, ticket, column, flyout = make_weak(menu),
          anchor = make_weak(source)](SpacesManagerAction action,
-                                     const std::string& profile = {}) {
+                                     const std::string& destination = {}) {
           const auto row = resolve();
           const auto menu = flyout.get();
           const auto source = anchor.get();
@@ -211,8 +211,12 @@ class SpacesManager {
               IconForm(space, target, false);
             else if (action == SpacesManagerAction::kEditPinnedURL)
               TextForm(space, target, action, L"Edit Pinned Page");
+            else if (action == SpacesManagerAction::kMoveTab &&
+                     destination.empty())
+              CreateForm(SpacesManagerAction::kCreateSpace, space, target,
+                         *ticket);
             else
-              Send(space, action, target, profile, {}, {},
+              Send(space, action, target, destination, {}, {},
                    SpacesManagerProtectionMethod::kNone, *ticket);
           });
         };
@@ -237,8 +241,11 @@ class SpacesManager {
     MenuFlyoutSubItem profiles;
     profiles.Text(L"Website Profile");
     menu.Items().Append(profiles);
+    MenuFlyoutSubItem move;
+    move.Text(L"Move to");
+    menu.Items().Append(move);
     menu.Opening([this, resolve, ticket, share, icon, pinned, replace, profiles,
-                  choose, column](auto&&, auto&&) {
+                  move, choose, column](auto&&, auto&&) {
       const auto row = resolve();
       *ticket = row ? row->ticket : 0;
       share.IsEnabled(row && Allowed(*row, SpacesManagerAction::kShare));
@@ -259,9 +266,41 @@ class SpacesManager {
           row && Allowed(*row, SpacesManagerAction::kSetWebsiteProfile);
       profiles.Visibility(assignable ? Visibility::Visible
                                      : Visibility::Collapsed);
-      if (!assignable)
+      move.Items().Clear();
+      const bool movable = row && Allowed(*row, SpacesManagerAction::kMoveTab);
+      move.Visibility(movable ? Visibility::Visible : Visibility::Collapsed);
+      if (!row)
         return;
       const auto space = column.empty() ? SelectedSpace() : column;
+      if (movable) {
+        const auto move_to = [choose, ticket, expected = row->ticket](
+                                 const std::string& destination) {
+          if (*ticket == expected)
+            choose(SpacesManagerAction::kMoveTab, destination);
+        };
+        for (const auto& target : ordered_) {
+          const auto& destination = *entries_.at(target);
+          if (target == space) {
+            ToggleMenuFlyoutItem current;
+            current.Text(destination.name);
+            current.IsChecked(true);
+            current.IsEnabled(false);
+            move.Items().Append(current);
+            continue;
+          }
+          const bool accepts =
+              !destination.locked &&
+              (row->kind != SidebarRowKind::kEssential ||
+               Allowed(destination, SpacesManagerAction::kMakeEssential));
+          move.Items().Append(MenuItem(destination.name.c_str(), accepts,
+                                       [move_to, target] { move_to(target); }));
+        }
+        move.Items().Append(MenuFlyoutSeparator());
+        move.Items().Append(
+            MenuItem(L"New Space…", true, [move_to] { move_to({}); }));
+      }
+      if (!assignable)
+        return;
       const auto add = [&](const std::wstring& name, const std::string& id) {
         ToggleMenuFlyoutItem item;
         item.Text(name);
@@ -1402,21 +1441,6 @@ class SpacesManager {
     append(L"Duplicate", SpacesManagerAction::kDuplicateTab);
     if (Allowed(row, SpacesManagerAction::kShowTabInWindow))
       append(L"Show in New Window", SpacesManagerAction::kShowTabInWindow);
-    MenuFlyoutSubItem move;
-    move.Text(L"Move to");
-    for (const auto& target : ordered_) {
-      const auto& destination = *entries_.at(target);
-      move.Items().Append(
-          make_item(destination.name.c_str(), !destination.locked,
-                    [this, space, id, target] {
-                      Send(space, SpacesManagerAction::kMoveTab, id, target);
-                    }));
-    }
-    move.Items().Append(MenuFlyoutSeparator());
-    move.Items().Append(make_item(L"New Space…", true, [this, space, id] {
-      CreateForm(SpacesManagerAction::kCreateSpace, space, id);
-    }));
-    menu.Items().Append(move);
     menu.Items().Append(MenuFlyoutSeparator());
     append(row.pinned ? L"Remove Pin" : L"Pin",
            row.pinned ? SpacesManagerAction::kUnpinTab
@@ -1669,7 +1693,8 @@ class SpacesManager {
 
   void CreateForm(SpacesManagerAction action,
                   const std::string& space,
-                  const std::string& row = {}) {
+                  const std::string& row = {},
+                  uint64_t expected_ticket = 0) {
     form_space_ = space;
     const auto found = entries_.find(space);
     if (dialog_ || found == entries_.end())
@@ -1820,7 +1845,7 @@ class SpacesManager {
     ShowForm(
         title, form, L"Create",
         [this, space, row, action, name, profile, ids, private_space, method,
-         fallback, secret, confirmation, icon] {
+         fallback, secret, confirmation, icon, expected_ticket] {
           const auto text = name.Text();
           if (!Send(space, SpacesManagerAction::kValidateName, {}, {},
                     {text.c_str(), text.size()}))
@@ -1853,14 +1878,15 @@ class SpacesManager {
                        : SelectedMethod(method);
           const bool accepted = Send(
               space, action, row, destination, {text.c_str(), text.size()},
-              {value.c_str(), value.size()}, protection_method, 0,
+              {value.c_str(), value.size()}, protection_method, expected_ticket,
               protection_method == SpacesManagerProtectionMethod::kDeviceOwner
                   ? 2
                   : 1,
               protect ? ProtectionMode(method, fallback) : 3);
           value.clear();
           return accepted;
-        });
+        },
+        row.empty() ? TextBox{nullptr} : name);
   }
 
   TextBlock Caption(const wchar_t* text) const {
@@ -2386,7 +2412,8 @@ class SpacesManager {
                   if (column == entries_.end() || column->second->locked)
                     return;
                   const auto row = FindRow(*column->second, id);
-                  if (!row || !Allowed(*row, SpacesManagerAction::kMoveTab))
+                  if (!row ||
+                      !Allowed(*row, SpacesManagerAction::kCheckMoveTab))
                     return;
                   const auto button = sender.template as<Button>();
                   const auto current = source.get();

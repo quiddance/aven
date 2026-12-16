@@ -279,6 +279,9 @@ extension Workspace {
                 | (space.protection != nil ? 8 : 0) | (unavailable ? 16 : 0)
                 | (canDeleteSpace && space.protection == nil ? 32 : 0)
                 | (canExportSpace(space) && !unavailable ? 64 : 0)
+            if !unavailable && space.tabs.filter(\.isEssential).count < AvenSpace.essentialsLimit {
+                flags |= 1 << 13
+            }
             #if os(Windows)
                 if space.protection?.storageVersion == 2 { flags |= 128 }
             #endif
@@ -348,7 +351,8 @@ extension Workspace {
             flags: (tab.id == space.selectedTabID ? 1 : 0) | (tab.pinned ? 4 : 0)
                 | (isDesktopPage(tab.url) ? 0 : 8) | (tab.pendingWebNavigation == true ? 128 : 0)
                 | tab.desktopPinnedAddressFlags
-                | (space.protection == nil && tab.canSetDesktopWebsiteProfile ? 1 << 11 : 0),
+                | (space.protection == nil && tab.canSetDesktopWebsiteProfile ? 1 << 11 : 0)
+                | (tab.liveItem == nil ? 1 << 12 : 0),
             muted: tab.muted == true, pinAway: tab.isAwayFromPinnedURL)
     }
 

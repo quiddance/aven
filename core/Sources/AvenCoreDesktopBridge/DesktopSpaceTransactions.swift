@@ -3,6 +3,7 @@ import Foundation
 
 enum DesktopSpaceChangeOperation: Int32 {
     case profile, deleteSpace, protectSpace, createPrivateSpace, removeProtection, createSpace, transfer, groupTabs
+    case moveToSpace
 }
 
 extension DesktopWorkspace {
@@ -13,7 +14,7 @@ extension DesktopWorkspace {
     ) throws -> SpaceProfilePlan {
         guard !visiting, spaceAuthentication == nil, nextSpaceProfileToken < UInt64.max,
             let original = rawCommandSnapshot(in: window), operation != .profile,
-            [.deleteSpace, .createSpace, .transfer, .groupTabs].contains(operation)
+            [.deleteSpace, .createSpace, .transfer, .groupTabs, .moveToSpace].contains(operation)
                 || (supportsProtection && protectionReady)
         else { throw WorkspaceStatus.invalid }
         let sourceWindow = window ?? primaryWindowID
@@ -50,7 +51,11 @@ extension DesktopWorkspace {
             purpose = nil
             transferPlacement = .folder(folder)
             transferBefore = nil
-        } else if operation == .transfer {
+        } else if operation == .transfer || operation == .moveToSpace {
+            if operation == .moveToSpace {
+                guard requested == original.selectedSpaceID, target != requested, placement == nil, before == nil
+                else { throw WorkspaceStatus.invalid }
+            }
             guard method == nil, let requested, let target, moving != nil,
                 let source = original.spaces.first(where: { $0.id == requested }),
                 let destination = original.spaces.first(where: { $0.id == target }),
@@ -163,7 +168,8 @@ extension DesktopWorkspace {
                 guard updated.setSpaceProtection(nil, space: space, profile: profile) else {
                     throw WorkspaceStatus.invalid
                 }
-            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs: throw WorkspaceStatus.invalid
+            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs, .moveToSpace:
+                throw WorkspaceStatus.invalid
             }
         }
         var transferReplacement: (previous: UUID, next: UUID)?
@@ -180,14 +186,15 @@ extension DesktopWorkspace {
             splitMove = false
         }
         if let moving, !splitMove {
-            guard [.createPrivateSpace, .createSpace, .transfer, .groupTabs].contains(operation),
+            guard [.createPrivateSpace, .createSpace, .transfer, .groupTabs, .moveToSpace].contains(operation),
                 let location = original.tabLocation(moving),
                 canManageTab(moving, in: original.spaces[location.space].id, workspace: original),
-                ![.transfer, .groupTabs].contains(operation) || original.spaces[location.space].id == requested
+                ![.transfer, .groupTabs, .moveToSpace].contains(operation)
+                    || original.spaces[location.space].id == requested
             else { throw WorkspaceStatus.invalid }
             let transfer = TabTransfer(
                 tabID: moving, destinationID: space, placement: transferPlacement, before: transferBefore,
-                activate: false)
+                activate: [.moveToSpace, .createSpace, .createPrivateSpace].contains(operation))
             switch transfer.decide(in: updated, isPrivate: false, hasLivePage: false) {
             case .ready(let transferPlan):
                 let next = transferPlan.replacesIdentity ? UUID() : moving

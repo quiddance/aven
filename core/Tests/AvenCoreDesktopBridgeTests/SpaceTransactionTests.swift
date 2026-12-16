@@ -151,6 +151,61 @@ final class DesktopSpaceTransactionTests: XCTestCase {
             }
         }
     #endif
+    func testSidebarMoveFollowsOnlyTheChosenPaneInItsWindow() throws {
+        try withWorkspace { owner, original, _ in
+            let source = original.spaces[0]
+            let target = original.spaces[1].id
+            let tab = source.tabs[0].id
+            let sibling = AvenTab(url: try XCTUnwrap(URL(string: "https://transactions.example.test/sibling")))
+            try owner.mutate { workspace in
+                workspace.spaces[0].tabs.append(sibling)
+                workspace.spaces[0].setSplit([tab, sibling.id], layout: .sideBySide)
+            }
+            let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+            let before = owner.rawSnapshot
+            let plan = try owner.prepareSpaceChange(
+                in: nil, operation: .moveToSpace, space: source.id, name: "", method: nil,
+                target: target, moving: tab)
+            XCTAssertTrue(plan.retiring.isEmpty)
+            XCTAssertEqual(owner.rawSnapshot, before)
+            _ = try owner.finishSpaceChange(in: nil, token: plan.token, authenticated: false, commit: true)
+            let after = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(after.selectedSpaceID, target)
+            XCTAssertEqual(after.spaces[1].selectedTabID, tab)
+            XCTAssertEqual(after.spaces[0].tabs.map(\.id), [sibling.id])
+            XCTAssertNil(after.spaces[0].split(containing: sibling.id))
+            XCTAssertEqual(owner.regularWindowSnapshot(child.id)?.selectedSpaceID, source.id)
+        }
+    }
+
+    func testSidebarMoveRejectsSameSpaceAndInactiveSource() throws {
+        try withWorkspace { owner, original, _ in
+            let source = original.spaces[0]
+            let other = original.spaces[1]
+            for space in [source.id, other.id] {
+                XCTAssertThrowsError(
+                    try owner.prepareSpaceChange(
+                        in: nil, operation: .moveToSpace, space: space, name: "", method: nil,
+                        target: source.id, moving: source.tabs[0].id))
+            }
+            XCTAssertEqual(owner.rawSnapshot, original)
+        }
+    }
+
+    func testMoveToNewSpaceSelectsMovedTabOnlyAfterCommit() throws {
+        try withWorkspace { owner, original, _ in
+            let source = original.spaces[0]
+            let tab = source.tabs[0].id
+            let plan = try owner.prepareSpaceChange(
+                in: nil, operation: .createSpace, space: nil, name: "Study", method: nil,
+                target: source.profileID, moving: tab)
+            XCTAssertEqual(owner.rawSnapshot, original)
+            _ = try owner.finishSpaceChange(in: nil, token: plan.token, authenticated: false, commit: true)
+            XCTAssertEqual(owner.rawSnapshot?.selectedSpaceID, plan.space)
+            XCTAssertEqual(owner.rawSnapshot?.spaces.last?.selectedTabID, tab)
+        }
+    }
+
     func testInactiveTransferPreservesOtherWindowAndLocalSelection() throws {
         try withWorkspace { owner, original, _ in
             let child = try XCTUnwrap(owner.openRegularWindow(from: nil))

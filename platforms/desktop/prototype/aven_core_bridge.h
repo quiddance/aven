@@ -155,6 +155,8 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_EDIT_PINNED_URL = 1u << 9,
   AVEN_WORKSPACE_REPLACE_PINNED_URL = 1u << 10,
   AVEN_WORKSPACE_SET_WEBSITE_PROFILE = 1u << 11,
+  AVEN_WORKSPACE_MOVE_TO_SPACE = 1u << 12,
+  AVEN_WORKSPACE_ACCEPT_ESSENTIAL = 1u << 13,
 };
 
 enum AvenCoreWorkspaceAction {
@@ -363,6 +365,7 @@ enum AvenCoreSpaceChangeOperation {
   AVEN_SPACE_CHANGE_CREATE_SPACE,
   AVEN_SPACE_CHANGE_TRANSFER,
   AVEN_SPACE_CHANGE_GROUP_TABS,
+  AVEN_SPACE_CHANGE_MOVE_TO_SPACE,
 };
 typedef void (*AvenCoreSpaceChangeVisitor)(void*,
                                            uint64_t token,
