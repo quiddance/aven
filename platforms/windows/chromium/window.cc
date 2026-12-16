@@ -4197,6 +4197,7 @@ class WindowsWindow final : public Desktop,
     std::optional<SidebarSavedPinRemoval> saved_pin_removal = std::nullopt;
     bool local = true;
     bool pin_away = false;
+    bool muted = false;
 
     bool SameReturn(const PinnedTarget& other) const {
       if (pin_return != other.pin_return ||
@@ -4224,8 +4225,9 @@ class WindowsWindow final : public Desktop,
     bool Matches(const PinnedTarget& other) const {
       return action == other.action && kind == other.kind &&
              local == other.local && pin_away == other.pin_away &&
-             placement == other.placement && page.get() == other.page.get() &&
-             collapsed == other.collapsed && pin_action == other.pin_action &&
+             muted == other.muted && placement == other.placement &&
+             page.get() == other.page.get() && collapsed == other.collapsed &&
+             pin_action == other.pin_action &&
              pin_page.get() == other.pin_page.get() &&
              saved_pin_removal == other.saved_pin_removal &&
              std::ranges::equal(group, other.group, {},
@@ -4436,6 +4438,10 @@ class WindowsWindow final : public Desktop,
             unique &= inserted && !id.empty();
             target->second.local = !elsewhere;
             target->second.pin_away = pin_away;
+            // Live pages expose Chromium's actual state. Saved rows use Core
+            // until the page has a renderer in this window.
+            target->second.muted =
+                page ? page->IsAudioMuted() : sidebar.muted_tabs.contains(id);
             target->second.pin_return = pin_return;
             target->second.saved_pin_return = std::move(saved_return);
             target->second.pin_action = pin_action;
@@ -4614,8 +4620,10 @@ class WindowsWindow final : public Desktop,
     auto projection = ProjectPinnedSidebar(groups, complete_splits);
     if (projection) {
       std::vector<PinnedSidebarTarget> targets;
-      if (SupportsSpacesManager())
+      if (SupportsSpacesManager()) {
         targets.push_back({kPinnedSidebarCopyLink, 1});
+        targets.push_back({kPinnedSidebarMute, 1});
+      }
       const auto clear_id = PinnedSidebarClearID(projection->space);
       if (can_invoke_pinned_return_)
         projection->clear = CaptureSidebarClear(projection->space);
@@ -4629,6 +4637,9 @@ class WindowsWindow final : public Desktop,
       std::vector<std::string> pin_close_ids;
       std::vector<std::string> pin_away_ids;
       std::vector<std::string> metadata_ids;
+      const auto audible = AudibleWorkspaceTabs();
+      std::vector<std::string> audio_ids;
+      audio_ids.reserve(projection->targets.size());
       std::vector<std::string> quick_view_ids;
       quick_view_ids.reserve(projection->targets.size());
       pin_away_ids.reserve(projection->targets.size());
@@ -4653,6 +4664,12 @@ class WindowsWindow final : public Desktop,
           }
         }
         targets.push_back({id.c_str(), target.ticket});
+        if (target.muted ||
+            (!audible.empty() && audible.contains(PinnedTabID(id, target)))) {
+          audio_ids.push_back(target.muted ? PinnedSidebarMutedID(id)
+                                           : PinnedSidebarAudibleID(id));
+          targets.push_back({audio_ids.back().c_str(), target.ticket});
+        }
         if (HasRetainedQuickView(id)) {
           quick_view_ids.push_back(PinnedSidebarQuickViewID(id));
           targets.push_back({quick_view_ids.back().c_str(), target.ticket});
@@ -10011,9 +10028,18 @@ class WindowsWindow final : public Desktop,
     return true;
   }
 
-  void CopyPinnedSidebarLink(const std::string& space, const std::string& tab) {
-    // Use the same current URL as Spaces Manager, including for unloaded pins.
-    // A sidebar row need not own a WebContents in the foreground window.
+  // A split pane has a positional menu key, but audio and commands belong
+  // to the tab hosted by that pane.
+  std::string PinnedTabID(const std::string& key,
+                          const PinnedTarget& row) const {
+    return row.page ? SidebarPageTabID(row.page.get()) : key;
+  }
+
+  void RunPinnedTabCommand(PinnedSidebarAction action,
+                           const std::string& space,
+                           const std::string& tab,
+                           bool was_muted) {
+    // Use Spaces Manager's current row, including for unloaded pins.
     if (tab.empty())
       return;
     const auto snapshot = ReadSpacesManager();
@@ -10025,7 +10051,23 @@ class WindowsWindow final : public Desktop,
       return;
     const auto row =
         std::ranges::find(column->rows, tab, &SpacesManagerSnapshot::Row::id);
-    if (row == column->rows.end() || row->url.empty())
+    if (row == column->rows.end())
+      return;
+    if (action == PinnedSidebarAction::kToggleMute) {
+      // Never invert a preference changed since the menu was opened.
+      if (row->muted != was_muted || !IsWorkspaceSpaceAccessible(space) ||
+          (!was_muted && !AudibleWorkspaceTabs().contains(tab)))
+        return;
+      const auto result = ApplySpacesManager(*snapshot, AVEN_SPACES_TOGGLE_MUTE,
+                                             space, tab, {}, {});
+      if (!result.second.empty()) {
+        ShowRegularWindowWarning(u"Tab audio", result.second);
+        return;
+      }
+      Update();
+      return;
+    }
+    if (action != PinnedSidebarAction::kCopyLink || row->url.empty())
       return;
     ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
         .WriteText(row->url);
@@ -10097,11 +10139,11 @@ class WindowsWindow final : public Desktop,
       return;
     }
     const auto& row = target->second;
-    if (action == PinnedSidebarAction::kCopyLink) {
+    if (action == PinnedSidebarAction::kCopyLink ||
+        action == PinnedSidebarAction::kToggleMute) {
       if (row.action == PinnedSidebarAction::kSelect) {
-        const auto tab =
-            row.page ? SidebarPageTabID(row.page.get()) : target->first;
-        CopyPinnedSidebarLink(current->space, tab);
+        RunPinnedTabCommand(action, current->space,
+                            PinnedTabID(target->first, row), row.muted);
       }
       return;
     }

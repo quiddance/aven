@@ -1,4 +1,4 @@
-"""Exercise the actual paint/focus gates with an independently opened Settings window."""
+"""Check that Settings and a sidebar menu can retain input while the page stays visible."""
 
 from __future__ import annotations
 
@@ -21,9 +21,61 @@ def main(source_path: Path | None = None) -> None:
             "bool CanRestorePageFocus(HWND owner) const",
         )
     )
+    view = (ROOT / "platforms/windows/WinUI/AvenView.h").read_text()
+    sidebar = (ROOT / "platforms/windows/WinUI/SidebarSpaces.h").read_text()
+    paint = "\n".join(
+        body(view, marker)
+        for marker in (
+            "bool BrowsingSurfaceAvailable(",
+            "bool CanPresentRegularPages() const",
+            "bool BrowsingFocusAvailable(",
+        )
+    )
     harness = r"""
 #include <cassert>
 #include <memory>
+#include <vector>
+// Model the current flyout's visual ancestry separately from unrelated popups.
+struct ToolTip {};
+struct UIElement {
+  int id;
+  explicit operator bool() const { return id != 0; }
+  bool operator==(const UIElement&) const = default;
+  template<class T> bool try_as() const {return false;}
+};
+using DependencyObject = UIElement;
+struct Popup { UIElement child; UIElement Child() const {return child;} };
+namespace Microsoft::UI::Xaml::Media {
+struct VisualTreeHelper {
+  static inline std::vector<Popup> popups;
+  static const auto& GetOpenPopupsForXamlRoot(int) {return popups;}
+  static UIElement GetParent(UIElement item) {return {item.id/10};}
+};
+}
+namespace Media = Microsoft::UI::Xaml::Media;
+struct Surface {
+  int XamlRoot() const {return 1;}
+  bool composing() const {return false;}
+  bool covers_page() const {return false;}
+  bool presented() const {return false;}
+  bool open() const {return false;}
+  bool blocks_page() const {return false;}
+  bool media_open() const {return false;}
+  bool FolderEditing() const {return false;}
+  bool OwnsPopup(UIElement) const {return false;}
+  bool OwnsMediaPreviewPopup(UIElement) const {return false;}
+  bool FolderOwnsPopup(UIElement) const {return false;}
+};
+struct Sidebar : Surface {
+  struct Item {UIElement get() const {return {123};}} tab_menu_item_;
+  ACTUAL_MENU
+};
+struct Browser {
+  Surface root_, command_bar_, recent_tabs_, library_, page_actions_, toast_, split_board_, split_resize_;
+  Sidebar spaces_;
+  bool HasCompetingCommandSurface(bool) const {return false;}
+  ACTUAL_PAINT
+};
 using HWND = int;
 bool enabled = true, visible = true, minimized = false;
 bool IsWindowEnabled(HWND) { return enabled; }
@@ -49,6 +101,16 @@ struct Window {
 ACTUAL_METHODS
 };
 int main() {
+  Browser browser;
+  auto& open = Media::VisualTreeHelper::popups;
+  open.push_back({{1}});
+  assert(browser.CanPresentRegularPages());
+  assert(!browser.BrowsingFocusAvailable(true));
+  assert(!browser.BrowsingSurfaceAvailable(true, true));
+  open.push_back({{9}});
+  assert(!browser.CanPresentRegularPages());
+  open.clear();
+  assert(browser.BrowsingFocusAvailable(true));
   Window window;
   assert(window.CanPresentRegularPages(1));
   window.settings_.shown = true;
@@ -81,6 +143,7 @@ int main() {
   assert(!window.CanPresentRegularPages(1));
 }
 """.replace("ACTUAL_METHODS", methods)
+    harness = harness.replace("ACTUAL_PAINT", paint).replace("ACTUAL_MENU", body(sidebar, "bool TabMenuOwnsPopup("))
     with tempfile.TemporaryDirectory(prefix="aven-page-presentation-") as directory:
         path = Path(directory)
         (path / "test.cc").write_text(harness)

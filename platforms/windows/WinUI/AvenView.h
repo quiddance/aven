@@ -825,7 +825,8 @@ class AvenView {
                                     /*allow_current_folder=*/true,
                                     /*allow_current_command=*/true,
                                     /*allow_current_media_preview=*/true,
-                                    /*allow_current_page_actions=*/true);
+                                    /*allow_current_page_actions=*/true,
+                                    /*allow_current_tab_menu=*/true);
   }
   void ClosePageActions() { page_actions_.Close(); }
 
@@ -3658,7 +3659,8 @@ class AvenView {
                                 bool allow_current_folder = false,
                                 bool allow_current_command = false,
                                 bool allow_current_media_preview = false,
-                                bool allow_current_page_actions = false) const {
+                                bool allow_current_page_actions = false,
+                                bool allow_current_tab_menu = false) const {
     const auto root = root_.XamlRoot();
     const bool command_popup =
         allow_current_command && command_bar_.covers_page();
@@ -3677,6 +3679,7 @@ class AvenView {
       if (toast_.OwnsPopup(child) || split_board_.OwnsPopup(child) ||
           split_resize_.OwnsPopup(child) ||
           (allow_current_page_actions && page_actions_.OwnsPopup(child)) ||
+          (allow_current_tab_menu && spaces_.TabMenuOwnsPopup(child)) ||
           (allow_current_folder && spaces_.FolderOwnsPopup(child)) ||
           (command_popup && command_bar_.OwnsPopup(child)) ||
           (allow_current_media_preview &&

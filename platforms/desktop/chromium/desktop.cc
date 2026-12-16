@@ -1715,6 +1715,7 @@ struct Desktop::WorkspaceSpace {
     bool pending_web_navigation;
     bool pinned;
     std::string raw_url;
+    bool muted = false;
   };
   std::string space_id;
   std::string profile_id;
@@ -3807,6 +3808,7 @@ class Desktop::SwiftWorkspace {
                   !!(flags & AVEN_WORKSPACE_PENDING_WEB_NAVIGATION),
                   !!(flags & AVEN_WORKSPACE_PINNED),
                   url,
+                  !!(flags & AVEN_WORKSPACE_MUTED),
               });
             }
           });
@@ -3906,10 +3908,11 @@ class Desktop::SwiftWorkspace {
               sidebar.pins_collapsed = flags & AVEN_WORKSPACE_COLLAPSED;
               return;
             }
-            if (kind == AVEN_WORKSPACE_TAB &&
-                (flags & AVEN_WORKSPACE_SELECTED) &&
-                container == sidebar.space_id) {
-              sidebar.selected_tab_id = id;
+            if (kind == AVEN_WORKSPACE_TAB && container == sidebar.space_id) {
+              if (flags & AVEN_WORKSPACE_SELECTED)
+                sidebar.selected_tab_id = id;
+              if (flags & AVEN_WORKSPACE_MUTED)
+                sidebar.muted_tabs.insert(id);
               return;
             }
             if (kind == AVEN_WORKSPACE_ESSENTIAL) {
@@ -8345,7 +8348,12 @@ class Desktop::TabState final
     playing_media_.erase(player_id);
     RefreshClearAvailability();
   }
-  void OnAudioStateChanged(bool) override { RefreshClearAvailability(); }
+  void OnAudioStateChanged(bool) override {
+    // Another window may be showing this tab in Spaces Manager.
+    if (desktop_)
+      desktop_->NotifyOtherWindowOfWorkspaceChange();
+    RefreshClearAvailability(/*audio_changed=*/true);
+  }
   void MediaPictureInPictureChanged(bool) override {
     RefreshClearAvailability();
   }
@@ -8406,9 +8414,10 @@ class Desktop::TabState final
                            std::vector<media_session::MediaImage>>&) override {}
   void MediaSessionPositionChanged(
       const std::optional<media_session::MediaPosition>&) override {}
-  void RefreshClearAvailability() {
+  void RefreshClearAvailability(bool audio_changed = false) {
     const auto flags = ClearMediaFlags();
-    if (flags == last_clear_media_flags_)
+    // Adopted tabs can report sound even without a full Clear history.
+    if (!audio_changed && flags == last_clear_media_flags_)
       return;
     last_clear_media_flags_ = flags;
     if (desktop_ && web_contents() && !web_contents()->IsBeingDestroyed())
@@ -13448,6 +13457,10 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
     state->saved_title = tab->title;
     state->pending_web_navigation = tab->pending_web_navigation;
     state->load_saved_url = !tab->pending_web_navigation;
+#if BUILDFLAG(IS_WIN)
+    if (tab->muted)
+      replacement->SetAudioMuted(true);
+#endif
     InitializeRegularPageFavicon(replacement);
     if (!tab->pending_web_navigation) {
       auto entry = content::NavigationEntry::Create();
@@ -15853,6 +15866,28 @@ std::u16string Desktop::SaveManagerSpaceEdit(const SpaceEditorDraft& draft) {
   return error;
 }
 
+#if BUILDFLAG(IS_WIN)
+std::set<std::string> Desktop::AudibleWorkspaceTabs() const {
+  // Audibility belongs to the live page. Never wake a saved tab to query it.
+  std::set<std::string> audible;
+  if (!swift_workspace_)
+    return audible;
+  for (const auto& owner : RegularWindowOwners()) {
+    if (!owner || owner->closing_ ||
+        owner->swift_workspace_ != swift_workspace_)
+      continue;
+    for (const auto& page : owner->tabs_) {
+      if (page->IsBeingDestroyed() || !page->IsCurrentlyAudible() ||
+          page->IsAudioMuted() || !owner->IsWorkspacePageAccessible(page.get()))
+        continue;
+      if (const auto* state = TabState::Get(page.get()))
+        audible.insert(state->id);
+    }
+  }
+  return audible;
+}
+#endif
+
 bool Desktop::SupportsSpacesManager() const {
   return swift_workspace_ && swift_workspace_->SupportsSpacesManager();
 }
@@ -15930,8 +15965,33 @@ std::pair<std::string, std::u16string> Desktop::ApplySpacesManager(
     return {{}, u"This Space is not available for editing."};
   auto result = swift_workspace_->ApplySpacesManager(
       expected, regular_window_.get(), operation, space, row, target, text);
-  if (result.second.empty())
-    NotifyOtherWindowOfWorkspaceChange();
+  if (!result.second.empty())
+    return result;
+  NotifyOtherWindowOfWorkspaceChange();
+#if BUILDFLAG(IS_WIN)
+  // Sidebar and Spaces Manager share the same durable command. A live tab
+  // may belong to another regular window, or have no renderer yet.
+  if (operation == AVEN_SPACES_TOGGLE_MUTE && result.first == row) {
+    const auto saved = swift_workspace_->Space(space, regular_window_.get());
+    const auto tab =
+        std::ranges::find(saved.tabs, row, &WorkspaceSpace::Tab::id);
+    if (tab == saved.tabs.end())
+      return result;
+    for (const auto& owner : RegularWindowOwners()) {
+      if (!owner || owner->closing_ ||
+          owner->swift_workspace_ != swift_workspace_)
+        continue;
+      for (const auto& page : owner->tabs_) {
+        const auto* state = TabState::Get(page.get());
+        if (state && state->id == row && state->space_id == space &&
+            owner->IsWorkspacePageAccessible(page.get())) {
+          page->SetAudioMuted(tab->muted);
+          return result;
+        }
+      }
+    }
+  }
+#endif
   return result;
 }
 
@@ -17480,6 +17540,9 @@ void Desktop::RestoreTab(const std::string& id,
 #endif
   const auto owner = weak_.GetWeakPtr();
   bool restored_blank = false;
+#if BUILDFLAG(IS_WIN)
+  bool restored_muted = false;
+#endif
   const auto current = [&] {
     if (!owner || closing_ || !swift_workspace_ || OwnsTab(id) ||
         TabInOtherWindow(id))
@@ -17502,6 +17565,7 @@ void Desktop::RestoreTab(const std::string& id,
         return false;
     }
 #if BUILDFLAG(IS_WIN)
+    restored_muted = saved->muted;
     restored_blank = SupportsRendererTabAdoption() &&
                      swift_workspace_->IsRendererBlankTab(space, *saved);
 #endif
@@ -17590,6 +17654,8 @@ void Desktop::RestoreTab(const std::string& id,
           id, space_id, profile_id, url, regular_window_.get(),
           creation_profile.c_str()) != creation_profile)
     return;
+  if (restored_muted)
+    page->SetAudioMuted(true);
 #endif
   // A different profile must not inherit the prior profile's page title.
   const auto restored_title =
@@ -17829,6 +17895,10 @@ void Desktop::FinishProfileReplacement(int64_t navigation_id, bool approved) {
                                           old->space_id, true);
   state->saved_url = route->destination;
   state->pending_web_navigation = true;
+#if BUILDFLAG(IS_WIN)
+  if (page->IsAudioMuted())
+    replacement_page->SetAudioMuted(true);
+#endif
   replacement_page->SetUserData(&kNavigationCheckKey, std::move(state));
   InitializeRegularPageFavicon(replacement_page);
   replacement_page->SetDelegate(this);

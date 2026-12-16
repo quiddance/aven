@@ -29,6 +29,9 @@ def braces(text, start):
                 quote = None
         elif char in "\"'":
             quote = char
+        elif text.startswith("//", cursor):
+            # Apostrophes and braces in C++ line comments are not tokens.
+            cursor = text.index("\n", cursor)
         elif char == "{":
             depth += 1
         elif char == "}":

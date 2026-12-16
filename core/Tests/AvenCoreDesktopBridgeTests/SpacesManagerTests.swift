@@ -36,6 +36,46 @@ final class DesktopSpacesManagerTests: XCTestCase {
         try body(DesktopWorkspace(path: url.path, supportsProtection: true), workspace)
     }
 
+    func testMuteTargetsOneTabAndRejectsStaleMenuWithoutChangingSelection() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0].id
+            let revision = owner.revision
+            let rows = try XCTUnwrap(owner.commandRevisions(in: nil)).rows
+
+            func mutedIDs() -> [String] {
+                var ids = [String]()
+                withUnsafeMutablePointer(to: &ids) { result in
+                    owner.visit(
+                        { context, kind, id, _, _, _, _, _, flags in
+                            guard kind == 3, flags & (1 << 8) != 0, let context else { return }
+                            context.assumingMemoryBound(to: [String].self).pointee.append(String(cString: id))
+                        }, context: result)
+                }
+                return ids
+            }
+
+            XCTAssertTrue(mutedIDs().isEmpty)
+            XCTAssertEqual(
+                try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: rows, operation: .toggleMute, space: space.id,
+                    row: tab, target: nil, text: ""), tab)
+            XCTAssertEqual(mutedIDs(), [tab.uuidString])
+            XCTAssertThrowsError(
+                try owner.applySpacesManager(
+                    in: nil, revision: revision, rows: rows, operation: .toggleMute, space: space.id,
+                    row: tab, target: nil, text: ""))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs[0].muted, true)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+            _ = try owner.applySpacesManager(
+                in: nil, revision: owner.revision, rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                operation: .toggleMute, space: space.id, row: tab, target: nil, text: "")
+            XCTAssertTrue(mutedIDs().isEmpty)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs[0].muted, false)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+        }
+    }
+
     func testInactiveFolderEditAndSpaceReorderPreserveOwnerSelections() throws {
         try withWorkspace { owner, original in
             let inactive = original.spaces[1].id

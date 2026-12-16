@@ -151,6 +151,7 @@ enum AvenCoreWorkspaceRowFlags {
   AVEN_WORKSPACE_RIGHT = 1u << 5,
   AVEN_WORKSPACE_DEFAULT_PROFILE = 1u << 6,
   AVEN_WORKSPACE_PENDING_WEB_NAVIGATION = 1u << 7,
+  AVEN_WORKSPACE_MUTED = 1u << 8,
 };
 
 enum AvenCoreWorkspaceAction {

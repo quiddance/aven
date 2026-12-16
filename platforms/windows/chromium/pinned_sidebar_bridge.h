@@ -14,10 +14,18 @@ enum class PinnedSidebarAction {
   kTogglePins,
   kToggleFolder,
   kClear,
-  kCopyLink
+  kCopyLink,
+  kToggleMute
 };
 // Presence advertises support. Dispatch still requires a current row ticket.
 inline constexpr char kPinnedSidebarCopyLink[] = "aven:sidebar-copy-link";
+inline constexpr char kPinnedSidebarMute[] = "aven:sidebar-mute";
+inline std::string PinnedSidebarAudibleID(std::string_view id) {
+  return "aven:tab-audible:" + std::string(id);
+}
+inline std::string PinnedSidebarMutedID(std::string_view id) {
+  return "aven:tab-muted:" + std::string(id);
+}
 enum class PinnedDuplicateTabAction { kAvailable, kDuplicate };
 using PinnedDuplicateTab =
     bool (*)(void*, HWND, const char*, uint64_t, PinnedDuplicateTabAction);

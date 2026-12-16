@@ -400,6 +400,7 @@ void PublishNativeSpaces() {
   }
   native_spaces_.snapshot = std::move(snapshot);
   const auto& data = *native_spaces_.snapshot;
+  const auto audible = AudibleWorkspaceTabs();
   struct Labels {
     std::wstring title, icon, url, pinned;
   };
@@ -535,7 +536,6 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kShare,
                             SpacesManagerAction::kChangeTabIcon,
                             SpacesManagerAction::kRenameTab,
-                            SpacesManagerAction::kToggleMute,
                             SpacesManagerAction::kReplacePinnedURL,
                             SpacesManagerAction::kEditPinnedURL,
                             SpacesManagerAction::kOpenSplit,
@@ -556,6 +556,9 @@ void PublishNativeSpaces() {
                             SpacesManagerAction::kCloseSplit,
                             SpacesManagerAction::kGroupTabs})
           capabilities |= SpacesManagerCapability(action);
+        if (row.muted || audible.contains(row.id))
+          capabilities |=
+              SpacesManagerCapability(SpacesManagerAction::kToggleMute);
         if (source.flags & 8)
           capabilities &=
               ~SpacesManagerCapability(SpacesManagerAction::kSetWebsiteProfile);
@@ -1464,7 +1467,9 @@ bool DispatchNativeSpacesMutation(const SpacesManagerRequest& request,
       operation = 10;
       break;
     case SpacesManagerAction::kToggleMute:
-      operation = 11;
+      if (!record || (!record->muted && !AudibleWorkspaceTabs().contains(row)))
+        return false;
+      operation = AVEN_SPACES_TOGGLE_MUTE;
       break;
     case SpacesManagerAction::kExportSpace:
       operation = 12;

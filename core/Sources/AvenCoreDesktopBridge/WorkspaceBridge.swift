@@ -24,6 +24,7 @@ private enum Flag {
     static let right: UInt32 = 1 << 5
     static let defaultProfile: UInt32 = 1 << 6
     static let pendingWebNavigation: UInt32 = 1 << 7
+    static let muted: UInt32 = 1 << 8
 }
 
 private struct Row {
@@ -1968,6 +1969,7 @@ extension Workspace {
             (tab.id == space.selectedTabID ? Flag.selected : 0) | (tab.pinned ? Flag.pinned : 0)
             | (isDesktopPage(tab.url) ? 0 : Flag.unsupportedNavigation)
             | (tab.pendingWebNavigation == true ? Flag.pendingWebNavigation : 0)
+            | (tab.muted == true ? Flag.muted : 0)
         return Row(
             kind: kind, id: tab.id.uuidString,
             containerID: (kind == .folderTab ? tab.folderID : nil)?.uuidString ?? space.id.uuidString,

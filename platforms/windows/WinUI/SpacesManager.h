@@ -1228,7 +1228,27 @@ class SpacesManager {
               id, sidebar.controls_[current - sidebar.last_.begin()].button);
       });
     });
-    append(row.muted ? L"Unmute" : L"Mute", SpacesManagerAction::kToggleMute);
+    // Playback may start or stop without changing the saved row or its ticket.
+    const auto audio =
+        make_item(L"Mute", false, [this, space, id, ticket = row.ticket] {
+          Send(space, SpacesManagerAction::kToggleMute, id, {}, {}, {},
+               SpacesManagerProtectionMethod::kNone, ticket);
+        });
+    menu.Opening([this, life = std::weak_ptr<int>(lifetime_), space, id,
+                  ticket = row.ticket,
+                  control = make_weak(audio)](auto&&, auto&&) {
+      const auto item = control.get();
+      if (life.expired() || !item)
+        return;
+      const auto entry = entries_.find(space);
+      const auto* current =
+          entry == entries_.end() ? nullptr : FindRow(*entry->second, id);
+      item.Text(current && current->muted ? L"Unmute" : L"Mute");
+      item.IsEnabled(current && current->id == id &&
+                     current->ticket == ticket &&
+                     Allowed(*current, SpacesManagerAction::kToggleMute));
+    });
+    menu.Items().Append(audio);
     if (row.pinned) {
       MenuFlyoutSubItem pinned;
       pinned.Text(L"Edit Pinned Page");

@@ -1,4 +1,4 @@
-"""Exercise the current-page and row-specific clipboard routes with controlled native peers."""
+"""Exercise address copy and sidebar audio commands with controlled native peers."""
 
 import importlib.util
 import subprocess
@@ -17,7 +17,8 @@ def main():
         PEERS.method(native, signature)
         for signature in (
             "bool CopyPinnedPageURL(",
-            "void CopyPinnedSidebarLink(",
+            "std::string PinnedTabID(",
+            "void RunPinnedTabCommand(",
             "std::optional<GURL> CurrentPinnedCopyURL(",
             "bool PreTranslateCopyURL(const MSG&",
         )
@@ -27,7 +28,9 @@ def main():
 #include <cassert>
 #include <vector>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 using HWND=int;int foreground=1,writes=0,toasts=0;
 constexpr int WM_KEYDOWN=256,WM_KEYUP=257,VK_CONTROL=17,VK_SHIFT=16,VK_MENU=18,VK_LWIN=91,VK_RWIN=92;
@@ -46,6 +49,8 @@ struct ScopedClipboardWriter {
 };
 }
 enum class PinnedToastSymbol {kLink};
+enum class PinnedSidebarAction {kCopyLink, kToggleMute};
+constexpr int AVEN_SPACES_TOGGLE_MUTE=11;
 namespace content {enum class Visibility {HIDDEN,OCCLUDED,VISIBLE};}
 struct GURL {
   std::string value="https://example.test/path?query=yes#fragment";bool valid=true;
@@ -59,13 +64,32 @@ struct Page {
 bool IsWindowVisible(HWND){return true;}bool IsWindowEnabled(HWND){return true;}
 struct WeakFactory {bool alive=true;bool GetWeakPtr(){return alive;}};
 struct Owner {
+  struct PinnedTarget {std::shared_ptr<std::string> page;};
+  std::string SidebarPageTabID(const std::string* id) const {return *id;}
   struct SpacesManagerSnapshot {
-    struct Row { std::string id; std::u16string url; };
+    struct Row { std::string id; std::u16string url; bool muted=false; };
     struct Column { std::string id; unsigned flags; std::vector<Row> rows; };
     std::vector<Column> columns;
   };
   std::optional<SpacesManagerSnapshot> snapshot;
   const auto& ReadSpacesManager() const { return snapshot; }
+  bool accessible=true, fail_save=false;
+  std::set<std::string> audible;
+  const auto& AudibleWorkspaceTabs() const {return audible;}
+  int saves=0, updates=0, warnings=0;
+  bool IsWorkspaceSpaceAccessible(const std::string&) const {return accessible;}
+  std::pair<std::string,std::u16string> ApplySpacesManager(
+      const SpacesManagerSnapshot&,int op,const std::string& space,
+      const std::string& tab,const std::string&,const std::u16string&) {
+    assert(op==AVEN_SPACES_TOGGLE_MUTE && space=="work" && tab=="other");
+    ++saves;
+    if(fail_save) return {"",u"Save refused"};
+    auto& record=snapshot->columns[1].rows[1];
+    record.muted=!record.muted;
+    return {tab,{}};
+  }
+  void ShowRegularWindowWarning(const std::u16string&,const std::u16string&){++warnings;}
+  void Update(){++updates;}
   HWND host_=1;bool set_pinned_page_action_copy_=true,pinned_page_actions_bound_=true,shortcut_regular_bound_=false;
   bool primary_ready_=false,regular_child_ready_=false,pinned_close_queued_=false,pinned_retire_failed_=false,command_open_=false;
   bool allowed=true,regular=true,composing=false;Page page;bool has_page=true;WeakFactory weak_factory_;
@@ -133,24 +157,55 @@ int main(){
   assert(writes==4&&toasts==3);
 
   Owner sidebar;
-  sidebar.CopyPinnedSidebarLink("work","other");
+  Owner::PinnedTarget pane{std::make_shared<std::string>("other")};
+  assert(sidebar.PinnedTabID("selected:1",pane)=="other");
+  assert(sidebar.PinnedTabID("saved",{})=="saved");
+  auto copy=[&](std::string space,std::string tab){
+    sidebar.RunPinnedTabCommand(PinnedSidebarAction::kCopyLink,space,tab,false);
+  };
+  copy("work","other");
   sidebar.snapshot.emplace();
   auto& columns=sidebar.snapshot->columns;
   columns.push_back({"personal",0,{{"selected",u"https://other-space.test/"}}});
   columns.push_back({"work",0,{{"selected",u"https://selected.test/"},
                                 {"other",u"https://row.test/path?query=1#section"},{"empty",u""}}});
-  sidebar.CopyPinnedSidebarLink("work","other");
+  copy("work","other");
   assert(clipboard==u"https://row.test/path?query=1#section"&&writes==5&&toasts==4);
   sidebar.has_page=false;
   columns[1].rows[1].url=u"https://pin.test/away";
-  sidebar.CopyPinnedSidebarLink("work","other");
+  copy("work","other");
   assert(clipboard==u"https://pin.test/away"&&writes==6&&toasts==5);
-  sidebar.CopyPinnedSidebarLink("missing","other");
-  sidebar.CopyPinnedSidebarLink("personal","other");
-  sidebar.CopyPinnedSidebarLink("work","");
-  sidebar.CopyPinnedSidebarLink("work","empty");
+  copy("missing","other");
+  copy("personal","other");
+  copy("work","");
+  copy("work","empty");
   columns[1].flags=16;
-  sidebar.CopyPinnedSidebarLink("work","selected");
+  copy("work","selected");
+  const auto toggle=[&](bool expected){
+    sidebar.RunPinnedTabCommand(PinnedSidebarAction::kToggleMute,"work","other",expected);
+  };
+  toggle(false);  // locked
+  columns[1].flags=0;
+  sidebar.accessible=false;toggle(false);  // relocked after projection
+  assert(sidebar.saves==0);
+  sidebar.accessible=true;
+  sidebar.audible={"selected"};
+  toggle(false);  // another tab is playing
+  sidebar.audible.clear();
+  toggle(false);  // playback ended before dispatch
+  assert(sidebar.saves==0 && !columns[1].rows[1].muted);
+  sidebar.audible.insert("other");
+  assert(sidebar.AudibleWorkspaceTabs().contains(sidebar.PinnedTabID("selected:1",pane)));
+  sidebar.RunPinnedTabCommand(PinnedSidebarAction::kToggleMute,"work",
+                              sidebar.PinnedTabID("selected:1",pane),false);
+  sidebar.audible.clear();  // unmute must still work
+  assert(columns[1].rows[1].muted && sidebar.updates==1);
+  toggle(false);  // stale Mute intent must not unmute
+  assert(sidebar.saves==1 && columns[1].rows[1].muted);
+  sidebar.fail_save=true;toggle(true);
+  assert(sidebar.warnings==1 && sidebar.updates==1 && columns[1].rows[1].muted);
+  sidebar.fail_save=false;toggle(true);
+  assert(!columns[1].rows[1].muted && sidebar.updates==2);
   assert(clipboard==u"https://pin.test/away"&&writes==6&&toasts==5);
 }
 """.replace("ACTUAL", actual)
@@ -162,7 +217,7 @@ int main(){
             check=True,
         )
         subprocess.run([str(path / "test")], check=True)
-    print("Address Copy: URL, ownership, shortcuts, sidebar targets and locked or missing rows PASS")
+    print("Address Copy: URL, ownership, shortcuts, sidebar copy, mute, stale and locked rows PASS")
 
 
 if __name__ == "__main__":

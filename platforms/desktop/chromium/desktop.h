@@ -240,6 +240,7 @@ struct SidebarDisplay {
   bool supports_pin_return = false;
   std::vector<EssentialTab> essentials;
   std::vector<SidebarEntry> entries;
+  std::set<std::string> muted_tabs;
 };
 
 struct SplitShortcutBinding {
@@ -697,6 +698,9 @@ class Desktop : public content::WebContentsDelegate {
     std::vector<Profile> profiles;
     std::vector<Split> splits;
   };
+#if BUILDFLAG(IS_WIN)
+  std::set<std::string> AudibleWorkspaceTabs() const;
+#endif
   bool SupportsSpacesManager() const;
   std::optional<SpacesManagerSnapshot> ReadSpacesManager() const;
   std::pair<std::string, std::u16string> ApplySpacesManager(

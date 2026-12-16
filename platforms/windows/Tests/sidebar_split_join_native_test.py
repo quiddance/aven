@@ -114,7 +114,7 @@ enum class SidebarDragPageState{kUnavailable,kPlaceholder,kLive};
 struct PinnedTarget {
  PinnedSidebarAction action=PinnedSidebarAction::kSelect;SidebarRowKind kind=SidebarRowKind::kRegular;
  std::string placement;base::WeakPtr<Page>page;std::vector<base::WeakPtr<Page>>group;
- bool collapsed=false;uint64_t ticket=0;bool local=true,pin_away=false;
+ bool collapsed=false;uint64_t ticket=0;bool local=true,pin_away=false,muted=false;
  std::optional<int>pin_action,saved_pin_removal;base::WeakPtr<Page>pin_page;
 MATCHES
 };
@@ -169,6 +169,8 @@ int main(){
  stale([](Owner&o){++o.a.frame.epoch;});stale([](Owner&o){++o.moving.frame.epoch;});
  stale([](Owner&o){++o.pinned_reorder_generation_;});
  stale([](Owner&o){o.ReorderFresh();});
+ PinnedTarget original; auto changed=original;
+ assert(original.Matches(changed));changed.muted=true;assert(!original.Matches(changed));
  Owner no_source;assert(!no_source.PreparePinnedPlacement(1,"A",0,PinnedTabPlacement::kBefore,"source"));
  Owner folder;assert(!folder.PreparePinnedPlacement(1,"source",11,PinnedTabPlacement::kFolderFirst,"A"));
 }
