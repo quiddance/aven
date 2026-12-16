@@ -18,41 +18,10 @@
 
 #include "BrowserBackground.h"
 #include "CommandScrim.h"
-#include "../../desktop/icons/space_icons.h"
+#include "IconPicker.h"
 #include "../../desktop/chromium/prepared_close.h"
 
 namespace aven::winui {
-
-using SpaceIconOption = icons::WideSpaceIcon;
-inline constexpr auto& kSpaceIcons = icons::kWideSpaceIcons;
-
-inline FrameworkElement SpaceIcon(std::wstring_view symbol,
-                                  const SolidColorBrush& foreground,
-                                  double size) {
-  const wchar_t* glyph =
-      icons::FontGlyph(symbol.empty() ? L"circle.fill" : symbol);
-  if (!glyph) {
-    const auto option = std::ranges::find_if(
-        kSpaceIcons, [symbol](const SpaceIconOption& candidate) {
-          const std::wstring_view name = candidate.symbol;
-          return name == symbol || (name.starts_with(symbol) &&
-                                    name.substr(symbol.size()) == L".fill");
-        });
-    if (option != kSpaceIcons.end())
-      glyph = icons::FontGlyph(option->symbol);
-  }
-  if (glyph) {
-    auto icon = Glyph(glyph, size);
-    icon.Foreground(foreground);
-    return icon;
-  }
-  TextBlock custom;
-  custom.Text(hstring(symbol));
-  custom.FontSize(size);
-  custom.Foreground(foreground);
-  custom.TextTrimming(TextTrimming::CharacterEllipsis);
-  return custom;
-}
 
 class SpaceEditor {
  public:
@@ -229,12 +198,7 @@ class SpaceEditor {
       draft_ = *saved_;
     updating_ = true;
     name_.Text(draft_.name);
-    symbol_text_ =
-        std::ranges::find(kSpaceIcons, draft_.symbol,
-                          &SpaceIconOption::symbol) == kSpaceIcons.end()
-            ? hstring(draft_.symbol)
-            : hstring();
-    symbol_.Text(symbol_text_);
+    icon_picker_->Set(draft_.symbol);
     SetSection(false);
     if (!retrying)
       ShowError(L"");
@@ -341,15 +305,7 @@ class SpaceEditor {
     auto next = draft_;
     if (open_) {
       next.name = name_.Text();
-      auto symbol = std::wstring(symbol_.Text());
-      if (symbol_text_ != symbol) {
-        if (first_icon_length_ && !symbol.empty()) {
-          const auto count = first_icon_length_(symbol.c_str());
-          if (count && count < symbol.size())
-            symbol.resize(count);
-        }
-        next.symbol = symbol.empty() ? L"circle.fill" : std::move(symbol);
-      }
+      next.symbol = CurrentSymbol();
       const auto tint = std::wstring(tint_.Text());
       if (!tint.empty() && !ParseSpaceTint(tint))
         return false;
@@ -644,34 +600,16 @@ class SpaceEditor {
     auto label = Label(L"Icon");
     label.Foreground(style_.secondary());
     identity_.Children().Append(label);
-    auto options = Tiles(static_cast<int>(kSpaceIcons.size()), 6);
-    for (size_t index = 0; index < kSpaceIcons.size(); ++index) {
-      const auto option = kSpaceIcons[index];
-      auto button = Choice(option.name);
-      button.Content(SpaceIcon(option.symbol, style_.primary(), 16));
-      button.Click([this, option](auto&&, auto&&) {
-        updating_ = true;
-        symbol_text_ = hstring();
-        symbol_.Text(symbol_text_);
-        updating_ = false;
-        draft_.symbol = option.symbol;
-        RefreshIdentity();
-        DraftChanged();
-      });
-      Tile(options, button, index, 6);
-      icon_buttons_[index] = button;
-    }
-    identity_.Children().Append(options);
-    symbol_ = Field(L"Custom symbol");
-    WatchComposition(symbol_);
-    symbol_.PlaceholderText(L"Emoji");
-    symbol_.TextChanged([this](auto&&, auto&&) {
+    icon_picker_ =
+        IconPicker::Create(L"circle.fill", L"Use Default", L"circle.fill");
+    WatchComposition(icon_picker_->emoji);
+    icon_picker_->changed = [this] {
       if (open_ && !updating_ && !composing_ && CollectSymbol()) {
         RefreshIdentity();
         DraftChanged();
       }
-    });
-    identity_.Children().Append(symbol_);
+    };
+    identity_.Children().Append(icon_picker_->view);
   }
 
   void BuildTheme() {
@@ -791,9 +729,6 @@ class SpaceEditor {
 
   void RefreshIdentity() {
     icon_preview_.Child(SpaceIcon(draft_.symbol, style_.primary(), 23));
-    for (size_t index = 0; index < kSpaceIcons.size(); ++index)
-      Select(icon_buttons_[index], draft_.symbol == kSpaceIcons[index].symbol,
-             style_);
   }
 
   void RefreshSelections() {
@@ -1004,29 +939,26 @@ class SpaceEditor {
     return true;
   }
 
+  std::wstring CurrentSymbol() const {
+    auto symbol = std::wstring(icon_picker_->Value());
+    if (symbol.empty())
+      return L"circle.fill";
+    if (!IconPreset(symbol) && first_icon_length_ &&
+        symbol.find(L'\0') == std::wstring::npos) {
+      const auto count = first_icon_length_(symbol.c_str());
+      if (count && count < symbol.size())
+        symbol.resize(count);
+    }
+    return symbol;
+  }
+
   bool CollectSymbol() {
-    auto text = symbol_.Text();
-    if (symbol_text_ == text)
+    auto symbol = CurrentSymbol();
+    if (icon_picker_->Value() != symbol)
+      icon_picker_->Set(symbol);
+    if (draft_.symbol == symbol)
       return false;
-    if (first_icon_length_ && !text.empty() &&
-        std::wstring_view(text).find(L'\0') == std::wstring_view::npos) {
-      const auto length = first_icon_length_(text.c_str());
-      if (length && length < text.size())
-        text = hstring(std::wstring_view(text).substr(0, length));
-    }
-    const auto previous = symbol_text_;
-    const bool changed = previous != text;
-    symbol_text_ = text;
-    try {
-      if (symbol_.Text() != text)
-        symbol_.Text(text);
-    } catch (const hresult_error&) {
-      symbol_text_ = previous;
-      throw;
-    }
-    if (!changed)
-      return false;
-    draft_.symbol = text.empty() ? L"circle.fill" : std::wstring(text);
+    draft_.symbol = std::move(symbol);
     return true;
   }
 
@@ -1189,11 +1121,11 @@ class SpaceEditor {
   TextBlock message_;
   Button identity_button_{nullptr}, theme_button_{nullptr};
   Button remove_color_{nullptr}, add_color_{nullptr};
-  std::array<Button, kSpaceIcons.size()> icon_buttons_;
+  std::shared_ptr<IconPicker> icon_picker_;
   std::array<Button, kTints.size()> tint_buttons_;
   std::array<Button, kGradients.size()> gradient_buttons_;
   std::array<Button, 3> appearance_buttons_;
-  TextBox name_{nullptr}, symbol_{nullptr}, tint_{nullptr};
+  TextBox name_{nullptr}, tint_{nullptr};
   Slider hue_{nullptr}, spread_{nullptr}, saturation_{nullptr},
       opacity_{nullptr};
   CheckBox custom_opacity_;
@@ -1208,7 +1140,6 @@ class SpaceEditor {
   std::chrono::steady_clock::time_point save_at_;
   std::optional<Draft> saved_;
   Draft draft_;
-  hstring symbol_text_;
   double width_ = 0, height_ = 0, sidebar_ = 0;
   double inherited_opacity_ = appearance::kDefaultBackgroundOpacity;
   bool received_inherited_opacity_ = false;

@@ -397,7 +397,7 @@ public struct Workspace: Codable, Equatable, Sendable {
                 Set(space.folders.compactMap { $0.live?.service }).count
                     == space.folders.filter({ $0.live != nil }).count,
                 space.tabs.allSatisfy({ !$0.isEssential || ($0.pinned && $0.folderID == nil) }),
-                space.tabs.allSatisfy({ $0.icon == nil || $0.icon?.count == 1 }),
+                space.tabs.allSatisfy({ $0.icon.map(SpaceSymbols.accepts) ?? true }),
                 validSplits,
                 space.tabs.allSatisfy({ tab in tab.folderID.map { tab.pinned && folderIDs.contains($0) } ?? true }),
                 space.tabs.allSatisfy({ tab in

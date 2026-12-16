@@ -65,6 +65,23 @@ final class DesktopProfileSettingsTests: XCTestCase {
         defer { disposeString(result) }; return result.map { String(cString: $0) }
     }
 
+    func testProfilePresetSurvivesCreationEditAndReload() throws {
+        try withWorkspace { owner, path in
+            let create = try draft(owner, 0)
+            defer { closeDesktopProfileSettingsDraft(create) }
+            edit(create, name: "Work", icon: "briefcase.fill")
+            let id = try XCTUnwrap(save(create).0.flatMap(UUID.init(uuidString:)))
+            XCTAssertEqual(read(owner, id).rows.last?.2, "briefcase.fill")
+            let change = try draft(owner, 1, id)
+            defer { closeDesktopProfileSettingsDraft(change) }
+            edit(change, name: "Work", icon: "leaf.fill")
+            XCTAssertEqual(save(change).1, 0)
+            let restored = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: path))
+            try restored.validate()
+            XCTAssertEqual(restored.profiles.first { $0.id == id }?.icon, "leaf.fill")
+        }
+    }
+
     func testDefaultsRowsEmojiSpaceCountsAndMissingProfileRefusal() throws {
         var seed = Workspace(); seed.profiles[0].icon = "👩🏽‍💻"
         try withWorkspace(seed) { owner, _ in

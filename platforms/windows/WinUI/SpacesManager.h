@@ -11,6 +11,7 @@
 #include <winrt/Microsoft.UI.Input.h>
 
 #include "../chromium/spaces_manager_bridge.h"
+#include "IconPicker.h"
 #include "SidebarSpaces.h"
 
 namespace aven::winui {
@@ -126,8 +127,17 @@ class SpacesManager {
   }
 
   void Layout(double width, double height) {
-    if (editor_)
-      editor_->Layout(width, height, width, true);
+    if (!editor_)
+      return;
+    // The sidebar can open this editor before the Library has ever been
+    // measured. Use the invoking window while its Library is collapsed.
+    if (const auto source = sidebar_editor_anchor_.get();
+        source && source.XamlRoot()) {
+      const auto size = source.XamlRoot().Size();
+      width = size.Width;
+      height = size.Height;
+    }
+    editor_->Layout(width, height, width, true);
   }
 
   void Focus() {
@@ -145,15 +155,26 @@ class SpacesManager {
   void NewSpace(const std::string& space) {
     CreateForm(SpacesManagerAction::kCreateSpace, space);
   }
+  void EditSidebarFolderIcon(const std::string& space, const std::string& id) {
+    if (!bound() || space != SelectedSpace())
+      return;
+    const auto entry = entries_.find(space);
+    if (entry == entries_.end())
+      return;
+    const auto row = FindRow(*entry->second, id);
+    if (row && row->kind == SidebarRowKind::kFolder)
+      IconForm(space, id, true);
+  }
+
   bool FormPresented() const { return dialog_ != nullptr; }
 
-  // Sidebar split panes have presentation IDs. Resolve the real pin in the
+  // Sidebar split panes have presentation IDs. Resolve the real tab in the
   // current column when the menu opens and validate it again on activation.
-  void AppendPinnedPageMenu(const MenuFlyout& menu,
-                            const FrameworkElement& source,
-                            const std::string& id,
-                            std::optional<size_t> pane,
-                            const std::string& column = {}) {
+  void AppendTabEditMenu(const MenuFlyout& menu,
+                         const FrameworkElement& source,
+                         const std::string& id,
+                         std::optional<size_t> pane,
+                         const std::string& column = {}) {
     const auto resolve = [this, life = std::weak_ptr<int>(lifetime_),
                           binding = std::weak_ptr<int>(menu_binding_), column,
                           id, pane]() -> const Row* {
@@ -170,10 +191,7 @@ class SpacesManager {
           return nullptr;
         row = std::ranges::find(rows, row->panes[*pane].id, &Row::id);
       }
-      return row != rows.end() &&
-                     Allowed(*row, SpacesManagerAction::kEditPinnedURL)
-                 ? &*row
-                 : nullptr;
+      return row != rows.end() ? &*row : nullptr;
     };
     auto ticket = std::make_shared<uint64_t>(0);
     const auto choose =
@@ -188,13 +206,19 @@ class SpacesManager {
           const auto space = column.empty() ? SelectedSpace() : column;
           const auto target = row->id;
           MenuChoice(menu, source, [&] {
-            if (action == SpacesManagerAction::kEditPinnedURL)
+            if (action == SpacesManagerAction::kChangeTabIcon)
+              IconForm(space, target, false);
+            else if (action == SpacesManagerAction::kEditPinnedURL)
               TextForm(space, target, action, L"Edit Pinned Page");
             else
               Send(space, action, target, {}, {}, {},
                    SpacesManagerProtectionMethod::kNone, *ticket);
           });
         };
+    const auto icon = MenuItem(L"Change Icon…", false, [choose] {
+      choose(SpacesManagerAction::kChangeTabIcon);
+    });
+    menu.Items().Append(icon);
     MenuFlyoutSubItem pinned;
     pinned.Text(L"Edit Pinned Page");
     const auto replace =
@@ -205,12 +229,17 @@ class SpacesManager {
       choose(SpacesManagerAction::kEditPinnedURL);
     }));
     menu.Items().Append(pinned);
-    menu.Opening([resolve, ticket, pinned, replace](auto&&, auto&&) {
+    menu.Opening([resolve, ticket, icon, pinned, replace](auto&&, auto&&) {
       const auto row = resolve();
       *ticket = row ? row->ticket : 0;
+      const bool can_change_icon =
+          row && Allowed(*row, SpacesManagerAction::kChangeTabIcon);
+      const bool can_edit =
+          row && Allowed(*row, SpacesManagerAction::kEditPinnedURL);
       const bool can_replace =
           row && Allowed(*row, SpacesManagerAction::kReplacePinnedURL);
-      pinned.Visibility(row ? Visibility::Visible : Visibility::Collapsed);
+      icon.IsEnabled(can_change_icon);
+      pinned.Visibility(can_edit ? Visibility::Visible : Visibility::Collapsed);
       replace.IsEnabled(can_replace);
     });
   }
@@ -280,6 +309,12 @@ class SpacesManager {
     }
     return editor_->SnapshotApplicationQuit(key, context, visit);
   }
+  void SetFirstIconLength(const SpaceEditor::FirstIconLength& length) {
+    first_icon_length_ = length;
+    if (editor_)
+      editor_->SetFirstIconLength(length);
+  }
+
   bool bound() const { return owner_ && context_ && action_; }
   bool HasEligiblePrivateProfile() const { return !profiles_.empty(); }
   void SetPreview(std::function<void(const SpaceStyleDisplay&)> preview) {
@@ -335,14 +370,21 @@ class SpacesManager {
               preview_(style);
           },
           [this, life = std::weak_ptr<int>(lifetime_)](bool presented, bool) {
-            if (!presented && !life.expired() && editor_layout_)
-              editor_layout_();
+            if (!presented && !life.expired()) {
+              sidebar_editor_anchor_ = {};
+              if (editor_layout_)
+                editor_layout_();
+            }
           });
+      editor_->SetFirstIconLength(first_icon_length_);
       editor_->EnableAutosave();
       editor_->SetPinnedOwner(owner, [this] {
-        return bound() && root_.IsLoaded() &&
-               root_.Visibility() == Visibility::Visible &&
-               GetForegroundWindow() == owner_;
+        if (!bound() || GetForegroundWindow() != owner_)
+          return false;
+        if (const auto source = sidebar_editor_anchor_.get())
+          return source.IsLoaded() && source.IsEnabled() &&
+                 source.Visibility() == Visibility::Visible;
+        return root_.IsLoaded() && root_.Visibility() == Visibility::Visible;
       });
       root_.Children().Append(editor_->Root());
     }
@@ -625,7 +667,10 @@ class SpacesManager {
            (column->second->capabilities & kSpacesStorageReady);
   }
 
-  static void SetStatus(const TextBlock& status, const hstring& message) {
+  void SetStatus(const TextBlock& status, const hstring& message) {
+    if (status == form_error_)
+      status.Visibility(message.empty() ? Visibility::Collapsed
+                                        : Visibility::Visible);
     if (status.Text() == message)
       return;
     Automation::AutomationProperties::SetLiveSetting(
@@ -1275,8 +1320,7 @@ class SpacesManager {
     append(L"Copy Link", SpacesManagerAction::kCopyLink);
     append(L"Share…", SpacesManagerAction::kShare);
     menu.Items().Append(MenuFlyoutSeparator());
-    append(L"Change Icon…", SpacesManagerAction::kChangeTabIcon,
-           [this, space, id] { IconForm(space, id, false); });
+    AppendTabEditMenu(menu, source, id, std::nullopt, space);
     const auto rename_chosen = std::make_shared<bool>(false);
     append(L"Rename…", SpacesManagerAction::kRenameTab,
            [rename_chosen] { *rename_chosen = true; });
@@ -1319,8 +1363,6 @@ class SpacesManager {
                      Allowed(*current, SpacesManagerAction::kToggleMute));
     });
     menu.Items().Append(audio);
-    if (Allowed(row, SpacesManagerAction::kEditPinnedURL))
-      AppendPinnedPageMenu(menu, source, id, std::nullopt, space);
     menu.Items().Append(MenuFlyoutSeparator());
     append(L"Open in Split View", SpacesManagerAction::kOpenSplit);
     append(L"Duplicate", SpacesManagerAction::kDuplicateTab);
@@ -1380,6 +1422,8 @@ class SpacesManager {
     style.name = column.name.c_str();
     style.symbol = column.symbol.c_str();
     style.tint = column.tint.c_str();
+    sidebar_editor_anchor_ = anchor ? make_weak(anchor) : weak_ref<Button>{};
+    Layout(root_.ActualWidth(), root_.ActualHeight());
     editor_->UpdateSaved(style);
     editor_->Open(anchor ? anchor : column.edit);
   }
@@ -1410,54 +1454,32 @@ class SpacesManager {
           return Send(space, action, id, {}, {text.c_str(), text.size()}, {},
                       SpacesManagerProtectionMethod::kNone, ticket);
         },
-        pin);
+        pin ? input : nullptr);
   }
 
   void IconForm(const std::string& space, const std::string& id, bool folder) {
-    static constexpr const wchar_t* icons[] = {
-        L"📁", L"💻", L"🛠️",  L"📚", L"🌿", L"🏠", L"💼", L"🎨", L"🎮",
-        L"🎵", L"⭐️", L"🔖", L"🧪", L"💬", L"📰", L"✈️",  L"🍿", L"🛒"};
+    const auto entry = entries_.find(space);
+    if (dialog_ || entry == entries_.end())
+      return;
+    const auto row = FindRow(*entry->second, id);
+    const auto action = folder ? SpacesManagerAction::kChangeFolderIcon
+                               : SpacesManagerAction::kChangeTabIcon;
+    if (!row || row->id != id || !Allowed(*row, action))
+      return;
+    const auto ticket = row->ticket;
     form_space_ = space;
-    StackPanel form;
-    form.Spacing(18);
-    TextBox input;
-    Name(input, L"Custom Icon");
-    Grid grid;
-    grid.RowSpacing(8);
-    grid.ColumnSpacing(8);
-    for (int column = 0; column < 6; ++column)
-      grid.ColumnDefinitions().Append(ColumnDefinition());
-    for (int row = 0; row < 3; ++row)
-      grid.RowDefinitions().Append(RowDefinition());
-    for (size_t index = 0; index < std::size(icons); ++index) {
-      const auto symbol = icons[index];
-      auto button = style_.MakeButton(symbol);
-      button.Width(40);
-      button.Height(40);
-      TextBlock icon;
-      icon.Text(symbol);
-      icon.FontSize(24);
-      button.Content(icon);
-      button.Click([input, symbol](auto&&, auto&&) { input.Text(symbol); });
-      Grid::SetColumn(button, static_cast<int>(index % 6));
-      Grid::SetRow(button, static_cast<int>(index / 6));
-      grid.Children().Append(button);
-    }
-    form.Children().Append(grid);
-    form.Children().Append(input);
-    if (!folder) {
-      auto reset = style_.MakeButton(L"Use Website Icon");
-      reset.Content(box_value(L"Use Website Icon"));
-      reset.Click([input](auto&&, auto&&) { input.Text(L""); });
-      form.Children().Append(reset);
-    }
-    ShowForm(L"Change Icon", form, L"Save", [this, space, id, folder, input] {
-      const auto text = input.Text();
-      return Send(space,
-                  folder ? SpacesManagerAction::kChangeFolderIcon
-                         : SpacesManagerAction::kChangeTabIcon,
-                  id, {}, {text.c_str(), text.size()});
-    });
+    auto picker = IconPicker::Create(
+        row->icon, folder ? L"Use Default" : L"Use Website Icon",
+        folder ? L"folder" : L"");
+    picker->emoji.TabIndex(0);
+    ShowForm(
+        L"Change Icon", picker->view, L"Save",
+        [this, space, id, action, ticket, picker] {
+          const auto text = picker->Value();
+          return Send(space, action, id, {}, {text.c_str(), text.size()}, {},
+                      SpacesManagerProtectionMethod::kNone, ticket);
+        },
+        picker->emoji);
   }
 
   void SetFormWidth(double width) {
@@ -1488,7 +1510,7 @@ class SpacesManager {
                 const FrameworkElement& body,
                 const wchar_t* primary,
                 std::function<bool()> submit,
-                bool pinned_address = false) {
+                const TextBox& initial_focus = nullptr) {
     const auto xaml =
         root_.XamlRoot() ? root_.XamlRoot() : locked_root_.XamlRoot();
     if (dialog_ || !xaml)
@@ -1505,6 +1527,7 @@ class SpacesManager {
     Automation::AutomationProperties::SetLiveSetting(
         form_error_, Automation::Peers::AutomationLiveSetting::Off);
     form_error_.TextWrapping(TextWrapping::Wrap);
+    form_error_.Visibility(Visibility::Collapsed);
     form_error_.Foreground(style_.secondary());
     content.Children().Append(form_error_);
     dialog_.Content(content);
@@ -1515,7 +1538,9 @@ class SpacesManager {
     RefreshFormValidity();
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto request = ++form_generation_;
-    dialog_.Opened([this, life, request, pinned_address, body = make_weak(body),
+    const auto focus_field =
+        initial_focus ? make_weak(initial_focus) : weak_ref<TextBox>{};
+    dialog_.Opened([this, life, request, focus_field, body = make_weak(body),
                     dialog = make_weak(dialog_)](auto&&, auto&&) {
       if (life.expired() || request != form_generation_ ||
           dialog.get() != dialog_ || form_body_.get() != body.get())
@@ -1527,16 +1552,15 @@ class SpacesManager {
       const auto foreground = GetForegroundWindow();
       if (foreground != owner_ && GetWindow(foreground, GW_OWNER) != owner_)
         return;
-      if (pinned_address) {
-        // The flyout can return native focus to the page after XAML has
-        // logically selected the field. Restore both after the menu closes.
-        current.DispatcherQueue().TryEnqueue([this, life, request, body,
-                                              dialog] {
+      if (focus_field.get()) {
+        const auto focus_input = [this, life, request, focus_field, dialog] {
           if (life.expired() || request != form_generation_ || !dialog_ ||
-              dialog.get() != dialog_ || GetForegroundWindow() != owner_)
+              dialog.get() != dialog_ || GetForegroundWindow() != owner_ ||
+              !IsWindowEnabled(owner_) || IsIconic(owner_) || GetCapture())
             return;
-          const auto field = body.get();
-          if (!field || !field.IsLoaded() || !field.XamlRoot())
+          const auto field = focus_field.get();
+          if (!field || !field.IsLoaded() || !field.IsEnabled() ||
+              !field.XamlRoot())
             return;
           const auto island = field.XamlRoot().ContentIsland();
           if (!island)
@@ -1545,8 +1569,12 @@ class SpacesManager {
               Microsoft::UI::Input::InputFocusController::GetForIsland(island);
           if (focus && focus.TrySetFocus() && !life.expired() &&
               dialog.get() == dialog_ && field.Focus(FocusState::Programmatic))
-            field.as<TextBox>().SelectAll();
-        });
+            field.SelectAll();
+        };
+        const auto queue = current.DispatcherQueue();
+        queue.TryEnqueue(
+            Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+            focus_input);
         return;
       }
       const auto focused =
@@ -1652,9 +1680,7 @@ class SpacesManager {
                           : source_profile == ids.end()
                               ? 0
                               : static_cast<int>(source_profile - ids.begin()));
-    TextBox icon;
-    Name(icon, L"Profile Icon");
-    icon.PlaceholderText(L"Icon (optional)");
+    std::shared_ptr<IconPicker> icon;
     CheckBox private_space;
     Name(private_space, L"Private Space");
     private_space.Content(box_value(L"Private Space"));
@@ -1738,7 +1764,8 @@ class SpacesManager {
             });
       });
     } else if (action == SpacesManagerAction::kCreateProfile) {
-      form.Children().Append(icon);
+      icon = IconPicker::Create(L"", L"Use Default");
+      form.Children().Append(icon->view);
       form.Children().Append(
           Caption(L"This space’s tabs will reopen in the new profile, with "
                   L"separate cookies and logins."));
@@ -1789,7 +1816,9 @@ class SpacesManager {
                                private_space.IsChecked().Value();
           if (protect && !CanEnroll(method))
             return false;
-          auto value = protect ? secret.Password() : icon.Text();
+          auto value = protect ? secret.Password()
+                       : icon  ? icon->Value()
+                               : hstring{};
           if (protect && ProtectionMode(method, fallback) != 2) {
             const auto confirm = confirmation.Password();
             if (!Send(space, SpacesManagerAction::kValidateSecret, {}, {},
@@ -3259,6 +3288,8 @@ class SpacesManager {
        form_inputs_blocked_ = false;
   bool lock_storage_sealing_ = false;
   std::string form_space_;
+  weak_ref<Button> sidebar_editor_anchor_;
+  SpaceEditor::FirstIconLength first_icon_length_;
   std::unique_ptr<SpaceEditor> editor_;
   std::map<std::string, std::unique_ptr<Column>> entries_;
   std::vector<std::string> ordered_;

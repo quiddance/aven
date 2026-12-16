@@ -280,6 +280,9 @@ class LibraryView {
                                              const SpaceStyleDisplay*)) const {
     return spaces_manager_.SnapshotApplicationQuit(key, context, visit);
   }
+  void SetFirstIconLength(const SpaceEditor::FirstIconLength& length) {
+    spaces_manager_.SetFirstIconLength(length);
+  }
   bool SpacesManagerBound() const { return spaces_manager_.bound(); }
   bool PrivateWindowAvailable() const {
     return !spaces_manager_.bound() ||
@@ -289,11 +292,14 @@ class LibraryView {
     return spaces_manager_.CanInvoke(request);
   }
   bool SpacesFormPresented() const { return spaces_manager_.FormPresented(); }
-  void AppendPinnedPageMenu(const MenuFlyout& menu,
-                            const Button& anchor,
-                            const std::string& id,
-                            std::optional<size_t> pane) {
-    spaces_manager_.AppendPinnedPageMenu(menu, anchor, id, pane);
+  void EditSidebarFolderIcon(const std::string& space, const std::string& id) {
+    spaces_manager_.EditSidebarFolderIcon(space, id);
+  }
+  void AppendTabEditMenu(const MenuFlyout& menu,
+                         const Button& anchor,
+                         const std::string& id,
+                         std::optional<size_t> pane) {
+    spaces_manager_.AppendTabEditMenu(menu, anchor, id, pane);
   }
   bool DismissSpacesModal() { return spaces_manager_.DismissModal(); }
   bool HandleLockedSpaceEscape() { return spaces_manager_.HandleLockEscape(); }

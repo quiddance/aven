@@ -2046,10 +2046,29 @@ class SettingsWindow {
       for (size_t index = 0; index < rows.size(); ++index) {
         if (rows[index].id != profiles_[index].id)
           continue;
-        const hstring label(rows[index].label());
-        if (unbox_value<hstring>(
-                search_profile_.Items().GetAt(uint32_t(index))) != label)
-          search_profile_.Items().SetAt(uint32_t(index), box_value(label));
+        const auto& row = rows[index];
+        const auto slot = static_cast<uint32_t>(index);
+        const auto prior = search_profile_.Items().GetAt(slot);
+        const hstring label(row.label());
+        const auto item = prior.try_as<ComboBoxItem>();
+        if (unbox_value<hstring>(item ? item.Tag() : prior) == label)
+          continue;
+        if (!IconPreset(row.icon)) {
+          search_profile_.Items().SetAt(slot, box_value(label));
+          continue;
+        }
+        ComboBoxItem option;
+        Name(option, hstring(row.name));
+        option.Tag(box_value(label));
+        StackPanel face;
+        face.Orientation(Orientation::Horizontal);
+        face.Spacing(6);
+        face.Children().Append(NamedGlyph(row.icon, 14));
+        TextBlock text;
+        text.Text(row.name);
+        face.Children().Append(text);
+        option.Content(face);
+        search_profile_.Items().SetAt(slot, option);
       }
       search_profile_.SelectedIndex(ProfileIndex(search_profile_id_));
       updating_search_ = false;

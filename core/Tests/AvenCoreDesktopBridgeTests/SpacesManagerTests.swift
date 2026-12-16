@@ -36,6 +36,35 @@ final class DesktopSpacesManagerTests: XCTestCase {
         try body(DesktopWorkspace(path: url.path, supportsProtection: true), workspace)
     }
 
+    func testTabIconEditsOneBackgroundTabAndRejectsStaleOrInvalidChanges() throws {
+        try withWorkspace { owner, original in
+            let space = original.spaces[1]
+            let tab = space.tabs[0]
+            func save(_ text: String, at revision: UInt64? = nil) throws {
+                _ = try owner.applySpacesManager(
+                    in: nil, revision: revision ?? owner.revision,
+                    rows: try XCTUnwrap(owner.commandRevisions(in: nil)).rows,
+                    operation: .tabIcon, space: space.id, row: tab.id, target: nil, text: text)
+            }
+
+            let initial = owner.revision
+            try save("leaf.fill")
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first?.icon, "leaf.fill")
+            XCTAssertThrowsError(try save("not.a.preset"))
+            try save("👩🏽‍💻")
+            var expected = tab
+            expected.icon = "👩🏽‍💻"
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, expected)
+            XCTAssertThrowsError(try save("A", at: initial))
+            XCTAssertThrowsError(try save("AB"))
+            XCTAssertThrowsError(try save(" "))
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, expected)
+            try save("")
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.first, tab)
+            XCTAssertEqual(owner.snapshot?.selectedSpaceID, original.selectedSpaceID)
+        }
+    }
+
     func testPinnedAddressEligibility() throws {
         let saved = try XCTUnwrap(URL(string: "https://pin.example.test/"))
         var pin = AvenTab(url: saved)

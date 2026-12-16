@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <utility>
+#include "IconPicker.h"
 #include "ProfileSettingsSnapshot.h"
 #include "SettingsStyle.h"
 
@@ -322,20 +323,20 @@ class ProfileSettings {
         name_.MaxLength(4096);
         name_.Text(to_hstring(values.name));
         Name(name_, L"Profile name");
-        icon_ = TextBox();
-        icon_.Header(box_value(L"Emoji (optional)"));
-        icon_.MaxLength(64);
-        icon_.Text(to_hstring(values.icon));
-        Name(icon_, L"Profile emoji, optional");
+        icon_picker_ =
+            IconPicker::Create(to_hstring(values.icon), L"Use Default");
+        icon_picker_->emoji.MaxLength(64);
         content.Children().Append(name_);
-        content.Children().Append(icon_);
-        content.Children().Append(ProfileSettingsLabel(
-            L"Use Windows key + period to choose an emoji."));
-        for (const auto& field : {name_, icon_}) {
-          field.TextChanged([this, weak](auto&&, auto&&) {
-            if (!weak.expired())
-              ValidateDraft();
-          });
+        content.Children().Append(icon_picker_->view);
+        icon_picker_->changed = [this, weak] {
+          if (!weak.expired())
+            ValidateDraft();
+        };
+        name_.TextChanged([this, weak](auto&&, auto&&) {
+          if (!weak.expired())
+            ValidateDraft();
+        });
+        for (const auto& field : {name_, icon_picker_->emoji}) {
           field.TextCompositionStarted(
               [this, weak](const auto& sender, auto&&) {
                 if (weak.expired())
@@ -407,14 +408,19 @@ class ProfileSettings {
     if (!draft_ || composing() || owner_.expired())
       return false;
     DraftValues values;
-    const auto name = to_string(name_.Text()), icon = to_string(icon_.Text());
+    const auto name = to_string(name_.Text()),
+               icon = to_string(icon_picker_->Value());
     const bool read =
         callbacks_.edit_draft(context_, settings_, draft_, name.c_str(),
                               icon.c_str(), &values, CopyDraft);
     const bool valid = read && values.calls == 1 && values.valid;
     dialog_.IsPrimaryButtonEnabled(valid);
+    dialog_error_.Visibility(valid ? Visibility::Collapsed
+                                   : Visibility::Visible);
     dialog_error_.Text(
-        valid ? L"" : L"Enter a profile name and, optionally, one emoji.");
+        valid
+            ? L""
+            : L"Enter a name. The optional icon can be a preset or one emoji.");
     return valid;
   }
   bool SaveDraft() {
@@ -447,11 +453,13 @@ class ProfileSettings {
     calling_ = false;
     draft_saved_ = accepted && result.calls == 1 && !result.id.empty();
     saved_id_ = result.id;
-    if (!draft_saved_)
+    if (!draft_saved_) {
+      dialog_error_.Visibility(Visibility::Visible);
       dialog_error_.Text(result.error.empty()
                              ? L"The profile changed or could not be saved. "
                                L"Cancel and reopen this dialog to try again."
                              : result.error);
+    }
     return draft_saved_;
   }
   void DisposeDraft() {
@@ -461,7 +469,7 @@ class ProfileSettings {
     if (draft_)
       callbacks_.close_draft(std::exchange(draft_, nullptr));
     name_ = nullptr;
-    icon_ = nullptr;
+    icon_picker_.reset();
     dialog_error_ = nullptr;
     composing_name_ = false;
     composing_icon_ = false;
@@ -518,7 +526,8 @@ class ProfileSettings {
   std::string saved_id_, menu_profile_;
   ContentDialog dialog_{nullptr};
   event_token closed_token_{};
-  TextBox name_{nullptr}, icon_{nullptr};
+  TextBox name_{nullptr};
+  std::shared_ptr<IconPicker> icon_picker_;
   TextBlock dialog_error_{nullptr};
 };
 }  // namespace aven::winui

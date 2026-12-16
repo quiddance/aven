@@ -24,6 +24,7 @@
 #include <winrt/Windows.System.h>
 
 #include "../chromium/pinned_folder_bridge.h"
+#include "IconPicker.h"
 #include "SidebarIcons.h"
 
 namespace aven::winui {
@@ -242,6 +243,12 @@ class FolderPreview {
     }
   }
 
+  using OpenIconEditor =
+      std::function<void(const std::string&, const std::string&)>;
+  void SetIconEditor(OpenIconEditor open) {
+    open_icon_editor_ = std::move(open);
+  }
+
   void HeaderMenu(const Source& source) {
     if (!bound() || editing())
       return;
@@ -295,6 +302,15 @@ class FolderPreview {
           Abort(false);
         } else if (edit == PinnedFolderEdit::kRename) {
           Rename();
+        } else if (edit == PinnedFolderEdit::kIcon && open_icon_editor_) {
+          // End the header menu session before transferring modal ownership
+          // to the same ticket-checked form used by Spaces Manager.
+          const auto open = open_icon_editor_;
+          const auto space = data_->rows.front().container;
+          const auto id = folder_;
+          Abort(false);
+          if (!weak.expired() && !binding.expired())
+            open(space, id);
         } else if (edit == PinnedFolderEdit::kIcon) {
           Icon();
         } else {
@@ -1140,39 +1156,12 @@ class FolderPreview {
     StackPanel content;
     content.Width(298);
     content.Spacing(18);
-    Grid icons;
-    icons.RowSpacing(8);
-    icons.ColumnSpacing(8);
-    for (int i = 0; i < 6; ++i)
-      icons.ColumnDefinitions().Append(ColumnDefinition());
-    const wchar_t* symbols[] = {L"📁", L"💻", L"🛠️",  L"📚", L"🌿", L"🏠",
-                                L"💼", L"🎨", L"🎮", L"🎵", L"⭐️", L"🔖",
-                                L"🧪", L"💬", L"📰", L"✈️",  L"🍿", L"🛒"};
-    for (size_t i = 0; i < std::size(symbols); ++i) {
-      if (i % 6 == 0)
-        icons.RowDefinitions().Append(RowDefinition());
-      auto button = style_.MakeButton(symbols[i], true);
-      button.Width(40);
-      button.Height(40);
-      TextBlock label;
-      label.Text(symbols[i]);
-      label.FontSize(24);
-      button.Content(label);
-      button.Click([this, weak, binding, serial, value = hstring(symbols[i])](
-                       auto&&, auto&&) {
-        if (!weak.expired() && !binding.expired() && serial == serial_)
-          icon_input_.Text(value);
-      });
-      Grid::SetColumn(button, static_cast<int>(i % 6));
-      Grid::SetRow(button, static_cast<int>(i / 6));
-      icons.Children().Append(button);
-    }
-    content.Children().Append(icons);
-    icon_input_ = TextBox();
-    icon_input_.Text(data_->rows[0].icon);
-    Name(icon_input_, L"Custom folder icon");
+    icon_picker_ =
+        IconPicker::Create(data_->rows[0].icon, L"Use Default", L"folder");
+    icon_input_ = icon_picker_->emoji;
+    icon_input_.TabIndex(0);
     WatchComposition(icon_input_, Phase::kIcon);
-    content.Children().Append(icon_input_);
+    content.Children().Append(icon_picker_->view);
     icon_error_ = TextBlock();
     icon_error_.TextWrapping(TextWrapping::Wrap);
     Automation::AutomationProperties::SetLiveSetting(
@@ -1188,7 +1177,7 @@ class FolderPreview {
           args.Cancel(true);
           if (!weak.expired() && !binding.expired() && serial == serial_ &&
               !composing_)
-            Save(PinnedFolderEdit::kIcon, icon_input_.Text());
+            Save(PinnedFolderEdit::kIcon, icon_picker_->Value());
         });
     dialog.Opened([this, weak, binding, serial](auto&&, auto&&) {
       if (!weak.expired() && !binding.expired() && serial == serial_ &&
@@ -1283,17 +1272,17 @@ class FolderPreview {
     const auto weak = Weak();
     const auto binding = Binding();
     const auto serial = serial_;
-    icon_input_.TextChanged([this, weak, binding, serial,
-                             field = make_weak(icon_input_)](auto&&, auto&&) {
+    icon_picker_->changed = [this, weak, binding, serial,
+                             field = make_weak(icon_input_)] {
       if (!weak.expired() &&
           CompositionCurrent(field.get(), binding, serial, Phase::kIcon))
         RefreshIconSave();
-    });
+    };
   }
   void RefreshIconSave() {
     if (phase_ == Phase::kIcon && dialog_ && icon_input_)
       dialog_.IsPrimaryButtonEnabled(!composing_ &&
-                                     !Trim(icon_input_.Text()).empty());
+                                     !Trim(icon_picker_->Value()).empty());
   }
   void CompositionChanged(const weak_ref<TextBox>& field,
                           const std::weak_ptr<int>& binding,
@@ -1455,6 +1444,7 @@ class FolderPreview {
       dialog.Hide();
     }
     icon_input_ = nullptr;
+    icon_picker_.reset();
     icon_error_ = nullptr;
     rename_host_ = {};
     rename_title_ = {};
@@ -1588,6 +1578,8 @@ class FolderPreview {
   TextBlock empty_;
   TranslateTransform offset_;
   MenuFlyout menu_{nullptr};
+  OpenIconEditor open_icon_editor_;
+  std::shared_ptr<IconPicker> icon_picker_;
   TextBox rename_{nullptr}, icon_input_{nullptr};
   TextBlock icon_error_{nullptr};
   weak_ref<Grid> rename_host_;

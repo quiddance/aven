@@ -21,6 +21,7 @@
 #include <winrt/Windows.Storage.Streams.h>
 
 #include "../chromium/sidebar_favicon_bridge.h"
+#include "IconPicker.h"
 #include "SidebarStyle.h"
 #include "EssentialPalette.h"
 
@@ -385,12 +386,9 @@ class SidebarIcons {
     FontIcon fallback{nullptr};
     Image image{nullptr};
     if (!text.empty()) {
-      TextBlock label;
-      label.Text(text);
-      label.FontSize(size);
-      label.HorizontalAlignment(HorizontalAlignment::Center);
-      label.VerticalAlignment(VerticalAlignment::Center);
-      decoration = label;
+      decoration = SpaceIcon(text, fallback_foreground, size);
+      decoration.HorizontalAlignment(HorizontalAlignment::Center);
+      decoration.VerticalAlignment(VerticalAlignment::Center);
     } else {
       fallback = Glyph(L"\uE774", std::max(10.0, size - 2));
       if (fallback_foreground)
@@ -449,6 +447,8 @@ class SidebarIcons {
   }
 
   static const wchar_t* FolderSymbol(const std::wstring& icon) {
+    if (const auto preset = IconPreset(icon))
+      return preset->symbol;
     if (icon == L"💻" || icon == L"👨‍💻")
       return L"chevron.left.forwardslash.chevron.right";
     if (icon == L"🔖")
@@ -473,11 +473,13 @@ class SidebarIcons {
       return;
     visual->icon = icon;
     visual->badge.Children().Clear();
+    if (icon.empty() || icon == L"folder" || icon == L"📁" || icon == L"📂")
+      return;
     if (const auto symbol = FolderSymbol(icon)) {
       auto glyph = NamedGlyph(symbol, 9, true);
       glyph.Foreground(foreground);
       visual->badge.Children().Append(glyph);
-    } else if (!icon.empty() && icon != L"📁" && icon != L"📂") {
+    } else {
       TextBlock emoji;
       emoji.Text(icon);
       emoji.FontSize(10);

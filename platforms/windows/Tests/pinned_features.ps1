@@ -676,7 +676,7 @@ function Invoke-PinnedFeatureWitness {
             } | Out-Null
         }
         if ($Kind -ceq 'Profile') {
-            $emoji = Feature-One 'Emoji (optional)' $featureEdit
+            $emoji = Feature-One 'Emoji' $featureEdit
             $feature.icon_field_available = [bool]$emoji
             Feature-Require (([bool]$emoji) -eq ($CreationCapability -ceq 'Icon')) 'The real icon capability does not match the requested library control.'
             if ($emoji) {

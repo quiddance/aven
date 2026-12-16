@@ -458,9 +458,9 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         $edit=SE-Open $workSpace.id;$se.capability_observed=$true
         SE-Type $edit.field 'Child Identity'
         Wait-For 'child-specific name autosaved without changing other selections' {(SE-Space $workSpace.id).name -ceq 'Child Identity'}|Out-Null
-        SE-Press 'Leaf' $featureButton
+        Feature-Click (SE-Control 'Leaf' $featureButton)
         Wait-For 'named child symbol autosaved' {(SE-Space $workSpace.id).symbol -ceq 'leaf.fill'}|Out-Null
-        $symbol=SE-TabTo 'Custom symbol' $featureEdit
+        $symbol=SE-TabTo 'Emoji' $featureEdit
         $leaf=[char]::ConvertFromUtf32(0x1F33F)
         $symbols=@(
             ([char]::ConvertFromUtf32(0x1F469)+[char]0x200D+[char]::ConvertFromUtf32(0x1F4BB)),

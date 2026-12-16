@@ -8314,6 +8314,8 @@ class WindowsWindow final : public Desktop,
       saved(sink, selected.get());
     NotifyOtherWindowOfWorkspaceChange();
     PublishProfileSettings();
+    // Sidebar editors use the local Spaces snapshot and its revision tickets.
+    PublishNativeSpaces();
     UpdatePinnedLibrary();
     return true;
   }

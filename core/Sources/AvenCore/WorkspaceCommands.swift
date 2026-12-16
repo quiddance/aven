@@ -181,7 +181,7 @@ extension Workspace {
     }
 
     package mutating func setTabIcon(_ id: UUID, icon: String?) -> Bool {
-        guard icon == nil || icon?.count == 1, let position = tabLocation(id) else { return false }
+        guard icon.map(SpaceSymbols.accepts) ?? true, let position = tabLocation(id) else { return false }
         spaces[position.space].tabs[position.tab].icon = icon
         return true
     }

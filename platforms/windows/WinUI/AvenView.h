@@ -1469,11 +1469,19 @@ class AvenView {
           if (!lifetime.expired())
             LayoutPage();
         });
-    spaces_.BindPinnedPageMenu(
-        [this](const MenuFlyout& menu, const Button& anchor,
-               const std::string& id, std::optional<size_t> pane) {
-          library_.AppendPinnedPageMenu(menu, anchor, id, pane);
-        });
+    if (library_.SpacesManagerBound()) {
+      spaces_.BindFolderIconEditor(
+          [this](const std::string& space, const std::string& id) {
+            library_.EditSidebarFolderIcon(space, id);
+          });
+    } else {
+      spaces_.BindFolderIconEditor({});
+    }
+    spaces_.BindTabEditMenu([this](const MenuFlyout& menu, const Button& anchor,
+                                   const std::string& id,
+                                   std::optional<size_t> pane) {
+      library_.AppendTabEditMenu(menu, anchor, id, pane);
+    });
   }
   bool SpacesManagerBound() const { return library_.SpacesManagerBound(); }
   bool CanInvokeSpacesManager(uint64_t request) const {
@@ -2482,6 +2490,7 @@ class AvenView {
         return lifetime.expired() ? 0 : first_icon_length(bound_context, text);
       };
     }
+    library_.SetFirstIconLength(icon_length);
     space_editor_.SetFirstIconLength(std::move(icon_length));
     pinned_create_can_use_ = std::move(can_use);
     const auto* label = query ? L"Create New" : L"New Tab";
@@ -3329,17 +3338,11 @@ class AvenView {
       form.Children().Append(picker);
     }
     const auto icon_bit = static_cast<uint32_t>(PinnedCreateKind::kProfileIcon);
-    TextBox emoji{nullptr};
+    std::shared_ptr<IconPicker> profile_icon;
     if (kind == PinnedCreateKind::kProfile && (options & icon_bit) &&
         pinned_create_first_icon_length_) {
-      emoji = TextBox();
-      Name(emoji, L"Emoji (optional)");
-      emoji.Header(box_value(L"Emoji (optional)"));
-      emoji.PlaceholderText(L"\u263a");
-      constexpr auto* emoji_help =
-          L"Press the Windows logo key and period to open the emoji panel.";
-      emoji.Description(box_value(emoji_help));
-      Automation::AutomationProperties::SetHelpText(emoji, emoji_help);
+      profile_icon = IconPicker::Create(L"", L"Use Default");
+      const auto emoji = profile_icon->emoji;
       const auto composing = std::make_shared<bool>(false);
       const auto limit = [this, lifetime](const TextBox& field) {
         if (lifetime.expired())
@@ -3364,10 +3367,7 @@ class AvenView {
         if (!*composing)
           limit(sender.template as<TextBox>());
       });
-      emoji.GotFocus([](const auto& sender, auto&&) {
-        sender.template as<TextBox>().SelectAll();
-      });
-      form.Children().Append(emoji);
+      form.Children().Append(profile_icon->view);
     }
     if (assigned_profile) {
       TextBlock notice;
@@ -3402,7 +3402,7 @@ class AvenView {
     LayoutPage();
     try {
       dialog.Closed([this, lifetime, kind, bit, icon_bit, space, input, picker,
-                     serial = pinned_create_serial_, emoji,
+                     serial = pinned_create_serial_, profile_icon,
                      assigned_profile = std::move(assigned_profile),
                      profiles = std::move(profiles)](
                         auto&&, const ContentDialogClosedEventArgs& args) {
@@ -3425,7 +3425,7 @@ class AvenView {
           return;
         }
         const auto name = input.Text();
-        const auto icon = emoji ? emoji.Text() : hstring{};
+        const auto icon = profile_icon ? profile_icon->Value() : hstring{};
         const auto name_view = std::wstring_view(name);
         const auto icon_view = std::wstring_view(icon);
         const bool has_icon = HasPinnedCreateText(icon_view);
@@ -3440,8 +3440,9 @@ class AvenView {
               !has_icon ||
               ((options & icon_bit) &&
                icon_view.find(L'\0') == std::wstring_view::npos &&
-               pinned_create_first_icon_length_(pinned_create_context_,
-                                                icon.c_str()) == icon.size());
+               (IconPreset(icon_view) ||
+                pinned_create_first_icon_length_(pinned_create_context_,
+                                                 icon.c_str()) == icon.size()));
           if ((options & bit) && valid_icon) {
             if (assigned_profile) {
               created = assigned_profile(name.c_str(),
