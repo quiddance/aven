@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_TRAFFIC_CONTROL_H_
 #define AVEN_WINDOWS_WINUI_TRAFFIC_CONTROL_H_
 
+#include "AvenPrompt.h"
 #include <algorithm>
 #include <functional>
 #include <map>
@@ -61,6 +62,7 @@ class TrafficControl {
       dialog_ = ContentDialog();
       dialog_.XamlRoot(xaml_root);
       dialog_.Title(box_value(L"Traffic Control"));
+      winui::AvenPrompt::Apply(dialog_, PromptKind::kNormal, true);
       dialog_.PrimaryButtonText(L"Save");
       dialog_.CloseButtonText(L"Cancel");
       dialog_.DefaultButton(ContentDialogButton::Primary);

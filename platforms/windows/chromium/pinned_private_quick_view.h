@@ -163,6 +163,9 @@ class PinnedPrivateQuickView final : private content::WebContentsDelegate,
     return true;
   }
 
+  bool OwnsScriptPage(content::WebContents* page) const {
+    return open() && page_.get() == page;
+  }
   ShortcutRouteKey ApplicationQuitSource() const {
     return {key_.window, key_.owner, context_, key_.generation, 6};
   }

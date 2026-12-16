@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_SIDEBAR_SPACES_H_
 #define AVEN_WINDOWS_WINUI_SIDEBAR_SPACES_H_
 
+#include "AvenPrompt.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -7716,6 +7717,7 @@ class SidebarSpaces {
     ContentDialog dialog;
     dialog.XamlRoot(scroll_.XamlRoot());
     dialog.Title(box_value(title));
+    winui::AvenPrompt::Apply(dialog, PromptKind::kNormal, true);
     TextBox input;
     Name(input, L"Name");
     input.Text(initial);

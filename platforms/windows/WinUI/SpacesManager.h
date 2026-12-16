@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_SPACES_MANAGER_H_
 #define AVEN_WINDOWS_WINUI_SPACES_MANAGER_H_
 
+#include "AvenPrompt.h"
 #include <map>
 #include <memory>
 #include <span>
@@ -1352,6 +1353,9 @@ class SpacesManager {
           make_item(L"Manage Spaces…", true, [this] { manage_spaces_(); }));
       menu.Items().Append(MenuFlyoutSeparator());
     }
+    append(L"Reset Pinned Tabs in This Space…",
+           SpacesManagerAction::kResetSpacePins);
+    menu.Items().Append(MenuFlyoutSeparator());
     append(L"Delete Space", SpacesManagerAction::kDeleteSpace);
     return menu;
   }
@@ -1566,6 +1570,7 @@ class SpacesManager {
     SetFormWidth(350);
     RefreshBrushes();
     dialog_.Title(box_value(title));
+    winui::AvenPrompt::Apply(dialog_, PromptKind::kNormal, true);
     StackPanel content;
     content.Spacing(12);
     content.Children().Append(body);

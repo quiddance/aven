@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_SHORTCUT_SETTINGS_H_
 #define AVEN_WINDOWS_WINUI_SHORTCUT_SETTINGS_H_
 
+#include "AvenPrompt.h"
 #include <functional>
 #include <map>
 #include <memory>
@@ -271,6 +272,7 @@ class ShortcutSettings {
     ContentDialog dialog;
     dialog.XamlRoot(root_.XamlRoot());
     dialog.Title(box_value(L"Reset all shortcuts?"));
+    winui::AvenPrompt::Apply(dialog, PromptKind::kDestructive);
     dialog.Content(
         box_value(L"Your custom keyboard bindings will be replaced with Aven’s "
                   L"defaults."));

@@ -151,6 +151,49 @@ final class DesktopSpaceTransactionTests: XCTestCase {
             }
         }
     #endif
+    func testResetPinsStagesOneSpaceAndCancelPreservesEveryPage() throws {
+        try withWorkspace { owner, original, _ in
+            let home = try XCTUnwrap(URL(string: "https://home.example.test/"))
+            var pin = AvenTab(url: try XCTUnwrap(URL(string: "https://away.example.test/")))
+            pin.pinned = true
+            pin.pinnedURL = home
+            pin.pinnedTitle = "Saved title"
+            var tile = AvenTab(url: pin.url)
+            tile.essential = true
+            tile.pinned = true
+            tile.pinnedURL = home
+            let space = original.spaces[0].id
+            func prepare() throws -> DesktopWorkspace.SpaceProfilePlan {
+                try owner.prepareSpaceChange(
+                    in: nil, operation: .resetSpacePins, space: space, name: "", method: nil)
+            }
+            XCTAssertThrowsError(try prepare())
+            try owner.mutate { workspace in
+                workspace.spaces[0].tabs += [pin, tile]
+                workspace.spaces[0].selectedTabID = pin.id
+                var other = AvenTab(url: pin.url)
+                other.pinned = true
+                other.pinnedURL = home
+                workspace.spaces[1].tabs.append(other)
+            }
+            let before = try XCTUnwrap(owner.rawSnapshot)
+            let canceled = try prepare()
+            XCTAssertEqual(Set(canceled.retiring), [pin.id, tile.id])
+            _ = try owner.finishSpaceChange(in: nil, token: canceled.token, authenticated: false, commit: false)
+            XCTAssertEqual(before, owner.rawSnapshot)
+            let approved = try prepare()
+            _ = try owner.finishSpaceChange(in: nil, token: approved.token, authenticated: false, commit: true)
+            let after = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(after.spaces[1], before.spaces[1])
+            XCTAssertEqual(after.spaces[0].tabs.first, before.spaces[0].tabs.first)
+            XCTAssertEqual(after.spaces[0].tabs.map(\.id), before.spaces[0].tabs.map(\.id))
+            XCTAssertEqual(after.spaces[0].tabs[1].title, "Saved title")
+            XCTAssertTrue(after.spaces[0].tabs[2].isEssential)
+            XCTAssertEqual(after.spaces[0].tabs.suffix(2).map(\.url), [home, home])
+            XCTAssertEqual(after.archivedTabs, before.archivedTabs)
+        }
+    }
+
     func testSidebarMoveFollowsOnlyTheChosenPaneInItsWindow() throws {
         try withWorkspace { owner, original, _ in
             let source = original.spaces[0]

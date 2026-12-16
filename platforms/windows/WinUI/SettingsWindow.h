@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_SETTINGS_WINDOW_H_
 #define AVEN_WINDOWS_WINUI_SETTINGS_WINDOW_H_
 
+#include "AvenPrompt.h"
 #include "../../desktop/chromium/prepared_close.h"
 
 #include <algorithm>
@@ -1776,6 +1777,7 @@ class SettingsWindow {
     ContentDialog dialog;
     dialog.XamlRoot(root_.XamlRoot());
     dialog.Title(box_value(L"Website Profiles"));
+    winui::AvenPrompt::Apply(dialog, PromptKind::kNormal, true);
     dialog.CloseButtonText(L"Done");
     StackPanel content;
     content.Spacing(12);
@@ -2283,6 +2285,7 @@ class SettingsWindow {
     dialog.XamlRoot(root_.XamlRoot());
     dialog.Title(
         box_value(hstring(L"Remove \u201c" + provider.name + L"\u201d?")));
+    winui::AvenPrompt::Apply(dialog, PromptKind::kDestructive);
     dialog.Content(
         box_value(L"Its saved search address will be removed from "
                   L"this profile's command bar."));

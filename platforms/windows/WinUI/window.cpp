@@ -68,6 +68,7 @@
 #include <winrt/Windows.UI.Xaml.Interop.h>
 
 #include "AppIcon.h"
+#include "AvenPrompt.h"
 #include "AvenView.h"
 #include "GlanceWindow.h"
 #include "GlanceQuickView.h"
@@ -2962,6 +2963,7 @@ class AvenWindow {
     dialog.XamlRoot(view_->Root().XamlRoot());
     dialog.Title(
         box_value(is_reload ? L"Reload this page?" : L"Leave this page?"));
+    winui::AvenPrompt::Apply(dialog, PromptKind::kDestructive);
     constexpr auto warning = L"Changes you made may not be saved.";
     if (page_origin && *page_origin) {
       StackPanel content;
@@ -6585,6 +6587,7 @@ bool ConfirmGlanceReload(GlanceDestinationSource source,
     dialog.XamlRoot(root);
     dialog.Title(winrt::box_value(
         winrt::hstring(L"Open in “" + std::wstring(destination) + L"”?")));
+    winui::AvenPrompt::Apply(dialog, PromptKind::kDestructive);
     dialog.Content(
         winrt::box_value(L"The page will reload with the destination profile’s "
                          L"cookies and logins."));
@@ -6719,6 +6722,7 @@ bool PerformBrowserShortcutRoute(ShortcutRouteKey key, const char* command) {
 }
 
 #include "ApplicationQuitUi.h"
+#include "AvenPromptUi.h"
 #include "DebuggingApproval.h"
 
 const ApplicationQuitUiApi application_quit_ui_api = {
@@ -8338,6 +8342,32 @@ const ReopenArchiveApi reopen_archive_api = {
 
 }  // namespace
 }  // namespace aven
+
+extern "C" __declspec(dllexport) bool AvenShowPrompt1(
+    aven::ShortcutRouteKey source,
+    aven::PromptKind kind,
+    const wchar_t* title,
+    const wchar_t* message,
+    size_t count,
+    const wchar_t* origin,
+    const wchar_t* initial,
+    size_t length,
+    const wchar_t* accept,
+    const wchar_t* cancel,
+    bool suppress,
+    void* token,
+    aven::PromptReply reply) {
+  return aven::ShowPrompt(source, kind, title, message, count, origin, initial,
+                          length, accept, cancel, suppress, token, reply);
+}
+extern "C" __declspec(dllexport) bool AvenPromptKey1(HWND foreground,
+                                                     unsigned key) {
+  return aven::HandlePromptKey(foreground, key);
+}
+extern "C" __declspec(dllexport) void AvenEndPrompt1(void* token,
+                                                     bool approved) {
+  aven::EndPrompt(token, approved);
+}
 
 extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi10() {
   return &aven::api;

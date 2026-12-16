@@ -504,6 +504,8 @@ bool RunBrowserShortcut(ShortcutRouteKey key, const std::string& command) {
            RunPinnedDuplicateTab(host_, row->first.c_str(), row->second.ticket,
                                  PinnedDuplicateTabAction::kDuplicate);
   }
+  if (*kind == "resetPins" && key.scope == 0)
+    return ConfirmSpaceAction(Sidebar().space_id, true);
   if (*kind == "clearTabs" && key.scope == 0 && pinned_sidebar_.clear_ticket) {
     RunPinnedSidebarAction(PinnedSidebarAction::kClear,
                            pinned_sidebar_.clear_ticket);

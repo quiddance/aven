@@ -3,7 +3,7 @@ import Foundation
 
 enum DesktopSpaceChangeOperation: Int32 {
     case profile, deleteSpace, protectSpace, createPrivateSpace, removeProtection, createSpace, transfer, groupTabs
-    case moveToSpace
+    case moveToSpace, resetSpacePins
 }
 
 extension DesktopWorkspace {
@@ -14,7 +14,7 @@ extension DesktopWorkspace {
     ) throws -> SpaceProfilePlan {
         guard !visiting, spaceAuthentication == nil, nextSpaceProfileToken < UInt64.max,
             let original = rawCommandSnapshot(in: window), operation != .profile,
-            [.deleteSpace, .createSpace, .transfer, .groupTabs, .moveToSpace].contains(operation)
+            [.deleteSpace, .createSpace, .transfer, .groupTabs, .moveToSpace, .resetSpacePins].contains(operation)
                 || (supportsProtection && protectionReady)
         else { throw WorkspaceStatus.invalid }
         let sourceWindow = window ?? primaryWindowID
@@ -119,6 +119,22 @@ extension DesktopWorkspace {
             let source = original.spaces[index]
             space = requested
             switch operation {
+            case .resetSpacePins:
+                guard method == nil, moving == nil, target == nil, placement == nil, before == nil,
+                    protectedAccess.isAccessible(source)
+                else { throw WorkspaceStatus.invalid }
+                let pins = source.tabs.filter(\.pinned)
+                guard !pins.isEmpty else { throw WorkspaceStatus.unsupported }
+                for pin in pins {
+                    guard canManageTab(pin.id, in: space, workspace: original),
+                        pin.pendingWebNavigation != true,
+                        updated.finishClosing(pin, selectNext: false) != nil
+                    else { throw WorkspaceStatus.busy }
+                }
+                retiring = pins.map(\.id)
+                profile = source.profileID
+                protection = nil
+                purpose = nil
             case .deleteSpace:
                 guard original.canDeleteSpace, source.protection == nil, protectedAccess.isAccessible(source) else {
                     throw WorkspaceStatus.unsupported

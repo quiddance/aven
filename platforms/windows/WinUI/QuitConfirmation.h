@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_QUIT_CONFIRMATION_H_
 #define AVEN_WINDOWS_WINUI_QUIT_CONFIRMATION_H_
 
+#include "AvenPrompt.h"
 #include "SidebarStyle.h"
 #include "../chromium/application_quit_bridge.h"
 
@@ -15,6 +16,7 @@ struct QuitConfirmation {
                    bool can_close_tab = false) {
     dialog.XamlRoot(root);
     dialog.Title(box_value(L"Quit Aven?"));
+    winui::AvenPrompt::Apply(dialog);
     StackPanel content;
     content.Spacing(12);
     TextBlock message;
@@ -33,7 +35,8 @@ struct QuitConfirmation {
     if (can_close_tab)
       dialog.SecondaryButtonText(L"Close Current Tab");
     dialog.CloseButtonText(L"Cancel");
-    dialog.DefaultButton(ContentDialogButton::Close);
+    dialog.DefaultButton(ContentDialogButton::Primary);
+    AvenPrompt::FocusOverlay(dialog);
   }
 
   static QuitAction Resolve(ContentDialogResult result, bool can_close_tab) {

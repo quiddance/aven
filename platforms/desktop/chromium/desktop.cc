@@ -11628,6 +11628,14 @@ void Desktop::PresentPreparedRegularTab() {}
 
 void Desktop::FocusRegularTabWhenActive(content::WebContents* page) {}
 
+void Desktop::ShowOwnedWarning(std::u16string message) {
+#if BUILDFLAG(IS_WIN)
+  ShowRegularWindowWarning(u"Aven", std::move(message));
+#else
+  chrome::ShowWarningMessageBoxAsync(nullptr, u"Aven", message);
+#endif
+}
+
 void Desktop::ShowRegularWindowWarning(std::u16string title,
                                        std::u16string message) {}
 
@@ -17398,8 +17406,7 @@ void Desktop::SelectSpace(std::string id, bool focus_page) {
   auto pending =
       PendingProfiles(swift_workspace_->Space(id, regular_window_.get()));
   if (!pending) {
-    chrome::ShowWarningMessageBoxAsync(
-        nullptr, u"Aven", u"This Space has an invalid browser profile.");
+    ShowOwnedWarning(u"This Space has an invalid browser profile.");
     return;
   }
   switching_space_ = true;
@@ -17440,8 +17447,7 @@ void Desktop::FinishSpaceSwitch(const std::string& id,
     }
   }
   if (!error.empty()) {
-    chrome::ShowWarningMessageBoxAsync(nullptr, u"Aven",
-                                       base::UTF8ToUTF16(error));
+    ShowOwnedWarning(base::UTF8ToUTF16(error));
     return;
   }
   if (!swift_workspace_->Select(AVEN_WORKSPACE_SELECT_SPACE, id,
@@ -17506,8 +17512,7 @@ void Desktop::RestoreTabs(bool focus_page) {
                 return;
               const auto pending = owner->PendingProfiles(current);
               if (!error.empty() || !pending || !pending->empty()) {
-                chrome::ShowWarningMessageBoxAsync(
-                    nullptr, u"Aven",
+                owner->ShowOwnedWarning(
                     u"The Space was saved, but its browser profile could not "
                     u"open. Select the Space to try again.");
                 return;
@@ -17917,8 +17922,7 @@ void Desktop::FinishProfileReplacement(int64_t navigation_id, bool approved) {
   const auto* old = TabState::Get(page);
   auto id = swift_workspace_->CommitReplacement(*route, old->id, old->space_id);
   if (id.empty()) {
-    chrome::ShowWarningMessageBoxAsync(
-        nullptr, u"Aven", u"Could not save the website profile change.");
+    ShowOwnedWarning(u"Could not save the website profile change.");
     return;
   }
   if (find_ && find_->web_contents() == page)

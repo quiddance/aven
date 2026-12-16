@@ -25,6 +25,8 @@ using aven::PreparedCloseKey;
 struct Component {
   PreparedCloseKey key;
   bool refuse = false;
+  bool spaces_form = false;
+  bool SpacesFormPresented() { return spaces_form; }
   bool takeover() { return false; }
   bool presented() { return false; }
   bool covers_page() { return false; }
@@ -55,6 +57,13 @@ ACTUAL_METHOD
 };
 int main() {
   const PreparedCloseKey ticket{1, 7};
+  View covered;
+  covered.library_.spaces_form = true;
+  covered.LayoutPage();
+  assert(!covered.native_visible);
+  covered.library_.spaces_form = false;
+  covered.LayoutPage();
+  assert(covered.native_visible);
   for (int refusing = 0; refusing != 3; ++refusing) {
     View view;
     Component* parts[] = {&view.space_editor_, &view.library_, &view.command_bar_};

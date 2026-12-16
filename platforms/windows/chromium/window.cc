@@ -152,6 +152,9 @@
 #include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "aven_desktop/aven_prompt_bridge.h"
+#include "components/javascript_dialogs/app_modal_dialog_controller.h"
+#include "components/javascript_dialogs/app_modal_dialog_view.h"
 #include "components/javascript_dialogs/app_modal_dialog_manager.h"
 #include "components/javascript_dialogs/app_modal_dialog_queue.h"
 #include "components/zoom/page_zoom.h"
@@ -796,6 +799,87 @@ bool SmartPageDelegate::IsWebContentsCreationOverridden(
   return true;
 }
 
+// AppModalDialogManager keeps Chromium's dialog queue, origin formatting,
+// suppression and document invalidation. Only the platform view is replaced.
+class AvenScriptDialog final : public javascript_dialogs::AppModalDialogView {
+ public:
+  using Controller = javascript_dialogs::AppModalDialogController;
+  AvenScriptDialog(std::unique_ptr<Controller> controller,
+                   ShortcutRouteKey key,
+                   ShowAvenPrompt show,
+                   EndAvenPrompt end)
+      : controller_(std::move(controller)), key_(key), show_(show), end_(end) {}
+
+  void ShowAppModalDialog() override {
+    auto* page = controller_->web_contents();
+    if (!page || !key_.window || !show_ || !end_ || !controller_->IsValid()) {
+      Complete(this, false, L"", 0, false);
+      return;
+    }
+    const auto type = controller_->javascript_dialog_type();
+    const bool leaving = controller_->is_before_unload_dialog();
+    const bool reload = controller_->is_reload();
+    const bool prompt = type == content::JAVASCRIPT_DIALOG_TYPE_PROMPT;
+    const bool alert = type == content::JAVASCRIPT_DIALOG_TYPE_ALERT;
+    auto origin = base::UTF16ToWide(controller_->title());
+    if (leaving) {
+      const auto& site = page->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+      origin = site.opaque() ? L"" : base::UTF8ToWide(site.Serialize());
+    }
+    const auto message = base::UTF16ToWide(controller_->message_text());
+    const auto initial = base::UTF16ToWide(controller_->default_prompt_text());
+    const auto* title =
+        leaving  ? (reload ? L"Reload this page?" : L"Leave this page?")
+        : prompt ? L"Enter a response"
+        : alert  ? L"Message from this page"
+                 : L"Confirm";
+    const auto* accept = leaving ? (reload ? L"Reload" : L"Leave Page") : L"OK";
+    showing_ = true;
+    if (!show_(key_, leaving ? PromptKind::kDestructive : PromptKind::kNormal,
+               title, message.data(), message.size(), origin.c_str(),
+               prompt ? initial.data() : nullptr, initial.size(), accept,
+               leaving ? L"Stay on Page"
+               : alert ? nullptr
+                       : L"Cancel",
+               controller_->display_suppress_checkbox(), this, Complete)) {
+      Complete(this, false, L"", 0, false);
+    }
+  }
+  void ActivateAppModalDialog() override {
+    if (showing_ && IsWindow(key_.window))
+      SetForegroundWindow(key_.window);
+  }
+  void CloseAppModalDialog() override { CancelAppModalDialog(); }
+  void CancelAppModalDialog() override { End(false); }
+  void AcceptAppModalDialog() override { End(true); }
+  bool IsShowing() const override { return showing_; }
+
+ private:
+  void End(bool accept) {
+    if (showing_)
+      end_(this, accept);
+  }
+  static void Complete(void* context,
+                       bool accept,
+                       const wchar_t* response,
+                       size_t length,
+                       bool suppress) {
+    std::unique_ptr<AvenScriptDialog> self(
+        static_cast<AvenScriptDialog*>(context));
+    self->showing_ = false;
+    if (accept && self->controller_->IsValid())
+      self->controller_->OnAccept(
+          base::WideToUTF16(std::wstring_view(response, length)), suppress);
+    else
+      self->controller_->OnCancel(suppress);
+  }
+  std::unique_ptr<Controller> controller_;
+  ShortcutRouteKey key_;
+  ShowAvenPrompt show_;
+  EndAvenPrompt end_;
+  bool showing_ = false;
+};
+
 class WindowsWindow final : public Desktop,
                             private ui::EventHandler,
                             private content::WebContentsObserver,
@@ -1032,6 +1116,7 @@ class WindowsWindow final : public Desktop,
     static void ShutdownAll();
     static void UpdateAccessAll();
     static void SealProfiles(const std::set<std::string>& profiles);
+    static ShortcutRouteKey ScriptPromptOwner(content::WebContents*);
     static aura::Window* DialogParent(content::WebContents*);
     ~PinnedGlanceController() override;
 
@@ -1859,12 +1944,68 @@ class WindowsWindow final : public Desktop,
                                                weak_factory_.GetWeakPtr()));
   }
 
+  void InstallAvenPrompts() {
+    auto* manager = javascript_dialogs::AppModalDialogManager::GetInstance();
+    previous_dialog_factory_ = *manager->view_factory();
+    manager->SetNativeDialogFactory(base::BindRepeating(
+        [](base::RepeatingCallback<std::vector<base::WeakPtr<Desktop>>()>
+               dispatch,
+           ShowAvenPrompt show, EndAvenPrompt end,
+           std::unique_ptr<javascript_dialogs::AppModalDialogController>
+               controller) -> javascript_dialogs::AppModalDialogView* {
+          auto* page = controller->web_contents();
+          ShortcutRouteKey key{};
+          if (page && !page->IsBeingDestroyed() && !page->IsCrashed()) {
+            key = PinnedGlanceController::ScriptPromptOwner(page);
+            for (const auto& current : dispatch.Run()) {
+              if (!current || key.window)
+                continue;
+              auto* owner = static_cast<WindowsWindow*>(current.get());
+              if (owner->pinned_quick_view_surface_ &&
+                  owner->pinned_quick_view_surface_->preview.get() == page) {
+                const auto preview = owner->pinned_quick_view_surface_->key;
+                key = {preview.window, preview.owner,
+                       owner->PinnedQuickViewContext(), preview.generation, 7};
+              } else if (owner->private_hover_quick_view_ &&
+                         owner->private_hover_quick_view_->OwnsScriptPage(
+                             page)) {
+                key = owner->private_hover_quick_view_->ApplicationQuitSource();
+              } else if (owner->private_page_ &&
+                         owner->private_page_->BrowserShortcutPage().get() ==
+                             page) {
+                key = owner->PrivateApplicationQuitSource();
+              } else if ((controller->is_before_unload_dialog() &&
+                          owner->FindPendingBeforeUnloadWindow(page) ==
+                              owner) ||
+                         (page->GetDelegate() == owner &&
+                          owner->IsWorkspacePageAccessible(page) &&
+                          (page == owner->active() ||
+                           page->GetVisibility() ==
+                               content::Visibility::VISIBLE))) {
+                key = owner->RegularApplicationQuitSource();
+              }
+            }
+          }
+          return new AvenScriptDialog(std::move(controller), key, show, end);
+        },
+        RegularWindowDispatcher(), show_prompt_, end_prompt_));
+  }
+
+  javascript_dialogs::AppModalDialogManager::AppModalViewFactory
+      previous_dialog_factory_;
+  ShowAvenPrompt show_prompt_ = nullptr;
+  EndAvenPrompt end_prompt_ = nullptr;
+  AvenPromptKey prompt_key_ = nullptr;
+
   void ShutdownPinnedGlances() override {
     links_hotkey_.reset();
     links_keep_alive_.reset();
     if (base::CurrentUIThread::IsSet())
       base::CurrentUIThread::Get()->SetNativeMessagePretranslator({});
     pinned_pretranslator_installed_ = false;
+    if (previous_dialog_factory_)
+      javascript_dialogs::AppModalDialogManager::GetInstance()
+          ->SetNativeDialogFactory(std::move(previous_dialog_factory_));
     SetChromeBeforeUnloadParentResolver({});
     PinnedGlanceController::ShutdownAll();
   }
@@ -2150,9 +2291,25 @@ class WindowsWindow final : public Desktop,
            });
   }
 
-  void ShowRegularWindowWarning(std::u16string,
+  void ShowRegularWindowWarning(std::u16string title,
                                 std::u16string message) override {
     const auto text = base::UTF16ToWide(message);
+    if (show_prompt_ && host_ && IsWindowVisible(host_) &&
+        GetForegroundWindow() == host_ && !text.empty()) {
+      const auto caption =
+          title.empty() ? std::wstring(L"Aven") : base::UTF16ToWide(title);
+      auto token = std::make_unique<int>(0);
+      if (show_prompt_(
+              RegularApplicationQuitSource(), PromptKind::kNormal,
+              caption.c_str(), text.data(), text.size(), nullptr, nullptr, 0,
+              L"OK", nullptr, false, token.get(),
+              +[](void* key, bool, const wchar_t*, size_t, bool) {
+                delete static_cast<int*>(key);
+              })) {
+        token.release();
+        return;
+      }
+    }
     if (RegisteredRegularSecondary())
       regular_child_api_->status(regular_child_handle_, text.c_str());
     else if (IsPrimaryOwner(host_) && api_ && api_->workspace_status)
@@ -2261,6 +2418,14 @@ class WindowsWindow final : public Desktop,
         return false;
       }
     }
+    show_prompt_ = reinterpret_cast<ShowAvenPrompt>(
+        base::GetFunctionPointerFromNativeLibrary(library, "AvenShowPrompt1"));
+    end_prompt_ = reinterpret_cast<EndAvenPrompt>(
+        base::GetFunctionPointerFromNativeLibrary(library, "AvenEndPrompt1"));
+    prompt_key_ = reinterpret_cast<AvenPromptKey>(
+        base::GetFunctionPointerFromNativeLibrary(library, "AvenPromptKey1"));
+    if (!show_prompt_ || !end_prompt_ || !prompt_key_)
+      return false;
     auto get_api = reinterpret_cast<GetUiApi>(
         base::GetFunctionPointerFromNativeLibrary(library, kGetUiApiSymbol));
     if (!get_api)
@@ -3137,6 +3302,7 @@ class WindowsWindow final : public Desktop,
     EnsureSiteStyles();
     EnsureProfileSettingsEffects();
     EnsureLinksEffects();
+    InstallAvenPrompts();
     SetChromeBeforeUnloadParentResolver(base::BindRepeating(
         [](base::RepeatingCallback<std::vector<base::WeakPtr<Desktop>>()>
                dispatch,
@@ -3526,7 +3692,8 @@ class WindowsWindow final : public Desktop,
     pinned_pretranslator_installed_ =
         base::CurrentUIThread::Get()->SetNativeMessagePretranslator(
             base::BindRepeating(
-                [](base::RepeatingCallback<
+                [](AvenPromptKey prompt_key,
+                   base::RepeatingCallback<
                        std::vector<base::WeakPtr<Desktop>>()> dispatch,
                    const MSG& message) {
                   // An island or page may still hold keyboard focus behind
@@ -3536,6 +3703,15 @@ class WindowsWindow final : public Desktop,
                        message.wParam == VK_ESCAPE) &&
                       DebuggingSession::Get().DenyForWindow(
                           GetForegroundWindow()))
+                    return true;
+                  if (message.message == WM_KEYDOWN &&
+                      (message.wParam == VK_ESCAPE ||
+                       message.wParam == VK_RETURN) &&
+                      !(GetKeyState(VK_CONTROL) & 0x8000) &&
+                      !(GetKeyState(VK_MENU) & 0x8000) &&
+                      !(GetKeyState(VK_SHIFT) & 0x8000) && prompt_key &&
+                      prompt_key(GetForegroundWindow(),
+                                 static_cast<unsigned>(message.wParam)))
                     return true;
                   if (PreTranslateShortcutRecording(message))
                     return true;
@@ -3553,7 +3729,7 @@ class WindowsWindow final : public Desktop,
                   }
                   return false;
                 },
-                RegularWindowDispatcher()));
+                prompt_key_, RegularWindowDispatcher()));
   }
 
   bool PreTranslate(const MSG& message) {
@@ -26291,6 +26467,17 @@ void WindowsWindow::PinnedGlanceController::OnWidgetDestroying(
     return;
   web_ = nullptr;
   Report(u"This page's window could not be shown. Reload to try again.");
+}
+
+ShortcutRouteKey WindowsWindow::PinnedGlanceController::ScriptPromptOwner(
+    content::WebContents* page) {
+  for (const auto& [context, self] : Registry()) {
+    if (self->Current() && self->AccessAllowed() && !self->access_parked_ &&
+        self->page_.get() == page && self->widget_ &&
+        !self->widget_->IsClosed())
+      return self->QuitRoute();
+  }
+  return {};
 }
 
 aura::Window* WindowsWindow::PinnedGlanceController::DialogParent(

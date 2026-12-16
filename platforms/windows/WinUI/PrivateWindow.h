@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_PRIVATE_WINDOW_H_
 #define AVEN_WINDOWS_WINUI_PRIVATE_WINDOW_H_
 
+#include "AvenPrompt.h"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -1169,6 +1170,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     dialog.RequestedTheme(root_.RequestedTheme());
     dialog.Title(box_value(reload ? L"Reload this private page?"
                                   : L"Leave this private page?"));
+    winui::AvenPrompt::Apply(dialog, PromptKind::kDestructive);
     dialog.Content(box_value(L"Changes you made may not be saved."));
     dialog.PrimaryButtonText(reload ? L"Reload" : L"Leave Page");
     dialog.CloseButtonText(L"Stay on Page");

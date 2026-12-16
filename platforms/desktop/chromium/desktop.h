@@ -1476,6 +1476,7 @@ class Desktop : public content::WebContentsDelegate {
 #endif
   virtual void FocusRegularTabWhenActive(content::WebContents* page);
   void BeforeUnloadFired(content::WebContents*, bool, bool*) override;
+  void ShowOwnedWarning(std::u16string message);
   virtual void ShowRegularWindowWarning(std::u16string title,
                                         std::u16string message);
   virtual void ShowRegularTabCloseError(std::u16string message);

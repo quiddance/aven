@@ -471,6 +471,9 @@ void PublishNativeSpaces() {
             SpacesManagerCapability(SpacesManagerAction::kRemoveProtection);
     }
     if (!locked) {
+      if (HasResettablePins(source))
+        column_capabilities |=
+            SpacesManagerCapability(SpacesManagerAction::kResetSpacePins);
       if (source.flags & 32)
         column_capabilities |=
             SpacesManagerCapability(SpacesManagerAction::kDeleteSpace);
@@ -1016,7 +1019,7 @@ bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
   if (!NativeSpacesOwner() || !native_spaces_.snapshot ||
       native_spaces_.publishing ||
       static_cast<uint32_t>(request.action) >
-          static_cast<uint32_t>(SpacesManagerAction::kReadAuthentication) ||
+          static_cast<uint32_t>(SpacesManagerAction::kResetSpacePins) ||
       static_cast<uint32_t>(request.method) > 2 || request.credential < 1 ||
       request.credential > 2 || request.protection_mode < 1 ||
       request.protection_mode > 3 ||
@@ -1072,6 +1075,99 @@ bool SaveNativeSpacesStyle(uint64_t ticket, const SpaceStyleDisplay& edit) {
   native_spaces_.editor_commit = true;
   Update();
   return true;
+}
+
+static bool HasResettablePins(const SpacesManagerSnapshot::Column& column) {
+  return std::ranges::any_of(column.rows, [](const auto& row) {
+    return row.kind == AVEN_WORKSPACE_PIN ||
+           row.kind == AVEN_WORKSPACE_ESSENTIAL ||
+           ((row.kind == AVEN_WORKSPACE_FOLDER_TAB ||
+             row.kind == AVEN_WORKSPACE_TAB) &&
+            (row.flags & AVEN_WORKSPACE_PINNED));
+  });
+}
+
+bool ConfirmSpaceAction(const std::string& space, bool reset) {
+  const auto snapshot = ReadSpacesManager();
+  if (!snapshot || native_spaces_.busy || !show_prompt_)
+    return false;
+  const auto column = std::ranges::find(snapshot->columns, space,
+                                        &SpacesManagerSnapshot::Column::id);
+  if (column == snapshot->columns.end() || (column->flags & 16) ||
+      !(reset ? HasResettablePins(*column) : (column->flags & 32) != 0))
+    return false;
+
+  struct Decision {
+    base::WeakPtr<WindowsWindow> owner;
+    std::string space;
+    bool reset;
+    uint64_t revision, rows;
+  };
+  // Let the menu release capture before presenting the modal. Recheck the
+  // exact Space and its rows before starting any page's unload sequence.
+  return base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](Decision decision, std::wstring name) {
+            auto owner = decision.owner;
+            if (!owner || owner->native_spaces_.busy ||
+                GetForegroundWindow() != owner->host_)
+              return;
+            const bool resetting = decision.reset;
+            const std::wstring message =
+                resetting
+                    ? L"Return all pinned tabs and Essentials in “" + name +
+                          L"” to their saved pages. Other tabs will stay open."
+                    : L"Delete “" + name +
+                          L"” and its tabs and folders? This cannot be undone.";
+            auto pending = std::make_unique<Decision>(std::move(decision));
+            if (owner->show_prompt_(
+                    owner->RegularApplicationQuitSource(),
+                    PromptKind::kDestructive,
+                    resetting ? L"Reset pinned tabs?" : L"Delete Space?",
+                    message.data(), message.size(), nullptr, nullptr, 0,
+                    resetting ? L"Reset Pinned Tabs" : L"Delete Space",
+                    L"Cancel", false, pending.get(),
+                    +[](void* token, bool approved, const wchar_t*, size_t,
+                        bool) {
+                      std::unique_ptr<Decision> answer(
+                          static_cast<Decision*>(token));
+                      auto window = answer->owner;
+                      if (!approved || !window || window->native_spaces_.busy)
+                        return;
+                      const auto current = window->ReadSpacesManager();
+                      if (!current || current->revision != answer->revision ||
+                          current->rows_revision != answer->rows)
+                        return;
+                      auto plan = window->PrepareSpaceChange(
+                          answer->reset ? AVEN_SPACE_CHANGE_RESET_PINS
+                                        : AVEN_SPACE_CHANGE_DELETE,
+                          answer->space, u"", 0);
+                      if (!plan.first) {
+                        window->native_spaces_.error =
+                            base::UTF16ToWide(plan.second);
+                        window->PublishNativeSpaces();
+                        return;
+                      }
+                      window->CommitSpaceChange(
+                          std::move(*plan.first), false,
+                          base::BindOnce(
+                              [](base::WeakPtr<WindowsWindow> target, bool ok,
+                                 std::u16string error) {
+                                if (!target)
+                                  return;
+                                if (!ok)
+                                  target->native_spaces_.error =
+                                      base::UTF16ToWide(error);
+                                target->Update();
+                              },
+                              window));
+                    }))
+              pending.release();
+          },
+          Decision{weak_factory_.GetWeakPtr(), space, reset, snapshot->revision,
+                   snapshot->rows_revision},
+          base::UTF16ToWide(column->name)));
 }
 
 bool RunNativeSpaces(const SpacesManagerRequest& request) {
@@ -1135,6 +1231,11 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
   }
   if (!ticket_matches)
     return false;
+  if (request.action == SpacesManagerAction::kResetSpacePins ||
+      request.action == SpacesManagerAction::kDeleteSpace)
+    return row.empty() &&
+           ConfirmSpaceAction(
+               space, request.action == SpacesManagerAction::kResetSpacePins);
   if (request.action == SpacesManagerAction::kReadAuthentication) {
     if (!(column->flags & 8))
       return false;

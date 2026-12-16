@@ -5,7 +5,7 @@ import Foundation
 func desktopWindowsShortcutImplemented(_ command: BrowserCommand) -> Bool {
     guard command.isCatalogShortcut, !command.isMobileOnly else { return false }
     return ![
-        BrowserCommand.newDocument, .hideOthers, .reader, .openFile, .sharePage, .resetSpacePins, .clearArchive,
+        BrowserCommand.newDocument, .hideOthers, .reader, .openFile, .sharePage, .clearArchive,
         .copyMarkdown, .copyQuote, .pasteAsTab, .muteTab, .replacePin, .developerMode, .hideApp,
     ].contains(command)
 }

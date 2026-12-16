@@ -366,6 +366,7 @@ enum AvenCoreSpaceChangeOperation {
   AVEN_SPACE_CHANGE_TRANSFER,
   AVEN_SPACE_CHANGE_GROUP_TABS,
   AVEN_SPACE_CHANGE_MOVE_TO_SPACE,
+  AVEN_SPACE_CHANGE_RESET_PINS,
 };
 typedef void (*AvenCoreSpaceChangeVisitor)(void*,
                                            uint64_t token,

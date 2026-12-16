@@ -14,6 +14,7 @@ bool ShowDebuggingApproval(ShortcutRouteKey source, DebuggingRequest request) {
     ContentDialog dialog;
     dialog.XamlRoot(root);
     dialog.Title(box_value(L"Allow a debugging connection to Aven?"));
+    winui::AvenPrompt::Apply(dialog, PromptKind::kPermission);
     dialog.Content(winui::SettingsText(
         L"A local tool wants to read and control your tabs, including "
         L"signed-in pages. "

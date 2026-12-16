@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_FOLDER_PREVIEW_H_
 #define AVEN_WINDOWS_WINUI_FOLDER_PREVIEW_H_
 
+#include "AvenPrompt.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1150,6 +1151,7 @@ class FolderPreview {
     dialog.XamlRoot(root_);
     dialog.RequestedTheme(theme_);
     dialog.Title(box_value(L"Change Icon"));
+    winui::AvenPrompt::Apply(dialog, PromptKind::kNormal, true);
     dialog.PrimaryButtonText(L"Save");
     dialog.CloseButtonText(L"Cancel");
     dialog.DefaultButton(ContentDialogButton::Primary);

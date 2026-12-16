@@ -1,6 +1,7 @@
 #ifndef AVEN_WINDOWS_WINUI_AVEN_VIEW_H_
 #define AVEN_WINDOWS_WINUI_AVEN_VIEW_H_
 
+#include "AvenPrompt.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -3319,6 +3320,7 @@ class AvenView {
     dialog.Title(box_value(kind == PinnedCreateKind::kFolder ? L"New Folder"
                            : new_space                       ? L"New Space"
                                                              : L"New Profile"));
+    winui::AvenPrompt::Apply(dialog, PromptKind::kNormal, true);
     TextBox input;
     Name(input, L"Name");
     input.Header(box_value(L"Name"));
