@@ -8,6 +8,20 @@ struct PinnedSplitClose {
 };
 std::shared_ptr<PinnedSplitClose> pinned_split_close_;
 
+// A group reserves all its pages, but only one hidden document at a time
+// is waiting for a beforeunload decision. Never present for a sibling.
+bool IsPendingSplitClosePrompt(content::WebContents* page) const {
+  const auto& request = pinned_split_close_;
+  if (!page || !request || !request->waiting || request->cancelled ||
+      request->next >= request->source.close_group.size() ||
+      request->source.widget.get() != renderer_.get())
+    return false;
+  const auto& target = request->source.close_group[request->next];
+  auto* frame = target.document.AsRenderFrameHostIfValid();
+  return target.page.get() == page && page->GetDelegate() == this && frame &&
+         page->GetPrimaryMainFrame() == frame;
+}
+
 bool CanTraversePinnedSplitClose(const PinnedSplitClose* request) const {
   if (!request || pinned_split_close_.get() != request || request->cancelled)
     return false;

@@ -536,6 +536,12 @@ struct WindowsWindow{
   if(ticket!=row || (own?!CanTraversePinnedSplitClose(own):!CanTraversePageFocus()))return std::nullopt;PinnedSplitRequest result;result.space=space;result.selected=selected;result.widget=renderer_;
   for(auto*page:members){if(!page->loaded||page->owner!=this)return std::nullopt;result.close_group.push_back({page,{page->document},"profile","https://owned.test/"});}return result;
  }
+ // This fixture has regular split members only, without associated previews.
+ struct Preview {
+   struct { base::WeakPtr<content::WebContents> page; } source_;
+   void CloseSource(bool,const content::WeakDocumentPtr*){assert(false);}
+ };
+ std::vector<Preview*> QuickViews(){return {};}
  void RequestTabClose(content::WebContents*,bool,const content::WeakDocumentPtr*);
  bool CloseSidebarPageAfterConsent(base::WeakPtr<content::WebContents>,content::WeakDocumentPtr);
 
@@ -548,6 +554,19 @@ int main(){
  auto drain=[](){base::SingleThreadTaskRunner::GetCurrentDefault()->Drain();};
  auto bind=[](WindowsWindow&window,std::vector<content::WebContents*>&pages){window.members=pages;for(auto*page:pages)page->owner=&window;return *window.ReadPinnedSplitRequest(1,"pane",17,PinnedSplitAction::kCloseGroup,"");};
  auto answer=[](WindowsWindow&window,content::WebContents&page,bool approved){bool fire=true;assert(window.PinnedSplitBeforeUnload(&page,approved,&fire)&&!fire);};
+ {
+ WindowsWindow window;content::WebContents a,b;std::vector<content::WebContents*>pages{&a,&b};
+ assert(!window.IsPendingSplitClosePrompt(&a));
+ assert(window.BeginPinnedSplitClose(bind(window,pages)));
+ assert(window.IsPendingSplitClosePrompt(&a)&&!window.IsPendingSplitClosePrompt(&b));
+ a.document=&a.replacement;assert(!window.IsPendingSplitClosePrompt(&a));a.document=&a.frame;
+ a.owner=nullptr;assert(!window.IsPendingSplitClosePrompt(&a));a.owner=&window;
+ answer(window,a,true);
+ assert(!window.IsPendingSplitClosePrompt(&a)&&!window.IsPendingSplitClosePrompt(&b));
+ drain();assert(!window.IsPendingSplitClosePrompt(&a)&&window.IsPendingSplitClosePrompt(&b));
+ answer(window,b,false);drain();
+ assert(!window.IsPendingSplitClosePrompt(&b)&&!window.commits&&window.tab_closes_.empty());
+ }
  {
  WindowsWindow window;content::WebContents a,b,c;std::vector<content::WebContents*>pages{&a,&b,&c};auto source=bind(window,pages);assert(window.BeginPinnedSplitClose(source));assert(a.dispatch==1&&window.commits==0&&a.input==1&&b.input==1);answer(window,a,true);drain();assert(b.dispatch==1&&window.commits==0&&a.closed==0);answer(window,b,true);drain();answer(window,c,true);assert(window.commits==0);drain();assert(window.commits==3&&a.closed==1&&b.closed==1&&c.closed==1&&a.dispatch==1&&b.dispatch==1&&c.dispatch==1&&a.input==0&&b.input==0&&c.input==0);
  }
@@ -574,7 +593,7 @@ int main(){
  WindowsWindow window;content::WebContents a,b;std::vector<content::WebContents*>pages{&a,&b};auto source=bind(window,pages);assert(window.BeginPinnedSplitClose(source));
  assert(!window.CanTraversePageFocus()&&window.tab_closes_.size()==2&&!window.BeginPinnedSplitClose(source));
  window.RequestTabClose(&a,false,nullptr);assert(a.dispatch==1&&a.closed==0&&window.commits==0);
- auto old=window.pinned_split_close_;window.CancelPinnedSplitClose();old.reset();assert(window.pinned_split_close_&&window.tab_closes_.size()==2&&a.input==0&&b.input==0);
+ auto old=window.pinned_split_close_;window.CancelPinnedSplitClose();assert(!window.IsPendingSplitClosePrompt(&a));old.reset();assert(window.pinned_split_close_&&window.tab_closes_.size()==2&&a.input==0&&b.input==0);
  window.RequestTabClose(&a,false,nullptr);assert(a.dispatch==1&&window.commits==0);answer(window,a,true);drain();
  assert(!window.pinned_split_close_&&window.tab_closes_.empty()&&window.CanTraversePageFocus()&&window.data=="original");
  a.before=false;window.RequestTabClose(&a,false,nullptr);assert(a.closed==1&&window.commits==1&&a.dispatch==1);

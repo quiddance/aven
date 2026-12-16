@@ -1975,8 +1975,9 @@ class WindowsWindow final : public Desktop,
                              page) {
                 key = owner->PrivateApplicationQuitSource();
               } else if ((controller->is_before_unload_dialog() &&
-                          owner->FindPendingBeforeUnloadWindow(page) ==
-                              owner) ||
+                          (owner->IsPendingSplitClosePrompt(page) ||
+                           owner->FindPendingBeforeUnloadWindow(page) ==
+                               owner)) ||
                          (page->GetDelegate() == owner &&
                           owner->IsWorkspacePageAccessible(page) &&
                           (page == owner->active() ||
@@ -3317,9 +3318,10 @@ class WindowsWindow final : public Desktop,
           auto* reporter = static_cast<WindowsWindow*>(windows.front().get());
           auto* owner = reporter->FindPendingBeforeUnloadWindow(page);
           for (const auto& current : windows) {
-            if (current && current.get() == owner)
-              return static_cast<WindowsWindow*>(current.get())
-                  ->PendingBeforeUnloadParent();
+            auto* window = static_cast<WindowsWindow*>(current.get());
+            if (window &&
+                (window == owner || window->IsPendingSplitClosePrompt(page)))
+              return window->PendingBeforeUnloadParent();
           }
           return nullptr;
         },
