@@ -17616,19 +17616,42 @@ class WindowsWindow final : public Desktop,
     return presentation ? presentation->insecure : url.SchemeIs("http");
   }
 
+  bool HasPinnedPageActionPane(content::WebContents* page) const {
+    if (!page || page != active())
+      return false;
+    if (!split_layout_)
+      return panes_[0].frame->IsDrawn() &&
+             panes_[0].web->web_contents() == page;
+
+    // Both pages can be visible. Wait for the mounted selection to agree
+    // with the active page, including after a pane moves between slots.
+    if (pinned_split_drop_ || pinned_split_preview_ || pinned_split_resize_ ||
+        !IsWorkspacePageAccessible(page))
+      return false;
+    const auto split = GetActiveSplit();
+    if (!split || split->selected != page || split->layout != split_layout_ ||
+        split->pages.size() > panes_.size())
+      return false;
+    for (size_t i = 0; i < split->pages.size(); ++i) {
+      if (split->pages[i].get() == page)
+        return panes_[i].selected && panes_[i].frame->IsDrawn() &&
+               panes_[i].web->web_contents() == page;
+    }
+    return false;
+  }
+
   std::optional<PinnedPageActionTarget> CurrentPinnedPageActionTarget() const {
     auto* page = active();
     if (!pinned_page_actions_bound_ || primary_ready_ || regular_child_ready_ ||
         pinned_close_queued_ || pinned_retire_failed_ ||
         !CanTraversePageFocus() || command_open_ || !renderer_ ||
         renderer_->IsClosed() || !IsPinnedRegularOwner() ||
-        !IsWindowVisible(host_) || !IsWindowEnabled(host_) || split_layout_ ||
-        !page || page->GetDelegate() != this || page->IsBeingDestroyed() ||
+        !IsWindowVisible(host_) || !IsWindowEnabled(host_) || !page ||
+        page->GetDelegate() != this || page->IsBeingDestroyed() ||
         page->IsCrashed() || page->IsLoading() ||
         page->GetVisibility() == content::Visibility::HIDDEN ||
         !page->IsDocumentOnLoadCompletedInPrimaryMainFrame() ||
-        !page->GetRenderWidgetHostView() || !panes_[0].frame->IsDrawn() ||
-        panes_[0].web->web_contents() != page ||
+        !page->GetRenderWidgetHostView() || !HasPinnedPageActionPane(page) ||
         !Profile::FromBrowserContext(page->GetBrowserContext())
              ->IsRegularProfile()) {
       return std::nullopt;
@@ -17916,9 +17939,7 @@ class WindowsWindow final : public Desktop,
       std::optional<PinnedRendererFocusTarget> focus) {
     if (GetForegroundWindow() != host_)
       return;
-    const auto current = CurrentPinnedPageActionTarget();
-    if (current && SamePinnedPageActionTarget(target, *current))
-      QueuePinnedPageFocus(*current->page, std::move(focus));
+    RestorePageActionFocus(target, std::move(focus));
   }
 
   void ConfigureCredentialPage(content::WebContents* page) override {
@@ -18126,8 +18147,17 @@ class WindowsWindow final : public Desktop,
     pinned_page_actions_->close(host_, PresentationContext());
     if (!window || !restore_focus || !target)
       return;
+    RestorePageActionFocus(*target, std::move(focus));
+  }
+
+  void RestorePageActionFocus(const PinnedPageActionTarget& target,
+                              std::optional<PinnedRendererFocusTarget> focus) {
     const auto current = CurrentPinnedPageActionTarget();
-    if (current && SamePinnedPageActionTarget(*target, *current))
+    if (!current || !SamePinnedPageActionTarget(target, *current))
+      return;
+    if (split_layout_)
+      FocusPinnedSplitAfterCommand();
+    else
       QueuePinnedPageFocus(*current->page, std::move(focus));
   }
 
@@ -18221,6 +18251,10 @@ class WindowsWindow final : public Desktop,
     if (IsWindow(inspector.inspector) || !MatchesPinnedInspector(inspector) ||
         DevToolsWindow::GetInstanceForInspectedWebContents(
             inspector.inspected.page.get())) {
+      return;
+    }
+    if (split_layout_) {
+      FocusPinnedSplitAfterCommand();
       return;
     }
     RestorePinnedPageFocus(
