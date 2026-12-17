@@ -6,7 +6,7 @@ func desktopWindowsShortcutImplemented(_ command: BrowserCommand) -> Bool {
     guard command.isCatalogShortcut, !command.isMobileOnly else { return false }
     return ![
         BrowserCommand.newDocument, .hideOthers, .reader, .openFile, .clearArchive,
-        .muteTab, .replacePin, .developerMode, .hideApp,
+        .developerMode, .hideApp,
     ].contains(command)
 }
 

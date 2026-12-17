@@ -17,6 +17,109 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class ShortcutDispatchTest(unittest.TestCase):
+    def test_selected_tab_shortcuts_preserve_scope_and_pin_eligibility(self):
+        compiler = os.environ.get("CXX") or shutil.which("clang++")
+        self.assertIsNotNone(compiler)
+        source = (ROOT / "platforms/windows/chromium/shortcut_native.h").read_text()
+        start = source.index("bool ToggleSelectedTabMute(")
+        methods = source[start : source.index("// Clipboard reads", start)]
+        harness = r"""
+#include <algorithm>
+#include <cassert>
+#include <optional>
+#include <string>
+#include <vector>
+
+using GURL = std::u16string;
+enum { AVEN_WORKSPACE_SELECTED = 1, AVEN_WORKSPACE_REPLACE_PINNED_URL = 1024,
+       AVEN_SPACES_REPLACE_PINNED_URL = 10 };
+struct ShortcutRouteKey { int scope; };
+enum class PinnedSidebarAction { kToggleMute };
+namespace content {
+struct WebContents {
+  bool muted=false, audible=false;
+  bool IsAudioMuted() const {return muted;}
+  bool IsCurrentlyAudible() const {return audible;}
+  void SetAudioMuted(bool value){muted=value;}
+};
+}
+struct SpacesManagerSnapshot {
+  struct Row {std::string id; unsigned flags; GURL url;};
+  struct Column {std::string id; unsigned flags; std::vector<Row> rows;};
+  std::vector<Column> columns;
+};
+struct Host {
+  bool accessible=true;
+  int toggles=0, saves=0, updates=0;
+  std::string space_id="work";
+  SpacesManagerSnapshot state;
+  struct {bool GetWeakPtr(){return true;}} weak_factory_;
+  Host& Sidebar(){return *this;}
+  auto ReadSpacesManager(){return std::optional(state);}
+  bool IsWorkspaceSpaceAccessible(const std::string&){return accessible;}
+  void ShowRegularWindowWarning(const char16_t*,const std::u16string&){assert(false);}
+  void Update(){++updates;}
+  void RunPinnedTabCommand(PinnedSidebarAction,const std::string& space,const std::string& tab,bool muted){
+    assert(space=="work" && tab=="selected" && !muted);
+    ++toggles;
+  }
+  std::pair<std::string,std::u16string> ApplySpacesManager(const SpacesManagerSnapshot&,int op,
+      const std::string& space,const std::string& tab,const std::string&,const std::u16string&){
+    assert(space=="work" && tab=="selected" && op==AVEN_SPACES_REPLACE_PINNED_URL);
+    ++saves;
+    return {};
+  }
+METHODS
+};
+int main(){
+  Host host;
+  content::WebContents page;
+  auto toggle=[&](int scope){return host.ToggleSelectedTabMute({scope},page,"selected");};
+  assert(!toggle(0) && !toggle(1));
+  page.audible=true;
+  assert(!toggle(2) && toggle(1) && page.muted && !host.toggles);
+  page.audible=false;
+  assert(toggle(1) && !page.muted && !host.toggles);
+  page.audible=true;
+  assert(toggle(0) && host.toggles==1 && !page.muted);
+  const GURL address=u"https://example.test/new?q=1#part";
+  constexpr int allowed=AVEN_WORKSPACE_SELECTED|AVEN_WORKSPACE_REPLACE_PINNED_URL;
+  host.state.columns.push_back({"work",0,{{"selected",allowed,address}}});
+  auto& column=host.state.columns.front();
+  auto replace=[&]{return host.ReplaceSelectedPin("selected",address);};
+  assert(!host.ReplaceSelectedPin("selected",u"https://example.test/old"));
+  column.flags=16;assert(!replace());
+  column.flags=0;host.accessible=false;assert(!replace());
+  host.accessible=true;
+  column.rows.front().flags=AVEN_WORKSPACE_SELECTED;
+  assert(!replace());
+  column.rows.front().flags=AVEN_WORKSPACE_REPLACE_PINNED_URL;
+  assert(!replace() && !host.saves);
+  column.rows.front().flags=allowed;
+  assert(replace() && host.saves==1 && host.updates==1);
+}
+""".replace("METHODS", methods)
+        with tempfile.TemporaryDirectory(prefix="aven-tab-actions-") as temporary:
+            exe = str(Path(temporary) / "test")
+            subprocess.run(
+                [
+                    compiler,
+                    "-std=c++23",
+                    "-Wall",
+                    "-Werror",
+                    "-fsanitize=address,undefined",
+                    "-x",
+                    "c++",
+                    "-",
+                    "-o",
+                    exe,
+                ],
+                input=harness,
+                text=True,
+                check=True,
+            )
+            subprocess.run([exe], check=True)
+
     def test_paste_as_tab_rechecks_owner_and_document_after_clipboard_read(self):
         compiler = os.environ.get("CXX") or shutil.which("clang++")
         self.assertIsNotNone(compiler)
