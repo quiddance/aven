@@ -33,7 +33,9 @@
 #include <vector>
 
 #include "aven_desktop/appearance.h"
+#include "aven_desktop/devtools_dock.h"
 #include "aven_desktop/download_index.h"
+#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
 #include "aven_desktop/pinned_library_bridge.h"
 #include "aven_desktop/media_panel_bridge.h"
 #include "aven_desktop/spaces_manager_bridge.h"
@@ -3917,6 +3919,12 @@ class WindowsWindow final : public Desktop,
     base::WeakPtr<WindowsWindow> pointer_window;
     HWND primary_pointer_origin = nullptr;
     HWND child_site_origin = nullptr;
+    if (event == WM_LBUTTONDOWN) {
+      dock_pointer_down_ =
+          IsWindowEnabled(viewport) && GetForegroundWindow() == host_
+              ? WindowFromPoint(message.pt)
+              : nullptr;
+    }
     if (event == WM_LBUTTONUP) {
       const HWND focus = GetFocus();
       if (IsRegularChild()) {
@@ -3928,14 +3936,17 @@ class WindowsWindow final : public Desktop,
                   IsHiddenPinnedInputSiteFocus(host_, focus))) {
         primary_pointer_origin = focus;
       }
-      if (regular_child_ || primary_pointer_origin || child_site_origin)
+      if (dock_pointer_down_ || regular_child_ || primary_pointer_origin ||
+          child_site_origin)
         pointer_window = weak_factory_.GetWeakPtr();
     }
     const bool handled = pinned_pretranslate_(
         IsRegularChild() ? CallbackContext(regular_child_context_.get())
                          : PresentationContext(),
         host_, viewport, &message);
-    if (!handled && pointer_window)
+    if (pointer_window && !handled &&
+        !pointer_window->QueueDockPointerFocus(message, viewport) &&
+        (regular_child_ || primary_pointer_origin || child_site_origin))
       pointer_window->QueuePinnedRendererPointerFocus(
           message, viewport, primary_pointer_origin, child_site_origin);
     return handled;
@@ -4143,6 +4154,13 @@ class WindowsWindow final : public Desktop,
       pane.frame->SetPaintToLayer();
       pane.frame->layer()->SetFillsBoundsOpaquely(false);
       pane.frame->SetVisible(false);
+      // The frontend fills the frame. Chromium supplies a cutout for the
+      // inspected page, which must stay above it for hit testing.
+      pane.tools =
+          pane.frame->AddChildView(std::make_unique<views::WebView>(profile_));
+      pane.tools->SetVisible(false);
+      pane.tools->SetPaintToLayer();
+      pane.tools->layer()->SetFillsBoundsOpaquely(false);
       pane.web =
           pane.frame->AddChildView(std::make_unique<views::WebView>(profile_));
       pane.web->SetPaintToLayer();
@@ -4151,6 +4169,9 @@ class WindowsWindow final : public Desktop,
           gfx::RoundedCornersF(appearance::kPageCornerRadius));
       pane.selection =
           pane.frame->AddChildView(std::make_unique<SplitSelectionOverlay>());
+      pane.tools_focus =
+          pane.tools->AddWebContentsFocusedCallback(base::BindRepeating(
+              &WindowsWindow::OnPaneFocused, weak_factory_.GetWeakPtr()));
       pane.focus = pane.web->AddWebContentsFocusedCallback(base::BindRepeating(
           &WindowsWindow::OnPaneFocused, weak_factory_.GetWeakPtr()));
     }
@@ -10657,8 +10678,13 @@ class WindowsWindow final : public Desktop,
     // A retained WebContents can move slots when the active group changes.
     for (size_t index = 0; index < panes_.size(); ++index) {
       auto& pane = panes_[index];
-      if (pane.web->web_contents() != page_at(index))
+      if (pane.web->web_contents() != page_at(index)) {
+        pane.tools->SetVisible(false);
+        pane.tools->SetWebContents(nullptr);
+        if (!lifetime)
+          return;
         pane.web->SetWebContents(nullptr);
+      }
       if (!lifetime)
         return;
     }
@@ -10692,6 +10718,22 @@ class WindowsWindow final : public Desktop,
       }
       if (!lifetime)
         return;
+      if (present && !page->GetBrowserContext()->IsOffTheRecord()) {
+        DevToolsDock::Bind(
+            *page,
+            base::BindRepeating(
+                [](base::WeakPtr<WindowsWindow> window,
+                   base::WeakPtr<content::WebContents> inspected, bool focus) {
+                  return window && inspected &&
+                         window->UpdateDockedTools(inspected.get(), focus);
+                },
+                lifetime, retained));
+      } else {
+        pane.tools->SetVisible(false);
+        pane.tools->SetWebContents(nullptr);
+        if (!lifetime)
+          return;
+      }
       pane.frame->SetVisible(present);
       const bool selected = present && split && retained.get() == active();
       if (selected != pane.selected) {
@@ -10700,6 +10742,209 @@ class WindowsWindow final : public Desktop,
       }
     }
     board_->InvalidateLayout();
+  }
+
+  // A click can leave Win32 focus on the shell even when Chromium has
+  // already focused the editor. During mouse capture the WebView focus
+  // callback is too early, and a second click need not fire it at all.
+  bool QueueDockPointerFocus(const MSG& message, HWND viewport) {
+    const HWND hit = std::exchange(dock_pointer_down_, nullptr);
+    if (!hit || GetForegroundWindow() != host_ ||
+        !IsRendererFocusChild(hit, viewport) ||
+        WindowFromPoint(message.pt) != hit ||
+        (message.hwnd != hit &&
+         (message.hwnd != viewport || GetCapture() != viewport)))
+      return false;
+
+    for (size_t index = 0; index < panes_.size(); ++index) {
+      auto& pane = panes_[index];
+      if (!pane.tools->IsDrawn() || !pane.tools->web_contents() ||
+          !pane.web->web_contents() || pane.web->web_contents() != active())
+        continue;
+      for (bool tools : {false, true}) {
+        auto* web = tools ? pane.tools.get() : pane.web.get();
+        auto* target = web->web_contents();
+        auto* view = target->GetRenderWidgetHostView();
+        if (!web->IsDrawn() || !view ||
+            static_cast<content::RenderWidgetHostViewBase*>(view)
+                    ->AccessibilityGetAcceleratedWidget() != hit)
+          continue;
+        auto focus = CapturePinnedRendererFocusTarget(*target, viewport, hit);
+        if (!focus)
+          return false;
+        // Use the cancellable page handoff so newer input wins. Recheck the
+        // exact document and endpoint after Chromium releases capture.
+        page_focus_handoff_.Reset(base::BindOnce(
+            [](base::WeakPtr<WindowsWindow> window, size_t index, bool tools,
+               base::WeakPtr<content::WebContents> inspected,
+               base::WeakPtr<content::WebContents> target,
+               PinnedRendererFocusTarget focus, HWND viewport, POINT point) {
+              if (!window || !inspected || !target ||
+                  WindowFromPoint(point) != focus.hwnd ||
+                  !window->MatchesPinnedRendererFocusTarget(focus, *target,
+                                                            viewport) ||
+                  !window->panes_[index].tools->GetVisible())
+                return;
+              window->FocusDockRenderer(index, tools, inspected, target);
+            },
+            weak_factory_.GetWeakPtr(), index, tools,
+            pane.web->web_contents()->GetWeakPtr(), target->GetWeakPtr(),
+            std::move(*focus), viewport, message.pt));
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, page_focus_handoff_.callback());
+        return true;
+      }
+    }
+    return false;
+  }
+
+  DevToolsWindow* FocusedDockedTools() const {
+    const HWND focus = GetFocus();
+    if (!focus || !renderer_ || !host_ || GetForegroundWindow() != host_ ||
+        !IsRendererFocusChild(focus, views::HWNDForWidget(renderer_.get())))
+      return nullptr;
+    for (const auto& pane : panes_) {
+      if (!pane.tools || !pane.tools->IsDrawn())
+        continue;
+      auto* frontend = pane.tools->web_contents();
+      auto* view = frontend ? frontend->GetRenderWidgetHostView() : nullptr;
+      if (!view || static_cast<content::RenderWidgetHostViewBase*>(view)
+                           ->AccessibilityGetAcceleratedWidget() != focus)
+        continue;
+      auto* page = pane.web->web_contents();
+      auto* tools =
+          page ? DevToolsWindow::GetInstanceForInspectedWebContents(page)
+               : nullptr;
+      if (tools && tools->IsDocked() &&
+          tools->GetDevToolsWebContents() == frontend)
+        return tools;
+    }
+    return nullptr;
+  }
+
+  void CloseDockedTools(DevToolsWindow* tools) {
+    static_cast<DevToolsUIBindings::Delegate*>(tools)->CloseWindow();
+  }
+
+  // Views focus and native keyboard focus can diverge when a WinUI control
+  // opened the inspector. Resolve the live renderer HWND after layout, never
+  // by scanning children (a dock or split has several renderers).
+  void QueueDockFocus(size_t index, bool tools) {
+    auto& pane = panes_[index];
+    auto* page = pane.web->web_contents();
+    auto* target = tools ? pane.tools->web_contents() : page;
+    if (!page || !target || active() != page || GetForegroundWindow() != host_)
+      return;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&WindowsWindow::FocusDockRenderer,
+                                  weak_factory_.GetWeakPtr(), index, tools,
+                                  page->GetWeakPtr(), target->GetWeakPtr()));
+  }
+
+  void FocusDockRenderer(size_t index,
+                         bool tools,
+                         base::WeakPtr<content::WebContents> page,
+                         base::WeakPtr<content::WebContents> target) {
+    const auto window = weak_factory_.GetWeakPtr();
+    auto& pane = panes_[index];
+    auto* web = tools ? pane.tools.get() : pane.web.get();
+    const auto current = [&] {
+      return window && host_ && renderer_ && !renderer_->IsClosed() && page &&
+             target && page.get() == active() &&
+             pane.web->web_contents() == page.get() &&
+             web->web_contents() == target.get() && web->IsDrawn() &&
+             !pinned_close_queued_ && !command_open_ && !pinned_library_ &&
+             !pinned_quick_view_surface_ && !GetCapture() &&
+             GetForegroundWindow() == host_ && IsWindowEnabled(host_) &&
+             !javascript_dialogs::AppModalDialogQueue::GetInstance()
+                  ->HasActiveDialog();
+    };
+    if (!current())
+      return;
+    auto* view = target->GetRenderWidgetHostView();
+    if (!view || !view->IsShowing())
+      return;
+    HWND viewport = views::HWNDForWidget(renderer_.get());
+    HWND endpoint = static_cast<content::RenderWidgetHostViewBase*>(view)
+                        ->AccessibilityGetAcceleratedWidget();
+    const HWND origin = GetFocus();
+    if ((!tools && !pane.tools->GetVisible() &&
+         (origin != viewport && !IsChild(viewport, origin))) ||
+        !origin || (origin != host_ && !IsChild(host_, origin)) ||
+        GetParent(viewport) != host_ || !IsWindowEnabled(viewport) ||
+        !IsRendererFocusChild(endpoint, viewport) || origin == endpoint)
+      return;
+    web->RequestFocus();
+    if (!current())
+      return;
+    target->Focus();
+    if (current() && target->GetRenderWidgetHostView() == view &&
+        IsRendererFocusChild(endpoint, viewport) &&
+        (GetFocus() == origin || GetFocus() == viewport))
+      SetFocus(endpoint);
+  }
+
+  bool UpdateDockedTools(content::WebContents* inspected, bool focus) {
+    if (!board_ || !renderer_ || !host_ || pinned_close_queued_)
+      return false;
+    for (size_t index = 0; index < panes_.size(); ++index) {
+      auto& pane = panes_[index];
+      if (pane.web->web_contents() != inspected || !pane.frame->GetVisible())
+        continue;
+      const auto window = weak_factory_.GetWeakPtr();
+      LayoutPaneContents(index);
+      if (!window || !pane.frame->IsDrawn() || active() != inspected ||
+          pane.web->web_contents() != inspected || command_open_ ||
+          GetForegroundWindow() != host_)
+        return false;
+      if (focus)
+        QueueDockFocus(index, true);
+      return true;
+    }
+    return false;
+  }
+
+  void LayoutPaneContents(size_t index) {
+    auto& pane = panes_[index];
+    const auto window = weak_factory_.GetWeakPtr();
+    auto* page = pane.web->web_contents();
+    DevToolsContentsResizingStrategy strategy;
+    auto* tools = page && pane.frame->GetVisible()
+                      ? DevToolsWindow::GetInTabWebContents(page, &strategy)
+                      : nullptr;
+    const auto bounds = pane.frame->GetLocalBounds();
+    auto page_bounds = bounds;
+    auto tools_bounds = bounds;
+    if (tools)
+      ApplyDevToolsContentsResizingStrategy(strategy, bounds, &tools_bounds,
+                                            &page_bounds);
+    // The frontend may already have lost Views focus or detached by the
+    // time Chromium reports closure. Its native focus falls back to the
+    // renderer widget, so use the actual dock visibility transition.
+    const bool restore_focus = !tools && page && pane.tools->GetVisible() &&
+                               pane.frame->IsDrawn() && page == active() &&
+                               !command_open_;
+    if (pane.tools->web_contents() != tools)
+      pane.tools->SetWebContents(tools);
+    if (!window)
+      return;
+    pane.tools->SetVisible(tools != nullptr);
+    if (tools)
+      pane.tools->SetBoundsRect(tools_bounds);
+    if (!window)
+      return;
+    pane.web->SetBoundsRect(page_bounds);
+    if (!window)
+      return;
+    pane.web->SetVisible(page && pane.frame->GetVisible() &&
+                         !(tools && strategy.hide_inspected_contents()));
+    pane.selection->SetBoundsRect(bounds);
+    if (restore_focus && window && renderer_ &&
+        pane.web->web_contents() == page) {
+      const HWND viewport = views::HWNDForWidget(renderer_.get());
+      if (GetFocus() == viewport || IsChild(viewport, GetFocus()))
+        QueueDockFocus(index, false);
+    }
   }
 
   void LayoutPanes() {
@@ -10733,11 +10978,7 @@ class WindowsWindow final : public Desktop,
       pane.frame->SetBoundsRect(frames[index]);
       if (!window)
         return;
-      auto page = pane.frame->GetLocalBounds();
-      pane.web->SetBoundsRect(page);
-      if (!window)
-        return;
-      pane.selection->SetBoundsRect(page);
+      LayoutPaneContents(index);
       if (!window)
         return;
     }
@@ -10753,6 +10994,16 @@ class WindowsWindow final : public Desktop,
   }
 
   void OnPaneFocused(views::WebView* view) {
+    for (size_t index = 0; index < panes_.size(); ++index) {
+      auto& pane = panes_[index];
+      if (pane.tools->web_contents() &&
+          (view == pane.tools || view == pane.web)) {
+        QueueDockFocus(index, view == pane.tools);
+        if (view == pane.tools)
+          return;
+        break;
+      }
+    }
     if (!split_layout_ || pinned_split_drop_ || command_open_ ||
         !view->web_contents())
       return;
@@ -12620,9 +12871,7 @@ class WindowsWindow final : public Desktop,
       pane.frame->SetBoundsRect(frames[index]);
       if (!lifetime)
         return;
-      auto page = pane.frame->GetLocalBounds();
-      pane.web->SetBoundsRect(page);
-      pane.selection->SetBoundsRect(page);
+      LayoutPaneContents(index);
       if (!lifetime)
         return;
     }
@@ -23069,8 +23318,10 @@ class WindowsWindow final : public Desktop,
   struct Pane {
     raw_ptr<views::View> frame;
     raw_ptr<views::WebView> web;
+    raw_ptr<views::WebView> tools;
     raw_ptr<SplitSelectionOverlay> selection;
     base::CallbackListSubscription focus;
+    base::CallbackListSubscription tools_focus;
     bool selected = false;
   };
 
@@ -23374,6 +23625,7 @@ class WindowsWindow final : public Desktop,
   std::optional<PinnedRendererFocusTarget> command_focus_target_;
   std::optional<PinnedRendererFocusTarget> tab_focus_target_;
   std::optional<PinnedSettingsFocus> pinned_settings_focus_;
+  HWND dock_pointer_down_ = nullptr;
   base::CancelableOnceClosure page_focus_handoff_;
   base::CancelableOnceClosure library_focus_handoff_;
   base::WeakPtr<aura::Window> pinned_new_tab_root_;
@@ -26733,6 +26985,10 @@ aura::Window* WindowsWindow::PinnedGlanceController::DialogParent(
 }
 
 }  // namespace
+
+DevToolsDock::DevToolsDock(base::RepeatingCallback<bool(bool)> update)
+    : update_(std::move(update)) {}
+DevToolsDock::~DevToolsDock() = default;
 
 DebuggingSession::DebuggingSession() = default;
 DebuggingSession::~DebuggingSession() = default;

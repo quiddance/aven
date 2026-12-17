@@ -608,7 +608,12 @@ architectures. The runner also preserves the Chromium log when available.
   window.
   [Tracked viewport pointer result](../../.local/windows-e2e/windows-native-pinned-primary-focus-combined-v1-permanent-pointer-v1-physical/20261116-224210-336-pinned/result.json)
 - `-PinnedDevTools` runs separately on the linked Windows ARM64 build with
-  `-BeforeUnloadPageOrigin`. The default `-PinnedDevToolsMode Focus` checks
+  `-BeforeUnloadPageOrigin`. The default `-PinnedDevToolsMode Docked` checks
+  that F12 embeds the inspector and shrinks the live page. Clicks switch native
+  input between the page draft and Console. Typing and Backspace must edit
+  only the focused field. A second F12 restores the full page and draft focus.
+  The following modes cover earlier builds that open standalone inspectors.
+  `-PinnedDevToolsMode Focus` checks
   F12 and Page Actions from keyboard and pointer entry. It physically closes
   each Chromium inspector and verifies that the original page receives focus.
   The F12 and pointer paths also verify trusted typing in the original Edit
@@ -620,7 +625,7 @@ architectures. The runner also preserves the Chromium log when available.
   disposable profile. Use `-SelfTest -PinnedDevTools -BeforeUnloadPageOrigin`
   to verify setup without launching Chromium. The visible-window wait defaults
   to 15 seconds. `-PinnedDevToolsStartupSeconds 300` gives the functional checks
-  a separate startup allowance. Setup and all three tracked modes passed on
+  a separate startup allowance. Setup and the three historical standalone modes passed on
   Windows 11 ARM64 build 26300.9974. The physical runs exited cleanly, and the
   harness verified all 1,095 staged files before and after each run. The
   15-second startup gate, earlier Windows releases and x64 remain unverified.

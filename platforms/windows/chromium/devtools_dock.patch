@@ -1,0 +1,123 @@
+--- a/chrome/browser/devtools/devtools_window.cc
++++ b/chrome/browser/devtools/devtools_window.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/devtools/devtools_window.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/devtools_dock.h"
++#endif
+
+ #include <algorithm>
+ #include <memory>
+@@ -688,6 +692,13 @@
+ void DevToolsWindow::OpenDevToolsWindow(
+     content::WebContents* inspected_web_contents,
+     DevToolsOpenedByAction opened_by) {
++#if BUILDFLAG(IS_WIN)
++  if (aven::DevToolsDock::Get(inspected_web_contents)) {
++    ToggleDevToolsWindow(inspected_web_contents, nullptr, false,
++                         DevToolsToggleAction::Toggle(), "", opened_by);
++    return;
++  }
++#endif
+   ToggleDevToolsWindow(inspected_web_contents, nullptr, true,
+                        DevToolsToggleAction::Show(), "", opened_by);
+ }
+@@ -1055,6 +1066,18 @@
+
+   OverrideAndSyncDevToolsRendererPrefs();
+ #else
++#if BUILDFLAG(IS_WIN)
++  if (is_docked_ && aven::DevToolsDock::Get(GetInspectedWebContents())) {
++    main_web_contents_->SetDelegate(this);
++    main_web_contents_->SetIgnoreZoomGestures(true);
++    if (aven::DevToolsDock::Get(GetInspectedWebContents())->Update())
++      main_web_contents_->SetInitialFocus();
++    PrefsTabHelper::CreateForWebContents(main_web_contents_);
++    OverrideAndSyncDevToolsRendererPrefs();
++    DoAction(action);
++    return;
++  }
++#endif
+   if (is_docked_) {
+     CHECK(can_dock_, base::NotFatalUntil::M161);
+     content::WebContents* inspected_web_contents = GetInspectedWebContents();
+@@ -1418,6 +1441,12 @@
+ #endif  // BUILDFLAG(IS_MAC)
+     DevtoolsUIController* devtools_ui_controller =
+         browser ? DevtoolsUIController::From(browser) : nullptr;
++#if BUILDFLAG(IS_WIN)
++    if (can_dock && aven::DevToolsDock::Get(inspected_web_contents)) {
++      if (DevToolsSettings::GetDockSide(profile) == devtools::DockSide::kNone)
++        DevToolsSettings(profile).Set("currentDockState", "\"bottom\"");
++    } else
++#endif
+     if (!devtools_ui_controller || !devtools_ui_controller->CanDockDevtools()) {
+       can_dock = false;
+     }
+@@ -1728,6 +1757,15 @@
+ #if BUILDFLAG(IS_ANDROID)
+   NOTIMPLEMENTED();
+ #else
++#if BUILDFLAG(IS_WIN)
++  if (is_docked_) {
++    if (auto* dock = aven::DevToolsDock::Get(GetInspectedWebContents())) {
++      if (dock->Update())
++        main_web_contents_->Focus();
++      return;
++    }
++  }
++#endif
+   if (is_docked_ && GetInspectedBrowserWindow()) {
+     main_web_contents_->Focus();
+   } else if (!is_docked_ && browser_ && !browser_->GetWindow()->IsActive()) {
+--- a/chrome/browser/devtools/devtools_window_views.cc
++++ b/chrome/browser/devtools/devtools_window_views.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/devtools/devtools_ui_controller.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/devtools_dock.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#endif
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -80,6 +85,20 @@
+ content::KeyboardEventProcessingResult DevToolsWindow::PreHandleKeyboardEvent(
+     WebContents* source,
+     const input::NativeWebKeyboardEvent& event) {
++#if BUILDFLAG(IS_WIN)
++  using Key = blink::WebInputEvent;
++  const int modifiers = event.GetModifiers() &
++                        (Key::kControlKey | Key::kShiftKey | Key::kAltKey |
++                         Key::kMetaKey | Key::kIsComposing);
++  if (is_docked_ && event.GetType() == Key::Type::kRawKeyDown &&
++      ((event.windows_key_code == ui::VKEY_F12 && !modifiers) ||
++       (event.windows_key_code == ui::VKEY_W && modifiers == Key::kControlKey)) &&
++      aven::DevToolsDock::Get(GetInspectedWebContents())) {
++    if (!(event.GetModifiers() & Key::kIsAutoRepeat))
++      CloseWindow();
++    return content::KeyboardEventProcessingResult::HANDLED;
++  }
++#endif
+   BrowserWindow* inspected_window = GetInspectedBrowserWindow();
+   if (inspected_window) {
+     return inspected_window->PreHandleKeyboardEvent(event);
+@@ -131,6 +150,12 @@
+   if (!inspected_web_contents) {
+     return;
+   }
++#if BUILDFLAG(IS_WIN)
++  if (auto* dock = aven::DevToolsDock::Get(inspected_web_contents)) {
++    dock->Update(false);
++    return;
++  }
++#endif
+   BrowserWindowInterface* inspected_browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+           inspected_web_contents);

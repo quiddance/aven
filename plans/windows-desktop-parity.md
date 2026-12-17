@@ -2,6 +2,8 @@
 
 ## Next Windows work
 
+**[F41 Docked DevTools](../docs/UI_BEHAVIOR.md#windows-docked-devtools-17-december-2026), 17 December.** Open F12 on a regular page, switch panels, drag the divider, switch tabs and come back. Close tools and type into the original field. Verify Page Actions and the developer strip use the same page. After clicking between the page and Console, verify typing goes to the clicked field. The Console correction passed 25 isolated Windows ARM64 checks including draft retention and native focus. Nick confirmed docked DevTools and Console input on 17 December.
+
 **[F41/F42 Developer Mode and screenshots](../docs/UI_BEHAVIOR.md#windows-developer-tab-and-screenshots-17-december-2026), 17 December.** Verify the selected striped tab, pin or Essential, then try the camera and dashed rectangle. Drag a region or click an element. Check the preview, Retake and Add to Library. Nick confirmed the toolbar and screenshot dimming fix on 17 December.
 
 **[F34/F41 Developer Mode](../docs/UI_BEHAVIOR.md#windows-developer-mode-17-december-2026), 17 December.** In a regular tab use Ctrl+Alt+D or Aven Menu → Developer Mode. Check local defaults, full URL editing, tab switching and named DevTools panels. Windows ARM64 fixture checks passed. Nick confirmed Developer Mode on 17 December.

@@ -40,7 +40,7 @@ param(
     [ValidateRange(15, 300)][int]$PinnedSidebarReorderStartupSeconds = 15,
     [switch]$PinnedChildPagePointer,
     [switch]$PinnedDevTools,
-    [ValidateSet('Focus', 'PanelReuse', 'BackgroundMenu')][string]$PinnedDevToolsMode = 'Focus',
+    [ValidateSet('Docked', 'Focus', 'PanelReuse', 'BackgroundMenu')][string]$PinnedDevToolsMode = 'Docked',
     [ValidateRange(15, 300)][int]$PinnedDevToolsStartupSeconds = 15,
     [switch]$PinnedPageActions,
     [ValidateRange(15, 300)][int]$PinnedPageActionsStartupSeconds = 15,
@@ -2907,6 +2907,85 @@ with ExitStack() as stack:
                 @([AvenPinnedInput]::VisibleRegularChildren($browserPid)).Count) {
                 throw 'The fresh fixture must start without an inspector or child.'
             }
+            if ($PinnedDevToolsMode -eq 'Docked') {
+                function Read-InspectedBounds {
+                    $element = UIA-Item $fieldName $editType
+                    while ($element -and $element.Current.ControlType -ne [Windows.Automation.ControlType]::Document) {
+                        $element = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($element)
+                    }
+                    if ($element -and $element.Current.ProcessId -eq $browserPid) {
+                        $element.Current.BoundingRectangle
+                    }
+                }
+                function Test-InspectorTab {
+                    if ((Read-ActionsOwner) -ne $owner -or
+                        @([AvenPinnedInput]::OwnedDevToolsWindows($owner, $browserPid)).Count) {
+                        throw 'Docked tools must stay within the primary window.'
+                    }
+                    $item = Find-Named $script:window 'Elements' ([Windows.Automation.ControlType]::TabItem)
+                    return $item -and !$item.Current.IsOffscreen -and $item.Current.ProcessId -eq $browserPid
+                }
+
+                $proof.phase = 'dock_open'
+                $full = Wait-For 'original document bounds' { Read-InspectedBounds }
+                Open-InspectorByF12
+                $proof.f12 = Wait-For 'an embedded inspector and a smaller live document' {
+                    if (!(Test-InspectorTab)) { return }
+                    $box = Read-InspectedBounds
+                    if ($box -and $box.Width -gt 0 -and $box.Height -gt 0 -and
+                        ($box.Width -lt $full.Width -or $box.Height -lt $full.Height)) {
+                        [ordered]@{ hwnd = $owner.ToInt64(); page = $box.ToString(); full = $full.ToString() }
+                    }
+                }
+                Assert-ActionsPage $draft
+                function Click-DockControl($Control) {
+                    if (!(Test-InspectorTab) -or $Control.Current.ProcessId -ne $browserPid -or
+                        $Control.Current.IsOffscreen) { throw 'Missing docked input target.' }
+                    $bounds = $Control.Current.BoundingRectangle
+                    $x = [int]($bounds.Left + [Math]::Min(60, $bounds.Width / 2))
+                    $y = [int]($bounds.Top + $bounds.Height / 2)
+                    if ($bounds.IsEmpty -or [AvenPinnedInput]::PageHit($owner, $browserPid, $x, $y) -ne $viewport) {
+                        throw 'Docked input left the fixture viewport.'
+                    }
+                    $hit = [AvenPinnedInput]::PhysicalHitWindow($x, $y)
+                    [AvenPinnedInput]::ClickPage($owner, $browserPid, $viewport, $x, $y)
+                    Wait-For 'native keyboard focus on the clicked renderer' {
+                        [AvenPinnedInput]::FocusedWindow($owner) -eq $hit
+                    } | Out-Null
+                    return $hit
+                }
+
+                $proof.phase = 'dock_console'
+                $frontend = UIA-Item 'DevTools' ([Windows.Automation.ControlType]::Document)
+                $console = Find-Named $frontend 'Console' ([Windows.Automation.ControlType]::TabItem)
+                if ($console -and !$console.Current.IsOffscreen) {
+                    $null = Click-DockControl $console
+                } else {
+                    # The Console tab can overflow in narrow docks. Open its drawer instead.
+                    $elements = Find-Named $frontend 'Elements' ([Windows.Automation.ControlType]::TabItem)
+                    $toolsInput = Click-DockControl $elements
+                    [AvenPinnedInput]::PressEscape($owner, $browserPid, $toolsInput)
+                }
+                $prompt = UIA-Item 'Console prompt' $editType
+                $pageInput = Click-DockControl (UIA-Item $fieldName $editType)
+                $consoleInput = Click-DockControl $prompt
+                if ($pageInput -eq $consoleInput) { throw 'Inspector and page shared a keyboard endpoint.' }
+                [AvenPinnedInput]::PressLowercase($owner, $browserPid, $consoleInput, 'z')
+                Wait-For 'native typing in Console' { (Field-Value $prompt).Trim() -ceq 'z' } | Out-Null
+                Assert-ActionsPage $draft
+                [AvenPinnedInput]::PressBackspace($owner, $browserPid, $consoleInput)
+                Wait-For 'Console editing' { (Field-Value $prompt).Trim() -ceq '' } | Out-Null
+                $proof.console_typing = $true
+                $proof.phase = 'dock_close'
+                [AvenPinnedInput]::PressF12($owner, $browserPid, [AvenPinnedInput]::FocusedWindow($owner))
+                Wait-For 'inspector gone and original full page restored' {
+                    !(Test-InspectorTab) -and $full.Equals((Read-InspectedBounds))
+                } | Out-Null
+                $proof.dock_typing = Assert-InspectorReturnedTyping 'z'
+                Finish-DevToolsFixture
+                return
+            }
+
             $proof.phase = 'f12_open'
             $proof.network_before_f12 = Read-DevToolsFixtureNetwork
             Open-InspectorByF12

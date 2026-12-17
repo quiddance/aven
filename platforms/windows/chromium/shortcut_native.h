@@ -1052,6 +1052,19 @@ bool PreTranslateBrowserShortcut(const MSG& message) {
     if (!MatchesDesktopShortcut(base::UTF8ToUTF16(binding.key),
                                 binding.modifiers, message))
       continue;
+    // A docked frontend shares the browser HWND. Keep editor commands
+    // inside it and close the inspector before the inspected tab.
+    if (auto* tools = FocusedDockedTools()) {
+      if (IsBrowserShortcutEditing(binding.command) ||
+          binding.command == "dismissFeature" || binding.command == "find")
+        return false;
+      if (binding.command == "closeTab" ||
+          binding.command == "developerTools") {
+        if (!(message.lParam & (1L << 30)))
+          CloseDockedTools(tools);
+        return true;
+      }
+    }
     if (!(message.lParam & (1L << 30)) ||
         IsBrowserShortcutEditing(binding.command) ||
         binding.command == "zoomIn" || binding.command == "zoomOut")

@@ -428,6 +428,10 @@ class WindowsWindow {
         aven::windows::ShortcutModifiers()==modifiers;
   }
   static bool IsBrowserShortcutEditing(const std::string& command){return command=="copy";}
+  bool dock=false;
+  int* FocusedDockedTools(){return dock?&closed:nullptr;}
+  int closed=0;
+  void CloseDockedTools(int* tools){++*tools;}
   bool RunBrowserShortcut(Route,const std::string& command){
     if(!admitted)return false;effects.push_back(command);return true;
   }
@@ -450,6 +454,15 @@ int main(){
   assert(owner.PreTranslateBrowserShortcut(key('K',WM_KEYDOWN,1L<<30))&&owner.effects.size()==1);
   owner.effective={{"copy","c",aven::windows::kShortcutControl}};
   assert(owner.PreTranslateBrowserShortcut(key('C',WM_KEYDOWN,1L<<30))&&owner.effects.back()=="copy");
+  owner.dock=true;
+  assert(!owner.PreTranslateBrowserShortcut(key('C')));
+  owner.effective={{"closeTab","w",aven::windows::kShortcutControl}};
+  const auto original=owner.effects;
+  assert(owner.PreTranslateBrowserShortcut(key('W'))&&owner.closed==1);
+  assert(owner.PreTranslateBrowserShortcut(key('W',WM_KEYDOWN,1L<<30))&&owner.closed==1);
+  assert(owner.effects==original);
+  owner.dock=false;
+  assert(owner.PreTranslateBrowserShortcut(key('W'))&&owner.effects.back()=="closeTab");
   owner.effective={{"zoomIn","k",aven::windows::kShortcutControl}};
   assert(owner.PreTranslateBrowserShortcut(key('K',WM_KEYDOWN,1L<<30))&&owner.effects.back()=="zoomIn");
   owner.route->scope=1;owner.effective={{"reload","k",aven::windows::kShortcutControl}};
