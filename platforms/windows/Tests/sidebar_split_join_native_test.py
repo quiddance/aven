@@ -14,6 +14,33 @@ SPEC.loader.exec_module(PEER)
 
 
 class SidebarSplitJoinNativeTests(unittest.TestCase):
+    def test_drag_scroll_uses_only_the_visible_list_edges(self):
+        sidebar = (ROOT / "platforms/windows/WinUI/SidebarSpaces.h").read_text()
+        source = r"""
+#include <algorithm>
+#include <cassert>
+namespace Windows::Foundation {
+struct Point { float X, Y; };
+struct Rect { float X, Y, Width, Height; };
+}
+STEP
+int main() {
+  for (float h : {36.f, 128.f, 800.f}) {
+    Windows::Foundation::Rect clip{15, 90, 240, h};
+    auto step = [&](float y) { return DragScrollStep({30, 90+y}, clip); };
+    assert(step(-1)==0 && step(h)==0);
+    assert(step(0)<step(7) && step(7)<0);
+    assert(step(h-1)>step(h-7) && step(h-7)>0);
+    assert(step(h/2)==0 && step(3)==-step(h-3));
+    assert(DragScrollStep({14, 91}, clip)==0);
+    assert(DragScrollStep({255, 91}, clip)==0);
+  }
+  assert(DragScrollStep({10, 0}, {0, 0, 20, 0})==0);
+}
+"""
+        source = source.replace("STEP", PEER.method(sidebar, "static double DragScrollStep("))
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
     def test_folder_preview_respects_disclosure_and_escape_ownership(self):
         preview = (ROOT / "platforms/windows/WinUI/FolderPreview.h").read_text()
         source = r"""

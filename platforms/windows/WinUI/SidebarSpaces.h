@@ -266,6 +266,8 @@ class SidebarSpaces {
           if (!args.IsIntermediate())
             reveal_scroll_settled_ = true;
           QueueScrollRefresh();
+          if (folder_preview_)
+            folder_preview_->RefreshMemberDrop();
         });
     icons_.OnDecoded([this, lifetime = std::weak_ptr<int>(lifetime_)] {
       if (lifetime.expired())
@@ -513,6 +515,7 @@ class SidebarSpaces {
   }
 
   ~SidebarSpaces() {
+    StopDragScroll();
     space_settings_binding_.reset();
     RetireSpaceSettingsMenu();
     can_clear_ = {};
@@ -2613,14 +2616,18 @@ class SidebarSpaces {
   }
   FolderPreview::Drop FolderDropTarget(std::optional<POINT> screen) {
     folder_cue_.Visibility(Visibility::Collapsed);
+    if (!screen)
+      StopDragScroll();
     if (!screen || !pinned() || drag_ || !manager_space_.empty() ||
         !window_drag_owner_ || !viewport_.XamlRoot())
       return {};
     RECT owner{};
     if (!GetWindowRect(window_drag_owner_, &owner))
       return {};
-    if (!PtInRect(&owner, *screen))
+    if (!PtInRect(&owner, *screen)) {
+      StopDragScroll();
       return {FolderDropKind::kWindow};
+    }
     POINT client = *screen;
     if (!ScreenToClient(window_drag_owner_, &client))
       return {};
@@ -2632,6 +2639,7 @@ class SidebarSpaces {
             .TransformToVisual(viewport_)
             .TransformPoint({static_cast<float>(client.x / scale),
                              static_cast<float>(client.y / scale)});
+    UpdateDragScroll(point);
     if (point.X < 0 || point.X >= viewport_.ActualWidth() || point.Y < 0 ||
         point.Y >= viewport_.ActualHeight())
       return {};
@@ -5257,14 +5265,17 @@ class SidebarSpaces {
                                               &PlacementIntent::placement);
       if (prepared == drag_->placements.end())
         continue;
-      DropIntent drop{{},
-                      {},
-                      area.bounds,
-                      false,
-                      area.placement == PinnedTabPlacement::kEssentials,
-                      !area.line,
-                      prepared->ticket,
-                      area.placement};
+      // The top of the tabs section may be several screens above us.
+      // Give the overlay only the visible part of this broad destination.
+      DropIntent drop{
+          {},
+          {},
+          area.placement == PinnedTabPlacement::kTabs ? hit : area.bounds,
+          false,
+          area.placement == PinnedTabPlacement::kEssentials,
+          !area.line,
+          prepared->ticket,
+          area.placement};
       drop.priority = area.priority;
       drop.hit_area = hit.Width * hit.Height;
       if (area.line) {
@@ -6302,6 +6313,86 @@ class SidebarSpaces {
     drag_overlay_index_.reset();
   }
 
+  // Use the scrolling list, excluding the fixed Essentials and footer.
+  static double DragScrollStep(Windows::Foundation::Point point,
+                               Windows::Foundation::Rect clip) {
+    if (clip.Width <= 0 || clip.Height <= 0 || point.X < clip.X ||
+        point.X >= clip.X + clip.Width || point.Y < clip.Y ||
+        point.Y >= clip.Y + clip.Height)
+      return 0;
+    const double band = std::min(40.0, clip.Height / 4.0);
+    const double top = point.Y - clip.Y;
+    const double bottom = clip.Height - top;
+    const double distance = std::min(top, bottom);
+    if (!(distance < band))
+      return 0;
+    const double speed = 2 + 14 * (1 - distance / band);
+    return top < bottom ? -speed : speed;
+  }
+
+  void StopDragScroll() {
+    if (drag_scroll_) {
+      drag_scroll_.Stop();
+      drag_scroll_ = nullptr;
+    }
+  }
+
+  void UpdateDragScroll(Windows::Foundation::Point point) {
+    if (!pinned() || !manager_space_.empty())
+      return;
+    const auto clip = DragListBounds(scroll_);
+    const double step = DragScrollStep(point, clip);
+    const auto offset = scroll_.VerticalOffset();
+    if (!step ||
+        (step < 0 ? offset <= 0 : offset >= scroll_.ScrollableHeight())) {
+      StopDragScroll();
+      return;
+    }
+    if (drag_scroll_ &&
+        (drag_scroll_point_.Y < clip.Y + clip.Height / 2) != (step < 0))
+      StopDragScroll();
+    drag_scroll_point_ = point;
+    if (drag_scroll_)
+      return;
+    // Allow quick drops on a visible edge row without shifting the target.
+    drag_scroll_ = viewport_.DispatcherQueue().CreateTimer();
+    drag_scroll_.Interval(std::chrono::milliseconds(200));
+    drag_scroll_.Tick([this, life = std::weak_ptr<int>(lifetime_)](
+                          const auto& timer, auto&&) {
+      if (life.expired() || timer != drag_scroll_)
+        return;
+      if (drag_ && drag_->geometry_refreshing)
+        return;
+      const bool held =
+          drag_ ? DragActive() && !drag_->released &&
+                      HasDragPointerCapture(CurrentDragSourceControl(),
+                                            drag_->pointer) &&
+                      can_reorder_ && can_reorder_()
+                : folder_preview_ && folder_preview_->HoldsMemberDrag();
+      if (life.expired() || timer != drag_scroll_)
+        return;
+      if (!held || !active_ || inline_rename_ || name_dialog_ ||
+          !scroll_.IsLoaded()) {
+        StopDragScroll();
+        return;
+      }
+      const double delta =
+          DragScrollStep(drag_scroll_point_, DragListBounds(scroll_));
+      const double current = scroll_.VerticalOffset();
+      const double next =
+          std::clamp(current + delta, 0.0, scroll_.ScrollableHeight());
+      if (current == next) {
+        StopDragScroll();
+        return;
+      }
+      timer.Interval(std::chrono::milliseconds(24));
+      // ViewChanged reprojects the targets. No synthetic mouse move or
+      // release is needed, and there is no inertia after leaving the edge.
+      scroll_.ChangeView(nullptr, next, nullptr, true);
+    });
+    drag_scroll_.Start();
+  }
+
   void RefreshDragGeometry() {
     if (!DragActive() || drag_->released)
       return;
@@ -6478,6 +6569,7 @@ class SidebarSpaces {
       CancelDrag();
       return;
     }
+    UpdateDragScroll(point);
     if (PreviewWindowDrag(false)) {
       if (!lifetime.expired() && DragActive() && drag_->serial == serial)
         PresentDragGhost(point, std::nullopt);
@@ -6917,6 +7009,7 @@ class SidebarSpaces {
   void HideDrag(bool animate = true, bool keep_preview = false) {
     if (!drag_ || !drag_->started)
       return;
+    StopDragScroll();
     const auto lifetime = std::weak_ptr<int>(lifetime_);
     const auto serial = drag_->serial;
     if (window_drag_callbacks_.cancel)
@@ -9007,6 +9100,8 @@ class SidebarSpaces {
   bool scroll_refresh_queued_ = false;
   bool reveal_scroll_settled_ = true;
   std::optional<RevealFocus> reveal_focus_;
+  Microsoft::UI::Dispatching::DispatcherQueueTimer drag_scroll_{nullptr};
+  Windows::Foundation::Point drag_scroll_point_{};
   ScrollViewer scroll_;
   Grid viewport_;
   Canvas drag_overlay_;

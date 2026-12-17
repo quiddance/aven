@@ -419,8 +419,28 @@ class FolderPreview {
     if (phase_ == Phase::kPreview && !refreshing_ && !closing_)
       Place();
   }
+  bool HoldsMemberDrag() const {
+    if (!press_ || !press_->dragging || press_->session != session_ ||
+        phase_ != Phase::kPreview || closing_ || composing_ || intent_ ||
+        !CanPresent(folder_, header_ticket_, session_))
+      return false;
+    const auto label = press_->source.get();
+    if (!label)
+      return false;
+    for (const auto& pointer : label.PointerCaptures()) {
+      if (pointer.PointerId() == press_->pointer && pointer.IsInContact())
+        return true;
+    }
+    return false;
+  }
+  void RefreshMemberDrop() {
+    POINT screen{};
+    if (HoldsMemberDrag() && GetCursorPos(&screen))
+      drop_target_(screen);
+  }
   void Reposition() {
-    if (phase_ == Phase::kPreview && !refreshing_ && !closing_)
+    if (phase_ == Phase::kPreview && !refreshing_ && !closing_ &&
+        !(press_ && press_->dragging))
       Place();
   }
   void SettleMotion() {
