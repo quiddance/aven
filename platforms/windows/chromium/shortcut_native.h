@@ -335,6 +335,51 @@ bool RunQuickViewTabShortcut(ShortcutRouteKey key, const std::string& command) {
   return weak && GetForegroundWindow() == host_ && SelectRegularTab(target);
 }
 
+// Clipboard reads can complete after the user switches windows or tabs.
+// Keep the original owner and selection authoritative through submission.
+void FinishPasteAsNewTab(ShortcutRouteKey key,
+                         std::string selected,
+                         std::string space,
+                         content::WeakDocumentPtr document,
+                         ui::ClipboardSequenceNumberToken sequence,
+                         std::u16string text) {
+  const auto input =
+      base::TrimWhitespace(std::u16string_view(text), base::TRIM_ALL);
+  if (input.empty() || input.contains(u'\0') ||
+      ui::Clipboard::GetForCurrentThread()->GetSequenceNumber(
+          ui::ClipboardBuffer::kCopyPaste) != sequence)
+    return;
+  const auto weak = weak_factory_.GetWeakPtr();
+  const auto current = [&] {
+    if (!weak || ApplicationQuitPending() ||
+        CurrentShortcutRoute() != std::optional(key) || !weak ||
+        !pinned_settings_shortcut_icon_->can_route(key, "pasteAsTab") ||
+        !weak || ShortcutSelected(key) != selected || !weak)
+      return false;
+    if (key.scope == 0) {
+      if (command_open_ || pinned_library_ || Sidebar().space_id != space)
+        return false;
+    } else if (key.scope != 1 || private_page_->ShortcutCommandOpen() ||
+               (private_media_ && private_media_->open)) {
+      return false;
+    }
+    const auto page = ShortcutPage(key);
+    if (selected.empty())
+      return !page;
+    return page && page->GetPrimaryMainFrame() &&
+           page->GetPrimaryMainFrame() == document.AsRenderFrameHostIfValid();
+  };
+  if (!current())
+    return;
+  if (key.scope == 1) {
+    private_page_->PasteAsNewTab(input);
+    return;
+  }
+  const auto url = Resolve(input, true).url;
+  if (url.is_valid() && url.SchemeIsHTTPOrHTTPS() && current())
+    Submit(url, true);
+}
+
 bool RunBrowserShortcut(ShortcutRouteKey key, const std::string& command) {
   if (ApplicationQuitPending())
     return false;
@@ -478,6 +523,19 @@ bool RunBrowserShortcut(ShortcutRouteKey key, const std::string& command) {
     if (key.scope != 0 || !url.is_valid())
       return false;
     return Submit(url, true);
+  }
+  if (*kind == "pasteAsTab" && command == "pasteAsTab") {
+    if ((key.scope != 0 && key.scope != 1) || (flags & 1) || library != -1 ||
+        (!selected.empty() && !frame))
+      return false;
+    auto* clipboard = ui::Clipboard::GetForCurrentThread();
+    const auto buffer = ui::ClipboardBuffer::kCopyPaste;
+    clipboard->ReadText(
+        buffer, std::nullopt,
+        base::BindOnce(&WindowsWindow::FinishPasteAsNewTab, weak, key, selected,
+                       key.scope == 0 ? Sidebar().space_id : std::string(),
+                       document, clipboard->GetSequenceNumber(buffer)));
+    return true;
   }
   if (*kind == "copyFormattedLink" &&
       (command == "copyMarkdown" || command == "copyQuote")) {

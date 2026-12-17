@@ -475,6 +475,7 @@ class PinnedPrivatePage final : private content::WebContentsDelegate,
            (!tabs_ || (!tabs_->busy() && !tabs_presentation_failed_ &&
                        !tabs_close_dispatched_));
   }
+  bool PasteAsNewTab(std::u16string_view text);
   GURL ResolveTabbedAddress(std::u16string_view text) const;
   void SetCommandFactory(
       base::RepeatingCallback<std::unique_ptr<PinnedPrivateCommand>(bool, bool)>
@@ -2435,6 +2436,28 @@ inline void PinnedPrivatePage::ReturnFromCommand() {
       CurrentPage() == page && page &&
       document.AsRenderFrameHostIfValid() == page->GetPrimaryMainFrame())
     QueuePrivateRowFocus(input_site);
+}
+
+inline bool PinnedPrivatePage::PasteAsNewTab(std::u16string_view text) {
+  if (command_open_ || tab_command_ || !CanAcceptTabInput())
+    return false;
+  const auto weak = weak_.GetWeakPtr();
+  auto target = tabs_->BeginCommand(PinnedPrivateTabPages::Command::kNewTab);
+  if (!weak || !target)
+    return false;
+  const auto url = tabs_->Resolve(*target, text);
+  if (!weak || !tabs_ || !tabs_->TargetIsCurrent(*target))
+    return false;
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || !CanAcceptTabInput()) {
+    tabs_->CancelCommand();
+    return false;
+  }
+  CancelPageFocus();
+  base::WeakPtr<content::NavigationHandle> navigation;
+  const bool opened = tabs_->Submit(*target, url, navigation);
+  if (weak && opened && CanAcceptTabInput())
+    Focus();
+  return opened;
 }
 
 inline GURL PinnedPrivatePage::ResolveTabbedAddress(

@@ -119,6 +119,51 @@ final class DesktopShortcutSettingsTests: XCTestCase {
         }
     }
 
+    func testPasteAsTabResolutionUsesTheSelectedSearchEngine() {
+        for engine in SearchEngine.allCases {
+            XCTAssertEqual(
+                desktopNavigation("  stable test phrase  ", searchEngine: engine),
+                .search(engine.url("stable test phrase")))
+            XCTAssertNil(desktopNavigation("   ", searchEngine: engine))
+            XCTAssertNil(desktopNavigation("javascript:void(0)", searchEngine: engine))
+            XCTAssertNil(desktopNavigation("mailto:test@example.test", searchEngine: engine))
+        }
+    }
+
+    func testPasteAsTabUsesBrowserOwnersAndRespectsEditors() throws {
+        let binding = ShortcutBinding("v", modifiers: control | (1 << 19))
+        for scope in DesktopShortcutScope.allCases {
+            let defaults = desktopWindowsShortcuts(nil, scope: scope)
+            let supported = scope == .regular || scope == .privateWindow
+            XCTAssertEqual(defaults[.pasteAsTab], supported ? [binding] : [])
+            XCTAssertEqual(scope.accepts(.pasteAsTab), supported)
+        }
+        let workspace = Workspace()
+        let selected = workspace.spaces[0].selectedTabID?.uuidString ?? ""
+        for isPrivate in [false, true] {
+            func paste(flags: Int32 = 0, library: Int32 = -1) throws -> String? {
+                guard
+                    let text = desktopShortcutIntent(
+                        in: workspace, command: "pasteAsTab", selected: selected,
+                        flags: flags, library: library, isPrivate: isPrivate)
+                else { return nil }
+                defer { text.deallocate() }
+                let data = Data(String(cString: text).utf8)
+                return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["kind"] as? String
+            }
+            XCTAssertEqual(try paste(), "pasteAsTab")
+            XCTAssertNil(try paste(flags: 1))
+            XCTAssertNil(try paste(library: 0))
+        }
+        try withWorkspace { owner, _ in
+            XCTAssertEqual(edit(owner, token: try catalog(owner).token, action: 1, command: .pasteAsTab), 0)
+            for scope in [DesktopShortcutScope.regular, .privateWindow] {
+                let overrides = owner.rawSnapshot?.shortcutOverrides(for: .windows)
+                XCTAssertEqual(desktopWindowsShortcuts(overrides, scope: scope)[.pasteAsTab], [])
+            }
+        }
+    }
+
     func testFormattedLinkBindingsAndPrivateOverride() throws {
         let markdown = ShortcutBinding("c", modifiers: control | shift | (1 << 19))
         for scope in DesktopShortcutScope.allCases {

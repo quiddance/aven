@@ -102,7 +102,9 @@ func desktopShortcutIntent(
         result.value = url.absoluteString
         result.id = profile.uuidString
     case .reader: result.kind = "reader"
-    case .pasteAsTab: result.kind = "pasteAsTab"
+    case .pasteAsTab:
+        guard !commandBarOpen, library == -1 else { return nil }
+        result.kind = "pasteAsTab"
     case .moveSplit(let row, let column):
         result.kind = "moveSplit"
         result.first = row

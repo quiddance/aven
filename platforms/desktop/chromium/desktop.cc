@@ -8603,16 +8603,21 @@ class Desktop::TabState final
     if (!service)
       return;
     const auto* entry = web_contents()->GetController().GetLastCommittedEntry();
-    service->AddPage(
+    const auto* headers = handle->GetResponseHeaders();
+    const int response_code = headers ? headers->response_code() : 0;
+    const auto transition = handle->GetPageTransition();
+    // The short AddPage overload only hides subframes. Chromium requires
+    // every 404 visit to be hidden, including top-level navigations.
+    const bool hidden = !ui::PageTransitionIsMainFrame(transition) ||
+                        (response_code >= 400 && response_code < 600);
+    service->AddPage(history::HistoryAddPageArgs(
         url, entry->GetTimestamp(),
         history::ContextIDForWebContents(web_contents()), entry->GetUniqueID(),
-        handle->GetReferrer().url, handle->GetRedirectChain(),
-        handle->GetPageTransition(), history::SOURCE_BROWSED,
-        handle->GetResponseHeaders() &&
-                handle->GetResponseHeaders()->response_code() == 404
-            ? history::VisitResponseCodeCategory::k404
-            : history::VisitResponseCodeCategory::kNot404,
-        handle->DidReplaceEntry());
+        /*local_navigation_id=*/std::nullopt, handle->GetReferrer().url,
+        handle->GetRedirectChain(), transition, hidden, history::SOURCE_BROWSED,
+        response_code == 404 ? history::VisitResponseCodeCategory::k404
+                             : history::VisitResponseCodeCategory::kNot404,
+        handle->DidReplaceEntry(), /*consider_for_ntp_most_visited=*/true));
     history_url_ = url;
     recorded_history_ = true;
     if (handle->IsSameDocument() ||
