@@ -28,7 +28,7 @@ final class TabDropLocationTests: XCTestCase {
         let childFrame = CGRect(x: 24, y: 140, width: 284, height: 37)
         let target = TabDropTarget.tab(child.id)
         let point = CGPoint(x: 80, y: childFrame.maxY + 6)
-        XCTAssertTrue(target.hitFrame(childFrame, in: space, moving: child.id).contains(point))
+        XCTAssertTrue(target.hitFrame(childFrame, lastFolderPin: child.id).contains(point))
         let gap = try XCTUnwrap(
             target.location(in: space, moving: child.id, at: point, frame: childFrame, excluding: [child.id]))
         XCTAssertEqual(gap.placement, .pins)
@@ -63,7 +63,13 @@ final class TabDropLocationTests: XCTestCase {
         XCTAssertEqual(header.placement, .folder(folder.id))
         let frame = CGRect(x: 24, y: 140, width: 284, height: 37)
         let target = TabDropTarget.tab(open), point = CGPoint(x: 80, y: frame.maxY + 6)
-        XCTAssertTrue(target.hitFrame(frame, in: space, moving: moving, openTabIDs: [open]).contains(point))
+        let last = TabDropTarget.lastFolderPin(in: space.tabs, collapsed: true, openTabIDs: [open])
+        XCTAssertEqual(last, open)
+        XCTAssertTrue(target.hitFrame(frame, lastFolderPin: last).contains(point))
+        let expanded = TabDropTarget.lastFolderPin(in: space.tabs, collapsed: false, openTabIDs: [open])
+        XCTAssertEqual(expanded, space.tabs.last?.id)
+        XCTAssertFalse(target.hitFrame(frame, lastFolderPin: expanded).contains(point))
+        XCTAssertNil(TabDropTarget.lastFolderPin(in: space.tabs, collapsed: true, openTabIDs: []))
         let below = try XCTUnwrap(
             target.location(
                 in: space, moving: moving, at: point, frame: frame, openTabIDs: [open]))
@@ -164,7 +170,7 @@ final class TabDropLocationTests: XCTestCase {
         space.tabs = [pin, child]; space.folders = [folder]
         let moving = UUID(), frame = CGRect(x: 8, y: 200, width: 300, height: 37)
         XCTAssertTrue(
-            TabDropTarget.folderHeader(folder.id).hitFrame(frame, in: space, moving: moving).contains(
+            TabDropTarget.folderHeader(folder.id).hitFrame(frame).contains(
                 CGPoint(x: 80, y: frame.maxY + 1)))
         let header = try XCTUnwrap(
             TabDropTarget.folderHeader(folder.id).location(
@@ -209,7 +215,7 @@ final class TabDropLocationTests: XCTestCase {
             let target = TabDropTarget.tab(second)
             let frame = CGRect(x: 24, y: 200, width: 284, height: 37)
             let below = CGPoint(x: 100, y: frame.maxY + 6)
-            XCTAssertTrue(target.hitFrame(frame, in: store.space, moving: first).contains(below))
+            XCTAssertTrue(target.hitFrame(frame, lastFolderPin: second).contains(below))
             let drop = try XCTUnwrap(target.location(in: store.space, moving: first, at: below, frame: frame))
             XCTAssertEqual(drop.placement, .pins)
             XCTAssertEqual(drop.line?.minX, frame.minX - 16)

@@ -23,15 +23,14 @@ enum TabDropTarget: Equatable {
 
     var isArea: Bool { if case .area = self { true } else { false } }
 
-    func hitFrame(_ frame: CGRect, in space: AvenSpace, moving: UUID?, openTabIDs: Set<UUID> = []) -> CGRect {
+    static func lastFolderPin(in tabs: [AvenTab], collapsed: Bool, openTabIDs: Set<UUID>) -> UUID? {
+        collapsed ? tabs.last(where: { openTabIDs.contains($0.id) })?.id : tabs.last?.id
+    }
+
+    func hitFrame(_ frame: CGRect, lastFolderPin: UUID? = nil) -> CGRect {
         if case .area = self { return frame }
         var hit = frame.insetBy(dx: 0, dy: -1.5)
-        guard case .tab(let id) = self else { return hit }
-        if let folder = space.tabs.first(where: { $0.id == id })?.folderID,
-            space.folders.first(where: { $0.id == folder }).flatMap({
-                space.sidebarFolderTabs($0, openTabIDs: openTabIDs).last?.id
-            }) == id
-        {
+        if case .tab(let id) = self, id == lastFolderPin {
             // Keep the outer boundary reachable even when the final child is the retained source.
             hit.size.height += 12
         }

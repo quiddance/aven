@@ -1558,11 +1558,14 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         if shared == nil, let owner = regularWindows?.eventStore(for: openerIdentifier), owner !== self {
             owner.didCreatePage(page, profile: profileID, opener: openerIdentifier, foreground: foreground); return
         }
-        if auxiliaryPageCreated?(page, profileID, openerIdentifier) == true { return }
+        // Only a tab-backed meeting can supply the Space for a standalone child.
+        let openerID = UUID(uuidString: openerIdentifier)
+        let fromPiP = page.openedFromPictureInPicture == true && openerID.flatMap { tab($0) } != nil
+        if !fromPiP, auxiliaryPageCreated?(page, profileID, openerIdentifier) == true { return }
         guard let id = UUID(uuidString: page.identifier) else { engine?.closePage(page.identifier); return }
         let adoption = applyWorkspace {
             $0.adoptRendererTab(
-                id, opener: UUID(uuidString: openerIdentifier), profile: UUID(uuidString: profileID),
+                id, opener: openerID, profile: profile,
                 url: page.url, title: page.title)
         }
         switch adoption {
@@ -1571,11 +1574,15 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         case .rejected:
             engine?.closePage(page.identifier)
         case .adopted(let spaceID):
-            if let opener = UUID(uuidString: openerIdentifier) {
+            if let opener = openerID {
                 session.recordOpener(forTab: id, opener: opener, in: sessionWindowID)
             }
             engineOwner.pages[id] = page
-            if foreground {
+            if fromPiP {
+                // Select directly across Spaces. Showing the call first would exit automatic PiP.
+                librarySection = nil
+                pageRequestedActivation(page.identifier)
+            } else if foreground {
                 selectSpace(spaceID)
                 selectTab(id)
             } else {

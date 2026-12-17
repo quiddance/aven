@@ -3586,16 +3586,18 @@ final class EngineSmoke {
         func videoPopup() -> NSWindow? {
             NSApp.windows.first { $0.isVisible && $0 !== window && $0.level == .floating }
         }
-        func click(_ x: CGFloat, _ y: CGFloat, in content: NSView? = nil) async {
+        func click(_ x: CGFloat, _ y: CGFloat, in content: NSView? = nil, activateHost: Bool = true) async {
             let view = content ?? page.nativeView
             guard let host = view.window else { return }
-            NSApp.activate(ignoringOtherApps: true)
-            host.makeKeyAndOrderFront(nil)
-            guard
-                await waitFor({
-                    NSApp.isActive && host.isKeyWindow && view.window === host && !view.isHiddenOrHasHiddenAncestor
-                })
-            else { return }
+            if activateHost {
+                NSApp.activate(ignoringOtherApps: true)
+                host.makeKeyAndOrderFront(nil)
+                guard
+                    await waitFor({
+                        NSApp.isActive && host.isKeyWindow && view.window === host && !view.isHiddenOrHasHiddenAncestor
+                    })
+                else { return }
+            }
             let point = view.convert(
                 NSPoint(x: x, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -3648,6 +3650,7 @@ final class EngineSmoke {
         guard await waitFor({ page.canFloatMeeting }) else {
             return fail("The restored PiP handler was not exposed: title=\(page.title), meeting=\(page.meeting)")
         }
+        guard store.placeTab(tab, in: .essentials) else { return fail("Could not pin the meeting as an Essential") }
         store.commandBarEditsCurrentTab = false
         store.navigate(fixture.appendingPathComponent("next").absoluteString)
         guard await waitFor({ page.pictureInPicture && page.title == "meeting-auto-pip" }),
@@ -3711,6 +3714,33 @@ final class EngineSmoke {
         }
         guard await waitFor({ page.title == "chat-x" }) else { return fail("Chat was not interactive in meeting PiP") }
         checks.append("meeting-pip-chat")
+        guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+        else { return fail("Finder is unavailable for the floating link focus check") }
+        for (x, path, minimize) in [(CGFloat(60), "tab-opener-child", false), (CGFloat(210), "tab-opener-next", true)] {
+            if minimize { window.miniaturize(nil) }
+            guard finder.activate(options: []),
+                await waitFor({
+                    finder.isActive && !NSApp.isActive && !self.window.isKeyWindow
+                        && self.window.isMiniaturized == minimize && panel.isVisible && document.window === panel
+                })
+            else { return fail("Could not put another app in front of the meeting") }
+            let existing = Set(store.space.tabs.map(\.id))
+            let focus = store.focusBrowserRequest
+            // The link itself must activate Aven. Do not focus the PiP panel on the fixture's behalf.
+            await click(x, 80, in: document, activateHost: false)
+            guard
+                await waitFor({
+                    guard let selected = store.selectedTab else { return false }
+                    return !existing.contains(selected.id) && !selected.pinned && store.space.id == sourceSpace
+                        && store.selectedPage?.url == self.fixture.appendingPathComponent(path)
+                        && store.focusBrowserRequest > focus && NSApp.isActive && self.window.isKeyWindow
+                        && !self.window.isMiniaturized && self.window.isOnActiveSpace
+                }),
+                page.pictureInPicture, page.meeting, store.tab(tab)?.isEssential == true
+            else { return fail("The floating chat link did not bring its new tab and browser window forward") }
+        }
+        checks.append("meeting-pip-links")
+        guard store.placeTab(tab, in: .tabs, inSpace: sourceSpace) else { return fail("Could not unpin the meeting") }
         await click(60, 30, in: document)
         guard await waitFor({ page.title == "meeting-muted" }) else {
             return fail("The service's microphone control failed")

@@ -257,6 +257,7 @@ class AvenDownloads;
   NSUInteger _openingModifiers;
   NSValue* _openingScreenPoint;
   BOOL _openedFromContextMenu;
+  BOOL _openedFromPictureInPicture;
   NSString* _failure;
   __weak AVEngineImpl* _engine;
   std::unique_ptr<ScopedProfileKeepAlive> _profileKeepAlive;
@@ -475,7 +476,8 @@ struct AvenNativeRequest {
                   foreground:(BOOL)foreground
                          URL:(const GURL&)url
                    modifiers:(NSUInteger)modifiers
-                 contextMenu:(BOOL)contextMenu;
+                 contextMenu:(BOOL)contextMenu
+                      source:(content::WebContents*)source;
 - (void)watchProfile:(Profile*)profile identifier:(NSString*)identifier;
 - (BOOL)canLoadProfile:(NSString*)identifier;
 - (id)beginProfileOperation:(NSString*)identifier;
@@ -1317,7 +1319,7 @@ class PageDelegate : public content::WebContentsObserver,
     });
   }
   content::WebContents* OpenURLFromTab(
-      content::WebContents*,
+      content::WebContents* source,
       const content::OpenURLParams& params,
       base::OnceCallback<void(content::NavigationHandle&)> callback) override {
     if (page_->_accessLocked || page_->_linkPreview ||
@@ -1363,7 +1365,8 @@ class PageDelegate : public content::WebContentsObserver,
                                   base::Seconds(1)
                               ? page_->_lastClickModifiers
                               : 0
-              contextMenu:params.started_from_context_menu];
+              contextMenu:params.started_from_context_menu
+                   source:source];
         break;
       }
       default:
@@ -1376,7 +1379,7 @@ class PageDelegate : public content::WebContentsObserver,
     return target;
   }
   content::WebContents* AddNewContents(
-      content::WebContents*,
+      content::WebContents* source,
       std::unique_ptr<content::WebContents> contents,
       const GURL& target_url,
       WindowOpenDisposition disposition,
@@ -1421,7 +1424,8 @@ class PageDelegate : public content::WebContentsObserver,
                               base::Seconds(1)
                           ? page_->_lastClickModifiers
                           : 0
-          contextMenu:NO];
+          contextMenu:NO
+               source:source];
     return result;
   }
 
@@ -1662,6 +1666,9 @@ class PageDelegate : public content::WebContentsObserver,
 }
 - (BOOL)openedFromContextMenu {
   return _openedFromContextMenu;
+}
+- (BOOL)openedFromPictureInPicture {
+  return _openedFromPictureInPicture;
 }
 - (NSView*)nativeView {
   return _nativeHost;
@@ -4361,7 +4368,8 @@ std::optional<MigrationCookie> ParseMigrationCookie(
                   foreground:(BOOL)foreground
                          URL:(const GURL&)url
                    modifiers:(NSUInteger)modifiers
-                 contextMenu:(BOOL)contextMenu {
+                 contextMenu:(BOOL)contextMenu
+                      source:(content::WebContents*)source {
   if (![self canLoadProfile:profileID])
     return nil;
   AVPageImpl* openerPage = _pages[opener];
@@ -4374,11 +4382,17 @@ std::optional<MigrationCookie> ParseMigrationCookie(
   page->_openingURL =
       url.is_valid() ? [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())]
                      : nil;
-  page->_openingModifiers = modifiers;
-  AVPageImpl* source = _pages[opener];
-  if (source &&
-      base::TimeTicks::Now() - source->_lastClickTime < base::Seconds(1))
-    page->_openingScreenPoint = [NSValue valueWithPoint:source->_lastClick];
+  // The call owns the profile and route, but the floating document owns the
+  // click. Never reuse the meeting tab's last modifiers or anchor for it.
+  page->_openedFromPictureInPicture =
+      source && PictureInPictureWindowManager::IsChildWebContents(source);
+  if (!page->_openedFromPictureInPicture) {
+    page->_openingModifiers = modifiers;
+    if (openerPage &&
+        base::TimeTicks::Now() - openerPage->_lastClickTime < base::Seconds(1))
+      page->_openingScreenPoint =
+          [NSValue valueWithPoint:openerPage->_lastClick];
+  }
   page->_openedFromContextMenu = contextMenu;
   _pages[identifier] = page;
   [_eventSink didCreatePage:page

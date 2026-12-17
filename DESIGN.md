@@ -37,7 +37,7 @@ Essential selection can take its accent from the displayed icon while keeping a 
 Essentials keep a stable saved entry point while allowing ordinary browsing
 inside their page. Submitting a manually edited address or search opens an
 ordinary tab; it does not replace the Essential's current page. Links requesting
-a new page open Quick View, while explicit context-menu destinations and Glance
+a new page from the Essential itself open Quick View. Explicit context-menu destinations and Glance
 commands retain their requested presentation. Returning to the saved URL remains
 an explicit action in the Essential's context menu.
 
@@ -67,7 +67,7 @@ In the regular browser windows on Windows and Linux, extend the custom title bar
 
 Page-loading feedback belongs to the page or preview that is loading. Keep a compact spinner/progress ring near its upper trailing corner, with a quiet solid surface that preserves contrast over arbitrary website content. It must not intercept website input or compete with permission controls.
 
-Meeting Picture in Picture keeps the service's compact interactive interface and the original page's session. Use supported website/Chromium PiP routes and expose browser entry according to live capability. Leave unsupported meetings in their tab; do not move the whole page into a substitute meeting panel or duplicate the service's call controls. Keep media/video PiP behavior independent of this meeting path. Treat PiP as an independent auxiliary surface that follows desktop workspaces, outside ordinary window tiling and placement, while retaining accessible controls.
+Meeting Picture in Picture keeps the service's compact interactive interface and the original page's session. Follow links from the floating window in a new active tab in the meeting's Space, even when the meeting itself is an Essential. Use supported website/Chromium PiP routes and expose browser entry according to live capability. Leave unsupported meetings in their tab; do not move the whole page into a substitute meeting panel or duplicate the service's call controls. Keep media/video PiP behavior independent of this meeting path. Treat PiP as an independent auxiliary surface that follows desktop workspaces, outside ordinary window tiling and placement, while retaining accessible controls.
 
 Quick View stays with its source tab or Glance. Switching away hides the preview while preserving its live page; returning restores it immediately without replaying the opening animation or reloading. Keep a persistent indicator on the source tab beside its close action, and include the preview in the source’s unload consent.
 

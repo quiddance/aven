@@ -133,7 +133,7 @@ final class TabDragSession: ObservableObject {
     }
 
     private func updateTarget() {
-        guard !finishing else { return }
+        guard tabID != nil, !finishing else { return }
         let overSidebar = destinations.values.contains { $0.isSidebar && $0.frame.contains(location) }
         let next = tabID.flatMap { tab in
             destinations.filter { _, destination in

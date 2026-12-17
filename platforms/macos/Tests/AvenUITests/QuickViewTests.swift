@@ -22,6 +22,7 @@ final class QuickViewTestPage: NSObject, AVPage {
     var openingModifiers: UInt = 0
     var openingScreenPoint: NSValue?
     var openedFromContextMenu = false
+    var openedFromPictureInPicture = false
     var title = "Example"
     var favicon: NSImage?
     var url: URL?
