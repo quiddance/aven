@@ -50,9 +50,13 @@ inline bool PerformShortcutPageAction(content::WebContents& page,
     page.PasteAndMatchStyle();
   else if (command == "selectAll")
     page.SelectAll();
-  else if (command == "viewSource")
+  else if (command == "viewSource") {
+    if (!navigation.CanViewSource() ||
+        !DevToolsWindow::AllowDevToolsFor(
+            Profile::FromBrowserContext(page.GetBrowserContext()), &page))
+      return false;
     page.GetPrimaryMainFrame()->ViewSource();
-  else if (command == "savePage")
+  } else if (command == "savePage")
     page.OnSavePage();
   else if (command == "printPage") {
     auto* const manager = printing::PrintViewManager::FromWebContents(&page);
