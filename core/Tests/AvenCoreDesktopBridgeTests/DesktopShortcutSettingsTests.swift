@@ -119,6 +119,63 @@ final class DesktopShortcutSettingsTests: XCTestCase {
         }
     }
 
+    func testFormattedLinkBindingsAndPrivateOverride() throws {
+        let markdown = ShortcutBinding("c", modifiers: control | shift | (1 << 19))
+        for scope in DesktopShortcutScope.allCases {
+            let defaults = desktopWindowsShortcuts(nil, scope: scope)
+            let supported = scope == .regular || scope == .privateWindow
+            XCTAssertEqual(defaults[.copyMarkdown], supported ? [markdown] : [])
+            XCTAssertEqual(defaults[.copyQuote], [])
+            XCTAssertEqual(scope.accepts(.copyQuote), supported)
+        }
+        try withWorkspace { owner, _ in
+            let binding = ShortcutBinding("k", modifiers: control)
+            XCTAssertEqual(
+                edit(
+                    owner, token: try catalog(owner).token, command: .copyQuote,
+                    key: binding.key, modifiers: binding.modifiers), 0)
+            for scope in [DesktopShortcutScope.regular, .privateWindow] {
+                let shortcuts = desktopWindowsShortcuts(
+                    owner.rawSnapshot?.shortcutOverrides(for: .windows), scope: scope)
+                XCTAssertEqual(shortcuts[.copyQuote], [binding])
+                XCTAssertEqual(shortcuts[.copyMarkdown], [markdown])
+                XCTAssertEqual(shortcuts[.copyURL], [.init("c", modifiers: control | shift)])
+            }
+        }
+    }
+
+    func testFormattedLinkUsesSelectedTitleAndLiveAddressOnly() throws {
+        var workspace = Workspace()
+        let url = try XCTUnwrap(URL(string: "https://example.test/path_(v2)?q=(x)#part"))
+        var tab = AvenTab(url: url, title: "Original")
+        tab.customTitle = #"A [B] \ C"#
+        workspace.spaces[0].tabs = [AvenTab(url: url, title: "Other"), tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        func intent(_ command: String, privateWindow: Bool, flags: Int32 = 16, library: Int32 = -1) throws -> [String:
+            Any]?
+        {
+            guard
+                let text = desktopShortcutIntent(
+                    in: workspace, command: command, selected: tab.id.uuidString,
+                    flags: flags, library: library, isPrivate: privateWindow)
+            else { return nil }
+            defer { text.deallocate() }
+            return try JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any]
+        }
+        for isPrivate in [false, true] {
+            let markdown = try XCTUnwrap(intent("copyMarkdown", privateWindow: isPrivate))
+            XCTAssertEqual(markdown["kind"] as? String, "copyFormattedLink")
+            XCTAssertEqual(markdown["address"] as? String, url.absoluteString)
+            XCTAssertEqual(
+                markdown["value"] as? String, #"[A \[B\] \\ C](https://example.test/path_%28v2%29?q=%28x%29#part)"#)
+            let quote = try XCTUnwrap(intent("copyQuote", privateWindow: isPrivate))
+            XCTAssertEqual(quote["value"] as? String, "> \(tab.displayTitle)\n\(url.absoluteString)")
+            XCTAssertNil(try intent("copyMarkdown", privateWindow: isPrivate, flags: 0))
+            XCTAssertNil(try intent("copyQuote", privateWindow: isPrivate, flags: 17))
+            XCTAssertNil(try intent("copyMarkdown", privateWindow: isPrivate, library: 0))
+        }
+    }
+
     func testPrivateCopyUsesTheSharedOverrideDisableAndReset() throws {
         try withWorkspace { owner, _ in
             let binding = ShortcutBinding("k", modifiers: control)

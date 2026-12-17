@@ -6,7 +6,7 @@ func desktopWindowsShortcutImplemented(_ command: BrowserCommand) -> Bool {
     guard command.isCatalogShortcut, !command.isMobileOnly else { return false }
     return ![
         BrowserCommand.newDocument, .hideOthers, .reader, .openFile, .sharePage, .clearArchive,
-        .copyMarkdown, .copyQuote, .pasteAsTab, .muteTab, .replacePin, .developerMode, .hideApp,
+        .pasteAsTab, .muteTab, .replacePin, .developerMode, .hideApp,
     ].contains(command)
 }
 
@@ -17,7 +17,7 @@ enum DesktopShortcutScope: Int32, CaseIterable {
 
     func accepts(_ command: BrowserCommand) -> Bool {
         desktopWindowsShortcutImplemented(command)
-            && (command != .copyURL || self == .regular || self == .privateWindow)
+            && (![.copyURL, .copyMarkdown, .copyQuote].contains(command) || self == .regular || self == .privateWindow)
             && ShortcutScope(rawValue: rawValue)!.accepts(command)
     }
 }

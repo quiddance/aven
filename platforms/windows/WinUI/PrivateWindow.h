@@ -286,16 +286,18 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     const auto key = key_;
     if (!copy_callback_(callbacks_.browser.context, key))
       return false;
-    if (key_ == key && window_ && !close_queued_) {
-      try {
-        copy_toast_->Show(root_.XamlRoot(), L"Link copied",
-                          PinnedToastSymbol::kLink);
-      } catch (const hresult_error& error) {
-        copy_toast_->Close();
-        OutputDebugStringW(error.message().c_str());
-      }
-    }
+    if (key_ == key && window_ && !close_queued_)
+      ShowLinkCopied(L"Link copied");
     return true;
+  }
+
+  void ShowLinkCopied(const wchar_t* message) {
+    try {
+      copy_toast_->Show(root_.XamlRoot(), message, PinnedToastSymbol::kLink);
+    } catch (const hresult_error& error) {
+      copy_toast_->Close();
+      OutputDebugStringW(error.message().c_str());
+    }
   }
 
   void SetBrowserShortcutLabels(std::map<std::string, std::wstring> labels) {
@@ -363,6 +365,12 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     }
     if (command == "copyURL")
       return CopyLink();
+    if (command == "copyMarkdown" || command == "copyQuote") {
+      // Native already wrote the validated, formatted link.
+      ShowLinkCopied(command == "copyMarkdown" ? L"Link copied as Markdown"
+                                               : L"Link copied as quote");
+      return true;
+    }
     if (PerformShortcutWindow(window_.AppWindow(), command))
       return true;
     if (command == "library" || command == "downloads" || command == "media") {

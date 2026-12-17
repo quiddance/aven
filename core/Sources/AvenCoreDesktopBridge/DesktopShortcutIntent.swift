@@ -6,6 +6,7 @@ private struct ShortcutIntent: Encodable {
     var command = ""
     var id = ""
     var value = ""
+    var address: String?
     var first = 0
     var second = 0
     var flag = false
@@ -22,10 +23,12 @@ func desktopShortcutIntent(
         workspace.spaces[index].selectedTabID == UUID(uuidString: selected)
     else { return nil }
     let sections: [LibrarySection] = [.downloads, .media, .spaces, .archived]
+    let hasLivePage = flags & 16 != 0
+    let commandBarOpen = flags & 1 != 0
     let context = BrowserCommandContext(
-        selectedTab: UUID(uuidString: selected), commandBarOpen: flags & 1 != 0,
+        selectedTab: UUID(uuidString: selected), commandBarOpen: commandBarOpen,
         library: library < 0 ? nil : sections[Int(library)], findOpen: flags & 2 != 0,
-        canAddSplit: flags & 4 != 0, canControlSplit: flags & 8 != 0, hasLivePage: flags & 16 != 0)
+        canAddSplit: flags & 4 != 0, canControlSplit: flags & 8 != 0, hasLivePage: hasLivePage)
     var result = ShortcutIntent(command: command.rawValue)
     switch workspace.commandIntent(command, context: context, isPrivate: isPrivate, openTabIDs: openTabIDs) {
     case .none:
@@ -58,6 +61,25 @@ func desktopShortcutIntent(
         result.id = id.uuidString
     case .tabAction(let command, let id):
         result.kind = "tabAction"
+        if command == .copyMarkdown || command == .copyQuote {
+            guard hasLivePage, !commandBarOpen, library == -1,
+                let tab = workspace.spaces[index].tabs.first(where: { $0.id == id })
+            else { return nil }
+            let address = tab.url.absoluteString
+            let title = tab.displayTitle
+            result.kind = "copyFormattedLink"
+            result.address = address
+            if command == .copyMarkdown {
+                let label = title.replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "[", with: "\\[")
+                    .replacingOccurrences(of: "]", with: "\\]")
+                let link = address.replacingOccurrences(of: "(", with: "%28")
+                    .replacingOccurrences(of: ")", with: "%29")
+                result.value = "[\(label)](\(link))"
+            } else {
+                result.value = "> \(title)\n\(address)"
+            }
+        }
         result.command = command.rawValue
         result.id = id.uuidString
     case .clearTabs(let id):

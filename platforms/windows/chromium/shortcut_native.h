@@ -479,6 +479,34 @@ bool RunBrowserShortcut(ShortcutRouteKey key, const std::string& command) {
       return false;
     return Submit(url, true);
   }
+  if (*kind == "copyFormattedLink" &&
+      (command == "copyMarkdown" || command == "copyQuote")) {
+    const auto* address = plan->FindString("address");
+    if (!address || value->empty() ||
+        !base::EqualsCaseInsensitiveASCII(*id, selected) || !page || !frame ||
+        page->GetPrimaryMainFrame() != document.AsRenderFrameHostIfValid() ||
+        ShortcutPage(key).get() != page.get() || !weak ||
+        !page->GetVisibleURL().is_valid() ||
+        page->GetVisibleURL() != GURL(*address) ||
+        page->GetLastCommittedURL() != page->GetVisibleURL() ||
+        page->GetBrowserContext()->IsOffTheRecord() != (key.scope == 1))
+      return false;
+    ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
+        .WriteText(base::UTF8ToUTF16(*value));
+    if (!weak)
+      return true;
+    if (key.scope == 1) {
+      // The private owner presents its own confirmation without passing
+      // private link text to the regular window.
+      ui->perform_ui(key, command.c_str());
+    } else if (show_pinned_toast_) {
+      show_pinned_toast_(host_, PresentationContext(),
+                         command == "copyMarkdown" ? L"Link copied as Markdown"
+                                                   : L"Link copied as quote",
+                         PinnedToastSymbol::kLink);
+    }
+    return true;
+  }
   if (*kind == "tabAction" && command == "pinTab" && key.scope == 0) {
     const auto row =
         std::ranges::find_if(pinned_sidebar_.targets, [&](const auto& row) {
