@@ -16,7 +16,7 @@ namespace aven {
 // The motion type is the regular client's existing 240 ms timeline. Keeping it
 // dependent here avoids moving or copying that shared implementation.
 template <typename Motion>
-class PinnedPrivateQuickView final : private content::WebContentsDelegate,
+class PinnedPrivateQuickView final : private DeviceAccessDelegate,
                                      private content::WebContentsObserver {
  public:
   using CoreAction = base::RepeatingCallback<std::string(int32_t,

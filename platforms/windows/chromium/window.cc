@@ -53,6 +53,13 @@
 #include "ui/base/resource/resource_bundle.h"
 #include "aven_desktop/certificate_viewer.h"
 #include "aven_desktop/site_permission.h"
+#include "aven_desktop/site_trust.h"
+#include "aven_desktop/device_access.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
+#include "components/content_settings/browser/page_specific_content_settings.h"
+#include "components/autofill/core/common/autofill_prefs.h"
+#include "content/public/browser/media_stream_request.h"
 #include "aven_desktop/password_prompt.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
@@ -897,6 +904,12 @@ class AvenScriptDialog final : public javascript_dialogs::AppModalDialogView {
   bool showing_ = false;
 };
 
+void ConfigurePageSettings(content::WebContents* page) {
+  if (!PageSpecificContentSettingsDelegate::FromWebContents(page))
+    content_settings::PageSpecificContentSettings::CreateForWebContents(
+        page, std::make_unique<PageSpecificContentSettingsDelegate>(page));
+}
+
 class WindowsWindow final : public Desktop,
                             private ui::EventHandler,
                             private content::WebContentsObserver,
@@ -1093,7 +1106,7 @@ class WindowsWindow final : public Desktop,
 
   class PinnedGlanceController final
       : public std::enable_shared_from_this<PinnedGlanceController>,
-        private content::WebContentsDelegate,
+        private DeviceAccessDelegate,
         private content::WebContentsObserver,
         private content::JavaScriptDialogManager,
         private views::WidgetObserver {
@@ -18364,6 +18377,8 @@ class WindowsWindow final : public Desktop,
     RestorePageActionFocus(target, std::move(focus));
   }
 
+#include "trust_sheet.h"
+
   void ConfigureCredentialPage(content::WebContents* page) override {
     auto* profile =
         page ? Profile::FromBrowserContext(page->GetBrowserContext()) : nullptr;
@@ -18397,7 +18412,8 @@ class WindowsWindow final : public Desktop,
                                   nullptr);
       return;
     }
-    const auto origin = base::UTF8ToWide(prompt->origin().Serialize());
+    const auto origin =
+        base::UTF8ToWide(prompt->origin().Serialize()) + AccountLabel(*prompt);
     const PasswordPromptDisplay display{token, origin.c_str(), prompt->update(),
                                         prompt->CanSave()};
     set_pinned_password_prompt_(
@@ -18433,6 +18449,7 @@ class WindowsWindow final : public Desktop,
     if (!set_pinned_site_permission_ || !profile ||
         !profile->IsRegularProfile() || profile->IsOffTheRecord())
       return;
+    ConfigurePageSettings(page);
     SitePermissionPage::Configure(
         page, base::BindRepeating(&WindowsWindow::UpdatePinnedPageActions,
                                   weak_factory_.GetWeakPtr()));
@@ -18461,10 +18478,10 @@ class WindowsWindow final : public Desktop,
     auto* delegate = prompt->delegate();
     if (!delegate)
       return;
-    const auto origin = base::UTF8ToWide(
-        delegate->GetRequestingOrigin().GetWithEmptyPath().spec());
+    const auto origin =
+        base::UTF8ToWide(prompt->RequestingOrigin().GetWithEmptyPath().spec());
     const auto embedding =
-        delegate->GetEmbeddingOrigin() == delegate->GetRequestingOrigin()
+        delegate->GetEmbeddingOrigin() == prompt->RequestingOrigin()
             ? std::wstring{}
             : L"Embedded in " +
                   base::UTF8ToWide(
@@ -27030,6 +27047,20 @@ void WindowsWindow::PinnedGlanceController::OnWidgetDestroying(
   Report(u"This page's window could not be shown. Reload to try again.");
 }
 
+WindowsWindow::TrustSheet::TrustSheet(content::WebContents* page,
+                                      TrustOwner owner,
+                                      base::RepeatingCallback<bool()> eligible,
+                                      Decision reply)
+    : page_(page->GetWeakPtr()),
+      document_(page->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+      owner_(owner),
+      eligible_(std::move(eligible)),
+      reply_(std::move(reply)) {
+  watch_.Start(FROM_HERE, base::Milliseconds(100), this, &TrustSheet::Check);
+}
+
+WindowsWindow::TrustSheet::~TrustSheet() = default;
+
 ShortcutRouteKey WindowsWindow::PinnedGlanceController::ScriptPromptOwner(
     content::WebContents* page) {
   for (const auto& [context, self] : Registry()) {
@@ -27070,8 +27101,219 @@ DebuggingSession& DebuggingSession::Get() {
   return *session;
 }
 
+void ConfigureAuxiliaryTrust(content::WebContents* page) {
+  ConfigurePageSettings(page);
+  const auto refresh = base::BindRepeating(
+      &WindowsWindow::RefreshAuxiliaryTrust, page->GetWeakPtr());
+  SitePermissionPage::Configure(page, refresh, /*auxiliary=*/true);
+  auto* profile = Profile::FromBrowserContext(page->GetBrowserContext());
+  if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord())
+    return;
+  ApplyCredentialDefaults(profile->GetPrefs());
+  PasswordPage::Configure(page, refresh);
+  autofill::ChromeAutofillClient::CreateForWebContents(page);
+  ChromePasswordManagerClient::CreateForWebContents(page);
+}
+
+namespace {
+bool DeviceFrameMatches(content::WebContents* page,
+                        content::RenderFrameHost* frame,
+                        const url::Origin& origin) {
+  return SitePermissionPage::Get(page) && frame && frame->IsActive() &&
+         !origin.opaque() && origin == frame->GetLastCommittedOrigin() &&
+         frame->GetMainFrame() == page->GetPrimaryMainFrame() &&
+         content::WebContents::FromRenderFrameHost(frame) == page &&
+         WindowsWindow::TrustTarget(page).show;
+}
+
+bool CurrentForm(base::WeakPtr<content::WebContents> page,
+                 url::Origin origin,
+                 LocalFormType type) {
+  if (!page || !PasswordPage::AllowsCredentials(page.get(), origin))
+    return false;
+  auto* prefs =
+      Profile::FromBrowserContext(page->GetBrowserContext())->GetPrefs();
+  return type == LocalFormType::kCard
+             ? autofill::prefs::IsAutofillPaymentMethodsEnabled(prefs)
+             : autofill::prefs::IsAutofillProfileEnabled(prefs);
+}
+}  // namespace
+
+void DeviceAccessDelegate::RequestMediaAccessPermission(
+    content::WebContents* page,
+    const content::MediaStreamRequest& request,
+    content::MediaResponseCallback callback) {
+  if (page && page->GetDelegate() != this)
+    page = nullptr;
+  Request(page, request, std::move(callback));
+}
+bool DeviceAccessDelegate::CheckMediaAccessPermission(
+    content::RenderFrameHost* frame,
+    const url::Origin& origin,
+    blink::mojom::MediaStreamType type) {
+  return Check(frame, origin, type);
+}
+
+void DeviceAccessDelegate::Request(content::WebContents* page,
+                                   const content::MediaStreamRequest& request,
+                                   content::MediaResponseCallback callback) {
+  using Type = blink::mojom::MediaStreamType;
+  auto* frame = content::RenderFrameHost::FromID(request.render_process_id,
+                                                 request.render_frame_id);
+  if ((request.audio_type != Type::NO_SERVICE &&
+       request.audio_type != Type::DEVICE_AUDIO_CAPTURE) ||
+      (request.video_type != Type::NO_SERVICE &&
+       request.video_type != Type::DEVICE_VIDEO_CAPTURE) ||
+      (request.audio_type == Type::NO_SERVICE &&
+       request.video_type == Type::NO_SERVICE) ||
+      !DeviceFrameMatches(page, frame, request.url_origin)) {
+    std::move(callback).Run(
+        {}, blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
+    return;
+  }
+  MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
+      page, request, std::move(callback), nullptr);
+}
+
+bool DeviceAccessDelegate::Check(content::RenderFrameHost* frame,
+                                 const url::Origin& origin,
+                                 blink::mojom::MediaStreamType type) {
+  using Type = blink::mojom::MediaStreamType;
+  return frame &&
+         (type == Type::DEVICE_AUDIO_CAPTURE ||
+          type == Type::DEVICE_VIDEO_CAPTURE) &&
+         DeviceFrameMatches(content::WebContents::FromRenderFrameHost(frame),
+                            frame, origin) &&
+         MediaCaptureDevicesDispatcher::GetInstance()
+             ->CheckMediaAccessPermission(frame, origin, type);
+}
+
+namespace {
+// Chromium can offer to save while the form POST is still being committed.
+// Allow only that same-origin submission to finish before binding the sheet
+// to its destination document. Do not carry consent through another load.
+class FormSubmission final : public content::WebContentsObserver {
+ public:
+  explicit FormSubmission(content::WebContents* page);
+  ~FormSubmission() override;
+  void DidStartNavigation(content::NavigationHandle* navigation) override;
+  void DidFinishNavigation(content::NavigationHandle* navigation) override;
+  bool Current() const;
+
+  const url::Origin origin;
+
+ private:
+  content::WeakDocumentPtr document_;
+  ShortcutRouteKey owner_;
+  bool invalid_ = false;
+  bool started_ = false;
+  bool committed_ = false;
+};
+
+FormSubmission::FormSubmission(content::WebContents* page)
+    : WebContentsObserver(page),
+      origin(page->GetPrimaryMainFrame()->GetLastCommittedOrigin()),
+      document_(page->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+      owner_(WindowsWindow::TrustTarget(page, true).key) {}
+
+FormSubmission::~FormSubmission() = default;
+
+void FormSubmission::DidStartNavigation(content::NavigationHandle* navigation) {
+  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument())
+    return;
+  if (started_ || committed_ || !navigation->IsFormSubmission() ||
+      navigation->GetInitiatorOrigin() != origin)
+    invalid_ = true;
+  started_ = true;
+}
+
+void FormSubmission::DidFinishNavigation(
+    content::NavigationHandle* navigation) {
+  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument())
+    return;
+  if (committed_ || !navigation->HasCommitted() || navigation->IsErrorPage() ||
+      !navigation->IsFormSubmission() ||
+      navigation->GetInitiatorOrigin() != origin ||
+      !origin.IsSameOriginWith(navigation->GetURL())) {
+    invalid_ = true;
+    return;
+  }
+  committed_ = true;
+  document_ = web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+}
+
+bool FormSubmission::Current() const {
+  return !invalid_ && owner_.window && web_contents() &&
+         document_.AsRenderFrameHostIfValid() ==
+             web_contents()->GetPrimaryMainFrame() &&
+         WindowsWindow::TrustTarget(web_contents()).key == owner_;
+}
+
+void PresentLocalForm(std::unique_ptr<FormSubmission> submission,
+                      LocalFormType type,
+                      std::u16string summary,
+                      base::OnceCallback<void(LocalFormDecision)> reply,
+                      base::TimeTicks deadline) {
+  auto* page = submission->web_contents();
+  if (page && page->GetController().GetPendingEntry() &&
+      base::TimeTicks::Now() < deadline) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&PresentLocalForm, std::move(submission), type,
+                       std::move(summary), std::move(reply), deadline),
+        base::Milliseconds(100));
+    return;
+  }
+  if (!submission->Current()) {
+    VLOG(1) << "Aven autofill: submission owner or document changed";
+    std::move(reply).Run(LocalFormDecision::kIgnore);
+    return;
+  }
+  const auto origin = submission->origin;
+  const bool card = type == LocalFormType::kCard;
+  const bool update = type == LocalFormType::kAddressUpdate;
+  auto [complete, unavailable] = base::SplitOnceCallback(std::move(reply));
+  if (summary.empty() ||
+      !WindowsWindow::TrustSheet::Show(
+          page, PromptKind::kFormSave,
+          card     ? L"Save payment card?"
+          : update ? L"Update address?"
+                   : L"Save address?",
+          L"In the current Aven profile\n\n" + base::UTF16ToWide(summary),
+          base::UTF8ToWide(origin.Serialize()),
+          card     ? L"Save Card"
+          : update ? L"Update Address"
+                   : L"Save Address",
+          base::BindRepeating(&CurrentForm, page->GetWeakPtr(), origin, type),
+          base::BindOnce(
+              [](base::OnceCallback<void(LocalFormDecision)> done, bool current,
+                 bool accept, bool) {
+                std::move(done).Run(!current ? LocalFormDecision::kIgnore
+                                    : accept ? LocalFormDecision::kAccept
+                                             : LocalFormDecision::kDecline);
+              },
+              std::move(complete))))
+    std::move(unavailable).Run(LocalFormDecision::kIgnore);
+}
+
+}  // namespace
+
+void OfferLocalForm(content::WebContents* page,
+                    LocalFormType type,
+                    std::u16string summary,
+                    base::OnceCallback<void(LocalFormDecision)> reply) {
+  VLOG(1) << "Aven autofill: received local form";
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&PresentLocalForm, std::make_unique<FormSubmission>(page),
+                     type, std::move(summary), std::move(reply),
+                     base::TimeTicks::Now() + base::Seconds(5)),
+      base::Milliseconds(350));
+}
+
 bool IsRegularDebuggingPage(content::WebContents* page) {
   return SitePermissionPage::Get(page) &&
+         !SitePermissionPage::Get(page)->auxiliary &&
          !page->GetBrowserContext()->IsOffTheRecord();
 }
 

@@ -33,11 +33,13 @@ class SitePermissionPage : public base::SupportsUserData::Data {
                 : nullptr;
   }
   static void Configure(content::WebContents* page,
-                        base::RepeatingClosure changed) {
+                        base::RepeatingClosure changed,
+                        bool auxiliary = false) {
     if (!Get(page))
       page->SetUserData(&kSitePermissionPageKey,
                         std::make_unique<SitePermissionPage>());
     Get(page)->changed_ = std::move(changed);
+    Get(page)->auxiliary = auxiliary;
     permissions::PermissionRequestManager::CreateForWebContents(page);
   }
   void Refresh() {
@@ -45,6 +47,7 @@ class SitePermissionPage : public base::SupportsUserData::Data {
       changed_.Run();
   }
   base::WeakPtr<SitePermissionPage> GetWeakPtr() { return weak_.GetWeakPtr(); }
+  bool auxiliary = false;
   base::WeakPtr<SitePermissionPrompt> prompt;
 
  private:
@@ -59,12 +62,22 @@ class SitePermissionPrompt : public permissions::PermissionPrompt {
 
   bool Current() const {
     auto* frame = document_.AsRenderFrameHostIfValid();
-    return !answered_ && page_ && frame && state_ && delegate_ &&
+    auto* requester = requester_.AsRenderFrameHostIfValid();
+    return !answered_ && page_ && frame && state_ && delegate_ && requester &&
+           requester->IsActive() && requester->GetMainFrame() == frame &&
            delegate_->GetCurrentPrompt() == this &&
            !delegate_->Requests().empty() &&
            frame == page_->GetPrimaryMainFrame() &&
            frame->GetLastCommittedOrigin() ==
                url::Origin::Create(delegate_->GetEmbeddingOrigin());
+  }
+  // For delegated device permissions the effective permission origin can
+  // be the top-level site. Identify the actual requesting document as well.
+  GURL RequestingOrigin() const {
+    auto* frame = requester_.AsRenderFrameHostIfValid();
+    return frame && frame != page_->GetPrimaryMainFrame()
+               ? frame->GetLastCommittedOrigin().GetURL()
+               : delegate_->GetRequestingOrigin();
   }
   Delegate* delegate() const { return Current() ? delegate_.get() : nullptr; }
   base::WeakPtr<SitePermissionPrompt> GetWeakPtr() {
@@ -140,6 +153,7 @@ class SitePermissionPrompt : public permissions::PermissionPrompt {
  private:
   base::WeakPtr<content::WebContents> page_;
   content::WeakDocumentPtr document_;
+  content::WeakDocumentPtr requester_;
   base::WeakPtr<SitePermissionPage> state_;
   base::WeakPtr<Delegate> delegate_;
   uint64_t token_;
@@ -193,6 +207,9 @@ inline SitePermissionPrompt::SitePermissionPrompt(content::WebContents* page,
       document_(page->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
       state_(SitePermissionPage::Get(page)->GetWeakPtr()),
       delegate_(delegate->GetWeakPtr()) {
+  if (auto* source = content::RenderFrameHost::FromID(
+          delegate->Requests().front()->get_requesting_frame_id()))
+    requester_ = source->GetWeakDocumentPtr();
   token_ = NextSitePermissionToken();
   state_->prompt = weak_.GetWeakPtr();
   // A pending prompt retries after a competing surface yields focus.

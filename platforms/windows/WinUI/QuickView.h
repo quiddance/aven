@@ -441,6 +441,12 @@ class QuickView {
     surface_.Background(Brush(surface));
   }
 
+  Microsoft::UI::Xaml::XamlRoot ConsentRoot() const {
+    return window_ && !prompt_hidden_ && IsWindowVisible(window_)
+               ? scene_.XamlRoot()
+               : nullptr;
+  }
+
   void SetPromptPresented(bool presented) {
     if (!window_)
       return;

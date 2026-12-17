@@ -2329,6 +2329,12 @@ class AvenWindow {
            settings_.AdmitHover(owner, context, settings, editing);
   }
 
+  XamlRoot QuickViewConsentRoot(ShortcutRouteKey key) const {
+    return key.scope == 7 && ApplicationQuitRoot(key) && view_
+               ? view_->QuickViewConsentRoot()
+               : nullptr;
+  }
+
   XamlRoot ApplicationQuitRoot(ShortcutRouteKey key) const {
     if (!view_ || !primary_lifetime_ || !primary_ready_ ||
         primary_close_queued_ || regular_close_queued_ || unload_dialog_)

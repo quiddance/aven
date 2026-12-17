@@ -524,6 +524,10 @@ class AvenView {
     title_bar_.quit = std::move(request);
   }
 
+  Microsoft::UI::Xaml::XamlRoot QuickViewConsentRoot() const {
+    return quick_view_.ConsentRoot();
+  }
+
   Microsoft::UI::Xaml::XamlRoot ApplicationQuitRoot() const {
     return root_.XamlRoot();
   }

@@ -1,5 +1,18 @@
 // Companion to ApplicationQuitUi.h. Both use the same owner lookup and
 // scrim above hosted Chromium child windows, including secondary windows.
+// A live consent sheet belongs to the preview's own XAML island. The quit
+// path can deliberately hide that island and present on its parent instead.
+XamlRoot PromptRoot(ShortcutRouteKey source, bool consent) {
+  if (consent && source.scope == 7) {
+    const auto owner = FindPinnedRegularOwner(source.parent, source.context);
+    return owner ? owner->QuickViewConsentRoot(source) : nullptr;
+  }
+  if (consent && source.scope == 6 && private_window)
+    return private_window->QuickViewConsentRoot(
+        source.context, {source.parent, source.window, source.generation});
+  return ApplicationQuitRoot(source);
+}
+
 struct PromptSession {
   std::shared_ptr<ApplicationQuitDialog> overlay;
   ShortcutRouteKey source;
@@ -7,11 +20,13 @@ struct PromptSession {
   TextBox field{nullptr};
   CheckBox suppress{nullptr};
   std::optional<bool> forced;
+  bool consent = false;
+  Microsoft::UI::Dispatching::DispatcherQueueTimer consent_delay{nullptr};
 };
 
 std::map<void*, PromptSession> active_prompts;
 
-void FinishPrompt(void* token, bool accepted) noexcept {
+void FinishPrompt(void* token, bool accepted, bool blocked = false) noexcept {
   auto item = active_prompts.extract(token);
   if (item.empty())
     return;
@@ -22,11 +37,15 @@ void FinishPrompt(void* token, bool accepted) noexcept {
   hstring answer;
   try {
     accepted = session.forced.value_or(accepted) &&
-               ApplicationQuitRoot(session.source) == overlay->root;
+               PromptRoot(session.source, session.consent) == overlay->root;
     if (session.field && accepted)
       answer = session.field.Text();
     if (session.suppress)
       suppress = session.suppress.IsChecked().Value();
+    // For site decisions, only the explicit secondary button refuses.
+    // Escape, loss of ownership and Cancel all dismiss the request.
+    if (!session.overlay->dialog.SecondaryButtonText().empty() && !accepted)
+      suppress = blocked && !session.forced.has_value();
   } catch (...) {
     accepted = false;
   }
@@ -53,7 +72,10 @@ bool ShowPrompt(ShortcutRouteKey source,
       application_quit_dialogs.contains(source.context))
     return false;
   try {
-    const auto root = ApplicationQuitRoot(source);
+    const bool consent = kind == PromptKind::kSitePermission ||
+                         kind == PromptKind::kSitePermissionOnce ||
+                         kind == PromptKind::kFormSave;
+    const auto root = PromptRoot(source, consent);
     if (!root || !root.Content())
       return false;
     for (auto const& [key, active] : application_quit_dialogs)
@@ -88,7 +110,16 @@ bool ShowPrompt(ShortcutRouteKey source,
       winui::Name(field, L"Response");
       body.Children().Append(field);
     }
-    if (offer_suppression) {
+    const bool permission = kind == PromptKind::kSitePermission ||
+                            kind == PromptKind::kSitePermissionOnce;
+    if (permission)
+      sheet.SecondaryButtonText(L"Don't Allow");
+    if (kind == PromptKind::kSitePermissionOnce) {
+      suppress = CheckBox();
+      suppress.Content(box_value(L"Allow only this time"));
+      suppress.IsChecked(true);
+      body.Children().Append(suppress);
+    } else if (offer_suppression) {
       suppress = CheckBox();
       suppress.Content(
           box_value(L"Prevent this page from showing more dialogs"));
@@ -100,17 +131,34 @@ bool ShowPrompt(ShortcutRouteKey source,
     auto overlay = std::make_shared<ApplicationQuitDialog>(
         PreparedCloseKey{}, sheet, source.window, root);
     active_prompts.emplace(
-        token, PromptSession{overlay, source, reply, field, suppress, {}});
+        token,
+        PromptSession{overlay, source, reply, field, suppress, {}, consent});
     application_quit_dialogs.emplace(source.context, overlay);
+    if (consent) {
+      sheet.IsPrimaryButtonEnabled(false);
+      sheet.IsSecondaryButtonEnabled(false);
+      const auto delay = sheet.DispatcherQueue().CreateTimer();
+      delay.Interval(std::chrono::milliseconds(550));
+      delay.IsRepeating(false);
+      delay.Tick([target = make_weak(sheet)](auto&&, auto&&) {
+        if (auto dialog = target.get()) {
+          dialog.IsPrimaryButtonEnabled(true);
+          dialog.IsSecondaryButtonEnabled(true);
+        }
+      });
+      active_prompts.at(token).consent_delay = delay;
+      delay.Start();
+    }
     auto operation = overlay->Show();
     operation.Completed([token](auto const& done, auto status) {
-      bool approved = false;
+      auto result = ContentDialogResult::None;
       try {
-        approved = status == Windows::Foundation::AsyncStatus::Completed &&
-                   done.GetResults() == ContentDialogResult::Primary;
+        if (status == Windows::Foundation::AsyncStatus::Completed)
+          result = done.GetResults();
       } catch (...) {
       }
-      FinishPrompt(token, approved);
+      FinishPrompt(token, result == ContentDialogResult::Primary,
+                   result == ContentDialogResult::Secondary);
     });
     return true;
   } catch (...) {

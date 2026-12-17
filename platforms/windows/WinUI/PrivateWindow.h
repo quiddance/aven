@@ -201,6 +201,14 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
   Microsoft::UI::Xaml::XamlRoot ApplicationQuitRoot() const {
     return root_.XamlRoot();
   }
+  Microsoft::UI::Xaml::XamlRoot QuickViewConsentRoot(
+      void* context,
+      PinnedQuickViewKey key) const {
+    return OwnsHoverQuickView(context, key) && quick_view_
+               ? quick_view_->ConsentRoot()
+               : nullptr;
+  }
+
   Microsoft::UI::Xaml::XamlRoot ApplicationQuitPreviewRoot(
       void* context,
       PinnedQuickViewKey key) const {

@@ -117,6 +117,10 @@ class PasswordPage : public base::SupportsUserData::Data {
   }
   uint64_t token() const { return token_; }
   bool update() const { return update_; }
+  std::u16string username() const {
+    return form_ ? form_->GetPendingCredentials().username_value
+                 : std::u16string();
+  }
   bool shown() const { return shown_; }
   const url::Origin& origin() const { return origin_; }
   base::WeakPtr<PasswordPage> GetWeakPtr() { return weak_.GetWeakPtr(); }

@@ -35,7 +35,12 @@ namespace url { struct Origin { static int Create(int n) { return n; } }; }
 enum class ContentSettingsType { NORMAL, GEOLOCATION_WITH_OPTIONS };
 struct GeolocationPromptOptions { int accuracy; };
 using PromptOptions = std::variant<std::monostate, GeolocationPromptOptions>;
-struct Frame { int origin = 1; int GetLastCommittedOrigin() { return origin; } };
+struct Frame {
+ int origin = 1; bool active = true; Frame* parent = nullptr;
+ int GetLastCommittedOrigin() { return origin; }
+ bool IsActive() { return active; }
+ Frame* GetMainFrame() { return parent ? parent : this; }
+};
 struct Document { Frame* frame; Frame* AsRenderFrameHostIfValid() const { return frame; } };
 struct Page { Frame* frame; Frame* GetPrimaryMainFrame() { return frame; } };
 struct Request { int type = 1; int request_type() { return type; } ContentSettingsType GetContentSettingsType() { return type == 3 ? ContentSettingsType::GEOLOCATION_WITH_OPTIONS : ContentSettingsType::NORMAL; } };
@@ -62,7 +67,7 @@ struct Delegate {
  void Dismiss(const PromptOptions& p) { Reply(0,p); }
 };
 struct Prompt {
- Page* page_ = nullptr; Document document_{}; bool state_ = true; std::shared_ptr<Delegate> delegate_;
+ Page* page_ = nullptr; Document document_{}, requester_{}; bool state_ = true; std::shared_ptr<Delegate> delegate_;
  bool answered_ = false, shown_ = false; int shown_at_ = 0;
  METHODS
 };
@@ -76,6 +81,16 @@ int main() {
   base::TimeTicks::now=1000;
   Frame frame,other; Page page{&frame}; auto d=std::make_shared<Delegate>();d->requests.push_back(std::make_unique<Request>());
   auto p=std::make_unique<Prompt>();p->page_=&page;p->document_={&frame};p->delegate_=d;d->current=p.get();
+  p->requester_={&other};
+  assert(!p->Current());
+  other.parent=&frame;
+  assert(p->Current());
+  other.active=false;
+  assert(!p->Current());
+  other.active=true;
+  p->requester_.frame=nullptr;
+  assert(!p->Current());
+  p->requester_={&frame};
   assert(p->Current()); p->Shown();assert(d->shown==1 && d->dismiss_on_close==1);
   assert(!p->CanDecide());p->Respond(1);assert(d->calls==0);
   base::TimeTicks::now+=500;assert(p->CanDecide());
@@ -103,7 +118,7 @@ int main() {
  }
  for(int decision : {0,1,3,4,-1}) {
   Frame frame;Page page{&frame};auto d=std::make_shared<Delegate>();d->requests.push_back(std::make_unique<Request>());
-  Prompt p;p.page_=&page;p.document_={&frame};p.delegate_=d;d->current=&p;p.Shown();base::TimeTicks::now+=500;
+  Prompt p;p.page_=&page;p.document_={&frame};p.requester_={&frame};p.delegate_=d;d->current=&p;p.Shown();base::TimeTicks::now+=500;
   p.Respond(decision);assert(d->calls==((decision>=0&&decision<=3)?1:0));if(d->calls)assert(d->response==decision);
  }
 }

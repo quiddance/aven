@@ -147,6 +147,7 @@
 
 #include "aven_desktop/pinned_create_new_bridge.h"
 #include "aven_desktop/pinned_folder_bridge.h"
+#include "aven_desktop/device_access.h"
 #include "aven_desktop/protected_page_hold.h"
 #include "aven_desktop/protected_profile_ui.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
@@ -9176,7 +9177,12 @@ void Desktop::AdvanceClearTabs(std::shared_ptr<ClearTabsRequest> request) {
 
 #endif
 
-class Desktop::QuickViewSession final : public content::WebContentsDelegate,
+#if BUILDFLAG(IS_WIN)
+using QuickViewDelegate = DeviceAccessDelegate;
+#else
+using QuickViewDelegate = content::WebContentsDelegate;
+#endif
+class Desktop::QuickViewSession final : public QuickViewDelegate,
                                         public content::WebContentsObserver {
  public:
   enum class Phase { kLive, kChecking, kClosing, kPromoting, kCommitted };
@@ -9274,6 +9280,9 @@ Desktop::QuickViewSession::QuickViewSession(
       owned_page_(std::move(page)) {
   InitializeRegularPageFavicon(owned_page_.get());
   owned_page_->SetDelegate(this);
+#if BUILDFLAG(IS_WIN)
+  ConfigureAuxiliaryTrust(owned_page_.get());
+#endif
   owned_page_->SetUserData(
       &kNavigationCheckKey,
       std::make_unique<NavigationCheck>(base::BindRepeating(
@@ -23375,6 +23384,7 @@ bool ProtectPinnedGlancePage(
   if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord() ||
       page.GetUserData(&kNavigationCheckKey))
     return false;
+  ConfigureAuxiliaryTrust(&page);
   ConfigureContentBlockingPage(&page);
   page.SetUserData(
       &kNavigationCheckKey,
@@ -23465,6 +23475,7 @@ bool ProtectPinnedPrivatePage(
       page.GetUserData(&kNavigationCheckKey)) {
     return false;
   }
+  ConfigureAuxiliaryTrust(&page);
   ConfigureContentBlockingPage(&page);
   page.SetUserData(
       &kNavigationCheckKey,

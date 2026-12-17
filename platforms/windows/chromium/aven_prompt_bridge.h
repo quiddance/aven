@@ -7,7 +7,14 @@ namespace aven {
 
 // Strings are borrowed for the call. A successful presentation owns exactly
 // one completion. Null input omits the field, empty input still requests one.
-enum class PromptKind : int32_t { kNormal, kDestructive, kPermission };
+enum class PromptKind : int32_t {
+  kNormal,
+  kDestructive,
+  kPermission,
+  kSitePermission,
+  kSitePermissionOnce,
+  kFormSave
+};
 using PromptReply = void (*)(void*, bool, const wchar_t*, size_t, bool);
 using ShowAvenPrompt = bool (*)(ShortcutRouteKey,
                                 PromptKind,

@@ -47,7 +47,7 @@
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
-#include "content/public/browser/web_contents_delegate.h"
+#include "aven_desktop/device_access.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -78,7 +78,7 @@ namespace aven {
 // Owns the only renderer allowed to navigate in this enrolled OTR profile.
 // The native child outlives this viewport and the shared Swift
 // workspace owns only tab metadata, never the Chromium storage partition.
-class PinnedPrivatePage final : private content::WebContentsDelegate,
+class PinnedPrivatePage final : private DeviceAccessDelegate,
                                 private content::WebContentsObserver,
                                 private content::JavaScriptDialogManager,
                                 private views::WidgetObserver,
