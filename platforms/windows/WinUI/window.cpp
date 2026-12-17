@@ -1110,14 +1110,19 @@ class AvenWindow {
     HWND target = message->hwnd;
     // Observe before the renderer target exits; never consume or replay its
     // click.
-    DWORD folder_process = 0;
-    if (GetWindowThreadProcessId(target, &folder_process) == ui_thread &&
-        folder_process == GetCurrentProcessId() &&
+    const auto event = message->message;
+    const bool pressed = event == WM_LBUTTONDOWN || event == WM_RBUTTONDOWN ||
+                         event == WM_MBUTTONDOWN || event == WM_XBUTTONDOWN ||
+                         event == WM_POINTERDOWN || event == WM_NCLBUTTONDOWN ||
+                         event == WM_NCRBUTTONDOWN || event == WM_NCPOINTERDOWN;
+    DWORD process_id = 0;
+    if (pressed && GetWindowThreadProcessId(target, &process_id) == ui_thread &&
+        process_id == GetCurrentProcessId() &&
         (target == owner || IsChild(owner, target) ||
          GetAncestor(target, GA_ROOTOWNER) == owner)) {
       const auto lifetime = std::weak_ptr<int>(primary_lifetime_);
       try {
-        view_->FolderObserveOutside(*message);
+        view_->ObserveSidebarPress(*message);
       } catch (const hresult_error&) {
       }
       if (lifetime.expired() || !view_ ||

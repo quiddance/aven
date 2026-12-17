@@ -14,6 +14,8 @@
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Markup.h>
+#include <winrt/Windows.UI.Text.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
 #include <winrt/Windows.UI.ViewManagement.h>
@@ -316,6 +318,34 @@ class SidebarStyle {
     resources.Insert(box_value(L"ButtonBackgroundPressed"), pressed_);
     resources.Insert(box_value(L"ButtonBackgroundDisabled"), clear_);
     return button;
+  }
+
+  TextBox InlineTitle(const hstring& title,
+                      Windows::UI::Text::FontWeight weight) const {
+    TextBox input;
+    Name(input, hstring(L"Rename ") + title);
+    input.FontSize(13);
+    input.FontWeight(weight);
+    input.Foreground(primary_);
+    input.MinWidth(0);
+    input.MinHeight(0);
+    input.Padding({0, 0, 0, 0});
+    input.VerticalAlignment(VerticalAlignment::Center);
+    input.UseSystemFocusVisuals(false);
+    // The row owns the surface. Keep the native editing host, caret and
+    // selection without the form field's focus underline or clear button.
+    input.Template(
+        Markup::XamlReader::Load(
+            LR"(<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="TextBox">
+              <ScrollViewer x:Name="ContentElement" Background="Transparent"
+                  IsTabStop="False" ZoomMode="Disabled"
+                  HorizontalScrollBarVisibility="Hidden"
+                  VerticalScrollBarVisibility="Disabled"/>
+            </ControlTemplate>)")
+            .as<ControlTemplate>());
+    input.Text(title);
+    return input;
   }
 
   Grid RowLabel(const UIElement& icon, const hstring& title) const {

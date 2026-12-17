@@ -389,18 +389,9 @@ class FolderPreview {
       Abort(false);
   }
 
-  void ObserveOutside(const MSG& message) {
-    if (phase_ != Phase::kPreview || closing_ ||
-        (message.message != WM_LBUTTONDOWN &&
-         message.message != WM_RBUTTONDOWN &&
-         message.message != WM_MBUTTONDOWN &&
-         message.message != WM_XBUTTONDOWN &&
-         message.message != WM_POINTERDOWN &&
-         message.message != WM_NCLBUTTONDOWN &&
-         message.message != WM_NCRBUTTONDOWN))
-      return;
-    if (!PointInside(panel_, message.pt) &&
-        !PointInside(anchor_.get(), message.pt))
+  void ObservePress(POINT screen) {
+    if (phase_ == Phase::kPreview && !closing_ &&
+        !PointInside(panel_, screen) && !PointInside(anchor_.get(), screen))
       Close(false);
   }
 
@@ -1093,29 +1084,33 @@ class FolderPreview {
       return;
     }
     phase_ = Phase::kRename;
-    rename_ = TextBox();
-    rename_.Text(data_->rows[0].title);
-    rename_.FontSize(13);
-    rename_.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
-    rename_.BorderThickness({0, 0, 0, 0});
-    rename_.Padding({0, 0, 0, 0});
-    rename_.Background(style_.clear());
-    Name(rename_, hstring(L"Rename " + data_->rows[0].title));
+    rename_ = style_.InlineTitle(hstring(data_->rows[0].title),
+                                 source->title.FontWeight());
     WatchComposition(rename_, Phase::kRename);
     const auto weak = Weak();
     const auto binding = Binding();
     const auto serial = serial_;
-    rename_.KeyDown([this, weak, binding, serial](
-                        auto&&, const Input::KeyRoutedEventArgs& args) {
+    // Attach before requesting focus. Handle edit keys before the TextBox
+    // consumes Escape or Enter, but leave composition to the input method.
+    rename_.Loaded([this, weak, binding, serial](auto&&, auto&&) {
+      if (weak.expired() || binding.expired() || serial != serial_ ||
+          phase_ != Phase::kRename)
+        return;
+      const auto input = rename_;
+      if (input.Focus(FocusState::Programmatic))
+        input.SelectAll();
+    });
+    rename_.PreviewKeyDown([this, weak, binding, serial](
+                               auto&&, const Input::KeyRoutedEventArgs& args) {
       if (weak.expired() || binding.expired() || serial != serial_ ||
           composing_)
         return;
       if (args.Key() == Windows::System::VirtualKey::Enter) {
+        args.Handled(true);
         Save(PinnedFolderEdit::kRename, rename_.Text());
-        args.Handled(true);
       } else if (args.Key() == Windows::System::VirtualKey::Escape) {
-        Abort(true);
         args.Handled(true);
+        Abort(true);
       }
     });
     rename_.LostFocus([this, weak, binding, serial](auto&&, auto&&) {
@@ -1125,11 +1120,9 @@ class FolderPreview {
     });
     Grid::SetColumn(rename_, 1);
     source->title.Visibility(Visibility::Collapsed);
-    source->label.Children().Append(rename_);
     rename_host_ = make_weak(source->label);
     rename_title_ = make_weak(source->title);
-    rename_.Focus(FocusState::Programmatic);
-    rename_.SelectAll();
+    source->label.Children().Append(rename_);
     if (!weak.expired() && !binding.expired() && serial == serial_)
       changed_();
   }

@@ -623,8 +623,30 @@ class SidebarSpaces {
                      std::span<const PinnedFolderRow> rows) {
     return folder_preview_->Refresh(old, replacement, rows);
   }
-  void FolderObserveOutside(const MSG& message) {
-    folder_preview_->ObserveOutside(message);
+  void ObservePress(HWND owner, const MSG& message) {
+    if (!inline_rename_) {
+      folder_preview_->ObservePress(message.pt);
+      return;
+    }
+    // The renderer can take input without a WinUI focus transition. Leave
+    // presses in the row and in editor-owned popups (e.g. Paste) alone.
+    if (message.hwnd != owner && !IsChild(owner, message.hwnd))
+      return;
+    POINT client = message.pt;
+    const auto row = inline_rename_->root;
+    const auto root = row.XamlRoot();
+    if (!root || !ScreenToClient(owner, &client))
+      return;
+    const auto bounds =
+        row.TransformToVisual(root.Content().as<UIElement>())
+            .TransformBounds({0, 0, static_cast<float>(row.ActualWidth()),
+                              static_cast<float>(row.ActualHeight())});
+    const auto scale = root.RasterizationScale();
+    const auto x = client.x / scale;
+    const auto y = client.y / scale;
+    if (x < bounds.X || x >= bounds.X + bounds.Width || y < bounds.Y ||
+        y >= bounds.Y + bounds.Height)
+      CancelInlineTabRename();
   }
   void FolderDismiss() { folder_preview_->Dismiss(); }
   void FolderResize(double width, double height, bool left) {
@@ -3817,6 +3839,7 @@ class SidebarSpaces {
     TextBox input;
     bool composing = false;
     bool finishing = false;
+    bool keyboard_transfer = false;
   };
 
   static constexpr wchar_t kInlineRenameSaveError[] =
@@ -4011,28 +4034,14 @@ class SidebarSpaces {
       return false;
     CancelDrag();
     EndDrag();
-    TextBox input;
-    Name(input, hstring(L"Rename " + title));
-    input.Text(title);
-    input.FontSize(13);
-    input.FontWeight(current->selected &&
-                             current->kind != SidebarRowKind::kEssential
-                         ? Windows::UI::Text::FontWeights::Medium()
-                         : Windows::UI::Text::FontWeights::Normal());
-    input.MinWidth(0);
-    input.MinHeight(0);
+    auto input = style_.InlineTitle(
+        hstring(title),
+        current->selected && current->kind != SidebarRowKind::kEssential
+            ? Windows::UI::Text::FontWeights::Medium()
+            : Windows::UI::Text::FontWeights::Normal());
     input.Margin(current->kind == SidebarRowKind::kEssential
-                     ? Thickness{8, 3, 8, 3}
-                     : Thickness{RowAway(*current) ? 46.0 : 37.0, 3, 1, 3});
-    input.Padding({0, 2, 3, 2});
-    input.Background(style_.clear());
-    input.Foreground(style_.primary());
-    input.BorderThickness({0, 0, 0, 0});
-    for (const auto* key :
-         {L"TextControlBackground", L"TextControlBackgroundPointerOver",
-          L"TextControlBackgroundFocused", L"TextControlBorderBrushFocused"})
-      input.Resources().Insert(box_value(key), style_.clear());
-    input.VerticalContentAlignment(VerticalAlignment::Center);
+                     ? Thickness{8, 0, 8, 0}
+                     : Thickness{RowAway(*current) ? 46.0 : 37.0, 0, 10, 0});
     input.Loaded([this, lifetime, token](auto&&, auto&&) {
       if (!lifetime.expired() && inline_rename_ &&
           inline_rename_->token == token) {
@@ -4063,6 +4072,12 @@ class SidebarSpaces {
         FinishInlineRename(token, args.Key() == VirtualKey::Enter, true);
       }
     });
+    input.LosingFocus([this, lifetime, token](auto&&, const auto& args) {
+      if (!lifetime.expired() && inline_rename_ &&
+          inline_rename_->token == token)
+        inline_rename_->keyboard_transfer =
+            args.InputDevice() == Input::FocusInputDeviceKind::Keyboard;
+    });
     input.LostFocus([this, lifetime, token](auto&&, auto&&) {
       if (lifetime.expired() || !inline_rename_ ||
           inline_rename_->token != token || inline_rename_->finishing) {
@@ -4073,7 +4088,10 @@ class SidebarSpaces {
         if (!lifetime.expired() && inline_rename_ &&
             inline_rename_->token == token &&
             inline_rename_->input.FocusState() == FocusState::Unfocused) {
-          FinishInlineRename(token, !inline_rename_->composing, false);
+          FinishInlineRename(
+              token,
+              inline_rename_->keyboard_transfer && !inline_rename_->composing,
+              false);
         }
       });
     });

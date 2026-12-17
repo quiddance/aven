@@ -554,10 +554,14 @@ class AvenView {
       return false;
     if (IsShortcutEditing(command))
       return true;
+    // Escape belongs to the active editor. Browser dismissal otherwise
+    // consumes the key before the inline field can cancel its draft.
+    if (spaces_.InlineTabRenameActive() || spaces_.FolderEditing())
+      return false;
     if (command == "dismissFeature" || command == "closeTab")
       return !unload_prompt_presented_ && !naming_presented_;
     if (library_.SpacesFormPresented() || HasCompetingCommandSurface() ||
-        spaces_.InlineTabRenameActive() || recent_tabs_.open())
+        recent_tabs_.open())
       return false;
     if (ShortcutHasTextFocus(root_) &&
         (command == "back" || command == "forward" || command == "nextTab" ||
@@ -1162,8 +1166,8 @@ class AvenView {
   bool FolderOwnsFocusedPopup(HWND foreground) const {
     return spaces_.FolderOwnsFocusedPopup(foreground);
   }
-  void FolderObserveOutside(const MSG& message) {
-    spaces_.FolderObserveOutside(message);
+  void ObserveSidebarPress(const MSG& message) {
+    spaces_.ObservePress(native_, message);
   }
 
   bool CanInvokePinnedReturn(HWND owner) const {

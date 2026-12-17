@@ -3647,6 +3647,22 @@ with ExitStack() as stack:
             }
         }
 
+        function Assert-InlineTitleLayout($inputField, $bounds) {
+            $rect = $inputField.Current.BoundingRectangle
+            $offset = ($rect.Top + $rect.Height / 2) - ($bounds.Top + $bounds.Height / 2)
+            if ($rect.IsEmpty -or !$bounds.Contains($rect) -or [Math]::Abs($offset) -gt 1) {
+                throw 'The inline title is not vertically centered in its row.'
+            }
+            $buttons = $inputField.FindAll([Windows.Automation.TreeScope]::Descendants,
+                [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [Windows.Automation.ControlType]::Button))
+            foreach ($button in $buttons) {
+                if (!$button.Current.IsOffscreen -and !$button.Current.BoundingRectangle.IsEmpty) {
+                    throw 'An inline title exposed a form button.'
+                }
+            }
+        }
+
         function Open-RenameEditor($Scenario, $Original, [IntPtr]$Renderer, [string]$Token, [string[]]$Requests) {
             $Title = $Scenario.before
             $rowName = "$Title, selected"
@@ -3846,7 +3862,8 @@ with ExitStack() as stack:
                 if (!$inputField -or !$focused -or $focused.surface -cne 'chrome' -or
                     $focused.control_type -cne 'ControlType.Edit' -or ($inputField.GetRuntimeId() -join ',') -cne $focused.runtime_id) { return }
                 $rect = $inputField.Current.BoundingRectangle
-                if ($rect.IsEmpty -or !$bounds.Contains($rect) -or (Field-Value $inputField) -cne $Title) {
+                Assert-InlineTitleLayout $inputField $bounds
+                if ((Field-Value $inputField) -cne $Title) {
                     throw 'The focused editor did not keep the current title in the same row.'
                 }
                 [ordered]@{ label = "Rename $Title"; editor_id = $focused.runtime_id; focus = $focused
@@ -3982,6 +3999,21 @@ with ExitStack() as stack:
                 $step.escape_page = Assert-RenamePage $scenario $page $renderer $token $requests
             }
 
+            $before = Saved-Workspace -Digest
+            $step.outside_editor = Open-RenameEditor $scenario $page $renderer $token $requests
+            Send-RenameInput $step.outside_editor text 'discard this draft'
+            $field = UIA-Item $scenario.field ([Windows.Automation.ControlType]::Edit)
+            $rect = $field.Current.BoundingRectangle
+            if ($rect.IsEmpty -or ($field.GetRuntimeId() -join ',') -cne $page.runtime_id) {
+                throw 'The page field changed before the outside click.'
+            }
+            [AvenPinnedInput]::ClickPage($owner, $browserPid, [IntPtr]$page.viewport_hwnd,
+                [int]($rect.Left + $rect.Width / 2), [int]($rect.Top + $rect.Height / 2))
+            $step.outside = Wait-RenameResult $scenario $step.outside_editor $scenario.before '' -Blur
+            $step.outside_focus = Wait-SidebarPageFocus $owner $scenario.field
+            if ((Saved-Workspace -Digest) -cne $before) { throw 'Clicking away saved the draft.' }
+            $step.outside_page = Assert-RenamePage $scenario $page $renderer $token $requests
+
             $step.editor = Open-RenameEditor $scenario $page $renderer $token $requests
             $text = '  ' + $scenario.after + '  '
             Send-RenameInput $step.editor text $text
@@ -4045,7 +4077,7 @@ with ExitStack() as stack:
         $report.processes = @(Process-Roles)
         Close-PlacementRestart
         $proof.status = 'verified'
-        $report.checks.Add('Native inline Rename kept each selected live draft. Escape and a denied save preserved Workspace bytes. Enter retry, Tab blur, and relaunch verified ordinary, root and folder titles.')
+        $report.checks.Add('Native inline Rename kept each selected live draft. Escape, a page click and a denied save preserved Workspace bytes. Enter retry, Tab blur, and relaunch verified ordinary, root and folder titles.')
     }
 
         function Require-PinCaptureOwner([string]$tool) {
