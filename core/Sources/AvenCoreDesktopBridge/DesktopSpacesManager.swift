@@ -24,6 +24,7 @@ enum DesktopSpacesManagerOperation: Int32 {
     case moveLeft, moveRight, createFolder, toggleFolder, renameFolder, folderIcon, removeFolder
     case renameTab, tabIcon, editPinnedURL, replacePinnedURL, toggleMute, exportSpace, createSpace
     case pinTab, unpinTab, makeEssential, openSplit, dissolveSplit, duplicateTab, websiteProfile
+    case clearArchive
 }
 
 extension AvenTab {
@@ -101,6 +102,13 @@ extension DesktopWorkspace {
                     throw WorkspaceStatus.invalid
                 }
                 changed = workspace.editPinnedURL(tab, address: source.url.absoluteString)
+            case .clearArchive:
+                guard row == nil, target == nil, text.isEmpty, workspace.selectedSpaceID == id,
+                    workspace.archivedTabs?.isEmpty == false
+                else { throw WorkspaceStatus.invalid }
+                // The workspace transaction prunes orphaned navigation and checks locked profiles.
+                workspace.archivedTabs = nil
+                return id
             case .toggleMute:
                 guard workspace.toggleMute(try tab()) != nil else { throw WorkspaceStatus.invalid }
                 return row

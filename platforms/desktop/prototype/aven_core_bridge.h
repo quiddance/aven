@@ -338,6 +338,7 @@ enum AvenCoreSpacesManagerOperation {
   AVEN_SPACES_DISSOLVE_SPLIT,
   AVEN_SPACES_DUPLICATE_TAB,
   AVEN_SPACES_WEBSITE_PROFILE,
+  AVEN_SPACES_CLEAR_ARCHIVE,
 };
 int32_t aven_core_spaces_manager_name_valid(const char* text,
                                             uint64_t byte_count);

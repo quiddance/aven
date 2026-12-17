@@ -178,7 +178,7 @@ void RefreshShortcutRouting() {
   if (IsPinnedRegularOwner()) {
     const bool bound = pinned_settings_shortcut_icon_->bind_route(
         {host_, nullptr, PinnedSettingsContext(), 0, 0}, PresentationContext(),
-        PageShareMenu);
+        PageShareMenu, ClearArchiveMenu);
     if (!weak)
       return;
     shortcut_regular_bound_ = bound;
@@ -192,7 +192,7 @@ void RefreshShortcutRouting() {
     const bool bound = pinned_settings_shortcut_icon_->bind_route(
         {private_key_.window, host_, private_tab_context_.get(),
          private_key_.generation, 1},
-        PresentationContext(), PageShareMenu);
+        PresentationContext(), PageShareMenu, nullptr);
     if (!weak)
       return;
     shortcut_private_bound_ = bound;
@@ -335,6 +335,100 @@ bool RunQuickViewTabShortcut(ShortcutRouteKey key, const std::string& command) {
   const std::string target = *id;
   SetForegroundWindow(host_);
   return weak && GetForegroundWindow() == host_ && SelectRegularTab(target);
+}
+
+bool CanClearArchive() const {
+  return show_prompt_ && !archive_confirmation_pending_ &&
+         !ApplicationQuitPending() && !WindowClosePending() && !command_open_ &&
+         !native_spaces_.busy && CanTraversePageFocus() &&
+         (!pinned_library_ ||
+          (pinned_library_->section == LibrarySection::kArchive &&
+           !pinned_library_->restore));
+}
+
+static bool ClearArchiveMenu(ShortcutRouteKey key, bool activate) {
+  auto* owner = PresentationWindow(FindPresentation(key.context));
+  if (!owner || key.scope != 0 || owner->host_ != key.window ||
+      !owner->CanClearArchive())
+    return false;
+  if (activate)
+    return owner->RunBrowserShortcut(key, "clearArchive");
+  const auto rows = owner->PinnedArchiveRows({});
+  return rows && !rows->empty();
+}
+
+// Capture the entire archive, independent of any search in the Library.
+// Refresh the transaction revision on approval so unrelated page updates
+// cannot invalidate a decision about an unchanged set of archived tabs.
+std::vector<std::string> ArchiveIDs() const {
+  std::vector<std::string> ids;
+  if (const auto rows = PinnedArchiveRows({})) {
+    ids.reserve(rows->size());
+    for (const auto& row : *rows)
+      ids.push_back(row.id);
+  }
+  return ids;
+}
+
+bool ConfirmClearArchive() {
+  if (!CanClearArchive() || GetForegroundWindow() != host_)
+    return false;
+  struct Decision {
+    base::WeakPtr<WindowsWindow> owner;
+    std::vector<std::string> ids;
+  };
+  auto pending = std::make_unique<Decision>(
+      Decision{weak_factory_.GetWeakPtr(), ArchiveIDs()});
+  if (pending->ids.empty())
+    return false;
+  const std::wstring message =
+      L"Remove archived tabs and their saved navigation from every profile? "
+      L"Open tabs, pins and downloaded files will stay.";
+  archive_confirmation_pending_ = true;
+  const auto weak = pending->owner;
+  if (!show_prompt_(
+          RegularApplicationQuitSource(), PromptKind::kDestructive,
+          L"Clear archived tabs?", message.data(), message.size(), nullptr,
+          nullptr, 0, L"Clear Archive", L"Cancel", false, pending.get(),
+          +[](void* token, bool approved, const wchar_t*, size_t, bool) {
+            std::unique_ptr<Decision> decision(static_cast<Decision*>(token));
+            auto owner = decision->owner;
+            if (!owner)
+              return;
+            owner->archive_confirmation_pending_ = false;
+            if (!approved || !owner->CanClearArchive())
+              return;
+            const auto snapshot = owner->ReadSpacesManager();
+            if (!owner)
+              return;
+            if (!snapshot || decision->ids != owner->ArchiveIDs()) {
+              owner->ShowRegularWindowWarning(
+                  u"Clear Archived Tabs",
+                  u"The archive changed. Review it and try again.");
+              return;
+            }
+            const auto result = owner->ApplySpacesManager(
+                *snapshot, AVEN_SPACES_CLEAR_ARCHIVE, owner->Sidebar().space_id,
+                {}, {}, {});
+            if (!owner)
+              return;
+            if (!result.second.empty()) {
+              owner->ShowRegularWindowWarning(u"Clear Archived Tabs",
+                                              result.second);
+              return;
+            }
+            if (owner->pinned_library_) {
+              owner->pinned_library_->archive_status.clear();
+              owner->pinned_library_->archive_dirty = true;
+            }
+            owner->Update();
+          })) {
+    if (weak)
+      archive_confirmation_pending_ = false;
+    return false;
+  }
+  pending.release();
+  return true;
 }
 
 // An open flyout may outlive a navigation or the originating window. Pass
@@ -725,6 +819,8 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
            RunPinnedDuplicateTab(host_, row->first.c_str(), row->second.ticket,
                                  PinnedDuplicateTabAction::kDuplicate);
   }
+  if (*kind == "clearArchive" && command == "clearArchive" && key.scope == 0)
+    return ConfirmClearArchive();
   if (*kind == "resetPins" && key.scope == 0)
     return ConfirmSpaceAction(Sidebar().space_id, true);
   if (*kind == "clearTabs" && key.scope == 0 && pinned_sidebar_.clear_ticket) {

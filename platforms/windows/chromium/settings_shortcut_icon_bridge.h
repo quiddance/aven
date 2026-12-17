@@ -53,6 +53,9 @@ struct BrowserShortcutLabel {
 // prepared page after the menu closes. The owner is an opaque presentation.
 using PageShareMenuCallback = uint64_t (*)(void*, ShortcutRouteKey, uint64_t);
 
+// A query only reports availability. Activation requests confirmation.
+using ClearArchiveMenuCallback = bool (*)(ShortcutRouteKey, bool activate);
+
 struct PinnedSettingsShortcutIconApi {
   uint32_t version;
   uint32_t size;
@@ -60,7 +63,10 @@ struct PinnedSettingsShortcutIconApi {
   bool (*admit)(HWND owner, void* context, HWND settings, bool write);
   bool (*validate_icon)(const char* choice);
   bool (*apply_icon)(const char* choice);
-  bool (*bind_route)(ShortcutRouteKey key, void* owner, PageShareMenuCallback);
+  bool (*bind_route)(ShortcutRouteKey key,
+                     void* owner,
+                     PageShareMenuCallback,
+                     ClearArchiveMenuCallback);
   bool (*can_route)(ShortcutRouteKey key, const char* command);
   bool (*perform_ui)(ShortcutRouteKey key, const char* command);
   bool (*record_state)(HWND owner,
@@ -91,7 +97,7 @@ struct PinnedSettingsShortcutIconApi {
   bool (*labels)(ShortcutRouteKey, const BrowserShortcutLabel*, size_t);
   bool (*bind_integrations)(HWND, void*, IntegrationQuery);
 };
-inline constexpr uint32_t kPinnedSettingsShortcutIconVersion = 3;
+inline constexpr uint32_t kPinnedSettingsShortcutIconVersion = 4;
 using GetPinnedSettingsShortcutIconApi =
     const PinnedSettingsShortcutIconApi* (*)();
 inline constexpr char kGetPinnedSettingsShortcutIconSymbol[] =

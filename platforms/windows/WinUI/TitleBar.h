@@ -262,6 +262,7 @@ class BrowserTitleBar {
   std::wstring pinned_glance_shortcut;
   std::function<std::function<void()>()> duplicate_tab;
   std::function<uint64_t(uint64_t)> share_page;
+  std::function<bool(bool)> clear_archive;
   std::vector<Entry> spaces, tabs;
 
  private:
@@ -302,6 +303,14 @@ class BrowserTitleBar {
     }
     if (archived_tabs)
       items.Append(Item(L"Archived Tabs", archived_tabs, true));
+    if (clear_archive) {
+      auto item = Item(
+          L"Clear Archived Tabs…", [clear = clear_archive] { clear(true); },
+          true);
+      item.IsEnabled(clear_archive(false));
+      item.KeyboardAcceleratorTextOverride(ShortcutLabel("clearArchive"));
+      items.Append(item);
+    }
     if (duplicate_tab) {
       const auto action = duplicate_tab();
       auto item = Item(L"Duplicate Tab", action, true);

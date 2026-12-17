@@ -23225,6 +23225,7 @@ class WindowsWindow final : public Desktop,
   std::optional<ShortcutRecordingSession> shortcut_recording_;
   HWND shortcut_settings_window_ = nullptr;
   bool shortcut_regular_bound_ = false, shortcut_private_bound_ = false;
+  bool archive_confirmation_pending_ = false;
   bool shortcut_composing_ = false;
   raw_ptr<const PinnedSettingsGeneralApi> pinned_settings_general_ = nullptr;
   raw_ptr<const ContentBlockingSettingsApi> blocking_settings_api_ = nullptr;
@@ -24738,7 +24739,7 @@ bool WindowsWindow::PinnedGlanceController::PreTranslateBrowserShortcut(
   const auto self = Pin(ContextToken());
   const ShortcutRouteKey key{key_.window, key_.owner, ContextToken(),
                              key_.generation, 2};
-  if (!self || !shortcuts_ui_->bind_route(key, nullptr, nullptr) ||
+  if (!self || !shortcuts_ui_->bind_route(key, nullptr, nullptr, nullptr) ||
       !self->CanInteract())
     return false;
   const auto bindings = session_->browser_shortcuts.Run(2);

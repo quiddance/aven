@@ -2400,12 +2400,14 @@ class AvenWindow {
     return true;
   }
   bool BindShortcutRoute(ShortcutRouteKey key,
-                         std::function<uint64_t(uint64_t)> share) {
+                         std::function<uint64_t(uint64_t)> share,
+                         std::function<bool(bool)> clear_archive) {
     if (key.scope != 0 || key.generation || key.parent ||
         !OwnsPinnedTabFocus(key.context, key.window) || !view_ ||
         primary_close_queued_ || regular_close_queued_)
       return false;
-    view_->BindBrowserShortcutRouting(std::move(share));
+    view_->BindBrowserShortcutRouting(std::move(share),
+                                      std::move(clear_archive));
     return true;
   }
   bool CanShortcutRoute(ShortcutRouteKey key, const char* command) const {
@@ -6036,7 +6038,10 @@ const PinnedSettingsProfilesApi pinned_settings_profiles_api = {
 bool SetBrowserShortcutLabels(ShortcutRouteKey,
                               const BrowserShortcutLabel*,
                               size_t);
-bool BindBrowserShortcutRoute(ShortcutRouteKey, void*, PageShareMenuCallback);
+bool BindBrowserShortcutRoute(ShortcutRouteKey,
+                              void*,
+                              PageShareMenuCallback,
+                              ClearArchiveMenuCallback);
 bool CanBrowserShortcutRoute(ShortcutRouteKey key, const char* command);
 bool PerformBrowserShortcutRoute(ShortcutRouteKey key, const char* command);
 bool ApplicationQuitUi(ShortcutRouteKey, const PreparedCloseKey&, int32_t);
@@ -6656,7 +6661,8 @@ bool SetBrowserShortcutLabels(ShortcutRouteKey key,
 }
 bool BindBrowserShortcutRoute(ShortcutRouteKey key,
                               void* owner,
-                              PageShareMenuCallback request) {
+                              PageShareMenuCallback request,
+                              ClearArchiveMenuCallback clear) {
   try {
     std::function<uint64_t(uint64_t)> share;
     if (owner && request) {
@@ -6666,7 +6672,13 @@ bool BindBrowserShortcutRoute(ShortcutRouteKey key,
     }
     if (key.scope == 0) {
       const auto target = FindPinnedRegularOwner(key.window, key.context);
-      return target && target->BindShortcutRoute(key, std::move(share));
+      std::function<bool(bool)> clear_archive;
+      if (clear)
+        clear_archive = [key, clear](bool activate) {
+          return clear(key, activate);
+        };
+      return target && target->BindShortcutRoute(key, std::move(share),
+                                                 std::move(clear_archive));
     }
     if (key.scope == 1) {
       const auto target = FindPrivateWindow({key.window, key.generation});
