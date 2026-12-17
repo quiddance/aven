@@ -2,6 +2,8 @@
 
 ## Next Windows work
 
+**[F27 Spaces Manager folder drops](../docs/UI_BEHAVIOR.md#windows-spaces-manager-folder-drops-17-december-2026), 17 December.** Drag onto a populated folder title to insert first, between children to place within the folder, or onto the outer edges to pin beside it. Check that the folder stays open or collapsed. The Windows ARM64 build passed 25 checks. Nick confirmed Spaces Manager folder drops on 17 December.
+
 **[U08 Spaces Manager](../docs/UI_BEHAVIOR.md#windows-spaces-manager-drag-scrolling-17-december-2026), 17 December.** In Library → Spaces, hold a tab or pin near the outer edge to reach another Space, then near the bottom of a long list to reveal more rows. Try dropping into a folder or pressing Escape to keep the manager open without moving the tab. Nineteen isolated Windows ARM64 checks passed. Nick confirmed Spaces Manager drag scrolling on 17 December.
 
 **[U08 sidebar drag scrolling](../docs/UI_BEHAVIOR.md#windows-sidebar-drag-scrolling-17-december-2026), 17 December.** Hold a tab, pin or folder preview result near the top or bottom of a long list. Move into the middle to stop, or press Escape to cancel. Nick confirmed regular sidebar auto-scroll on 17 December after 18 Windows ARM64 checks.

@@ -27,6 +27,7 @@ extension DesktopWorkspace {
         let purpose: DesktopSpaceAuthentication.Purpose?
         var transferPlacement = placement
         var transferBefore = before
+        var beforeFolder: UUID?
         if operation == .groupTabs {
             guard method == nil, let requested, let moving, let before,
                 let grouping = TabGrouping(moving: moving, beside: before, name: name, in: original),
@@ -56,11 +57,32 @@ extension DesktopWorkspace {
                 guard requested == original.selectedSpaceID, target != requested, placement == nil, before == nil
                 else { throw WorkspaceStatus.invalid }
             }
-            guard method == nil, let requested, let target, moving != nil,
+            guard method == nil, let requested, let target, let moving,
                 let source = original.spaces.first(where: { $0.id == requested }),
                 let destination = original.spaces.first(where: { $0.id == target }),
                 protectedAccess.isAccessible(source), protectedAccess.isAccessible(destination)
             else { throw WorkspaceStatus.invalid }
+            // The manager anchors a drop to a row, including folder headers.
+            // Resolve against saved order even when only open children are visible.
+            if operation == .transfer, let before, let placement {
+                switch placement {
+                case .pins:
+                    if destination.pinnedItems.contains(.folder(before)) {
+                        beforeFolder = before
+                        transferBefore = nil
+                    } else if !destination.pinnedItems.contains(.tab(before)) {
+                        throw WorkspaceStatus.invalid
+                    }
+                case .folder(let folder):
+                    let members = destination.dropMembers(in: placement, excluding: moving)
+                    if before == folder {
+                        transferBefore = members.first?.id
+                    } else if !members.contains(where: { $0.id == before }) {
+                        throw WorkspaceStatus.invalid
+                    }
+                case .tabs, .essentials: break
+                }
+            }
             space = target
             profile = destination.profileID
             protection = nil
@@ -210,7 +232,8 @@ extension DesktopWorkspace {
             else { throw WorkspaceStatus.invalid }
             let transfer = TabTransfer(
                 tabID: moving, destinationID: space, placement: transferPlacement, before: transferBefore,
-                activate: [.moveToSpace, .createSpace, .createPrivateSpace].contains(operation))
+                activate: [.moveToSpace, .createSpace, .createPrivateSpace].contains(operation),
+                beforeFolder: beforeFolder)
             switch transfer.decide(in: updated, isPrivate: false, hasLivePage: false) {
             case .ready(let transferPlan):
                 let next = transferPlan.replacesIdentity ? UUID() : moving

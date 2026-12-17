@@ -5,6 +5,54 @@ import XCTest
 @testable import AvenCoreDesktopBridge
 
 final class DesktopPinGroupingTests: XCTestCase {
+    func testManagerFolderRowsResolveAgainstSavedOrder() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("Workspace.json")
+        var workspace = Workspace()
+        var folder = AvenFolder(name: "Projects")
+        folder.collapsed = true
+        let next = AvenFolder(name: "Archive")
+        let tabs = try (0...3).map { index in
+            AvenTab(
+                url: try XCTUnwrap(URL(string: "https://example.test/\(index)")),
+                title: "Page \(index)", pinned: index != 3)
+        }
+        let space = workspace.selectedSpaceID
+        let moving = tabs[3].id
+        workspace.spaces[0].folders = [folder, next]
+        workspace.spaces[0].tabs = tabs
+        workspace.spaces[0].tabs[0].folderID = folder.id
+        workspace.spaces[0].tabs[1].folderID = folder.id
+        workspace.spaces[0].selectedTabID = moving
+        workspace.spaces[0].pinnedOrder = [.folder(folder.id), .tab(tabs[2].id), .folder(next.id)]
+        try JSONEncoder().encode(workspace).write(to: file)
+        let owner = try DesktopWorkspace(path: file.path)
+        let original = owner.rawSnapshot
+        func preview(_ placement: TabPlacement, before: UUID?) throws -> AvenSpace {
+            let plan = try owner.prepareSpaceChange(
+                in: nil, operation: .transfer, space: space, name: "", method: nil, target: space,
+                moving: moving, placement: placement, before: before)
+            _ = try owner.finishSpaceChange(in: nil, token: plan.token, authenticated: false, commit: false)
+            XCTAssertEqual(owner.rawSnapshot, original)
+            return try XCTUnwrap(plan.updated.spaces.first)
+        }
+        let first = try preview(.folder(folder.id), before: folder.id)
+        XCTAssertTrue(first.folders[0].collapsed)
+        XCTAssertEqual(first.selectedTabID, moving)
+        XCTAssertEqual(first.tabs.filter { $0.folderID == folder.id }.map(\.id), [moving, tabs[0].id, tabs[1].id])
+        let middle = try preview(.folder(folder.id), before: tabs[1].id)
+        XCTAssertEqual(middle.tabs.filter { $0.folderID == folder.id }.map(\.id), [tabs[0].id, moving, tabs[1].id])
+        let root = try preview(.pins, before: next.id)
+        XCTAssertEqual(root.pinnedItems, [.folder(folder.id), .tab(tabs[2].id), .tab(moving), .folder(next.id)])
+        XCTAssertThrowsError(try preview(.pins, before: tabs[0].id))
+        XCTAssertThrowsError(try preview(.pins, before: UUID()))
+        XCTAssertThrowsError(try preview(.folder(folder.id), before: tabs[2].id))
+        XCTAssertThrowsError(try preview(.folder(UUID()), before: folder.id))
+        XCTAssertEqual(owner.rawSnapshot, original)
+    }
+
     func testFolderEdgesAndPinEdgesUseTheSameRootOrder() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

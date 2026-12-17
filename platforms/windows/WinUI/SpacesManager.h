@@ -2634,44 +2634,100 @@ class SpacesManager {
           divider = bounds.Y + bounds.Height;
           continue;
         }
-        if (!Contains(bounds, point))
-          continue;
-        if (row.kind == SidebarRowKind::kFolder)
-          return Drop{id, row.id, "", SpacesManagerPlacement::kFolder, bounds};
-        if (row.id == drag_->row)
-          return {};
+        const auto kind = row.kind;
+        const bool header = kind == SidebarRowKind::kFolder;
+        const bool child = kind == SidebarRowKind::kFolderTab;
+        const bool last_child = child && (index + 1 == sidebar.last_.size() ||
+                                          sidebar.last_[index + 1].kind !=
+                                              SidebarRowKind::kFolderTab);
+        const float bottom = bounds.Y + bounds.Height;
         const float edge = std::min(7.0f, bounds.Height / 4);
-        if (!drag_->split && row.kind == SidebarRowKind::kPin &&
-            point.Y > bounds.Y + edge &&
-            point.Y < bounds.Y + bounds.Height - edge)
+        // The outer boundary follows the last visible child. The inner
+        // halves of a child order siblings without detaching the pin.
+        const bool below = last_child && point.Y >= bottom - edge &&
+                           point.Y < bottom + sidebar.rows_.Spacing() &&
+                           point.X >= bounds.X &&
+                           point.X < bounds.X + bounds.Width;
+        if (!below && !Contains(bounds, point))
+          continue;
+        const bool after = point.Y >= bounds.Y + bounds.Height / 2;
+        const float line = (after ? bottom : bounds.Y) - 1;
+        if (header || below || kind == SidebarRowKind::kPin) {
+          if (header) {
+            const bool children =
+                index + 1 < sidebar.last_.size() &&
+                sidebar.last_[index + 1].kind == SidebarRowKind::kFolderTab;
+            if (point.Y >= bounds.Y + edge &&
+                (children || point.Y <= bottom - edge))
+              return Drop{id, row.id, row.id, SpacesManagerPlacement::kFolder,
+                          bounds};
+          } else if (!below) {
+            if (row.id == drag_->row)
+              return {};
+            if (!drag_->split && point.Y > bounds.Y + edge &&
+                point.Y < bottom - edge)
+              return Drop{id,     "",  row.id, SpacesManagerPlacement::kPins,
+                          bounds, true};
+          }
+          // A root anchor can be either a loose pin or a folder. Skip
+          // displayed children and the retained drag source.
+          std::string anchor;
+          for (size_t i = index + (after ? 1 : 0); i < sidebar.last_.size();
+               ++i) {
+            const auto& next = sidebar.last_[i];
+            if ((next.kind == SidebarRowKind::kFolder ||
+                 next.kind == SidebarRowKind::kPin) &&
+                next.id != drag_->row) {
+              anchor = next.id;
+              break;
+            }
+          }
+          if (below) {
+            size_t parent = index;
+            while (parent &&
+                   sidebar.last_[parent].kind == SidebarRowKind::kFolderTab)
+              --parent;
+            if (sidebar.last_[parent].kind != SidebarRowKind::kFolder)
+              return {};
+            const auto& button = sidebar.controls_[parent].button;
+            if (!button)
+              return {};
+            bounds = Bounds(button);
+          }
           return Drop{id,
                       "",
-                      row.id,
+                      anchor,
                       SpacesManagerPlacement::kPins,
-                      {bounds.X + 16, bounds.Y + bounds.Height + 0.5f,
-                       std::max(0.0f, bounds.Width - 16), 2},
-                      true};
-        const bool after = point.Y >= bounds.Y + bounds.Height / 2;
+                      {bounds.X, line, bounds.Width, 2}};
+        }
+        if (row.id == drag_->row)
+          return {};
+        std::string folder;
+        if (child) {
+          const auto member = FindRow(column, row.id);
+          if (!member || member->folder.empty())
+            return {};
+          folder = member->folder;
+        }
         std::string before = row.id;
         if (after) {
           before.clear();
           for (size_t next = index + 1; next < sidebar.last_.size(); ++next) {
             const auto& candidate = sidebar.last_[next];
-            if (candidate.kind == row.kind && candidate.id != drag_->row) {
+            if (child && candidate.kind != SidebarRowKind::kFolderTab)
+              break;
+            if (candidate.kind == kind && candidate.id != drag_->row) {
               before = candidate.id;
               break;
             }
           }
         }
         return Drop{id,
-                    "",
+                    folder,
                     before,
-                    row.kind == SidebarRowKind::kPin ||
-                            row.kind == SidebarRowKind::kFolderTab
-                        ? SpacesManagerPlacement::kPins
-                        : SpacesManagerPlacement::kTabs,
-                    {bounds.X, bounds.Y + (after ? bounds.Height : 0),
-                     bounds.Width, 2}};
+                    child ? SpacesManagerPlacement::kFolder
+                          : SpacesManagerPlacement::kTabs,
+                    {bounds.X, line, bounds.Width, 2}};
       }
       if (sidebar.pins_end_ && Contains(Bounds(sidebar.pins_end_), point))
         return Drop{id, "", "", SpacesManagerPlacement::kPins,
@@ -2926,6 +2982,12 @@ class SpacesManager {
       RestoreDropLayout();
       return;
     }
+    // Group and order can use the same pin as anchor. A previous
+    // insertion placeholder must not survive a switch to the area cue.
+    if (drop_->group || drop_->placement == SpacesManagerPlacement::kFolder) {
+      RestoreDropLayout();
+      return;
+    }
     if (preview_space_ == drop_->space && preview_anchor_ == drop_->anchor &&
         preview_placement_ == drop_->placement)
       return;
@@ -2974,8 +3036,6 @@ class SpacesManager {
         sidebar.empty_essentials_.Opacity(0);
       return;
     }
-    if (drop_->group || drop_->placement == SpacesManagerPlacement::kFolder)
-      return;
     const auto source =
         std::ranges::find(sidebar.last_, drag_->row, &SidebarSpaces::Row::id);
     if (source != sidebar.last_.end()) {
