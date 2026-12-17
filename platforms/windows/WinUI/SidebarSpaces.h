@@ -41,6 +41,24 @@ namespace aven::winui {
 
 class SidebarSpaces {
  public:
+  void SetDeveloperMode(bool enabled) {
+    if (developer_mode_ == enabled)
+      return;
+    developer_mode_ = enabled;
+    RefreshDeveloperStripe();
+  }
+
+  void RefreshDeveloperPalette() {
+    if (developer_stripe_) {
+      auto old = developer_stripe_.Parent().try_as<Grid>();
+      uint32_t index;
+      if (old && old.Children().IndexOf(developer_stripe_, index))
+        old.Children().RemoveAt(index);
+      developer_stripe_ = nullptr;
+    }
+    RefreshDeveloperStripe();
+  }
+
   void BindIntegrations(integrations::Query query) {
     integration_query_ = std::move(query);
   }
@@ -2014,6 +2032,7 @@ class SidebarSpaces {
       for (size_t i = 0; i < last_.size(); ++i) {
         Refresh(last_[i], controls_[i]);
       }
+      RefreshDeveloperStripe();
       if (preserve_drag && drag_->started) {
         if (const auto source = RowRoot(drag_->id)) {
           source.Opacity(drag_->source_opacity * 0.35);
@@ -2256,6 +2275,7 @@ class SidebarSpaces {
       }
       Refresh(row, control);
     }
+    RefreshDeveloperStripe();
     const auto previous_empty = empty_essentials_;
     empty_essentials_ = nullptr;
     if (!essential_count && !private_mode_) {
@@ -2573,6 +2593,87 @@ class SidebarSpaces {
     std::vector<Border> pane_separators;
     Button split_close{nullptr};
   };
+
+  // A single non-interactive layer tracks the selected row, including
+  // reused controls and the selected tile within a split.
+  bool developer_mode_ = false;
+  Border developer_stripe_{nullptr};
+  Button developer_button_{nullptr};
+  void RefreshDeveloperStripe() {
+    if (!developer_mode_ && !developer_stripe_)
+      return;
+    Grid target{nullptr};
+    Button button{nullptr};
+    double radius = 11;
+    if (developer_mode_ && controls_.size() == last_.size()) {
+      for (size_t i = 0; i < last_.size(); ++i) {
+        const auto& row = last_[i];
+        const auto& control = controls_[i];
+        if (row.kind == SidebarRowKind::kSplit) {
+          for (size_t j = 0;
+               j < row.panes.size() && j < control.pane_tiles.size(); ++j) {
+            if (!row.panes[j].selected)
+              continue;
+            target = control.pane_tiles[j];
+            button = control.pane_buttons[j];
+            radius = 7;
+            break;
+          }
+        } else if (row.selected && (row.kind == SidebarRowKind::kRegular ||
+                                    row.kind == SidebarRowKind::kPin ||
+                                    row.kind == SidebarRowKind::kFolderTab ||
+                                    row.kind == SidebarRowKind::kEssential)) {
+          target = control.root;
+          button = control.button;
+          if (row.kind == SidebarRowKind::kEssential)
+            radius = 12;
+        }
+        if (target)
+          break;
+      }
+    }
+    if (developer_button_ && developer_button_ != button &&
+        Automation::AutomationProperties::GetItemStatus(developer_button_) ==
+            L"Developer Mode")
+      Automation::AutomationProperties::SetItemStatus(
+          developer_button_, developer_mode_ ? L"" : L"Selected");
+    developer_button_ = button;
+    if (button)
+      Automation::AutomationProperties::SetItemStatus(button,
+                                                      L"Developer Mode");
+    if (developer_stripe_) {
+      auto previous = developer_stripe_.Parent().try_as<Grid>();
+      if (previous && previous == target)
+        return;
+      uint32_t index;
+      if (previous && previous.Children().IndexOf(developer_stripe_, index))
+        previous.Children().RemoveAt(index);
+      developer_stripe_ = nullptr;
+    }
+    if (!target || style_.high_contrast())
+      return;
+    LinearGradientBrush stripe;
+    stripe.MappingMode(BrushMappingMode::Absolute);
+    stripe.SpreadMethod(GradientSpreadMethod::Repeat);
+    stripe.StartPoint({0, 0});
+    stripe.EndPoint({5.5f, 5.5f});
+    for (double offset : {0., 0.075, 0.38, 0.455, 1.}) {
+      auto color = style_.primary().Color();
+      color.A = offset > 0 && offset < 0.45 ? (color.R > 128 ? 7 : 21) : 0;
+      GradientStop stop;
+      stop.Offset(offset);
+      stop.Color(color);
+      stripe.GradientStops().Append(stop);
+    }
+    developer_stripe_ = Border();
+    developer_stripe_.CornerRadius(Radius(radius));
+    developer_stripe_.Background(stripe);
+    developer_stripe_.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        developer_stripe_, Automation::Peers::AccessibilityView::Raw);
+    Grid::SetColumnSpan(developer_stripe_, 2);
+    target.Children().Append(developer_stripe_);
+  }
 
   void QueueGroupRename(const std::string& target, const std::string& moved) {
     // Re-resolve the two members after publication. Never pick a folder by
@@ -3640,7 +3741,9 @@ class SidebarSpaces {
       control.essential_outline.GradientStops().GetAt(i).Color(outline);
     }
     Automation::AutomationProperties::SetItemStatus(
-        control.button, row.selected ? L"Selected" : L"");
+        control.button,
+        row.selected ? (developer_mode_ ? L"Developer Mode" : L"Selected")
+                     : L"");
   }
 
   void UpdateTabBodyBrushes(RowControls& control, bool hover) const {
@@ -7187,7 +7290,9 @@ class SidebarSpaces {
           button.Content(content);
         button.Background(style_.clear());
         Automation::AutomationProperties::SetItemStatus(
-            button, pane.selected ? L"Selected" : L"");
+            button, pane.selected
+                        ? (developer_mode_ ? L"Developer Mode" : L"Selected")
+                        : L"");
       }
       if (pinned()) {
         RefreshSplitVisual(row, control);
@@ -7291,7 +7396,9 @@ class SidebarSpaces {
         break;
     }
     Automation::AutomationProperties::SetItemStatus(
-        button, row.selected ? L"Selected" : L"");
+        button, row.selected
+                    ? (developer_mode_ ? L"Developer Mode" : L"Selected")
+                    : L"");
   }
 
   Grid RefreshSplitLabel(TabVisual& visual,

@@ -16,9 +16,179 @@
 #include <winrt/Windows.Graphics.h>
 
 #include "../../desktop/prototype/aven_menu_mark.h"
+#include "../chromium/settings_shortcut_icon_bridge.h"
 #include "AddressBar.h"
+#include "DeveloperCapture.h"
 
 namespace aven::winui {
+
+class DeveloperBar {
+ public:
+  void Mount(const SidebarStyle& style, const Grid& parent) {
+    bar_.VerticalAlignment(VerticalAlignment::Top);
+    bar_.Visibility(Visibility::Collapsed);
+    Name(bar_, L"Developer toolbar");
+    bar_.Background(style.address());
+    bar_.CornerRadius(Radius(6));
+    auto add = [&](DeveloperAction action, const wchar_t* label,
+                   const wchar_t* icon) {
+      auto button = style.MakeButton(label, true);
+      button.Content(NamedGlyph(icon, 15));
+      button.Width(30);
+      button.Height(28);
+      button.Click([this, action](auto&&, auto&&) { Invoke(action); });
+      return button;
+    };
+    auto mark = add(DeveloperAction::kToggle, L"Hide Developer Mode",
+                    L"chevron.left.forwardslash.chevron.right");
+    mark.HorizontalAlignment(HorizontalAlignment::Left);
+    mark.VerticalAlignment(VerticalAlignment::Top);
+    mark.Margin({2, 2, 0, 0});
+    bar_.Children().Append(mark);
+    location_ = style.MakeButton(L"Edit page address");
+    location_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    location_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    location_.VerticalAlignment(VerticalAlignment::Top);
+    location_.Height(28);
+    location_.Padding({4, 0, 4, 0});
+    location_.Click(
+        [this](auto&&, auto&&) { Invoke(DeveloperAction::kLocation); });
+    address_.FontFamily(FontFamily(L"Consolas"));
+    address_.FontSize(12);
+    address_.VerticalAlignment(VerticalAlignment::Center);
+    address_.TextTrimming(TextTrimming::CharacterEllipsis);
+    location_.Content(address_);
+    bar_.Children().Append(location_);
+    actions_.Orientation(Orientation::Horizontal);
+    actions_.HorizontalAlignment(HorizontalAlignment::Right);
+    actions_.VerticalAlignment(VerticalAlignment::Bottom);
+    actions_.Margin({0, 0, 2, 2});
+    actions_.Children().Append(
+        add(DeveloperAction::kCopy, L"Copy URL", L"link"));
+    auto divide = [&] {
+      Border line;
+      line.Width(1);
+      line.Height(15);
+      line.Margin({3, 0, 3, 0});
+      line.Background(style.divider());
+      actions_.Children().Append(line);
+    };
+    divide();
+    camera_ =
+        add(DeveloperAction::kVisible, L"Capture Visible Area", L"camera");
+    region_ =
+        add(DeveloperAction::kRegion, L"Capture a Region", L"rectangle.dashed");
+    normal_ = style.secondary();
+    accent_ = style.accent();
+    actions_.Children().Append(camera_);
+    actions_.Children().Append(region_);
+    divide();
+    tools_.Orientation(Orientation::Horizontal);
+    tools_.Children().Append(
+        add(DeveloperAction::kConsole, L"Console", L"terminal"));
+    tools_.Children().Append(
+        add(DeveloperAction::kNetwork, L"Network Inspector", L"network"));
+    tools_.Children().Append(
+        add(DeveloperAction::kInspect, L"Inspect Element", L"scope"));
+    tools_.Children().Append(
+        add(DeveloperAction::kPerformance, L"Performance", L"speedometer"));
+    tools_.Children().Append(
+        add(DeveloperAction::kSources, L"Sources", L"doc.text"));
+    actions_.Children().Append(tools_);
+    action_scroll_.HorizontalScrollMode(ScrollMode::Enabled);
+    action_scroll_.HorizontalScrollBarVisibility(ScrollBarVisibility::Hidden);
+    action_scroll_.VerticalScrollBarVisibility(ScrollBarVisibility::Disabled);
+    action_scroll_.VerticalAlignment(VerticalAlignment::Bottom);
+    action_scroll_.HorizontalAlignment(HorizontalAlignment::Right);
+    action_scroll_.Content(actions_);
+    bar_.Children().Append(action_scroll_);
+    parent.Children().Append(bar_);
+  }
+
+  void Bind(ShortcutRouteKey key, const DeveloperBarDisplay* state) {
+    invoke_ = {};
+    enabled_ = state && state->enabled && state->invoke;
+    if (state && state->invoke) {
+      invoke_ = [key, ticket = state->ticket, send = state->invoke](
+                    DeveloperAction action) { send(key, ticket, action); };
+    }
+    const hstring text(enabled_ ? state->address : L"");
+    if (address_.Text() != text) {
+      address_.Text(text);
+      Name(location_, hstring(L"Edit page address ") + text);
+      ToolTipService::SetToolTip(location_, box_value(text));
+    }
+    tools_.Visibility(enabled_ && state->tools_allowed ? Visibility::Visible
+                                                       : Visibility::Collapsed);
+  }
+  std::function<void()> Toggle() const {
+    if (!invoke_)
+      return {};
+    return [send = invoke_] { send(DeveloperAction::kToggle); };
+  }
+  bool enabled() const { return enabled_; }
+  bool Present(ShortcutRouteKey key, const CaptureDisplay& data) {
+    if (data.event == CaptureEvent::kClose) {
+      if (capture_ && capture_->serial() == data.serial) {
+        auto old = std::move(capture_);
+        old->Close();
+        region_.Foreground(normal_);
+      }
+      return true;
+    }
+    if (!enabled_ || !data.act)
+      return false;
+    if (!capture_) {
+      if (data.event != CaptureEvent::kSelect &&
+          data.event != CaptureEvent::kPreview)
+        return false;
+      capture_ = std::make_shared<DeveloperCapture>(
+          key, data, data.region ? region_ : camera_);
+    }
+    region_.Foreground(
+        data.event == CaptureEvent::kSelect ||
+                (data.region && data.event == CaptureEvent::kHighlight)
+            ? accent_
+            : normal_);
+    auto current = capture_;
+    if (current->serial() != data.serial)
+      return false;
+    return current->Receive(data);
+  }
+
+  double Layout(double left,
+                double top,
+                double right,
+                double width,
+                bool browsing) {
+    const bool visible = enabled_ && browsing;
+    bar_.Visibility(visible ? Visibility::Visible : Visibility::Collapsed);
+    if (!visible)
+      return 0;
+    const bool narrow = width < 440;
+    const double height = narrow ? 62 : 32;
+    bar_.Height(height);
+    bar_.Margin({left + 4, top + 2, right + 4, 0});
+    location_.Margin({32, 2, narrow ? 2.0 : 258.0, 0});
+    return height + 4;
+  }
+
+ private:
+  void Invoke(DeveloperAction action) {
+    if (const auto send = invoke_)
+      send(action);
+  }
+  bool enabled_ = false;
+  std::function<void(DeveloperAction)> invoke_;
+  Grid bar_;
+  Button camera_{nullptr}, region_{nullptr};
+  SolidColorBrush normal_{nullptr}, accent_{nullptr};
+  std::shared_ptr<DeveloperCapture> capture_;
+  Button location_;
+  TextBlock address_;
+  StackPanel actions_, tools_;
+  ScrollViewer action_scroll_;
+};
 
 class BrowserTitleBar {
  public:
@@ -263,6 +433,7 @@ class BrowserTitleBar {
   std::function<std::function<void()>()> duplicate_tab;
   std::function<uint64_t(uint64_t)> share_page;
   std::function<bool(bool)> clear_archive;
+  DeveloperBar developer;
   std::vector<Entry> spaces, tabs;
 
  private:
@@ -315,6 +486,15 @@ class BrowserTitleBar {
       const auto action = duplicate_tab();
       auto item = Item(L"Duplicate Tab", action, true);
       item.IsEnabled(static_cast<bool>(action));
+      items.Append(item);
+    }
+    if (auto toggle = developer.Toggle()) {
+      auto item = Item(L"Developer Mode", toggle, true);
+      item.KeyboardAcceleratorTextOverride(ShortcutLabel("developerMode"));
+      if (developer.enabled()) {
+        item.Icon(Glyph(L"\uE73E", 12));
+        Automation::AutomationProperties::SetItemStatus(item, L"On");
+      }
       items.Append(item);
     }
     if (share_page) {

@@ -171,14 +171,161 @@ void RefreshShortcutLabels(ShortcutRouteKey key, int32_t scope) {
     rows.push_back({command.c_str(), label.c_str()});
   pinned_settings_shortcut_icon_->labels(key, rows.data(), rows.size());
 }
+// The override belongs to this live tab. Navigation keeps it, while closing
+// the tab or replacing its WebContents releases it with the page.
+struct DeveloperOverride final : base::SupportsUserData::Data {
+  explicit DeveloperOverride(bool value) : enabled(value) {}
+  bool enabled;
+};
+static inline constexpr int kDeveloperOverrideKey = 0;
+static bool DeveloperEnabled(content::WebContents& page) {
+  auto* setting =
+      static_cast<DeveloperOverride*>(page.GetUserData(&kDeveloperOverrideKey));
+  return setting ? setting->enabled
+                 : net::IsLocalhost(page.GetLastCommittedURL());
+}
+
+uint64_t developer_ticket_ = 0;
+content::WeakDocumentPtr developer_document_;
+GURL developer_url_;
+static bool DeveloperPageReady(content::WebContents& page) {
+  const auto& url = page.GetLastCommittedURL();
+  return url.SchemeIsHTTPOrHTTPS() && !url.has_username() &&
+         !url.has_password() && url == page.GetVisibleURL() &&
+         page.GetPrimaryMainFrame() &&
+         page.GetPrimaryMainFrame()->IsRenderFrameLive();
+}
+static void OpenDeveloperPanel(content::WebContents& page, const char* panel) {
+  const auto weak = page.GetWeakPtr();
+  const content::DevToolsManagerDelegate::DevToolsOptions options{
+      std::string(panel)};
+  DevToolsWindow::OpenDevToolsWindow(
+      &page, nullptr, DevToolsOpenedByAction::kMainMenuOrMainShortcut, options);
+  // Initial panel options do not switch a frontend that's already open.
+  auto* tools =
+      weak ? DevToolsWindow::GetInstanceForInspectedWebContents(weak.get())
+           : nullptr;
+  if (!tools)
+    return;
+  tools->SetLoadCompletedCallback(base::BindOnce(
+      [](base::WeakPtr<content::WebContents> inspected, std::string name) {
+        auto* window = inspected
+                           ? DevToolsWindow::GetInstanceForInspectedWebContents(
+                                 inspected.get())
+                           : nullptr;
+        if (!window || !window->GetDevToolsWebContents())
+          return;
+        auto* bindings = DevToolsUIBindings::ForWebContents(
+            window->GetDevToolsWebContents());
+        if (bindings && bindings->IsTrustedLocalFrontend())
+          bindings->CallClientMethod("InspectorFrontendAPI", "showPanel",
+                                     base::Value(name));
+      },
+      weak, std::string(panel)));
+}
+
+#include "aven_desktop/developer_capture.h"
+
+static void DeveloperClick(ShortcutRouteKey key,
+                           uint64_t ticket,
+                           DeveloperAction action) {
+  auto* owner = PresentationWindow(FindPresentation(key.context));
+  if (!owner || key.scope != 0 || owner->host_ != key.window || !ticket ||
+      ticket != owner->developer_ticket_ ||
+      owner->CurrentShortcutRoute() != std::optional(key) ||
+      owner->pinned_library_ || owner->command_open_ ||
+      owner->pinned_quick_view_surface_ ||
+      !owner->pinned_settings_shortcut_icon_ ||
+      !owner->pinned_settings_shortcut_icon_->can_route(key, "developerMode"))
+    return;
+  const auto page = owner->ShortcutPage(key);
+  if (!page || !DeveloperPageReady(*page) ||
+      page->GetPrimaryMainFrame() !=
+          owner->developer_document_.AsRenderFrameHostIfValid() ||
+      page->GetLastCommittedURL() != owner->developer_url_)
+    return;
+  if (action == DeveloperAction::kToggle) {
+    owner->RunBrowserShortcut(key, "developerMode");
+    return;
+  }
+  if (!DeveloperEnabled(*page))
+    return;
+  if (action == DeveloperAction::kLocation ||
+      action == DeveloperAction::kCopy) {
+    owner->RunBrowserShortcut(
+        key, action == DeveloperAction::kLocation ? "openLocation" : "copyURL");
+    return;
+  }
+  if (action == DeveloperAction::kVisible ||
+      action == DeveloperAction::kRegion) {
+    owner->BeginDeveloperCapture(key, *page,
+                                 action == DeveloperAction::kRegion);
+    return;
+  }
+  if (!CanInspectPinnedPage(page.get()))
+    return;
+  switch (action) {
+    case DeveloperAction::kNetwork:
+      return OpenDeveloperPanel(*page, "network");
+    case DeveloperAction::kPerformance:
+      return OpenDeveloperPanel(*page, "timeline");
+    case DeveloperAction::kSources:
+      return OpenDeveloperPanel(*page, "sources");
+    case DeveloperAction::kConsole:
+      return OpenDeveloperPanel(*page, "console");
+    case DeveloperAction::kInspect:
+      windows::PerformShortcutPageAction(*page, "inspectElements");
+      return;
+    default:
+      return;
+  }
+}
+DeveloperBarDisplay PrepareDeveloperBar(ShortcutRouteKey key,
+                                        std::wstring& address) {
+  // During tab selection the new WebContents may not have been drawn yet.
+  // Build the display from the selected document. Require a visible pane
+  // again in DeveloperClick before acting on the display.
+  auto* page = active();
+  if (!page || page->GetDelegate() != this ||
+      !IsWorkspacePageAccessible(page) || page->IsBeingDestroyed() ||
+      page->IsCrashed() || SidebarPageTabID(page) != ShortcutSelected(key) ||
+      !DeveloperPageReady(*page) || pinned_quick_view_surface_ ||
+      pinned_library_) {
+    developer_document_ = content::WeakDocumentPtr();
+    developer_url_ = GURL();
+    return {};
+  }
+  auto* frame = page->GetPrimaryMainFrame();
+  if (developer_document_.AsRenderFrameHostIfValid() != frame ||
+      developer_url_ != page->GetLastCommittedURL()) {
+    ++developer_ticket_;
+    developer_document_ = frame->GetWeakDocumentPtr();
+    developer_url_ = page->GetLastCommittedURL();
+  }
+  const bool enabled = DeveloperEnabled(*page);
+  if (enabled)
+    address = base::UTF8ToWide(developer_url_.spec());
+  return {address.c_str(), developer_ticket_, enabled,
+          enabled && CanInspectPinnedPage(page), DeveloperClick};
+}
+
 void RefreshShortcutRouting() {
   if (!pinned_settings_shortcut_icon_ || !SupportsBrowserShortcuts())
     return;
   const auto weak = weak_factory_.GetWeakPtr();
   if (IsPinnedRegularOwner()) {
+    const ShortcutRouteKey route{host_, nullptr, PinnedSettingsContext(), 0, 0};
+    std::wstring address;
+    const auto developer = PrepareDeveloperBar(route, address);
+    if (capture_ &&
+        (!developer.enabled || developer.ticket != capture_->ticket ||
+         !CurrentCapture(capture_->serial)))
+      EndDeveloperCapture();
+    if (!weak)
+      return;
     const bool bound = pinned_settings_shortcut_icon_->bind_route(
-        {host_, nullptr, PinnedSettingsContext(), 0, 0}, PresentationContext(),
-        PageShareMenu, ClearArchiveMenu);
+        route, PresentationContext(), PageShareMenu, ClearArchiveMenu,
+        &developer);
     if (!weak)
       return;
     shortcut_regular_bound_ = bound;
@@ -192,7 +339,7 @@ void RefreshShortcutRouting() {
     const bool bound = pinned_settings_shortcut_icon_->bind_route(
         {private_key_.window, host_, private_tab_context_.get(),
          private_key_.generation, 1},
-        PresentationContext(), PageShareMenu, nullptr);
+        PresentationContext(), PageShareMenu, nullptr, nullptr);
     if (!weak)
       return;
     shortcut_private_bound_ = bound;
@@ -818,6 +965,20 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
     return row != pinned_sidebar_.targets.end() &&
            RunPinnedDuplicateTab(host_, row->first.c_str(), row->second.ticket,
                                  PinnedDuplicateTabAction::kDuplicate);
+  }
+  if (*kind == "developerMode" && command == "developerMode" &&
+      key.scope == 0) {
+    if (!page || !frame || pinned_quick_view_surface_ || pinned_library_ ||
+        !base::EqualsCaseInsensitiveASCII(*id, selected) ||
+        !DeveloperPageReady(*page) ||
+        frame != document.AsRenderFrameHostIfValid() ||
+        ShortcutPage(key).get() != page.get())
+      return false;
+    page->SetUserData(
+        &kDeveloperOverrideKey,
+        std::make_unique<DeveloperOverride>(!DeveloperEnabled(*page)));
+    Update();
+    return true;
   }
   if (*kind == "clearArchive" && command == "clearArchive" && key.scope == 0)
     return ConfirmClearArchive();

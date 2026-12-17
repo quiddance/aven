@@ -142,6 +142,7 @@ func desktopShortcutIntent(
         result.second = next ? 1 : 0
         result.flag = focus
     case .toggleDeveloperMode(let id):
+        guard !isPrivate, hasLivePage, !commandBarOpen, library == -1 else { return nil }
         result.kind = "developerMode"
         result.id = id.uuidString
     }

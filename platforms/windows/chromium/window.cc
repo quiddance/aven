@@ -138,6 +138,7 @@
 #include "base/win/windows_types.h"
 #include "base/win/windowsx_shim.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/devtools/devtools_ui_bindings.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -164,6 +165,16 @@
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "base/task/thread_pool.h"
 #include "net/base/mime_util.h"
+#include "net/base/url_util.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkImage.h"
+#include "third_party/skia/include/core/SkRRect.h"
+#include "third_party/skia/include/core/SkShader.h"
+#include "third_party/skia/include/core/SkTileMode.h"
+#include "third_party/skia/include/effects/SkGradient.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "base/strings/stringprintf.h"
+#include "base/files/important_file_writer.h"
 #include "ui/gfx/geometry/transform.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -3736,6 +3747,14 @@ class WindowsWindow final : public Desktop,
   }
 
   bool PreTranslate(const MSG& message) {
+    // Escape belongs to the picker even if focus stayed in Chromium.
+    if (capture_ && message.message == WM_KEYDOWN &&
+        message.wParam == VK_ESCAPE && IsWindowEnabled(host_) &&
+        GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == host_ &&
+        GetAncestor(message.hwnd, GA_ROOTOWNER) == host_) {
+      EndDeveloperCapture();
+      return true;
+    }
     // The renderer can retain keyboard focus while the sidebar owns
     // pointer capture. Cancel before the key reaches either input path.
     if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE &&
@@ -24739,7 +24758,8 @@ bool WindowsWindow::PinnedGlanceController::PreTranslateBrowserShortcut(
   const auto self = Pin(ContextToken());
   const ShortcutRouteKey key{key_.window, key_.owner, ContextToken(),
                              key_.generation, 2};
-  if (!self || !shortcuts_ui_->bind_route(key, nullptr, nullptr, nullptr) ||
+  if (!self ||
+      !shortcuts_ui_->bind_route(key, nullptr, nullptr, nullptr, nullptr) ||
       !self->CanInteract())
     return false;
   const auto bindings = session_->browser_shortcuts.Run(2);

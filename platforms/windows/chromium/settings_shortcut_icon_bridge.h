@@ -56,6 +56,64 @@ using PageShareMenuCallback = uint64_t (*)(void*, ShortcutRouteKey, uint64_t);
 // A query only reports availability. Activation requests confirmation.
 using ClearArchiveMenuCallback = bool (*)(ShortcutRouteKey, bool activate);
 
+enum class DeveloperAction : uint8_t {
+  kToggle,
+  kLocation,
+  kCopy,
+  kVisible,
+  kRegion,
+  kConsole,
+  kNetwork,
+  kInspect,
+  kPerformance,
+  kSources
+};
+
+// Borrowed during binding. Copy the display text, retain only the ticket
+// and revalidate the selected document before executing any action.
+struct DeveloperBarDisplay {
+  const wchar_t* address;
+  uint64_t ticket;
+  bool enabled;
+  bool tools_allowed;
+  void (*invoke)(ShortcutRouteKey, uint64_t, DeveloperAction);
+};
+
+enum class CaptureAction : uint8_t {
+  kCancel,
+  kHover,
+  kElement,
+  kCrop,
+  kHue,
+  kWallpaper,
+  kCopy,
+  kSave,
+  kLibrary,
+  kRetake
+};
+struct CaptureRect {
+  double x, y, width, height;
+};
+enum class CaptureEvent : uint8_t {
+  kSelect,
+  kHighlight,
+  kPreview,
+  kError,
+  kClose
+};
+// Pixels are borrowed for the synchronous display call only. All return
+// actions identify the capture, including replies from the element picker.
+struct CaptureDisplay {
+  CaptureEvent event;
+  uint64_t serial;
+  CaptureRect rect;
+  const uint8_t* pixels;
+  int width, height;
+  bool region;
+  const wchar_t* message;
+  void (*act)(ShortcutRouteKey, uint64_t, CaptureAction, CaptureRect);
+};
+
 struct PinnedSettingsShortcutIconApi {
   uint32_t version;
   uint32_t size;
@@ -66,7 +124,8 @@ struct PinnedSettingsShortcutIconApi {
   bool (*bind_route)(ShortcutRouteKey key,
                      void* owner,
                      PageShareMenuCallback,
-                     ClearArchiveMenuCallback);
+                     ClearArchiveMenuCallback,
+                     const DeveloperBarDisplay*);
   bool (*can_route)(ShortcutRouteKey key, const char* command);
   bool (*perform_ui)(ShortcutRouteKey key, const char* command);
   bool (*record_state)(HWND owner,
@@ -96,8 +155,9 @@ struct PinnedSettingsShortcutIconApi {
                                    void (*resolved)(void*, QuitAction, bool));
   bool (*labels)(ShortcutRouteKey, const BrowserShortcutLabel*, size_t);
   bool (*bind_integrations)(HWND, void*, IntegrationQuery);
+  bool (*capture)(ShortcutRouteKey, const CaptureDisplay&);
 };
-inline constexpr uint32_t kPinnedSettingsShortcutIconVersion = 4;
+inline constexpr uint32_t kPinnedSettingsShortcutIconVersion = 6;
 using GetPinnedSettingsShortcutIconApi =
     const PinnedSettingsShortcutIconApi* (*)();
 inline constexpr char kGetPinnedSettingsShortcutIconSymbol[] =

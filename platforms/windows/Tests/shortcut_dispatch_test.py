@@ -17,6 +17,144 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class ShortcutDispatchTest(unittest.TestCase):
+    def test_developer_bar_follows_the_current_document_and_live_tab(self):
+        compiler = os.environ.get("CXX") or shutil.which("clang++")
+        self.assertIsNotNone(compiler)
+        source = (ROOT / "platforms/windows/chromium/shortcut_native.h").read_text()
+        policy = source[source.index("struct DeveloperOverride") : source.index("uint64_t developer_ticket_")]
+        eligibility = source[
+            source.index("static bool DeveloperPageReady") : source.index("static void OpenDeveloperPanel")
+        ]
+        harness = r"""
+#include <cassert>
+#include <memory>
+namespace base {struct SupportsUserData {struct Data { virtual ~Data()=default; };};}
+struct URL {
+  int id=1;
+  bool local=true, web=true, user=false, password=false;
+  bool SchemeIsHTTPOrHTTPS()const{return web;}
+  bool has_username()const{return user;}
+  bool has_password()const{return password;}
+  bool operator==(const URL&)const=default;
+};
+namespace net {bool IsLocalhost(const URL& url){return url.local;}}
+namespace content {
+struct WebContents {
+  URL committed, visible;
+  bool live=true;
+  std::unique_ptr<base::SupportsUserData::Data> setting;
+  auto GetUserData(const void*){return setting.get();}
+  auto GetLastCommittedURL(){return committed;}
+  auto GetVisibleURL(){return visible;}
+  auto GetPrimaryMainFrame(){return this;}
+  bool IsRenderFrameLive(){return live;}
+};
+}
+struct Window {
+POLICY
+ELIGIBILITY
+};
+int main(){
+  content::WebContents a,b;
+  assert(Window::DeveloperPageReady(a) && Window::DeveloperEnabled(a));
+  a.setting=std::make_unique<Window::DeveloperOverride>(false);
+  assert(!Window::DeveloperEnabled(a) && Window::DeveloperEnabled(b));
+  b.visible.local=b.committed.local=false;
+  assert(!Window::DeveloperEnabled(b));
+  b.setting=std::make_unique<Window::DeveloperOverride>(true);
+  assert(Window::DeveloperEnabled(b));
+  b.visible.id++;
+  assert(!Window::DeveloperPageReady(b));
+  b.committed=b.visible;
+  assert(Window::DeveloperPageReady(b) && Window::DeveloperEnabled(b));
+  b.live=false;
+  assert(!Window::DeveloperPageReady(b));
+  for (auto url : {URL{.web=false},URL{.user=true},URL{.password=true}}){
+    a.visible=a.committed=url;
+    assert(!Window::DeveloperPageReady(a));
+  }
+}
+""".replace("POLICY", policy).replace("ELIGIBILITY", eligibility)
+        self.compile_and_run(compiler, harness)
+
+    @staticmethod
+    def compile_and_run(compiler, harness):
+        with tempfile.TemporaryDirectory(prefix="aven-developer-mode-") as temporary:
+            exe = str(Path(temporary) / "test")
+            subprocess.run(
+                [
+                    compiler,
+                    "-std=c++23",
+                    "-Wall",
+                    "-Werror",
+                    "-fsanitize=address,undefined",
+                    "-x",
+                    "c++",
+                    "-",
+                    "-o",
+                    exe,
+                ],
+                input=harness,
+                text=True,
+                check=True,
+            )
+            subprocess.run([exe], check=True)
+
+    def test_developer_capture_stays_with_its_page_and_viewport(self):
+        compiler = os.environ.get("CXX") or shutil.which("clang++")
+        self.assertIsNotNone(compiler)
+        source = (ROOT / "platforms/windows/chromium/developer_capture.h").read_text()
+        identity = source[source.index("bool CurrentCapture(") : source.index("static void CaptureRequest(")]
+        harness = r"""
+#include <cassert>
+#include <cstdint>
+#include <memory>
+struct Viewport { double x, y, width, height; };
+struct Shot { int route=1; uint64_t serial=7, ticket=8; Viewport viewport{10,40,600,320}; };
+struct Page {
+  int document=5, url=6;
+  int GetPrimaryMainFrame() const {return document;}
+  int GetLastCommittedURL() const {return url;}
+  int AsRenderFrameHostIfValid() const {return document;}
+};
+struct Window {
+  std::unique_ptr<Shot> capture_=std::make_unique<Shot>();
+  std::shared_ptr<Page> page=std::make_shared<Page>();
+  Page developer_document_;
+  int developer_url_=6;
+  uint64_t developer_ticket_=8;
+  Viewport viewport=capture_->viewport;
+  bool pinned_library_=false, pinned_quick_view_surface_=false, command_open_=false;
+  bool closing=false, quitting=false, ready=true, enabled=true;
+  auto ShortcutPage(int route)const {return route==1?page:nullptr;}
+  bool WindowClosePending()const{return closing;}
+  bool ApplicationQuitPending()const{return quitting;}
+  bool DeveloperPageReady(const Page&)const{return ready;}
+  bool DeveloperEnabled(const Page&)const{return enabled;}
+  Viewport CaptureViewport(Page*)const{return viewport;}
+  IDENTITY
+};
+int main() {
+  Window w;
+  assert(w.CurrentCapture(7) && !w.CurrentCapture(6));
+  for(auto flag : {&w.pinned_library_,&w.pinned_quick_view_surface_,&w.command_open_,
+                   &w.closing,&w.quitting,&w.ready,&w.enabled}){
+    *flag=!*flag;assert(!w.CurrentCapture(7));*flag=!*flag;
+  }
+  for(auto field : {&w.viewport.x,&w.viewport.y,&w.viewport.width,&w.viewport.height}){
+    ++*field;assert(!w.CurrentCapture(7));--*field;
+  }
+  for(auto field : {&w.page->document,&w.page->url,&w.capture_->route}){
+    ++*field;assert(!w.CurrentCapture(7));--*field;
+  }
+  ++w.developer_ticket_;assert(!w.CurrentCapture(7));--w.developer_ticket_;
+  assert(w.CurrentCapture(7));
+  w.page.reset();assert(!w.CurrentCapture(7));
+  w.capture_.reset();assert(!w.CurrentCapture(7));
+}
+""".replace("IDENTITY", identity)
+        self.compile_and_run(compiler, harness)
+
     def test_selected_tab_shortcuts_preserve_scope_and_pin_eligibility(self):
         compiler = os.environ.get("CXX") or shutil.which("clang++")
         self.assertIsNotNone(compiler)

@@ -303,6 +303,7 @@ class AvenView {
     sidebar_host_.IsTabStop(false);
     sidebar_host_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
     sidebar_host_.VerticalContentAlignment(VerticalAlignment::Stretch);
+    title_bar_.developer.Mount(style, browsing_);
     browsing_.Children().Append(sidebar_host_);
 
     divider_.Width(appearance::kSidebarDividerWidth);
@@ -536,11 +537,18 @@ class AvenView {
     Name(empty_search_, title);
   }
   void BindBrowserShortcutRouting(std::function<uint64_t(uint64_t)> share,
-                                  std::function<bool(bool)> clear_archive) {
+                                  std::function<bool(bool)> clear_archive,
+                                  ShortcutRouteKey key,
+                                  const DeveloperBarDisplay* developer) {
+    title_bar_.developer.Bind(key, developer);
+    spaces_.SetDeveloperMode(title_bar_.developer.enabled());
     title_bar_.clear_archive = std::move(clear_archive);
     title_bar_.share_page = std::move(share);
     browser_shortcut_routing_ = true;
     DisableLegacyBrowserAccelerators(root_);
+  }
+  bool ShowDeveloperCapture(ShortcutRouteKey key, const CaptureDisplay& data) {
+    return title_bar_.developer.Present(key, data);
   }
   bool CanBrowserShortcut(std::string_view command) const {
     if (command_bar_.presented() &&
@@ -691,6 +699,7 @@ class AvenView {
     background_.Apply(root_, sidebar_, native_ != nullptr);
     spaces_.ApplyTheme(background_.command_surface());
     title_bar_.ApplyTheme(CaptionForeground());
+    spaces_.RefreshDeveloperPalette();
     page_actions_.Theme(
         background_.command_surface(), root_.ActualTheme(),
         Windows::UI::ViewManagement::AccessibilitySettings().HighContrast());
@@ -3825,11 +3834,17 @@ class AvenView {
     }
     // Match the integer-DIP layout callback before its native scale.
     const int page_x = static_cast<int>(std::round(left_inset));
-    const int page_y = static_cast<int>(std::round(top));
+    const double page_top =
+        top + title_bar_.developer.Layout(
+                  left_inset, top, right_inset,
+                  width_ - left_inset - right_inset,
+                  has_page_ && !library_.open() &&
+                      locked.Visibility() != Visibility::Visible);
+    const int page_y = static_cast<int>(std::round(page_top));
     const int page_width = static_cast<int>(
         std::round(std::max(0.0, width_ - left_inset - right_inset)));
     const int page_height =
-        static_cast<int>(std::round(std::max(0.0, height_ - top)));
+        static_cast<int>(std::round(std::max(0.0, height_ - page_top)));
     const double scale = native_ ? GetDpiForWindow(native_) / 96.0 : 1;
     const auto pixels = [scale](int value) {
       return static_cast<LONG>(std::lround(value * scale));
