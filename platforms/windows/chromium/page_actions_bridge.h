@@ -15,7 +15,29 @@ enum class PageAction {
   kDevTools,
   kCertificate,
   kCopyLink,
+  kReader,
+  kExitReader,
+  kToolbarReader,
 };
+
+// Optional reader extension. All pointers are borrowed for this call only.
+struct ReaderBlockDisplay {
+  const wchar_t* text;
+  bool heading;
+};
+enum class ReaderEvent { kUnavailable, kAvailable, kShow, kLayout };
+struct ReaderDisplay {
+  ReaderEvent event;
+  double x, y, width, height;
+  const wchar_t* host;
+  const wchar_t* title;
+  size_t count;
+};
+using SetPinnedReader = bool (*)(HWND,
+                                 void*,
+                                 const ReaderDisplay*,
+                                 const ReaderBlockDisplay*);
+inline constexpr char kSetPinnedReaderSymbol[] = "AvenSetPinnedReader1";
 
 struct PageActionDisplay {
   const wchar_t* origin;

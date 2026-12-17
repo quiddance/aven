@@ -3184,6 +3184,14 @@ class AvenWindow {
            view_ && (!IsRegularSecondary() || full_regular_window_);
   }
 
+  bool SetPinnedReaderContent(HWND owner,
+                              void* context,
+                              const ReaderDisplay& data,
+                              const ReaderBlockDisplay* blocks) {
+    return OwnsPinnedPageActions(owner, context) && primary_ready_ &&
+           !primary_close_queued_ && view_->SetReader(data, blocks);
+  }
+
   bool SetPinnedPageActionDevTools(HWND owner, void* context, bool available) {
     if (!OwnsPinnedPageActions(owner, context) || !primary_ready_ ||
         primary_close_queued_) {
@@ -3236,7 +3244,8 @@ class AvenWindow {
   bool OpenPinnedPageActions(HWND owner, void* context) {
     return OwnsPinnedPageActions(owner, context) &&
            GetAncestor(GetForegroundWindow(), GA_ROOT) == owner &&
-           !primary_close_queued_ && CanUsePageHistory(owner) &&
+           !primary_close_queued_ &&
+           CanUsePageHistory(owner, /*opening_page_actions=*/true) &&
            view_->OpenPageActions();
   }
 
@@ -3277,9 +3286,9 @@ class AvenWindow {
            !settings_.open() && !unload_dialog_ && view_->CanRestorePageFocus();
   }
 
-  bool CanUsePageHistory(HWND owner) const {
+  bool CanUsePageHistory(HWND owner, bool opening_page_actions = false) const {
     return owner && owner == hwnd_ && view_ && !settings_.open() &&
-           !unload_dialog_ && view_->CanUsePageHistory();
+           !unload_dialog_ && view_->CanUsePageHistory(opening_page_actions);
   }
 
   bool CanPresentRegularPages(HWND owner) const {
@@ -8547,6 +8556,21 @@ AvenGetPageActionsApi1() {
 extern "C" __declspec(dllexport) const aven::PinnedPageActionsApi*
 AvenGetPinnedPageActionsApi1() {
   return &aven::pinned_page_actions_api;
+}
+
+extern "C" __declspec(dllexport) bool AvenSetPinnedReader1(
+    HWND owner,
+    void* context,
+    const aven::ReaderDisplay* data,
+    const aven::ReaderBlockDisplay* blocks) {
+  try {
+    const auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target && data &&
+           target->SetPinnedReaderContent(owner, context, *data, blocks);
+  } catch (const winrt::hresult_error& error) {
+    OutputDebugStringW(error.message().c_str());
+    return false;
+  }
 }
 
 extern "C" __declspec(dllexport) bool

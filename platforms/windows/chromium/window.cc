@@ -48,6 +48,9 @@
 #include "aven_desktop/inline_tab_rename_bridge.h"
 #include "aven_desktop/ordinary_tab_reorder_bridge.h"
 #include "aven_desktop/page_actions_bridge.h"
+#include "components/dom_distiller/core/extraction_utils.h"
+#include "components/grit/components_resources.h"
+#include "ui/base/resource/resource_bundle.h"
 #include "aven_desktop/certificate_viewer.h"
 #include "aven_desktop/site_permission.h"
 #include "aven_desktop/password_prompt.h"
@@ -2509,6 +2512,9 @@ class WindowsWindow final : public Desktop,
           actions && actions->bind && actions->update && actions->open &&
           actions->can_act && actions->close) {
         pinned_page_actions_ = actions;
+        set_pinned_reader_ = reinterpret_cast<SetPinnedReader>(
+            base::GetFunctionPointerFromNativeLibrary(library,
+                                                      kSetPinnedReaderSymbol));
         set_pinned_page_action_devtools_ =
             reinterpret_cast<SetPinnedPageActionDevTools>(
                 base::GetFunctionPointerFromNativeLibrary(
@@ -3749,6 +3755,14 @@ class WindowsWindow final : public Desktop,
   }
 
   bool PreTranslate(const MSG& message) {
+    if (reader_ && reader_->showing && !pinned_page_action_target_ &&
+        !command_open_ && !capture_ && message.message == WM_KEYDOWN &&
+        message.wParam == VK_ESCAPE && IsWindowEnabled(host_) &&
+        GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == host_ &&
+        GetAncestor(message.hwnd, GA_ROOTOWNER) == host_) {
+      ExitReader();
+      return true;
+    }
     // Escape belongs to the picker even if focus stayed in Chromium.
     if (capture_ && message.message == WM_KEYDOWN &&
         message.wParam == VK_ESCAPE && IsWindowEnabled(host_) &&
@@ -10982,7 +10996,8 @@ class WindowsWindow final : public Desktop,
       if (!window)
         return;
     }
-    if (resizing || pinned_split_resize_)
+    LayoutReader();
+    if (!window || resizing || pinned_split_resize_)
       return;
     PublishPinnedSplitControls();
     if (!window)
@@ -14654,6 +14669,8 @@ class WindowsWindow final : public Desktop,
     int entry_id;
     GURL url;
   };
+
+#include "aven_desktop/reader_native.h"
 
   struct PreparedPageShare {
     uint64_t ticket;
@@ -18567,6 +18584,7 @@ class WindowsWindow final : public Desktop,
   }
 
   void InvalidatePinnedPageActions() {
+    ResetReader();
     if (pinned_page_actions_bound_) {
       pinned_page_action_target_.reset();
       pinned_page_action_focus_.reset();
@@ -18734,8 +18752,17 @@ class WindowsWindow final : public Desktop,
         !SamePinnedPageActionTarget(*pinned_page_action_target_, *current)) {
       ClosePinnedPageActions(false);
     }
-    if (window && !PublishPinnedPageActions(*current) && window)
-      InvalidatePinnedPageActions();
+    if (reader_ && !MatchesReader(*current))
+      ResetReader();
+    if (!window)
+      return;
+    if (!PublishPinnedPageActions(*current)) {
+      if (window)
+        InvalidatePinnedPageActions();
+      return;
+    }
+    if (window && !reader_ && !pinned_permission_ && !pinned_password_)
+      RequestReader(*current, false);
     if (window &&
         ((pinned_permission_ && !pinned_permission_->shown() &&
           !pinned_permission_->quiet()) ||
@@ -18868,6 +18895,10 @@ class WindowsWindow final : public Desktop,
   }
 
   void RunPinnedPageAction(PageAction action) {
+    if (action == PageAction::kExitReader) {
+      ExitReader();
+      return;
+    }
     if (action == PageAction::kCopyLink) {
       CopyPinnedPageURL();
       return;
@@ -18878,6 +18909,26 @@ class WindowsWindow final : public Desktop,
     auto target = CurrentPinnedPageActionTarget();
     if (!target) {
       InvalidatePinnedPageActions();
+      return;
+    }
+    if (action == PageAction::kToolbarReader) {
+      if (GetForegroundWindow() != host_ || pinned_page_action_target_ ||
+          pinned_permission_ || pinned_password_ || !MatchesReader(*target) ||
+          reader_->blocks.empty())
+        return;
+      if (reader_->showing) {
+        ExitReader();
+        return;
+      }
+      if (!can_use_page_history_ || !can_use_page_history_(host_) || !window)
+        return;
+      DismissFind(false);
+      if (!window)
+        return;
+      const auto current = CurrentPinnedPageActionTarget();
+      if (current && SamePinnedPageActionTarget(*target, *current) &&
+          MatchesReader(*current))
+        RequestReader(*current, true);
       return;
     }
     if (action == PageAction::kOpen) {
@@ -18905,6 +18956,10 @@ class WindowsWindow final : public Desktop,
       }
       pinned_page_action_target_ = std::move(target);
       pinned_page_action_focus_ = std::move(focus);
+      if (!pinned_permission_ && !pinned_password_)
+        RequestReader(*current, false);
+      if (!window)
+        return;
       if (pinned_permission_) {
         pinned_permission_->Shown();
         PublishSitePermission(*current);
@@ -18920,6 +18975,23 @@ class WindowsWindow final : public Desktop,
         !SamePinnedPageActionTarget(*pinned_page_action_target_, *target) ||
         !pinned_page_actions_->can_act(host_, PresentationContext())) {
       ClosePinnedPageActions(false);
+      return;
+    }
+    if (action == PageAction::kReader) {
+      if (!MatchesReader(*target) || reader_->blocks.empty() ||
+          pinned_permission_ || pinned_password_)
+        return;
+      const bool exit = reader_->showing;
+      ClosePinnedPageActions(false);
+      if (!window)
+        return;
+      const auto now = CurrentPinnedPageActionTarget();
+      if (!now || !MatchesReader(*now))
+        return;
+      if (exit)
+        ExitReader();
+      else if (!DisplayReader(ReaderEvent::kShow) && window)
+        ResetReader();
       return;
     }
     if (action == PageAction::kDismiss) {

@@ -781,7 +781,8 @@ class AvenView {
   void BindPageActions(void* context, PageActionCallback action) {
     page_actions_.Bind(context, action);
     title_bar_.AttachPageActions(page_actions_.Anchor(),
-                                 page_actions_.CopyAnchor());
+                                 page_actions_.CopyAnchor(),
+                                 page_actions_.ReaderAnchor());
     title_bar_.menu_opening = [this] { page_actions_.Close(); };
   }
 
@@ -819,6 +820,10 @@ class AvenView {
     page_actions_.SetCertificate(available);
   }
 
+  bool SetReader(const ReaderDisplay& data, const ReaderBlockDisplay* blocks) {
+    return page_actions_.SetReader(data, blocks);
+  }
+
   void SetPageActionDevTools(bool available) {
     page_actions_.SetDevTools(available);
   }
@@ -835,9 +840,17 @@ class AvenView {
 
   bool CanRestorePageFocus() const { return PageFocusAvailable(false); }
 
-  bool CanUsePageHistory() const {
+  bool CanUsePageHistory(bool opening_page_actions = false) const {
     return !command_bar_.composing() && !spaces_.InlineTabRenameActive() &&
-           PageFocusAvailable(true);
+           has_page_ &&
+           BrowsingSurfaceAvailable(/*allow_tooltips=*/true,
+                                    /*allow_current_quick_view=*/false,
+                                    /*allow_current_folder=*/false,
+                                    /*allow_current_command=*/false,
+                                    /*allow_current_media_preview=*/false,
+                                    /*allow_current_page_actions=*/false,
+                                    /*allow_current_tab_menu=*/false,
+                                    /*allow_reader=*/opening_page_actions);
   }
   bool CanPresentRegularPages() const {
     return (!command_bar_.composing() || command_bar_.covers_page()) &&
@@ -3688,7 +3701,8 @@ class AvenView {
                                 bool allow_current_command = false,
                                 bool allow_current_media_preview = false,
                                 bool allow_current_page_actions = false,
-                                bool allow_current_tab_menu = false) const {
+                                bool allow_current_tab_menu = false,
+                                bool allow_reader = false) const {
     const auto root = root_.XamlRoot();
     const bool command_popup =
         allow_current_command && command_bar_.covers_page();
@@ -3706,6 +3720,7 @@ class AvenView {
       const auto child = popup.Child();
       if (toast_.OwnsPopup(child) || split_board_.OwnsPopup(child) ||
           split_resize_.OwnsPopup(child) ||
+          (allow_reader && page_actions_.OwnsReader(child)) ||
           (allow_current_page_actions && page_actions_.OwnsPopup(child)) ||
           (allow_current_tab_menu && spaces_.TabMenuOwnsPopup(child)) ||
           (allow_current_folder && spaces_.FolderOwnsPopup(child)) ||

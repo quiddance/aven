@@ -966,6 +966,13 @@ bool RunBrowserShortcut(ShortcutRouteKey key,
            RunPinnedDuplicateTab(host_, row->first.c_str(), row->second.ticket,
                                  PinnedDuplicateTabAction::kDuplicate);
   }
+  if (*kind == "reader" && command == "reader" && key.scope == 0) {
+    const auto target = CurrentPinnedPageActionTarget();
+    return target && page && target->page.get() == page.get() &&
+           base::EqualsCaseInsensitiveASCII(*id, selected) && frame &&
+           frame == document.AsRenderFrameHostIfValid() &&
+           RequestReader(*target, true);
+  }
   if (*kind == "developerMode" && command == "developerMode" &&
       key.scope == 0) {
     if (!page || !frame || pinned_quick_view_surface_ || pinned_library_ ||

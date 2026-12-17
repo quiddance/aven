@@ -8,6 +8,7 @@
 
 #include "../chromium/page_actions_bridge.h"
 #include "CommandScrim.h"
+#include "ReaderView.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
@@ -16,8 +17,11 @@ class PageActions {
  public:
   PageActions(const SidebarStyle& style, HWND owner)
       : owner_(owner),
-        anchor_(style.MakeButton(L"Page Actions", true)),
-        copy_(style.MakeButton(L"Copy Link", true)),
+        anchor_(
+            style.MakeAddressButton(L"Page Actions", L"slider.horizontal.3")),
+        copy_(style.MakeAddressButton(L"Copy Link", L"link")),
+        reader_anchor_(style.MakeAddressButton(L"Enter Reader Mode", L"book")),
+        reader_secondary_(style.secondary()),
         scrim_(
             owner,
             this,
@@ -25,9 +29,6 @@ class PageActions {
               static_cast<PageActions*>(context)->Dismiss();
             },
             0.01) {
-    anchor_.Content(Glyph(L"\uE9E9", 15));
-    anchor_.Width(30);
-    anchor_.Height(appearance::kSidebarHeaderButtonSize);
     anchor_.IsEnabled(false);
     ToolTipService::SetToolTip(anchor_, box_value(L"Page Actions"));
     anchor_.Click([this](auto&&, auto&&) {
@@ -37,9 +38,15 @@ class PageActions {
         action_(context_, PageAction::kOpen);
     });
 
-    copy_.Content(NamedGlyph(L"doc.on.doc", 15));
-    copy_.Width(30);
-    copy_.Height(appearance::kSidebarHeaderButtonSize);
+    // Both book glyphs sit one DIP low. Preserve the hit area.
+    reader_anchor_.Padding({0, 0, 0, 2});
+    reader_anchor_.Visibility(Visibility::Collapsed);
+    reader_anchor_.Click([this](auto&&, auto&&) {
+      if (action_ && !open_ &&
+          reader_anchor_.Visibility() == Visibility::Visible)
+        action_(context_, PageAction::kToolbarReader);
+    });
+
     copy_.IsEnabled(false);
     copy_.Visibility(Visibility::Collapsed);
     ToolTipService::SetToolTip(copy_, box_value(L"Copy Link"));
@@ -90,6 +97,17 @@ class PageActions {
         action_(context_, PageAction::kDevTools);
     });
     normal_.Spacing(10);
+    reader_button_ = style.MakeButton(L"Reader Mode");
+    reader_button_.Background(style.address());
+    reader_button_.Height(34);
+    reader_button_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    reader_button_.Content(box_value(L"Reader Mode"));
+    reader_button_.Visibility(Visibility::Collapsed);
+    reader_button_.Click([this](auto&&, auto&&) {
+      if (open_ && action_)
+        action_(context_, PageAction::kReader);
+    });
+    normal_.Children().Append(reader_button_);
     normal_.Children().Append(devtools_);
 
     Grid zoom;
@@ -157,7 +175,7 @@ class PageActions {
       permission_buttons_[i] = button;
       permission_.Children().Append(button);
     }
-    permission_accent_ = style.accent();
+    accent_ = style.accent();
     body.Children().Append(permission_);
     panel_.Child(body);
   }
@@ -166,7 +184,12 @@ class PageActions {
 
   Button Anchor() const { return anchor_; }
   Button CopyAnchor() const { return copy_; }
+  Button ReaderAnchor() const { return reader_anchor_; }
   bool open() const { return static_cast<bool>(open_); }
+  bool OwnsReader(const UIElement& child) const {
+    return reader_.OwnsPopup(child);
+  }
+
   bool OwnsPopup(const UIElement& child) const {
     return open_ && child == panel_;
   }
@@ -175,6 +198,9 @@ class PageActions {
     context_ = context;
     action_ = action;
     if (!action) {
+      reader_.Close();
+      reader_button_.Visibility(Visibility::Collapsed);
+      reader_anchor_.Visibility(Visibility::Collapsed);
       copy_supported_ = false;
       copy_.IsEnabled(false);
       copy_.Visibility(Visibility::Collapsed);
@@ -188,6 +214,7 @@ class PageActions {
     panel_.Background(
         Brush(contrast ? UISettings().GetColorValue(UIColorType::Background)
                        : surface));
+    reader_.Theme(theme, contrast);
     high_contrast_ = contrast;
     dark_ = theme == ElementTheme::Dark;
   }
@@ -221,6 +248,35 @@ class PageActions {
     zoom_[2].IsEnabled(page->can_zoom_in);
     zoom_[1].Content(box_value(hstring(percent)));
     Name(zoom_[1], hstring(L"Reset Zoom, " + percent));
+  }
+
+  bool SetReader(const ReaderDisplay& data, const ReaderBlockDisplay* blocks) {
+    if (data.event == ReaderEvent::kLayout)
+      return reader_.Layout(data);
+    const bool show = data.event == ReaderEvent::kShow;
+    if (show) {
+      if (!reader_.Show(data, blocks, anchor_, context_, action_,
+                        high_contrast_))
+        return false;
+    } else {
+      reader_.Close();
+    }
+    const bool available = data.event != ReaderEvent::kUnavailable;
+    if (available) {
+      const hstring title(show ? L"Exit Reader Mode" : L"Enter Reader Mode");
+      Name(reader_anchor_, title);
+      ToolTipService::SetToolTip(reader_anchor_, box_value(title));
+      reader_anchor_.Content(NamedGlyph(show ? L"book.fill" : L"book"));
+      reader_anchor_.Foreground(show ? accent_ : reader_secondary_);
+    }
+    reader_anchor_.Visibility(available ? Visibility::Visible
+                                        : Visibility::Collapsed);
+    const hstring label(show ? L"Exit Reader Mode" : L"Reader Mode");
+    Name(reader_button_, label);
+    reader_button_.Content(box_value(label));
+    reader_button_.Visibility(Visibility::Visible);
+    reader_button_.IsEnabled(available);
+    return true;
   }
 
   void SetDevTools(bool available) {
@@ -265,7 +321,7 @@ class PageActions {
     Name(anchor_, label);
     ToolTipService::SetToolTip(anchor_, box_value(label));
     if (token && !high_contrast_)
-      anchor_.Foreground(permission_accent_);
+      anchor_.Foreground(accent_);
     else
       anchor_.ClearValue(Control::ForegroundProperty());
     if (!request)
@@ -309,7 +365,7 @@ class PageActions {
     Name(anchor_, title);
     ToolTipService::SetToolTip(anchor_, box_value(title));
     if (!high_contrast_)
-      anchor_.Foreground(permission_accent_);
+      anchor_.Foreground(accent_);
     origin_.Text(title);
     ToolTipService::SetToolTip(origin_, box_value(title));
     permission_origin_.Text(request->origin);
@@ -424,15 +480,19 @@ class PageActions {
   HWND owner_;
   Button anchor_;
   Button copy_;
+  Button reader_anchor_;
+  SolidColorBrush reader_secondary_;
   bool copy_supported_ = false;
   Border panel_;
   TextBlock origin_, security_;
   Button devtools_{nullptr};
+  Button reader_button_{nullptr};
+  ReaderView reader_;
   Button certificate_{nullptr}, close_{nullptr};
   StackPanel normal_, permission_;
   TextBlock permission_origin_, permission_embedding_, permission_message_;
   std::array<Button, 3> permission_buttons_{{nullptr, nullptr, nullptr}};
-  SolidColorBrush permission_accent_{nullptr};
+  SolidColorBrush accent_{nullptr};
   uint64_t permission_token_ = 0;
   uint64_t password_token_ = 0;
   PasswordPromptCallback password_action_ = nullptr;

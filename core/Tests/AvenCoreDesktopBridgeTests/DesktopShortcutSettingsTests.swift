@@ -146,6 +146,42 @@ final class DesktopShortcutSettingsTests: XCTestCase {
         }
     }
 
+    func testReaderTargetsOnlyTheLiveRegularSelection() throws {
+        try withWorkspace { owner, _ in
+            let tab = AvenTab(url: try XCTUnwrap(URL(string: "http://localhost:8080/editor")))
+            try owner.mutate {
+                $0.spaces[0].tabs = [tab]
+                $0.spaces[0].selectedTabID = tab.id
+            }
+            let workspace = try XCTUnwrap(owner.snapshot)
+            func intent(flags: Int32 = 16, library: Int32 = -1, privateWindow: Bool = false) throws -> [String: Any]? {
+                guard
+                    let text = desktopShortcutIntent(
+                        in: workspace, command: "reader", selected: tab.id.uuidString, flags: flags,
+                        library: library, isPrivate: privateWindow)
+                else { return nil }
+                defer { text.deallocate() }
+                return try JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any]
+            }
+            let plan = try XCTUnwrap(intent())
+            XCTAssertEqual(plan["kind"] as? String, "reader")
+            XCTAssertEqual(plan["id"] as? String, tab.id.uuidString)
+            XCTAssertNil(try intent(flags: 0))
+            XCTAssertNil(try intent(flags: 17))
+            XCTAssertNil(try intent(library: 3))
+            XCTAssertNil(try intent(privateWindow: true))
+            XCTAssertEqual(desktopWindowsShortcuts(nil, scope: .regular)[.reader], [])
+            XCTAssertEqual(
+                edit(owner, token: try catalog(owner).token, command: .reader, key: "k", modifiers: control), 0)
+            let overrides = owner.rawSnapshot?.shortcutOverrides(for: .windows)
+            for scope in DesktopShortcutScope.allCases {
+                XCTAssertEqual(
+                    desktopWindowsShortcuts(overrides, scope: scope)[.reader],
+                    scope == .regular ? [ShortcutBinding("k", modifiers: control)] : [])
+            }
+        }
+    }
+
     func testDeveloperModeTargetsOnlyTheLiveRegularSelection() throws {
         try withWorkspace { owner, _ in
             let tab = AvenTab(url: try XCTUnwrap(URL(string: "http://localhost:8080/editor")))

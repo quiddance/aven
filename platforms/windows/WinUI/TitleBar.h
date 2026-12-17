@@ -293,10 +293,16 @@ class BrowserTitleBar {
     address_group_.ColumnDefinitions().Append(copy);
     address_group_.ColumnDefinitions().Append(address_column_);
     address_group_.ColumnDefinitions().Append(action);
-    address.Control().Height(appearance::kSidebarHeaderButtonSize);
-    address.Root().CornerRadius(Radius(appearance::kSidebarButtonCornerRadius));
-    Grid::SetColumn(address.Root(), 1);
-    address_group_.Children().Append(address.Root());
+    address.ConfigureForTitleBar();
+    center_.Background(address.Root().Background());
+    center_.CornerRadius(Radius(appearance::kSidebarButtonCornerRadius));
+    address.Root().Background(nullptr);
+    // The URL and Reader share the middle column. Only the URL's
+    // available text width changes when the book appears.
+    address_field_.ColumnDefinitions().Append(ColumnDefinition());
+    address_field_.Children().Append(address.Root());
+    Grid::SetColumn(address_field_, 1);
+    address_group_.Children().Append(address_field_);
     center_.Child(address_group_);
     controls_ = {menu_button_, controls[0], controls[1],
                  controls[2],  controls[3], address.Control()};
@@ -306,21 +312,28 @@ class BrowserTitleBar {
 
   void AttachCopy(const Button& copy) {
     Grid::SetColumn(copy, 0);
-    copy.Margin({0, 0, 4, 0});
     controls_.insert(controls_.end() - 1, copy);
     for (int i = 0; i < static_cast<int>(controls_.size()); ++i)
       controls_[i].TabIndex(i);
     address_group_.Children().InsertAt(0, copy);
   }
 
-  void AttachPageActions(const Button& anchor, const Button& copy) {
+  void AttachPageActions(const Button& anchor,
+                         const Button& copy,
+                         const Button& reader) {
     AttachCopy(copy);
+    ColumnDefinition reader_slot;
+    reader_slot.Width({1, GridUnitType::Auto});
+    address_field_.ColumnDefinitions().Append(reader_slot);
+    Grid::SetColumn(reader, 1);
+    reader.TabIndex(static_cast<int>(controls_.size()));
+    controls_.push_back(reader);
+    address_field_.Children().Append(reader);
     AttachAction(anchor);
   }
 
   void AttachAction(const Button& anchor) {
     Grid::SetColumn(anchor, 2);
-    anchor.Margin({4, 0, 0, 0});
     anchor.TabIndex(static_cast<int>(controls_.size()));
     controls_.push_back(anchor);
     address_group_.Children().Append(anchor);
@@ -568,6 +581,7 @@ class BrowserTitleBar {
   StackPanel navigation_;
   Border center_;
   Grid address_group_;
+  Grid address_field_;
   ColumnDefinition address_column_;
   Button menu_button_;
   Image mark_;

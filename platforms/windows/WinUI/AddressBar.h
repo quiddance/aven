@@ -37,6 +37,14 @@ class AddressBar {
     root_.Child(button_);
   }
 
+  void ConfigureForTitleBar() const {
+    button_.Height(appearance::kSidebarHeaderButtonSize);
+    button_.Padding({5, 0, 5, 0});
+    // Center the visible URL, leaving the security glyph on its own axis.
+    address_.VerticalAlignment(VerticalAlignment::Center);
+    address_.Margin({0, 0, 0, 2});
+  }
+
   void Update(const hstring& address, bool insecure) {
     address_.Text(address);
     lock_.Visibility(insecure ? Visibility::Visible : Visibility::Collapsed);

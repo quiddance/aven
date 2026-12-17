@@ -100,6 +100,71 @@ int main(){
             )
             subprocess.run([exe], check=True)
 
+    def test_reader_matches_only_the_original_visible_document(self):
+        compiler = os.environ.get("CXX") or shutil.which("clang++")
+        self.assertIsNotNone(compiler)
+        native = ROOT / "platforms/windows/chromium"
+        window = (native / "window.cc").read_text()
+        reader = (native / "reader_native.h").read_text()
+        identity = window[window.index("  static bool SamePinnedPageActionTarget(") :]
+        admission = reader[reader.index("bool MatchesReader(") :]
+        harness = r"""
+#include <cassert>
+#include <memory>
+struct Document {
+  int token;
+  int AsRenderFrameHostIfValid() const { return token; }
+};
+struct PinnedPageActionTarget {
+  std::shared_ptr<int> page;
+  int viewport, entry_id, url;
+  Document document;
+};
+struct Reader { PinnedPageActionTarget source; };
+struct Window {
+  Reader* reader_ = nullptr;
+  bool pinned_library_ = false, pinned_quick_view_surface_ = false, capture_ = false;
+  IDENTITY
+  ADMISSION
+};
+int main() {
+  Reader article{{std::make_shared<int>(1), 2, 3, 4, {5}}};
+  Window window;
+  const auto& source = article.source;
+  assert(!window.MatchesReader(source));
+  window.reader_ = &article;
+  assert(window.MatchesReader(source));
+  for (auto field : {&PinnedPageActionTarget::viewport, &PinnedPageActionTarget::entry_id,
+                     &PinnedPageActionTarget::url}) {
+    auto next = source;
+    ++(next.*field);
+    assert(!window.MatchesReader(next));
+  }
+  auto next = source;
+  next.page = std::make_shared<int>(1);
+  assert(!window.MatchesReader(next));
+  next = source;
+  ++next.document.token;
+  assert(!window.MatchesReader(next));
+  for (auto flag : {&window.pinned_library_, &window.pinned_quick_view_surface_, &window.capture_}) {
+    *flag = true;
+    assert(!window.MatchesReader(source));
+    *flag = false;
+  }
+}
+"""
+        harness = harness.replace("IDENTITY", identity[: identity.index("\n  }") + 4])
+        harness = harness.replace("ADMISSION", admission[: admission.index("\n}") + 2])
+        with tempfile.TemporaryDirectory() as temp:
+            exe = Path(temp) / "reader"
+            subprocess.run(
+                [compiler, "-std=c++23", "-Wall", "-Werror", "-fsanitize=address,undefined", "-x", "c++", "-", "-o", exe],
+                input=harness,
+                text=True,
+                check=True,
+            )
+            subprocess.run([exe], check=True)
+
     def test_developer_capture_stays_with_its_page_and_viewport(self):
         compiler = os.environ.get("CXX") or shutil.which("clang++")
         self.assertIsNotNone(compiler)

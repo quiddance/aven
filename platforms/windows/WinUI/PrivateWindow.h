@@ -1600,10 +1600,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     if (pinned_) {
       title_bar_ = std::make_unique<BrowserTitleBar>(style_);
       title_bar_->SetControls({toggle, back_, forward_, reload_}, address_);
-      copy_ = style_.MakeButton(L"Copy Link", true);
-      copy_.Content(NamedGlyph(L"doc.on.doc", 15));
-      copy_.Width(30);
-      copy_.Height(appearance::kSidebarHeaderButtonSize);
+      copy_ = style_.MakeAddressButton(L"Copy Link", L"link");
       copy_.Visibility(Visibility::Collapsed);
       copy_.IsEnabled(false);
       ToolTipService::SetToolTip(copy_, box_value(L"Copy Link"));
