@@ -22,6 +22,12 @@ class ShortcutDispatchTest(unittest.TestCase):
         self.assertIsNotNone(compiler)
         source = (ROOT / "platforms/windows/chromium/shortcut_native.h").read_text()
         method = source[source.index("bool PreTranslateBrowserShortcut(const MSG& message)") :]
+        quick_view = source[
+            source.index("static bool IsQuickViewTabShortcut") : source.index("bool RunQuickViewTabShortcut")
+        ]
+        method = quick_view + method
+        view = (ROOT / "platforms/windows/WinUI/AvenView.h").read_text()
+        admission = view[view.index("bool CanBrowserShortcut(") : view.index("bool PerformBrowserShortcut(")]
         peer = (
             WINDOWS_PEER
             + r"""
@@ -41,6 +47,30 @@ inline bool IsChild(HWND parent,HWND child){return parent&&child==reinterpret_ca
 #include "ACTUAL_KEYS"
 namespace windows=aven::windows;
 namespace base {inline std::u16string UTF8ToUTF16(const std::string& text){return {text.begin(),text.end()};}}
+struct SidebarHost {
+  struct Controls {
+    bool folder=false,tab=false;
+    bool FolderEditing() const{return folder;}
+    bool InlineTabRenameActive() const{return tab;}
+    bool presented() const{return false;}
+    bool composing() const{return false;}
+    bool open() const{return false;}
+    bool SpacesFormPresented() const{return false;}
+    bool IsLoaded() const{return true;}
+  } spaces_,root_,find_bar_,command_bar_,library_,recent_tabs_;
+  bool browser_shortcut_routing_=true,application_quit_key_=false;
+  bool unload_prompt_presented_=false,naming_presented_=false;
+  int native_=1;
+  static int GetForegroundWindow(){return 1;}
+  static bool IsWindowVisible(int){return true;}
+  static bool IsWindowEnabled(int){return true;}
+  static bool GetCapture(){return false;}
+  static bool ShortcutHasTextFocus(const Controls&){return false;}
+  static bool ShortcutMenuOpen(const Controls&){return false;}
+  static bool HasCompetingCommandSurface(){return false;}
+  static bool IsShortcutEditing(std::string_view command){return command=="copy";}
+ACTUAL_ADMISSION
+};
 struct Route {HWND window=reinterpret_cast<HWND>(1);int32_t scope=0;};
 struct Binding {std::string command,key;uint64_t modifiers;};
 class WindowsWindow {
@@ -72,6 +102,14 @@ ACTUAL_METHOD
 };
 MSG key(unsigned code,unsigned message=WM_KEYDOWN,intptr_t flags=0){return {code,flags,message,reinterpret_cast<HWND>(1)};}
 int main(){
+  SidebarHost host;
+  assert(host.CanBrowserShortcut("dismissFeature"));
+  for(bool folder:{true,false}){
+    host.spaces_={folder,!folder};
+    assert(!host.CanBrowserShortcut("dismissFeature"));
+    assert(!host.CanBrowserShortcut("closeTab"));
+    assert(host.CanBrowserShortcut("copy"));
+  }
   WindowsWindow owner;keyboard[VK_CONTROL]=0x80;
   assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.effects==std::vector<std::string>{"reload"});
   assert(owner.PreTranslateBrowserShortcut(key('R'))&&owner.effects.size()==1);
@@ -114,6 +152,7 @@ int main(){
   assert(!retired.PreTranslateBrowserShortcut(key('K'))&&retired.effects.empty());
 }
 """.replace("ACTUAL_KEYS", str(ROOT / "platforms/windows/chromium/shortcut_keys.h")).replace("ACTUAL_METHOD", method)
+        harness = harness.replace("ACTUAL_ADMISSION", admission)
         with tempfile.TemporaryDirectory(prefix="aven-shortcut-dispatch-") as temporary:
             folder = Path(temporary)
             (folder / "windows.h").write_text(peer)

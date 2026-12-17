@@ -5,6 +5,41 @@ import XCTest
 @testable import AvenCoreDesktopBridge
 
 final class DesktopWindowTransferTests: XCTestCase {
+    func testPreviewTransferRequiresTheSameCollapsedFolderAndUnpinsOnlyOnCommit() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("workspace.json")
+        var workspace = Workspace()
+        var folder = AvenFolder(name: "Projects")
+        folder.collapsed = true
+        var tab = AvenTab(url: try XCTUnwrap(URL(string: "https://example.test/draft")), title: "Draft", pinned: true)
+        tab.folderID = folder.id
+        workspace.spaces[0].folders = [folder]
+        workspace.spaces[0].tabs = [tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        try JSONEncoder().encode(workspace).write(to: path)
+        let owner = try DesktopWorkspace(path: path.path)
+        let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+        let initial = try Data(contentsOf: path)
+        func transfer(_ source: UUID?, commit: Bool) throws {
+            try owner.transferWindowTab(
+                from: nil, to: child, tab: tab.id, before: nil, commit: commit, fromFolder: source)
+        }
+        XCTAssertThrowsError(try transfer(nil, commit: true))
+        XCTAssertThrowsError(try transfer(UUID(), commit: true))
+        try transfer(folder.id, commit: false)
+        XCTAssertEqual(try Data(contentsOf: path), initial)
+        try transfer(folder.id, commit: true)
+        let result = try XCTUnwrap(owner.regularWindowSnapshot(child.id)?.spaces.first)
+        XCTAssertEqual(result.selectedTabID, tab.id)
+        XCTAssertEqual(result.tabs.first?.id, tab.id)
+        XCTAssertEqual(result.tabs.first?.pinned, false)
+        XCTAssertNil(result.tabs.first?.folderID)
+        XCTAssertEqual(result.folders.first?.collapsed, true)
+        XCTAssertThrowsError(try transfer(folder.id, commit: true))
+    }
+
     func testTransferPreservesIdentityAndProfileAndPreflightDoesNotSave() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

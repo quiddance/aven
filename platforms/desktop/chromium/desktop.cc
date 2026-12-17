@@ -1198,7 +1198,9 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
 #endif
   bool ReturnBorrowedTab(Desktop& source);
 
-  void ShowRegularWindow(Desktop& source, const std::string& target_tab = {});
+  void ShowRegularWindow(Desktop& source,
+                         const std::string& target_tab = {},
+                         base::OnceCallback<bool(Desktop&)> receive = {});
 
   bool ParkPrimaryIfChildExists(Desktop& source) {
 #if BUILDFLAG(IS_WIN)
@@ -1463,7 +1465,7 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
     entry->second.window->ShowRestoredRegularWindow(
         *window_, entry->second.frame,
         base::BindOnce(&DesktopParts::NativeRegularReady, weak_.GetWeakPtr(),
-                       generation));
+                       generation, base::OnceCallback<bool(Desktop&)>()));
   }
 
   void RegularClosed(uint64_t generation) {
@@ -1509,7 +1511,9 @@ class DesktopParts final : public ChromeBrowserMainExtraParts {
     SaveRegularLayout(*window_);
   }
 
-  void NativeRegularReady(uint64_t generation, bool ready);
+  void NativeRegularReady(uint64_t generation,
+                          base::OnceCallback<bool(Desktop&)> receive,
+                          bool ready);
 #endif
 
   void WorkspaceReady(std::string error) {
@@ -1975,6 +1979,15 @@ class Desktop::SwiftWorkspace {
 
     visit_workspace_ = Symbol<&aven_core_workspace_visit>(
         library, "aven_core_workspace_visit");
+#if BUILDFLAG(IS_WIN)
+    visit_live_manager_ =
+        Symbol<&aven_core_workspace_visit_spaces_manager_with_pages>(
+            library, "aven_core_workspace_visit_spaces_manager_with_pages");
+    visit_sidebar_ = Symbol<&aven_core_workspace_visit_sidebar>(
+        library, "aven_core_workspace_visit_sidebar");
+    sidebar_shortcut_ = Symbol<&aven_core_workspace_sidebar_shortcut_intent>(
+        library, "aven_core_workspace_sidebar_shortcut_intent");
+#endif
     open_regular_ = Symbol<&aven_core_regular_window_open>(
         library, "aven_core_regular_window_open");
     close_regular_ = Symbol<&aven_core_regular_window_close>(
@@ -2575,15 +2588,26 @@ class Desktop::SwiftWorkspace {
            SupportsSpaceEditing();
   }
   std::optional<SpacesManagerSnapshot> ReadSpacesManager(
-      const RegularWindow* window) const {
+      const RegularWindow* window,
+      const Desktop& owner) const {
     if (!SupportsSpacesManager())
       return std::nullopt;
     SpacesManagerSnapshot result;
-    const auto status = visit_spaces_manager_(
-        workspace_, window ? window->handle.get() : nullptr, &result,
-        [](void* value, const char* id, const char* profile,
-           const char* name, const char* symbol, const char* profile_name,
-           const char* tint, uint32_t flags, int32_t method) {
+    const auto visit = [&](auto... visitors) {
+      const auto child = window ? window->handle.get() : nullptr;
+      if (visit_live_manager_) {
+        SidebarPages pages{raw_ref<const Desktop>(owner)};
+        return visit_live_manager_(workspace_, child, &result, visitors...,
+                                   &result.revision, &result.rows_revision,
+                                   &pages, &SidebarPages::Loaded);
+      }
+      return visit_spaces_manager_(workspace_, child, &result, visitors...,
+                                   &result.revision, &result.rows_revision);
+    };
+    const auto status = visit(
+        [](void* value, const char* id, const char* profile, const char* name,
+           const char* symbol, const char* profile_name, const char* tint,
+           uint32_t flags, int32_t method) {
           auto& data = *static_cast<SpacesManagerSnapshot*>(value);
           data.columns.push_back(
               {id, profile, base::UTF8ToUTF16(name),
@@ -2631,8 +2655,7 @@ class Desktop::SwiftWorkspace {
           }
           if (index >= 0 && static_cast<size_t>(index) == group->panes.size())
             group->panes.emplace_back(pane);
-        },
-        &result.revision, &result.rows_revision);
+        });
     if (status != AVEN_WORKSPACE_OK)
       return std::nullopt;
     for (auto& column : result.columns)
@@ -3895,67 +3918,80 @@ class Desktop::SwiftWorkspace {
     }
   }
 
-  SidebarDisplay Sidebar(const RegularWindow* window) const {
+  // Keep shortcuts and visible rows in lockstep, including when a client
+  // loads an older Core that has neither of the live projection entry points.
+  struct SidebarPages {
+    raw_ref<const Desktop> owner;
+    static int32_t Loaded(void* context, const char* id) {
+      return static_cast<SidebarPages*>(context)->owner->HasLiveTabInAnyWindow(
+          id);
+    }
+  };
+
+  SidebarDisplay Sidebar(const RegularWindow* window,
+                         const Desktop& owner) const {
     SidebarDisplay sidebar;
-    Visit(window, &sidebar,
-          [](void* context, int32_t kind, const char* id, const char* container,
-             const char* profile_id, const char* title, const char*,
-             const char* icon, uint32_t flags) {
-            auto& sidebar = *static_cast<SidebarDisplay*>(context);
-            if (kind == AVEN_WORKSPACE_SPACE &&
-                (flags & AVEN_WORKSPACE_SELECTED)) {
-              sidebar.space_id = id;
-              sidebar.space_title = base::UTF8ToUTF16(title);
-              sidebar.pins_collapsed = flags & AVEN_WORKSPACE_COLLAPSED;
+    Visit(
+        window, &sidebar,
+        [](void* context, int32_t kind, const char* id, const char* container,
+           const char* profile_id, const char* title, const char*,
+           const char* icon, uint32_t flags) {
+          auto& sidebar = *static_cast<SidebarDisplay*>(context);
+          if (kind == AVEN_WORKSPACE_SPACE &&
+              (flags & AVEN_WORKSPACE_SELECTED)) {
+            sidebar.space_id = id;
+            sidebar.space_title = base::UTF8ToUTF16(title);
+            sidebar.pins_collapsed = flags & AVEN_WORKSPACE_COLLAPSED;
+            return;
+          }
+          if (kind == AVEN_WORKSPACE_TAB && container == sidebar.space_id) {
+            if (flags & AVEN_WORKSPACE_SELECTED)
+              sidebar.selected_tab_id = id;
+            if (flags & AVEN_WORKSPACE_MUTED)
+              sidebar.muted_tabs.insert(id);
+            return;
+          }
+          if (kind == AVEN_WORKSPACE_ESSENTIAL) {
+            sidebar.essentials.push_back(
+                {id, {}, base::UTF8ToUTF16(title), base::UTF8ToUTF16(icon)});
+            sidebar.essentials.back().profile_id = profile_id;
+            return;
+          }
+          using Kind = SidebarEntry::Kind;
+          Kind entry;
+          switch (kind) {
+            case AVEN_WORKSPACE_PIN:
+              entry = Kind::kPin;
+              break;
+            case AVEN_WORKSPACE_FOLDER:
+              entry = Kind::kFolder;
+              break;
+            case AVEN_WORKSPACE_FOLDER_TAB:
+              entry = Kind::kFolderTab;
+              break;
+            case AVEN_WORKSPACE_DIVIDER:
+              entry = Kind::kDivider;
+              break;
+            case AVEN_WORKSPACE_NEW_TAB:
+              entry = Kind::kNewTab;
+              break;
+            case AVEN_WORKSPACE_REGULAR:
+              entry = Kind::kTab;
+              break;
+            default:
               return;
-            }
-            if (kind == AVEN_WORKSPACE_TAB && container == sidebar.space_id) {
-              if (flags & AVEN_WORKSPACE_SELECTED)
-                sidebar.selected_tab_id = id;
-              if (flags & AVEN_WORKSPACE_MUTED)
-                sidebar.muted_tabs.insert(id);
-              return;
-            }
-            if (kind == AVEN_WORKSPACE_ESSENTIAL) {
-              sidebar.essentials.push_back(
-                  {id, {}, base::UTF8ToUTF16(title), base::UTF8ToUTF16(icon)});
-              sidebar.essentials.back().profile_id = profile_id;
-              return;
-            }
-            using Kind = SidebarEntry::Kind;
-            Kind entry;
-            switch (kind) {
-              case AVEN_WORKSPACE_PIN:
-                entry = Kind::kPin;
-                break;
-              case AVEN_WORKSPACE_FOLDER:
-                entry = Kind::kFolder;
-                break;
-              case AVEN_WORKSPACE_FOLDER_TAB:
-                entry = Kind::kFolderTab;
-                break;
-              case AVEN_WORKSPACE_DIVIDER:
-                entry = Kind::kDivider;
-                break;
-              case AVEN_WORKSPACE_NEW_TAB:
-                entry = Kind::kNewTab;
-                break;
-              case AVEN_WORKSPACE_REGULAR:
-                entry = Kind::kTab;
-                break;
-              default:
-                return;
-            }
-            sidebar.entries.push_back({entry,
-                                       id,
-                                       {},
-                                       base::UTF8ToUTF16(title),
-                                       base::UTF8ToUTF16(icon),
-                                       !!(flags & AVEN_WORKSPACE_COLLAPSED)});
-            auto& row = sidebar.entries.back();
-            if (row.IsTab() && profile_id)
-              row.profile_id = profile_id;
-          });
+          }
+          sidebar.entries.push_back({entry,
+                                     id,
+                                     {},
+                                     base::UTF8ToUTF16(title),
+                                     base::UTF8ToUTF16(icon),
+                                     !!(flags & AVEN_WORKSPACE_COLLAPSED)});
+          auto& row = sidebar.entries.back();
+          if (row.IsTab() && profile_id)
+            row.profile_id = profile_id;
+        },
+        &owner);
     return sidebar;
   }
 
@@ -4076,12 +4112,14 @@ class Desktop::SwiftWorkspace {
                          const RegularWindow* target,
                          const std::string& tab,
                          const std::string& before,
-                         bool commit) const {
+                         bool commit,
+                         bool folder_member = false) const {
     return transfer_window_tab_ &&
            transfer_window_tab_(
                workspace_, source ? source->handle.get() : nullptr,
                target ? target->handle.get() : nullptr, tab.c_str(),
-               before.c_str(), commit ? 1 : 0) == AVEN_WORKSPACE_OK;
+               before.c_str(),
+               (folder_member ? 2 : 0) + (commit ? 1 : 0)) == AVEN_WORKSPACE_OK;
   }
 
   bool SupportsTabPlacement() const { return place_tab_ && placement_folders_; }
@@ -4196,15 +4234,24 @@ class Desktop::SwiftWorkspace {
                       const std::string& anchor,
                       bool after,
                       bool folder_header,
+                      SidebarDropMode mode,
                       const RegularWindow* window,
                       bool commit,
                       std::u16string* failure) const {
     if (!regular_sidebar_action_)
       return false;
-    const auto operation = folder_header
-                               ? AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST
-                           : after ? AVEN_REGULAR_SIDEBAR_PLACE_AFTER
-                                   : AVEN_REGULAR_SIDEBAR_PLACE_BEFORE;
+    if ((mode == SidebarDropMode::kGroupWithPin && folder_header) ||
+        (mode == SidebarDropMode::kFolderEdge && !folder_header))
+      return false;
+    const auto operation =
+        mode == SidebarDropMode::kFolderEdge
+            ? (after ? AVEN_REGULAR_SIDEBAR_PLACE_AFTER_FOLDER
+                     : AVEN_REGULAR_SIDEBAR_PLACE_BEFORE_FOLDER)
+        : mode == SidebarDropMode::kGroupWithPin
+            ? AVEN_REGULAR_SIDEBAR_GROUP_WITH_PIN
+        : folder_header ? AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST
+        : after         ? AVEN_REGULAR_SIDEBAR_PLACE_AFTER
+                        : AVEN_REGULAR_SIDEBAR_PLACE_BEFORE;
     char* message = nullptr;
     const auto status = regular_sidebar_action_(
         workspace_, window ? window->handle.get() : nullptr, space.c_str(),
@@ -4384,6 +4431,7 @@ class Desktop::SwiftWorkspace {
            set_shortcut_ && visit_shortcuts_;
   }
   std::optional<std::string> BrowserShortcutIntentJSON(
+      const Desktop& owner,
       RegularWindow* child,
       const std::string& command,
       const std::string& selected,
@@ -4391,9 +4439,15 @@ class Desktop::SwiftWorkspace {
       int32_t library) const {
     if (!SupportsBrowserShortcuts())
       return std::nullopt;
+    SidebarPages pages{raw_ref<const Desktop>(owner)};
+    const auto window = child ? child->handle.get() : nullptr;
     const std::unique_ptr<char, decltype(dispose_)> text(
-        shortcut_intent_(workspace_, child ? child->handle.get() : nullptr,
-                         command.c_str(), selected.c_str(), flags, library),
+        visit_sidebar_ && sidebar_shortcut_
+            ? sidebar_shortcut_(workspace_, window, command.c_str(),
+                                selected.c_str(), flags, library, &pages,
+                                &SidebarPages::Loaded)
+            : shortcut_intent_(workspace_, window, command.c_str(),
+                               selected.c_str(), flags, library),
         dispose_);
     return text ? std::optional<std::string>(text.get()) : std::nullopt;
   }
@@ -5280,7 +5334,14 @@ class Desktop::SwiftWorkspace {
 
   void Visit(const RegularWindow* window,
              void* context,
-             AvenCoreWorkspaceVisitor visitor) const {
+             AvenCoreWorkspaceVisitor visitor,
+             const Desktop* sidebar_owner = nullptr) const {
+    if (sidebar_owner && visit_sidebar_ && sidebar_shortcut_) {
+      SidebarPages pages{raw_ref<const Desktop>(*sidebar_owner)};
+      visit_sidebar_(workspace_, window ? window->handle.get() : nullptr,
+                     &pages, &SidebarPages::Loaded, context, visitor);
+      return;
+    }
     if (window)
       visit_regular_(window->handle.get(), context, visitor);
     else
@@ -5367,6 +5428,9 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_page_action_presentation) page_action_presentation_ =
       nullptr;
   decltype(&aven_core_workspace_visit) visit_workspace_ = nullptr;
+  decltype(&aven_core_workspace_visit_sidebar) visit_sidebar_ = nullptr;
+  decltype(&aven_core_workspace_sidebar_shortcut_intent) sidebar_shortcut_ =
+      nullptr;
   decltype(&aven_core_workspace_pinned_return_url) pinned_return_url_ = nullptr;
   decltype(&aven_core_regular_window_open) open_regular_ = nullptr;
   decltype(&aven_core_workspace_profile_accessible) profile_accessible_ = nullptr;
@@ -5441,6 +5505,8 @@ class Desktop::SwiftWorkspace {
   decltype(&aven_core_private_window_check_navigation) check_private_ = nullptr;
   decltype(&aven_core_private_window_apply) apply_private_ = nullptr;
 #endif
+  decltype(&aven_core_workspace_visit_spaces_manager_with_pages)
+      visit_live_manager_ = nullptr;
   decltype(&aven_core_workspace_visit_spaces_manager) visit_spaces_manager_ =
       nullptr;
   decltype(&aven_core_workspace_apply_spaces_manager) apply_spaces_manager_ =
@@ -5725,8 +5791,10 @@ void DesktopParts::PresentWindowlessOwner() {
 }
 #endif
 
-void DesktopParts::ShowRegularWindow(Desktop& source,
-                                     const std::string& target_tab) {
+void DesktopParts::ShowRegularWindow(
+    Desktop& source,
+    const std::string& target_tab,
+    base::OnceCallback<bool(Desktop&)> receive) {
   bool permitted =
       source.CanOpenRegularWindow() && source.CanFocusAfterSpaceSwitch();
 #if BUILDFLAG(IS_WIN)
@@ -5770,8 +5838,9 @@ void DesktopParts::ShowRegularWindow(Desktop& source,
                                true, !target_tab.empty()});
   CHECK(inserted);
   entry->second.window->ShowRegularChild(
-      source, base::BindOnce(&DesktopParts::NativeRegularReady,
-                             weak_.GetWeakPtr(), generation));
+      source,
+      base::BindOnce(&DesktopParts::NativeRegularReady, weak_.GetWeakPtr(),
+                     generation, std::move(receive)));
 #else
   if (child_) {
     if (child_published_ && !child_->closing_ && child_->tab_closes_.empty())
@@ -5795,7 +5864,10 @@ void DesktopParts::ShowRegularWindow(Desktop& source,
 }
 
 #if BUILDFLAG(IS_WIN)
-void DesktopParts::NativeRegularReady(uint64_t generation, bool ready) {
+void DesktopParts::NativeRegularReady(
+    uint64_t generation,
+    base::OnceCallback<bool(Desktop&)> receive,
+    bool ready) {
   const auto found = regular_windows_.find(generation);
   if (found == regular_windows_.end())
     return;
@@ -5820,7 +5892,34 @@ void DesktopParts::NativeRegularReady(uint64_t generation, bool ready) {
     return;
   }
   const auto owner = found->second.window->weak_.GetWeakPtr();
-  if (found->second.manager_target) {
+  if (receive) {
+    // Binding finishes after native-ready. If the source changed meanwhile,
+    // close only the still-empty destination and leave the pin alone.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<DesktopParts> parts, base::WeakPtr<Desktop> target,
+               base::OnceCallback<bool(Desktop&)> receive) {
+              // Saved pins without a renderer are shared workspace entries.
+              // Only pages or membership claimed by this new child count.
+              const auto empty = [&] {
+                return target && !target->closing_ && target->regular_window_ &&
+                       target->tabs_.empty() &&
+                       target->regular_window_->tab_ids.empty();
+              };
+              if (!parts || !empty())
+                return;
+              if (!std::move(receive).Run(*target)) {
+                if (empty())
+                  target->RequestWindowClose();
+                return;
+              }
+              if (parts && target)
+                parts->SaveRegularLayout(*target);
+            },
+            weak_.GetWeakPtr(), owner, std::move(receive)));
+    return;
+  } else if (found->second.manager_target) {
     // Binding runs after this native-ready callback. Load only afterward,
     // so protected Profiles never initialize before the real owner is ready.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -15991,7 +16090,7 @@ void Desktop::SelectManagerTab(const SpacesManagerSnapshot& expected,
 std::optional<Desktop::SpacesManagerSnapshot> Desktop::ReadSpacesManager()
     const {
   return SupportsSpacesManager()
-             ? swift_workspace_->ReadSpacesManager(regular_window_.get())
+             ? swift_workspace_->ReadSpacesManager(regular_window_.get(), *this)
              : std::nullopt;
 }
 
@@ -16136,10 +16235,10 @@ std::optional<std::string> Desktop::BrowserShortcutIntentJSON(
     const std::string& selected,
     int32_t flags,
     int32_t library) const {
-  return swift_workspace_
-             ? swift_workspace_->BrowserShortcutIntentJSON(
-                   regular_window_.get(), command, selected, flags, library)
-             : std::nullopt;
+  return swift_workspace_ ? swift_workspace_->BrowserShortcutIntentJSON(
+                                *this, regular_window_.get(), command, selected,
+                                flags, library)
+                          : std::nullopt;
 }
 std::optional<Desktop::BrowserShortcutBinding>
 Desktop::NormalizeBrowserShortcut(const std::string& key,
@@ -18713,7 +18812,8 @@ bool Desktop::PlaceSidebarTabBeside(const std::string& space,
                                     bool after,
                                     bool folder_header,
                                     bool commit,
-                                    std::u16string* error) {
+                                    std::u16string* error,
+                                    SidebarDropMode mode) {
   const auto current = TabPlacementProfile(space, id);
   if (!current || *current != profile)
     return false;
@@ -18731,7 +18831,8 @@ bool Desktop::PlaceSidebarTabBeside(const std::string& space,
   }
   const auto owner = weak_.GetWeakPtr();
   if (!swift_workspace_->PlaceTabBeside(space, id, anchor, after, folder_header,
-                                        regular_window_.get(), commit, error))
+                                        mode, regular_window_.get(), commit,
+                                        error))
     return false;
   if (commit && owner) {
     Update();
@@ -18857,7 +18958,7 @@ std::optional<std::u16string> Desktop::ChangeSidebarPin(
     return std::nullopt;
   }
   const auto& id = TabState::Get(page.get())->id;
-  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
+  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get(), *this);
   if (sidebar.space_id != space_id)
     return std::nullopt;
   if (expected_essential) {
@@ -18915,7 +19016,7 @@ std::optional<Desktop::SidebarMetadataTarget> Desktop::CaptureSidebarMetadata(
   const auto profile = TabPlacementProfile(space_id, id);
   if (!profile || !swift_workspace_->ProfileIDs().contains(*profile))
     return std::nullopt;
-  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
+  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get(), *this);
   const auto space = swift_workspace_->Space(space_id, regular_window_.get());
   const auto tab = std::ranges::find(space.tabs, id, &WorkspaceSpace::Tab::id);
   using Kind = SidebarEntry::Kind;
@@ -19310,6 +19411,91 @@ bool Desktop::MatchesSelectedSidebarFolderMember(
                 : SavedPinPageAbsent(member->id, restoring_here);
 }
 
+bool Desktop::OpenFolderMemberWindow(SidebarFolderSelection expected) {
+  if (!CanOpenRegularWindow() || !SupportsMultipleRegularWindows() ||
+      !MatchesSidebarFolderSelection(expected))
+    return false;
+  parts_->ShowRegularWindow(
+      *this, {},
+      base::BindOnce(
+          [](base::WeakPtr<Desktop> source, SidebarFolderSelection selection,
+             Desktop& child) {
+            return source && child.ReceiveFolderMember(*source, selection);
+          },
+          weak_.GetWeakPtr(), std::move(expected)));
+  return true;
+}
+
+bool Desktop::ReceiveFolderMember(Desktop& source,
+                                  const SidebarFolderSelection& expected) {
+  const auto id = expected.member.id;
+  const auto origin = source.weak_.GetWeakPtr();
+  const auto destination = weak_.GetWeakPtr();
+  if (!parts_ || &source == this || parts_ != source.parts_ ||
+      !swift_workspace_ || swift_workspace_ != source.swift_workspace_ ||
+      !SupportsRegularTabWindows() || !source.SupportsRegularTabWindows() ||
+      closing_ || switching_space_ || profile_replacement_ ||
+      !tab_closes_.empty() || !RegularBrowsingContainerAvailable() ||
+      !source.MatchesSidebarFolderSelection(expected) ||
+      !expected.folder.collapsed || expected.folder.manager || OwnsTab(id))
+    return false;
+  const auto retained = parts_->RetainRegisteredWindow(this, true);
+  const auto retained_source = parts_->RetainRegisteredWindow(&source);
+  const auto page = expected.source.page;
+  // Restored pins can have a hidden WebContents with a saved entry but
+  // no renderer. Move that same placeholder and load it only in its new host.
+  const bool placeholder =
+      page && TabState::Get(page.get())->IsClearPlaceholder();
+  const auto movable = [&] {
+    if (!expected.source.had_page)
+      return true;
+    return page &&
+           (placeholder
+                ? source.active_ != page.get() && source.CanSwitchSpace() &&
+                      TabState::Get(page.get())->IsClearPlaceholder()
+                : source.CanChangeSidebarPin(page.get()));
+  };
+  if (!retained || !retained_source || !movable() ||
+      !swift_workspace_->TransferWindowTab(source.regular_window_.get(),
+                                           regular_window_.get(), id,
+                                           expected.folder.id, false, true) ||
+      !PrepareRegularTabHost() || !origin || !destination ||
+      !source.MatchesSidebarFolderSelection(expected) || !movable() ||
+      !swift_workspace_->TransferWindowTab(source.regular_window_.get(),
+                                           regular_window_.get(), id,
+                                           expected.folder.id, true, true))
+    return false;
+  if (page) {
+    TabState::Get(page.get())->space_id = active_space_id_;
+    source.MoveRegularTabTo(*this, page.get(), tabs_.size(), true);
+    if (placeholder && destination && page && active_ == page.get() &&
+        page->GetDelegate() == this)
+      LoadVisiblePage(page.get());
+    if (origin && !source.active_) {
+      const auto survivor = std::ranges::find_if(
+          source.tabs_,
+          [&](const auto& tab) { return source.InActiveSpace(tab.get()); });
+      if (survivor != source.tabs_.end())
+        source.SelectPage(survivor->get());
+    }
+  } else {
+    // Child UI binding finishes after native-ready. Load only the accepted
+    // member in its new owner, using the normal profile/Space route.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<Desktop> target, std::string id) {
+                         if (target && !target->closing_)
+                           target->SelectRegularTab(id);
+                       },
+                       destination, id));
+  }
+  if (destination)
+    NotifyOtherWindowOfWorkspaceChange();
+  if (destination && page && page->GetDelegate() == this)
+    FocusRegularTabWhenActive(page.get());
+  return true;
+}
+
 bool Desktop::SelectSidebarFolderMember(
     SidebarFolderSelection expected,
     base::RepeatingCallback<bool()> can_activate,
@@ -19460,7 +19646,7 @@ std::optional<std::u16string> Desktop::RenameSidebarTab(
     return std::nullopt;
   }
   const auto& id = TabState::Get(page)->id;
-  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
+  const auto sidebar = swift_workspace_->Sidebar(regular_window_.get(), *this);
   if (sidebar.space_id != space_id)
     return std::nullopt;
   std::u16string_view current_title;
@@ -20327,7 +20513,7 @@ SidebarDisplay Desktop::Sidebar() const {
   if (!swift_workspace_)
     return {};
 
-  auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
+  auto sidebar = swift_workspace_->Sidebar(regular_window_.get(), *this);
   if (sidebar.space_id != active_space_id_)
     return {};
   sidebar.supports_pin_return =
@@ -20627,7 +20813,8 @@ void Desktop::BeginChildTabClose(content::WebContents* page,
         }))
       return;
   } else {
-    const auto sidebar = swift_workspace_->Sidebar(regular_window_.get());
+    const auto sidebar =
+        swift_workspace_->Sidebar(regular_window_.get(), *this);
     if (sidebar.space_id != active_space_id_ ||
         std::ranges::none_of(sidebar.entries, [&](const auto& row) {
           return row.kind == SidebarEntry::Kind::kTab && row.id == state->id;

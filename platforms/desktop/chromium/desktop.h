@@ -88,6 +88,7 @@ class DesktopDownloadIndex;
 class DesktopParts;
 
 enum class SidebarTabPlacement { kPins, kEssentials, kFolder, kTabs };
+enum class SidebarDropMode { kPlace, kGroupWithPin, kFolderEdge };
 
 enum class Command {
   kNewTab,
@@ -400,7 +401,8 @@ class Desktop : public content::WebContentsDelegate {
                              bool after,
                              bool folder_header,
                              bool commit,
-                             std::u16string* error = nullptr);
+                             std::u16string* error = nullptr,
+                             SidebarDropMode mode = SidebarDropMode::kPlace);
   bool SupportsTabPlacement() const;
   std::optional<std::vector<std::pair<std::string, std::u16string>>>
   SidebarPlacementFolders(const std::string& space,
@@ -497,6 +499,9 @@ class Desktop : public content::WebContentsDelegate {
       const std::string& member) const;
   bool MatchesSidebarFolderSelection(
       const SidebarFolderSelection& expected) const;
+  bool ReceiveFolderMember(Desktop& source,
+                           const SidebarFolderSelection& expected);
+  bool OpenFolderMemberWindow(SidebarFolderSelection expected);
   bool SelectSidebarFolderMember(SidebarFolderSelection expected,
                                  base::RepeatingCallback<bool()> can_activate,
                                  base::RepeatingCallback<bool()> can_present,

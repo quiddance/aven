@@ -91,8 +91,9 @@ inline constexpr char kBindPinnedSidebarPinSymbol[] =
 
 // Optional same-Space placement. Prepare validates the current row and exact
 // destination; commit consumes its short-lived intent after the menu closes.
-// kFolder uses the folder string as before. kBefore/kAfter/kFolderFirst use
-// that same parameter as an anchor tab/folder UUID, typed by the placement.
+// kFolder uses the folder string as before.
+// Anchored placements below kTabs use that same parameter as a tab or
+// folder UUID. Folder edges keep the moving tab at the pin root.
 enum class PinnedTabPlacement {
   kPins,
   kEssentials,
@@ -100,7 +101,10 @@ enum class PinnedTabPlacement {
   kTabs,
   kBefore,
   kAfter,
-  kFolderFirst
+  kFolderFirst,
+  kGroupWithPin,
+  kBeforeFolder,
+  kAfterFolder
 };
 // Query visits copied folder identities/names synchronously, never retaining
 // its visitor/context. It is independent of sidebar disclosure/presentation.

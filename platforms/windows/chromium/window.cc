@@ -4542,6 +4542,10 @@ class WindowsWindow final : public Desktop,
     uint64_t input = 0;
     bool started = false;
     bool committed = false;
+    FolderDropKind drop = FolderDropKind::kNone;
+    std::string anchor;
+    uint64_t anchor_ticket = 0;
+    POINT screen{};
   };
 
   std::optional<PinnedProjection> ProjectPinnedSidebar(
@@ -5019,6 +5023,23 @@ class WindowsWindow final : public Desktop,
         [](void* context, HWND owner, uint64_t token, bool focus) {
           if (auto* window = CallbackWindow<Context>(context))
             window->CancelPinnedFolder(owner, token, focus);
+        },
+        [](void* context, HWND owner, uint64_t token, const char* member,
+           FolderDropKind drop, const char* anchor, uint64_t ticket,
+           POINT screen) -> uint64_t {
+          auto* window = CallbackWindow<Context>(context);
+          if (!window || !anchor || drop == FolderDropKind::kNone)
+            return 0;
+          const auto intent =
+              window->PreparePinnedFolderSelection(owner, token, member);
+          if (!intent)
+            return 0;
+          auto& pending = *window->pinned_folder_intent_;
+          pending.drop = drop;
+          pending.anchor = anchor;
+          pending.anchor_ticket = ticket;
+          pending.screen = screen;
+          return intent;
         }};
     const auto window = weak_factory_.GetWeakPtr();
     const bool bound = pinned_folders_->bind(host_, callbacks);
@@ -5444,6 +5465,80 @@ class WindowsWindow final : public Desktop,
            member->raw_url == intent.target.member.raw_url;
   }
 
+  bool CommitFolderDrop(const PinnedFolderIntent& intent) {
+    const auto& selection = intent.target;
+    const auto& folder = selection.folder;
+    const auto& member = selection.member;
+    if (!folder.collapsed || folder.manager || !CanRunPinnedSidebarAction() ||
+        !MatchesSidebarFolderSelection(selection) || GetCapture())
+      return false;
+    const auto kind = intent.drop;
+    if (kind == FolderDropKind::kWindow) {
+      RECT frame{};
+      if (!GetWindowRect(host_, &frame) || PtInRect(&frame, intent.screen))
+        return false;
+      const HWND hit = GetAncestor(WindowFromPoint(intent.screen), GA_ROOT);
+      for (auto& candidate : RegularWindowOwners()) {
+        auto* target = static_cast<WindowsWindow*>(candidate.get());
+        if (!target || target == this || target->host_ != hit)
+          continue;
+        if (!target->ReceiveFolderMember(*this, selection))
+          return false;
+        if (candidate)
+          target->ActivateRegularWindow();
+        return true;
+      }
+      DWORD process = 0;
+      if (hit && GetWindowThreadProcessId(hit, &process) &&
+          process == GetCurrentProcessId())
+        return false;
+      return OpenFolderMemberWindow(selection);
+    }
+    const auto profile = TabPlacementProfile(folder.space, member.id);
+    if (!profile || *profile != member.profile)
+      return false;
+    std::u16string error;
+    const auto window = weak_factory_.GetWeakPtr();
+    bool saved = false;
+    if (kind == FolderDropKind::kPins || kind == FolderDropKind::kTabs ||
+        kind == FolderDropKind::kEssentials) {
+      const auto placement =
+          kind == FolderDropKind::kPins   ? SidebarTabPlacement::kPins
+          : kind == FolderDropKind::kTabs ? SidebarTabPlacement::kTabs
+                                          : SidebarTabPlacement::kEssentials;
+      saved = PlaceSidebarTab(folder.space, member.id, *profile, placement, {},
+                              true, &error);
+    } else {
+      const auto found = pinned_sidebar_.targets.find(intent.anchor);
+      if (found == pinned_sidebar_.targets.end() || !intent.anchor_ticket ||
+          found->second.ticket != intent.anchor_ticket ||
+          member.id == intent.anchor)
+        return false;
+      const bool header = found->second.kind == SidebarRowKind::kFolder;
+      const bool edge = kind == FolderDropKind::kBeforeFolder ||
+                        kind == FolderDropKind::kAfterFolder;
+      if (header != (kind == FolderDropKind::kFolder || edge) ||
+          (!header && (kind != FolderDropKind::kBefore &&
+                       kind != FolderDropKind::kAfter)) ||
+          (!header && (!found->second.local || !found->second.group.empty())))
+        return false;
+      const auto anchor_profile =
+          header ? std::optional<std::string>("")
+                 : TabPlacementProfile(folder.space, intent.anchor);
+      if (!anchor_profile)
+        return false;
+      saved = PlaceSidebarTabBeside(
+          folder.space, member.id, *profile, intent.anchor, *anchor_profile,
+          kind == FolderDropKind::kAfter ||
+              kind == FolderDropKind::kAfterFolder,
+          header, true, &error,
+          edge ? SidebarDropMode::kFolderEdge : SidebarDropMode::kPlace);
+    }
+    if (!saved && window && !error.empty())
+      ShowRegularWindowWarning(u"Move Tab", std::move(error));
+    return saved;
+  }
+
   bool CommitPinnedFolderSelection(HWND owner, uint64_t token) {
     if (pinned_folder_visiting_ || !pinned_folder_intent_ ||
         pinned_folder_intent_->token != token || pinned_folder_intent_->started)
@@ -5456,6 +5551,10 @@ class WindowsWindow final : public Desktop,
           pinned_folder_intent_->token == token)
         RetirePinnedFolder();
       return false;
+    }
+    if (intent.drop != FolderDropKind::kNone) {
+      pinned_folder_intent_.reset();
+      return CommitFolderDrop(intent);
     }
     pinned_folder_intent_->started = true;
     auto can_activate = base::BindRepeating(
@@ -9600,6 +9699,9 @@ class WindowsWindow final : public Desktop,
       case PinnedTabPlacement::kBefore:
       case PinnedTabPlacement::kAfter:
       case PinnedTabPlacement::kFolderFirst:
+      case PinnedTabPlacement::kBeforeFolder:
+      case PinnedTabPlacement::kAfterFolder:
+      case PinnedTabPlacement::kGroupWithPin:
         return std::nullopt;
     }
     return std::nullopt;
@@ -9659,13 +9761,24 @@ class WindowsWindow final : public Desktop,
     return nullptr;
   }
 
+  static SidebarDropMode DropMode(PinnedTabPlacement placement) {
+    if (placement == PinnedTabPlacement::kGroupWithPin)
+      return SidebarDropMode::kGroupWithPin;
+    if (placement == PinnedTabPlacement::kBeforeFolder ||
+        placement == PinnedTabPlacement::kAfterFolder)
+      return SidebarDropMode::kFolderEdge;
+    return SidebarDropMode::kPlace;
+  }
+
   uint64_t PreparePinnedPlacement(HWND owner,
                                   const char* id,
                                   uint64_t row_ticket,
                                   PinnedTabPlacement placement,
                                   const char* folder) {
     const auto destination = SidebarPlacement(placement);
-    const bool anchored = placement == PinnedTabPlacement::kBefore ||
+    const auto mode = DropMode(placement);
+    const bool anchored = mode != SidebarDropMode::kPlace ||
+                          placement == PinnedTabPlacement::kBefore ||
                           placement == PinnedTabPlacement::kAfter ||
                           placement == PinnedTabPlacement::kFolderFirst;
     if (!pinned_placement_bound_ || owner != host_ || !id || !folder ||
@@ -9701,7 +9814,11 @@ class WindowsWindow final : public Desktop,
           !captured_source->second.target.Matches(row->second) ||
           !CurrentPinnedDragTarget(captured_source->second))
         return 0;
-      const bool folder_header = placement == PinnedTabPlacement::kFolderFirst;
+      const bool folder_header =
+          placement == PinnedTabPlacement::kFolderFirst ||
+          mode == SidebarDropMode::kFolderEdge;
+      const bool after = placement == PinnedTabPlacement::kAfter ||
+                         placement == PinnedTabPlacement::kAfterFolder;
       if (captured_anchor != pinned_drag_targets_.end()) {
         if (!CurrentPinnedDragTarget(captured_anchor->second))
           return 0;
@@ -9722,9 +9839,12 @@ class WindowsWindow final : public Desktop,
       }
       if (!anchor ||
           (anchor->target.kind == SidebarRowKind::kFolder) != folder_header ||
-          !PlaceSidebarTabBeside(
-              pinned_sidebar_.space, id, *profile, folder, anchor->profile,
-              placement == PinnedTabPlacement::kAfter, folder_header, false))
+          (mode == SidebarDropMode::kGroupWithPin &&
+           (anchor->target.kind != SidebarRowKind::kPin ||
+            row->second.kind == SidebarRowKind::kEssential)) ||
+          !PlaceSidebarTabBeside(pinned_sidebar_.space, id, *profile, folder,
+                                 anchor->profile, after, folder_header, false,
+                                 nullptr, mode))
         return 0;
       source = captured_source->second;
     } else {
@@ -9789,18 +9909,21 @@ class WindowsWindow final : public Desktop,
           target.drag_generation != pinned_drag_generation_ ||
           pinned_drag_revision_ != pinned_reorder_generation_)
         return false;
-      const bool folder_header = placement == PinnedTabPlacement::kFolderFirst;
+      const auto mode = DropMode(placement);
+      const bool folder_header =
+          placement == PinnedTabPlacement::kFolderFirst ||
+          mode == SidebarDropMode::kFolderEdge;
+      const bool after = placement == PinnedTabPlacement::kAfter ||
+                         placement == PinnedTabPlacement::kAfterFolder;
       pin = row->second.kind == SidebarRowKind::kRegular &&
             anchor->kind == SidebarRowKind::kPin;
       if (PlaceSidebarTabBeside(target.space, target.id, target.profile, folder,
-                                target.anchor->profile,
-                                placement == PinnedTabPlacement::kAfter,
-                                folder_header, false, &error)) {
+                                target.anchor->profile, after, folder_header,
+                                false, &error, mode)) {
         pinned_drag_targets_.clear();
         placed = PlaceSidebarTabBeside(target.space, target.id, target.profile,
-                                       folder, target.anchor->profile,
-                                       placement == PinnedTabPlacement::kAfter,
-                                       folder_header, true, &error);
+                                       folder, target.anchor->profile, after,
+                                       folder_header, true, &error, mode);
       }
     } else if (destination) {
       pinned_drag_targets_.clear();
@@ -11823,6 +11946,10 @@ class WindowsWindow final : public Desktop,
   }
 
   bool EscapeTabWindowDrag() {
+    if (!tab_window_drag_ && tab_window_drag_bound_ && tab_window_drag_api_ &&
+        host_ && GetForegroundWindow() == host_)
+      return tab_window_drag_api_->invalidate(host_, PinnedSettingsContext(),
+                                              0);
     if (!tab_window_drag_ || !tab_window_drag_->serial ||
         tab_window_drag_->from_menu || tab_window_drag_->released ||
         tab_window_drag_->accepted || tab_window_drag_->owner != host_ ||

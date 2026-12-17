@@ -82,7 +82,29 @@ using CancelPinnedFolder = void (*)(void*,
                                     uint64_t token,
                                     bool restore_focus);
 
-inline constexpr uint32_t kPinnedFolderVersion = 1;
+// A drop consumes the same one-use intent as a click. The anchor is
+// borrowed only during preparation. No tab is selected to start a drag.
+enum class FolderDropKind : uint32_t {
+  kNone,
+  kTabs,
+  kPins,
+  kEssentials,
+  kFolder,
+  kBefore,
+  kAfter,
+  kBeforeFolder,
+  kAfterFolder,
+  kWindow
+};
+using PrepareFolderDrop = uint64_t (*)(void*,
+                                       HWND,
+                                       uint64_t,
+                                       const char* member,
+                                       FolderDropKind,
+                                       const char* anchor,
+                                       uint64_t ticket,
+                                       POINT screen);
+inline constexpr uint32_t kPinnedFolderVersion = 2;
 struct PinnedFolderCallbacks {
   uint32_t version;
   size_t size;
@@ -93,6 +115,7 @@ struct PinnedFolderCallbacks {
   CommitPinnedFolderSelection commit_select;
   EditPinnedFolder edit;
   CancelPinnedFolder cancel;
+  PrepareFolderDrop prepare_drop = nullptr;
 };
 
 // Owner-thread only, no exceptions cross this boundary. Query returns a

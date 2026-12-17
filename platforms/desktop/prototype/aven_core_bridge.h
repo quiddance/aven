@@ -530,17 +530,23 @@ int32_t aven_core_workspace_set_primary_window_placement(
     double height,
     char** error);
 
+// Transfer with commit 0/1 validates/applies an ordinary tab move before a
+// tab UUID (empty appends). For 2/3, before must identify the source collapsed
+// folder instead. This unpins and appends its member in the same transaction.
+int32_t aven_core_workspace_transfer_window_tab(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle source,
+    AvenCoreRegularWindowHandle target,
+    const char* tab,
+    const char* before,
+    int32_t commit);
+
 // Open a regular child using the active Space of source_child, or of the
 // primary when source_child is null. A supplied child must share this
 // Workspace. The new child starts with no tab selected and opening does not
 // save. Call on the owning UI thread outside Workspace visitor callbacks.
 // Close each child after native teardown. Closing Workspace first leaves its
 // children inert until they are individually closed and releases the file lock.
-int32_t aven_core_workspace_transfer_window_tab(
-    AvenCoreWorkspaceHandle workspace, AvenCoreRegularWindowHandle source,
-    AvenCoreRegularWindowHandle target, const char* tab, const char* before,
-    int32_t commit);
-
 AvenCoreRegularWindowHandle aven_core_regular_window_open(
     AvenCoreWorkspaceHandle workspace,
     AvenCoreRegularWindowHandle source_child);
@@ -761,14 +767,21 @@ enum AvenCoreRegularSidebarAction {
   AVEN_REGULAR_SIDEBAR_PLACE_BEFORE = 4,
   AVEN_REGULAR_SIDEBAR_PLACE_AFTER = 5,
   AVEN_REGULAR_SIDEBAR_PLACE_FOLDER_FIRST = 6,
+  AVEN_REGULAR_SIDEBAR_GROUP_WITH_PIN = 7,
+  AVEN_REGULAR_SIDEBAR_PLACE_BEFORE_FOLDER = 8,
+  AVEN_REGULAR_SIDEBAR_PLACE_AFTER_FOLDER = 9,
   AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE = 260,
   AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_AFTER = 261,
   AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_FOLDER_FIRST = 262,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_GROUP_WITH_PIN = 263,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_BEFORE_FOLDER = 264,
+  AVEN_REGULAR_SIDEBAR_VALIDATE_PLACE_AFTER_FOLDER = 265,
 };
 // Pins: item/anchor null or empty. Folder: item UUID, anchor null or empty.
 // Reorder: distinct ordinary item/anchor UUIDs in the expected Space, with the
 // same pending/conflict/no-op/save-failure policy as the old primary reorder.
-// Place uses the anchor tab's current section; folder-first takes a folder
+// Folder-first inserts inside a folder. Before/after-folder place a loose
+// pin beside it. All three take a folder UUID. Other placements use a tab
 // UUID. Validate counterparts perform the same checks without saving or
 // changing state. A self-anchor validates the source and is an unchanged
 // placement. An error string, when returned, uses aven_core_dispose_string.
@@ -1138,6 +1151,39 @@ typedef void (*AvenCoreWorkspaceVisitor)(void* context,
 void aven_core_workspace_visit(AvenCoreWorkspaceHandle workspace,
                                void* context,
                                AvenCoreWorkspaceVisitor visitor);
+
+// Optional Spaces Manager projection with live pins in accessible columns.
+int32_t aven_core_workspace_visit_spaces_manager_with_pages(
+    AvenCoreWorkspaceHandle,
+    AvenCoreRegularWindowHandle,
+    void*,
+    AvenCoreSpacesManagerColumnVisitor,
+    AvenCoreSpacesManagerRowVisitor,
+    AvenCoreSpacesManagerProfileVisitor,
+    AvenCoreSpacesManagerSplitVisitor,
+    uint64_t* workspace_revision,
+    uint64_t* rows_revision,
+    void* pages,
+    AvenCoreTabLoaded loaded);
+
+// Optional paired projections. Both borrow the same type of live-page
+// predicate synchronously, without retaining the host or changing disclosure.
+// The sidebar visitor emits ordinary workspace rows with open folder pins.
+void aven_core_workspace_visit_sidebar(AvenCoreWorkspaceHandle workspace,
+                                       AvenCoreRegularWindowHandle child,
+                                       void* pages,
+                                       AvenCoreTabLoaded loaded,
+                                       void* context,
+                                       AvenCoreWorkspaceVisitor visitor);
+char* aven_core_workspace_sidebar_shortcut_intent(
+    AvenCoreWorkspaceHandle workspace,
+    AvenCoreRegularWindowHandle child,
+    const char* command,
+    const char* selected,
+    int32_t context_flags,
+    int32_t library,
+    void* pages,
+    AvenCoreTabLoaded loaded);
 
 // Optional folder snapshot. The exact registered regular owner must still have
 // expected_space/profile selected. Query never saves, selects, expands rows or

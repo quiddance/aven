@@ -320,10 +320,8 @@ class SidebarStyle {
     return button;
   }
 
-  TextBox InlineTitle(const hstring& title,
-                      Windows::UI::Text::FontWeight weight) const {
+  TextBox PlainInput(Windows::UI::Text::FontWeight weight) const {
     TextBox input;
-    Name(input, hstring(L"Rename ") + title);
     input.FontSize(13);
     input.FontWeight(weight);
     input.Foreground(primary_);
@@ -344,6 +342,13 @@ class SidebarStyle {
                   VerticalScrollBarVisibility="Disabled"/>
             </ControlTemplate>)")
             .as<ControlTemplate>());
+    return input;
+  }
+
+  TextBox InlineTitle(const hstring& title,
+                      Windows::UI::Text::FontWeight weight) const {
+    auto input = PlainInput(weight);
+    Name(input, hstring(L"Rename ") + title);
     input.Text(title);
     return input;
   }

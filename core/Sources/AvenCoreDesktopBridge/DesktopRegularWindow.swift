@@ -8,7 +8,7 @@ private enum DesktopSelectedCloseAction: Int32 {
 public typealias DesktopTabLoaded =
     @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>) -> Int32
 
-private func visitCloseWorkspace(
+func visitRegularSnapshot(
     _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ visit: (Workspace) -> Void
 ) {
     guard let handle else { return }
@@ -36,7 +36,7 @@ public func desktopSelectedCloseAction(
         expected = id
     }
     var result = DesktopSelectedCloseAction.unavailable
-    visitCloseWorkspace(handle, child) { workspace in
+    visitRegularSnapshot(handle, child) { workspace in
         guard let index = workspace.spaceIndex(workspace.selectedSpaceID),
             workspace.spaces[index].selectedTabID == expected,
             expected.map({ workspace.tabLocation($0) != nil }) ?? true
@@ -67,7 +67,7 @@ public func desktopHasOpenTabs(
         excluded = id
     }
     var result: Int32 = -1
-    visitCloseWorkspace(handle, child) { workspace in
+    visitRegularSnapshot(handle, child) { workspace in
         var valid = true
         let hasOpen = workspace.hasOpenTabs(excluding: excluded) { id in
             let loaded = id.uuidString.withCString { isLoaded(context, $0) }
@@ -882,7 +882,7 @@ public func transferDesktopWindowTab(
     _ workspace: UnsafeMutableRawPointer?, _ source: OpaquePointer?, _ target: OpaquePointer?,
     _ tab: UnsafePointer<CChar>?, _ before: UnsafePointer<CChar>?, _ commit: Int32
 ) -> Int32 {
-    guard let workspace, let tab = closeUUID(tab), commit == 0 || commit == 1 else {
+    guard let workspace, let tab = closeUUID(tab), (0...3).contains(commit) else {
         return WorkspaceStatus.invalid.rawValue
     }
     let beforeID: UUID?
@@ -892,12 +892,14 @@ public func transferDesktopWindowTab(
     } else {
         beforeID = nil
     }
+    let folderDrop = commit >= 2
+    guard !folderDrop || beforeID != nil else { return WorkspaceStatus.invalid.rawValue }
     let owner = Unmanaged<DesktopWorkspace>.fromOpaque(workspace).takeUnretainedValue()
     do {
         try owner.transferWindowTab(
             from: source.map(DesktopRegularWindow.fromHandle),
             to: target.map(DesktopRegularWindow.fromHandle), tab: tab,
-            before: beforeID, commit: commit == 1)
+            before: folderDrop ? nil : beforeID, commit: commit & 1 == 1, fromFolder: folderDrop ? beforeID : nil)
         return WorkspaceStatus.ok.rawValue
     } catch { return (error as? WorkspaceStatus ?? .invalid).rawValue }
 }

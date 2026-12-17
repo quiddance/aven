@@ -40,7 +40,16 @@ class FolderPreview {
     Button button{nullptr};
     Grid label{nullptr};
     TextBlock title{nullptr};
+    bool collapsed = false;
   };
+  struct Drop {
+    FolderDropKind kind = FolderDropKind::kNone;
+    std::string anchor;
+    uint64_t ticket = 0;
+  };
+  using DropTarget = std::function<Drop(std::optional<POINT>)>;
+  void SetDropTarget(DropTarget target) { drop_target_ = std::move(target); }
+
   using Lookup = std::function<std::optional<Source>(std::string_view)>;
   using Available = std::function<bool(bool interactive)>;
   using Status = std::function<void(const wchar_t*)>;
@@ -79,7 +88,7 @@ class FolderPreview {
     panel_.PointerExited([this, life = Weak()](auto&&, auto&&) {
       if (!life.expired()) {
         in_panel_ = false;
-        if (phase_ == Phase::kPreview)
+        if (phase_ == Phase::kPreview && !press_)
           Close(true);
       }
     });
@@ -113,10 +122,16 @@ class FolderPreview {
     Automation::AutomationProperties::SetAccessibilityView(
         search, Automation::Peers::AccessibilityView::Raw);
     header.Children().Append(search);
-    input_.FontSize(13);
-    input_.BorderThickness({0, 0, 0, 0});
-    input_.Background(style_.clear());
-    input_.VerticalAlignment(VerticalAlignment::Center);
+    input_ = style_.PlainInput(Windows::UI::Text::FontWeights::Normal());
+    hint_.FontSize(13);
+    hint_.Foreground(style_.secondary());
+    hint_.VerticalAlignment(VerticalAlignment::Center);
+    hint_.TextTrimming(TextTrimming::CharacterEllipsis);
+    hint_.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        hint_, Automation::Peers::AccessibilityView::Raw);
+    Grid::SetColumn(hint_, 1);
+    header.Children().Append(hint_);
     Grid::SetColumn(input_, 1);
     header.Children().Append(input_);
     input_.TextChanged([this, life = Weak()](auto&&, auto&&) {
@@ -128,6 +143,8 @@ class FolderPreview {
     line.Height(0.5);
     line.Background(style_.divider());
     content_.Children().Append(line);
+    list_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    list_.HorizontalScrollMode(ScrollMode::Disabled);
     list_.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
     list_.VerticalScrollBarVisibility(ScrollBarVisibility::Hidden);
     rows_.Spacing(2);
@@ -187,7 +204,16 @@ class FolderPreview {
     return phase_ == Phase::kRename || phase_ == Phase::kIcon;
   }
   bool active() const { return phase_ != Phase::kIdle; }
+  bool DismissHover() {
+    if (phase_ != Phase::kPreview || closing_ || intent_ || composing_)
+      return false;
+    // A pointer-only preview never took focus from the page.
+    Close(false);
+    return true;
+  }
   bool OwnsPopup(const UIElement& child) const {
+    if (ghost_ && ghost_.IsOpen() && child == ghost_.Child())
+      return true;
     if (popup_ && popup_.IsOpen() && child == panel_)
       return true;
     if (menu_ && menu_.IsOpen()) {
@@ -218,9 +244,9 @@ class FolderPreview {
         (!closing_ || phase_ != Phase::kPreview || !popup_.IsOpen()))
       return false;
     const auto source = source_(folder);
-    return source && source->ticket == ticket &&
-           source->button == anchor_.get() && source->button.IsLoaded() &&
-           source->button.IsEnabled() &&
+    return source && (phase_ != Phase::kPreview || source->collapsed) &&
+           source->ticket == ticket && source->button == anchor_.get() &&
+           source->button.IsLoaded() && source->button.IsEnabled() &&
            source->button.Visibility() == Visibility::Visible &&
            source->button.XamlRoot() == root_;
   }
@@ -235,6 +261,8 @@ class FolderPreview {
       return;
     StopHover();
     if (inside) {
+      if (!source.collapsed)
+        return;
       if (phase_ == Phase::kPreview && folder_ == source.id && !closing_)
         return;
       Schedule(source, 450, true);
@@ -242,6 +270,30 @@ class FolderPreview {
                !in_panel_) {
       Schedule(source, 180, false);
     }
+  }
+
+  void RenameCreated(const Source& source) {
+    if (active() || !bound())
+      return;
+    // A newly projected header can arrive before the XAML island has
+    // attached it. Query the current ticket after the button is loaded.
+    if (!source.button.IsLoaded()) {
+      created_loaded_ = source.button.Loaded(
+          auto_revoke, [this, weak = Weak(), binding = Binding(),
+                        id = source.id, button = make_weak(source.button),
+                        serial = serial_](auto&&, auto&&) {
+            if (weak.expired() || binding.expired() || serial != serial_)
+              return;
+            created_loaded_.revoke();
+            const auto current = source_(id);
+            if (current && current->button == button.get() &&
+                !current->collapsed)
+              RenameCreated(*current);
+          });
+      return;
+    }
+    if (Query(source, Phase::kMenu))
+      Rename();
   }
 
   using OpenIconEditor =
@@ -384,8 +436,8 @@ class FolderPreview {
     if (!active())
       return;
     const auto source = source_(folder_);
-    if (!source || source->button != anchor_.get() ||
-        source->ticket != header_ticket_)
+    if (!source || (phase_ == Phase::kPreview && !source->collapsed) ||
+        source->button != anchor_.get() || source->ticket != header_ticket_)
       Abort(false);
   }
 
@@ -657,8 +709,12 @@ class FolderPreview {
     Abort(false);
     if (previous_life.expired() || previous_binding.expired())
       return;
-    if (!Query(source, Phase::kPreview))
+    if (!source.collapsed || !Query(source, Phase::kPreview))
       return;
+    if (!(data_->rows.front().flags & kPinnedFolderCollapsed)) {
+      Abort(false);
+      return;
+    }
     if (visual_generation_ == UINT64_MAX) {
       Abort(false);
       return;
@@ -792,9 +848,9 @@ class FolderPreview {
       if (!source || source->ticket != ticket || source->button != anchor.get())
         return;
       try {
-        if (open)
+        if (open && source->collapsed)
           Open(*source);
-        else if (!in_panel_)
+        else if (!open && !in_panel_)
           Close(true);
       } catch (const hresult_error&) {
         if (!weak.expired() && !binding.expired()) {
@@ -936,11 +992,13 @@ class FolderPreview {
       if (fresh) {
         visual.button = style_.MakeButton(hstring(row.title));
         visual.button.Height(44);
+        visual.button.HorizontalAlignment(HorizontalAlignment::Stretch);
         visual.button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
         visual.button.CornerRadius(Radius(11));
         visual.label = Grid();
+        visual.label.ColumnSpacing(12);
         ColumnDefinition leading;
-        leading.Width({25, GridUnitType::Pixel});
+        leading.Width({16, GridUnitType::Pixel});
         visual.label.ColumnDefinitions().Append(leading);
         visual.label.ColumnDefinitions().Append(ColumnDefinition());
         StackPanel text;
@@ -957,6 +1015,8 @@ class FolderPreview {
         Grid::SetColumn(text, 1);
         visual.label.Children().Append(text);
         visual.button.Content(visual.label);
+        if (api_.prepare_drop && drop_target_)
+          BindMemberPointer(visual.label, row.id);
         visual.button.Click([this, life = Weak(), id = row.id,
                              button = make_weak(visual.button)](auto&&,
                                                                 auto&&) {
@@ -1010,7 +1070,7 @@ class FolderPreview {
     std::erase_if(visuals_, [&](const auto& value) {
       return !retained.contains(value.first);
     });
-    input_.PlaceholderText(hstring(L"Search " + data->rows[0].title + L"…"));
+    hint_.Text(hstring(L"Search " + data->rows[0].title + L"…"));
     Name(input_, hstring(L"Search " + data->rows[0].title));
     Filter(focused);
   }
@@ -1024,6 +1084,8 @@ class FolderPreview {
     matches_.clear();
     std::vector<UIElement> next;
     const auto query = input_.Text();
+    hint_.Visibility(query.empty() ? Visibility::Visible
+                                   : Visibility::Collapsed);
     for (size_t i = 1; i < data_->rows.size(); ++i) {
       const auto& row = data_->rows[i];
       if (!Contains(row.title, query) && !Contains(row.url, query))
@@ -1052,7 +1114,158 @@ class FolderPreview {
     Place();
   }
 
-  void Choose(const std::string& id) {
+  struct MemberPress {
+    std::string id;
+    uint32_t pointer;
+    POINT origin;
+    uint64_t session;
+    weak_ref<Grid> source;
+    bool dragging = false;
+  };
+
+  void ClearPress() {
+    const auto old = std::exchange(press_, std::nullopt);
+    if (!old)
+      return;
+    if (ghost_ && ghost_.IsOpen())
+      ghost_.IsOpen(false);
+    if (old->dragging) {
+      panel_.Opacity(1);
+      if (drop_target_)
+        drop_target_(std::nullopt);
+    }
+    if (const auto label = old->source.get())
+      label.ReleasePointerCaptures();
+  }
+
+  void MoveMember(POINT screen) {
+    if (!press_ || session_ != press_->session || closing_)
+      return;
+    if (!press_->dragging) {
+      const auto dx = screen.x - press_->origin.x;
+      const auto dy = screen.y - press_->origin.y;
+      if (std::hypot(dx, dy) < 5 * root_.RasterizationScale())
+        return;
+      StopHover();
+      StopMotion();
+      press_->dragging = true;
+      panel_.Opacity(0.25);
+      Border face;
+      face.Background(Brush(surface_color_));
+      face.CornerRadius(Radius(10));
+      face.Padding({12, 8, 12, 8});
+      face.BorderThickness({1, 1, 1, 1});
+      face.BorderBrush(outline_);
+      TextBlock text;
+      text.MaxWidth(200);
+      text.TextTrimming(TextTrimming::CharacterEllipsis);
+      text.Text(visuals_.at(press_->id).title.Text());
+      text.Foreground(style_.primary());
+      text.FontSize(13);
+      face.Child(text);
+      face.IsHitTestVisible(false);
+      Automation::AutomationProperties::SetAccessibilityView(
+          face, Automation::Peers::AccessibilityView::Raw);
+      ghost_ = Controls::Primitives::Popup();
+      ghost_.ShouldConstrainToRootBounds(false);
+      ghost_.XamlRoot(root_);
+      ghost_.Child(face);
+    }
+    auto client = screen;
+    if (!ScreenToClient(owner_, &client))
+      return;
+    const auto scale = root_.RasterizationScale();
+    ghost_.HorizontalOffset(client.x / scale + 12);
+    ghost_.VerticalOffset(client.y / scale + 12);
+    if (!ghost_.IsOpen())
+      ghost_.IsOpen(true);
+    drop_target_(screen);
+  }
+
+  void BindMemberPointer(const Grid& label, const std::string& id) {
+    // The popup owns capture throughout the gesture. The destination is
+    // resolved in the regular window, independently of popup placement.
+    label.Background(style_.clear());
+    label.PointerPressed([this, life = Weak(), id](
+                             const auto& sender,
+                             const Input::PointerRoutedEventArgs& args) {
+      if (life.expired() || press_ || !api_.prepare_drop || composing_ ||
+          closing_ || phase_ != Phase::kPreview || intent_ || !session_ ||
+          args.Pointer().PointerDeviceType() !=
+              Microsoft::UI::Input::PointerDeviceType::Mouse)
+        return;
+      const auto source = sender.template as<Grid>();
+      const auto found = visuals_.find(id);
+      POINT point{};
+      if (found == visuals_.end() || found->second.label != source ||
+          !args.GetCurrentPoint(source).Properties().IsLeftButtonPressed() ||
+          !GetCursorPos(&point) || !source.CapturePointer(args.Pointer()))
+        return;
+      press_ = MemberPress{id, args.Pointer().PointerId(), point, session_,
+                           make_weak(source)};
+      args.Handled(true);
+    });
+    label.PointerMoved([this, life = Weak()](
+                           auto&&, const Input::PointerRoutedEventArgs& args) {
+      if (life.expired() || !press_ ||
+          press_->pointer != args.Pointer().PointerId())
+        return;
+      POINT screen{};
+      if (GetCursorPos(&screen))
+        MoveMember(screen);
+      args.Handled(true);
+    });
+    label.PointerReleased([this, life = Weak()](
+                              auto&&,
+                              const Input::PointerRoutedEventArgs& args) {
+      if (life.expired() || !press_ ||
+          press_->pointer != args.Pointer().PointerId())
+        return;
+      args.Handled(true);
+      const auto press = *press_;
+      POINT screen{};
+      const bool current = GetCursorPos(&screen) && press.session == session_ &&
+                           !closing_ && !intent_ && !composing_ &&
+                           phase_ == Phase::kPreview;
+      const auto drop =
+          current && press.dragging ? drop_target_(screen) : Drop{};
+      const auto serial = serial_;
+      const bool inside = current && PointInside(panel_, screen);
+      ClearPress();
+      if (life.expired() || serial != serial_)
+        return;
+      if (!current ||
+          (press.dragging ? drop.kind == FolderDropKind::kNone : !inside)) {
+        Close(false);
+        return;
+      }
+      // Wait for the popup's capture release before invoking the native
+      // selection guard. Never reinterpret a rejected drop as a click.
+      panel_.DispatcherQueue().TryEnqueue(
+          [this, life, serial, press, drop, screen] {
+            if (life.expired() || serial != serial_ ||
+                press.session != session_ || press_ || !Ready() ||
+                std::ranges::find(matches_, press.id) == matches_.end())
+              return;
+            Choose(press.id, drop, screen);
+          });
+    });
+    const auto cancel = [this, life = Weak()](
+                            auto&&, const Input::PointerRoutedEventArgs& args) {
+      if (!life.expired() && press_ &&
+          press_->pointer == args.Pointer().PointerId()) {
+        ClearPress();
+        if (!life.expired())
+          Close(false);
+      }
+    };
+    label.PointerCanceled(cancel);
+    label.PointerCaptureLost(cancel);
+  }
+
+  void Choose(const std::string& id,
+              std::optional<Drop> drop = {},
+              POINT screen = {}) {
     if (!Ready())
       return;
     const auto data = data_;
@@ -1064,8 +1277,12 @@ class FolderPreview {
     const auto serial = serial_;
     const auto api = api_;
     const auto owner = owner_;
+    const bool moving = drop && drop->kind != FolderDropKind::kNone;
     const auto intent =
-        api.prepare_select(api.context, owner, session_, id.c_str());
+        moving ? api.prepare_drop(api.context, owner, session_, id.c_str(),
+                                  drop->kind, drop->anchor.c_str(),
+                                  drop->ticket, screen)
+               : api.prepare_select(api.context, owner, session_, id.c_str());
     if (weak.expired() || binding.expired())
       return;
     if (serial != serial_ || !intent) {
@@ -1350,6 +1567,7 @@ class FolderPreview {
     if (phase_ != Phase::kPreview || closing_)
       return;
     closing_ = true;
+    ClearPress();
     scroll_layout_.revoke();
     pending_scroll_.reset();
     restore_ = restore;
@@ -1412,7 +1630,9 @@ class FolderPreview {
   }
   void Reset() {
     ++serial_;
+    ClearPress();
     source_unloaded_.revoke();
+    created_loaded_.revoke();
     composition_started_.revoke();
     composition_ended_.revoke();
     scroll_layout_.revoke();
@@ -1565,7 +1785,11 @@ class FolderPreview {
   SolidColorBrush outline_{nullptr};
   StackPanel content_, rows_;
   ScrollViewer list_;
-  TextBox input_;
+  TextBox input_{nullptr};
+  TextBlock hint_;
+  DropTarget drop_target_;
+  std::optional<MemberPress> press_;
+  Controls::Primitives::Popup ghost_{nullptr};
   TextBox::TextCompositionStarted_revoker composition_started_;
   TextBox::TextCompositionEnded_revoker composition_ended_;
   FrameworkElement::LayoutUpdated_revoker scroll_layout_;
@@ -1575,6 +1799,7 @@ class FolderPreview {
   MenuFlyout menu_{nullptr};
   OpenIconEditor open_icon_editor_;
   std::shared_ptr<IconPicker> icon_picker_;
+  FrameworkElement::Loaded_revoker created_loaded_;
   TextBox rename_{nullptr}, icon_input_{nullptr};
   TextBlock icon_error_{nullptr};
   weak_ref<Grid> rename_host_;

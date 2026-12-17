@@ -609,6 +609,8 @@ class AvenView {
       return true;
     }
     if (command == "dismissFeature") {
+      if (spaces_.DismissFolderHover())
+        return true;
       if (library_.SpacesFormPresented())
         return library_.DismissSpacesModal();
       if (quick_view_.presented())

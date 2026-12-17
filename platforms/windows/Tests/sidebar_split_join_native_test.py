@@ -14,6 +14,150 @@ SPEC.loader.exec_module(PEER)
 
 
 class SidebarSplitJoinNativeTests(unittest.TestCase):
+    def test_folder_preview_respects_disclosure_and_escape_ownership(self):
+        preview = (ROOT / "platforms/windows/WinUI/FolderPreview.h").read_text()
+        source = r"""
+#include <cassert>
+#include <string>
+struct TestPreview {
+  enum class Phase { kIdle, kPreview, kRename, kMenu, kIcon };
+  struct Source { std::string id; bool collapsed; int button=1, ticket=2; };
+  struct Anchor { int get() const {return 1;} } anchor_;
+  int header_ticket_=2;
+  Source current{"projects",true};
+  const Source* source_(const std::string&) const {return &current;}
+  bool active() const {return phase_!=Phase::kIdle;}
+  void Abort(bool restore){Close(restore);}
+  CHANGED
+  Phase phase_=Phase::kIdle;
+  std::string folder_="projects";
+  bool intent_=false, closing_=false, composing_=false, in_panel_=false;
+  bool closed=false, scheduled=false, opening=false;
+  bool bound() const {return true;}
+  void StopHover(){scheduled=false;}
+  void Schedule(const Source&, int, bool open){scheduled=true;opening=open;}
+  void Close(bool restore){assert(!restore);closed=true;}
+  EDITING
+  HOVER
+  DISMISS
+};
+int main(){
+  using Phase=TestPreview::Phase;
+  TestPreview preview;
+  assert(!preview.DismissHover());
+  preview.Hover({"projects",true},true);
+  assert(preview.scheduled && preview.opening);
+  preview.Hover({"projects",false},true);
+  assert(!preview.scheduled);
+  preview.phase_=Phase::kPreview;
+  preview.Hover({"projects",true},false);
+  assert(preview.scheduled && !preview.opening);
+  preview.in_panel_=true;
+  preview.Hover({"projects",true},false);
+  assert(!preview.scheduled);
+  assert(preview.DismissHover() && preview.closed);
+  TestPreview disclosure;
+  disclosure.phase_=Phase::kPreview;
+  disclosure.SourceChanged();
+  assert(!disclosure.closed);
+  disclosure.current.collapsed=false;
+  disclosure.SourceChanged();
+  assert(disclosure.closed);
+  disclosure.closed=false;
+  disclosure.phase_=Phase::kRename;
+  disclosure.SourceChanged();
+  assert(!disclosure.closed);
+  disclosure.current.ticket++;
+  disclosure.SourceChanged();
+  assert(disclosure.closed);
+  auto refuse=[](auto setup){
+    TestPreview other;
+    other.phase_=Phase::kPreview;
+    setup(other);
+    assert(!other.DismissHover() && !other.closed);
+  };
+  refuse([](auto& p){p.composing_=true;});
+  refuse([](auto& p){p.intent_=true;});
+  refuse([](auto& p){p.closing_=true;});
+  refuse([](auto& p){p.phase_=Phase::kRename;});
+  refuse([](auto& p){p.phase_=Phase::kMenu;});
+}
+"""
+        source = source.replace("EDITING", PEER.method(preview, "bool editing() const"))
+        source = source.replace("CHANGED", PEER.method(preview, "void SourceChanged()"))
+        source = source.replace("HOVER", PEER.method(preview, "void Hover(const Source&"))
+        source = source.replace("DISMISS", PEER.method(preview, "bool DismissHover()"))
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
+    def test_escape_cancels_only_the_foreground_captured_sidebar_drag(self):
+        native = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+        sidebar = (ROOT / "platforms/windows/WinUI/SidebarSpaces.h").read_text()
+        source = r"""
+#include <cassert>
+#include <cstdint>
+#include <memory>
+struct Drag {
+  uint64_t serial=42;
+  bool released=false,committing=false,accepted=false,from_menu=false;
+  int owner=1;
+};
+struct Sidebar {
+  Drag state;
+  Drag* drag_=&state;
+  std::shared_ptr<int> lifetime_=std::make_shared<int>();
+  struct {bool preview=true;} window_drag_callbacks_;
+  bool active=true, captured=true, canceled=false, ended=false;
+  bool DragActive(){return drag_ && active;}
+  int GetCapture(){return 9;}
+  bool OwnsSplitDropCapture(uint64_t id,int capture,bool released){
+    return captured && id==42 && capture==9 && !released;
+  }
+  bool CancelDrag(){return canceled=true;}
+  void EndDrag(){ended=true;}
+  bool invalidate(int host,int context,uint64_t serial){
+    assert(host==1 && context==5 && serial==0);
+    return InvalidateTabWindowDrag(serial);
+  }
+  INVALIDATE
+};
+struct Owner {
+  Sidebar sidebar;
+  Drag* tab_window_drag_=nullptr;
+  Sidebar* tab_window_drag_api_=&sidebar;
+  bool tab_window_drag_bound_=true;
+  int host_=1,foreground=1;
+  int GetForegroundWindow(){return foreground;}
+  int PinnedSettingsContext(){return 5;}
+  uint64_t retired=0;
+  void RetireTabWindowDrag(uint64_t id,bool cancel){assert(cancel);retired=id;}
+  ESCAPE
+};
+int main(){
+  Owner ready;
+  assert(ready.EscapeTabWindowDrag() && ready.sidebar.canceled && !ready.sidebar.ended);
+  auto refuse=[](auto setup){
+    Owner o;setup(o);
+    assert(!o.EscapeTabWindowDrag() && !o.sidebar.canceled && !o.retired);
+  };
+  refuse([](Owner& o){o.foreground=2;});
+  refuse([](Owner& o){o.tab_window_drag_bound_=false;});
+  refuse([](Owner& o){o.sidebar.drag_=nullptr;});
+  refuse([](Owner& o){o.sidebar.active=false;});
+  refuse([](Owner& o){o.sidebar.captured=false;});
+  refuse([](Owner& o){o.sidebar.state.released=true;});
+  refuse([](Owner& o){o.sidebar.state.committing=true;});
+  Owner transfer;
+  transfer.tab_window_drag_=&transfer.sidebar.state;
+  assert(transfer.EscapeTabWindowDrag() && transfer.retired==42 && !transfer.sidebar.canceled);
+  Sidebar delayed;
+  assert(!delayed.InvalidateTabWindowDrag(43) && !delayed.canceled);
+  assert(delayed.InvalidateTabWindowDrag(42) && delayed.canceled && delayed.ended);
+}
+"""
+        source = source.replace("INVALIDATE", PEER.method(sidebar, "bool InvalidateTabWindowDrag("))
+        source = source.replace("ESCAPE", PEER.method(native, "bool EscapeTabWindowDrag()"))
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
     def test_actual_captured_standalone_source_refuses_stale_authority(self):
         native = (ROOT / "platforms/windows/chromium/window.cc").read_text()
         actual = PEER.method(native, "std::optional<PinnedDragTarget> CurrentPinnedSplitSidebarSource(")
@@ -75,6 +219,7 @@ int main(){
             for signature in (
                 "static std::optional<SidebarTabPlacement> SidebarPlacement(",
                 "const PinnedTarget* PinnedSplitPlacementAnchor(",
+                "static SidebarDropMode DropMode(",
                 "uint64_t PreparePinnedPlacement(",
                 "bool CommitPinnedPlacement(",
                 "std::optional<PinnedDragTarget> CapturePinnedDragTarget(",
@@ -108,7 +253,8 @@ struct Page {explicit Page(std::string value):id(std::move(value)){}std::string 
 namespace content {using WebContents=Page;}
 enum class SidebarRowKind{kRegular,kPin,kFolderTab,kEssential,kFolder,kSplit};
 enum class PinnedSidebarAction{kSelect,kToggleFolder};
-enum class PinnedTabPlacement{kPins,kEssentials,kFolder,kTabs,kBefore,kAfter,kFolderFirst};
+enum class PinnedTabPlacement{kPins,kEssentials,kFolder,kTabs,kBefore,kAfter,kFolderFirst,kGroupWithPin,kBeforeFolder,kAfterFolder};
+enum class SidebarDropMode{kPlace,kGroupWithPin,kFolderEdge};
 enum class SidebarTabPlacement{kPins,kEssentials,kFolder,kTabs};
 enum class SidebarDragPageState{kUnavailable,kPlaceholder,kLive};
 struct PinnedTarget {
@@ -122,7 +268,7 @@ STATE
 struct PinnedRow {SidebarRowKind kind;std::string id;std::vector<PinnedRow>panes;};
 struct PinnedProjection {std::string space="space";std::vector<PinnedRow>rows;std::map<std::string,PinnedTarget>targets;};
 struct Owner;struct OwnerWeak {Owner*p;explicit operator bool()const{return p;}};struct Factory{Owner*p;OwnerWeak GetWeakPtr(){return {p};}};
-struct Call {std::string source,anchor,profile,anchor_profile;bool after,folder,commit;};
+struct Call {std::string source,anchor,profile,anchor_profile;bool after,folder,commit,group,edge;};
 struct Owner {
  bool pinned_placement_bound_=true,eligible=true;HWND host_=1;uint64_t pinned_placement_revision_=9,pinned_sidebar_ticket_=9,pinned_drag_revision_=7,pinned_reorder_generation_=7,pinned_drag_generation_=3,pinned_placement_ticket_=0;
  PinnedProjection pinned_sidebar_,fresh;std::map<std::string,PinnedDragTarget>pinned_drag_targets_;
@@ -145,7 +291,7 @@ struct Owner {
  std::optional<PinnedProjection>ProjectPinnedSidebar(const std::vector<int>&,bool complete){return complete?std::optional(fresh):std::nullopt;}
  std::string SidebarPageTabID(Page*page)const{return page?page->id:"";}
  SidebarDragPageState GetSidebarDragPageState(Page*page)const{return !page||page->state==0?SidebarDragPageState::kUnavailable:page->state==1?SidebarDragPageState::kPlaceholder:SidebarDragPageState::kLive;}
- bool PlaceSidebarTabBeside(const std::string&,const std::string&id,const std::string&profile,const std::string&anchor,const std::string&anchor_profile,bool after,bool folder,bool commit,std::u16string* =nullptr){calls.push_back({id,anchor,profile,anchor_profile,after,folder,commit});return true;}
+ bool PlaceSidebarTabBeside(const std::string&,const std::string&id,const std::string&profile,const std::string&anchor,const std::string&anchor_profile,bool after,bool folder,bool commit,std::u16string* =nullptr,SidebarDropMode mode=SidebarDropMode::kPlace){calls.push_back({id,anchor,profile,anchor_profile,after,folder,commit,mode==SidebarDropMode::kGroupWithPin,mode==SidebarDropMode::kFolderEdge});return true;}
  bool PlaceSidebarTab(const std::string&,const std::string&,const std::string&,SidebarTabPlacement,const std::string&,bool,std::u16string* =nullptr){return false;}
  void ShowRegularWindowWarning(const char16_t*,std::u16string){}
 ACTUAL
@@ -172,7 +318,42 @@ int main(){
  PinnedTarget original; auto changed=original;
  assert(original.Matches(changed));changed.muted=true;assert(!original.Matches(changed));
  Owner no_source;assert(!no_source.PreparePinnedPlacement(1,"A",0,PinnedTabPlacement::kBefore,"source"));
+ Owner split;assert(!split.PreparePinnedPlacement(1,"source",11,PinnedTabPlacement::kGroupWithPin,"A"));
+ assert(split.calls.empty());
+ for(bool stale:{false,true}){
+  Owner pins;
+  PinnedTarget pin;pin.kind=SidebarRowKind::kPin;pin.page=&pins.a;pin.ticket=24;
+  pins.pinned_sidebar_.targets.emplace("A",pin);
+  pins.pinned_drag_targets_.emplace("A",*pins.CapturePinnedDragTarget(pin,"anchor-profile"));
+  pin.ticket=0;pins.fresh.targets.emplace("A",pin);
+  auto ticket=pins.PreparePinnedPlacement(1,"source",11,PinnedTabPlacement::kGroupWithPin,"A");
+  assert(ticket&&pins.calls.size()==1&&pins.calls[0].group&&!pins.calls[0].commit);
+  if(stale)++pins.a.frame.epoch;
+  assert(pins.CommitPinnedPlacement(1,ticket)==!stale);
+  if(stale)assert(pins.calls.size()==1);
+  else assert(pins.calls.size()==3&&pins.calls.back().group&&pins.calls.back().commit);
+ }
  Owner folder;assert(!folder.PreparePinnedPlacement(1,"source",11,PinnedTabPlacement::kFolderFirst,"A"));
+ for(auto edge:{PinnedTabPlacement::kBeforeFolder,PinnedTabPlacement::kAfterFolder,PinnedTabPlacement::kFolderFirst}){
+  for(bool stale:{false,true}){
+   Owner rows;
+   assert(!rows.PreparePinnedPlacement(1,"source",11,edge,"A"));
+   PinnedTarget header;header.kind=SidebarRowKind::kFolder;header.action=PinnedSidebarAction::kToggleFolder;
+   header.ticket=25;rows.pinned_sidebar_.targets.emplace("F",header);
+   rows.pinned_drag_targets_.emplace("F",*rows.CapturePinnedDragTarget(header,""));
+   header.ticket=0;rows.fresh.targets.emplace("F",header);
+   auto ticket=rows.PreparePinnedPlacement(1,"source",11,edge,"F");
+   assert(ticket&&rows.calls.size()==1);
+   if(stale)rows.fresh.targets.at("F").collapsed=true;
+   assert(rows.CommitPinnedPlacement(1,ticket)==!stale);
+   assert(rows.calls.size()==(stale?1:3));
+   for(const auto& call:rows.calls){
+    assert(call.folder&&call.anchor=="F"&&call.anchor_profile.empty()&&!call.group);
+    assert(call.edge==(edge!=PinnedTabPlacement::kFolderFirst));
+    assert(call.after==(edge==PinnedTabPlacement::kAfterFolder));
+   }
+  }
+ }
 }
 """.replace("MATCHES", matches)
             .replace("STATE", state)

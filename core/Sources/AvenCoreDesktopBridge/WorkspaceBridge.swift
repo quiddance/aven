@@ -285,7 +285,7 @@ final class DesktopWorkspace {
 
     func transferWindowTab(
         from source: DesktopRegularWindow?, to target: DesktopRegularWindow?,
-        tab: UUID, before: UUID?, commit: Bool
+        tab: UUID, before: UUID?, commit: Bool, fromFolder: UUID? = nil
     ) throws {
         guard !visiting, source == nil || source?.owner === self,
             target == nil || target?.owner === self, source?.id != target?.id,
@@ -299,8 +299,15 @@ final class DesktopWorkspace {
         let sourceSpace = original.spaces[location.space]
         let targetSpace = destination.spaces[targetIndex]
         let moving = sourceSpace.tabs[location.tab]
-        guard !moving.pinned, !moving.isEssential, moving.folderID == nil,
-            sourceSpace.split(containing: tab) == nil,
+        if let fromFolder {
+            guard moving.pinned, moving.folderID == fromFolder, moving.liveItem == nil,
+                moving.pendingWebNavigation != true, before == nil, !sourceSpace.pinsCollapsed,
+                sourceSpace.folders.contains(where: { $0.id == fromFolder && $0.collapsed && $0.live == nil })
+            else { throw WorkspaceStatus.unsupported }
+        } else if moving.pinned || moving.folderID != nil {
+            throw WorkspaceStatus.unsupported
+        }
+        guard !moving.isEssential, sourceSpace.split(containing: tab) == nil,
             sourceSpace.id == targetSpace.id || (sourceSpace.protection == nil && targetSpace.protection == nil),
             before == nil || targetSpace.tabs.contains(where: { $0.id == before && !$0.pinned })
         else { throw WorkspaceStatus.unsupported }
@@ -595,8 +602,12 @@ final class DesktopWorkspace {
         }
     }
 
+    private enum SidebarPlacement: Int32 {
+        case before = 4, after, folderFirst, groupWithPin, beforeFolder, afterFolder
+    }
+
     private func placeSidebarTab(
-        _ tab: UUID, beside anchor: UUID, after: Bool, folderHeader: Bool,
+        _ tab: UUID, beside anchor: UUID, operation: SidebarPlacement,
         in spaceID: UUID, sourceWindow: UUID?, commit: Bool
     ) throws {
         func placed(_ workspace: Workspace) throws -> Workspace {
@@ -610,8 +621,15 @@ final class DesktopWorkspace {
             guard original.pendingWebNavigation != true else { throw WorkspaceStatus.invalid }
             let space = workspace.spaces[index]
             let placement: TabPlacement
-            let before: UUID?
-            if folderHeader {
+            var before: UUID?
+            var beforeFolder: UUID?
+            let after = operation == .after || operation == .afterFolder
+            var rootAnchor: AvenSpace.PinnedItem?
+            if operation == .beforeFolder || operation == .afterFolder {
+                guard !space.pinsCollapsed else { throw WorkspaceStatus.invalid }
+                placement = .pins
+                rootAnchor = .folder(anchor)
+            } else if operation == .folderFirst {
                 guard space.folders.contains(where: { $0.id == anchor }) else { throw WorkspaceStatus.invalid }
                 placement = .folder(anchor)
                 before = space.dropMembers(in: placement, excluding: tab).first?.id
@@ -624,19 +642,59 @@ final class DesktopWorkspace {
                 guard !hasCloseConflict(anchor, route: target) else { throw WorkspaceStatus.busy }
                 let other = workspace.spaces[destination.space].tabs[destination.tab]
                 guard other.pendingWebNavigation != true else { throw WorkspaceStatus.invalid }
+                if operation == .groupWithPin {
+                    guard !space.pinsCollapsed, target.split == nil, !original.isEssential,
+                        let grouping = TabGrouping(moving: tab, beside: anchor, name: "New Folder", in: workspace),
+                        !grouping.replacesIdentity
+                    else { throw WorkspaceStatus.invalid }
+                    // Plan both placements against a local copy. A rejected
+                    // second move must never publish a half-created folder.
+                    var result = workspace
+                    let folder = grouping.addFolder(to: &result)
+                    for id in [anchor, tab] {
+                        let move = TabTransfer(
+                            tabID: id, destinationID: spaceID, placement: .folder(folder), before: nil, activate: false)
+                        guard case .ready(let plan) = move.decide(in: result, isPrivate: false, hasLivePage: true),
+                            !plan.replacesIdentity,
+                            let next = plan.applying(to: result, replacementID: id, hasLivePage: true)
+                        else { throw WorkspaceStatus.invalid }
+                        result = next
+                    }
+                    return result
+                }
                 placement =
                     space.split(containing: anchor) != nil
                     ? .tabs : other.isEssential ? .essentials : space.dropPlacement(for: other)
                 if tab == anchor { return workspace }
-                let siblings = space.dropMembers(in: placement, excluding: tab)
-                guard let neighbor = siblings.firstIndex(where: { $0.id == anchor }) else {
-                    throw WorkspaceStatus.invalid
+                if placement == .pins {
+                    rootAnchor = .tab(anchor)
+                } else {
+                    let siblings = space.dropMembers(in: placement, excluding: tab)
+                    guard let neighbor = siblings.firstIndex(where: { $0.id == anchor }) else {
+                        throw WorkspaceStatus.invalid
+                    }
+                    before = after ? siblings.dropFirst(neighbor + 1).first?.id : anchor
                 }
-                before = after ? siblings.dropFirst(neighbor + 1).first?.id : anchor
             }
             let sourcePlacement: TabPlacement = original.isEssential ? .essentials : space.dropPlacement(for: original)
             let samePlacement = sourcePlacement == placement
-            if samePlacement {
+            if let rootAnchor {
+                // Pins and folders share a visible order independent of tab storage.
+                let items = space.pinnedItems
+                let remaining = items.filter { $0 != .tab(tab) }
+                guard let index = remaining.firstIndex(of: rootAnchor) else { throw WorkspaceStatus.invalid }
+                let next = remaining.dropFirst(index + (after ? 1 : 0)).first
+                if samePlacement, let current = items.firstIndex(of: .tab(tab)),
+                    items.dropFirst(current + 1).first == next
+                {
+                    return workspace
+                }
+                switch next {
+                case .tab(let id): before = id
+                case .folder(let id): beforeFolder = id
+                case nil: break
+                }
+            } else if samePlacement {
                 let members = (placement == .tabs ? space.sidebarTabRows : space.standaloneTabs).filter {
                     ($0.isEssential && space.split(containing: $0.id) == nil
                         ? TabPlacement.essentials : space.dropPlacement(for: $0)) == placement
@@ -645,7 +703,8 @@ final class DesktopWorkspace {
                 if members.dropFirst(current + 1).first?.id == before { return workspace }
             }
             let request = TabTransfer(
-                tabID: tab, destinationID: spaceID, placement: placement, before: before, activate: false)
+                tabID: tab, destinationID: spaceID, placement: placement, before: before, activate: false,
+                beforeFolder: beforeFolder)
             switch request.decide(in: workspace, isPrivate: false, hasLivePage: true) {
             case .ready(let plan):
                 guard !plan.replacesIdentity,
@@ -684,11 +743,11 @@ final class DesktopWorkspace {
             guard let item, let anchor else { throw WorkspaceStatus.invalid }
             try reorderOrdinaryTab(item, beside: anchor, after: kind == 3, in: expectedSpace, sourceWindow: window)
             return
-        case 4, 5, 6, 260, 261, 262:
+        case 4...9, 260...265:
             guard let item, let anchor else { throw WorkspaceStatus.invalid }
-            let operation = kind & 255
+            guard let operation = SidebarPlacement(rawValue: kind & 255) else { throw WorkspaceStatus.invalid }
             try placeSidebarTab(
-                item, beside: anchor, after: operation == 5, folderHeader: operation == 6,
+                item, beside: anchor, operation: operation,
                 in: expectedSpace, sourceWindow: window, commit: kind < 256)
             return
         default: throw WorkspaceStatus.invalid
@@ -1915,7 +1974,31 @@ final class DesktopWorkspace {
 }
 
 extension Workspace {
-    func visitDesktopRows(_ visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?) {
+    // Live pages belong to the host. Read only collapsed members of this
+    // window's presented Space and never persist a disclosure override.
+    func openFolderTabs(context: UnsafeMutableRawPointer?, loaded: DesktopTabLoaded) -> Set<UUID> {
+        guard let index = spaceIndex(selectedSpaceID), !spaces[index].pinsCollapsed else { return [] }
+        return spaces[index].openFolderTabs(context: context, loaded: loaded)
+    }
+}
+
+extension AvenSpace {
+    func openFolderTabs(context: UnsafeMutableRawPointer?, loaded: DesktopTabLoaded) -> Set<UUID> {
+        let collapsed = Set(folders.filter(\.collapsed).map(\.id))
+        guard !collapsed.isEmpty else { return [] }
+        var ids = Set<UUID>()
+        for tab in standaloneTabs {
+            guard let folder = tab.folderID, collapsed.contains(folder) else { continue }
+            if tab.id.uuidString.withCString({ loaded(context, $0) }) == 1 { ids.insert(tab.id) }
+        }
+        return ids
+    }
+}
+
+extension Workspace {
+    func visitDesktopRows(
+        _ visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?, openTabIDs: Set<UUID> = []
+    ) {
         let visible = sidebarVisible != false
         let right = sidebarPosition == .right
         Row(kind: .sidebar, flags: (visible ? Flag.visible : 0) | (right ? Flag.right : 0))
@@ -1936,17 +2019,19 @@ extension Workspace {
             for tab in space.tabs {
                 row(for: tab, in: space, kind: .tab).visit(visitor, context: context)
             }
-            if active { visitSidebar(space, visitor: visitor, context: context) }
+            if active { visitSidebar(space, visitor: visitor, context: context, openTabIDs: openTabIDs) }
         }
     }
 
-    private func visitSidebar(_ space: AvenSpace, visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?) {
+    private func visitSidebar(
+        _ space: AvenSpace, visitor: WorkspaceVisitor, context: UnsafeMutableRawPointer?, openTabIDs: Set<UUID>
+    ) {
         for tab in space.standaloneTabs where tab.isEssential {
             row(for: tab, in: space, kind: .essential).visit(visitor, context: context)
         }
         let tabs = Dictionary(uniqueKeysWithValues: space.tabs.map { ($0.id, $0) })
         let folders = Dictionary(uniqueKeysWithValues: space.folders.map { ($0.id, $0) })
-        for item in SidebarRows(space: space, manager: false).items {
+        for item in SidebarRows(space: space, manager: false, openTabIDs: openTabIDs).items {
             let row: Row
             switch item {
             case .tab(let id):
@@ -2065,6 +2150,18 @@ public func closeWorkspaceUnloadedPin(
         outcome(failure as? WorkspaceStatus ?? .ioError, status: &status, error: error)
     }
     return status
+}
+
+@c(aven_core_workspace_visit_sidebar)
+public func visitWorkspaceSidebar(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ pages: UnsafeMutableRawPointer?,
+    _ loaded: DesktopTabLoaded?, _ context: UnsafeMutableRawPointer?, _ visitor: WorkspaceVisitor?
+) {
+    guard let visitor, let loaded else { return }
+    visitRegularSnapshot(handle, child) { snapshot in
+        let open = snapshot.openFolderTabs(context: pages, loaded: loaded)
+        snapshot.visitDesktopRows(visitor, context: context, openTabIDs: open)
+    }
 }
 
 @c(aven_core_workspace_visit)

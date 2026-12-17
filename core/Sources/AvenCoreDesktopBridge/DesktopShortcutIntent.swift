@@ -12,7 +12,8 @@ private struct ShortcutIntent: Encodable {
 }
 
 func desktopShortcutIntent(
-    in workspace: Workspace, command: String, selected: String, flags: Int32, library: Int32, isPrivate: Bool
+    in workspace: Workspace, command: String, selected: String, flags: Int32, library: Int32, isPrivate: Bool,
+    openTabIDs: Set<UUID> = []
 ) -> UnsafeMutablePointer<CChar>? {
     guard let command = BrowserCommand(rawValue: command), flags & ~31 == 0, (-1...3).contains(library),
         (isPrivate ? DesktopShortcutScope.privateWindow : .regular).accepts(command),
@@ -26,7 +27,7 @@ func desktopShortcutIntent(
         library: library < 0 ? nil : sections[Int(library)], findOpen: flags & 2 != 0,
         canAddSplit: flags & 4 != 0, canControlSplit: flags & 8 != 0, hasLivePage: flags & 16 != 0)
     var result = ShortcutIntent(command: command.rawValue)
-    switch workspace.commandIntent(command, context: context, isPrivate: isPrivate) {
+    switch workspace.commandIntent(command, context: context, isPrivate: isPrivate, openTabIDs: openTabIDs) {
     case .none:
         if [
             .newWindow, .privateWindow, .closeWindow, .glance, .openFile, .sharePage,
@@ -107,20 +108,26 @@ public func desktopWorkspaceShortcutIntent(
     _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ command: UnsafePointer<CChar>?,
     _ selected: UnsafePointer<CChar>?, _ flags: Int32, _ library: Int32
 ) -> UnsafeMutablePointer<CChar>? {
-    guard let handle, let command = command.flatMap({ String(validatingCString: $0) }),
+    desktopSidebarShortcutIntent(handle, child, command, selected, flags, library, nil, nil)
+}
+
+@c(aven_core_workspace_sidebar_shortcut_intent)
+public func desktopSidebarShortcutIntent(
+    _ handle: UnsafeMutableRawPointer?, _ child: OpaquePointer?, _ command: UnsafePointer<CChar>?,
+    _ selected: UnsafePointer<CChar>?, _ flags: Int32, _ library: Int32,
+    _ pages: UnsafeMutableRawPointer?, _ loaded: DesktopTabLoaded?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let command = command.flatMap({ String(validatingCString: $0) }),
         let selected = selected.flatMap({ String(validatingCString: $0) })
     else { return nil }
-    let owner = Unmanaged<DesktopWorkspace>.fromOpaque(handle).takeUnretainedValue()
-    let snapshot: Workspace?
-    if let child {
-        guard let window = owner.regularWindow(for: child) else { return nil }
-        snapshot = owner.regularWindowSnapshot(window.id)
-    } else {
-        snapshot = owner.snapshot
+    var intent: UnsafeMutablePointer<CChar>?
+    visitRegularSnapshot(handle, child) { snapshot in
+        let open = loaded.map { snapshot.openFolderTabs(context: pages, loaded: $0) } ?? []
+        intent = desktopShortcutIntent(
+            in: snapshot, command: command, selected: selected, flags: flags, library: library, isPrivate: false,
+            openTabIDs: open)
     }
-    guard let snapshot else { return nil }
-    return desktopShortcutIntent(
-        in: snapshot, command: command, selected: selected, flags: flags, library: library, isPrivate: false)
+    return intent
 }
 
 @c(aven_core_private_window_shortcut_intent)

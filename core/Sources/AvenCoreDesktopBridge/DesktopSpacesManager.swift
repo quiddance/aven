@@ -237,6 +237,18 @@ public func visitDesktopSpacesManager(
     _ split: DesktopSplitVisitor?,
     _ workspaceRevision: UnsafeMutablePointer<UInt64>?, _ rowsRevision: UnsafeMutablePointer<UInt64>?
 ) -> Int32 {
+    visitOpenDesktopSpacesManager(
+        handle, source, context, column, row, profile, split, workspaceRevision, rowsRevision, nil, nil)
+}
+
+@c(aven_core_workspace_visit_spaces_manager_with_pages)
+public func visitOpenDesktopSpacesManager(
+    _ handle: UnsafeMutableRawPointer?, _ source: OpaquePointer?, _ context: UnsafeMutableRawPointer?,
+    _ column: SpacesManagerColumnVisitor?, _ row: SpacesManagerRowVisitor?, _ profile: SpacesManagerProfileVisitor?,
+    _ split: DesktopSplitVisitor?,
+    _ workspaceRevision: UnsafeMutablePointer<UInt64>?, _ rowsRevision: UnsafeMutablePointer<UInt64>?,
+    _ pages: UnsafeMutableRawPointer?, _ loaded: DesktopTabLoaded?
+) -> Int32 {
     guard let handle, let column, let row, let profile, let split, let workspaceRevision, let rowsRevision else {
         return WorkspaceStatus.invalid.rawValue
     }
@@ -252,14 +264,16 @@ public func visitDesktopSpacesManager(
     owner.visiting = true
     defer { owner.visiting = false }
     workspace.visitDesktopSpacesManager(
-        context: context, locked: locked, column: column, row: row, profile: profile, split: split)
+        context: context, locked: locked, column: column, row: row, profile: profile, split: split,
+        pages: pages, loaded: loaded)
     return WorkspaceStatus.ok.rawValue
 }
 
 extension Workspace {
     func visitDesktopSpacesManager(
         context: UnsafeMutableRawPointer?, locked: Set<UUID>, column: SpacesManagerColumnVisitor,
-        row: SpacesManagerRowVisitor, profile: SpacesManagerProfileVisitor, split: DesktopSplitVisitor
+        row: SpacesManagerRowVisitor, profile: SpacesManagerProfileVisitor, split: DesktopSplitVisitor,
+        pages: UnsafeMutableRawPointer? = nil, loaded: DesktopTabLoaded? = nil
     ) {
         func visitProfile(_ value: AvenProfile, in space: String) {
             space.withCString { space in
@@ -307,7 +321,9 @@ extension Workspace {
             for tab in space.standaloneTabs where tab.isEssential {
                 visitDesktopManagerRow(tab, in: space, kind: 4, context: context, visitor: row)
             }
-            for item in SidebarRows(space: space, manager: true).items {
+            let open = loaded.map { space.openFolderTabs(context: pages, loaded: $0) } ?? []
+            let items = SidebarRows(space: space, manager: true, openTabIDs: open).items
+            for item in items {
                 switch item {
                 case .tab(let id):
                     guard let tab = tabs[id] else { continue }
@@ -327,7 +343,7 @@ extension Workspace {
             // Pane facts accompany the anchor row without creating extra rows.
             let visible = Set(
                 space.standaloneTabs.filter(\.isEssential).map(\.id)
-                    + SidebarRows(space: space, manager: true).items.compactMap { item in
+                    + items.compactMap { item in
                         if case .tab(let id) = item { return id }
                         return nil
                     })
