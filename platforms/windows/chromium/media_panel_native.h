@@ -20,6 +20,7 @@ struct NativeMediaPageClose {
   PrivateWindowKey key;
   base::WeakPtr<views::Widget> widget;
   base::WeakPtr<content::WebContents> page;
+  base::OnceClosure restore_focus;
 };
 struct NativeMediaState {
   std::vector<windows::MediaRecord> files, downloads;
@@ -297,7 +298,12 @@ bool NativeMediaPageCloseAction(bool is_private, bool begin, uint64_t token) {
         close->context != NativeMediaContext(is_private) ||
         (is_private && close->key != private_key_))
       return false;
+    auto restore = std::move(close->restore_focus);
     close.reset();
+    // WinUI applies the restored page bounds after this acknowledgement.
+    if (restore)
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, std::move(restore));
     return true;
   }
   if (is_private
@@ -329,7 +335,8 @@ bool NativeMediaPageCloseAction(bool is_private, bool begin, uint64_t token) {
                                NativeMediaContext(is_private),
                                is_private ? private_key_ : PrivateWindowKey{},
                                widget,
-                               page};
+                               page,
+                               {}};
   return true;
 }
 bool NativeMediaFixture() const {

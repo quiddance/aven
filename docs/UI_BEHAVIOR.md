@@ -4143,6 +4143,18 @@ consulted 11 December 2026. These document current-desktop new-window behavior
 and OS foreground restrictions. No proprietary third-party implementation
 material was used.
 
+### Windows Media focus and private Library — 17 December 2026
+
+**Opening and closing.** Ctrl+Shift+M opens Media alongside the current page. The page narrows while its document and draft stay live. With no preview open, Back to Browser, Escape, Ctrl+W or the same shortcut closes Media. When the same document is still active, typing resumes in the original field without another click. A preview takes precedence over the panel when dismissed with Escape or Ctrl+W.
+
+**Private windows.** The Downloads footer and Ctrl+Shift+J open the private Library. Its rail switches between Downloads and Media. Media shows a notice that clipboard history is unavailable and disables the history options. Private copies stay out of regular history, including after the private window closes. Existing regular entries remain available and new regular copies can be collected again.
+
+The private footer now anchors the hover panel to the sidebar's direct child. A close releases the private Library session so the next open works. The existing transition holds page input until the final layout restores the sidebar controls. For an animated close, the matching completion schedules focus restoration only while the same foreground window, session, page and document remain eligible and no intervening input has taken priority. Immediate closes use the existing synchronous path. This change adds no animation or timing.
+
+**Evidence and provenance.** F70, F72 and U15 prompted a Windows 11 ARM64 check of Aven `4e864a3f` on 17 December. The private footer was missing and neither Library shortcut opened its section. With only the footer fixed, Escape left the browser controls disabled and the page missed the next keystroke even though accessibility reported the field focused. The fix uses Aven’s [private sidebar](../platforms/windows/WinUI/PrivateWindow.h), [Library](../platforms/windows/WinUI/LibraryView.h), [private Library callbacks](../platforms/windows/chromium/window.cc) and [Media close handling](../platforms/windows/chromium/media_panel_native.h).
+
+Nick confirmed this fix on 17 December. The isolated run on native `6BB41612` and WinUI `E9A922B8` passed 15 checks. A local page reported trusted input after all four regular exits, private Escape and private Back to Browser via Downloads. The field identity, document token, draft and restored page bounds were checked. Two synthetic private clipboard updates remained absent between two regular captures. The system clipboard was untouched. Local receipts are in `.local/windows-media-return/runtime.json`. The [Library regression](../platforms/windows/Tests/pinned_library.ps1) now requires typing after Back to Browser. The full explorer suite, real clipboard producers, private popups, interruption during the transition, reduced motion and screen readers remain unverified in this pass.
+
 ### Windows Downloads hover file opening — 11 December 2026
 
 **Missing files, 17 December 2026.** When Chromium reports that a completed file is missing, the sidebar row changes from **Completed** to **File missing**. This can happen after an attempted open. The row stays visible, disables opening and leaves the keyboard tab order. The accessible name and tooltip use the filename alone while opening is unavailable. Windows UI Automation exposes the current transfer status separately. A new completed file has its own Open action. The update does not open Library, change the page selection, move focus to an editor for a missing file or add a new animation. Hover timing and reduced motion are unchanged.

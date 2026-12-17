@@ -20022,11 +20022,8 @@ class WindowsWindow final : public Desktop,
           }
         },
         [](void* context, bool active) {
-          if (auto* owner = PrivateLibraryOwner<Context>(context)) {
-            if (!active && owner->NativePrivateMediaOpen() &&
-                !owner->PrivateLibraryCurrent(true))
-              owner->native_private_media_.focus_return.reset();
-            if (!active && !owner->NativePrivateMediaOpen())
+          if (!active) {
+            if (auto* owner = PrivateLibraryOwner<Context>(context))
               owner->RetirePrivateMediaLibrary();
           }
         });
@@ -20071,13 +20068,40 @@ class WindowsWindow final : public Desktop,
     if (private_page_)
       private_page_->SetRecentTabsPresented(false);
   }
+  void RestorePrivateMediaFocus(PrivateWindowKey key,
+                                uint64_t generation,
+                                uint64_t input,
+                                PinnedLibrarySource source) {
+    if (private_key_ != key || !private_media_ || private_media_->open ||
+        private_media_->generation != generation ||
+        pinned_split_input_ != input || !PrivateLibraryCurrent(true) ||
+        !source.widget ||
+        source.widget.get() != private_page_->RecentTabsWidget().get() ||
+        !IsWindowVisible(source.viewport) ||
+        !IsWindowEnabled(source.viewport) ||
+        GetParent(source.viewport) != key.window)
+      return;
+    private_page_->FocusAfterRecentTabs(source.page, source.document);
+  }
+
   bool RunPrivateDownloadLibrary(DownloadLibraryAction action,
                                  const wchar_t* text) {
     if (action == DownloadLibraryAction::kClose) {
       if (!private_media_ || !private_media_->open)
         return false;
-      pinned_library_api_->close(private_key_.window, PrivateLibraryContext(),
-                                 true);
+      const auto weak = weak_factory_.GetWeakPtr();
+      const auto key = private_key_;
+      const auto input = pinned_split_input_;
+      auto source = CaptureNativeMediaFocus(true);
+      pinned_library_api_->close(key.window, PrivateLibraryContext(), true);
+      // Immediate closes already restored focus in CloseLibrary. For an
+      // animated close, only the matching page may receive it after layout.
+      if (weak && source && key == private_key_ && private_media_ &&
+          !private_media_->open && NativeMediaPageClosing(true)) {
+        native_private_media_.page_close->restore_focus = base::BindOnce(
+            &WindowsWindow::RestorePrivateMediaFocus, weak, key,
+            private_media_->generation, input, std::move(*source));
+      }
       return true;
     }
     if (!text || !PrivateLibraryCurrent(true))

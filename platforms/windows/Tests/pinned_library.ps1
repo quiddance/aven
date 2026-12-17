@@ -409,6 +409,11 @@ function Test-MediaExplorer($Original, [string]$FixtureRoot, [switch]$PrivateWin
         if(!(Feature-One 'Search Media & Clipboard' $featureEdit) -and ([AvenPinnedInput]::ViewportBounds($featureOwner,$featurePid,$Original.viewport)).Equals($before)){$true}
     }
     $null=Feature-Retained $Original
+    # Back must restore the page's editor without a click or a programmatic focus request.
+    Feature-Type $Original.field ($Original.value+'media-return') -Replace
+    Feature-Type $Original.field $Original.value -Replace
+    $null=Feature-Retained $Original
+    $media.checks.Add('back-to-browser-restores-typing-in-original-field')
     $state=Fixture-State
     Feature-Require (@($state.loads.'/feature-page'|Where-Object {$_ -ceq $Original.token}).Count -eq 1) 'Media reloaded the retained page.'
     $media.passed=$true
