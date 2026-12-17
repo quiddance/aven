@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <limits>
 #include <functional>
 #include <map>
@@ -21,6 +22,7 @@
 #include <winrt/Windows.Storage.Streams.h>
 
 #include "../chromium/sidebar_favicon_bridge.h"
+#include "FolderGeometry.h"
 #include "IconPicker.h"
 #include "SidebarStyle.h"
 #include "EssentialPalette.h"
@@ -48,27 +50,120 @@ class SidebarIcons {
   };
 
   struct FolderVisual {
+    using Path = Microsoft::UI::Xaml::Shapes::Path;
+    using Geometry = FolderGeometry;
+    // Leave room for the two rims to extend beyond the layout slot.
+    static constexpr double gutter = 4;
     Grid root, badge;
-    FontIcon back{nullptr};
-    Microsoft::UI::Xaml::Shapes::Path front;
+    Path back, front;
     PathFigure figure;
     LineSegment top, right, bottom, left;
     QuadraticBezierSegment top_right, bottom_right, bottom_left, top_left;
-    TranslateTransform badge_offset;
-    SolidColorBrush fill{nullptr};
+    MatrixTransform back_projection, front_projection, mark_projection;
+    SolidColorBrush fill, back_fill, back_stroke;
     std::wstring icon;
     bool expanded = false;
-    Microsoft::UI::Xaml::Media::Animation::Storyboard motion{nullptr};
+    double progress = 0;
+    CompositionTarget::Rendering_revoker motion;
 
-    void Stop() noexcept {
-      try {
-        if (motion)
-          motion.Stop();
-      } catch (const hresult_error&) {
-      }
-      motion = nullptr;
+    static Windows::Foundation::Point Point(double x, double y) {
+      return {static_cast<float>(x), static_cast<float>(y)};
     }
-    ~FolderVisual() { Stop(); }
+
+    static void Panel(const Path& path, const PathFigure& outline) {
+      outline.IsClosed(true);
+      PathGeometry geometry;
+      geometry.Figures().Append(outline);
+      path.Data(geometry);
+      path.Width(Geometry::width + 2 * gutter);
+      path.Height(Geometry::height);
+      path.Margin({-gutter, 0, -gutter, 0});
+      path.Stretch(Stretch::None);
+      path.StrokeLineJoin(PenLineJoin::Round);
+    }
+
+    void BuildBack() const {
+      constexpr double x = Geometry::left, end = Geometry::right;
+      constexpr double y = Geometry::height * 0.17;
+      constexpr double shoulder = Geometry::height * 0.28;
+      constexpr double base = Geometry::bottom, radius = 1.5;
+      PathFigure outline;
+      const auto line = [&](double x, double y) {
+        LineSegment segment;
+        segment.Point(Point(x, y));
+        outline.Segments().Append(segment);
+      };
+      const auto corner = [&](double x, double y, double dx, double dy) {
+        QuadraticBezierSegment segment;
+        segment.Point1(Point(x, y));
+        segment.Point2(Point(x + dx, y + dy));
+        outline.Segments().Append(segment);
+      };
+      outline.StartPoint(Point(x, y + radius));
+      corner(x, y, radius, 0);
+      line(Geometry::width * 0.35, y);
+      line(Geometry::width * 0.49, shoulder);
+      line(end - radius, shoulder);
+      corner(end, shoulder, 0, radius);
+      line(end, base - radius);
+      corner(end, base, -radius, 0);
+      line(x + radius, base);
+      corner(x, base, 0, -radius);
+      Panel(back, outline);
+      back.Data().Transform(back_projection);
+      back.Fill(back_fill);
+      back.Stroke(back_stroke);
+    }
+
+    void Palette(const SolidColorBrush& foreground,
+                 Windows::UI::Color surface) const {
+      surface.A = 255;
+      fill.Color(surface);
+      back_fill.Color(foreground.Color());
+      back_fill.Opacity(0.08);
+      back_stroke.Color(foreground.Color());
+    }
+
+    void Paint(double value) {
+      const Geometry pose{value};
+      progress = value;
+      // Project the paths before rasterization so the outline stays sharp.
+      const double scale = pose.scale();
+      const double base = Geometry::bottom;
+      const double dx = Geometry::left * (1 - scale);
+      const double dy = base * (1 - scale) + pose.lift();
+      const auto rear = pose.back();
+      back_projection.Matrix({scale * rear.x, 0, scale * rear.shear, scale,
+                              dx + gutter + scale * rear.dx(), dy});
+      front_projection.Matrix({scale, 0, 0, scale, dx + gutter, dy});
+      back.StrokeThickness(1.5 * scale);
+      front.StrokeThickness(1.5 * scale);
+      back_stroke.Opacity(pose.back_opacity());
+
+      const double x = pose.rim_left(), y = pose.rim_top();
+      const double end = pose.rim_right(), r = pose.radius();
+      const double a = Geometry::left, b = pose.base_right();
+      figure.StartPoint(Point(x + r, y));
+      top.Point(Point(end - r, y));
+      top_right.Point1(Point(end, y));
+      top_right.Point2(Point(end, y + r));
+      right.Point(Point(b, base - r));
+      bottom_right.Point1(Point(b, base));
+      bottom_right.Point2(Point(b - r, base));
+      bottom.Point(Point(a + r, base));
+      bottom_left.Point1(Point(a, base));
+      bottom_left.Point2(Point(a, base - r));
+      left.Point(Point(x, y + r));
+      top_left.Point1(Point(x, y));
+      top_left.Point2(figure.StartPoint());
+
+      // The badge is inset before projection so it stays on the face.
+      const auto mark = pose.mark();
+      mark_projection.Matrix({scale * mark.x, 0, scale * mark.shear,
+                              scale * mark.y,
+                              dx + scale * (mark.dx() + 2.5 * mark.shear),
+                              dy + scale * (mark.dy() + 2.5 * mark.y)});
+    }
   };
 
   static std::shared_ptr<FolderVisual> MakeFolder(
@@ -77,13 +172,11 @@ class SidebarIcons {
       const SolidColorBrush& foreground,
       Windows::UI::Color surface) {
     auto visual = std::make_shared<FolderVisual>();
-    visual->root.Width(22);
-    visual->root.Height(22);
+    visual->root.Width(FolderGeometry::width);
+    visual->root.Height(FolderGeometry::height);
     visual->root.HorizontalAlignment(HorizontalAlignment::Left);
     visual->root.VerticalAlignment(VerticalAlignment::Center);
-    visual->back = Glyph(L"\uE8B7", 22);
-    visual->back.Foreground(foreground);
-    visual->figure.IsClosed(true);
+    visual->BuildBack();
     for (const auto& segment :
          {visual->top.as<PathSegment>(), visual->top_right.as<PathSegment>(),
           visual->right.as<PathSegment>(),
@@ -92,18 +185,12 @@ class SidebarIcons {
           visual->bottom_left.as<PathSegment>(), visual->left.as<PathSegment>(),
           visual->top_left.as<PathSegment>()})
       visual->figure.Segments().Append(segment);
-    PathGeometry geometry;
-    geometry.Figures().Append(visual->figure);
-    visual->front.Data(geometry);
-    visual->front.Width(22);
-    visual->front.Height(22);
-    visual->front.Stretch(Stretch::None);
-    visual->fill = Brush(surface, 0.8);
+    FolderVisual::Panel(visual->front, visual->figure);
+    visual->Palette(foreground, surface);
+    visual->front.Data().Transform(visual->front_projection);
     visual->front.Fill(visual->fill);
     visual->front.Stroke(foreground);
-    visual->front.StrokeThickness(1.5);
-    visual->front.StrokeLineJoin(PenLineJoin::Round);
-    visual->badge.RenderTransform(visual->badge_offset);
+    visual->badge.RenderTransform(visual->mark_projection);
     visual->root.Children().Append(visual->back);
     visual->root.Children().Append(visual->front);
     visual->root.Children().Append(visual->badge);
@@ -125,94 +212,42 @@ class SidebarIcons {
                            Windows::UI::Color surface,
                            bool animate) {
     SetFolderSymbol(visual, icon, foreground);
-    surface.A = Byte(0.8);
-    visual->fill.Color(surface);
+    visual->Palette(foreground, surface);
     PresentFolder(visual, expanded, animate);
   }
 
   static void PresentFolder(const std::shared_ptr<FolderVisual>& visual,
                             bool expanded,
                             bool animate) {
-    using namespace Microsoft::UI::Xaml::Media::Animation;
     if (animate && visual->expanded == expanded)
       return;
-    const auto targets = FolderPoints(*visual);
-    const auto points = FolderFront(expanded);
-    try {
-      std::array<Windows::Foundation::Point, 13> from;
-      for (size_t i = 0; i < targets.size(); ++i)
-        from[i] = unbox_value<Windows::Foundation::Point>(
-            std::get<0>(targets[i]).GetValue(std::get<1>(targets[i])));
-      const double opacity = visual->back.Opacity();
-      const double offset = visual->badge_offset.Y();
-      visual->Stop();
-      visual->expanded = expanded;
-      for (size_t i = 0; i < targets.size(); ++i)
-        std::get<0>(targets[i])
-            .SetValue(std::get<1>(targets[i]), box_value(points[i]));
-      visual->back.Opacity(expanded ? 0.55 : 1);
-      visual->badge_offset.Y(expanded ? 3 : 2);
-      if (!animate || !SidebarAnimationsEnabled())
-        return;
-      visual->motion = Storyboard();
-      visual->motion.FillBehavior(FillBehavior::Stop);
-      CubicEase ease;
-      ease.EasingMode(EasingMode::EaseOut);
-      for (size_t i = 0; i < targets.size(); ++i) {
-        if (from[i] == points[i])
-          continue;
-        PointAnimation animation;
-        animation.From(box_value(from[i])
-                           .as<Windows::Foundation::IReference<
-                               Windows::Foundation::Point>>());
-        animation.To(box_value(points[i])
-                         .as<Windows::Foundation::IReference<
-                             Windows::Foundation::Point>>());
-        animation.Duration(
-            {std::chrono::milliseconds(180), DurationType::TimeSpan});
-        animation.EnableDependentAnimation(true);
-        animation.EasingFunction(ease);
-        Storyboard::SetTarget(animation, std::get<0>(targets[i]));
-        Storyboard::SetTargetProperty(animation, std::get<2>(targets[i]));
-        visual->motion.Children().Append(animation);
-      }
-      const auto scalar = [&](const DependencyObject& target,
-                              const wchar_t* property, double from, double to) {
-        if (from == to)
-          return;
-        DoubleAnimation animation;
-        animation.From(
-            box_value(from).as<Windows::Foundation::IReference<double>>());
-        animation.To(
-            box_value(to).as<Windows::Foundation::IReference<double>>());
-        animation.Duration(
-            {std::chrono::milliseconds(180), DurationType::TimeSpan});
-        animation.EasingFunction(ease);
-        Storyboard::SetTarget(animation, target);
-        Storyboard::SetTargetProperty(animation, property);
-        visual->motion.Children().Append(animation);
-      };
-      scalar(visual->back, L"Opacity", opacity, expanded ? 0.55 : 1);
-      scalar(visual->badge_offset, L"Y", offset, expanded ? 3 : 2);
-      visual->motion.Begin();
-    } catch (const hresult_error&) {
-      visual->Stop();
-    } catch (...) {
-      visual->Stop();
-      throw;
+    visual->motion.revoke();
+    visual->expanded = expanded;
+    const double from = visual->progress, to = expanded ? 1 : 0;
+    if (!animate || from == to || !visual->root.IsLoaded() ||
+        !SidebarAnimationsEnabled()) {
+      visual->Paint(to);
+      return;
     }
+    using Clock = std::chrono::steady_clock;
+    const auto weak = std::weak_ptr<FolderVisual>(visual);
+    visual->motion = CompositionTarget::Rendering(
+        auto_revoke, [weak, from, to, start = Clock::now()](auto&&, auto&&) {
+          const auto current = weak.lock();
+          if (!current || current->expanded != (to == 1))
+            return;
+          const double elapsed =
+              std::chrono::duration<double, std::milli>(Clock::now() - start)
+                  .count();
+          current->Paint(FolderGeometry::progress(from, to, elapsed));
+          if (elapsed >= FolderGeometry::duration_ms)
+            current->motion.revoke();
+        });
   }
 
   static void FreezeFolder(const std::shared_ptr<FolderVisual>& source,
                            const std::shared_ptr<FolderVisual>& snapshot) {
-    const auto from = FolderPoints(*source);
-    const auto to = FolderPoints(*snapshot);
-    for (size_t i = 0; i < from.size(); ++i)
-      std::get<0>(to[i]).SetValue(
-          std::get<1>(to[i]),
-          std::get<0>(from[i]).GetValue(std::get<1>(from[i])));
-    snapshot->back.Opacity(source->back.Opacity());
-    snapshot->badge_offset.Y(source->badge_offset.Y());
+    snapshot->Paint(source->progress);
   }
 
   template <typename Validate>
@@ -476,66 +511,19 @@ class SidebarIcons {
     if (icon.empty() || icon == L"folder" || icon == L"📁" || icon == L"📂")
       return;
     if (const auto symbol = FolderSymbol(icon)) {
-      auto glyph = NamedGlyph(symbol, 9, true);
+      auto glyph = NamedGlyph(symbol, 12, true);
       glyph.Foreground(foreground);
       visual->badge.Children().Append(glyph);
     } else {
       TextBlock emoji;
       emoji.Text(icon);
-      emoji.FontSize(10);
+      emoji.FontSize(12);
       emoji.Foreground(foreground);
       emoji.HorizontalAlignment(HorizontalAlignment::Center);
       emoji.VerticalAlignment(VerticalAlignment::Center);
       visual->badge.Children().Append(emoji);
     }
     HideFolderVisual(visual->badge);
-  }
-
-  static std::array<Windows::Foundation::Point, 13> FolderFront(bool expanded) {
-    const float open = expanded ? 1 : 0;
-    const float left = 22 * (0.06f - open * 0.08f);
-    const float right = 22 * (0.94f + open * 0.08f);
-    const float top = 22 * (0.34f + open * 0.10f);
-    const float bottom = 22 * 0.90f;
-    const float radius = 2;
-    return {{{left + radius, top},
-             {right - radius, top},
-             {right, top},
-             {right, top + radius},
-             {22 * 0.94f, bottom - radius},
-             {22 * 0.94f, bottom},
-             {22 * 0.94f - radius, bottom},
-             {22 * 0.06f + radius, bottom},
-             {22 * 0.06f, bottom},
-             {22 * 0.06f, bottom - radius},
-             {left, top + radius},
-             {left, top},
-             {left + radius, top}}};
-  }
-
-  static std::array<
-      std::tuple<DependencyObject, DependencyProperty, const wchar_t*>,
-      13>
-  FolderPoints(const FolderVisual& visual) {
-    return {{
-        {visual.figure, PathFigure::StartPointProperty(), L"StartPoint"},
-        {visual.top, LineSegment::PointProperty(), L"Point"},
-        {visual.top_right, QuadraticBezierSegment::Point1Property(), L"Point1"},
-        {visual.top_right, QuadraticBezierSegment::Point2Property(), L"Point2"},
-        {visual.right, LineSegment::PointProperty(), L"Point"},
-        {visual.bottom_right, QuadraticBezierSegment::Point1Property(),
-         L"Point1"},
-        {visual.bottom_right, QuadraticBezierSegment::Point2Property(),
-         L"Point2"},
-        {visual.bottom, LineSegment::PointProperty(), L"Point"},
-        {visual.bottom_left, QuadraticBezierSegment::Point1Property(),
-         L"Point1"},
-        {visual.bottom_left, QuadraticBezierSegment::Point2Property(),
-         L"Point2"},
-        {visual.left, LineSegment::PointProperty(), L"Point"},
-        {visual.top_left, QuadraticBezierSegment::Point1Property(), L"Point1"},
-        {visual.top_left, QuadraticBezierSegment::Point2Property(), L"Point2"},
-    }};
   }
 
   // The Grid's exact current children bind decoration, including unrooted

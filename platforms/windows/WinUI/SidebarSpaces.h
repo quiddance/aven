@@ -557,10 +557,9 @@ class SidebarSpaces {
     reveal_surface_.Background(Brush(surface));
     folder_surface_ = surface;
     folder_preview_->ApplyTheme(surface, viewport_.ActualTheme());
-    surface.A = Byte(0.8);
     for (size_t i = 0; i < last_.size() && i < controls_.size(); ++i) {
       if (controls_[i].folder_icon)
-        controls_[i].folder_icon->fill.Color(surface);
+        controls_[i].folder_icon->Palette(style_.primary(), surface);
       if (last_[i].kind == SidebarRowKind::kEssential)
         UpdateEssentialBrushes(last_[i], controls_[i]);
       else if (last_[i].kind == SidebarRowKind::kFolder)
