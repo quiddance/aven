@@ -2399,12 +2399,13 @@ class AvenWindow {
     view_->SetBrowserShortcutLabels(std::move(labels));
     return true;
   }
-  bool BindShortcutRoute(ShortcutRouteKey key) {
+  bool BindShortcutRoute(ShortcutRouteKey key,
+                         std::function<uint64_t(uint64_t)> share) {
     if (key.scope != 0 || key.generation || key.parent ||
         !OwnsPinnedTabFocus(key.context, key.window) || !view_ ||
         primary_close_queued_ || regular_close_queued_)
       return false;
-    view_->BindBrowserShortcutRouting();
+    view_->BindBrowserShortcutRouting(std::move(share));
     return true;
   }
   bool CanShortcutRoute(ShortcutRouteKey key, const char* command) const {
@@ -6035,7 +6036,7 @@ const PinnedSettingsProfilesApi pinned_settings_profiles_api = {
 bool SetBrowserShortcutLabels(ShortcutRouteKey,
                               const BrowserShortcutLabel*,
                               size_t);
-bool BindBrowserShortcutRoute(ShortcutRouteKey key);
+bool BindBrowserShortcutRoute(ShortcutRouteKey, void*, PageShareMenuCallback);
 bool CanBrowserShortcutRoute(ShortcutRouteKey key, const char* command);
 bool PerformBrowserShortcutRoute(ShortcutRouteKey key, const char* command);
 bool ApplicationQuitUi(ShortcutRouteKey, const PreparedCloseKey&, int32_t);
@@ -6653,18 +6654,26 @@ bool SetBrowserShortcutLabels(ShortcutRouteKey key,
   }
   return false;
 }
-bool BindBrowserShortcutRoute(ShortcutRouteKey key) {
+bool BindBrowserShortcutRoute(ShortcutRouteKey key,
+                              void* owner,
+                              PageShareMenuCallback request) {
   try {
+    std::function<uint64_t(uint64_t)> share;
+    if (owner && request) {
+      share = [owner, key, request](uint64_t ticket) {
+        return request(owner, key, ticket);
+      };
+    }
     if (key.scope == 0) {
       const auto target = FindPinnedRegularOwner(key.window, key.context);
-      return target && target->BindShortcutRoute(key);
+      return target && target->BindShortcutRoute(key, std::move(share));
     }
     if (key.scope == 1) {
       const auto target = FindPrivateWindow({key.window, key.generation});
       if (!target || GetWindow(key.window, GW_OWNER) != key.parent ||
           !target->OwnsRecentOwner(key.window, key.context))
         return false;
-      target->BindBrowserShortcutRouting();
+      target->BindBrowserShortcutRouting(std::move(share));
       return true;
     }
     if (key.scope == 2) {

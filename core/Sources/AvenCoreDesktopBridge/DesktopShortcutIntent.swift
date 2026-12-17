@@ -32,8 +32,17 @@ func desktopShortcutIntent(
     var result = ShortcutIntent(command: command.rawValue)
     switch workspace.commandIntent(command, context: context, isPrivate: isPrivate, openTabIDs: openTabIDs) {
     case .none:
-        if [
-            .newWindow, .privateWindow, .closeWindow, .glance, .openFile, .sharePage,
+        if command == .sharePage {
+            guard hasLivePage, !commandBarOpen, library == -1,
+                let id = UUID(uuidString: selected),
+                let tab = workspace.spaces[index].tabs.first(where: { $0.id == id }),
+                isDesktopPage(tab.url)
+            else { return nil }
+            result.kind = "sharePage"
+            result.address = tab.url.absoluteString
+            result.value = tab.displayTitle
+        } else if [
+            .newWindow, .privateWindow, .closeWindow, .glance, .openFile,
             .undo, .redo, .cut, .copy, .paste, .pasteMatchingStyle, .selectAll,
             .hideApp, .quit, .minimize, .fullscreen, .dismissFeature,
         ].contains(command) {

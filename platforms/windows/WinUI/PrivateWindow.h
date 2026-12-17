@@ -317,7 +317,9 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
         box_value(hstring(L"New Tab") +
                   (binding.empty() ? hstring() : L" (" + binding + L")")));
   }
-  void BindBrowserShortcutRouting() {
+  void BindBrowserShortcutRouting(std::function<uint64_t(uint64_t)> share) {
+    if (title_bar_)
+      title_bar_->share_page = std::move(share);
     browser_shortcut_routing_ = true;
     DisableLegacyBrowserAccelerators(root_);
   }

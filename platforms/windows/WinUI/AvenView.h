@@ -535,7 +535,8 @@ class AvenView {
     empty_search_.Content(box_value(title));
     Name(empty_search_, title);
   }
-  void BindBrowserShortcutRouting() {
+  void BindBrowserShortcutRouting(std::function<uint64_t(uint64_t)> share) {
+    title_bar_.share_page = std::move(share);
     browser_shortcut_routing_ = true;
     DisableLegacyBrowserAccelerators(root_);
   }

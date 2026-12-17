@@ -261,6 +261,7 @@ class BrowserTitleBar {
   std::function<bool()> pinned_glance_available;
   std::wstring pinned_glance_shortcut;
   std::function<std::function<void()>()> duplicate_tab;
+  std::function<uint64_t(uint64_t)> share_page;
   std::vector<Entry> spaces, tabs;
 
  private:
@@ -305,6 +306,19 @@ class BrowserTitleBar {
       const auto action = duplicate_tab();
       auto item = Item(L"Duplicate Tab", action, true);
       item.IsEnabled(static_cast<bool>(action));
+      items.Append(item);
+    }
+    if (share_page) {
+      const auto ticket = share_page(0);
+      auto item = Item(
+          L"Share Page…",
+          [share = share_page, ticket] {
+            if (ticket)
+              share(ticket);
+          },
+          true);
+      item.IsEnabled(ticket != 0);
+      item.KeyboardAcceleratorTextOverride(ShortcutLabel("sharePage"));
       items.Append(item);
     }
     if (private_window) {

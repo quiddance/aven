@@ -119,6 +119,48 @@ final class DesktopShortcutSettingsTests: XCTestCase {
         }
     }
 
+    func testSharePageUsesTheSelectedLiveTabAndAssignedBinding() throws {
+        let binding = ShortcutBinding("k", modifiers: control)
+        try withWorkspace { owner, _ in
+            XCTAssertEqual(
+                edit(
+                    owner, token: try catalog(owner).token, command: .sharePage,
+                    key: binding.key, modifiers: binding.modifiers), 0)
+            for scope in DesktopShortcutScope.allCases {
+                let available = scope == .regular || scope == .privateWindow
+                XCTAssertEqual(scope.accepts(.sharePage), available)
+                XCTAssertEqual(desktopWindowsShortcuts(nil, scope: scope)[.sharePage], [])
+                let shortcuts = desktopWindowsShortcuts(
+                    owner.rawSnapshot?.shortcutOverrides(for: .windows), scope: scope)
+                XCTAssertEqual(shortcuts[.sharePage], available ? [binding] : [])
+            }
+        }
+        var workspace = Workspace()
+        let url = try XCTUnwrap(URL(string: "https://example.test/post?x=1#part"))
+        let tab = AvenTab(url: url, title: "Current page")
+        workspace.spaces[0].tabs = [tab]
+        workspace.spaces[0].selectedTabID = tab.id
+        for isPrivate in [false, true] {
+            func intent(_ flags: Int32, library: Int32 = -1, selected: UUID = tab.id) throws -> [String: Any]? {
+                guard
+                    let text = desktopShortcutIntent(
+                        in: workspace, command: "sharePage", selected: selected.uuidString,
+                        flags: flags, library: library, isPrivate: isPrivate)
+                else { return nil }
+                defer { text.deallocate() }
+                return try JSONSerialization.jsonObject(with: Data(String(cString: text).utf8)) as? [String: Any]
+            }
+            let page = try XCTUnwrap(intent(16))
+            XCTAssertEqual(page["kind"] as? String, "sharePage")
+            XCTAssertEqual(page["address"] as? String, url.absoluteString)
+            XCTAssertEqual(page["value"] as? String, tab.displayTitle)
+            XCTAssertNil(try intent(0))
+            XCTAssertNil(try intent(17))
+            XCTAssertNil(try intent(16, library: 0))
+            XCTAssertNil(try intent(16, selected: UUID()))
+        }
+    }
+
     func testPasteAsTabResolutionUsesTheSelectedSearchEngine() {
         for engine in SearchEngine.allCases {
             XCTAssertEqual(

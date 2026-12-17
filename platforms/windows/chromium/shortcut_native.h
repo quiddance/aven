@@ -177,7 +177,8 @@ void RefreshShortcutRouting() {
   const auto weak = weak_factory_.GetWeakPtr();
   if (IsPinnedRegularOwner()) {
     const bool bound = pinned_settings_shortcut_icon_->bind_route(
-        {host_, nullptr, PinnedSettingsContext(), 0, 0});
+        {host_, nullptr, PinnedSettingsContext(), 0, 0}, PresentationContext(),
+        PageShareMenu);
     if (!weak)
       return;
     shortcut_regular_bound_ = bound;
@@ -190,7 +191,8 @@ void RefreshShortcutRouting() {
       private_session_ && private_session_->shortcut_intent) {
     const bool bound = pinned_settings_shortcut_icon_->bind_route(
         {private_key_.window, host_, private_tab_context_.get(),
-         private_key_.generation, 1});
+         private_key_.generation, 1},
+        PresentationContext(), PageShareMenu);
     if (!weak)
       return;
     shortcut_private_bound_ = bound;
@@ -335,6 +337,39 @@ bool RunQuickViewTabShortcut(ShortcutRouteKey key, const std::string& command) {
   return weak && GetForegroundWindow() == host_ && SelectRegularTab(target);
 }
 
+// An open flyout may outlive a navigation or the originating window. Pass
+// only an opaque ticket to WinUI and resolve the presentation again on click.
+static uint64_t PageShareMenu(void* context,
+                              ShortcutRouteKey key,
+                              uint64_t ticket) {
+  auto* owner = PresentationWindow(FindPresentation(context));
+  if (!owner || owner->ApplicationQuitPending() ||
+      (key.scope != 0 && key.scope != 1))
+    return 0;
+  if (ticket)
+    return owner->RunBrowserShortcut(key, "sharePage", ticket);
+  owner->prepared_page_share_.reset();
+  const bool regular = key.scope == 0;
+  if (regular ? (key.window != owner->host_ || key.context != context ||
+                 owner->pinned_library_ || !owner->native_spaces_.share)
+              : (key.window != owner->private_key_.window ||
+                 key.generation != owner->private_key_.generation ||
+                 key.context != owner->private_tab_context_.get() ||
+                 (owner->private_media_ && owner->private_media_->open)))
+    return 0;
+  const auto weak = owner->weak_factory_.GetWeakPtr();
+  auto target = regular ? owner->CurrentPinnedPageActionTarget()
+                        : owner->CurrentPrivatePageActionTarget();
+  if (!weak || !target || !target->page ||
+      target->url != target->page->GetVisibleURL() ||
+      owner->page_share_sequence_ == std::numeric_limits<uint64_t>::max())
+    return 0;
+  const auto next = ++owner->page_share_sequence_;
+  owner->prepared_page_share_ =
+      PreparedPageShare{next, key, std::move(*target)};
+  return next;
+}
+
 // Clipboard reads can complete after the user switches windows or tabs.
 // Keep the original owner and selection authoritative through submission.
 void FinishPasteAsNewTab(ShortcutRouteKey key,
@@ -380,7 +415,9 @@ void FinishPasteAsNewTab(ShortcutRouteKey key,
     Submit(url, true);
 }
 
-bool RunBrowserShortcut(ShortcutRouteKey key, const std::string& command) {
+bool RunBrowserShortcut(ShortcutRouteKey key,
+                        const std::string& command,
+                        uint64_t share_ticket = 0) {
   if (ApplicationQuitPending())
     return false;
   if (command == "quit")
@@ -523,6 +560,40 @@ bool RunBrowserShortcut(ShortcutRouteKey key, const std::string& command) {
     if (key.scope != 0 || !url.is_valid())
       return false;
     return Submit(url, true);
+  }
+  if (*kind == "sharePage" && command == "sharePage") {
+    if ((key.scope != 0 && key.scope != 1) || !page || !frame || (flags & 1) ||
+        library != -1)
+      return false;
+    const auto target = key.scope == 0 ? CurrentPinnedPageActionTarget()
+                                       : CurrentPrivatePageActionTarget();
+    const auto* address = plan->FindString("address");
+    if (!weak || !target || !page || !address ||
+        target->page.get() != page.get() ||
+        frame != document.AsRenderFrameHostIfValid() ||
+        target->url != page->GetVisibleURL() || target->url != GURL(*address))
+      return false;
+    if (share_ticket) {
+      if (!prepared_page_share_ || prepared_page_share_->route != key ||
+          prepared_page_share_->ticket != share_ticket ||
+          !SamePinnedPageActionTarget(prepared_page_share_->target, *target))
+        return false;
+      prepared_page_share_.reset();
+    }
+    if (key.scope == 1 && !private_page_share_)
+      private_page_share_ =
+          std::make_unique<windows::WindowsPageShare>(key.window);
+    auto* share =
+        key.scope == 0 ? native_spaces_.share.get() : private_page_share_.get();
+    if (!share)
+      return false;
+    // The system sheet owns this immutable snapshot after explicit activation.
+    const bool shown = share->Share(base::UTF8ToWide(target->url.spec()),
+                                    base::UTF8ToWide(*value));
+    if (weak && !shown && key.scope == 0)
+      ShowRegularWindowWarning(u"Share Page",
+                               u"Windows sharing is unavailable. Try again.");
+    return shown;
   }
   if (*kind == "pasteAsTab" && command == "pasteAsTab") {
     if ((key.scope != 0 && key.scope != 1) || (flags & 1) || library != -1 ||

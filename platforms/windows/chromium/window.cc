@@ -14387,6 +14387,15 @@ class WindowsWindow final : public Desktop,
     GURL url;
   };
 
+  struct PreparedPageShare {
+    uint64_t ticket;
+    ShortcutRouteKey route;
+    PinnedPageActionTarget target;
+  };
+  uint64_t page_share_sequence_ = 0;
+  std::optional<PreparedPageShare> prepared_page_share_;
+  std::unique_ptr<windows::WindowsPageShare> private_page_share_;
+
   struct PinnedInspectorTarget {
     PinnedPageActionTarget inspected;
     base::WeakPtr<views::Widget> viewport_widget;
@@ -20966,6 +20975,9 @@ class WindowsWindow final : public Desktop,
       ClosePinnedRecentTabs(false);
     VLOG(1) << "Aven private lifecycle private_closed before_clear private_key="
             << !!private_key_.window;
+    if (prepared_page_share_ && prepared_page_share_->route.scope == 1)
+      prepared_page_share_.reset();
+    private_page_share_.reset();
     private_key_ = {};
     VLOG(1) << "Aven private lifecycle private_closed after_clear private_key="
             << !!private_key_.window;
@@ -24726,7 +24738,8 @@ bool WindowsWindow::PinnedGlanceController::PreTranslateBrowserShortcut(
   const auto self = Pin(ContextToken());
   const ShortcutRouteKey key{key_.window, key_.owner, ContextToken(),
                              key_.generation, 2};
-  if (!self || !shortcuts_ui_->bind_route(key) || !self->CanInteract())
+  if (!self || !shortcuts_ui_->bind_route(key, nullptr, nullptr) ||
+      !self->CanInteract())
     return false;
   const auto bindings = session_->browser_shortcuts.Run(2);
   if (!bindings || !self->CanInteract())
