@@ -2,6 +2,8 @@
 
 ## Next Windows work
 
+**[U08 Spaces Manager](../docs/UI_BEHAVIOR.md#windows-spaces-manager-drag-scrolling-17-december-2026), 17 December.** In Library → Spaces, hold a tab or pin near the outer edge to reach another Space, then near the bottom of a long list to reveal more rows. Try dropping into a folder or pressing Escape to keep the manager open without moving the tab. Nineteen isolated Windows ARM64 checks passed. Nick confirmed Spaces Manager drag scrolling on 17 December.
+
 **[U08 sidebar drag scrolling](../docs/UI_BEHAVIOR.md#windows-sidebar-drag-scrolling-17-december-2026), 17 December.** Hold a tab, pin or folder preview result near the top or bottom of a long list. Move into the middle to stop, or press Escape to cancel. Nick confirmed regular sidebar auto-scroll on 17 December after 18 Windows ARM64 checks.
 
 **[A10 folder disclosure](../docs/UI_BEHAVIOR.md#windows-folder-disclosure-icon-17-december-2026), 17 December.** Open and close plain and badged folders, then toggle again during the opening. The back and front pivot apart, the mark follows the front and the title stays still. Nick confirmed the Windows folder design and animation on 17 December 2026.

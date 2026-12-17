@@ -302,6 +302,7 @@ class LibraryView {
     spaces_manager_.AppendTabEditMenu(menu, anchor, id, pane);
   }
   bool DismissSpacesModal() { return spaces_manager_.DismissModal(); }
+  bool CancelSpacesDrag() { return spaces_manager_.CancelDrag(); }
   bool HandleLockedSpaceEscape() { return spaces_manager_.HandleLockEscape(); }
   MenuFlyout SpacesSettingsMenu(const std::string& space,
                                 const Button& anchor,

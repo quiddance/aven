@@ -327,7 +327,16 @@ class SpacesManager {
     });
   }
 
+  bool CancelDrag() {
+    if (!drag_ || !drag_->started || finishing_drag_)
+      return false;
+    FinishDrag(false);
+    return true;
+  }
+
   bool DismissModal() {
+    if (CancelDrag())
+      return true;
     if (dialog_) {
       DismissForms();
       return true;
@@ -2356,6 +2365,12 @@ class SpacesManager {
       Send(space, SpacesManagerAction::kReadAuthentication);
   }
 
+  struct ScrollEdge {
+    ScrollViewer view{nullptr};
+    bool horizontal = false;
+    double step = 0;
+  };
+
   struct Drag {
     std::string space, row;
     uint64_t ticket, serial = 0;
@@ -2365,6 +2380,9 @@ class SpacesManager {
     weak_ref<FrameworkElement> source;
     bool started = false, split = false;
     std::optional<SidebarSpaces::DragFace> face;
+    Windows::Foundation::Point point{};
+    ScrollEdge edge;
+    Microsoft::UI::Dispatching::DispatcherQueueTimer timer{nullptr};
   };
   struct Drop {
     std::string space, folder, anchor;
@@ -2549,6 +2567,8 @@ class SpacesManager {
   }
 
   std::optional<Drop> ResolveDrop(Windows::Foundation::Point point) const {
+    if (!Contains(Bounds(scroll_), point))
+      return {};
     if (!drag_ || !Contains({0, 0, static_cast<float>(root_.ActualWidth()),
                              static_cast<float>(root_.ActualHeight())},
                             point))
@@ -2688,6 +2708,104 @@ class SpacesManager {
     return action_(context_, request);
   }
 
+  ScrollEdge DragScrollEdge(Windows::Foundation::Point point) const {
+    const auto clip = Bounds(scroll_);
+    if (!Contains(clip, point))
+      return {};
+    // Prefer crossing Spaces at a corner. Only scroll the list under the
+    // pointer when the outer strip cannot travel in that direction.
+    const auto edge = [&](const ScrollViewer& view, auto bounds,
+                          bool horizontal) {
+      const double step =
+          SidebarSpaces::DragScrollStep(point, bounds, horizontal);
+      const double offset =
+          horizontal ? view.HorizontalOffset() : view.VerticalOffset();
+      const double limit =
+          horizontal ? view.ScrollableWidth() : view.ScrollableHeight();
+      const double delta = std::clamp(offset + step, 0.0, limit) - offset;
+      return ScrollEdge{view, horizontal, delta};
+    };
+    const auto outer = edge(scroll_, clip, true);
+    if (outer.step)
+      return outer;
+    for (const auto& id : ordered_) {
+      const auto& column = *entries_.at(id);
+      if (column.locked || !Contains(Bounds(column.root), point))
+        continue;
+      const auto& list = column.sidebar->scroll_;
+      return edge(list, Bounds(list), false);
+    }
+    return {};
+  }
+
+  void StopDragScroll() {
+    if (drag_->timer) {
+      drag_->timer.Stop();
+      drag_->timer = nullptr;
+    }
+    drag_->edge = {};
+  }
+
+  void UpdateDragScroll(Windows::Foundation::Point point) {
+    const auto edge = DragScrollEdge(point);
+    drag_->point = point;
+    if (drag_->timer && edge.step && edge.view == drag_->edge.view &&
+        (edge.step < 0) == (drag_->edge.step < 0))
+      return;
+    StopDragScroll();
+    if (!edge.step)
+      return;
+    drag_->edge = edge;
+    drag_->timer = root_.DispatcherQueue().CreateTimer();
+    drag_->timer.Interval(std::chrono::milliseconds(200));
+    drag_->timer.Tick([this, life = std::weak_ptr<int>(lifetime_),
+                       serial = drag_->serial](const auto& timer, auto&&) {
+      if (life.expired() || !drag_ || finishing_drag_ ||
+          drag_->serial != serial || timer != drag_->timer)
+        return;
+      const auto column = entries_.find(drag_->space);
+      const auto row = column == entries_.end() || column->second->locked
+                           ? nullptr
+                           : FindRow(*column->second, drag_->row);
+      if (!bound() || GetForegroundWindow() != owner_ || !root_.IsLoaded() ||
+          root_.Visibility() != Visibility::Visible || busy_ || dialog_ ||
+          (editor_ && editor_->presented()) || !row ||
+          row->ticket != drag_->ticket ||
+          !Allowed(*row, SpacesManagerAction::kCheckMoveTab) ||
+          !SidebarSpaces::HasDragPointerCapture(drag_->button.get(),
+                                                drag_->pointer)) {
+        FinishDrag(false);
+        return;
+      }
+      const auto point = drag_->point;
+      const auto next = DragScrollEdge(point);
+      if (!next.step || next.view != drag_->edge.view ||
+          (next.step < 0) != (drag_->edge.step < 0)) {
+        StopDragScroll();
+        MoveDrag(point);
+        return;
+      }
+      // A placeholder changes the list extent and belongs to the old offset.
+      // Re-hit-test on movement, at the limit, and on release.
+      if (drop_) {
+        drop_.reset();
+        RestoreDropLayout();
+        drop_outline_.Visibility(Visibility::Collapsed);
+      }
+      timer.Interval(std::chrono::milliseconds(24));
+      const bool changed =
+          next.horizontal
+              ? next.view.ChangeView(next.view.HorizontalOffset() + next.step,
+                                     nullptr, nullptr, true)
+              : next.view.ChangeView(nullptr,
+                                     next.view.VerticalOffset() + next.step,
+                                     nullptr, true);
+      if (!changed && !life.expired() && drag_ && drag_->timer == timer)
+        StopDragScroll();
+    });
+    drag_->timer.Start();
+  }
+
   void MoveDrag(Windows::Foundation::Point point) {
     if (!drag_)
       return;
@@ -2727,8 +2845,16 @@ class SpacesManager {
         (drop_->space != drag_->space ||
          drop_->placement != SpacesManagerPlacement::kTabs))
       drop_.reset();
-    if (drop_ && !DispatchDrop(*drop_, SpacesManagerAction::kCheckMoveTab))
-      drop_.reset();
+    if (drop_) {
+      const auto life = std::weak_ptr<int>(lifetime_);
+      const auto serial = drag_->serial;
+      const bool allowed =
+          DispatchDrop(*drop_, SpacesManagerAction::kCheckMoveTab);
+      if (life.expired() || !drag_ || drag_->serial != serial)
+        return;
+      if (!allowed)
+        drop_.reset();
+    }
     PreviewDrop();
     drop_outline_.Visibility(drop_ ? Visibility::Visible
                                    : Visibility::Collapsed);
@@ -2753,6 +2879,7 @@ class SpacesManager {
     }
     Canvas::SetLeft(face.root, point.X - 20);
     Canvas::SetTop(face.root, point.Y - (tile ? 26 : 18.5));
+    UpdateDragScroll(point);
   }
 
   void RestoreDropLayout() {
@@ -2887,6 +3014,7 @@ class SpacesManager {
     if (!drag_ || finishing_drag_)
       return;
     finishing_drag_ = true;
+    StopDragScroll();
     const auto gesture = std::move(*drag_);
     RestoreDropLayout();
     const auto destination = commit ? drop_ : std::nullopt;

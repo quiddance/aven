@@ -34,6 +34,11 @@ int main() {
     assert(step(h/2)==0 && step(3)==-step(h-3));
     assert(DragScrollStep({14, 91}, clip)==0);
     assert(DragScrollStep({255, 91}, clip)==0);
+    Windows::Foundation::Rect strip{90, 15, h, 240};
+    for (float x : {-1.f, 0.f, 7.f, h/2, h-1, h})
+      assert(DragScrollStep({90+x, 30}, strip, true)==step(x));
+    assert(DragScrollStep({91, 14}, strip, true)==0);
+    assert(DragScrollStep({91, 255}, strip, true)==0);
   }
   assert(DragScrollStep({10, 0}, {0, 0, 20, 0})==0);
 }

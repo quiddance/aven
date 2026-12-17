@@ -6313,21 +6313,23 @@ class SidebarSpaces {
     drag_overlay_index_.reset();
   }
 
-  // Use the scrolling list, excluding the fixed Essentials and footer.
+  // Measure distance from the edges of the requested scroll viewport.
   static double DragScrollStep(Windows::Foundation::Point point,
-                               Windows::Foundation::Rect clip) {
+                               Windows::Foundation::Rect clip,
+                               bool horizontal = false) {
     if (clip.Width <= 0 || clip.Height <= 0 || point.X < clip.X ||
         point.X >= clip.X + clip.Width || point.Y < clip.Y ||
         point.Y >= clip.Y + clip.Height)
       return 0;
-    const double band = std::min(40.0, clip.Height / 4.0);
-    const double top = point.Y - clip.Y;
-    const double bottom = clip.Height - top;
-    const double distance = std::min(top, bottom);
+    const double extent = horizontal ? clip.Width : clip.Height;
+    const double band = std::min(40.0, extent / 4.0);
+    const double start = horizontal ? point.X - clip.X : point.Y - clip.Y;
+    const double end = extent - start;
+    const double distance = std::min(start, end);
     if (!(distance < band))
       return 0;
     const double speed = 2 + 14 * (1 - distance / band);
-    return top < bottom ? -speed : speed;
+    return start < end ? -speed : speed;
   }
 
   void StopDragScroll() {
