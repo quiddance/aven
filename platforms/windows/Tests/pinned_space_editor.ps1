@@ -501,7 +501,22 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         SE-Done 'identity'
 
         SE-Phase 'theme_opacity'
-        SE-Press 'Theme' $featureButton
+        foreach($section in @('Theme','Identity','Theme')) {
+            SE-Press $section $featureButton
+            Wait-For ('only the selected Space editor section is active: '+$section) {
+                $choice=SE-Control $section $featureButton
+                $focus=Feature-Focus
+                $name=SE-Control 'Name' $featureEdit
+                $color=SE-Control 'Custom Solid Color' $featureEdit
+                $choice -and $choice.Current.ItemStatus -eq 'Selected' -and
+                    $focus -and $focus.id -ceq ($choice.GetRuntimeId()-join ',') -and
+                    $(if($section -eq 'Theme') {
+                        $color -and !$name
+                    } else {
+                        $name -and !$color -and (Field-Value $name) -ceq 'Child Identity'
+                    })
+            } | Out-Null
+        }
         SE-Press 'Dark' $featureButton
         Wait-For 'child Dark appearance saved' {(SE-Space $workSpace.id).theme.appearance -ceq 'dark'}|Out-Null
         SE-Press 'Blue' $featureButton

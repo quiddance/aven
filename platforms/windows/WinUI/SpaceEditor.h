@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,6 +14,7 @@
 
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
@@ -158,6 +160,8 @@ class SpaceEditor {
   }
 
   void Layout(double width, double height, double sidebar, bool left) {
+    if (width != width_ || height != height_)
+      StopSectionMotion();
     width_ = width;
     height_ = height;
     sidebar_ = sidebar;
@@ -286,6 +290,7 @@ class SpaceEditor {
       if (composing_)
         return false;
       quit_key_ = key;
+      StopSectionMotion();
       StopDrag();
       StopTimer();
       quit_overlay_visible_ = overlay_.Visibility();
@@ -376,6 +381,7 @@ class SpaceEditor {
     if (!open_)
       return;
     open_ = false;
+    StopSectionMotion();
     StopDrag();
     open_lifetime_.reset();
     popup_opened_.revoke();
@@ -559,6 +565,7 @@ class SpaceEditor {
     body.Children().Append(theme_);
     scroll_.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
     scroll_.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+    body.RenderTransform(section_offset_);
     scroll_.Content(body);
     Grid::SetRow(scroll_, 1);
     layout.Children().Append(scroll_);
@@ -859,12 +866,84 @@ class SpaceEditor {
       rgb_[0].Focus(FocusState::Keyboard);
   }
 
+  void StopSectionMotion() {
+    if (section_motion_) {
+      section_motion_.Stop();
+      section_motion_ = nullptr;
+    }
+  }
+
+  void AnimateSection(const StackPanel& incoming, bool theme, double height) {
+    using namespace Microsoft::UI::Xaml::Media::Animation;
+    if (height <= 0 || scroll_.ActualWidth() <= 0 || high_contrast_ ||
+        !SidebarAnimationsEnabled())
+      return;
+    // Measure the new body at the editor width. Only the viewport height
+    // changes, so Place() keeps the popup on its existing bottom edge.
+    incoming.Measure({static_cast<float>(scroll_.ActualWidth()),
+                      std::numeric_limits<float>::infinity()});
+    const double target =
+        std::min<double>(scroll_.MaxHeight(), incoming.DesiredSize().Height);
+    if (target <= 0)
+      return;
+    section_motion_ = Storyboard();
+    // Restore automatic height when finished. Later color and icon edits
+    // can resize their controls without a stale animation overriding them.
+    section_motion_.FillBehavior(FillBehavior::Stop);
+    const auto animate = [&](const DependencyObject& object,
+                             const wchar_t* property, double from, double to,
+                             bool layout = false) {
+      DoubleAnimationUsingKeyFrames change;
+      change.EnableDependentAnimation(layout);
+      LinearDoubleKeyFrame start;
+      start.Value(from);
+      start.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(0)));
+      SplineDoubleKeyFrame end;
+      end.Value(to);
+      end.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(240)));
+      KeySpline easing;
+      easing.ControlPoint1({0.22f, 1});
+      easing.ControlPoint2({0.36f, 1});
+      end.KeySpline(easing);
+      change.KeyFrames().Append(start);
+      change.KeyFrames().Append(end);
+      Storyboard::SetTarget(change, object);
+      Storyboard::SetTargetProperty(change, property);
+      section_motion_.Children().Append(change);
+    };
+    if (std::abs(target - height) > 0.5)
+      animate(scroll_, L"Height", height, target, true);
+    animate(section_offset_, L"X", theme ? 12 : -12, 0);
+    animate(incoming, L"Opacity", 0.55, 1);
+    section_motion_.Begin();
+  }
+
   void SetSection(bool theme) {
+    const auto& incoming = theme ? theme_ : identity_;
+    const bool switching =
+        open_ && incoming.Visibility() == Visibility::Collapsed;
+    if (switching && (composing_ || drag_ || quit_key_))
+      return;
+    // Sample the displayed height before interrupting an earlier switch.
+    const double height = scroll_.ActualHeight();
+    StopSectionMotion();
+    if (switching) {
+      const auto& choice = theme ? theme_button_ : identity_button_;
+      if (choice.FocusState() == FocusState::Unfocused)
+        choice.Focus(FocusState::Programmatic);
+    }
     identity_.Visibility(theme ? Visibility::Collapsed : Visibility::Visible);
     theme_.Visibility(theme ? Visibility::Visible : Visibility::Collapsed);
     Select(identity_button_, !theme, style_);
     Select(theme_button_, theme, style_);
     scroll_.ChangeView(nullptr, 0.0, nullptr, true);
+    if (switching) {
+      try {
+        AnimateSection(incoming, theme, height);
+      } catch (const hresult_error&) {
+        StopSectionMotion();
+      }
+    }
   }
 
   void RefreshIdentity() {
@@ -1669,6 +1748,8 @@ class SpaceEditor {
   Grid overlay_;
   Border inline_scrim_, panel_, icon_preview_, sample_;
   ScrollViewer scroll_;
+  TranslateTransform section_offset_;
+  Microsoft::UI::Xaml::Media::Animation::Storyboard section_motion_{nullptr};
   StackPanel identity_, theme_;
   StackPanel manual_actions_, error_actions_;
   TextBlock message_;
