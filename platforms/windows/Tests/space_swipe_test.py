@@ -86,6 +86,62 @@ int main() {
 """
         links_settings_test.LinksSettingsTests.compile_run(self, fixture)
 
+    def test_backdrop_interruption_and_motion_fallback(self):
+        source = (Path(__file__).resolve().parents[1] / "WinUI/BrowserBackground.h").read_text()
+        start = source.index("struct BackdropFrame {")
+        end = source.index("class SpacePalette {", start)
+        fixture = r"""
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+namespace Windows::UI {
+struct Color {
+  uint8_t A, R, G, B;
+  bool operator==(const Color&) const = default;
+};
+}
+ACTUAL
+int main() {
+  using namespace std::chrono_literals;
+  const BackdropTransition::Clock::time_point now{};
+  const BackdropFrame solid{{255, 28, 65, 180}, {255, 28, 65, 180}, {}, 0};
+  const BackdropFrame gradient{{180, 235, 65, 100}, {180, 38, 215, 165},
+                               {120, 100, 140, 255}, .15};
+  BackdropTransition blend;
+  blend.Set(solid, false);
+  assert(blend.current == solid && !blend.running);
+  blend.Set(gradient, true);
+  blend.Advance(now);
+  assert(blend.current == solid);
+  blend.Advance(now + 45ms);
+  const auto midway = blend.current;
+  assert(midway.first.A < 255 && midway.first.A > 180);
+  assert(midway.first.R > 28 && midway.first.R < 235);
+  assert(midway.last.G > 65 && midway.last.G < 215);
+  assert(midway.bottom.A > 0 && midway.bottom.A < 120 && midway.bottom.B == 255);
+  assert(midway.grain > 0 && midway.grain < gradient.grain);
+  blend.Set(gradient, true);
+  assert(blend.start == now);
+  blend.Set(solid, true);
+  blend.Advance(now + 61ms);
+  assert(blend.current == midway);
+  blend.Advance(now + 101ms);
+  assert(blend.current.grain < midway.grain && blend.current.bottom.B == 255);
+  blend.Advance(now + 301ms);
+  assert(blend.current == solid && !blend.running);
+  blend.Set(gradient, true);
+  blend.Advance(now + 350ms);
+  blend.Set(gradient, false);
+  blend.Advance(now + 380ms);
+  assert(blend.current == gradient && !blend.running);
+  blend.Set(gradient, true);
+  assert(!blend.running);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("ACTUAL", source[start:end]))
+
     def test_palette_preview_and_publication(self):
         source = (Path(__file__).resolve().parents[1] / "WinUI/BrowserBackground.h").read_text()
         start = source.index("class SpacePalette {")

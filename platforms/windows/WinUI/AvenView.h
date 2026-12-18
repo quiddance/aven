@@ -2727,7 +2727,7 @@ class AvenView {
   }
 
   bool SetSpaceBackdrop(const SpaceStyleDisplay& style) {
-    return background_.SetSpaceStyle(style);
+    return background_.SetSpaceStyle(style, /*animate=*/true);
   }
 
   bool EnableSpaceEditorAutosave() {
