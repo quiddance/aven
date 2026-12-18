@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "aven_desktop/appearance.h"
+#include "aven_desktop/page_loading_badge.h"
 #include "aven_desktop/split_resizing.h"
 #include "aven_desktop/split_selection_overlay.h"
 #include "base/functional/bind.h"
@@ -52,6 +53,7 @@ class PrivateSplitBoard final : public views::View {
       slot.web->layer()->SetFillsBoundsOpaquely(false);
       slot.web->layer()->SetRoundedCornerRadius(
           gfx::RoundedCornersF(desktop::appearance::kPageCornerRadius));
+      PageLoadingBadge::Install(*slot.web);
       slot.selection =
           slot.frame->AddChildView(std::make_unique<SplitSelectionOverlay>());
       slot.focus = slot.web->AddWebContentsFocusedCallback(base::BindRepeating(

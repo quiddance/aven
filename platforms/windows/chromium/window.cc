@@ -1,4 +1,5 @@
 #include "aven_desktop/desktop.h"
+#include "aven_desktop/page_loading_badge.h"
 #include "aven_desktop/ui_bridge.h"
 #include "aven_desktop/settings_websites_bridge.h"
 #include "aven_desktop/settings_pinned_links_bridge.h"
@@ -422,6 +423,168 @@ void SplitSelectionOverlay::OnPaint(gfx::Canvas* canvas) {
     flags.setColor(GetColorProvider()->GetColor(ui::kColorSysPrimary));
   canvas->DrawRoundRect(stroke, radius, flags);
 }
+
+void PageLoadingBadge::Install(views::WebView& web) {
+  auto badge = std::make_unique<PageLoadingBadge>();
+  auto* view = web.parent()->AddChildView(std::move(badge));
+  view->host_.Observe(&web);
+  view->attached_ = web.AddWebContentsAttachedCallback(
+      base::BindRepeating(&PageLoadingBadge::Attach, base::Unretained(view)));
+  view->detached_ = web.AddWebContentsDetachedCallback(
+      base::BindRepeating(&PageLoadingBadge::Detach, base::Unretained(view)));
+  view->Attach(&web);
+}
+
+PageLoadingBadge::PageLoadingBadge() {
+  SetProperty(views::kViewIgnoredByLayoutKey, true);
+  SetVisible(false);
+  SetCanProcessEventsWithinSubtree(false);
+  GetViewAccessibility().SetRole(ax::mojom::Role::kProgressIndicator);
+  GetViewAccessibility().SetName(u"Loading page");
+  SetPaintToLayer();
+  layer()->SetFillsBoundsOpaquely(false);
+}
+
+PageLoadingBadge::~PageLoadingBadge() = default;
+
+void PageLoadingBadge::Attach(views::WebView* web) {
+  Observe(web->web_contents());
+  Refresh();
+}
+
+void PageLoadingBadge::Detach(views::WebView*) {
+  Observe(nullptr);
+  Hide();
+}
+
+void PageLoadingBadge::OnViewIsDeleting(views::View*) {
+  host_.Reset();
+  Detach(nullptr);
+}
+
+void PageLoadingBadge::OnViewBoundsChanged(views::View*) {
+  Refresh();
+}
+
+void PageLoadingBadge::OnViewVisibilityChanged(views::View*,
+                                               views::View*,
+                                               bool) {
+  Refresh();
+}
+
+void PageLoadingBadge::WebContentsDestroyed() {
+  Detach(nullptr);
+}
+
+void PageLoadingBadge::DidStartLoading() {
+  Refresh();
+}
+
+void PageLoadingBadge::DidStopLoading() {
+  Hide();
+}
+
+void PageLoadingBadge::LoadProgressChanged(double) {
+  Refresh();
+}
+
+void PageLoadingBadge::OnVisibilityChanged(content::Visibility) {
+  Refresh();
+}
+
+void PageLoadingBadge::DidFinishNavigation(
+    content::NavigationHandle* navigation) {
+  if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted())
+    Refresh();
+}
+
+void PageLoadingBadge::PrimaryMainFrameRenderProcessGone(
+    base::TerminationStatus) {
+  Hide();
+}
+
+void PageLoadingBadge::Hide() {
+  tick_.Stop();
+  arc_ = {};
+  SetVisible(false);
+}
+
+double PageLoadingBadge::Elapsed() const {
+  return (base::TimeTicks::Now() - started_).InMillisecondsF();
+}
+
+void PageLoadingBadge::Refresh() {
+  auto* view = host_.GetSource();
+  auto* page = web_contents();
+  if (!view || !page || !view->IsDrawn() || !page->IsLoading() ||
+      page->GetVisibility() == content::Visibility::HIDDEN ||
+      page->IsCrashed() || page->GetPrimaryMainFrame()->IsErrorDocument() ||
+      view->width() < 56 || view->height() < 56) {
+    Hide();
+    return;
+  }
+  // Leave room for the small shadow without enlarging the input surface.
+  SetBounds(view->bounds().right() - 56, view->y() + 12, 44, 44);
+  if (!GetVisible())
+    started_ = base::TimeTicks::Now();
+  motion_ = !gfx::Animation::PrefersReducedMotion() &&
+            gfx::Animation::ShouldRenderRichAnimation();
+  const double now = Elapsed();
+  arc_.Update(page->GetLoadProgress(), now, motion_);
+  if (arc_.fraction) {
+    GetViewAccessibility().SetValue(base::FormatPercent(
+        std::clamp(static_cast<int>(*arc_.fraction * 100), 1, 99)));
+  } else {
+    GetViewAccessibility().RemoveValue();
+  }
+  SetVisible(true);
+  SchedulePaint();
+  if (!arc_.Moving(now, motion_))
+    tick_.Stop();
+  else if (!tick_.IsRunning())
+    tick_.Start(FROM_HERE, base::Seconds(1) / 30, this,
+                &PageLoadingBadge::Tick);
+}
+
+void PageLoadingBadge::Tick() {
+  if (!arc_.Moving(Elapsed(), motion_))
+    tick_.Stop();
+  SchedulePaint();
+}
+
+void PageLoadingBadge::OnThemeChanged() {
+  views::View::OnThemeChanged();
+  SchedulePaint();
+}
+
+void PageLoadingBadge::OnPaint(gfx::Canvas* canvas) {
+  const auto* colors = GetColorProvider();
+  if (!colors)
+    return;
+  const auto ink = colors->GetColor(ui::kColorSysOnSurface);
+  const gfx::Point center(22, 22);
+  cc::PaintFlags paint;
+  paint.setAntiAlias(true);
+  for (int i = 3; i >= 0; --i) {
+    paint.setColor(SkColorSetARGB(6 + (3 - i) * 3, 0, 0, 0));
+    canvas->DrawCircle(gfx::Point(22, 23), 18 + i, paint);
+  }
+  paint.setColor(colors->GetColor(ui::kColorWindowBackground));
+  canvas->DrawCircle(center, 18, paint);
+  paint.setStyle(cc::PaintFlags::kStroke_Style);
+  paint.setStrokeWidth(2.5f);
+  paint.setColor(SkColorSetA(ink, 36));
+  canvas->DrawCircle(center, 9, paint);
+  paint.setColor(ink);
+  paint.setStrokeCap(cc::PaintFlags::kRound_Cap);
+  const double now = Elapsed();
+  canvas->sk_canvas()->drawArc(SkRect::MakeXYWH(13, 13, 18, 18),
+                               arc_.Angle(now, motion_), 360 * arc_.Sweep(now),
+                               paint);
+}
+
+BEGIN_METADATA(PageLoadingBadge)
+END_METADATA
 
 BEGIN_METADATA(SplitSelectionOverlay)
 END_METADATA
@@ -1201,6 +1364,7 @@ class WindowsWindow final : public Desktop,
     void QueueRefresh();
     void Refresh();
     void Invalidate();
+    std::optional<Document> PresentableDocument() const;
     std::optional<Document> ReadyDocument() const;
     bool MatchesDocument(const Document&) const;
     bool PublishReady();
@@ -4193,6 +4357,7 @@ class WindowsWindow final : public Desktop,
       pane.web->layer()->SetFillsBoundsOpaquely(false);
       pane.web->layer()->SetRoundedCornerRadius(
           gfx::RoundedCornersF(appearance::kPageCornerRadius));
+      PageLoadingBadge::Install(*pane.web);
       pane.selection =
           pane.frame->AddChildView(std::make_unique<SplitSelectionOverlay>());
       pane.tools_focus =
@@ -15818,6 +15983,7 @@ class WindowsWindow final : public Desktop,
     auto* profile = Profile::FromBrowserContext(preview.GetBrowserContext());
     saved.web =
         background->AddChildView(std::make_unique<views::WebView>(profile));
+    PageLoadingBadge::Install(*saved.web);
     saved.web->SetWebContents(&preview);
     if (!lifetime || !OwnsPinnedQuickViewSurface(key)) {
       if (lifetime)
@@ -24695,6 +24861,7 @@ bool WindowsWindow::PinnedGlanceController::BuildViewport() {
       std::make_unique<views::WebView>(session_->profile));
   web_->SetPaintToLayer();
   web_->layer()->SetFillsBoundsOpaquely(false);
+  PageLoadingBadge::Install(*web_);
   web_->SetWebContents(page_.get());
   if (auto* style = SiteStylePage::FromWebContents(page_.get())) {
     style->SetBackdropChanged(base::BindRepeating(
@@ -24830,12 +24997,16 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
   const auto address = base::UTF8ToWide(url.host());
   const auto committed =
       base::UTF8ToWide(url.SchemeIsHTTPOrHTTPS() ? url.spec() : "");
+  // A permitted, committed page can paint while subresources are pending.
+  // Publishing the document for promotion still requires full readiness.
+  const bool show_loading_page = phase_ == Phase::kLive && page->IsLoading() &&
+                                 error_.empty() && PresentableDocument();
   const auto status = base::UTF16ToWide(
       !error_.empty() ? error_
       : page->IsCrashed()
           ? u"This page stopped responding. Reload to try again."
-      : page->IsLoading() ? u"Loading…"
-                          : std::u16string());
+      : page->IsLoading() && !show_loading_page ? u"Loading…"
+                                                : std::u16string());
   const auto location_key = Label(AVEN_GLANCE_LOCATION);
   const auto promote_key = Label(AVEN_GLANCE_PROMOTE);
   const auto reload_key = Label(AVEN_GLANCE_RELOAD);
@@ -24868,7 +25039,7 @@ void WindowsWindow::PinnedGlanceController::Refresh() {
       targets.size(),
       url.SchemeIs("http") || security == AVEN_PAGE_SECURITY_WARNING ||
           security == AVEN_PAGE_SECURITY_DANGEROUS,
-      published_ready_,
+      published_ready_ || show_loading_page,
       live && page->GetController().CanGoBack(),
       live && page->GetController().CanGoForward(),
       live && !committed.empty(),
@@ -24892,14 +25063,21 @@ void WindowsWindow::PinnedGlanceController::Invalidate() {
 
 std::optional<WindowsWindow::PinnedGlanceController::Document>
 WindowsWindow::PinnedGlanceController::ReadyDocument() const {
+  if (!page_ || page_->IsLoading() ||
+      !page_->IsDocumentOnLoadCompletedInPrimaryMainFrame())
+    return std::nullopt;
+  return PresentableDocument();
+}
+
+std::optional<WindowsWindow::PinnedGlanceController::Document>
+WindowsWindow::PinnedGlanceController::PresentableDocument() const {
   if (!AccessAllowed() || access_parked_)
     return std::nullopt;
   auto* page = page_.get();
   auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
   auto* entry = page ? page->GetController().GetLastCommittedEntry() : nullptr;
   if (!Current() || !frame || !entry || !frame->IsRenderFrameLive() ||
-      frame->IsErrorDocument() || page->IsCrashed() || page->IsLoading() ||
-      !page->IsDocumentOnLoadCompletedInPrimaryMainFrame() ||
+      frame->IsErrorDocument() || page->IsCrashed() ||
       page->GetController().GetPendingEntry() ||
       page->GetController().NeedsReload() ||
       !page->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
