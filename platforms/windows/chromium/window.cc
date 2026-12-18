@@ -22094,7 +22094,7 @@ class WindowsWindow final : public Desktop,
                                               base::UTF16ToWide(space.symbol));
       rows.push_back({SidebarRowKind::kSpace, space.id.c_str(),
                       label.title.c_str(), label.symbol.c_str(), space.selected,
-                      false, false});
+                      space.pins_collapsed, false});
     }
     update_space_picker_(rows.data(), rows.size(), PresentationContext(),
                          [](void* context, const char* id) {
@@ -22276,7 +22276,7 @@ class WindowsWindow final : public Desktop,
       symbols.push_back(base::UTF16ToWide(space.symbol));
       rows.push_back({SidebarRowKind::kSpace, space.id.c_str(),
                       titles.back().c_str(), symbols.back().c_str(),
-                      space.selected, false, false});
+                      space.selected, space.pins_collapsed, false});
     }
     if (regular_child_footer_->update(
             regular_child_handle_,

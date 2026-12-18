@@ -1,0 +1,95 @@
+#pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <string>
+#include <vector>
+
+namespace aven::winui {
+
+// Windows wheel messages have no end phase. Treat one uninterrupted burst
+// as a drag between the original Space and at most one neighbour.
+struct SpaceSwipe {
+  using Clock = std::chrono::steady_clock;
+  static constexpr auto idle = std::chrono::milliseconds(70);
+  static constexpr auto axis_lock = std::chrono::milliseconds(150);
+  std::string source;
+  double width;
+  double distance = 0;
+  bool pending = false;
+  bool dispatched = false;
+  Clock::time_point started{};
+  int samples = 0;
+
+  int Direction() const { return (distance > 0) - (distance < 0); }
+  double Progress() const { return std::abs(distance) / width; }
+
+  std::string Target(const std::vector<std::string>& order) const {
+    const auto current = std::find(order.begin(), order.end(), source);
+    if (current == order.end() || !Direction() ||
+        (Direction() < 0 && current == order.begin()) ||
+        (Direction() > 0 && current + 1 == order.end()))
+      return {};
+    return *(current + Direction());
+  }
+
+  void Advance(const std::vector<std::string>& order,
+               int delta,
+               Clock::time_point now) {
+    if (pending || !delta)
+      return;
+    const int before = Direction();
+    distance = std::clamp(distance + delta * (100.0 / 120), -width, width);
+    // Opposite high-resolution samples can leave fractional rounding noise.
+    if (std::abs(distance) < 0.001 || Target(order).empty())
+      distance = 0;
+    if (!before || before != Direction() || (delta > 0) != (before > 0)) {
+      started = now;
+      samples = 0;
+    }
+    if ((delta > 0 ? 1 : -1) == Direction())
+      ++samples;
+  }
+
+  // Momentum often continues to send deltas after the next panel has
+  // completely filled the viewport. These do not extend the release delay.
+  bool AtLimit(int delta) const {
+    return (distance == width && delta > 0) ||
+           (distance == -width && delta < 0);
+  }
+
+  bool ShouldCommit(Clock::time_point last) const {
+    return Progress() >= 0.5 ||
+           (samples >= 2 && Progress() >= 0.3 &&
+            last - started <= std::chrono::milliseconds(90));
+  }
+};
+
+// WinUI can deliver a diagonal touchpad sample as two wheel messages.
+// Compare accumulated travel instead of renewing a vertical veto forever.
+struct SpaceSwipeAxis {
+  using Clock = SpaceSwipe::Clock;
+  Clock::time_point last{};
+  double vertical = 0;
+  double horizontal = 0;
+
+  bool Accept(bool across, int delta, Clock::time_point now) {
+    if (now - last >= SpaceSwipe::axis_lock)
+      vertical = horizontal = 0;
+    last = now;
+    if (!across) {
+      // Bound old samples so changing direction does not require lifting.
+      vertical = std::min(120.0, vertical * 0.5 + std::abs(double(delta)));
+      horizontal *= 0.5;
+      return false;
+    }
+    horizontal += delta;
+    if (std::abs(horizontal) <= vertical * 1.25)
+      return false;
+    vertical = horizontal = 0;
+    return true;
+  }
+};
+
+}  // namespace aven::winui

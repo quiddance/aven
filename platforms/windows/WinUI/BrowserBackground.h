@@ -32,6 +32,54 @@ inline Windows::UI::Color SpaceHue(double hue,
   return {255, component(5), component(3), component(1)};
 }
 
+// The bridge's strings are borrowed. Keep just the paint values, separately
+// from the committed theme so a cancelled gesture never writes Space state.
+class SpacePalette {
+ public:
+  struct Values {
+    SpaceAppearance mode = SpaceAppearance::kAutomatic;
+    double opacity = appearance::kDefaultBackgroundOpacity;
+    double grain = 0;
+    std::optional<Windows::UI::Color> tint;
+    int gradient_count = 0;
+    std::array<double, 3> hues{};
+    double saturation = 0;
+
+    bool operator==(const Values&) const = default;
+  };
+
+  const Values& Current() const { return preview_ ? *preview_ : saved_; }
+
+  bool Set(const SpaceStyleDisplay& style) {
+    const Values previous = Current();
+    saved_ = Read(style);
+    return Current() != previous;
+  }
+
+  bool Preview(const SpaceStyleDisplay* style) {
+    const Values previous = Current();
+    if (style)
+      preview_ = Read(*style);
+    else
+      preview_.reset();
+    return Current() != previous;
+  }
+
+ private:
+  static Values Read(const SpaceStyleDisplay& style) {
+    return {style.appearance,
+            style.effective_opacity,
+            std::clamp(style.effective_grain, 0.0, 1.0),
+            ParseSpaceTint(style.tint ? style.tint : L""),
+            std::clamp(style.gradient_count, 0, 3),
+            {style.hue, style.second_hue, style.third_hue},
+            style.saturation};
+  }
+
+  Values saved_;
+  std::optional<Values> preview_;
+};
+
 class BrowserBackground {
  public:
   void Attach(const Grid& root) {
@@ -84,38 +132,25 @@ class BrowserBackground {
   }
 
   bool SetSpaceStyle(const SpaceStyleDisplay& style) {
-    const auto tint = ParseSpaceTint(style.tint);
-    const auto gradient_count = std::clamp(style.gradient_count, 0, 3);
-    if (style_appearance_ == style.appearance &&
-        space_grain_ == style.effective_grain &&
-        space_opacity_ == style.effective_opacity && tint_ == tint &&
-        gradient_count_ == gradient_count && hues_[0] == style.hue &&
-        hues_[1] == style.second_hue && hues_[2] == style.third_hue &&
-        saturation_ == style.saturation)
-      return false;
-    style_appearance_ = style.appearance;
-    space_opacity_ = style.effective_opacity;
-    space_grain_ = std::clamp(style.effective_grain, 0.0, 1.0);
-    tint_ = tint;
-    gradient_count_ = gradient_count;
-    hues_[0] = style.hue;
-    hues_[1] = style.second_hue;
-    hues_[2] = style.third_hue;
-    saturation_ = style.saturation;
-    return true;
+    return palette_.Set(style);
+  }
+
+  bool PreviewSwipeTheme(const SpaceStyleDisplay* style) {
+    return palette_.Preview(style);
   }
 
   Windows::UI::Color caption_foreground() const { return caption_foreground_; }
 
   void Apply(const Grid& root, const Grid& sidebar, bool native) {
     using namespace Windows::UI::ViewManagement;
+    const auto palette = palette_.Current();
     const UISettings settings;
     const bool high_contrast = AccessibilitySettings().HighContrast();
     const auto requested =
-        high_contrast                                  ? ElementTheme::Default
-        : style_appearance_ == SpaceAppearance::kDark  ? ElementTheme::Dark
-        : style_appearance_ == SpaceAppearance::kLight ? ElementTheme::Light
-                                                       : ElementTheme::Default;
+        high_contrast                             ? ElementTheme::Default
+        : palette.mode == SpaceAppearance::kDark  ? ElementTheme::Dark
+        : palette.mode == SpaceAppearance::kLight ? ElementTheme::Light
+                                                  : ElementTheme::Default;
     if (root.RequestedTheme() != requested)
       root.RequestedTheme(requested);
     if (detached_ && detached_.RequestedTheme() != requested)
@@ -133,19 +168,19 @@ class BrowserBackground {
     const auto surface = surface_;
     const double opacity = native && acrylic_ && !high_contrast &&
                                    settings.AdvancedEffectsEnabled()
-                               ? space_opacity_
+                               ? palette.opacity
                                : 1.0;
     grain_.Visibility(!high_contrast && settings.AdvancedEffectsEnabled() &&
-                              space_grain_ > 0
+                              palette.grain > 0
                           ? Visibility::Visible
                           : Visibility::Collapsed);
-    grain_.Opacity(space_grain_ * 0.18);
+    grain_.Opacity(palette.grain * 0.18);
     UpdateGrain();
     const auto alphas = appearance::SpaceBackdropAlphas(opacity);
     LinearGradientBrush bottom_fade{nullptr};
-    if (!high_contrast && gradient_count_ > 1) {
+    if (!high_contrast && palette.gradient_count > 1) {
       const auto colors = appearance::SpaceGradientColors(
-          hues_, saturation_, dark, gradient_count_ == 3);
+          palette.hues, palette.saturation, dark, palette.gradient_count == 3);
       base_.Background(TwoColorGradient(
           {0, static_cast<float>(appearance::kSpaceGradientStartY)},
           {1, static_cast<float>(appearance::kSpaceGradientEndY)},
@@ -162,9 +197,9 @@ class BrowserBackground {
              static_cast<float>(appearance::kSpaceGradientBottomFadeEndY)},
             color, clear);
       }
-    } else if (!high_contrast && tint_) {
+    } else if (!high_contrast && palette.tint) {
       base_.Background(SolidColorBrush(
-          Overlay(surface, opacity, *tint_, alphas.solid_tint)));
+          Overlay(surface, opacity, *palette.tint, alphas.solid_tint)));
     } else {
       base_.Background(Brush(surface, opacity));
     }
@@ -173,12 +208,15 @@ class BrowserBackground {
                                    : Visibility::Collapsed);
     sidebar.Background(style_.clear());
     const auto tint =
-        tint_ ? std::optional(appearance::RGB{
-                    tint_->R / 255.0, tint_->G / 255.0, tint_->B / 255.0})
-              : std::nullopt;
+        palette.tint ? std::optional(appearance::RGB{palette.tint->R / 255.0,
+                                                     palette.tint->G / 255.0,
+                                                     palette.tint->B / 255.0})
+                     : std::nullopt;
     const auto accent = appearance::SpaceAccent(
-        dark, gradient_count_ > 1 ? std::optional(hues_[0]) : std::nullopt,
-        saturation_, tint);
+        dark,
+        palette.gradient_count > 1 ? std::optional(palette.hues[0])
+                                   : std::nullopt,
+        palette.saturation, tint);
     style_.Apply(primary, high_contrast, Color(accent));
     command_surface_ = high_contrast ? system
                        : dark        ? Windows::UI::Color{255, 35, 39, 46}
@@ -255,18 +293,12 @@ class BrowserBackground {
   Controls::Image grain_;
   FrameworkElement::SizeChanged_revoker grain_resize_;
   int grain_width_ = 0, grain_height_ = 0;
-  double space_grain_ = 0;
+  SpacePalette palette_;
   Grid detached_{nullptr};
   Border base_, bottom_;
   SidebarStyle style_;
   Windows::UI::Color command_surface_{}, surface_{};
   Windows::UI::Color caption_foreground_{};
-  SpaceAppearance style_appearance_ = SpaceAppearance::kAutomatic;
-  std::optional<Windows::UI::Color> tint_;
-  double space_opacity_ = appearance::kDefaultBackgroundOpacity;
-  std::array<double, 3> hues_{};
-  int gradient_count_ = 0;
-  double saturation_ = 0.0;
   bool acrylic_ = false;
 };
 

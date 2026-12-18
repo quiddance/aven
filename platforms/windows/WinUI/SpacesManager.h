@@ -75,6 +75,13 @@ class SpacesManager {
     Clear();
   }
 
+  // Keep preview data and access checks current while the Library is
+  // closed. Only its visible columns need interactive menus and drag hooks.
+  void SetMenusVisible(bool visible) {
+    if (std::exchange(menus_visible_, visible) != visible && visible)
+      PublishColumns();
+  }
+
   Grid Root() const { return root_; }
   Grid LockedRoot() const { return locked_root_; }
   bool CanRestoreLockedSpaceFocus() const {
@@ -451,6 +458,31 @@ class SpacesManager {
         result.push_back(id);
     return result;
   }
+  const SpaceStyleDisplay* SwipeTheme(const std::string& id) const {
+    const auto found = entries_.find(id);
+    if (found == entries_.end() || found->second->locked ||
+        !found->second->has_style)
+      return nullptr;
+    return &found->second->style;
+  }
+
+  UIElement PreviewSpace(const std::string& id, const SidebarSpaces& source) {
+    const auto found = entries_.find(id);
+    if (found == entries_.end())
+      return nullptr;
+    const auto& column = *found->second;
+    if (!column.locked)
+      return column.sidebar->BuildSpaceSnapshot(source);
+    TextBlock locked;
+    locked.Text(L"Locked Space");
+    locked.Margin({16, 16, 16, 16});
+    locked.VerticalAlignment(VerticalAlignment::Top);
+    locked.IsHitTestVisible(false);
+    Automation::AutomationProperties::SetAccessibilityView(
+        locked, Automation::Peers::AccessibilityView::Raw);
+    return locked;
+  }
+
   std::vector<std::string> LockedSpaces() const {
     std::vector<std::string> result;
     for (const auto& [id, column] : entries_)
@@ -586,15 +618,15 @@ class SpacesManager {
       column.authentication_error =
           value.authentication.error ? value.authentication.error : L"";
       column.authentication.error = column.authentication_error.c_str();
+      column.has_style = value.style.id && id == value.style.id;
       column.style = value.style;
-      if (editor_ && editor_->SavedSpaceMatches(id)) {
-        auto style = column.style;
-        style.id = column.id.c_str();
-        style.name = column.name.c_str();
-        style.symbol = column.symbol.c_str();
-        style.tint = column.tint.c_str();
-        editor_->UpdateSaved(style);
-      }
+      // Retarget borrowed bridge strings to the column's own storage.
+      column.style.id = column.id.c_str();
+      column.style.name = column.name.c_str();
+      column.style.symbol = column.symbol.c_str();
+      column.style.tint = column.tint.c_str();
+      if (editor_ && editor_->SavedSpaceMatches(id))
+        editor_->UpdateSaved(column.style);
       const auto& callbacks = value.folder_callbacks;
       const auto& old = column.folder_callbacks;
       const bool folder_changed =
@@ -650,14 +682,7 @@ class SpacesManager {
       return std::ranges::find(order, entry.first) == order.end();
     });
     ordered_ = std::move(order);
-    for (const auto& id : ordered_) {
-      auto& column = *entries_.at(id);
-      column.header.ContextFlyout(SpaceMenu(id));
-      column.more.ContextFlyout(SpaceMenu(id));
-      PublishRows(column);
-    }
-    for (const auto& id : ordered_)
-      BindColumnDrag(*entries_.at(id));
+    PublishColumns();
     for (const auto& value : columns) {
       const auto found = value.id ? entries_.find(value.id) : entries_.end();
       if (found != entries_.end() && !found->second->locked)
@@ -758,6 +783,7 @@ class SpacesManager {
     SpacesManagerProtectionMethod method = SpacesManagerProtectionMethod::kNone;
     SpacesManagerAuthentication authentication;
     std::wstring authentication_error;
+    bool has_style = false;
     SpaceStyleDisplay style{};
     PinnedFolderCallbacks folder_callbacks{};
     bool folder_bound = false;
@@ -947,7 +973,8 @@ class SpacesManager {
     column.sidebar->SetManagerScope(
         id,
         [this, id](const std::string& row, const Button& button) {
-          return RowMenu(id, row, button);
+          return menus_visible_ ? RowMenu(id, row, button)
+                                : MenuFlyout{nullptr};
         },
         [this, id](std::string_view row) {
           return (drag_ && drag_->space == id && drag_->row == row &&
@@ -1034,6 +1061,20 @@ class SpacesManager {
     if (action)
       button.Click([action = std::move(action)](auto&&, auto&&) { action(); });
     return button;
+  }
+
+  void PublishColumns() {
+    for (const auto& id : ordered_) {
+      auto& column = *entries_.at(id);
+      if (menus_visible_) {
+        column.header.ContextFlyout(SpaceMenu(id));
+        column.more.ContextFlyout(SpaceMenu(id));
+      }
+      PublishRows(column);
+    }
+    if (menus_visible_)
+      for (const auto& id : ordered_)
+        BindColumnDrag(*entries_.at(id));
   }
 
   void PublishRows(Column& column) {
@@ -1632,14 +1673,9 @@ class SpacesManager {
         !Send(id, SpacesManagerAction::kEditSpace))
       return;
     auto& column = *found->second;
-    auto style = column.style;
-    style.id = column.id.c_str();
-    style.name = column.name.c_str();
-    style.symbol = column.symbol.c_str();
-    style.tint = column.tint.c_str();
     sidebar_editor_anchor_ = anchor ? make_weak(anchor) : weak_ref<Button>{};
     Layout(root_.ActualWidth(), root_.ActualHeight());
-    editor_->UpdateSaved(style);
+    editor_->UpdateSaved(column.style);
     editor_->Open(anchor ? anchor : column.edit, entry);
   }
 
@@ -3703,6 +3739,7 @@ class SpacesManager {
   std::vector<std::string> ordered_;
   std::vector<Profile> profiles_;
   std::vector<std::string> owned_target_ids_;
+  bool menus_visible_ = false;
   bool busy_ = false;
   bool supports_device_auth_ = false, supports_hardware_auth_ = false;
   Microsoft::UI::Dispatching::DispatcherQueueTimer authentication_retry_timer_{

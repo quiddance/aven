@@ -327,6 +327,14 @@ class LibraryView {
   }
   Grid LockedSpaceRoot() const { return spaces_manager_.LockedRoot(); }
   void FocusLockedSpace() { spaces_manager_.FocusLockedSpace(); }
+  const SpaceStyleDisplay* SwipeTheme(const std::string& id) const {
+    return spaces_manager_.SwipeTheme(id);
+  }
+
+  UIElement PreviewSpace(const std::string& id, const SidebarSpaces& source) {
+    return spaces_manager_.PreviewSpace(id, source);
+  }
+
   std::vector<std::string> LockedSpaces() const {
     return spaces_manager_.LockedSpaces();
   }
@@ -549,6 +557,7 @@ class LibraryView {
 
   void AbortOpen() noexcept {
     open_ = false;
+    spaces_manager_.SetMenusVisible(false);
     composing_ = false;
     setting_section_ = false;
     ++content_generation_;
@@ -624,6 +633,7 @@ class LibraryView {
         media_close_ = 0;
     }
     open_ = false;
+    spaces_manager_.SetMenusVisible(false);
     RestoreBrowsingInput();
     composing_ = false;
     spaces_manager_.DismissForms();
@@ -1866,6 +1876,7 @@ class LibraryView {
 
   void ApplySection(LibrarySection section, const wchar_t* query) {
     const auto spaces_root = spaces_manager_.Root();
+    spaces_manager_.SetMenusVisible(section == LibrarySection::kSpaces);
     if (section == LibrarySection::kSpaces) {
       if (spaces_parent_ != section_panel_) {
         SuspendManagerTransitions();

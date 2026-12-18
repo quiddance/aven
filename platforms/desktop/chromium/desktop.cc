@@ -3865,7 +3865,8 @@ class Desktop::SwiftWorkspace {
             if (kind == AVEN_WORKSPACE_SPACE) {
               static_cast<std::vector<SpaceDisplay>*>(context)->push_back(
                   {id, base::UTF8ToUTF16(title), base::UTF8ToUTF16(symbol),
-                   !!(flags & AVEN_WORKSPACE_SELECTED)});
+                   !!(flags & AVEN_WORKSPACE_SELECTED),
+                   !!(flags & AVEN_WORKSPACE_COLLAPSED)});
             }
           });
     return spaces;

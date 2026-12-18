@@ -277,6 +277,7 @@ struct SpaceDisplay {
   std::u16string title;
   std::u16string symbol;
   bool selected;
+  bool pins_collapsed = false;
 };
 
 struct SidebarPreferences {

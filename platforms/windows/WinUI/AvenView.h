@@ -363,7 +363,63 @@ class AvenView {
              kRegularExplicitReloadArgument);
     Automation::AutomationProperties::SetAcceleratorKey(back_, L"Alt+Left");
     Automation::AutomationProperties::SetAcceleratorKey(forward_, L"Alt+Right");
+    spaces_.BindSwipeTheme(
+        [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_)](
+            const std::string& target) {
+          if (life.expired())
+            return;
+          const auto* theme =
+              target.empty() ? nullptr : library_.SwipeTheme(target);
+          if (background_.PreviewSwipeTheme(theme))
+            ApplyTheme();
+        });
+    spaces_.Root().AddHandler(
+        UIElement::PointerWheelChangedEvent(),
+        box_value(Input::PointerEventHandler(
+            [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_)](
+                auto&&, const Input::PointerRoutedEventArgs& args) {
+              if (life.expired())
+                return;
+              const auto point = args.GetCurrentPoint(spaces_.Root());
+              const auto properties = point.Properties();
+              if (args.KeyModifiers() !=
+                      Windows::System::VirtualKeyModifiers::None ||
+                  !CanSwipeSpace() || !InsideSpace(point.Position())) {
+                spaces_.CancelSpaceSwipe();
+                return;
+              }
+              const bool across = properties.IsHorizontalMouseWheel();
+              if (spaces_.Swiping()) {
+                if (!across) {
+                  args.Handled(true);
+                  return;
+                }
+              } else if (!swipe_axis_.Accept(across,
+                                             properties.MouseWheelDelta(),
+                                             SpaceSwipe::Clock::now())) {
+                return;
+              }
+              if (spaces_.SwipeSpace(
+                      properties.MouseWheelDelta(),
+                      [this](const std::string& id) {
+                        return library_.PreviewSpace(id, spaces_);
+                      },
+                      [this, life](std::string source, std::string target) {
+                        if (life.expired())
+                          return;
+                        if (CanSwipeSpace())
+                          space_picker_.ChooseAdjacent(source, target);
+                        else
+                          spaces_.CancelSpaceSwipe();
+                      }))
+                args.Handled(true);
+            })),
+        true);
     root_.PreviewKeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
+      if (spaces_.CancelSpaceSwipe() && args.Key() == VirtualKey::Escape) {
+        args.Handled(true);
+        return;
+      }
       if (browser_shortcut_routing_)
         return;
       const auto key = args.OriginalKey();
@@ -625,7 +681,8 @@ class AvenView {
       return true;
     }
     if (command == "dismissFeature") {
-      if (spaces_.DismissFolderHover() || library_.CancelSpacesDrag())
+      if (spaces_.CancelSpaceSwipe() || spaces_.DismissFolderHover() ||
+          library_.CancelSpacesDrag())
         return true;
       if (library_.SpacesFormPresented() || library_.SidebarEditorPresented())
         return library_.DismissSpacesModal();
@@ -1541,7 +1598,9 @@ class AvenView {
     const bool updated = library_.UpdateSpacesManager(columns, count, profiles,
         profile_count, protection, result, status);
     if (updated) {
-      space_picker_.SetSpaceProtection(library_.ProtectedSpaces(), library_.LockedSpaces());
+      const auto locked = library_.LockedSpaces();
+      spaces_.CheckSwipeProtection(locked);
+      space_picker_.SetSpaceProtection(library_.ProtectedSpaces(), locked);
       LayoutPage();
     }
     return updated;
@@ -2828,10 +2887,33 @@ class AvenView {
   }
 
   // Track the divider and reveal corridor even while Chromium owns mouse input.
+  bool InsideSpace(Windows::Foundation::Point point) const {
+    const auto viewport = spaces_.Root();
+    return point.X >= 0 && point.Y >= 0 && point.X < viewport.ActualWidth() &&
+           point.Y < viewport.ActualHeight();
+  }
+
+  bool CanSwipeSpace() const {
+    return pinned_sidebar_pointer_ && native_ &&
+           GetForegroundWindow() == native_ && IsWindowEnabled(native_) &&
+           !sidebar_motion_ && !resizing_ &&
+           (store_.sidebar_visible() || store_.sidebar_revealed()) &&
+           !library_.open() && !SidebarEditorOpen() && !GetCapture() &&
+           !spaces_.DragActive() && !spaces_.InlineTabRenameActive() &&
+           BrowsingSurfaceAvailable(true, false, spaces_.FolderHoverCanYield());
+  }
+
   void TrackSidebarPointer(double x, double y, bool pressed) {
     const bool began_press = pressed && !pointer_pressed_ &&
                              (!pinned_sidebar_pointer_ || pointer_armed_);
     pointer_pressed_ = pressed;
+    if (spaces_.Swiping()) {
+      if (!pressed && CanSwipeSpace() &&
+          InsideSpace(root_.TransformToVisual(spaces_.Root())
+                          .TransformPoint({float(x), float(y)})))
+        return;
+      spaces_.CancelSpaceSwipe();
+    }
     if (SidebarEditorOpen() || !callbacks_.clip_page ||
         (!pinned_sidebar_pointer_ &&
          (command_bar_.presented() || unload_prompt_presented_ ||
@@ -4038,6 +4120,7 @@ class AvenView {
   Windows::UI::ViewManagement::UISettings::AnimationsEnabledChanged_revoker
       sidebar_animations_changed_;
   Microsoft::UI::Xaml::Media::TranslateTransform sidebar_offset_;
+  SpaceSwipeAxis swipe_axis_;
   std::optional<SidebarSlide> sidebar_motion_;
   CompositionTarget::Rendering_revoker sidebar_rendering_;
   uint64_t sidebar_motion_generation_ = 0;

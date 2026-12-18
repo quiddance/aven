@@ -204,6 +204,13 @@ class FolderPreview {
     return phase_ == Phase::kRename || phase_ == Phase::kIcon;
   }
   bool active() const { return phase_ != Phase::kIdle; }
+  bool CanYieldToSwipe() const {
+    // Only a passive hover belongs to the sidebar. Editors, menu choices
+    // and captured rows keep ownership until they are finished.
+    return phase_ == Phase::kPreview && !menu_ && !press_ && !intent_ &&
+           !composing_ && !in_panel_ && input_ && input_.Text().empty();
+  }
+
   bool DismissHover() {
     if (phase_ != Phase::kPreview || closing_ || intent_ || composing_)
       return false;
