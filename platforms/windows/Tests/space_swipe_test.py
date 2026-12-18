@@ -17,6 +17,28 @@ int main() {
   using namespace std::chrono_literals;
   const auto now = SpaceSwipe::Clock::time_point{};
   const std::vector<std::string> order{"one", "two", "three"};
+  for (const auto& spaces : {order, std::vector<std::string>{"one"}}) {
+    SpaceSwipe drawer{"one", 320};
+    drawer.Advance(spaces, -80, now, true);
+    assert(drawer.OpensDownloads(spaces) && !drawer.ShouldCommit(now));
+    drawer.Advance(spaces, 80, now + 15ms, true);
+    assert(!drawer.OpensDownloads(spaces) && drawer.Progress() == 0);
+    drawer.Advance(spaces, -240, now + 40ms, true);
+    assert(drawer.OpensDownloads(spaces) && drawer.ShouldCommit(now + 40ms));
+    assert(drawer.Target(spaces).empty());
+    SpaceSwipe back{{}, 320};
+    back.Track(50, now);
+    back.Track(75, now + 30ms);
+    assert(back.ShouldCommit(now + 30ms));
+    back.Track(-115, now + 50ms);
+    assert(!back.ShouldCommit(now + 50ms));
+  }
+  SpaceSwipe middle{"two", 320};
+  middle.Advance(order, -240, now, true);
+  assert(!middle.OpensDownloads(order) && middle.Target(order) == "one");
+  SpaceSwipe end{"three", 320};
+  end.Advance(order, 240, now, true);
+  assert(!end.OpensDownloads(order) && end.Progress() == 0);
   for (int sign : {-1, 1}) {
     aven::winui::SpaceSwipeAxis axis;
     for (int i = 0; i < 24; ++i) {

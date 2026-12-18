@@ -251,6 +251,10 @@ class LibraryView {
     return media_close_accepted_ ||
            (open_ && (!media_open() || media_panel_.previewing()));
   }
+  bool CanSwipeBack() const {
+    return open_ && !composing_ && !spaces_manager_.FormPresented() &&
+           !media_panel_.previewing() && !motion_ && !section_motion_;
+  }
   bool DismissMediaPreview() { return media_panel_.DismissPreview(); }
   bool OwnsMediaPreviewPopup(const UIElement& child) const {
     return media_panel_.OwnsPreviewPopup(child);

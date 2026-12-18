@@ -389,6 +389,12 @@ class AvenView {
                 return;
               }
               const bool across = properties.IsHorizontalMouseWheel();
+              if (across && properties.MouseWheelDelta() > 0 &&
+                  SpaceSwipe::Clock::now() < library_momentum_) {
+                library_momentum_ = SpaceSwipe::Clock::now() + SpaceSwipe::idle;
+                args.Handled(true);
+                return;
+              }
               if (spaces_.Swiping()) {
                 if (!across) {
                   args.Handled(true);
@@ -401,22 +407,43 @@ class AvenView {
               }
               if (spaces_.SwipeSpace(
                       properties.MouseWheelDelta(),
+                      downloads_.CanSwipeToLibrary(),
                       [this](const std::string& id) {
+                        if (id.empty())
+                          return spaces_.DownloadsPreview(
+                              background_.command_surface());
                         return library_.PreviewSpace(id, spaces_);
                       },
                       [this, life](std::string source, std::string target) {
                         if (life.expired())
                           return;
-                        if (CanSwipeSpace())
-                          space_picker_.ChooseAdjacent(source, target);
-                        else
+                        if (!CanSwipeSpace()) {
                           spaces_.CancelSpaceSwipe();
+                          return;
+                        }
+                        if (!target.empty())
+                          space_picker_.ChooseAdjacent(source, target);
+                        else if (downloads_.CanSwipeToLibrary())
+                          downloads_.Toggle();
                       }))
                 args.Handled(true);
             })),
         true);
+    const auto drawer = library_.Root();
+    drawer.AddHandler(
+        UIElement::PointerWheelChangedEvent(),
+        box_value(Input::PointerEventHandler(
+            [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_)](
+                auto&&, const Input::PointerRoutedEventArgs& args) {
+              if (!life.expired())
+                TrackLibraryReturn(args);
+            })),
+        true);
+    drawer.PointerPressed([this](auto&&, auto&&) { CancelLibraryReturn(); });
+    drawer.PointerExited([this](auto&&, auto&&) { CancelLibraryReturn(); });
     root_.PreviewKeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
-      if (spaces_.CancelSpaceSwipe() && args.Key() == VirtualKey::Escape) {
+      if ((CancelLibraryReturn() || spaces_.CancelSpaceSwipe()) &&
+          args.Key() == VirtualKey::Escape) {
         args.Handled(true);
         return;
       }
@@ -681,8 +708,8 @@ class AvenView {
       return true;
     }
     if (command == "dismissFeature") {
-      if (spaces_.CancelSpaceSwipe() || spaces_.DismissFolderHover() ||
-          library_.CancelSpacesDrag())
+      if (CancelLibraryReturn() || spaces_.CancelSpaceSwipe() ||
+          spaces_.DismissFolderHover() || library_.CancelSpacesDrag())
         return true;
       if (library_.SpacesFormPresented() || library_.SidebarEditorPresented())
         return library_.DismissSpacesModal();
@@ -1796,6 +1823,7 @@ class AvenView {
   }
 
   void CloseLibrary(bool focus_empty) {
+    CancelLibraryReturn();
     const bool was_open = library_.open();
     const auto life = std::weak_ptr<int>(sidebar_motion_lifetime_);
     try {
@@ -1885,6 +1913,7 @@ class AvenView {
   }
 
   void Deactivate(bool left_owner = false) {
+    CancelLibraryReturn();
     if (application_quit_key_)
       return;
     split_resize_.Hide();
@@ -2886,7 +2915,78 @@ class AvenView {
     pointer_inside_ = true;
   }
 
-  // Track the divider and reveal corridor even while Chromium owns mouse input.
+  bool CancelLibraryReturn() {
+    if (!library_return_)
+      return false;
+    library_return_.reset();
+    library_timer_.Stop();
+    library_timer_ = nullptr;
+    return true;
+  }
+
+  bool CanReturnFromLibrary() const {
+    return pinned_sidebar_pointer_ && native_ && IsWindowEnabled(native_) &&
+           GetForegroundWindow() == native_ && !GetCapture() &&
+           !application_quit_key_ && !HasCompetingCommandSurface() &&
+           !command_bar_.presented() && !recent_tabs_.open() &&
+           library_.CanSwipeBack() && !ShortcutMenuOpen(root_);
+  }
+
+  void TrackLibraryReturn(const Input::PointerRoutedEventArgs& args) {
+    if (args.KeyModifiers() != Windows::System::VirtualKeyModifiers::None ||
+        !CanReturnFromLibrary()) {
+      CancelLibraryReturn();
+      return;
+    }
+    const auto point = args.GetCurrentPoint(library_.Root());
+    const bool across = point.Properties().IsHorizontalMouseWheel();
+    const int delta = point.Properties().MouseWheelDelta();
+    const auto now = SpaceSwipe::Clock::now();
+    if (!library_return_) {
+      if (!library_axis_.Accept(across, delta, now) || delta <= 0 ||
+          SidebarWidth() <= 0)
+        return;
+      // Let the manager's horizontal columns scroll. Its rail still
+      // returns to the browser like every other Library section.
+      for (auto node = args.OriginalSource().try_as<DependencyObject>();
+           node && node != library_.Root();
+           node = Media::VisualTreeHelper::GetParent(node)) {
+        const auto scroll = node.try_as<ScrollViewer>();
+        if (scroll && scroll.HorizontalScrollMode() != ScrollMode::Disabled &&
+            scroll.ScrollableWidth() > 0)
+          return;
+      }
+      library_timer_ = root_.DispatcherQueue().CreateTimer();
+      library_timer_.IsRepeating(false);
+      library_timer_.Interval(SpaceSwipe::idle);
+      library_timer_.Tick(
+          [this, life = std::weak_ptr<int>(sidebar_motion_lifetime_),
+           section = library_.section()](const auto& timer, auto&&) {
+            if (life.expired() || timer != library_timer_ || !library_return_)
+              return;
+            const bool accept = library_return_->ShouldCommit(library_sample_);
+            CancelLibraryReturn();
+            if (accept && library_.section() == section &&
+                CanReturnFromLibrary()) {
+              library_momentum_ = SpaceSwipe::Clock::now() + SpaceSwipe::idle;
+              library_.Dismiss();
+            }
+          });
+      library_return_.emplace(SpaceSwipe{{}, SidebarWidth()});
+    }
+    args.Handled(true);
+    if (!across || library_return_->AtLimit(delta))
+      return;
+    library_sample_ = now;
+    library_return_->Track(delta, now);
+    if (library_return_->distance <= 0) {
+      CancelLibraryReturn();
+      return;
+    }
+    library_timer_.Stop();
+    library_timer_.Start();
+  }
+
   bool InsideSpace(Windows::Foundation::Point point) const {
     const auto viewport = spaces_.Root();
     return point.X >= 0 && point.Y >= 0 && point.X < viewport.ActualWidth() &&
@@ -2903,6 +3003,7 @@ class AvenView {
            BrowsingSurfaceAvailable(true, false, spaces_.FolderHoverCanYield());
   }
 
+  // Track the divider and reveal corridor even while Chromium owns mouse input.
   void TrackSidebarPointer(double x, double y, bool pressed) {
     const bool began_press = pressed && !pointer_pressed_ &&
                              (!pinned_sidebar_pointer_ || pointer_armed_);
@@ -4120,7 +4221,10 @@ class AvenView {
   Windows::UI::ViewManagement::UISettings::AnimationsEnabledChanged_revoker
       sidebar_animations_changed_;
   Microsoft::UI::Xaml::Media::TranslateTransform sidebar_offset_;
-  SpaceSwipeAxis swipe_axis_;
+  SpaceSwipeAxis swipe_axis_, library_axis_;
+  SpaceSwipe::Clock::time_point library_sample_{}, library_momentum_{};
+  std::optional<SpaceSwipe> library_return_;
+  Microsoft::UI::Dispatching::DispatcherQueueTimer library_timer_{nullptr};
   std::optional<SidebarSlide> sidebar_motion_;
   CompositionTarget::Rendering_revoker sidebar_rendering_;
   uint64_t sidebar_motion_generation_ = 0;

@@ -1285,10 +1285,38 @@ class SidebarSpaces {
       CancelSpaceSwipe();
   }
 
+  // Opening the real Library would take focus before the user commits.
+  // Keep the cue centered in just the part of the drawer exposed so far.
+  UIElement DownloadsPreview(Windows::UI::Color surface) {
+    Border panel;
+    panel.Background(Brush(surface));
+    panel.CornerRadius(Radius(12));
+    StackPanel cue;
+    cue.VerticalAlignment(VerticalAlignment::Center);
+    cue.Spacing(8);
+    cue.RenderTransform(drawer_offset_);
+    auto icon = NamedGlyph(L"arrow.down.circle", 24);
+    icon.Foreground(style_.secondary());
+    icon.HorizontalAlignment(HorizontalAlignment::Center);
+    cue.Children().Append(icon);
+    drawer_label_ = TextBlock();
+    drawer_label_.Text(L"Downloads");
+    drawer_label_.FontSize(14);
+    drawer_label_.FontWeight(Windows::UI::Text::FontWeight{600});
+    drawer_label_.Foreground(style_.primary());
+    drawer_label_.HorizontalAlignment(HorizontalAlignment::Center);
+    cue.Children().Append(drawer_label_);
+    panel.Child(cue);
+    MakeDragVisualInert(panel);
+    return panel;
+  }
+
   bool SwipeSpace(int delta,
+                  bool downloads,
                   const std::function<UIElement(const std::string&)>& preview,
                   std::function<void(std::string, std::string)> commit) {
-    if (!delta || drag_ || !active_ || tabs_only_ || space_order_.size() < 2 ||
+    if (!delta || drag_ || !active_ || tabs_only_ ||
+        (space_order_.size() < 2 && !downloads) ||
         viewport_.ActualWidth() <= 0 || viewport_.ActualHeight() <= 0)
       return false;
     const auto now = SpaceSwipe::Clock::now();
@@ -1318,7 +1346,7 @@ class SidebarSpaces {
         swipe_.emplace(SpaceSwipe{source, viewport_.ActualWidth()});
       }
       const int before = swipe_->Direction();
-      swipe_->Advance(space_order_, delta, now);
+      swipe_->Advance(space_order_, delta, now, downloads);
       const int direction = swipe_->Direction();
       momentum_direction_ = direction;
       if (!direction)
@@ -1337,8 +1365,15 @@ class SidebarSpaces {
           ShowSpaceSnapshot(neighbor);
           BlockSpacePointerInput();
         }
-        space_offset_.X(-swipe_->distance);
+        const bool drawer = swipe_->OpensDownloads(space_order_);
+        space_offset_.X(drawer ? 0 : -swipe_->distance);
         outgoing_offset_.X(direction * swipe_->width - swipe_->distance);
+        if (drawer && drawer_label_) {
+          drawer_offset_.X(-outgoing_offset_.X() / 2);
+          const double room =
+              -swipe_->distance - std::max(88.0, drawer_label_.ActualWidth());
+          drawer_label_.Opacity(std::clamp(room / 24, 0.0, 1.0));
+        }
       }
       if (!swipe_timer_) {
         swipe_timer_ = viewport_.DispatcherQueue().CreateTimer();
@@ -1353,6 +1388,16 @@ class SidebarSpaces {
                 return;
               const auto direction = swipe_->Direction();
               const auto progress = swipe_->Progress();
+              const bool drawer = swipe_->OpensDownloads(space_order_);
+              // The Library owns its own opening animation and focus handoff.
+              if (drawer && commit_swipe_) {
+                auto source = swipe_->source;
+                StopSpaceMotion();
+                momentum_direction_ = direction;
+                momentum_until_ = SpaceSwipe::Clock::now() + SpaceSwipe::idle;
+                commit(std::move(source), {});
+                return;
+              }
               if (!swipe_->pending && commit_swipe_) {
                 swipe_->pending = true;
                 // Give the compositor the two panels we already have before
@@ -1379,7 +1424,7 @@ class SidebarSpaces {
               const double from = space_motion_ ? 1 : progress;
               StopSpaceAnimation();
               ResetSwipe();
-              AnimateSpace(direction, from, SpaceSlide::kReturn);
+              AnimateSpace(direction, from, SpaceSlide::kReturn, drawer);
             });
       }
       commit_swipe_ = swipe_->ShouldCommit(now);
@@ -3473,6 +3518,7 @@ class SidebarSpaces {
     outgoing_offset_.X(0);
     outgoing_space_.Visibility(Visibility::Collapsed);
     outgoing_space_.Child(nullptr);
+    drawer_label_ = nullptr;
     content_.Opacity(1);
   }
 
@@ -3484,7 +3530,10 @@ class SidebarSpaces {
 
   enum class SpaceSlide { kSelect, kAccept, kReturn };
 
-  void AnimateSpace(int direction, double progress, SpaceSlide mode) {
+  void AnimateSpace(int direction,
+                    double progress,
+                    SpaceSlide mode,
+                    bool drawer = false) {
     const bool returning = mode == SpaceSlide::kReturn;
     const bool accepting = mode == SpaceSlide::kAccept;
     const bool tracking = mode != SpaceSlide::kSelect;
@@ -3519,7 +3568,8 @@ class SidebarSpaces {
       slide.EasingFunction(ease);
       Storyboard::SetTarget(slide, space_offset_);
       Storyboard::SetTargetProperty(slide, L"X");
-      space_motion_.Children().Append(slide);
+      if (!drawer)
+        space_motion_.Children().Append(slide);
       DoubleAnimation outgoing;
       outgoing.From(box_value((tracking ? 1 - progress : -progress) * span)
                         .as<Windows::Foundation::IReference<double>>());
@@ -9557,6 +9607,8 @@ class SidebarSpaces {
   std::shared_ptr<SpaceHeadingVisual> space_heading_visual_;
   std::string pinned_heading_id_, displayed_heading_space_;
   Border outgoing_space_;
+  TranslateTransform drawer_offset_;
+  TextBlock drawer_label_{nullptr};
   TranslateTransform space_offset_, outgoing_offset_;
   Media::RectangleGeometry space_clip_;
   Microsoft::UI::Xaml::Media::Animation::Storyboard space_motion_{nullptr};

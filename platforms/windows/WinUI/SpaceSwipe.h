@@ -34,15 +34,28 @@ struct SpaceSwipe {
     return *(current + Direction());
   }
 
+  bool OpensDownloads(const std::vector<std::string>& order) const {
+    return distance < 0 && !order.empty() && source == order.front();
+  }
+
   void Advance(const std::vector<std::string>& order,
                int delta,
-               Clock::time_point now) {
+               Clock::time_point now,
+               bool downloads = false) {
+    Track(delta, now);
+    if (Target(order).empty() && !(downloads && OpensDownloads(order)))
+      distance = 0;
+  }
+
+  // A Library return shares the distance and flick rules, but has no
+  // neighbouring Space and never requests a change of selection.
+  void Track(int delta, Clock::time_point now) {
     if (pending || !delta)
       return;
     const int before = Direction();
     distance = std::clamp(distance + delta * (100.0 / 120), -width, width);
     // Opposite high-resolution samples can leave fractional rounding noise.
-    if (std::abs(distance) < 0.001 || Target(order).empty())
+    if (std::abs(distance) < 0.001)
       distance = 0;
     if (!before || before != Direction() || (delta > 0) != (before > 0)) {
       started = now;
