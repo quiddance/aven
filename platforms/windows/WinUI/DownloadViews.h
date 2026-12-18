@@ -19,6 +19,7 @@
 
 #include "../chromium/ui_bridge.h"
 #include "CommandScrim.h"
+#include "DownloadFlight.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
@@ -205,6 +206,7 @@ class DownloadViews {
   }
 
   ~DownloadViews() {
+    flight_.Stop();
     lifetime_.reset();
     hover_host_size_.revoke();
     hover_footer_size_.revoke();
@@ -227,6 +229,13 @@ class DownloadViews {
   }
 
   Button Control() const { return button_; }
+
+  void DownloadStarted(POINT origin) {
+    flight_.Stop();
+    if (page_visible_ && CanToggle())
+      flight_.Start(owner_, button_, indicator_, origin);
+  }
+
   void SetOpenable(std::span<const uint64_t> tokens) {
     for (size_t i = 0; i < controls_.size(); ++i) {
       const bool available = std::ranges::find(tokens, ids_[i]) != tokens.end();
@@ -350,6 +359,8 @@ class DownloadViews {
   }
 
   void SetPageBounds(RECT bounds, bool visible) {
+    if (!visible)
+      flight_.Stop();
     page_visible_ = visible;
     page_shield_.SetClientBounds(bounds);
     if (!visible)
@@ -934,6 +945,7 @@ class DownloadViews {
   std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
   std::shared_ptr<int> presentation_;
   Grid indicator_, header_;
+  DownloadFlight flight_;
   FontIcon indicator_icon_{nullptr};
   ProgressRing progress_ring_;
   Border panel_;

@@ -117,6 +117,14 @@ struct DownloadDisplay {
   bool can_resume;
   bool can_cancel;
 };
+// An optional, owner-local visual event. Only client coordinates cross the
+// boundary. Restoring or refreshing transfer rows never sends this event.
+using WindowDownloadStarted = void (*)(HWND owner,
+                                       uint64_t private_generation,
+                                       POINT origin);
+inline constexpr char kWindowDownloadStartedSymbol[] =
+    "AvenWindowDownloadStarted1";
+
 // Optional extension; the existing DownloadDisplay layout remains unchanged.
 using UpdateDownloadOpenability = void (*)(HWND,
                                            uint64_t,

@@ -39,6 +39,10 @@ class PinnedDownloads final
                            Scope scope = Scope::kRegular);
   ~PinnedDownloads() override;
 
+  void SetStartCallback(
+      base::RepeatingCallback<void(download::DownloadItem*)> callback) {
+    started_ = std::move(callback);
+  }
   bool SetProfile(Profile* profile);
   bool ready() const { return Manager() != nullptr; }
   void Publish(const UiApi& ui) { Publish(ui.downloads); }
@@ -76,6 +80,7 @@ class PinnedDownloads final
   std::optional<download::AllDownloadItemNotifier> notifier_;
   std::map<std::string, uint64_t> visible_tokens_;
   uint64_t next_token_ = 0;
+  base::RepeatingCallback<void(Item*)> started_;
   base::RepeatingClosure refresh_;
   base::OneShotTimer publish_timer_;
 };
@@ -278,8 +283,11 @@ inline void PinnedDownloads::OnManagerGoingDown(
 
 inline void PinnedDownloads::OnDownloadCreated(
     content::DownloadManager* manager,
-    Item*) {
+    Item* item) {
   SchedulePublish(manager);
+  if (manager && manager == Manager() && started_ && item &&
+      item->GetState() == Item::IN_PROGRESS && Includes(*item))
+    started_.Run(item);
 }
 
 inline void PinnedDownloads::OnDownloadUpdated(

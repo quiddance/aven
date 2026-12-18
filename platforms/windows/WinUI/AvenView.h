@@ -2041,6 +2041,8 @@ class AvenView {
     find_bar_.UpdateCount(total, active);
   }
 
+  void DownloadStarted(POINT origin) { downloads_.DownloadStarted(origin); }
+
   void UpdateDownloadOpenability(std::span<const uint64_t> tokens) {
     downloads_.SetOpenable(tokens);
   }

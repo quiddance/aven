@@ -1085,6 +1085,11 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     return true;
   }
 
+  void DownloadStarted(POINT origin) {
+    if (downloads_ && downloads_bound_ && !close_queued_)
+      downloads_->DownloadStarted(origin);
+  }
+
   void UpdateDownloadOpenability(std::span<const uint64_t> tokens) {
     if (downloads_ && downloads_bound_ && !close_queued_)
       downloads_->SetOpenable(tokens);

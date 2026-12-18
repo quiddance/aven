@@ -2950,6 +2950,12 @@ class AvenWindow {
   bool ShowFind(bool focus) { return view_->ShowFind(focus); }
   void HideFind() { view_->HideFind(); }
   void UpdateFind(int total, int active) { view_->UpdateFind(total, active); }
+  void DownloadStarted(POINT origin) {
+    if (view_ && primary_ready_ && !primary_close_queued_ &&
+        !regular_close_queued_)
+      view_->DownloadStarted(origin);
+  }
+
   void UpdateDownloadOpenability(std::span<const uint64_t> tokens) {
     if (view_ && primary_ready_ && !primary_close_queued_ &&
         !regular_close_queued_)
@@ -8989,6 +8995,32 @@ extern "C" __declspec(dllexport) bool AvenSyncPrivateWindowTabs1(
   } catch (const winrt::hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
     return false;
+  }
+}
+
+extern "C" __declspec(dllexport) void AvenWindowDownloadStarted1(
+    HWND owner,
+    uint64_t private_generation,
+    POINT origin) {
+  if (!owner ||
+      GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId())
+    return;
+  try {
+    if (private_generation) {
+      if (const auto target =
+              aven::FindPrivateWindow({owner, private_generation}))
+        target->DownloadStarted(origin);
+    } else if (aven::window && aven::window->hwnd() == owner) {
+      aven::window->DownloadStarted(origin);
+    } else {
+      for (const auto& [handle, target] : aven::regular_windows)
+        if (target->hwnd() == owner) {
+          target->DownloadStarted(origin);
+          break;
+        }
+    }
+  } catch (...) {
+    // A retiring UI must not affect the download.
   }
 }
 

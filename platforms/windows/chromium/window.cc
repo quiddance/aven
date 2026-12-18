@@ -25,6 +25,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string>
@@ -189,6 +190,7 @@
 #include "base/strings/stringprintf.h"
 #include "base/files/important_file_writer.h"
 #include "ui/gfx/geometry/transform.h"
+#include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
@@ -1751,6 +1753,7 @@ class WindowsWindow final : public Desktop,
     regular_child_footer2_ = primary.regular_child_footer2_;
     bind_pinned_create_new_ = primary.bind_pinned_create_new_;
     update_download_openability_ = primary.update_download_openability_;
+    download_started_ = primary.download_started_;
     bind_pinned_create_new2_ = primary.bind_pinned_create_new2_;
     bind_pinned_selected_close_ = primary.bind_pinned_selected_close_;
     pinned_library_api_ = primary.pinned_library_api_;
@@ -1793,6 +1796,8 @@ class WindowsWindow final : public Desktop,
     if (regular_child_footer2_) {
       pinned_downloads_.emplace(base::BindRepeating(
           &WindowsWindow::PublishPinnedDownloads, weak_factory_.GetWeakPtr()));
+      pinned_downloads_->SetStartCallback(base::BindRepeating(
+          &WindowsWindow::DownloadStarted, weak_factory_.GetWeakPtr(), false));
       pinned_downloads_->SetProfile(PinnedDownloadsProfile());
     }
     const auto callbacks = MakeCallbacks(regular_child_context_.get());
@@ -1927,6 +1932,8 @@ class WindowsWindow final : public Desktop,
     pinned_pretranslator_installed_ = root->pinned_pretranslator_installed_;
     pinned_downloads_.emplace(base::BindRepeating(
         &WindowsWindow::PublishPinnedDownloads, weak_factory_.GetWeakPtr()));
+    pinned_downloads_->SetStartCallback(base::BindRepeating(
+        &WindowsWindow::DownloadStarted, weak_factory_.GetWeakPtr(), false));
     pinned_downloads_->SetProfile(PinnedDownloadsProfile());
     const auto preferences = GetSidebarPreferences();
     const auto backdrop = GetActiveSpaceBackdrop();
@@ -2569,6 +2576,8 @@ class WindowsWindow final : public Desktop,
       // Keep the footer callback bound while the selected Space is locked.
       pinned_downloads_.emplace(base::BindRepeating(
           &WindowsWindow::PublishPinnedDownloads, weak_factory_.GetWeakPtr()));
+      pinned_downloads_->SetStartCallback(base::BindRepeating(
+          &WindowsWindow::DownloadStarted, weak_factory_.GetWeakPtr(), false));
       pinned_downloads_->SetProfile(PinnedDownloadsProfile());
     }
     const auto opened = [](void* self, HWND owner) {
@@ -2834,6 +2843,9 @@ class WindowsWindow final : public Desktop,
           reinterpret_cast<ConfigurePinnedSidebarPreferences>(
               base::GetFunctionPointerFromNativeLibrary(
                   library, kConfigurePinnedSidebarPreferencesSymbol));
+      download_started_ = reinterpret_cast<WindowDownloadStarted>(
+          base::GetFunctionPointerFromNativeLibrary(
+              library, kWindowDownloadStartedSymbol));
       update_download_openability_ =
           reinterpret_cast<UpdateDownloadOpenability>(
               base::GetFunctionPointerFromNativeLibrary(
@@ -3341,6 +3353,39 @@ class WindowsWindow final : public Desktop,
     if (changed)
       ClosePinnedChildDownloads();
     return changed;
+  }
+
+  WindowDownloadStarted download_started_ = nullptr;
+  POINT download_click_{};
+  base::TimeTicks download_click_time_;
+
+  void DownloadStarted(bool is_private, download::DownloadItem* item) {
+    const HWND owner = is_private ? private_key_.window : host_;
+    if (!download_started_ || !owner || GetForegroundWindow() != owner ||
+        !IsWindowVisible(owner) || IsIconic(owner) || !IsWindowEnabled(owner))
+      return;
+    // A profile can feed several footers. Resolve the live renderer instead
+    // of animating every window that happens to display the transfer.
+    auto* page = content::DownloadItemUtils::GetWebContents(item);
+    auto* view = page ? page->GetRenderWidgetHostView() : nullptr;
+    const HWND renderer =
+        view ? static_cast<content::RenderWidgetHostViewBase*>(view)
+                   ->AccessibilityGetAcceleratedWidget()
+             : nullptr;
+    RECT bounds{};
+    if (!renderer || !IsChild(owner, renderer) || !IsWindowVisible(renderer) ||
+        !GetWindowRect(renderer, &bounds) || IsRectEmpty(&bounds))
+      return;
+    POINT origin{std::midpoint(bounds.left, bounds.right),
+                 std::midpoint(bounds.top, bounds.bottom)};
+    if (item->HasUserGesture() && !download_click_time_.is_null() &&
+        base::TimeTicks::Now() - download_click_time_ < base::Seconds(1) &&
+        PtInRect(&bounds, download_click_))
+      origin = download_click_;
+    download_click_time_ = {};
+    if (ScreenToClient(owner, &origin))
+      download_started_(owner, is_private ? private_key_.generation : 0,
+                        origin);
   }
 
   UpdateDownloadOpenability update_download_openability_ = nullptr;
@@ -3933,6 +3978,12 @@ class WindowsWindow final : public Desktop,
   }
 
   bool PreTranslate(const MSG& message) {
+    if (message.message == WM_LBUTTONDOWN && message.hwnd &&
+        ((host_ && IsChild(host_, message.hwnd)) ||
+         (private_key_.window && IsChild(private_key_.window, message.hwnd)))) {
+      download_click_ = message.pt;
+      download_click_time_ = base::TimeTicks::Now();
+    }
     if (reader_ && reader_->showing && !pinned_page_action_target_ &&
         !command_open_ && !capture_ && message.message == WM_KEYDOWN &&
         message.wParam == VK_ESCAPE && IsWindowEnabled(host_) &&
@@ -21379,6 +21430,8 @@ class WindowsWindow final : public Desktop,
                             weak_factory_.GetWeakPtr(), private_key_),
         PinnedDownloads::Scope::kPrivate);
     auto* profile = private_session_->profile.get();
+    private_downloads_->SetStartCallback(base::BindRepeating(
+        &WindowsWindow::DownloadStarted, weak_factory_.GetWeakPtr(), true));
     private_downloads_->SetProfile(profile);
     if (!private_downloads_->ready() || !SyncPrivateDownloads() ||
         !MarkPinnedPrivateDownloads(*profile)) {
