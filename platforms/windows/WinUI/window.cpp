@@ -8427,7 +8427,7 @@ extern "C" __declspec(dllexport) void AvenEndPrompt1(void* token,
   aven::EndPrompt(token, approved);
 }
 
-extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi10() {
+extern "C" __declspec(dllexport) const aven::UiApi* AvenGetUiApi11() {
   return &aven::api;
 }
 

@@ -13,6 +13,7 @@
 
 #include "../chromium/spaces_manager_bridge.h"
 #include "IconPicker.h"
+#include "IntegrationSettings.h"
 #include "SidebarSpaces.h"
 
 namespace aven::winui {
@@ -114,6 +115,7 @@ class SpacesManager {
       lock_auto_started_ = true;
   }
   void DismissForms() {
+    vpn_.reset();
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto dialog = dialog_;
     const auto generation = form_generation_;
@@ -127,6 +129,13 @@ class SpacesManager {
       editor_->Close(false);
   }
 
+  void SetEditorDock(double sidebar, bool left) {
+    editor_sidebar_ = sidebar;
+    editor_left_ = left;
+  }
+  void BindSpaceIntegrations(integrations::Query query) {
+    integrations_ = std::move(query);
+  }
   void Layout(double width, double height) {
     if (!editor_)
       return;
@@ -138,7 +147,7 @@ class SpacesManager {
       width = size.Width;
       height = size.Height;
     }
-    editor_->Layout(width, height, width, true);
+    editor_->Layout(width, height, editor_sidebar_, editor_left_);
   }
 
   void Focus() {
@@ -167,7 +176,11 @@ class SpacesManager {
       IconForm(space, id, true);
   }
 
-  bool FormPresented() const { return dialog_ != nullptr; }
+  bool OwnsSpaceEditorPopup(const UIElement& child) const {
+    return editor_ && editor_->presented() && editor_->Floating() &&
+           editor_->popup_.IsOpen() && child == editor_->panel_;
+  }
+  bool FormPresented() const { return dialog_ || (vpn_ && vpn_->presented()); }
 
   // Sidebar split panes have presentation IDs. Resolve the real tab in the
   // current column when the menu opens and validate it again on activation.
@@ -335,6 +348,8 @@ class SpacesManager {
   }
 
   bool DismissModal() {
+    if (vpn_ && vpn_->Dismiss())
+      return true;
     if (CancelDrag())
       return true;
     if (dialog_) {
@@ -401,6 +416,15 @@ class SpacesManager {
     }
     return editor_->SnapshotApplicationQuit(key, context, visit);
   }
+  void ApplyTheme(Windows::UI::Color surface, ElementTheme theme) {
+    // The editor can bind after the first palette update. Its floating
+    // panel has a separate XAML root and needs its own opaque surface.
+    editor_surface_ = surface;
+    editor_theme_ = theme;
+    if (editor_)
+      editor_->ApplyTheme(surface, theme);
+  }
+
   void SetFirstIconLength(const SpaceEditor::FirstIconLength& length) {
     first_icon_length_ = length;
     if (editor_)
@@ -468,6 +492,7 @@ class SpacesManager {
                 editor_layout_();
             }
           });
+      editor_->ApplyTheme(editor_surface_, editor_theme_);
       editor_->SetFirstIconLength(first_icon_length_);
       editor_->EnableAutosave();
       editor_->SetPinnedOwner(owner, [this] {
@@ -483,6 +508,7 @@ class SpacesManager {
   }
 
   void Clear() {
+    vpn_.reset();
     menu_binding_ = std::make_shared<int>(0);
     const bool live_at_entry = static_cast<bool>(lifetime_);
     const auto life = std::weak_ptr<int>(lifetime_);
@@ -601,8 +627,10 @@ class SpacesManager {
       Name(column.root, hstring(L"Space " + column.name));
       Name(column.edit, hstring(L"Edit " + column.name));
       column.edit.IsEnabled(Allowed(column, SpacesManagerAction::kEditSpace));
-      column.left.IsEnabled(value.can_move_left);
-      column.right.IsEnabled(value.can_move_right);
+      column.can_move_left = value.can_move_left;
+      column.can_move_right = value.can_move_right;
+      column.left.IsEnabled(column.can_move_left);
+      column.right.IsEnabled(column.can_move_right);
       Name(column.left, hstring(L"Move " + column.name + L" Left"));
       Name(column.right, hstring(L"Move " + column.name + L" Right"));
       column.locked_view.Visibility(column.locked ? Visibility::Visible
@@ -720,6 +748,7 @@ class SpacesManager {
     std::wstring name, symbol, profile_name, tint;
     uint64_t ticket = 0, capabilities = 0;
     bool selected = false, protected_space = false, locked = false;
+    bool can_move_left = false, can_move_right = false;
     SpacesManagerProtectionMethod method = SpacesManagerProtectionMethod::kNone;
     SpacesManagerAuthentication authentication;
     std::wstring authentication_error;
@@ -1238,6 +1267,10 @@ class SpacesManager {
                   const std::function<void()>& invoke) {
     if (!MenuCurrent(menu, anchor))
       return;
+    InvokeMenuChoice(invoke);
+  }
+
+  void InvokeMenuChoice(const std::function<void()>& invoke) {
     const auto life = std::weak_ptr<int>(lifetime_);
     const bool previous = std::exchange(chosen_menu_scope_, true);
     invoke();
@@ -1253,6 +1286,14 @@ class SpacesManager {
     item.IsEnabled(enabled);
     item.Click([invoke = std::move(invoke)](auto&&, auto&&) { invoke(); });
     return item;
+  }
+
+  integrations::Object SpaceIntegration(const std::string& id,
+                                        const wchar_t* section) {
+    auto request = integrations::Action(L"settings");
+    integrations::Put(request, L"space", to_hstring(id));
+    integrations::Put(request, L"section", section);
+    return integrations_(request);
   }
 
   MenuFlyout SpaceMenu(const std::string& id,
@@ -1283,6 +1324,28 @@ class SpacesManager {
     const FrameworkElement source =
         anchor ? anchor.as<FrameworkElement>() : column.header;
     const auto weak_menu = make_weak(menu);
+    // Native profile assignment and Library entry require the regular
+    // window to own focus again. A menu popup can still own it at Click.
+    const auto pending = std::make_shared<std::function<void()>>();
+    menu.Closed([this, pending, eligible, weak_menu, origin = make_weak(source),
+                 id, ticket = column.ticket](auto&&, auto&&) {
+      auto invoke = std::exchange(*pending, nullptr);
+      if (!invoke || !eligible())
+        return;
+      root_.DispatcherQueue().TryEnqueue(
+          Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+          [this, eligible, weak_menu, origin, id, ticket,
+           invoke = std::move(invoke)] {
+            if (!eligible() || entries_.at(id)->ticket != ticket ||
+                GetForegroundWindow() != owner_ || dialog_ || busy_)
+              return;
+            const auto anchor = origin.get();
+            const auto menu = weak_menu.get();
+            if (anchor && anchor.IsLoaded() && anchor.XamlRoot() &&
+                (!menu || !menu.IsOpen()))
+              InvokeMenuChoice(invoke);
+          });
+    });
     const auto make_item = [this, weak_menu, source, eligible](
                                const wchar_t* title, bool enabled,
                                std::function<void()> invoke) {
@@ -1302,21 +1365,13 @@ class SpacesManager {
                            : std::function<void()>(
                                  [this, id, action] { Send(id, action); })));
     };
-    if (!column.protected_space)
-      append(L"Make Space Private…", SpacesManagerAction::kProtectSpace,
-             [this, id] { ProtectionForm(id, false); });
-    else {
-      if (column.locked)
-        append(L"Unlock Private Space…", SpacesManagerAction::kUnlockSpace,
-               [this, id] { OpenLockedSpace(id); });
-      else
-        append(L"Lock Private Space", SpacesManagerAction::kLockSpace);
-      append(L"Remove Protection…", SpacesManagerAction::kRemoveProtection,
-             [this, id] { ProtectionForm(id, false); });
-    }
-    menu.Items().Append(MenuFlyoutSeparator());
-    append(L"Edit Space…", SpacesManagerAction::kEditSpace,
-           [this, id, anchor] { EditSpace(id, anchor); });
+    const auto edit = [&](const wchar_t* title, SpaceEditor::Entry entry) {
+      append(title, SpacesManagerAction::kEditSpace,
+             [this, id, anchor, entry] { EditSpace(id, anchor, entry); });
+    };
+    edit(L"Change Space Icon…", SpaceEditor::Entry::kIcon);
+    edit(L"Rename Space…", SpaceEditor::Entry::kName);
+    edit(L"Edit Theme Color…", SpaceEditor::Entry::kTheme);
     MenuFlyoutSubItem profiles;
     profiles.Text(L"Set Profile");
     profiles.IsEnabled(!column.protected_space);
@@ -1324,13 +1379,14 @@ class SpacesManager {
       ToggleMenuFlyoutItem item;
       item.Text(profile.name);
       item.IsChecked(profile.id == column.profile_id);
-      item.Click([this, id, profile = profile.id, weak_menu, source, eligible](
-                     auto&&, auto&&) {
+      item.Click([this, id, profile = profile.id, weak_menu, source, eligible,
+                  pending](auto&&, auto&&) {
         const auto menu = weak_menu.get();
-        if (menu && eligible())
-          MenuChoice(menu, source, [this, id, profile] {
-            Send(id, SpacesManagerAction::kAssignProfile, {}, profile);
-          });
+        if (menu && eligible() && MenuCurrent(menu, source))
+          *pending = [this, id, profile] {
+            if (entries_.at(id)->profile_id != profile)
+              Send(id, SpacesManagerAction::kAssignProfile, {}, profile);
+          };
       });
       profiles.Items().Append(item);
     }
@@ -1339,10 +1395,85 @@ class SpacesManager {
         L"New Profile…", !column.protected_space,
         [this, id] { CreateForm(SpacesManagerAction::kCreateProfile, id); }));
     menu.Items().Append(profiles);
+    const bool available = !column.locked && !busy_ && integrations_;
+    menu.Items().Append(
+        make_item(L"Space VPN…", available, [this, id, pending, source] {
+          *pending = [this, id, source] {
+            if (!integrations_ || entries_.at(id)->locked || FormPresented())
+              return;
+            const auto data = SpaceIntegration(id, L"vpn");
+            vpn_ = std::make_shared<integrations::SpaceVPNSettings>(
+                integrations_, data, [](const hstring&) {});
+            vpn_->OpenSpace(source, to_hstring(id));
+          };
+        }));
     menu.Items().Append(MenuFlyoutSeparator());
     append(L"New Folder…", SpacesManagerAction::kCreateFolder,
            [this, id] { CreateForm(SpacesManagerAction::kCreateFolder, id); });
+    MenuFlyoutSubItem live;
+    live.Text(L"Live Folders");
+    live.IsEnabled(available);
+    menu.Opening([this, eligible, live, id, available, pending, make_item,
+                  source](auto&&, auto&&) {
+      if (!eligible())
+        return;
+      live.Items().Clear();
+      if (available) {
+        const auto data = SpaceIntegration(id, L"live");
+        for (const auto& row : integrations::Rows(data, L"connections")) {
+          const bool attached = integrations::Flag(row, L"attached");
+          const auto request = integrations::Scoped(data, L"addExisting", row);
+          auto item = make_item(integrations::Text(row, L"service").c_str(),
+                                !attached, [this, request, pending] {
+                                  *pending = [this, request] {
+                                    if (integrations_)
+                                      integrations_(request);
+                                  };
+                                });
+          if (attached)
+            item.Icon(SymbolIcon(Symbol::Accept));
+          live.Items().Append(item);
+        }
+        if (live.Items().Size())
+          live.Items().Append(MenuFlyoutSeparator());
+      }
+      live.Items().Append(make_item(
+          L"Live Folder Settings…", available, [this, id, pending, source] {
+            *pending = [this, id, source] {
+              const auto xaml = source.XamlRoot();
+              if (!xaml)
+                return;
+              if (!integrations_ || entries_.at(id)->locked || FormPresented())
+                return;
+              live_settings_ =
+                  std::make_unique<integrations::Panel>(integrations_);
+              live_settings_->ShowSpace(to_hstring(id));
+              ScrollViewer scroller;
+              scroller.Content(live_settings_->root());
+              scroller.MaxHeight(std::max(140.0, xaml.Size().Height - 200.0));
+              ShowForm(L"Live Folders", scroller, L"", [] { return true; });
+              if (dialog_) {
+                dialog_.CloseButtonText(L"Done");
+                dialog_.DefaultButton(ContentDialogButton::Close);
+              }
+            };
+          }));
+    });
+    menu.Items().Append(live);
     menu.Items().Append(MenuFlyoutSeparator());
+    MenuFlyoutSubItem share;
+    share.Text(L"Share Space");
+    const bool can_share =
+        !column.protected_space && !column.locked &&
+        Allowed(column, SpacesManagerAction::kCopySpaceLinks);
+    share.IsEnabled(can_share);
+    share.Items().Append(
+        make_item(L"Copy Web Links", can_share, [this, id, pending] {
+          *pending = [this, id] {
+            Send(id, SpacesManagerAction::kCopySpaceLinks);
+          };
+        }));
+    menu.Items().Append(share);
     MenuFlyoutSubItem export_menu;
     export_menu.Text(L"Export “" + column.name + L"” into Folder");
     export_menu.IsEnabled(Allowed(column, SpacesManagerAction::kExportSpace));
@@ -1358,12 +1489,23 @@ class SpacesManager {
     menu.Items().Append(export_menu);
     menu.Items().Append(MenuFlyoutSeparator());
     if (manage_spaces_) {
-      menu.Items().Append(
-          make_item(L"Manage Spaces…", true, [this] { manage_spaces_(); }));
+      menu.Items().Append(make_item(L"Manage Spaces…", true, [this, pending] {
+        *pending = manage_spaces_;
+      }));
       menu.Items().Append(MenuFlyoutSeparator());
     }
-    append(L"Reset Pinned Tabs in This Space…",
-           SpacesManagerAction::kResetSpacePins);
+    if (!column.protected_space)
+      append(L"Make Space Private…", SpacesManagerAction::kProtectSpace,
+             [this, id] { ProtectionForm(id, false); });
+    else {
+      if (column.locked)
+        append(L"Unlock Private Space…", SpacesManagerAction::kUnlockSpace,
+               [this, id] { OpenLockedSpace(id); });
+      else
+        append(L"Lock Private Space", SpacesManagerAction::kLockSpace);
+      append(L"Protection Settings…", SpacesManagerAction::kRemoveProtection,
+             [this, id] { ProtectionForm(id, false); });
+    }
     menu.Items().Append(MenuFlyoutSeparator());
     append(L"Delete Space", SpacesManagerAction::kDeleteSpace);
     return menu;
@@ -1469,7 +1611,9 @@ class SpacesManager {
     return menu;
   }
 
-  void EditSpace(const std::string& id, const Button& anchor = nullptr) {
+  void EditSpace(const std::string& id,
+                 const Button& anchor = nullptr,
+                 SpaceEditor::Entry entry = SpaceEditor::Entry::kName) {
     const auto found = entries_.find(id);
     if (!editor_ || found == entries_.end() ||
         !Allowed(*found->second, SpacesManagerAction::kEditSpace) ||
@@ -1484,7 +1628,7 @@ class SpacesManager {
     sidebar_editor_anchor_ = anchor ? make_weak(anchor) : weak_ref<Button>{};
     Layout(root_.ActualWidth(), root_.ActualHeight());
     editor_->UpdateSaved(style);
-    editor_->Open(anchor ? anchor : column.edit);
+    editor_->Open(anchor ? anchor : column.edit, entry);
   }
 
   void TextForm(const std::string& space,
@@ -1704,6 +1848,7 @@ class SpacesManager {
           if (!life.expired() && request == form_generation_ &&
               dialog.get() == dialog_) {
             dialog_ = nullptr;
+            live_settings_.reset();
             if (editor_layout_)
               editor_layout_();
           }
@@ -3531,6 +3676,15 @@ class SpacesManager {
   bool lock_storage_sealing_ = false;
   std::string form_space_;
   weak_ref<Button> sidebar_editor_anchor_;
+  Windows::UI::Color editor_surface_ =
+      Windows::UI::ViewManagement::UISettings().GetColorValue(
+          Windows::UI::ViewManagement::UIColorType::Background);
+  double editor_sidebar_ = 0;
+  bool editor_left_ = true;
+  integrations::Query integrations_;
+  std::shared_ptr<integrations::SpaceVPNSettings> vpn_;
+  std::unique_ptr<integrations::Panel> live_settings_;
+  ElementTheme editor_theme_ = ElementTheme::Default;
   SpaceEditor::FirstIconLength first_icon_length_;
   std::unique_ptr<SpaceEditor> editor_;
   std::map<std::string, std::unique_ptr<Column>> entries_;

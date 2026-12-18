@@ -3758,8 +3758,8 @@ class Desktop::SwiftWorkspace {
           workspace_, id.c_str(), &style,
           [](void* context, const char* name, const char* symbol,
              const char* tint, int32_t appearance, double opacity, double grain,
-             double effective_opacity, double, int32_t count, double hue,
-             double spread, double saturation, double second_hue,
+             double effective_opacity, double effective_grain, int32_t count,
+             double hue, double spread, double saturation, double second_hue,
              double third_hue) {
             auto& draft = static_cast<std::optional<SpaceEditorDraft>*>(context)
                               ->emplace();
@@ -3774,6 +3774,7 @@ class Desktop::SwiftWorkspace {
               value.dark = appearance == AVEN_SPACE_DARK;
             value.tint = tint;
             value.opacity = effective_opacity;
+            value.effective_grain = effective_grain;
             if (count == 2 || count == 3) {
               draft.gradient_spread = spread;
               value.gradient = SpaceBackdropStyle::Gradient{

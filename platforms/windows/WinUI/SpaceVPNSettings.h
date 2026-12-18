@@ -19,6 +19,16 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
       dialog_.Hide();
   }
 
+  bool presented() const { return dialog_ != nullptr; }
+  void OpenSpace(const FrameworkElement& host, const hstring& space) {
+    for (const auto& row : Rows(data_, L"spaces")) {
+      if (Text(row, L"id") == space) {
+        root_ = host;
+        Open(row, true);
+        return;
+      }
+    }
+  }
   bool Dismiss() {
     if (!dialog_)
       return false;
@@ -214,7 +224,10 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
   void FitToWindow() {
     if (!dialog_)
       return;
-    const auto size = dialog_.XamlRoot().Size();
+    const auto xaml = dialog_.XamlRoot();
+    if (!xaml)
+      return;
+    const auto size = xaml.Size();
     form_.rows.Width(std::clamp(size.Width - 96.0, 0.0, 392.0));
     if (auto fields = dialog_.Content().try_as<ScrollViewer>()) {
       // Reserve space for the native title, footer and window margins.
@@ -515,8 +528,8 @@ class SpaceVPNSettings : public std::enable_shared_from_this<SpaceVPNSettings> {
   Query query_;
   Object data_;
   Reload reload_;
-  StackPanel root_{nullptr};
-  TextBlock notice_{nullptr};
+  FrameworkElement root_{nullptr};
+  TextBlock notice_;
   XamlRoot::Changed_revoker resize_;
   ContentDialog dialog_{nullptr};
   TextBlock guidance_{nullptr};

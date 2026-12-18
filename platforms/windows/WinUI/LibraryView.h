@@ -291,6 +291,9 @@ class LibraryView {
   bool CanInvokeSpacesManager(uint64_t request) const {
     return spaces_manager_.CanInvoke(request);
   }
+  bool OwnsSpaceEditorPopup(const UIElement& child) const {
+    return spaces_manager_.OwnsSpaceEditorPopup(child);
+  }
   bool SpacesFormPresented() const { return spaces_manager_.FormPresented(); }
   void EditSidebarFolderIcon(const std::string& space, const std::string& id) {
     spaces_manager_.EditSidebarFolderIcon(space, id);
@@ -304,6 +307,12 @@ class LibraryView {
   bool DismissSpacesModal() { return spaces_manager_.DismissModal(); }
   bool CancelSpacesDrag() { return spaces_manager_.CancelDrag(); }
   bool HandleLockedSpaceEscape() { return spaces_manager_.HandleLockEscape(); }
+  void SetEditorDock(double width, bool left) {
+    spaces_manager_.SetEditorDock(width, left);
+  }
+  void BindSpaceIntegrations(integrations::Query query) {
+    spaces_manager_.BindSpaceIntegrations(std::move(query));
+  }
   MenuFlyout SpacesSettingsMenu(const std::string& space,
                                 const Button& anchor,
                                 std::function<bool()> current) {
@@ -370,8 +379,10 @@ class LibraryView {
   }
 
   bool MediaPanelBound() const { return media_panel_.bound(); }
-  void ApplyTheme(Windows::UI::Color surface) {
+  void ApplyTheme(Windows::UI::Color surface,
+                  ElementTheme theme = ElementTheme::Default) {
     media_panel_.ApplyTheme(surface);
+    spaces_manager_.ApplyTheme(surface, theme);
   }
   void RepositionPreview() { media_panel_.RepositionPreview(); }
   void UpdateMediaPanel(const MediaPanelRow* rows,

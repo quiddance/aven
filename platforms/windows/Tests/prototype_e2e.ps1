@@ -4084,6 +4084,20 @@ public sealed class AvenTestDesktop : IDisposable {
                         $pixel = $bitmap.GetPixel($x,$y)
                         $result[$point.Name] = @([int]$pixel.R,[int]$pixel.G,[int]$pixel.B)
                     }
+                    # At 192 DPI these points are inside the viewport rectangle
+                    # but outside the page curve. Compare the material at the
+                    # same height so a gradient can vary down the sidebar.
+                    $edge = [int]($pageBounds[0] - $bounds.Left)
+                    $top = [int]($pageBounds[1] - $bounds.Top)
+                    foreach ($y in @(($top + 2), ($top + $pageBounds[3] - 3))) {
+                        $corner = $bitmap.GetPixel(($edge + 2), $y)
+                        $backdrop = $bitmap.GetPixel(($edge - 4), $y)
+                        foreach ($channel in @('R', 'G', 'B')) {
+                            if ([Math]::Abs([int]$corner.$channel - [int]$backdrop.$channel) -gt 12) {
+                                throw "The page corner covers the Space background in $Name at row $y."
+                            }
+                        }
+                    }
                     $samples[$Name] = $result
                 } finally { $bitmap.Dispose() }
             }

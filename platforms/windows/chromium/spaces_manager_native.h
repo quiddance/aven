@@ -471,6 +471,12 @@ void PublishNativeSpaces() {
             SpacesManagerCapability(SpacesManagerAction::kRemoveProtection);
     }
     if (!locked) {
+      if (!(source.flags & 8) &&
+          std::ranges::any_of(source.rows, [](const auto& row) {
+            return !ShareableSpaceLink(row).empty();
+          }))
+        column_capabilities |=
+            SpacesManagerCapability(SpacesManagerAction::kCopySpaceLinks);
       if (HasResettablePins(source))
         column_capabilities |=
             SpacesManagerCapability(SpacesManagerAction::kResetSpacePins);
@@ -604,6 +610,7 @@ void PublishNativeSpaces() {
       style.name = text.name.c_str();
       style.symbol = text.symbol.c_str();
       style.opacity = source.style->opacity.value_or(-1);
+      style.grain = source.style->grain.value_or(-1);
       style.spread = source.style->gradient_spread;
     }
     columns.push_back(
@@ -1014,12 +1021,26 @@ void CloseNativeSpaces(bool restore_focus, bool keep_shell = false) {
     library_focus_handoff_.callback().Run();
 }
 
+static std::u16string ShareableSpaceLink(
+    const SpacesManagerSnapshot::Row& row) {
+  if (row.kind != AVEN_WORKSPACE_ESSENTIAL && row.kind != AVEN_WORKSPACE_PIN &&
+      row.kind != AVEN_WORKSPACE_TAB)
+    return {};
+  const GURL url(row.pinned_url.empty() ? row.url : row.pinned_url);
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || !url.has_host())
+    return {};
+  GURL::Replacements clean;
+  clean.ClearUsername();
+  clean.ClearPassword();
+  return base::UTF8ToUTF16(url.ReplaceComponents(clean).spec());
+}
+
 bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
                                 bool command) const {
   if (!NativeSpacesOwner() || !native_spaces_.snapshot ||
       native_spaces_.publishing ||
       static_cast<uint32_t>(request.action) >
-          static_cast<uint32_t>(SpacesManagerAction::kResetSpacePins) ||
+          static_cast<uint32_t>(SpacesManagerAction::kCopySpaceLinks) ||
       static_cast<uint32_t>(request.method) > 2 || request.credential < 1 ||
       request.credential > 2 || request.protection_mode < 1 ||
       request.protection_mode > 3 ||
@@ -1062,6 +1083,7 @@ bool SaveNativeSpacesStyle(uint64_t ticket, const SpaceStyleDisplay& edit) {
           : std::optional(edit.appearance == SpaceAppearance::kDark);
   draft.opacity =
       edit.opacity == -1 ? std::nullopt : std::optional(edit.opacity);
+  draft.grain = edit.grain == -1 ? std::nullopt : std::optional(edit.grain);
   draft.gradient_spread = edit.spread;
   draft.backdrop.gradient.reset();
   if (edit.gradient_count > 1)
@@ -1073,6 +1095,13 @@ bool SaveNativeSpacesStyle(uint64_t ticket, const SpaceStyleDisplay& edit) {
     return false;
   native_spaces_.editor = std::move(draft);
   native_spaces_.editor_commit = true;
+  // Edits to the active Space already published its style and the strip.
+  if (native_spaces_.editor_space != Sidebar().space_id) {
+    const auto owner = weak_factory_.GetWeakPtr();
+    SpaceChanged();
+    if (!owner)
+      return true;
+  }
   Update();
   return true;
 }
@@ -1231,6 +1260,29 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
   }
   if (!ticket_matches)
     return false;
+  if (request.action == SpacesManagerAction::kCopySpaceLinks) {
+    if (!row.empty() || (column->flags & (8 | 16)) ||
+        !IsWorkspaceSpaceAccessible(space) ||
+        !PrivateSpaceStatus(space).empty())
+      return false;
+    std::u16string links;
+    for (const auto& tab : column->rows) {
+      auto link = ShareableSpaceLink(tab);
+      if (link.empty())
+        continue;
+      if (links.empty())
+        links = column->name;
+      links += u"\n\n";
+      if (!tab.title.empty() && tab.title != tab.url &&
+          tab.title != tab.pinned_url)
+        links += tab.title + u"\n";
+      links += link;
+    }
+    if (links.empty())
+      return false;
+    ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste).WriteText(links);
+    return true;
+  }
   if (request.action == SpacesManagerAction::kResetSpacePins ||
       request.action == SpacesManagerAction::kDeleteSpace)
     return row.empty() &&
@@ -1687,6 +1739,15 @@ bool DispatchNativeSpacesMutation(const SpacesManagerRequest& request,
         native_spaces_.error =
             L"The website rule was saved, but this tab could not change "
             L"profile. Try again.";
+    }
+    if (request.action == SpacesManagerAction::kMoveSpaceLeft ||
+        request.action == SpacesManagerAction::kMoveSpaceRight) {
+      // The footer publishes separately from the manager's columns. Keep
+      // the current document mounted while applying the new order.
+      const auto owner = weak_factory_.GetWeakPtr();
+      SpaceChanged();
+      if (!owner)
+        return true;
     }
     if (operation == 12 || operation == 13 || operation == 17 ||
         operation == 19)

@@ -5687,19 +5687,30 @@ struct SidebarSpacesTest {
             "Retained footer menu accepted changed Space protection");
       Check(picker.OpenSpaceSettings("second", current_button),
             "Locked footer target could not open its existing menu");
-      bool unlock = false, disabled_edit = false, disabled_profile = false;
+      bool unlock = false, extra_action = false, disabled_profile = false;
+      int disabled_shortcuts = 0;
       for (const auto& item : picker.settings_menu_.Items()) {
         if (const auto action = item.try_as<MenuFlyoutItem>()) {
           if (action.Text() == L"Unlock Private Space…")
             unlock = action.IsEnabled();
-          if (action.Text() == L"Edit Space…")
-            disabled_edit = !action.IsEnabled();
+          if (action.Text() == L"Edit Space…" ||
+              action.Text() == L"New Space…" ||
+              action.Text() == L"Move Space Left" ||
+              action.Text() == L"Move Space Right" ||
+              action.Text() == L"Reset Pinned Tabs in This Space…")
+            extra_action = true;
+          if ((action.Text() == L"Rename Space…" ||
+               action.Text() == L"Change Space Icon…" ||
+               action.Text() == L"Edit Theme Color…") &&
+              !action.IsEnabled())
+            ++disabled_shortcuts;
         } else if (const auto submenu = item.try_as<MenuFlyoutSubItem>();
                    submenu && submenu.Text() == L"Set Profile") {
           disabled_profile = !submenu.IsEnabled();
         }
       }
-      Check(unlock && disabled_edit && disabled_profile,
+      Check(unlock && !extra_action && disabled_profile &&
+                disabled_shortcuts == 3,
             "Footer menu changed locked/protected manager capabilities");
       columns[1].protected_space = columns[1].locked = false;
       columns[1].capabilities =
@@ -5719,6 +5730,8 @@ struct SidebarSpacesTest {
                 });
           },
           "Footer menu did not close before editor layout check");
+      const Windows::UI::Color dark_surface{255, 35, 39, 46};
+      manager.ApplyTheme(dark_surface, ElementTheme::Dark);
       manager.Bind(
           hwnd, &target, action,
           [](void*, uint64_t, const SpaceStyleDisplay&) { return true; },
@@ -5733,6 +5746,20 @@ struct SidebarSpacesTest {
                         popup.Child().template try_as<ToolTip>());
                   });
           });
+      const auto editor_panel =
+          manager.editor_->Root().Children().GetAt(1).as<Border>();
+      const auto check_editor_surface = [&](Windows::UI::Color surface,
+                                            ElementTheme theme) {
+        const auto background =
+            editor_panel.Background().try_as<SolidColorBrush>();
+        const bool contrast =
+            Windows::UI::ViewManagement::AccessibilitySettings().HighContrast();
+        Check(background && background.Color() == surface &&
+                  editor_panel.RequestedTheme() ==
+                      (contrast ? ElementTheme::Default : theme),
+              "Space editor lost its opaque window surface or theme");
+      };
+      check_editor_surface(dark_surface, ElementTheme::Dark);
       columns[1].capabilities |=
           SpacesManagerCapability(SpacesManagerAction::kEditSpace);
       publish();
@@ -5741,6 +5768,9 @@ struct SidebarSpacesTest {
       Check(manager.editor_ && manager.editor_->presented() &&
                 editor_notifications->empty(),
             "Footer target editor did not open without changing page layout");
+      const Windows::UI::Color light_surface{255, 248, 249, 252};
+      manager.ApplyTheme(light_surface, ElementTheme::Light);
+      check_editor_surface(light_surface, ElementTheme::Light);
       Check(manager.DismissModal(), "Footer target editor did not dismiss");
       Check(*editor_notifications == std::vector<bool>({false}) &&
                 editor_popup_closed && !manager.editor_->presented(),
@@ -10510,11 +10540,17 @@ struct SidebarSpacesTest {
           menu_current = std::move(current);
           return MenuFlyout();
         };
+        const auto prepare = [&] {
+          return sidebar.PrepareSpaceSettingsMenu(
+              sidebar.space_settings_scope_->heading);
+        };
         sidebar.BindSpaceSettings(bind_menu);
+        Check(menu_builds == 0 && !sidebar.pinned_heading_.ContextFlyout(),
+              "The heading cached a menu before the manager could bind");
+        const auto current_menu = prepare();
         Check(menu_space == "space-a" && sidebar.space_settings_.IsEnabled() &&
-                  sidebar.pinned_heading_.ContextFlyout(),
-              "Space settings did not bind the heading's current Space");
-        const auto current_menu = sidebar.pinned_heading_.ContextFlyout();
+                  current_menu,
+              "Space settings did not resolve the heading's current Space");
         const auto current_source = menu_current;
         Check(menu_builds == 1 && current_source(),
               "The first Space menu source is not current");
@@ -10525,21 +10561,29 @@ struct SidebarSpacesTest {
         };
         publish(collapsed, 28);
         Check(menu_builds == 1 && current_source() &&
-                  sidebar.pinned_heading_.ContextFlyout() == current_menu,
+                  sidebar.space_settings_scope_->popup == current_menu,
               "A harmless same-Space publication rebuilt the settings menu");
+        const auto refreshed = prepare();
+        Check(refreshed && refreshed != current_menu && menu_builds == 2 &&
+                  !current_source() && menu_current(),
+              "A second request reused the first menu or its authority");
+        const auto refreshed_source = menu_current;
         sidebar.BindSpaceSettings(bind_menu);
-        Check(menu_builds == 2 && !current_source() && menu_current() &&
-                  sidebar.pinned_heading_.ContextFlyout() != current_menu,
+        Check(!refreshed_source() && prepare() && menu_builds == 3 &&
+                  menu_current() &&
+                  sidebar.space_settings_scope_->popup != refreshed,
               "Replacing the factory retained an old Space menu admission");
         const auto rebound_source = menu_current;
         HWND menu_owner = nullptr;
         check_hresult(
             owner.value.as<::IWindowNative>()->get_WindowHandle(&menu_owner));
         publish(collapsed, 28, menu_owner);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!rebound_source() && menu_current(),
               "Changing owner retained the previous menu admission");
         const auto owner_source = menu_current;
         publish(collapsed, 28);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!owner_source() && !rebound_source() && menu_current(),
               "Restoring an owner revived its previous menu admission");
         const auto restored_source = menu_current;
@@ -10557,11 +10601,13 @@ struct SidebarSpacesTest {
              false},
         };
         publish(other_space, 29);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!restored_source() && menu_current(),
               "Switching Space retained the previous menu admission");
         const auto other_source = menu_current;
         check_pinned_heading(L"Work", L"\uE70D");
         publish(collapsed, 30);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!other_source() && !rebound_source() && menu_current(),
               "Returning to a Space revived an already retired menu");
         check_pinned_heading(L"Home", L"\uE76C");
@@ -10569,10 +10615,12 @@ struct SidebarSpacesTest {
         check_pinned_heading(L"Home", L"\uE76C");
         const auto pinned_source = menu_current;
         sidebar.Update(collapsed);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!pinned_source() && menu_current(),
               "Changing browser mode retained its previous menu admission");
         const auto legacy_source = menu_current;
         publish(collapsed, 30);
+        Check(!!prepare(), "A new Space scope did not resolve its menu");
         Check(!legacy_source() && !pinned_source() && menu_current(),
               "Restoring browser mode revived its previous menu admission");
         std::function<bool()> retired_during_factory;
@@ -10581,11 +10629,12 @@ struct SidebarSpacesTest {
                                       std::function<bool()> current) {
           retired_during_factory = std::move(current);
           sidebar.BindSpaceSettings(bind_menu);
-          reentrant_menu = sidebar.pinned_heading_.ContextFlyout();
+          reentrant_menu = prepare();
           return MenuFlyout();
         });
-        Check(!retired_during_factory() && menu_current() &&
-                  sidebar.pinned_heading_.ContextFlyout() == reentrant_menu,
+        Check(!prepare() && retired_during_factory &&
+                  !retired_during_factory() && menu_current() &&
+                  sidebar.space_settings_scope_->popup == reentrant_menu,
               "An old factory completion replaced the reentrant binding menu");
         const auto generation = sidebar.space_motion_generation_;
         sidebar.CancelMotion();

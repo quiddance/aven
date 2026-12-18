@@ -180,7 +180,7 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
     }
     function SE-Isolation {
         Feature-Require ((SE-Selections (Saved-Workspace)) -ceq $se.selection_signature) 'Editing changed another selection, profile, tab identity, URL or sidebar state.'
-        Feature-Require ((SE-Space $workSpace.id).theme.grain -eq 0.31) 'The editor changed saved grain without a grain control.'
+        Feature-Require ((SE-Space $workSpace.id).theme.grain -eq 0.31) 'Editing another control changed saved grain.'
     }
     function SE-TripIsolation([string]$ChildSpace) {
         Feature-Require ($ChildSpace -cin @($workSpace.id,$spareSpace.id)) 'Unexpected keyboard trip destination.'
@@ -274,6 +274,13 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         Feature-Require ((Feature-DomWitness $current).trusted_input -ceq $pages[$Role].value) 'The exact retained document lost its trusted-input witness.'
         $current
     }
+    function SE-CheckEditorPage($Page) {
+        SE-Ready
+        # Check before dismissing the editor. Closing it can restore a hidden viewport.
+        Feature-Require ([AvenPinnedInput]::Owner($Page.viewport) -eq $featurePid -and
+            [AvenPinnedInput]::GetParent($Page.viewport) -eq $featureOwner -and
+            [AvenPinnedInput]::IsWindowVisible($Page.viewport)) 'Space autosave hid the retained page.'
+    }
     function SE-Popup($Field) {
         $id=$Field.GetRuntimeId()-join ','
         $matches=@(foreach($candidate in [AvenPinnedInput]::NormalOwnedWindows($featurePid)) {
@@ -294,8 +301,8 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         # Explicit physical focus setup; this also toggles this heading's pin disclosure.
         Feature-Click $heading
         SE-Key ContextMenu $anchor
-        $entry=Wait-For 'enabled owned Edit Space entry, requiring UI69 for a full child' {
-            $item=Feature-One ('Edit Space'+[char]0x2026) $featureMenuItem
+        $entry=Wait-For 'enabled owned Rename Space entry, requiring UI69 for a full child' {
+            $item=Feature-One ('Rename Space'+[char]0x2026) $featureMenuItem
             if($item -and $item.Current.IsEnabled){$item}
         }
         Feature-Click $entry
@@ -392,6 +399,25 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         $edit=SE-Open $personalSpace.id
         SE-Key Escape $edit.id
         SE-Closed $edit.anchor -AutomaticFocus
+        foreach($route in @(
+            @{item='Rename Space';field='Name'},
+            @{item='Change Space Icon';field='Emoji'},
+            @{item='Edit Theme Color';field='Custom Solid Color'}
+        )) {
+            SE-Key ContextMenu $edit.anchor
+            $item=Wait-For ('direct Space command '+$route.item) {
+                $entry=Feature-One ($route.item+[char]0x2026) $featureMenuItem
+                if($entry -and $entry.Current.IsEnabled){$entry}
+            }
+            Feature-Click $item
+            $target=Wait-For ('automatic editor focus on '+$route.field) {
+                $field=SE-Control $route.field $featureEdit
+                $focus=Feature-Focus
+                if($field -and $focus -and $focus.id -ceq ($field.GetRuntimeId()-join ',')){$field}
+            }
+            SE-Key Escape ($target.GetRuntimeId()-join ',')
+            SE-Closed $edit.anchor -AutomaticFocus
+        }
         $null=SE-Here 'primary'
         SE-Done 'primary_editor'
 
@@ -482,18 +508,17 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
         Wait-For 'child solid Blue saved' {
             $space=SE-Space $workSpace.id;$space.themeColor -ceq '#6276B8' -and !(SE-Property $space.theme 'gradient')
         }|Out-Null
+        SE-CheckEditorPage $pages.child
         SE-Press 'Coast' $featureButton
         Wait-For 'child two-color Coast saved' {
             $gradient=(SE-Space $workSpace.id).theme.gradient;$gradient -and $gradient.hue -eq 0.54 -and !$gradient.hasThirdColor
         }|Out-Null
+        SE-CheckEditorPage $pages.child
         SE-Press 'Aurora' $featureButton
         Wait-For 'child three-color Aurora saved' {
             $gradient=(SE-Space $workSpace.id).theme.gradient;$gradient -and $gradient.hue -eq 0.45 -and $gradient.hasThirdColor
         }|Out-Null
-        $custom=SE-TabTo 'Custom opacity' ([Windows.Automation.ControlType]::CheckBox)
-        $toggle=$custom.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
-        Feature-Require ($toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::Off) 'The exact opacity override was not initially inherited.'
-        SE-Key Space ($custom.GetRuntimeId()-join ',')
+        SE-CheckEditorPage $pages.child
         $slider=SE-TabTo 'Background opacity' ([Windows.Automation.ControlType]::Slider)
         $range=$slider.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern);$beforeOpacity=$range.Current.Value
         SE-Key Down ($slider.GetRuntimeId()-join ',')
@@ -502,6 +527,7 @@ function Invoke-PinnedSpaceEditorWitness($Original) {
             $saved=SE-Space $workSpace.id
             $current -ne $beforeOpacity -and [Math]::Abs($saved.theme.opacity-$current/100) -lt 0.000001
         }|Out-Null
+        SE-CheckEditorPage $pages.child
         SE-Isolation
         $se.saved_theme=(SE-Space $workSpace.id).theme
         SE-Capture ('child-theme-'+$Dock) $featureOwner

@@ -39,7 +39,7 @@ EXPORTS
     AvenGetReopenArchiveApi1 @37
     AvenGetSettingsApi @38
     AvenGetSpaceEditorAutosave1 @39
-    AvenGetUiApi10 @40
+    AvenGetUiApi11 @40
     AvenOpenPinnedPrimaryWithPlacement1 @41
     AvenOpenPinnedRegularChild1 @42
     AvenPreTranslatePinnedBrowserMessage1 @43

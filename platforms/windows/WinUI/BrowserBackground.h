@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 
 #include "../chromium/ui_bridge.h"
 #include "SidebarStyle.h"
@@ -39,6 +40,14 @@ class BrowserBackground {
     Automation::AutomationProperties::SetAccessibilityView(
         base_, Automation::Peers::AccessibilityView::Raw);
     root.Background(nullptr);
+    // Keep texture behind controls and the page. Resize in small buckets so
+    // dragging the window edge doesn't allocate a new bitmap every frame.
+    grain_.Stretch(Stretch::Fill);
+    grain_.IsHitTestVisible(false);
+    grain_.Visibility(Visibility::Collapsed);
+    base_.Child(grain_);
+    grain_resize_ = base_.SizeChanged(
+        auto_revoke, [this](auto&&, auto&&) { UpdateGrain(); });
     root.Children().Append(base_);
     bottom_.IsHitTestVisible(false);
     bottom_.Visibility(Visibility::Collapsed);
@@ -78,6 +87,7 @@ class BrowserBackground {
     const auto tint = ParseSpaceTint(style.tint);
     const auto gradient_count = std::clamp(style.gradient_count, 0, 3);
     if (style_appearance_ == style.appearance &&
+        space_grain_ == style.effective_grain &&
         space_opacity_ == style.effective_opacity && tint_ == tint &&
         gradient_count_ == gradient_count && hues_[0] == style.hue &&
         hues_[1] == style.second_hue && hues_[2] == style.third_hue &&
@@ -85,6 +95,7 @@ class BrowserBackground {
       return false;
     style_appearance_ = style.appearance;
     space_opacity_ = style.effective_opacity;
+    space_grain_ = std::clamp(style.effective_grain, 0.0, 1.0);
     tint_ = tint;
     gradient_count_ = gradient_count;
     hues_[0] = style.hue;
@@ -124,6 +135,12 @@ class BrowserBackground {
                                    settings.AdvancedEffectsEnabled()
                                ? space_opacity_
                                : 1.0;
+    grain_.Visibility(!high_contrast && settings.AdvancedEffectsEnabled() &&
+                              space_grain_ > 0
+                          ? Visibility::Visible
+                          : Visibility::Collapsed);
+    grain_.Opacity(space_grain_ * 0.18);
+    UpdateGrain();
     const auto alphas = appearance::SpaceBackdropAlphas(opacity);
     LinearGradientBrush bottom_fade{nullptr};
     if (!high_contrast && gradient_count_ > 1) {
@@ -205,6 +222,40 @@ class BrowserBackground {
             component(background.B, foreground.B)};
   }
 
+  void UpdateGrain() {
+    if (grain_.Visibility() != Visibility::Visible ||
+        base_.ActualWidth() <= 0 || base_.ActualHeight() <= 0)
+      return;
+    const auto extent = [](double size) {
+      return static_cast<int>(std::min(32.0, std::ceil(size / 128))) * 128;
+    };
+    const int w = extent(base_.ActualWidth()), h = extent(base_.ActualHeight());
+    if (w == grain_width_ && h == grain_height_)
+      return;
+    Imaging::WriteableBitmap pixels(w, h);
+    auto* dst = pixels.PixelBuffer().data();
+    for (int y = 0; y < h; ++y) {
+      uint32_t seed = static_cast<uint32_t>(y + 1) * 2654435761u;
+      for (int x = 0; x < w; ++x) {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        const auto value = static_cast<uint8_t>(seed >> 24);
+        *dst++ = value;
+        *dst++ = value;
+        *dst++ = value;
+        *dst++ = 255;
+      }
+    }
+    grain_.Source(pixels);
+    grain_width_ = w;
+    grain_height_ = h;
+  }
+
+  Controls::Image grain_;
+  FrameworkElement::SizeChanged_revoker grain_resize_;
+  int grain_width_ = 0, grain_height_ = 0;
+  double space_grain_ = 0;
   Grid detached_{nullptr};
   Border base_, bottom_;
   SidebarStyle style_;

@@ -327,32 +327,11 @@ class SidebarSpaces {
       const auto scope = space_settings_scope_;
       if (!CurrentSpaceSettingsScope(scope))
         return;
-      const auto factory = space_settings_menu_;
       const auto edit = edit_space_;
       const auto anchor = space_settings_;
-      if (factory) {
-        const auto previous = std::exchange(scope->popup, nullptr);
-        scope->popup_lifetime.reset();
-        if (previous)
-          previous.Hide();
-        if (lifetime.expired() || !CurrentSpaceSettingsScope(scope))
-          return;
-        const auto operation = std::make_shared<int>(0);
-        scope->popup_lifetime = operation;
-        const auto current = [this, lifetime, source = std::weak_ptr(scope),
-                              operation = std::weak_ptr(operation)] {
-          if (lifetime.expired())
-            return false;
-          const auto scope = source.lock();
-          const auto token = operation.lock();
-          return token && CurrentSpaceSettingsScope(scope) &&
-                 token == scope->popup_lifetime;
-        };
-        const auto menu = factory(anchor, scope->id, current);
-        if (current() && menu) {
-          scope->popup = menu;
+      if (space_settings_menu_) {
+        if (const auto menu = PrepareSpaceSettingsMenu(anchor))
           menu.ShowAt(anchor);
-        }
       } else if (edit) {
         const auto can_edit = can_edit_pinned_space_;
         const bool allowed =
@@ -2877,6 +2856,37 @@ class SidebarSpaces {
     }
   }
 
+  // The Space model can bind or change after the heading mounts. Build
+  // both heading and ellipsis menus from the same current publication.
+  MenuFlyout PrepareSpaceSettingsMenu(const Button& anchor) {
+    const auto scope = space_settings_scope_;
+    const auto factory = space_settings_menu_;
+    if (!factory || !CurrentSpaceSettingsScope(scope) ||
+        (anchor != scope->heading && anchor != space_settings_))
+      return nullptr;
+    const auto operation = std::make_shared<int>(0);
+    scope->popup_lifetime = operation;
+    const auto current = [this, lifetime = std::weak_ptr(lifetime_),
+                          source = std::weak_ptr(scope),
+                          operation = std::weak_ptr(operation)] {
+      if (lifetime.expired())
+        return false;
+      const auto scope = source.lock();
+      const auto token = operation.lock();
+      return token && CurrentSpaceSettingsScope(scope) &&
+             token == scope->popup_lifetime;
+    };
+    if (const auto previous = std::exchange(scope->popup, nullptr))
+      previous.Hide();
+    if (!current())
+      return nullptr;
+    const auto menu = factory(anchor, scope->id, current);
+    if (!current())
+      return nullptr;
+    scope->popup = menu;
+    return menu;
+  }
+
   void UpdateSpaceSettingsMenu() {
     const auto lifetime = std::weak_ptr<int>(lifetime_);
     const auto binding = std::weak_ptr<int>(space_settings_binding_);
@@ -2919,10 +2929,10 @@ class SidebarSpaces {
       return !lifetime.expired() && CurrentSpaceSettingsScope(source.lock());
     };
     MenuFlyout menu{nullptr};
-    if (factory) {
-      menu = factory(heading, id, current);
-    } else if (edit_space_ && ((pinned_mode && can_edit) ||
-                               (!pinned_mode && legacy_edit_space_))) {
+    if (factory)
+      return;
+    if (edit_space_ &&
+        ((pinned_mode && can_edit) || (!pinned_mode && legacy_edit_space_))) {
       menu = MenuFlyout();
       MenuFlyoutItem edit;
       edit.Text(L"Edit Space…");
@@ -3129,6 +3139,22 @@ class SidebarSpaces {
 
   void BindSpaceHeading(const Button& button) {
     const auto lifetime = std::weak_ptr<int>(lifetime_);
+    button.ContextRequested(
+        [this, lifetime](const auto& sender,
+                         const Input::ContextRequestedEventArgs& args) {
+          if (lifetime.expired() || !space_settings_menu_)
+            return;
+          const auto anchor = sender.template as<Button>();
+          Windows::Foundation::Point point;
+          const bool pointer = args.TryGetPosition(anchor, point);
+          if (const auto menu = PrepareSpaceSettingsMenu(anchor)) {
+            args.Handled(true);
+            if (pointer)
+              menu.ShowAt(anchor, point);
+            else
+              menu.ShowAt(anchor);
+          }
+        });
     const auto refresh = [this, lifetime, weak = make_weak(button)] {
       if (lifetime.expired())
         return;

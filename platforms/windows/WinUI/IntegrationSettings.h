@@ -39,6 +39,10 @@ class Panel {
   StackPanel root() const { return root_; }
   bool Dismiss() { return vpn_ && vpn_->Dismiss(); }
 
+  void ShowSpace(const hstring& id) {
+    space_ = id;
+    Show(SettingsSection::kLiveFolders);
+  }
   void Show(SettingsSection section) {
     const auto next = section == SettingsSection::kPrivacy       ? L"vpn"
                       : section == SettingsSection::kLiveFolders ? L"live"

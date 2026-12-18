@@ -48,6 +48,7 @@ namespace aven::winui {
 class AvenView {
  public:
   void BindIntegrations(integrations::Query query) {
+    library_.BindSpaceIntegrations(query);
     spaces_.BindIntegrations(std::move(query));
   }
 
@@ -710,7 +711,7 @@ class AvenView {
     command_bar_.ApplyTheme(background_.command_surface());
     find_bar_.ApplyTheme(background_.command_surface());
     downloads_.ApplyTheme(background_.command_surface(), background_.surface());
-    library_.ApplyTheme(background_.command_surface());
+    library_.ApplyTheme(background_.command_surface(), root_.ActualTheme());
     space_editor_.ApplyTheme(background_.command_surface(),
                              root_.RequestedTheme());
     quick_view_.ApplyTheme(background_.command_surface(),
@@ -864,7 +865,9 @@ class AvenView {
                                     /*allow_current_command=*/true,
                                     /*allow_current_media_preview=*/true,
                                     /*allow_current_page_actions=*/true,
-                                    /*allow_current_tab_menu=*/true);
+                                    /*allow_current_tab_menu=*/true,
+                                    /*allow_reader=*/false,
+                                    /*allow_space_editor=*/true);
   }
   void ClosePageActions() { page_actions_.Close(); }
 
@@ -3706,7 +3709,8 @@ class AvenView {
                                 bool allow_current_media_preview = false,
                                 bool allow_current_page_actions = false,
                                 bool allow_current_tab_menu = false,
-                                bool allow_reader = false) const {
+                                bool allow_reader = false,
+                                bool allow_space_editor = false) const {
     const auto root = root_.XamlRoot();
     const bool command_popup =
         allow_current_command && command_bar_.covers_page();
@@ -3724,6 +3728,9 @@ class AvenView {
       const auto child = popup.Child();
       if (toast_.OwnsPopup(child) || split_board_.OwnsPopup(child) ||
           split_resize_.OwnsPopup(child) ||
+          // A Space autosave republishes the page layout. The floating
+          // editor admits painting only, never page focus or commands.
+          (allow_space_editor && library_.OwnsSpaceEditorPopup(child)) ||
           (allow_reader && page_actions_.OwnsReader(child)) ||
           (allow_current_page_actions && page_actions_.OwnsPopup(child)) ||
           (allow_current_tab_menu && spaces_.TabMenuOwnsPopup(child)) ||
@@ -3817,6 +3824,11 @@ class AvenView {
     spaces_.Root().Margin({0, top - title_height_, 0, 0});
     title_bar_.SetBlocked(!CanShowRecentTabs() || recent_tabs_.open() ||
                           library_.blocks_page());
+    library_.SetEditorDock(!library_.open() && (store_.sidebar_visible() ||
+                                                store_.sidebar_revealed())
+                               ? SidebarWidth()
+                               : 0,
+                           LeftSidebar());
     library_.Layout(width_, top);
     const auto [left_inset, right_inset] =
         library_.PageInsets(left ? inset : 0, left ? 0 : inset);

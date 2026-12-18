@@ -61,13 +61,14 @@ enum class SpacesManagerAction : uint32_t {
   kInstallStorageSupport,
   kReadAuthentication,
   kResetSpacePins = 48,
+  kCopySpaceLinks,
 };
 
 constexpr uint64_t SpacesManagerCapability(SpacesManagerAction action) {
-  static_assert(static_cast<uint32_t>(SpacesManagerAction::kResetSpacePins) <
+  static_assert(static_cast<uint32_t>(SpacesManagerAction::kCopySpaceLinks) <
                 56);
   const auto value = static_cast<uint32_t>(action);
-  return value <= static_cast<uint32_t>(SpacesManagerAction::kResetSpacePins)
+  return value <= static_cast<uint32_t>(SpacesManagerAction::kCopySpaceLinks)
              ? uint64_t{1} << value
              : 0;
 }

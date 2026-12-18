@@ -784,6 +784,7 @@ SpaceStyleDisplay WinUISpaceBackdrop(const SpaceBackdropStyle& backdrop,
                                         : SpaceAppearance::kLight;
   display.opacity = -1;
   display.effective_opacity = backdrop.opacity;
+  display.effective_grain = backdrop.effective_grain;
   if (const auto& gradient = backdrop.gradient) {
     display.gradient_count = gradient->third ? 3 : 2;
     display.hue = gradient->hues[0];
@@ -4174,8 +4175,6 @@ class WindowsWindow final : public Desktop,
     board_ = renderer_->SetContentsView(
         std::make_unique<PageBoard>(base::BindRepeating(
             &WindowsWindow::LayoutPanes, weak_factory_.GetWeakPtr())));
-    board_->SetBackground(
-        views::CreateSolidBackground(ui::kColorWindowBackground));
     for (auto& pane : panes_) {
       pane.frame = board_->AddChildView(std::make_unique<views::View>());
       pane.frame->SetPaintToLayer();
@@ -7396,16 +7395,23 @@ class WindowsWindow final : public Desktop,
   void RefreshSiteStyleBackdrop() {
     if (!board_)
       return;
-    bool transparent = false;
+    // The board spans the whole viewport. Paint each fallback inside the
+    // WebView's rounded layer so its corners reveal the Space behind it.
     for (const auto& pane : panes_) {
-      auto* page = pane.web ? pane.web->web_contents() : nullptr;
+      if (!pane.web)
+        continue;
+      auto* page = pane.web->web_contents();
       auto* style = page ? SiteStylePage::FromWebContents(page) : nullptr;
-      transparent |= pane.frame && pane.frame->GetVisible() && style &&
-                     style->transparent();
+      if (style && style->transparent()) {
+        if (pane.web->background())
+          pane.web->SetBackground(nullptr);
+      } else if (!pane.web->background()) {
+        // Keep the fallback out of the antialiased edge. The page layer
+        // already blends that edge with the underlying Space.
+        pane.web->SetBackground(views::CreateRoundedRectBackground(
+            ui::kColorWindowBackground, appearance::kPageCornerRadius, 1));
+      }
     }
-    board_->SetBackground(
-        transparent ? nullptr
-                    : views::CreateSolidBackground(ui::kColorWindowBackground));
   }
 
   void ConfigureSiteStylePage(
@@ -22047,7 +22053,7 @@ class WindowsWindow final : public Desktop,
       }
       style_published = PublishSpaceStyle(
           editable->id, editable->name, editable->symbol, editable->backdrop,
-          editable->opacity, editable->gradient_spread);
+          editable->opacity, editable->gradient_spread, editable->grain);
     } else if (show_style) {
       const auto space =
           std::ranges::find(spaces, true, &SpaceDisplay::selected);
@@ -22138,7 +22144,8 @@ class WindowsWindow final : public Desktop,
                          std::u16string_view symbol,
                          const SpaceBackdropStyle& backdrop,
                          std::optional<double> opacity,
-                         double spread) {
+                         double spread,
+                         std::optional<double> grain = std::nullopt) {
     RefreshSplitSelectionAccent(backdrop);
     const auto wide_name = base::UTF16ToWide(name);
     const auto wide_symbol = base::UTF16ToWide(symbol);
@@ -22148,6 +22155,7 @@ class WindowsWindow final : public Desktop,
     display.name = wide_name.c_str();
     display.symbol = wide_symbol.c_str();
     display.opacity = opacity.value_or(-1);
+    display.grain = grain.value_or(-1);
     if (backdrop.gradient)
       display.spread = spread;
     if (IsRegularChild()) {
@@ -22211,6 +22219,7 @@ class WindowsWindow final : public Desktop,
             : std::optional(edit.appearance == SpaceAppearance::kDark);
     draft->opacity =
         edit.opacity == -1 ? std::nullopt : std::optional(edit.opacity);
+    draft->grain = edit.grain == -1 ? std::nullopt : std::optional(edit.grain);
     draft->gradient_spread = edit.spread;
     draft->backdrop.gradient.reset();
     if (edit.gradient_count > 1) {

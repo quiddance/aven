@@ -295,6 +295,7 @@ struct SpaceBackdropStyle {
   std::string tint;
   double opacity;
   std::optional<Gradient> gradient;
+  double effective_grain = 0;
 };
 
 struct SpaceEditorDraft {
