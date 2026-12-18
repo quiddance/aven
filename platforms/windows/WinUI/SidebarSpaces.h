@@ -4571,6 +4571,7 @@ class SidebarSpaces {
     FrameworkElement element;
     double width;
     double measured_width = 0;
+    float layout_shift_y = 0;
     std::optional<double> width_target;
     Microsoft::UI::Xaml::Media::Animation::Storyboard width_motion{nullptr};
     int delay = 0;
@@ -4961,15 +4962,14 @@ class SidebarSpaces {
     return content_.TransformToVisual(viewport_).TransformBounds(bounds);
   }
 
-  void ShiftDragElement(
-      const FrameworkElement& element,
-      float x,
-      float y,
-      std::optional<double> width = {},
-      int distance = 0,
-      double response = 0.3,
-      float damping = 0.82f,
-      std::optional<Windows::Foundation::Numerics::float3> initial = {}) {
+  void ShiftDragElement(const FrameworkElement& element,
+                        float x,
+                        float y,
+                        std::optional<double> width = {},
+                        int distance = 0,
+                        double response = 0.3,
+                        float damping = 0.82f,
+                        float layout_shift_y = 0) {
     if (!element || (width && (!std::isfinite(*width) || *width < 0)))
       return;
     auto shifted =
@@ -4985,12 +4985,13 @@ class SidebarSpaces {
     shifted->delay = std::min(140, std::max(0, distance) * 20);
     shifted->response = response;
     shifted->damping = damping;
+    shifted->layout_shift_y += layout_shift_y;
     if (width && shifted->width_target != width) {
       shifted->width_target = width;
       SpringWidth(*shifted, *width, *width, true);
     }
     shifted->motion = SidebarSpringTranslation(
-        element, {x, y, 0}, response, damping, shifted->delay, initial);
+        element, {x, y, 0}, response, damping, shifted->delay, layout_shift_y);
   }
 
   void MaskDragSource(const UIElement& element) {
@@ -5273,10 +5274,9 @@ class SidebarSpaces {
     const double width =
         std::max(0.0, (grid.Width - 8.0 * (columns - 1)) / columns);
     if (changed && previous_height != height) {
-      const Windows::Foundation::Numerics::float3 from{
-          0, static_cast<float>(previous_height - height), 0};
-      ShiftDragElement(heading_row_, 0, 0, {}, 0, 0.24, 0.88f, from);
-      ShiftDragElement(list_viewport_, 0, 0, {}, 0, 0.24, 0.88f, from);
+      const auto shift = static_cast<float>(height - previous_height);
+      ShiftDragElement(heading_row_, 0, 0, {}, 0, 0.24, 0.88f, shift);
+      ShiftDragElement(list_viewport_, 0, 0, {}, 0, 0.24, 0.88f, shift);
     }
     for (size_t i = 0; i < last_.size(); ++i) {
       if (last_[i].kind != SidebarRowKind::kEssential)
@@ -7606,9 +7606,11 @@ class SidebarSpaces {
       shifted.width_target.reset();
       SpringWidth(shifted, shifted.width, width, animate_width);
       if (animate && SidebarAnimationsEnabled()) {
+        // Escape can restore the original grid without a pointer exit.
+        // Only undo rows still reserved by the preview.
         shifted.motion = SidebarSpringTranslation(
             shifted.element, {0, 0, 0}, shifted.response, shifted.damping,
-            shifted.delay);
+            shifted.delay, -shifted.layout_shift_y);
         returning_.push_back(shifted);
       } else {
         if (shifted.motion)

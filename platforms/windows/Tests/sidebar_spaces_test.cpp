@@ -3797,6 +3797,27 @@ struct SidebarSpacesTest {
                                  8))) < 0.1 &&
                   destination->bounds.Y == grid.Y + slot / columns * 60,
               "The next Essential did not reserve the expected column/row");
+        if (count == 4 || count == 8) {
+          const auto check_shift = [&](float expected) {
+            for (const auto& element :
+                 {heading_element,
+                  sidebar.list_viewport_.as<FrameworkElement>()}) {
+              const auto& shifts = sidebar.drag_->shifted;
+              const auto shift = std::ranges::find(
+                  shifts, element, &SidebarSpaces::DragShift::element);
+              Check(shift != shifts.end() && shift->layout_shift_y == expected,
+                    "The heading and list lost their shared grid offset");
+            }
+          };
+          check_shift(60);
+          std::optional<SidebarSpaces::DropIntent> outside;
+          sidebar.PreviewEssentials(outside);
+          check_shift(0);
+          sidebar.PreviewEssentials(destination);
+          check_shift(60);
+          if (count == 8)
+            sidebar.CancelDrag();
+        }
         sidebar.EndDrag(count != 4 && count != 12);
         if (count == 11)
           sidebar.StopReturningMotion();
