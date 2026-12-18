@@ -19,9 +19,14 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/uuid.h"
+#include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/content_settings/core/browser/website_settings_registry.h"
+#include "components/content_settings/core/common/content_settings.h"
+#include "components/content_settings/core/common/content_settings_types.h"
 #include "components/download/content/public/all_download_item_notifier.h"
 #include "components/download/public/common/download_item.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/download_manager.h"
 
 namespace aven {
@@ -101,10 +106,20 @@ inline bool PinnedDownloads::SetProfile(Profile* profile) {
   publish_timer_.Stop();
   visible_tokens_.clear();
   notifier_.reset();
-  if (manager)
+  if (manager) {
     notifier_.emplace(
         manager,
         static_cast<download::AllDownloadItemNotifier::Observer*>(this));
+
+    // Match Aven on macOS without overwriting a user's explicit default.
+    // Chromium still applies site exceptions and managed download rules.
+    const auto* setting =
+        content_settings::WebsiteSettingsRegistry::GetInstance()->Get(
+            ContentSettingsType::AUTOMATIC_DOWNLOADS);
+    profile->GetPrefs()->SetDefaultPrefValue(
+        setting->default_value_pref_name(),
+        base::Value(static_cast<int>(CONTENT_SETTING_ALLOW)));
+  }
   return true;
 }
 
