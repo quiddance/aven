@@ -9575,13 +9575,21 @@ class WindowsWindow final : public Desktop,
         !CanRunPinnedSidebarAction()) {
       return false;
     }
+    const auto window = weak_factory_.GetWeakPtr();
+    bool saved = false;
     switch (preference) {
       case PinnedSidebarPreference::kVisible:
-        return SetSidebarVisible(value);
+        saved = SetSidebarVisible(value);
+        break;
       case PinnedSidebarPreference::kRight:
-        return SetSidebarOnRight(value);
+        saved = SetSidebarOnRight(value);
+        break;
     }
-    return false;
+    // Saving a sidebar preference advances the workspace revision without
+    // a tab update. Refresh the Space menu tickets before the next edit.
+    if (saved && window)
+      window->PublishNativeSpaces();
+    return saved;
   }
 
   bool CanPresentSavedPinnedReturn(HWND owner, void* presentation) {
@@ -22771,6 +22779,8 @@ class WindowsWindow final : public Desktop,
         window->LayoutFitsOwner(*next) && window->ApplyLayout(*next) &&
         can_save() && window->ReadSettingsDockLayout(viewport) == next &&
         window->SetSidebarOnRight(right, &save_error)) {
+      if (window)
+        window->PublishNativeSpaces();
       return true;
     }
 

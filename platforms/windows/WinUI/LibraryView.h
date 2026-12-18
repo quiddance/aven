@@ -291,6 +291,9 @@ class LibraryView {
   bool CanInvokeSpacesManager(uint64_t request) const {
     return spaces_manager_.CanInvoke(request);
   }
+  bool SidebarEditorPresented() const {
+    return !open_ && spaces_manager_.SidebarEditorPresented();
+  }
   bool OwnsSpaceEditorPopup(const UIElement& child) const {
     return spaces_manager_.OwnsSpaceEditorPopup(child);
   }

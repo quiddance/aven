@@ -4029,7 +4029,12 @@ class AvenWindow {
         host.callbacks_.layout(host.callbacks_.context, 0, 0, 0, 0, false);
         return;
       }
-      host.callbacks_.layout(host.callbacks_.context, left, top, right - left,
+      // Grow the child once before sliding it left. Windows clips its far
+      // edge to the client while Chromium paints the newly exposed area.
+      const bool slide_left = visible && host.pinned_browser_owner_ &&
+                              host.view_ && host.view_->ExpandingFromLeft();
+      host.callbacks_.layout(host.callbacks_.context, left, top,
+                             slide_left ? client.right : right - left,
                              bottom - top, visible);
     };
     if (callbacks_.clip_page) {

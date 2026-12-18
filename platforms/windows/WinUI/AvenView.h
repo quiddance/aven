@@ -135,7 +135,7 @@ class AvenView {
             [this](bool presented, bool covers_page) {
               editing_presented_ = presented;
               editing_covers_page_ = covers_page;
-              LayoutPage();
+              SpaceEditorLayoutChanged();
             }),
         quick_view_(background_.style(), native),
         recent_tabs_(background_.style(), native),
@@ -627,7 +627,7 @@ class AvenView {
     if (command == "dismissFeature") {
       if (spaces_.DismissFolderHover() || library_.CancelSpacesDrag())
         return true;
-      if (library_.SpacesFormPresented())
+      if (library_.SpacesFormPresented() || library_.SidebarEditorPresented())
         return library_.DismissSpacesModal();
       if (quick_view_.presented())
         quick_view_.Close();
@@ -682,7 +682,10 @@ class AvenView {
     }
     if (command == "editSpace" || command == "spaceTheme" ||
         command == "spaceIcon") {
-      OpenSpaceEditor(spaces_.SpaceEditorAnchor());
+      const auto entry = command == "spaceTheme"  ? SpaceEditor::Entry::kTheme
+                         : command == "spaceIcon" ? SpaceEditor::Entry::kIcon
+                                                  : SpaceEditor::Entry::kName;
+      OpenSpaceEditor(spaces_.SpaceEditorAnchor(), entry);
       return true;
     }
     return false;
@@ -857,6 +860,11 @@ class AvenView {
                                     /*allow_current_tab_menu=*/false,
                                     /*allow_reader=*/opening_page_actions);
   }
+  bool ExpandingFromLeft() const {
+    return sidebar_motion_ && sidebar_motion_left_ &&
+           sidebar_motion_->ExpandingPage();
+  }
+
   bool CanPresentRegularPages() const {
     return (!command_bar_.composing() || command_bar_.covers_page()) &&
            BrowsingSurfaceAvailable(/*allow_tooltips=*/true,
@@ -1506,7 +1514,7 @@ class AvenView {
         native_, context, action, save,
         [this, lifetime = std::weak_ptr<int>(sidebar_motion_lifetime_)] {
           if (!lifetime.expired())
-            LayoutPage();
+            SpaceEditorLayoutChanged();
         });
     if (library_.SpacesManagerBound()) {
       spaces_.BindFolderIconEditor(
@@ -2733,6 +2741,8 @@ class AvenView {
         recent_tabs_.open() || restoring_pinned_sidebar_ ||
         (pinned_space_editor_ && editing_presented_))
       return;
+    if (library_.SidebarEditorPresented())
+      return;
     if (pinned_sidebar_save_ &&
         !RequestPinnedSidebarPreference(PinnedSidebarPreference::kVisible,
                                         !store_.sidebar_visible())) {
@@ -2781,19 +2791,39 @@ class AvenView {
     LayoutPage();
   }
 
-  void ResetReveal() {
+  bool SidebarEditorOpen() const {
+    return editing_presented_ || library_.SidebarEditorPresented();
+  }
+
+  void SpaceEditorLayoutChanged() {
+    // Transfer a temporary reveal from the pointer to the editor. Never
+    // write a pin preference, including when an autosave refreshes the UI.
+    const bool hold = !store_.sidebar_visible() && SidebarEditorOpen();
+    if (std::exchange(editor_holds_sidebar_, hold) != hold) {
+      CancelReveal();
+      if (hold && store_.sidebar_revealed() && !sidebar_motion_ &&
+          library_.SidebarEditorPresented())
+        return;
+      store_.SetSidebarRevealed(hold);
+      Resize(width_, height_, caption_inset_);
+      return;
+    }
+    LayoutPage();
+  }
+
+  void ResetReveal(bool force = false) {
     StopSidebarMotion();
     spaces_.CancelMotion();
     spaces_.CancelDrag();
     CancelReveal();
-    if (store_.sidebar_revealed()) {
+    if (store_.sidebar_revealed() && (force || !SidebarEditorOpen())) {
       store_.SetSidebarRevealed(false);
       Resize(width_, height_, caption_inset_);
     }
   }
 
   void CancelFailedPinnedSidebarReveal() {
-    ResetReveal();
+    ResetReveal(/*force=*/true);
     pointer_inside_ = true;
   }
 
@@ -2802,7 +2832,7 @@ class AvenView {
     const bool began_press = pressed && !pointer_pressed_ &&
                              (!pinned_sidebar_pointer_ || pointer_armed_);
     pointer_pressed_ = pressed;
-    if (!callbacks_.clip_page ||
+    if (SidebarEditorOpen() || !callbacks_.clip_page ||
         (!pinned_sidebar_pointer_ &&
          (command_bar_.presented() || unload_prompt_presented_ ||
           naming_presented_ || editing_presented_))) {
@@ -2831,6 +2861,7 @@ class AvenView {
     if (store_.sidebar_visible()) {
       const double outer = SidebarWidth();
       const bool over_divider =
+          !sidebar_motion_ &&
           edge >= outer - appearance::kSidebarDividerWidth && edge < outer &&
           y >= title_height_ && y < height_;
       if (over_divider && began_press &&
@@ -2914,8 +2945,9 @@ class AvenView {
         std::max(0.0, sidebar_width - appearance::kSidebarDividerWidth);
     divider_.Margin(left ? Thickness{divider_position, title_height_, 0, 0}
                          : Thickness{0, title_height_, divider_position, 0});
-    divider_.Visibility(store_.sidebar_visible() ? Visibility::Visible
-                                                 : Visibility::Collapsed);
+    divider_.Visibility(!sidebar_motion_ && store_.sidebar_visible()
+                            ? Visibility::Visible
+                            : Visibility::Collapsed);
     command_bar_.Resize(width, height);
     space_editor_.Layout(width, height, shown ? sidebar_width : 0, left);
     recent_tabs_.Resize(width, height);
@@ -2935,16 +2967,13 @@ class AvenView {
   friend struct SidebarSpacesTest;
 
   void StopSidebarMotion(bool publish_layout = true) {
-    const bool held = sidebar_closing_inset_.has_value();
-    sidebar_closing_inset_.reset();
-    sidebar_closing_clip_.reset();
+    const bool held = sidebar_motion_.has_value();
     ++sidebar_motion_generation_;
-    if (sidebar_motion_) {
-      sidebar_motion_.Stop();
-      sidebar_motion_ = nullptr;
-    }
+    sidebar_rendering_.revoke();
+    sidebar_motion_.reset();
     sidebar_offset_.X(0);
-    sidebar_.Opacity(1);
+    divider_.Visibility(store_.sidebar_visible() ? Visibility::Visible
+                                                 : Visibility::Collapsed);
     const bool shown = store_.sidebar_visible() || store_.sidebar_revealed();
     sidebar_.Visibility(shown ? Visibility::Visible : Visibility::Collapsed);
     sidebar_.IsHitTestVisible(shown);
@@ -2954,14 +2983,13 @@ class AvenView {
   }
 
   void PresentSidebar(bool shown, bool left, double width) {
-    using namespace Microsoft::UI::Xaml::Media::Animation;
     const UINT dpi = native_ ? GetDpiForWindow(native_) : 96;
     const bool geometry =
         sidebar_motion_left_ != left || sidebar_motion_width_ != width ||
         sidebar_motion_height_ != height_ || sidebar_motion_dpi_ != dpi;
     const bool changed =
         !sidebar_motion_shown_ || *sidebar_motion_shown_ != shown;
-    const bool interrupted = changed && sidebar_motion_;
+    const bool was_shown = sidebar_motion_shown_.value_or(false);
     const bool was_pinned = sidebar_motion_pinned_;
     sidebar_motion_pinned_ = store_.sidebar_visible();
     sidebar_motion_left_ = left;
@@ -2996,59 +3024,48 @@ class AvenView {
       }
     }
     sidebar_motion_shown_ = shown;
-    if (geometry || first || interrupted || !SidebarAnimationsEnabled() ||
-        library_.open() || command_bar_.presented() ||
-        unload_prompt_presented_ || naming_presented_ || editing_presented_) {
+    if (geometry || first || !SidebarAnimationsEnabled() || library_.open() ||
+        command_bar_.presented() || unload_prompt_presented_ ||
+        naming_presented_ || SidebarEditorOpen()) {
       if (geometry)
         spaces_.CancelMotion();
       StopSidebarMotion(false);
       return;
     }
-    if (!changed)
+    if (!changed && was_pinned == sidebar_motion_pinned_)
       return;
-    StopSidebarMotion(false);
+    const auto initial = sidebar_motion_
+                             ? sidebar_motion_->current
+                             : SidebarFrame::For(width, was_shown, was_pinned);
+    ++sidebar_motion_generation_;
+    sidebar_rendering_.revoke();
     if (!shown)
       spaces_.CancelMotion();
     try {
-      if (!shown) {
-        sidebar_closing_inset_ = was_pinned ? width : 0;
-        sidebar_closing_clip_ = !was_pinned && native_ ? width : 0;
-      }
+      sidebar_motion_.emplace(
+          initial, SidebarFrame::For(width, shown, sidebar_motion_pinned_));
+      sidebar_offset_.X(initial.Offset(width, left));
       sidebar_.Visibility(Visibility::Visible);
       sidebar_.IsHitTestVisible(shown);
       sidebar_host_.IsEnabled(shown);
-      const auto generation = sidebar_motion_generation_;
-      const double offset = (left ? -1 : 1) * std::min(width, 48.0);
-      sidebar_motion_ = Storyboard();
-      CubicEase ease;
-      ease.EasingMode(EasingMode::EaseOut);
-      DoubleAnimation slide;
-      slide.From(box_value(shown ? offset : 0.0)
-                     .as<Windows::Foundation::IReference<double>>());
-      slide.To(box_value(shown ? 0.0 : offset)
-                   .as<Windows::Foundation::IReference<double>>());
-      slide.Duration({std::chrono::milliseconds(180), DurationType::TimeSpan});
-      slide.EasingFunction(ease);
-      Storyboard::SetTarget(slide, sidebar_offset_);
-      Storyboard::SetTargetProperty(slide, L"X");
-      sidebar_motion_.Children().Append(slide);
-      DoubleAnimation fade;
-      fade.From(box_value(shown ? 0.0 : 1.0)
-                    .as<Windows::Foundation::IReference<double>>());
-      fade.To(box_value(shown ? 1.0 : 0.0)
-                  .as<Windows::Foundation::IReference<double>>());
-      fade.Duration(slide.Duration());
-      Storyboard::SetTarget(fade, sidebar_);
-      Storyboard::SetTargetProperty(fade, L"Opacity");
-      sidebar_motion_.Children().Append(fade);
-      sidebar_motion_.Completed(
-          [this, generation,
-           life = std::weak_ptr<int>(sidebar_motion_lifetime_)](auto&&,
-                                                                auto&&) {
-            if (!life.expired() && generation == sidebar_motion_generation_)
+      sidebar_rendering_ = CompositionTarget::Rendering(
+          auto_revoke, [this, generation = sidebar_motion_generation_,
+                        life = std::weak_ptr<int>(sidebar_motion_lifetime_)](
+                           auto&&, auto&&) {
+            if (life.expired() || generation != sidebar_motion_generation_)
+              return;
+            const auto previous = sidebar_motion_->current;
+            if (!sidebar_motion_->Advance(SidebarSlide::Clock::now())) {
               StopSidebarMotion();
+              return;
+            }
+            const auto frame = sidebar_motion_->current;
+            if (previous.inset == frame.inset && previous.clip == frame.clip)
+              return;
+            sidebar_offset_.X(
+                frame.Offset(sidebar_motion_width_, sidebar_motion_left_));
+            LayoutPage();
           });
-      sidebar_motion_.Begin();
     } catch (const hresult_error&) {
       StopSidebarMotion(false);
     } catch (...) {
@@ -3532,7 +3549,8 @@ class AvenView {
     return button;
   }
 
-  void OpenSpaceEditor(const Button& anchor) {
+  void OpenSpaceEditor(const Button& anchor,
+                       SpaceEditor::Entry entry = SpaceEditor::Entry::kName) {
     if (!callbacks_.workspace_action && !spaces_.pinned())
       return;
     if (command_bar_.presented() || unload_prompt_presented_ ||
@@ -3548,7 +3566,7 @@ class AvenView {
     if (callbacks_.dismiss_find)
       callbacks_.dismiss_find(callbacks_.context);
     CancelReveal();
-    space_editor_.Open(anchor);
+    space_editor_.Open(anchor, entry);
   }
 
   MenuFlyout MakeSpaceSettingsMenu(const Button& anchor,
@@ -3797,7 +3815,7 @@ class AvenView {
                             space_editor_.presented() || recent_tabs_.open());
     if (life.expired())
       return;
-    if (sidebar_closing_inset_ &&
+    if (sidebar_motion_ &&
         (library_.open() || command_bar_.presented() ||
          unload_prompt_presented_ || naming_presented_ || editing_presented_))
       StopSidebarMotion(false);
@@ -3810,8 +3828,12 @@ class AvenView {
       return;
     const bool left = LeftSidebar();
     const bool pinned = store_.sidebar_visible();
-    const double inset =
-        sidebar_closing_inset_.value_or(pinned ? SidebarWidth() : 0);
+    const auto frame =
+        sidebar_motion_
+            ? sidebar_motion_->current
+            : SidebarFrame::For(SidebarWidth(),
+                                pinned || store_.sidebar_revealed(), pinned);
+    const double inset = frame.inset;
     const bool status_visible = !reopen_status_.Text().empty() &&
                                 (regular_child_ || CanReopenArchive());
     const bool status_reserved =
@@ -3852,13 +3874,14 @@ class AvenView {
       SetPinnedCreatePageBounds({}, page_visible);
       return;
     }
-    const double hidden_edge =
-        library_.MediaPresented()
-            ? 0
-            : sidebar_closing_clip_.value_or(!pinned && native_ &&
-                                                     store_.sidebar_revealed()
-                                                 ? SidebarWidth()
-                                                 : 0);
+    // On the right the page origin stays fixed. Pre-size it once and
+    // uncover it with the same native clip used by temporary reveals.
+    const bool uncover_right = !left && pinned_sidebar_pointer_ &&
+                               callbacks_.clip_page && sidebar_motion_ &&
+                               sidebar_motion_->ExpandingPage();
+    const double hidden_edge = native_ && !library_.MediaPresented()
+                                   ? frame.clip + (uncover_right ? inset : 0)
+                                   : 0;
     if (callbacks_.clip_page) {
       callbacks_.clip_page(callbacks_.context, left ? hidden_edge : 0,
                            left ? 0 : hidden_edge);
@@ -3872,8 +3895,8 @@ class AvenView {
                   has_page_ && !library_.open() &&
                       locked.Visibility() != Visibility::Visible);
     const int page_y = static_cast<int>(std::round(page_top));
-    const int page_width = static_cast<int>(
-        std::round(std::max(0.0, width_ - left_inset - right_inset)));
+    const int page_width = static_cast<int>(std::round(std::max(
+        0.0, width_ - left_inset - (uncover_right ? 0 : right_inset))));
     const int page_height =
         static_cast<int>(std::round(std::max(0.0, height_ - page_top)));
     const double scale = native_ ? GetDpiForWindow(native_) / 96.0 : 1;
@@ -4004,6 +4027,7 @@ class AvenView {
   std::optional<desktop::SidebarPosition> pending_pinned_dock_;
   bool menu_workspace_ = false;
   bool naming_presented_ = false;
+  bool editor_holds_sidebar_ = false;
   bool editing_presented_ = false;
   bool editing_covers_page_ = false;
   desktop::AvenStore store_;
@@ -4014,10 +4038,10 @@ class AvenView {
   Windows::UI::ViewManagement::UISettings::AnimationsEnabledChanged_revoker
       sidebar_animations_changed_;
   Microsoft::UI::Xaml::Media::TranslateTransform sidebar_offset_;
-  Microsoft::UI::Xaml::Media::Animation::Storyboard sidebar_motion_{nullptr};
+  std::optional<SidebarSlide> sidebar_motion_;
+  CompositionTarget::Rendering_revoker sidebar_rendering_;
   uint64_t sidebar_motion_generation_ = 0;
   std::optional<bool> sidebar_motion_shown_;
-  std::optional<double> sidebar_closing_inset_, sidebar_closing_clip_;
   bool sidebar_motion_pinned_ = false;
   bool sidebar_motion_left_ = true;
   double sidebar_motion_width_ = 0;

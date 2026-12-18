@@ -176,6 +176,10 @@ class SpacesManager {
       IconForm(space, id, true);
   }
 
+  bool SidebarEditorPresented() const {
+    return editor_ && editor_->presented() && sidebar_editor_anchor_.get();
+  }
+
   bool OwnsSpaceEditorPopup(const UIElement& child) const {
     return editor_ && editor_->presented() && editor_->Floating() &&
            editor_->popup_.IsOpen() && child == editor_->panel_;
@@ -357,7 +361,8 @@ class SpacesManager {
       return true;
     }
     if (editor_ && editor_->presented()) {
-      editor_->Close();
+      if (!editor_->composing())
+        editor_->Close();
       return true;
     }
     return false;
@@ -486,11 +491,12 @@ class SpacesManager {
               preview_(style);
           },
           [this, life = std::weak_ptr<int>(lifetime_)](bool presented, bool) {
-            if (!presented && !life.expired()) {
+            if (life.expired())
+              return;
+            if (!presented)
               sidebar_editor_anchor_ = {};
-              if (editor_layout_)
-                editor_layout_();
-            }
+            if (editor_layout_ && (!presented || SidebarEditorPresented()))
+              editor_layout_();
           });
       editor_->ApplyTheme(editor_surface_, editor_theme_);
       editor_->SetFirstIconLength(first_icon_length_);
@@ -1367,7 +1373,13 @@ class SpacesManager {
     };
     const auto edit = [&](const wchar_t* title, SpaceEditor::Entry entry) {
       append(title, SpacesManagerAction::kEditSpace,
-             [this, id, anchor, entry] { EditSpace(id, anchor, entry); });
+             [this, id, anchor, entry, pending] {
+               // Return focus to the owner before opening a second popup.
+               // The menu's Closed handler revalidates the anchor and ticket.
+               *pending = [this, id, anchor, entry] {
+                 EditSpace(id, anchor, entry);
+               };
+             });
     };
     edit(L"Change Space Icon…", SpaceEditor::Entry::kIcon);
     edit(L"Rename Space…", SpaceEditor::Entry::kName);

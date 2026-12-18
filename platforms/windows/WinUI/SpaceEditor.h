@@ -64,7 +64,7 @@ class SpaceEditor {
     panel_.BorderThickness({1, 1, 1, 1});
     panel_.TabFocusNavigation(KeyboardNavigationMode::Cycle);
     panel_.SizeChanged([this](auto&&, auto&&) { Place(); });
-    panel_.KeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
+    panel_.PreviewKeyDown([this](auto&&, const KeyRoutedEventArgs& args) {
       if (args.Key() == Windows::System::VirtualKey::Escape && !composing_) {
         Close();
         args.Handled(true);
@@ -240,7 +240,23 @@ class SpaceEditor {
         Place();
         if (pinned_owner_) {
           popup_opened_ = popup_.Opened(
-              auto_revoke, [focus_field](auto&&, auto&&) { focus_field(); });
+              auto_revoke,
+              [focus_field, origin = make_weak(anchor)](auto&&, auto&&) {
+                focus_field();
+                // WinUI can finish returning menu focus after the first
+                // popup opens. Leave any subsequent user focus alone.
+                if (const auto button = origin.get()) {
+                  button.DispatcherQueue().TryEnqueue(
+                      Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+                      [focus_field, origin] {
+                        const auto source = origin.get();
+                        if (source && source.XamlRoot() &&
+                            Input::FocusManager::GetFocusedElement(
+                                source.XamlRoot()) == source)
+                          focus_field();
+                      });
+                }
+              });
         }
         popup_.IsOpen(true);
         if (popup_.IsConstrainedToRootBounds())

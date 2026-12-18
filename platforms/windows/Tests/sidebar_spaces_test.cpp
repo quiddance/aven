@@ -5765,19 +5765,21 @@ struct SidebarSpacesTest {
       publish();
       manager.Layout(host.ActualWidth(), host.ActualHeight());
       manager.EditSpace("second", current_button);
-      Check(manager.editor_ && manager.editor_->presented() &&
-                editor_notifications->empty(),
-            "Footer target editor did not open without changing page layout");
+      Check(manager.SidebarEditorPresented() &&
+                *editor_notifications == std::vector<bool>({true}),
+            "Footer editor did not notify its sidebar on open");
       const Windows::UI::Color light_surface{255, 248, 249, 252};
       manager.ApplyTheme(light_surface, ElementTheme::Light);
       check_editor_surface(light_surface, ElementTheme::Light);
       Check(manager.DismissModal(), "Footer target editor did not dismiss");
-      Check(*editor_notifications == std::vector<bool>({false}) &&
-                editor_popup_closed && !manager.editor_->presented(),
+      Check(*editor_notifications == std::vector<bool>({true, false}) &&
+                editor_popup_closed && !manager.SidebarEditorPresented() &&
+                !manager.editor_->presented(),
             "Manager editor did not refresh layout after its popup closed");
       manager.EditSpace("second", current_button);
       manager.DismissForms();
-      Check(*editor_notifications == std::vector<bool>({false}) &&
+      Check(*editor_notifications == std::vector<bool>({true, false, true}) &&
+                !manager.SidebarEditorPresented() &&
                 !manager.editor_->presented(),
             "Manager editor teardown notified a partially retiring owner");
 
@@ -10716,8 +10718,14 @@ struct SidebarSpacesTest {
         const auto private_width = appearance::kSidebarWidth;
         Check(privacy.PresentedSidebarWidth(private_width) == 0,
               "Hidden private sidebar retained a page rail");
-        privacy.sidebar_closing_width_ = private_width;
-        Check(privacy.PresentedSidebarWidth(private_width) == private_width &&
+        privacy.sidebar_motion_.emplace(SidebarFrame{private_width, 0},
+                                        SidebarFrame{});
+        const auto start = SidebarSlide::Clock::now();
+        privacy.sidebar_motion_->Advance(start);
+        privacy.sidebar_motion_->Advance(start +
+                                         std::chrono::milliseconds(125));
+        Check(privacy.PresentedSidebarWidth(private_width) ==
+                      std::round(private_width / 2.0) &&
                   !privacy.sidebar_visible_ &&
                   !privacy.sidebar_host_.IsHitTestVisible() &&
                   !privacy.sidebar_host_.IsEnabled(),

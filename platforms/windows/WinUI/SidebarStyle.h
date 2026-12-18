@@ -71,6 +71,55 @@ inline FontIcon NamedGlyph(std::wstring_view name,
   return Glyph(glyph ? glyph : icons::FontGlyph(L"questionmark"), size);
 }
 
+// The page and the full-width sidebar share one edge. A docked pane
+// reserves layout space. A temporary reveal only clips the existing page.
+struct SidebarFrame {
+  double inset = 0;
+  double clip = 0;
+
+  static SidebarFrame For(double width, bool shown, bool pinned) {
+    if (!shown)
+      return {};
+    return pinned ? SidebarFrame{width, 0} : SidebarFrame{0, width};
+  }
+
+  double Offset(double width, bool left) const {
+    const double hidden = width - (inset + clip);
+    return left ? -hidden : hidden;
+  }
+};
+
+struct SidebarSlide {
+  using Clock = std::chrono::steady_clock;
+  SidebarFrame from, to, current;
+  std::optional<Clock::time_point> start;
+
+  SidebarSlide(SidebarFrame initial, SidebarFrame target)
+      : from(initial), to(target), current(initial) {}
+
+  bool ExpandingPage() const {
+    return from.inset > 0 && to.inset == 0 && to.clip == 0;
+  }
+
+  // Start at the first available frame, after the toggle has been saved.
+  bool Advance(Clock::time_point now) {
+    if (!start)
+      start = now;
+    const double t = std::chrono::duration<double>(now - *start).count() / 0.25;
+    if (t >= 1) {
+      current = to;
+      return false;
+    }
+    const double progress = t * t * (3 - 2 * t);
+    const auto interpolate = [progress](double a, double b) {
+      return std::round(a + (b - a) * progress);
+    };
+    current = {interpolate(from.inset, to.inset),
+               interpolate(from.clip, to.clip)};
+    return true;
+  }
+};
+
 inline bool SidebarAnimationsEnabled() {
   return Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
 }
