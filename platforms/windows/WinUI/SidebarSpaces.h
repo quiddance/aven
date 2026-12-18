@@ -9,6 +9,7 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -267,13 +268,14 @@ class SidebarSpaces {
         QueueScrollRefresh();
     };
     viewport_.LayoutUpdated(refresh);
-    viewport_.LayoutUpdated([this, life = std::weak_ptr<int>(lifetime_)](
-                                auto&&, auto&&) {
-      if (!life.expired() && restore_row_motion_ && !space_motion_ && !swipe_) {
-        restore_row_motion_ = false;
-        ApplyRowMotion();
-      }
-    });
+    viewport_.LayoutUpdated(
+        [this, life = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+          if (!life.expired() && restore_row_motion_ && !space_motion_ &&
+              !pin_motion_ && !swipe_) {
+            restore_row_motion_ = false;
+            ApplyRowMotion();
+          }
+        });
     viewport_.SizeChanged(refresh);
     scroll_.SizeChanged(refresh);
     viewport_.ActualThemeChanged(
@@ -362,6 +364,7 @@ class SidebarSpaces {
         status_, Automation::Peers::AutomationLiveSetting::Polite);
     list_content_.Children().Append(status_);
     rows_.Spacing(3);
+    rows_.RenderTransform(pin_offset_);
     list_content_.Children().Append(rows_);
     clear_ = style_.MakeButton(L"Clear");
     clear_.MinHeight(20);
@@ -1331,6 +1334,7 @@ class SidebarSpaces {
     }
     try {
       if (!swipe_) {
+        FinishPinDisclosure();
         // A new gesture can interrupt a return or button transition, even
         // when the compositor hasn't delivered its completion callback.
         if (space_motion_) {
@@ -2129,6 +2133,7 @@ class SidebarSpaces {
       RefreshClear(false);
       return;
     }
+    const bool previous_drag = !!drag_;
     const bool settling_drag = drag_ && drag_->finishing && drag_->committing;
     const bool preserve_drag = drag_ && !drag_->canceled && !drag_->finishing &&
                                !mode_changed && same_owner && same_targets &&
@@ -2214,6 +2219,24 @@ class SidebarSpaces {
       RefreshClear(false);
       folder_preview_->SourceChanged();
       return;
+    }
+    std::optional<PinDisclosure> disclosure;
+    if (pinned() && !mode_changed && same_owner && !previous_drag &&
+        !tabs_only_ && manager_space_.empty() &&
+        heading_row_.Visibility() == Visibility::Visible && !swipe_ &&
+        !space_motion_ && !selected_space.empty() &&
+        old_selected_space == selected_space && rows_.IsLoaded() &&
+        scroll_.VerticalOffset() == 0 && SidebarAnimationsEnabled()) {
+      const auto old = std::ranges::find_if(
+          last_, [this](const Row& row) { return IsScopeSpace(row); });
+      if (old != last_.end() &&
+          old->collapsed != new_selected_space->collapsed) {
+        const double visible = pin_motion_ && rows_.Children().Size()
+                                   ? rows_.Children().GetAt(0).Opacity()
+                                   : (old->collapsed ? 0.0 : 1.0);
+        disclosure.emplace(
+            PinDisclosure{new_selected_space->collapsed, visible});
+      }
     }
     EndDrag(false);
     const bool settled_swipe = swipe_ && swipe_->dispatched &&
@@ -2514,7 +2537,11 @@ class SidebarSpaces {
     if (!pins_end_ && pins_end_layer_.Children().Size())
       pins_end_layer_.Children().Clear();
     ReconcileSidebarChildren(essentials_, next_essentials);
+    if (disclosure)
+      PreparePinDisclosure(*disclosure, next_rows);
     ReconcileSidebarChildren(rows_, next_rows);
+    if (disclosure)
+      AnimatePinDisclosure(*disclosure);
     ReconcileSidebarChildren(space_list_, next_spaces);
     if (committed_preview_) {
       const auto row =
@@ -3475,6 +3502,120 @@ class SidebarSpaces {
     control.disclosure_icon = row.icon;
   }
 
+  // Pin rows precede the divider in both the empty and populated layouts.
+  // Keep their original slots until the moving divider reaches the heading.
+  // They have already left the model and must not accept input or focus.
+  struct PinDisclosure {
+    bool collapse;
+    double visible;
+    double height = 0;
+    std::vector<UIElement> pins;
+  };
+
+  void PreparePinDisclosure(PinDisclosure& change,
+                            std::vector<UIElement>& next) {
+    const auto divider =
+        std::ranges::find(last_, SidebarRowKind::kDivider, &Row::kind);
+    if (divider == last_.end())
+      return;
+    const auto edge = controls_[divider - last_.begin()].root;
+    const auto children = rows_.Children();
+    uint32_t count = 0;
+    if (change.collapse) {
+      if (!children.IndexOf(edge, count) || next.empty() ||
+          next.front() != edge)
+        return;
+    } else {
+      const auto at = std::ranges::find(next, edge);
+      if (at == next.end() || !children.Size() || children.GetAt(0) != edge)
+        return;
+      count = static_cast<uint32_t>(at - next.begin());
+    }
+    const double limit = scroll_.ViewportHeight();
+    const double width = rows_.ActualWidth();
+    if (limit <= 0 || width <= 0)
+      return;
+    for (uint32_t i = 0; i < count; ++i) {
+      const auto pin = change.collapse ? children.GetAt(i) : next[i];
+      pin.Measure(
+          {static_cast<float>(width), std::numeric_limits<float>::infinity()});
+      change.height += pin.DesiredSize().Height + rows_.Spacing();
+      change.pins.push_back(pin);
+      if (change.height >= limit)
+        break;
+    }
+    if (change.pins.empty())
+      return;
+    SidebarRowTransitions(rows_, false);
+    if (change.collapse) {
+      for (const auto& pin : change.pins)
+        MakeDragVisualInert(pin);
+      next.insert(next.begin(), change.pins.begin(), change.pins.end());
+    }
+  }
+
+  void FinishPinDisclosure() {
+    if (!pin_motion_)
+      return;
+    pin_motion_.Completed(pin_completed_);
+    pin_motion_.Stop();
+    pin_motion_ = nullptr;
+    const auto children = rows_.Children();
+    while (departing_pins_ && children.Size()) {
+      --departing_pins_;
+      children.RemoveAt(0);
+    }
+    departing_pins_ = 0;
+    // Restoring RepositionThemeTransition before layout would replay the move.
+    restore_row_motion_ = true;
+    viewport_.InvalidateArrange();
+  }
+
+  void AnimatePinDisclosure(const PinDisclosure& change) {
+    using namespace Microsoft::UI::Xaml::Media::Animation;
+    if (change.pins.empty())
+      return;
+    pin_motion_ = Storyboard();
+    departing_pins_ = change.collapse ? change.pins.size() : 0;
+    try {
+      const double target = change.collapse ? 0 : 1;
+      const auto duration = std::chrono::milliseconds(
+          std::lround(180 * std::abs(target - change.visible)));
+      CubicEase ease;
+      ease.EasingMode(EasingMode::EaseInOut);
+      const auto animate = [&](const DependencyObject& object,
+                               const wchar_t* property, double from,
+                               double to) {
+        DoubleAnimation animation;
+        animation.From(
+            box_value(from).as<Windows::Foundation::IReference<double>>());
+        animation.To(
+            box_value(to).as<Windows::Foundation::IReference<double>>());
+        animation.Duration({duration, DurationType::TimeSpan});
+        animation.EasingFunction(ease);
+        Storyboard::SetTarget(animation, object);
+        Storyboard::SetTargetProperty(animation, property);
+        pin_motion_.Children().Append(animation);
+      };
+      for (const auto& pin : change.pins)
+        animate(pin, L"Opacity", change.visible, target);
+      // Long pin lists cover the viewport. Fade them in place instead of
+      // sweeping an unbounded number of rows past the pointer.
+      if (change.height < scroll_.ViewportHeight())
+        animate(pin_offset_, L"Y", (change.visible - 1) * change.height,
+                (target - 1) * change.height);
+      pin_completed_ = pin_motion_.Completed(
+          [this, lifetime = std::weak_ptr<int>(lifetime_)](const auto& sender,
+                                                           auto&&) {
+            if (!lifetime.expired() && pin_motion_ == sender)
+              FinishPinDisclosure();
+          });
+      pin_motion_.Begin();
+    } catch (const hresult_error&) {
+      FinishPinDisclosure();
+    }
+  }
+
   void ApplyRowMotion() {
     const bool reposition = !(drag_ && drag_->started) && returning_.empty();
     SidebarRowTransitions(rows_, reposition, false);
@@ -3508,6 +3649,7 @@ class SidebarSpaces {
   }
 
   void StopSpaceMotion() {
+    FinishPinDisclosure();
     ResetSwipe();
     if (space_motion_hit_test_) {
       content_.IsHitTestVisible(*space_motion_hit_test_);
@@ -5422,6 +5564,7 @@ class SidebarSpaces {
   void BeginDrag(std::string_view id,
                  const Button& button,
                  const Input::PointerRoutedEventArgs& args) {
+    FinishPinDisclosure();
     if (space_motion_hit_test_)
       return;
     const auto pointer = args.Pointer();
@@ -9609,7 +9752,10 @@ class SidebarSpaces {
   Border outgoing_space_;
   TranslateTransform drawer_offset_;
   TextBlock drawer_label_{nullptr};
-  TranslateTransform space_offset_, outgoing_offset_;
+  TranslateTransform space_offset_, outgoing_offset_, pin_offset_;
+  Media::Animation::Storyboard pin_motion_{nullptr};
+  event_token pin_completed_{};
+  size_t departing_pins_ = 0;
   Media::RectangleGeometry space_clip_;
   Microsoft::UI::Xaml::Media::Animation::Storyboard space_motion_{nullptr};
   event_token space_motion_completed_{};

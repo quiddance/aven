@@ -9009,6 +9009,17 @@ with ExitStack() as stack:
             (Sidebar-Button 'Sidebar Draft Pin, selected') -or (Sidebar-Button 'Sidebar Draft Pin') -or
             !(Sidebar-Button 'Essential Sidebar Essential') -or
             !(Sidebar-Button 'New Tab')) { throw 'Space disclosure did not hide pins while leaving Essentials and New Tab visible.' }
+        # Reverse from the same heading without waiting for animation completion.
+        # Let the second publication settle before checking for leftover rows.
+        $null = Press-SidebarButton $owner 'Work Draft' -UseSpace
+        $null = Wait-SidebarDisclosure $owner $heading 'Expanded'
+        $null = Press-SidebarButton $owner 'Work Draft' -UseSpace
+        $null = Wait-SidebarDisclosure $owner $heading 'Collapsed'
+        $null = Wait-PinnedSidebarState $draft $true $true
+        Wait-For 'pin rows retired after reversing the heading' {
+            !(Sidebar-Button 'Sidebar Root Pin') -and !(Sidebar-Button 'Sidebar Reading Folder') -and
+                (Sidebar-Button 'Essential Sidebar Essential') -and (Sidebar-Button 'New Tab')
+        } | Out-Null
         $report.pinned_sidebar.work_after_heading = Assert-SidebarWorkPage $owner $page $token $requests
         $report.checks.Add('Native pin selection and both disclosures preserved the Work draft, and collapse retained native focus.')
     }
