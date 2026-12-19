@@ -51,8 +51,12 @@ private final class DownloadDatabase {
 public actor DownloadIndex {
     public static let pageSize = 80
     private let db: DownloadDatabase
+    // Keep recent file IDs in memory only. Bridging to Swift URL here would freeze the original path.
+    private let liveFiles = NSCache<NSString, NSURL>()
+
     public init(url: URL?) throws {
         db = try DownloadDatabase(url)
+        liveFiles.countLimit = Self.pageSize
         if url == nil { try db.execute("PRAGMA temp_store=MEMORY;") }
         try db.execute("""
         PRAGMA journal_mode=WAL;
@@ -92,6 +96,11 @@ public actor DownloadIndex {
                         options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
                 }
                 let available = file.available(for: record, currentIdentity: current)
+                if record.state == .complete, !record.blocked, available,
+                    let reference = CFURLCreateFileReferenceURL(nil, url as CFURL, nil)?.takeRetainedValue()
+                {
+                    liveFiles.setObject(reference as NSURL, forKey: record.id as NSString)
+                }
                 let name =
                     record.state == .complete && available && !file.path.isEmpty ? url.lastPathComponent : record.name
                 var displayed = record; displayed.path = file.path; displayed.name = name
@@ -114,8 +123,14 @@ public actor DownloadIndex {
             try db.execute("COMMIT")
         } catch { try? db.execute("ROLLBACK"); throw error }
     }
-    public func remove(_ id: String) throws { try db.write("DELETE FROM downloads WHERE id=?", [.text(id)]) }
-    func close() { db.close() }
+    public func remove(_ id: String) throws {
+        try db.write("DELETE FROM downloads WHERE id=?", [.text(id)])
+        liveFiles.removeObject(forKey: id as NSString)
+    }
+    func close() {
+        liveFiles.removeAllObjects()
+        db.close()
+    }
     func records(profile: UUID) throws -> [DownloadRecord] {
         try rows("SELECT payload,path,name,identity FROM downloads WHERE profile=?", [.text(profile.uuidString)])
     }
@@ -140,6 +155,7 @@ public actor DownloadIndex {
         }
     }
     func erase(profile: UUID) throws {
+        liveFiles.removeAllObjects()
         try db.execute("PRAGMA secure_delete=ON")
         try db.write("DELETE FROM downloads WHERE profile=?", [.text(profile.uuidString)])
         try db.execute("INSERT INTO download_search(download_search) VALUES('rebuild'); VACUUM")
@@ -214,6 +230,11 @@ public actor DownloadIndex {
                             bookmarkDataIsStale: &stale), Self.identity(resolved) == file.identity
                     {
                         url = resolved
+                    } else if let identity = file.identity, Self.identity(url) != identity,
+                        let renamed = liveFiles.object(forKey: id as NSString)?.filePathURL,
+                        Self.identity(renamed) == identity
+                    {
+                        url = renamed
                     }
                     let current = file.path.isEmpty ? nil : Self.identity(url)
                     let available = file.canReconcile(currentIdentity: current)
@@ -221,6 +242,7 @@ public actor DownloadIndex {
                         available
                         ? (try? url.bookmarkData(
                             options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil))
+                            ?? file.bookmark
                         : file.bookmark
                     var displayed = record; displayed.path = url.path; displayed.name = url.lastPathComponent
                     try db.write(
