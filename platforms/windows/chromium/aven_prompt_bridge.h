@@ -13,7 +13,8 @@ enum class PromptKind : int32_t {
   kPermission,
   kSitePermission,
   kSitePermissionOnce,
-  kFormSave
+  kFormSave,
+  kExtensionConsent
 };
 using PromptReply = void (*)(void*, bool, const wchar_t*, size_t, bool);
 using ShowAvenPrompt = bool (*)(ShortcutRouteKey,

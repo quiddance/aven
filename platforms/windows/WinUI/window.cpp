@@ -3204,6 +3204,15 @@ class AvenWindow {
            !primary_close_queued_ && view_->SetReader(data, blocks);
   }
 
+  bool SetPinnedPageTools(HWND owner,
+                          void* context,
+                          const PageToolBinding& binding) {
+    if (!OwnsPinnedPageActions(owner, context) || !primary_ready_ ||
+        primary_close_queued_)
+      return false;
+    view_->SetPageTools(binding);
+    return true;
+  }
   bool SetPinnedPageActionDevTools(HWND owner, void* context, bool available) {
     if (!OwnsPinnedPageActions(owner, context) || !primary_ready_ ||
         primary_close_queued_) {
@@ -8586,6 +8595,25 @@ extern "C" __declspec(dllexport) bool AvenSetPinnedReader1(
            target->SetPinnedReaderContent(owner, context, *data, blocks);
   } catch (const winrt::hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenWindowPageTools1(
+    HWND owner,
+    void* context,
+    const aven::PageToolBinding* binding) {
+  try {
+    if (!binding || !binding->owner || !binding->perform)
+      return false;
+    if (auto target = aven::FindPinnedRegularOwner(owner, context))
+      return target->SetPinnedPageTools(owner, context, *binding);
+    auto child = aven::FindPrivatePageActionsOwner(owner, context);
+    if (!child)
+      return false;
+    child->SetPageTools(*binding);
+    return true;
+  } catch (const winrt::hresult_error&) {
     return false;
   }
 }

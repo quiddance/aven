@@ -100,6 +100,9 @@
 #include "aven_desktop/settings_shortcut_icon_bridge.h"
 #include "aven_desktop/shortcut_keys.h"
 #include "aven_desktop/shortcut_page_actions.h"
+#include "aven_desktop/page_tools.h"
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(aven::tools::Players);
 #include "base/json/json_writer.h"
 #include "base/strings/string_number_conversions.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
@@ -233,6 +236,11 @@
 
 // The Windows SDK macro conflicts with Aven's factory.
 #undef CreateWindow
+
+namespace aven {
+ExtensionRoutes extension_routes;
+const content::OpenURLParams* extension_open = nullptr;
+}  // namespace aven
 
 namespace aven::windows {
 
@@ -1084,6 +1092,8 @@ class WindowsWindow final : public Desktop,
   WindowsWindow(Profile* profile, base::OnceClosure closed)
       : Desktop(profile), profile_(profile), closed_(std::move(closed)) {
     LegacyCallbacks().emplace(this, weak_factory_.GetWeakPtr());
+    extension_routes = {ExtensionSource, ShowExtensionConsent,
+                        ExtensionInstalled};
   }
 
   ~WindowsWindow() override {
@@ -1112,6 +1122,8 @@ class WindowsWindow final : public Desktop,
       ++native_clipboard_->capture_generation;
     }
     LegacyCallbacks().erase(this);
+    if (LegacyCallbacks().empty())
+      extension_routes = {};
     RemovePresentation(primary_context_.get());
     RemovePresentation(regular_child_context_.get());
     weak_factory_.InvalidateWeakPtrs();
@@ -2334,8 +2346,7 @@ class WindowsWindow final : public Desktop,
   }
 
   bool RegularWindowHasForeground() const override {
-    return RegularBrowsingContainerAvailable() &&
-           GetForegroundWindow() == host_;
+    return RegularBrowsingContainerAvailable() && CanFocusAfterSpaceSwitch();
   }
 
   void ShowCreatedTabToast(const std::string& space,
@@ -2699,6 +2710,9 @@ class WindowsWindow final : public Desktop,
           actions && actions->bind && actions->update && actions->open &&
           actions->can_act && actions->close) {
         pinned_page_actions_ = actions;
+        set_page_tools_ = reinterpret_cast<SetPageTools>(
+            base::GetFunctionPointerFromNativeLibrary(library,
+                                                      "AvenWindowPageTools1"));
         set_pinned_reader_ = reinterpret_cast<SetPinnedReader>(
             base::GetFunctionPointerFromNativeLibrary(library,
                                                       kSetPinnedReaderSymbol));
@@ -7648,6 +7662,7 @@ class WindowsWindow final : public Desktop,
           },
           weak_factory_.GetWeakPtr(), page->GetWeakPtr());
     }
+    tools::PreparePage(page);
     SiteStylePage::CreateForWebContents(page);
     auto* styles = SiteStyles();
     SiteStylePage::FromWebContents(page)->Configure(
@@ -14905,6 +14920,20 @@ class WindowsWindow final : public Desktop,
     }
   }
 
+  content::PictureInPictureResult EnterPictureInPicture(
+      content::WebContents* source) override {
+    if (!source || source != active() || source->IsBeingDestroyed())
+      return content::PictureInPictureResult::kNotSupported;
+    return PictureInPictureWindowManager::GetInstance()
+        ->EnterVideoPictureInPicture(source);
+  }
+  void ExitPictureInPicture() override {
+    auto* current =
+        PictureInPictureWindowManager::GetInstance()->GetWebContents();
+    if (current && current->GetDelegate() == this)
+      PictureInPictureWindowManager::ExitPictureInPictureSoon();
+  }
+
   struct PinnedPageActionTarget {
     base::WeakPtr<content::WebContents> page;
     content::WeakDocumentPtr document;
@@ -14914,6 +14943,7 @@ class WindowsWindow final : public Desktop,
   };
 
 #include "aven_desktop/reader_native.h"
+#include "aven_desktop/page_tools_native.h"
 
   struct PreparedPageShare {
     uint64_t ticket;
@@ -18518,6 +18548,9 @@ class WindowsWindow final : public Desktop,
       if (!weak || key != private_key_)
         return;
       UpdatePrivatePageActions();
+      if (!weak || key != private_key_)
+        return;
+      BindPageTools(*target, true);
       if (!weak || key != private_key_ ||
           !pinned_page_actions_->open(key.window, private_tab_context_.get()) ||
           !weak)
@@ -18805,6 +18838,8 @@ class WindowsWindow final : public Desktop,
       PublishSitePermission(target);
     if (window)
       PublishPasswordPrompt(target);
+    if (window)
+      BindPageTools(target, false, true);
     return !!window;
   }
 
@@ -18832,6 +18867,7 @@ class WindowsWindow final : public Desktop,
   }
 
   void InvalidatePinnedPageActions() {
+    toolbar_tools_ = {};
     ResetReader();
     if (pinned_page_actions_bound_) {
       pinned_page_action_target_.reset();
@@ -19195,7 +19231,9 @@ class WindowsWindow final : public Desktop,
             UniquePinnedRendererFocusChild(*target->page, target->viewport);
       auto focus = CapturePinnedRendererFocusTarget(
           *target->page, target->viewport, renderer_focus);
-      if (!pinned_page_actions_->open(host_, PresentationContext()) || !window)
+      BindPageTools(*target, false);
+      if (!window ||
+          !pinned_page_actions_->open(host_, PresentationContext()) || !window)
         return;
       const auto current = CurrentPinnedPageActionTarget();
       if (!current || !SamePinnedPageActionTarget(*target, *current)) {
@@ -22205,7 +22243,10 @@ class WindowsWindow final : public Desktop,
   bool IsCommandBarOpen() const override { return command_open_; }
 
   bool CanFocusAfterSpaceSwitch() const override {
-    return host_ && GetForegroundWindow() == host_;
+    // Chromium's popup, not the WinUI top-level, owns the activation while
+    // the extension invokes tabs.create. Keep all other focus guards intact.
+    return host_ && (GetForegroundWindow() == host_ ||
+                     (extension_open && extension_panel_.ActiveFor(active())));
   }
 
   bool PrepareSpaceSwitch() override {

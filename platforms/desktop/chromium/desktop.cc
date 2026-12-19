@@ -1,6 +1,8 @@
 #include "aven_desktop/desktop.h"
 #if BUILDFLAG(IS_WIN)
 #include "aven_desktop/content_blocking.h"
+#include "aven_desktop/extension_routes.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #endif
 #include "aven_desktop/workspace_create.h"
 
@@ -1820,6 +1822,7 @@ struct Desktop::BackgroundLink {
   content::OpenURLParams params;
   base::OnceCallback<void(content::NavigationHandle&)> callback;
   bool profile_replacement = false;
+  bool extension_request = false;
 };
 #endif
 
@@ -3530,7 +3533,8 @@ class Desktop::SwiftWorkspace {
            {AVEN_PROFILE_PAGE_PRIVACY, AVEN_PROFILE_PAGE_COOKIES,
             AVEN_PROFILE_PAGE_PASSWORDS, AVEN_PROFILE_PAGE_PAYMENTS,
             AVEN_PROFILE_PAGE_NOTIFICATIONS, AVEN_PROFILE_PAGE_CLEAR_DATA,
-            AVEN_PROFILE_PAGE_ADDRESSES, AVEN_PROFILE_PAGE_SETTINGS}) {
+            AVEN_PROFILE_PAGE_ADDRESSES, AVEN_PROFILE_PAGE_SETTINGS,
+            AVEN_PROFILE_PAGE_EXTENSIONS}) {
         const std::unique_ptr<char, decltype(settings.dispose)> address(
             settings.page_url(settings.workspace, profile_id.c_str(), page),
             settings.dispose);
@@ -22460,7 +22464,8 @@ bool Desktop::MatchesBackgroundLink(const BackgroundLink& request) const {
       frame != source->GetPrimaryMainFrame() || !frame->IsRenderFrameLive() ||
       request.selected.get() != active_ || active_space_id_ != request.space ||
       request.params.disposition != WindowOpenDisposition::kNewBackgroundTab ||
-      !request.params.user_gesture || request.params.post_data ||
+      (!request.params.user_gesture && !request.extension_request) ||
+      request.params.post_data ||
       !ui::PageTransitionCoreTypeIs(request.params.transition,
                                     ui::PAGE_TRANSITION_LINK) ||
       !IsPageURL(request.params.url) ||
@@ -22499,6 +22504,7 @@ content::WebContents* Desktop::OpenBackgroundLink(
                      {},
                      params,
                      std::move(callback)});
+  request->extension_request = extension_open == &params;
   if (!MatchesBackgroundLink(*request))
     return nullptr;
   const auto owner = weak_.GetWeakPtr();
@@ -22729,6 +22735,9 @@ content::WebContents* Desktop::OpenURLFromTab(
   int link_source = -1, link_gesture = -1, link_no_post = -1;
   int link_transition = -1, link_disposition = -1, link_context = -1;
   const bool quick_view_eligible =
+#if BUILDFLAG(IS_WIN)
+      extension_open != &params &&
+#endif
       (link_source = source != nullptr) &&
       (link_gesture = params.user_gesture) &&
       (link_no_post = !params.post_data) &&
@@ -22780,7 +22789,7 @@ content::WebContents* Desktop::OpenURLFromTab(
 #if BUILDFLAG(IS_WIN)
   if (swift_workspace_ && SupportsRendererTabAdoption() &&
       params.disposition == WindowOpenDisposition::kNewForegroundTab) {
-    if (!source || !params.user_gesture ||
+    if (!source || (!params.user_gesture && extension_open != &params) ||
         (params.source_site_instance &&
          params.source_site_instance->GetBrowserContext() !=
              source->GetBrowserContext()))
@@ -23173,6 +23182,23 @@ content::WebContents* Desktop::AddNewContents(
     if (was_blocked)
       *was_blocked = true;
     return nullptr;
+  }
+  if (disposition == WindowOpenDisposition::kNewPictureInPicture) {
+    auto* manager = PictureInPictureWindowManager::GetInstance();
+    if (!source || source != active() || !page ||
+        page->GetBrowserContext() != source->GetBrowserContext() ||
+        !page->GetPictureInPictureOptions() ||
+        !manager->IsSupportedForDocumentPictureInPicture(
+            source->GetLastCommittedURL())) {
+      if (was_blocked)
+        *was_blocked = true;
+      return nullptr;
+    }
+    auto options = *page->GetPictureInPictureOptions();
+    auto* child = page.get();
+    manager->EnterStandaloneDocumentPictureInPicture(
+        source, std::move(page), std::move(options), user_gesture);
+    return child;
   }
   if (user_gesture && disposition == WindowOpenDisposition::kNewSplitView)
     disposition = WindowOpenDisposition::kNewBackgroundTab;

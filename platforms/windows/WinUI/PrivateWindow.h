@@ -235,6 +235,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     if (page_actions_ && page_action_)
       page_actions_->Update(display);
   }
+  void SetPageTools(const PageToolBinding& binding) {
+    if (page_actions_)
+      page_actions_->SetTools(binding);
+  }
   void SetPageActionDevTools(bool available) {
     if (page_actions_)
       page_actions_->SetDevTools(available);
@@ -370,7 +374,7 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
       return true;
     }
     if (command == "dismissFeature" && page_actions_ && page_actions_->open()) {
-      page_action_(callbacks_.browser.context, PageAction::kDismiss);
+      page_actions_->Dismiss();
       return true;
     }
     if (command == "copyURL")

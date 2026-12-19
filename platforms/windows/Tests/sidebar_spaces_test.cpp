@@ -7898,7 +7898,11 @@ struct SidebarSpacesTest {
         title.AttachCopy(actions.CopyAnchor());
         title.AttachAction(actions.Anchor());
       } else {
-        title.AttachPageActions(actions.Anchor(), actions.CopyAnchor());
+        title.AttachPageActions(actions.CopyAnchor(), actions.ExtensionPins(),
+                                actions.ReaderAnchor(), actions.Anchor());
+        for (const auto& pin : actions.ExtensionPins())
+          pin.Visibility(Visibility::Visible);
+        actions.ReaderAnchor().Visibility(Visibility::Visible);
       }
       actions.SetCopy(true);
       address.Update(L"https://example.invalid/long/address/that/must/truncate",
@@ -7919,7 +7923,7 @@ struct SidebarSpacesTest {
             title.Layout(width, left, right, height, 320, width);
             host.UpdateLayout();
             const auto regions = title.ControlRegions(host, 1);
-            Check(regions.size() == 8,
+            Check(regions.size() == (private_window ? 8u : 12u),
                   "Compact title lost an interactive control region");
             const auto controls = title.Controls();
             const auto bounds = [&](const FrameworkElement& control) {
@@ -7939,23 +7943,39 @@ struct SidebarSpacesTest {
             const auto back = bounds(controls[2]);
             const auto reload = bounds(controls[4]);
             const auto field = bounds(controls[6]);
-            const auto first = bounds(controls[5]);
-            Check(first.X >= reload.X + reload.Width + 12 - rounding &&
-                      field.Width >= 160 && field.Width <= 240 + rounding,
+            const auto copy = bounds(actions.CopyAnchor());
+            const auto anchor = bounds(actions.Anchor());
+            Check(copy.X >= reload.X + reload.Width + 12 - rounding &&
+                      field.Width > 0 && field.Width <= 240 + rounding &&
+                      std::abs(field.X - copy.X - copy.Width) <= rounding,
                   "Compact address or navigation separation was lost");
-            const auto copy = bounds(controls[5]);
-            const auto actions = bounds(controls[7]);
-            Check(
-                std::abs(field.X - copy.X - copy.Width - 4) <= rounding &&
-                    std::abs(actions.X - field.X - field.Width - 4) <= rounding,
-                "Copy/address/Page Actions order changed");
+            double edge = field.X + field.Width;
+            if (!private_window) {
+              for (const auto& pin : actions.ExtensionPins()) {
+                const auto rect = bounds(pin);
+                Check(std::abs(rect.X - edge) <= rounding &&
+                          pin.TabIndex() < actions.ReaderAnchor().TabIndex(),
+                      "Extension should precede Reader");
+                edge = rect.X + rect.Width;
+              }
+              const auto reader = bounds(actions.ReaderAnchor());
+              Check(std::abs(reader.X - edge) <= rounding &&
+                        actions.ReaderAnchor().TabIndex() <
+                            actions.Anchor().TabIndex(),
+                    "Reader should follow extensions and precede Page Actions");
+              edge = reader.X + reader.Width;
+            }
+            Check(std::abs(anchor.X - edge) <= rounding &&
+                      anchor.X - field.X >= 160 - rounding,
+                  "Page Actions must end the address bar");
             if (width == 1240 && !captions_left)
               Check(std::abs(back.X - 320) <= rounding,
                     "Wide title navigation is not aligned to the page");
             for (size_t i = 0; i < controls.size(); ++i)
               Check(controls[i].TabIndex() == static_cast<int>(i),
                     "Title keyboard order differs from visual order");
-            const auto group = address.Root().Parent().as<Grid>();
+            const auto group =
+                address.Root().Parent().as<Grid>().Parent().as<Grid>();
             Check(group.ColumnDefinitions().Size() == 3 &&
                       group.Children().Size() == 3,
                   "Address group retains an extra private identity slot");

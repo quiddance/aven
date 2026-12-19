@@ -5,9 +5,15 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <vector>
+#include <objidl.h>
+#include <shcore.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.Storage.Streams.h>
 
 #include "../chromium/page_actions_bridge.h"
 #include "CommandScrim.h"
+#include "PopoverMotion.h"
 #include "ReaderView.h"
 #include "SidebarStyle.h"
 
@@ -28,11 +34,14 @@ class PageActions {
             [](void* context) {
               static_cast<PageActions*>(context)->Dismiss();
             },
-            0.01) {
+            0.01),
+        style_(style) {
     anchor_.IsEnabled(false);
     ToolTipService::SetToolTip(anchor_, box_value(L"Page Actions"));
     anchor_.Click([this](auto&&, auto&&) {
-      if (open_)
+      if (retiring_)
+        Resume();
+      else if (open_)
         Dismiss();
       else if (action_)
         action_(context_, PageAction::kOpen);
@@ -55,6 +64,7 @@ class PageActions {
         action_(context_, PageAction::kCopyLink);
     });
 
+    panel_.RenderTransform(offset_);
     panel_.Padding({14, 12, 14, 12});
     panel_.CornerRadius(Radius(12));
     panel_.TabFocusNavigation(Input::KeyboardNavigationMode::Cycle);
@@ -65,7 +75,7 @@ class PageActions {
         Dismiss();
       }
     });
-    StackPanel body;
+    auto& body = body_;
     body.Spacing(10);
     origin_.FontWeight(Windows::UI::Text::FontWeight{600});
     origin_.TextTrimming(TextTrimming::CharacterEllipsis);
@@ -86,67 +96,10 @@ class PageActions {
     header.Children().Append(close);
     body.Children().Append(header);
 
-    devtools_ = style.MakeButton(L"Developer Tools");
-    devtools_.Background(style.address());
-    devtools_.Height(34);
-    devtools_.HorizontalAlignment(HorizontalAlignment::Stretch);
-    devtools_.Content(box_value(L"Developer Tools"));
-    devtools_.Visibility(Visibility::Collapsed);
-    devtools_.Click([this](auto&&, auto&&) {
-      if (open_ && action_)
-        action_(context_, PageAction::kDevTools);
-    });
-    normal_.Spacing(10);
-    reader_button_ = style.MakeButton(L"Reader Mode");
-    reader_button_.Background(style.address());
-    reader_button_.Height(34);
-    reader_button_.HorizontalAlignment(HorizontalAlignment::Stretch);
-    reader_button_.Content(box_value(L"Reader Mode"));
-    reader_button_.Visibility(Visibility::Collapsed);
-    reader_button_.Click([this](auto&&, auto&&) {
-      if (open_ && action_)
-        action_(context_, PageAction::kReader);
-    });
-    normal_.Children().Append(reader_button_);
-    normal_.Children().Append(devtools_);
-
-    Grid zoom;
-    zoom.ColumnSpacing(6);
-    for (int i = 0; i < 3; ++i)
-      zoom.ColumnDefinitions().Append(ColumnDefinition());
-    static constexpr std::array labels{L"Zoom Out", L"Reset Zoom", L"Zoom In"};
-    static constexpr std::array glyphs{L"−", L"100%", L"+"};
-    static constexpr std::array actions{
-        PageAction::kZoomOut, PageAction::kResetZoom, PageAction::kZoomIn};
-    for (int i = 0; i < 3; ++i) {
-      auto button = style.MakeButton(labels[i]);
-      button.Background(style.address());
-      button.Height(32);
-      button.HorizontalAlignment(HorizontalAlignment::Stretch);
-      button.Content(box_value(glyphs[i]));
-      ToolTipService::SetToolTip(button, box_value(labels[i]));
-      const auto action = actions[i];
-      button.Click([this, action](auto&&, auto&&) {
-        if (open_ && action_)
-          action_(context_, action);
-      });
-      zoom_[i] = button;
-      Grid::SetColumn(button, i);
-      zoom.Children().Append(button);
-    }
-    normal_.Children().Append(zoom);
-    security_.TextWrapping(TextWrapping::Wrap);
-    normal_.Children().Append(security_);
-    certificate_ = style.MakeButton(L"View Certificate");
-    certificate_.Content(box_value(L"View Certificate"));
-    certificate_.HorizontalAlignment(HorizontalAlignment::Stretch);
-    certificate_.Visibility(Visibility::Collapsed);
-    certificate_.Click([this](auto&&, auto&&) {
-      if (open_ && action_)
-        action_(context_, PageAction::kCertificate);
-    });
-    normal_.Children().Append(certificate_);
+    prompt_header_ = header;
+    Visible(header, false);
     body.Children().Append(normal_);
+    BuildTools();
     permission_.Spacing(10);
     permission_.Visibility(Visibility::Collapsed);
     permission_origin_.TextWrapping(TextWrapping::Wrap);
@@ -177,11 +130,21 @@ class PageActions {
     }
     accent_ = style.accent();
     body.Children().Append(permission_);
-    panel_.Child(body);
   }
 
   ~PageActions() { Close(); }
 
+  void SetTools(const PageToolBinding& tools) {
+    if (tools.toolbar) {
+      toolbar_tools_ = tools;
+      ToolModel snapshot;
+      tools.perform(tools.owner, tools.generation, PageTool::kReadPins, L"",
+                    false, &snapshot, ToolModel::Read);
+      RenderPins(snapshot);
+    } else
+      tools_ = tools;
+  }
+  const std::array<Button, 3>& ExtensionPins() const { return extension_pins_; }
   Button Anchor() const { return anchor_; }
   Button CopyAnchor() const { return copy_; }
   Button ReaderAnchor() const { return reader_anchor_; }
@@ -198,6 +161,7 @@ class PageActions {
     context_ = context;
     action_ = action;
     if (!action) {
+      Close();
       reader_.Close();
       reader_button_.Visibility(Visibility::Collapsed);
       reader_anchor_.Visibility(Visibility::Collapsed);
@@ -222,15 +186,20 @@ class PageActions {
   void Update(const PageActionDisplay* page) {
     anchor_.IsEnabled(page != nullptr);
     if (!page) {
+      toolbar_tools_ = {};
+      RenderPins(ToolModel{});
       SetPassword(nullptr, nullptr);
       SetPermission(nullptr, nullptr);
       SetCertificate(false);
       Close();
       return;
     }
+    if (retiring_ && origin_.Text() != page->origin)
+      Close();
     origin_.Text(page->origin);
     ToolTipService::SetToolTip(origin_, box_value(hstring(page->origin)));
     security_.Text(page->security);
+    insecure_ = page->insecure;
     if (page->insecure && !high_contrast_) {
       security_.Foreground(dark_ ? Brush({255, 255, 179, 170})
                                  : Brush({255, 137, 36, 27}));
@@ -273,7 +242,7 @@ class PageActions {
                                         : Visibility::Collapsed);
     const hstring label(show ? L"Exit Reader Mode" : L"Reader Mode");
     Name(reader_button_, label);
-    reader_button_.Content(box_value(label));
+    reader_label_.Text(label);
     reader_button_.Visibility(Visibility::Visible);
     reader_button_.IsEnabled(available);
     return true;
@@ -284,8 +253,7 @@ class PageActions {
         devtools_.FocusState() != FocusState::Unfocused) {
       zoom_[1].Focus(FocusState::Programmatic);
     }
-    devtools_.Visibility(available ? Visibility::Visible
-                                   : Visibility::Collapsed);
+    devtools_.IsEnabled(available);
   }
 
   void SetCopy(bool available) {
@@ -298,8 +266,12 @@ class PageActions {
     if (open_ && !available &&
         certificate_.FocusState() != FocusState::Unfocused)
       zoom_[1].Focus(FocusState::Programmatic);
-    certificate_.Visibility(available ? Visibility::Visible
-                                      : Visibility::Collapsed);
+    certificate_.IsHitTestVisible(available);
+    certificate_.IsTabStop(available);
+    Name(certificate_,
+         available ? hstring(L"View Certificate") : security_.Text());
+    ToolTipService::SetToolTip(
+        certificate_, available ? box_value(L"View Certificate") : nullptr);
   }
 
   void SetPermission(const SitePermissionDisplay* request,
@@ -315,6 +287,7 @@ class PageActions {
       Close();
     permission_token_ = token;
     permission_action_ = action;
+    Visible(prompt_header_, token != 0);
     normal_.Visibility(token ? Visibility::Collapsed : Visibility::Visible);
     permission_.Visibility(token ? Visibility::Visible : Visibility::Collapsed);
     const auto label = token ? L"Site Permission Request" : L"Page Actions";
@@ -358,6 +331,7 @@ class PageActions {
         SetPermission(nullptr, nullptr);
       return;
     }
+    Visible(prompt_header_, true);
     normal_.Visibility(Visibility::Collapsed);
     permission_.Visibility(Visibility::Visible);
     const auto title =
@@ -389,6 +363,15 @@ class PageActions {
       return false;
     try {
       using Microsoft::UI::Xaml::Controls::Primitives::Popup;
+      if (!permission_token_ && !password_token_)
+        motion_.Prepare(panel_, offset_);
+      else {
+        panel_.IsHitTestVisible(true);
+        panel_.Opacity(1);
+        offset_.Y(0);
+      }
+      if (!permission_token_ && !password_token_)
+        PresentTools();
       popup_ = Popup();
       popup_.ShouldConstrainToRootBounds(false);
       popup_.IsLightDismissEnabled(false);
@@ -405,12 +388,11 @@ class PageActions {
       }
       open_ = std::make_shared<int>(0);
       panel_.UpdateLayout();
-      if (permission_token_ || password_token_)
-        close_.Focus(FocusState::Programmatic);
-      else if (zoom_[2].IsEnabled())
-        zoom_[2].Focus(FocusState::Programmatic);
-      else if (zoom_[0].IsEnabled())
-        zoom_[0].Focus(FocusState::Programmatic);
+      if (!permission_token_ && !password_token_)
+        motion_.Play(panel_, offset_, true, [] {});
+      FocusPanel();
+      if (!permission_token_ && !password_token_)
+        BeginCounts();
       return true;
     } catch (const hresult_error&) {
       Close();
@@ -418,14 +400,39 @@ class PageActions {
     }
   }
 
+  void Dismiss() {
+    if (!open_ || !action_ || retiring_)
+      return;
+    if (!permission_token_ && !password_token_ && BackFromTools()) {
+      return;
+    }
+    if (permission_token_ || password_token_ || !SidebarAnimationsEnabled()) {
+      action_(context_, PageAction::kDismiss);
+      return;
+    }
+    // Keep the native owner until the popup can release focus. It validates
+    // the original document again before restoring the page's caret.
+    retiring_ = true;
+    panel_.IsHitTestVisible(false);
+    motion_.HideAccessibility(panel_);
+    motion_.Play(panel_, offset_, false, [this] {
+      if (retiring_ && action_)
+        action_(context_, PageAction::kDismiss);
+    });
+  }
+
   void Close() {
+    retiring_ = false;
     open_.reset();
+    ClearTools();
     foreground_check_pending_ = false;
+    motion_.Stop();
     if (popup_) {
       popup_.IsOpen(false);
       popup_.Child(nullptr);
       popup_ = nullptr;
     }
+    motion_.RestoreAccessibility();
     scrim_.Close();
   }
 
@@ -454,9 +461,21 @@ class PageActions {
   }
 
  private:
-  void Dismiss() {
-    if (open_ && action_)
-      action_(context_, PageAction::kDismiss);
+  void FocusPanel() {
+    if (permission_token_ || password_token_)
+      close_.Focus(FocusState::Programmatic);
+    else if (zoom_[2].IsEnabled())
+      zoom_[2].Focus(FocusState::Programmatic);
+    else if (zoom_[0].IsEnabled())
+      zoom_[0].Focus(FocusState::Programmatic);
+  }
+
+  void Resume() {
+    retiring_ = false;
+    motion_.RestoreAccessibility();
+    panel_.IsHitTestVisible(true);
+    motion_.Play(panel_, offset_, true, [] {});
+    FocusPanel();
   }
 
   bool Place() const {
@@ -470,6 +489,8 @@ class PageActions {
       return false;
     const double panel_width = std::min(304.0, width - 16);
     panel_.Width(panel_width);
+    scroll_.MaxHeight(std::max(
+        72.0, root.Size().Height - point.Y - anchor_.ActualHeight() - 44.0));
     popup_.HorizontalOffset(
         std::clamp(point.X + anchor_.ActualWidth() - panel_width, 8.0,
                    width - panel_width - 8.0));
@@ -484,6 +505,8 @@ class PageActions {
   SolidColorBrush reader_secondary_;
   bool copy_supported_ = false;
   Border panel_;
+  TranslateTransform offset_;
+  PopoverMotion motion_;
   TextBlock origin_, security_;
   Button devtools_{nullptr};
   Button reader_button_{nullptr};
@@ -503,9 +526,12 @@ class PageActions {
   PageActionCallback action_ = nullptr;
   void* context_ = nullptr;
   std::shared_ptr<int> open_;
+  bool retiring_ = false;
   bool foreground_check_pending_ = false;
   bool high_contrast_ = false;
   bool dark_ = false;
+  Grid prompt_header_{nullptr};
+#include "PageTools.h"
 };
 
 }  // namespace aven::winui

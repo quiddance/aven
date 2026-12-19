@@ -93,6 +93,7 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         patches.append(client / "chromium/external_activation.patch")
         patches.append(client / "chromium/site_styles.patch")
         patches.append(client / "chromium/content_blocking.patch")
+        patches.append(client / "chromium/extension_routes.patch")
         patches.append(client / "chromium/site_permissions.patch")
         patches.append(client / "chromium/debugging_approval.patch")
         patches.append(client / "chromium/devtools_dock.patch")

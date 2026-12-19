@@ -26,6 +26,7 @@
 
 #include "../chromium/pinned_folder_bridge.h"
 #include "IconPicker.h"
+#include "PopoverMotion.h"
 #include "SidebarIcons.h"
 
 namespace aven::winui {
@@ -451,7 +452,7 @@ class FolderPreview {
       Place();
   }
   void SettleMotion() {
-    StopMotion();
+    motion_.Stop();
     if (closing_)
       FinishClose();
     else {
@@ -758,11 +759,8 @@ class FolderPreview {
     if (weak.expired() || binding.expired() || serial != serial_)
       return;
     popup_.XamlRoot(root_);
-    panel_.IsHitTestVisible(true);
-    RestoreAccessibility();
+    motion_.Prepare(panel_, offset_);
     Name(panel_, hstring(L"Folder " + data_->rows[0].title));
-    panel_.Opacity(SidebarAnimationsEnabled() ? 0.4 : 1);
-    offset_.Y(SidebarAnimationsEnabled() ? 5 : 0);
     opened_ = popup_.Opened(auto_revoke, [this, weak, binding, serial](auto&&,
                                                                        auto&&) {
       if (!weak.expired() && !binding.expired() && serial == serial_ && Ready())
@@ -1174,7 +1172,7 @@ class FolderPreview {
       if (std::hypot(dx, dy) < 5 * root_.RasterizationScale())
         return;
       StopHover();
-      StopMotion();
+      motion_.Stop();
       press_->dragging = true;
       panel_.Opacity(0.25);
       Border face;
@@ -1555,40 +1553,6 @@ class FolderPreview {
         });
   }
 
-  struct Accessibility {
-    weak_ref<UIElement> element;
-    Automation::Peers::AccessibilityView view;
-    std::optional<bool> tab_stop;
-  };
-  void HideAccessibility(const DependencyObject& element) {
-    if (const auto ui = element.try_as<UIElement>()) {
-      const auto control = ui.try_as<Control>();
-      hidden_.push_back(
-          {make_weak(ui),
-           Automation::AutomationProperties::GetAccessibilityView(ui),
-           control ? std::optional(control.IsTabStop()) : std::nullopt});
-      Automation::AutomationProperties::SetAccessibilityView(
-          ui, Automation::Peers::AccessibilityView::Raw);
-      if (control)
-        control.IsTabStop(false);
-    }
-    const int count = VisualTreeHelper::GetChildrenCount(element);
-    for (int i = 0; i < count; ++i)
-      HideAccessibility(VisualTreeHelper::GetChild(element, i));
-  }
-  void RestoreAccessibility() {
-    for (const auto& original : hidden_) {
-      if (const auto element = original.element.get()) {
-        Automation::AutomationProperties::SetAccessibilityView(element,
-                                                               original.view);
-        if (original.tab_stop)
-          if (const auto control = element.try_as<Control>())
-            control.IsTabStop(*original.tab_stop);
-      }
-    }
-    hidden_.clear();
-  }
-
   void Close(bool restore) {
     StopHover();
     if (phase_ != Phase::kPreview || closing_)
@@ -1602,7 +1566,7 @@ class FolderPreview {
     const auto binding = Binding();
     const auto serial = serial_;
     panel_.IsHitTestVisible(false);
-    HideAccessibility(panel_);
+    motion_.HideAccessibility(panel_);
     changed_();
     if (!weak.expired() && !binding.expired() && serial == serial_)
       Fade(false);
@@ -1614,7 +1578,7 @@ class FolderPreview {
       Abort(false);
   }
   void OnClosed() {
-    StopMotion();
+    motion_.Stop();
     const auto api = api_;
     const auto owner = owner_;
     const auto token = intent_ ? intent_ : session_;
@@ -1632,7 +1596,7 @@ class FolderPreview {
   }
   void Abort(bool restore, bool notify = true) {
     StopHover();
-    StopMotion();
+    motion_.Stop();
     const auto api = api_;
     const auto owner = owner_;
     const auto token = intent_ ? intent_ : session_;
@@ -1690,7 +1654,7 @@ class FolderPreview {
     icon_error_ = nullptr;
     rename_host_ = {};
     rename_title_ = {};
-    RestoreAccessibility();
+    motion_.RestoreAccessibility();
     panel_.IsHitTestVisible(false);
     rows_.Children().Clear();
     visuals_.clear();
@@ -1703,87 +1667,13 @@ class FolderPreview {
     changed_();
   }
 
-  void StopMotion() {
-    ++motion_serial_;
-    if (motion_) {
-      motion_.Completed(completed_);
-      motion_.Stop();
-      motion_ = nullptr;
-    }
-  }
   void Fade(bool showing) {
-    using namespace Microsoft::UI::Xaml::Media::Animation;
-    const double opacity = panel_.Opacity();
-    const double y = offset_.Y();
-    StopMotion();
-    panel_.Opacity(showing ? 1 : 0);
-    offset_.Y(showing ? 0 : 5);
-    if (!SidebarAnimationsEnabled()) {
-      if (!showing)
-        FinishClose();
-      return;
-    }
-    motion_ = Storyboard();
-    motion_.FillBehavior(FillBehavior::Stop);
-    const auto append = [&](const DependencyObject& target,
-                            const wchar_t* property, double from, double to) {
-      if (showing) {
-        DoubleAnimationUsingKeyFrames animation;
-        DiscreteDoubleKeyFrame start;
-        start.Value(from);
-        start.KeyTime(
-            KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(0)));
-        animation.KeyFrames().Append(start);
-        SplineDoubleKeyFrame end;
-        end.Value(to);
-        end.KeyTime(
-            KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(160)));
-        KeySpline curve;
-        curve.ControlPoint1({0.22, 1});
-        curve.ControlPoint2({0.36, 1});
-        end.KeySpline(curve);
-        animation.KeyFrames().Append(end);
-        Storyboard::SetTarget(animation, target);
-        Storyboard::SetTargetProperty(animation, property);
-        motion_.Children().Append(animation);
-      } else {
-        DoubleAnimation animation;
-        animation.From(
-            box_value(from).as<Windows::Foundation::IReference<double>>());
-        animation.To(
-            box_value(to).as<Windows::Foundation::IReference<double>>());
-        animation.Duration(
-            {std::chrono::milliseconds(120), DurationType::TimeSpan});
-        CubicEase ease;
-        ease.EasingMode(EasingMode::EaseOut);
-        animation.EasingFunction(ease);
-        Storyboard::SetTarget(animation, target);
-        Storyboard::SetTargetProperty(animation, property);
-        motion_.Children().Append(animation);
-      }
-    };
-    append(panel_, L"Opacity", opacity, showing ? 1 : 0);
-    append(offset_, L"Y", y, showing ? 0 : 5);
-    const auto weak = Weak();
-    const auto binding = Binding();
-    const auto serial = serial_;
-    const auto motion = motion_serial_;
-    completed_ = motion_.Completed(
-        [this, weak, binding, serial, motion, showing](auto&&, auto&&) {
-          if (weak.expired() || binding.expired() || serial != serial_ ||
-              motion != motion_serial_)
-            return;
-          StopMotion();
-          if (!showing)
+    motion_.Play(
+        panel_, offset_, showing,
+        [this, weak = Weak(), binding = Binding(), serial = serial_] {
+          if (!weak.expired() && !binding.expired() && serial == serial_)
             FinishClose();
         });
-    try {
-      motion_.Begin();
-    } catch (const hresult_error&) {
-      StopMotion();
-      if (!showing)
-        FinishClose();
-    }
   }
 
   const SidebarStyle& style_;
@@ -1796,7 +1686,7 @@ class FolderPreview {
   std::shared_ptr<int> lifetime_ = std::make_shared<int>(0), binding_;
   Phase phase_ = Phase::kIdle;
   uint64_t serial_ = 0, session_ = 0, intent_ = 0, header_ticket_ = 0;
-  uint64_t visual_generation_ = 0, hover_serial_ = 0, motion_serial_ = 0;
+  uint64_t visual_generation_ = 0, hover_serial_ = 0;
   std::string folder_;
   weak_ref<Button> anchor_;
   FrameworkElement::Unloaded_revoker source_unloaded_;
@@ -1832,11 +1722,9 @@ class FolderPreview {
   weak_ref<Grid> rename_host_;
   weak_ref<TextBlock> rename_title_;
   ContentDialog dialog_{nullptr};
-  std::vector<Accessibility> hidden_;
   Microsoft::UI::Dispatching::DispatcherQueueTimer timer_{nullptr};
   Microsoft::UI::Dispatching::DispatcherQueueTimer::Tick_revoker timer_tick_;
-  Microsoft::UI::Xaml::Media::Animation::Storyboard motion_{nullptr};
-  event_token completed_{};
+  PopoverMotion motion_;
   Windows::UI::Color surface_color_{};
   ElementTheme theme_ = ElementTheme::Default;
   double width_ = 0, height_ = 0;

@@ -74,7 +74,8 @@ bool ShowPrompt(ShortcutRouteKey source,
   try {
     const bool consent = kind == PromptKind::kSitePermission ||
                          kind == PromptKind::kSitePermissionOnce ||
-                         kind == PromptKind::kFormSave;
+                         kind == PromptKind::kFormSave ||
+                         kind == PromptKind::kExtensionConsent;
     const auto root = PromptRoot(source, consent);
     if (!root || !root.Content())
       return false;
@@ -122,7 +123,9 @@ bool ShowPrompt(ShortcutRouteKey source,
     } else if (offer_suppression) {
       suppress = CheckBox();
       suppress.Content(
-          box_value(L"Prevent this page from showing more dialogs"));
+          box_value(kind == PromptKind::kExtensionConsent
+                        ? L"Allow access to the listed sites"
+                        : L"Prevent this page from showing more dialogs"));
       body.Children().Append(suppress);
     }
     sheet.Content(body);

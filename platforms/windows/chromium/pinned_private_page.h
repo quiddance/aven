@@ -48,6 +48,7 @@
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "aven_desktop/device_access.h"
+#include "aven_desktop/page_tools.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -337,6 +338,18 @@ class PinnedPrivatePage final : private DeviceAccessDelegate,
     page_actions_changed_ = std::move(changed);
     QueuePageActionsUpdate();
   }
+  content::PictureInPictureResult EnterPictureInPicture(
+      content::WebContents* source) override;
+  void ExitPictureInPicture() override;
+  content::WebContents* AddNewContents(
+      content::WebContents* source,
+      std::unique_ptr<content::WebContents> page,
+      const GURL&,
+      WindowOpenDisposition disposition,
+      const blink::mojom::WindowFeatures&,
+      bool user_gesture,
+      bool* was_blocked) override;
+
   base::WeakPtr<content::WebContents> PageActionsPage() const {
     auto* page = CurrentPage();
     if (!IsOwnedWindow() || !tabs_ || tabs_->busy() ||
@@ -1480,6 +1493,7 @@ class PinnedPrivatePage final : private DeviceAccessDelegate,
     auto widget = MakeViewport(&web);
     if (!widget)
       return false;
+    tools::PreparePage(page.get());
     page->SetDelegate(this);
     Observe(page.get());
     page_ = std::move(page);
@@ -3181,6 +3195,48 @@ PinnedPrivatePage::PreHandleKeyboardEvent(
   return Result::HANDLED;
 }
 
+inline content::WebContents* PinnedPrivatePage::AddNewContents(
+    content::WebContents* source,
+    std::unique_ptr<content::WebContents> page,
+    const GURL&,
+    WindowOpenDisposition disposition,
+    const blink::mojom::WindowFeatures&,
+    bool user_gesture,
+    bool* was_blocked) {
+  if (disposition == WindowOpenDisposition::kNewPictureInPicture) {
+    auto* manager = PictureInPictureWindowManager::GetInstance();
+    if (!source || source != CurrentPage() || !page ||
+        page->GetBrowserContext() != source->GetBrowserContext() ||
+        !page->GetPictureInPictureOptions() ||
+        !manager->IsSupportedForDocumentPictureInPicture(
+            source->GetLastCommittedURL())) {
+      if (was_blocked)
+        *was_blocked = true;
+      return nullptr;
+    }
+    auto options = *page->GetPictureInPictureOptions();
+    auto* child = page.get();
+    manager->EnterStandaloneDocumentPictureInPicture(
+        source, std::move(page), std::move(options), user_gesture);
+    return child;
+  }
+  if (was_blocked)
+    *was_blocked = true;
+  return nullptr;
+}
+inline content::PictureInPictureResult PinnedPrivatePage::EnterPictureInPicture(
+    content::WebContents* source) {
+  if (!source || source != CurrentPage() || source->IsBeingDestroyed())
+    return content::PictureInPictureResult::kNotSupported;
+  return PictureInPictureWindowManager::GetInstance()
+      ->EnterVideoPictureInPicture(source);
+}
+inline void PinnedPrivatePage::ExitPictureInPicture() {
+  auto* current =
+      PictureInPictureWindowManager::GetInstance()->GetWebContents();
+  if (current && current->GetDelegate() == this)
+    PictureInPictureWindowManager::ExitPictureInPictureSoon();
+}
 }  // namespace aven
 
 #include "aven_desktop/pinned_private_split.h"

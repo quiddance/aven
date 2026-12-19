@@ -5,6 +5,18 @@ import XCTest
 @testable import AvenCoreDesktopBridge
 
 final class DesktopProfileSettingsTests: XCTestCase {
+    func testPinsRequireAnAvailableActionAndAnAccessibleProfile() throws {
+        try withWorkspace { owner, _ in
+            let id = try XCTUnwrap(owner.snapshot?.profiles.first?.id.uuidString)
+            let item = String(repeating: "a", count: 32)
+            XCTAssertEqual(desktopProfileExtensionPins(handle(owner), id, "", item, nil, nil), 0)
+            XCTAssertEqual(desktopProfileExtensionPins(handle(owner), id, item, item, nil, nil), 1)
+            XCTAssertEqual(owner.snapshot?.profiles.first?.preferences?.pinnedExtensionIDs, [item])
+            XCTAssertEqual(desktopProfileExtensionPins(handle(owner), id, item, item, nil, nil), 1)
+            XCTAssertEqual(owner.snapshot?.profiles.first?.preferences?.pinnedExtensionIDs ?? [], [])
+        }
+    }
+
     private final class Read {
         var rows: [(String, String, String, Int64, Bool)] = []
         var profile = "", document = ""
@@ -213,6 +225,8 @@ final class DesktopProfileSettingsTests: XCTestCase {
                 XCTAssertTrue(page(owner, profile.id, destination)?.hasPrefix("chrome://") == true)
             }
             XCTAssertEqual(page(owner, profile.id, 9), "chrome://settings/")
+            XCTAssertEqual(page(owner, profile.id, 10), "chrome://extensions/")
+            XCTAssertNil(page(owner, UUID(), 10))
             XCTAssertNil(page(owner, UUID(), 9))
             XCTAssertNil(page(owner, profile.id, -1)); XCTAssertNil(page(owner, profile.id, 99))
             let source = owner.rawSnapshot!.selectedSpaceID

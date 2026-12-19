@@ -239,9 +239,11 @@ public func closeDesktopProfileSettingsDraft(_ handle: UnsafeMutableRawPointer?)
 
 package enum DesktopProfileSettingsPage: Int32 {
     case search, privacy, cookies, passwords, payments, notifications, clearData, addresses, newDocument, settings
+    case extensions
     func url(in workspace: Workspace, profile: UUID) -> URL? {
         switch self {
         case .settings: return URL(string: "chrome://settings/")
+        case .extensions: return URL(string: "chrome://extensions/")
         case .search: return URL(string: "chrome://settings/searchEngines")
         case .privacy: return URL(string: "chrome://settings/privacy")
         case .cookies: return URL(string: "chrome://settings/cookies")
@@ -411,4 +413,37 @@ public func archiveDesktopSettingsCandidate(
         }
         return WorkspaceStatus.ok.rawValue
     } catch let failure { return settingsStatus(failure, error) }
+}
+
+public typealias DesktopPinVisitor = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void
+
+// The native owner supplies the enabled actions in this profile, never a saved pin list.
+@c(aven_core_profile_extension_pins)
+public func desktopProfileExtensionPins(
+    _ handle: UnsafeMutableRawPointer?, _ profile: UnsafePointer<CChar>?, _ available: UnsafePointer<CChar>?,
+    _ toggle: UnsafePointer<CChar>?, _ context: UnsafeMutableRawPointer?, _ visitor: DesktopPinVisitor?
+) -> Int32 {
+    guard let owner = settingsOwner(handle), !owner.visiting, let id = settingsUUID(profile),
+        owner.profileIsAccessible(id), let list = settingsString(available, limit: 131_072)
+    else { return 0 }
+    let actions = Set(list.split(separator: ",").map(String.init))
+    guard actions.allSatisfy(ProfilePreferences.isExtensionID) else { return 0 }
+    if let toggle {
+        guard let item = settingsString(toggle, limit: 32), actions.contains(item) else { return 0 }
+        do {
+            try owner.mutate { workspace in
+                guard workspace.updateProfilePreferences(id, { $0.toggleExtensionPin(item, availableIDs: actions) })
+                else { throw WorkspaceStatus.invalid }
+            }
+        } catch { return 0 }
+    }
+    var found = false
+    owner.visitSnapshot { workspace in
+        guard let profile = workspace.profiles.first(where: { $0.id == id }) else { return }
+        found = true
+        for pin in profile.preferences?.pinnedExtensionIDs ?? [] where actions.contains(pin) {
+            pin.withCString { visitor?(context, $0) }
+        }
+    }
+    return found ? 1 : 0
 }

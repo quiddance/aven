@@ -4,6 +4,13 @@
 #include <windows.h>
 #include <cstdint>
 
+#if defined(AVEN_DESKTOP)
+#include "base/memory/raw_ptr_exclusion.h"
+#define AVEN_TOOL_BORROWED RAW_PTR_EXCLUSION
+#else
+#define AVEN_TOOL_BORROWED
+#endif
+
 namespace aven {
 
 enum class PageAction {
@@ -19,6 +26,75 @@ enum class PageAction {
   kExitReader,
   kToolbarReader,
 };
+
+// Optional Page Actions extension. Snapshots and their nested arrays are
+// borrowed only during the visitor. Context is valid for the bound owner.
+enum class PageTool {
+  kRead,
+  kShare,
+  kSave,
+  kPrint,
+  kReload,
+  kPicture,
+  kSettings,
+  kExtensions,
+  kAdd,
+  kRunExtension,
+  kPin,
+  kAllowAds,
+  kAllowTrackers,
+  kEnableTransparency,
+  kTransparent,
+  kCleanup,
+  kCSS,
+  kReset,
+  kUpdate,
+  kCounts,
+  kReadPins,
+  kToolbarExtension
+};
+struct PageToolChoice {
+  const wchar_t* key;
+  const wchar_t* title;
+  const wchar_t* detail;
+  bool selected;
+  bool enabled;
+  const uint8_t* icon;
+  size_t size;
+};
+struct PageToolState {
+  const wchar_t* host;
+  const wchar_t* profile;
+  const uint8_t* favicon;
+  size_t favicon_size;
+  int security;
+  bool private_page, picture, meeting, can_picture;
+  bool blocking, allow_ads, allow_trackers;
+  uint64_t ads, trackers;
+  bool styles, globally_enabled, transparent, custom, updating;
+  const wchar_t* css;
+  const wchar_t* status;
+  AVEN_TOOL_BORROWED const PageToolChoice* cleanup;
+  size_t cleanup_count;
+  AVEN_TOOL_BORROWED const PageToolChoice* extensions;
+  size_t extension_count;
+};
+using PageToolVisitor = void (*)(void*, const PageToolState*);
+struct PageToolBinding {
+  AVEN_TOOL_BORROWED void* owner;
+  uint64_t generation;
+  bool (*perform)(void*,
+                  uint64_t,
+                  PageTool,
+                  const wchar_t*,
+                  bool,
+                  void*,
+                  PageToolVisitor);
+  bool toolbar;
+};
+using SetPageTools = bool (*)(HWND, void*, const PageToolBinding*);
+
+#undef AVEN_TOOL_BORROWED
 
 // Optional reader extension. All pointers are borrowed for this call only.
 struct ReaderBlockDisplay {

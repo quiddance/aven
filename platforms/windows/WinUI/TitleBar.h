@@ -297,8 +297,7 @@ class BrowserTitleBar {
     center_.Background(address.Root().Background());
     center_.CornerRadius(Radius(appearance::kSidebarButtonCornerRadius));
     address.Root().Background(nullptr);
-    // The URL and Reader share the middle column. Only the URL's
-    // available text width changes when the book appears.
+    // Pins and Reader take space from the URL without moving Page Actions.
     address_field_.ColumnDefinitions().Append(ColumnDefinition());
     address_field_.Children().Append(address.Root());
     Grid::SetColumn(address_field_, 1);
@@ -318,17 +317,23 @@ class BrowserTitleBar {
     address_group_.Children().InsertAt(0, copy);
   }
 
-  void AttachPageActions(const Button& anchor,
-                         const Button& copy,
-                         const Button& reader) {
+  void AttachPageActions(const Button& copy,
+                         const std::array<Button, 3>& pins,
+                         const Button& reader,
+                         const Button& anchor) {
     AttachCopy(copy);
-    ColumnDefinition reader_slot;
-    reader_slot.Width({1, GridUnitType::Auto});
-    address_field_.ColumnDefinitions().Append(reader_slot);
-    Grid::SetColumn(reader, 1);
-    reader.TabIndex(static_cast<int>(controls_.size()));
-    controls_.push_back(reader);
-    address_field_.Children().Append(reader);
+    const auto append = [this](const Button& button) {
+      ColumnDefinition slot;
+      slot.Width({1, GridUnitType::Auto});
+      Grid::SetColumn(button, address_field_.ColumnDefinitions().Size());
+      address_field_.ColumnDefinitions().Append(slot);
+      button.TabIndex(static_cast<int>(controls_.size()));
+      controls_.push_back(button);
+      address_field_.Children().Append(button);
+    };
+    for (const auto& pin : pins)
+      append(pin);
+    append(reader);
     AttachAction(anchor);
   }
 

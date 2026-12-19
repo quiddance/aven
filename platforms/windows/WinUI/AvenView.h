@@ -722,7 +722,7 @@ class AvenView {
       else if (space_editor_.presented())
         space_editor_.Close();
       else if (page_actions_.open())
-        page_actions_.Close();
+        page_actions_.Dismiss();
       else if (callbacks_.dismiss_find)
         callbacks_.dismiss_find(callbacks_.context);
       return true;
@@ -872,9 +872,9 @@ class AvenView {
 
   void BindPageActions(void* context, PageActionCallback action) {
     page_actions_.Bind(context, action);
-    title_bar_.AttachPageActions(page_actions_.Anchor(),
-                                 page_actions_.CopyAnchor(),
-                                 page_actions_.ReaderAnchor());
+    title_bar_.AttachPageActions(
+        page_actions_.CopyAnchor(), page_actions_.ExtensionPins(),
+        page_actions_.ReaderAnchor(), page_actions_.Anchor());
     title_bar_.menu_opening = [this] { page_actions_.Close(); };
   }
 
@@ -916,6 +916,9 @@ class AvenView {
     return page_actions_.SetReader(data, blocks);
   }
 
+  void SetPageTools(const PageToolBinding& binding) {
+    page_actions_.SetTools(binding);
+  }
   void SetPageActionDevTools(bool available) {
     page_actions_.SetDevTools(available);
   }

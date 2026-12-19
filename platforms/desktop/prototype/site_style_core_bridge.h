@@ -73,6 +73,17 @@ int32_t aven_core_site_style_draft_visit(AvenCoreSiteStyleDraftHandle,
 // Failure preserves the draft and current saved rules. Release error with the
 // existing aven_core_dispose_string function. Reset removes only the exact
 // host.
+// A null key lists this host's features. Edits affect only this draft.
+typedef void (*AvenCoreCleanupVisitor)(void*,
+                                       const char* key,
+                                       const char* title,
+                                       const char* detail,
+                                       int32_t enabled);
+int32_t aven_core_site_style_cleanup(AvenCoreSiteStyleDraftHandle,
+                                     const char* key,
+                                     int32_t enabled,
+                                     void*,
+                                     AvenCoreCleanupVisitor);
 int32_t aven_core_site_style_draft_save(AvenCoreSiteStyleDraftHandle,
                                         int32_t reset,
                                         char** error);

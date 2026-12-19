@@ -1,0 +1,170 @@
+diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -3,6 +3,13 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/extensions/api/tabs/tabs_api.h"
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/extension_routes.h"
++#include "base/auto_reset.h"
++#include "content/public/browser/web_contents_delegate.h"
++#endif
+
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -893,6 +900,51 @@
+   }
+ #endif
+
++#if BUILDFLAG(IS_WIN)
++  if (aven::extension_routes.source && extension()) {
++    auto* sender = GetSenderWebContents();
++    if (!sender || sender->GetLastCommittedURL().SchemeIs("chrome-extension")) {
++      auto* source = aven::extension_routes.source(
++          sender, browser_context(), extension()->id());
++      if (!source || !source->GetDelegate() ||
++          !validated_url_.SchemeIsHTTPOrHTTPS() ||
++          validated_url_.has_username() || validated_url_.has_password())
++        return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));
++      if ((create_properties.window_id &&
++           *create_properties.window_id != extension_misc::kCurrentWindowId) ||
++          index_ || pinned_.value_or(false) || split_with_tab_id_)
++        return RespondNow(Error("This tab placement is unavailable in Aven."));
++      if (create_properties.opener_tab_id &&
++          *create_properties.opener_tab_id !=
++              sessions::SessionTabHelper::IdForTab(source).id())
++        return RespondNow(Error(kTabOpenerMustBeInSameWindowError));
++
++      const bool active = active_.value_or(true);
++      content::OpenURLParams open_params(
++          validated_url_, content::Referrer(),
++          active ? WindowOpenDisposition::kNewForegroundTab
++                 : WindowOpenDisposition::kNewBackgroundTab,
++          ui::PAGE_TRANSITION_LINK, false);
++      open_params.user_gesture = user_gesture();
++      open_params.initiator_origin = extension()->origin();
++      base::AutoReset<const content::OpenURLParams*> scope(
++          &aven::extension_open, &open_params);
++      auto* contents =
++          source->GetDelegate()->OpenURLFromTab(source, open_params, {});
++      if (!contents)
++        return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));
++      if (!has_callback())
++        return RespondNow(NoArguments());
++      auto tab = ExtensionTabUtil::CreateTabObject(
++          contents, ExtensionTabUtil::GetScrubTabBehavior(
++                        extension(), source_context_type(), contents),
++          extension());
++      tab.active = tab.selected = tab.highlighted = active;
++      return RespondNow(WithArguments(tab.ToValue()));
++    }
++  }
++#endif
++
+   opener_tab_id_ = create_properties.opener_tab_id;
+
+   // TODO(jstritar): Add a constant, chrome.tabs.TAB_ID_ACTIVE, that
+diff --git a/chrome/browser/extensions/extension_install_prompt.cc b/chrome/browser/extensions/extension_install_prompt.cc
+--- a/chrome/browser/extensions/extension_install_prompt.cc
++++ b/chrome/browser/extensions/extension_install_prompt.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/extensions/extension_install_prompt.h"
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/extension_routes.h"
++#endif
+
+ #include <optional>
+ #include <utility>
+@@ -290,6 +295,55 @@
+   // If true, auto confirm is enabled and already handled the result.
+   if (AutoConfirmPromptIfEnabled())
+     return;
++
++#if BUILDFLAG(IS_WIN)
++  if (aven::extension_routes.prompt && prompt_->extension() &&
++      !prompt_->requires_parent_permission() &&
++      (prompt_->type() == InstallPromptData::INSTALL_PROMPT ||
++       prompt_->type() == InstallPromptData::PERMISSIONS_PROMPT)) {
++    auto params = std::move(show_params_);
++    auto data = std::move(prompt_);
++    auto callback = std::move(done_callback_);
++    const auto permissions = data->GetPermissions();
++    std::u16string message;
++    if (!permissions.permissions.empty())
++      message = data->GetPermissionsHeading();
++    for (size_t i = 0; i < permissions.permissions.size(); ++i) {
++      message += u"\n\n" + permissions.permissions[i];
++      if (i < permissions.details.size() && !permissions.details[i].empty())
++        message += u"\n" + permissions.details[i];
++    }
++    const bool withhold = data->ShouldWithheldPermissionsOnDialogAccept();
++    const auto title = data->GetDialogTitle();
++    const auto accept = data->GetAcceptButtonLabel();
++    const auto cancel = data->GetAbortButtonLabel();
++    const auto origin = data->extension()->url().spec();
++    auto* parent = params->GetParentWebContents();
++    auto* profile = params->profile();
++    aven::extension_routes.prompt(
++        parent, profile, title, message, origin, accept, cancel, withhold,
++        base::BindOnce(
++            [](std::unique_ptr<ExtensionInstallPromptShowParams> params,
++               std::unique_ptr<InstallPromptData> data, DoneCallback callback,
++               bool withhold, bool accepted, bool grant_hosts) {
++              auto result = Result::USER_CANCELED;
++              if (params->WasParentDestroyed())
++                result = Result::ABORTED;
++              else if (accepted)
++                result = withhold && !grant_hosts
++                             ? Result::ACCEPTED_WITH_WITHHELD_PERMISSIONS
++                             : Result::ACCEPTED;
++              if (result == Result::ACCEPTED ||
++                  result == Result::ACCEPTED_WITH_WITHHELD_PERMISSIONS)
++                data->OnDialogAccepted();
++              else
++                data->OnDialogCanceled();
++              std::move(callback).Run(DoneCallbackPayload(result));
++            },
++            std::move(params), std::move(data), std::move(callback), withhold));
++    return;
++  }
++#endif
+
+   if (show_dialog_callback_.is_null())
+     show_dialog_callback_ = GetDefaultShowDialogCallback();
+diff --git a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc b/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
+--- a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
++++ b/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/ui/extensions/extension_install_ui_desktop.h"
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_WIN)
++#include "aven_desktop/extension_routes.h"
++#endif
+
+ #include <string>
+ #include <utility>
+@@ -127,6 +132,14 @@
+     return;
+   }
+
++#if BUILDFLAG(IS_WIN)
++  if (aven::extension_routes.installed) {
++    aven::extension_routes.installed(profile()->GetOriginalProfile(),
++                                     extension->name());
++    return;
++  }
++#endif
++
+   // Extensions aren't enabled by default in incognito so we confirm
+   // the install in a normal window.
+   Profile* current_profile = profile()->GetOriginalProfile();

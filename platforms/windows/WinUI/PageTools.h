@@ -1,0 +1,819 @@
+// Included by PageActions. UI objects belong to the same XAML root as
+// the address control. The native binding supplies copied display values.
+struct ToolChoice {
+  std::wstring key, title, detail;
+  bool selected, enabled;
+  std::vector<uint8_t> icon;
+};
+struct ToolModel {
+  std::wstring host, profile, css, status;
+  std::vector<ToolChoice> extensions, cleanup;
+  std::vector<uint8_t> favicon;
+  bool priv = false, picture = false, can_picture = false, meeting = false;
+  bool blocking = false, ads = false, trackers = false;
+  bool styles = false, global = false, transparent = false, custom = false,
+       updating = false;
+  int security = 0;
+  uint64_t ads_count = 0, tracker_count = 0;
+  static void Read(void* output, const PageToolState* s) {
+    auto& model = *static_cast<ToolModel*>(output);
+    model.host = s->host;
+    model.profile = s->profile;
+    model.css = s->css;
+    model.status = s->status;
+    model.priv = s->private_page;
+    model.picture = s->picture;
+    model.can_picture = s->can_picture;
+    model.meeting = s->meeting;
+    model.blocking = s->blocking;
+    model.ads = s->allow_ads;
+    model.trackers = s->allow_trackers;
+    model.ads_count = s->ads;
+    model.tracker_count = s->trackers;
+    model.styles = s->styles;
+    model.global = s->globally_enabled;
+    model.transparent = s->transparent;
+    model.custom = s->custom;
+    model.updating = s->updating;
+    model.security = s->security;
+    if (s->favicon_size)
+      model.favicon.assign(s->favicon, s->favicon + s->favicon_size);
+    const auto copy = [](auto& list, const PageToolChoice* row, size_t length) {
+      for (size_t i = 0; i < length; ++i) {
+        const auto& item = row[i];
+        ToolChoice c{item.key,      item.title,   item.detail,
+                     item.selected, item.enabled, {}};
+        if (item.size)
+          c.icon.assign(item.icon, item.icon + item.size);
+        list.push_back(std::move(c));
+      }
+    };
+    copy(model.cleanup, s->cleanup, s->cleanup_count);
+    copy(model.extensions, s->extensions, s->extension_count);
+  }
+};
+enum class Section { kOverview, kAppearance, kCSS, kReset };
+PageToolBinding tools_{};
+ToolModel model_;
+Section section_ = Section::kOverview;
+const SidebarStyle& style_;
+ScrollViewer scroll_;
+StackPanel body_, overview_, extensions_, options_, subpanel_, privacy_,
+    connection_, title_;
+Grid headline_, identity_;
+Border protection_, quick_bar_;
+TextBlock host_text_, counts_, failure_, reader_label_, connection_detail_,
+    picture_label_;
+std::array<Button, 3> quick_commands_{{nullptr, nullptr, nullptr}};
+Button settings_{nullptr};
+Button appearance_{nullptr}, picture_{nullptr}, back_{nullptr},
+    css_edit_{nullptr}, reset_{nullptr}, enable_{nullptr}, update_{nullptr},
+    save_css_{nullptr};
+ToggleSwitch ads_switch_, trackers_switch_, transparent_;
+TextBox css_;
+bool reflecting_ = false;
+Microsoft::UI::Dispatching::DispatcherQueueTimer timer_{nullptr};
+Microsoft::UI::Xaml::Media::Animation::Storyboard slide_{nullptr};
+TranslateTransform slide_offset_;
+std::shared_ptr<int> tool_life_ = std::make_shared<int>();
+static TextBlock Caption(const hstring& label,
+                         double size = 12,
+                         bool bold = false) {
+  TextBlock text;
+  text.Text(label);
+  text.FontSize(size);
+  if (bold)
+    text.FontWeight(Windows::UI::Text::FontWeight{600});
+  text.VerticalAlignment(VerticalAlignment::Center);
+  text.TextTrimming(TextTrimming::CharacterEllipsis);
+  return text;
+}
+static Grid Pair(const FrameworkElement& left, const FrameworkElement& right) {
+  Grid row;
+  row.ColumnSpacing(8);
+  row.ColumnDefinitions().Append(ColumnDefinition());
+  ColumnDefinition edge;
+  edge.Width({1, GridUnitType::Auto});
+  row.ColumnDefinitions().Append(edge);
+  left.VerticalAlignment(VerticalAlignment::Center);
+  right.VerticalAlignment(VerticalAlignment::Center);
+  Grid::SetColumn(right, 1);
+  row.Children().Append(left);
+  row.Children().Append(right);
+  return row;
+}
+static StackPanel Line(const wchar_t* symbol, const FrameworkElement& label) {
+  StackPanel line;
+  line.Orientation(Orientation::Horizontal);
+  line.Spacing(9);
+  auto icon = NamedGlyph(symbol, 15);
+  icon.Width(19);
+  icon.VerticalAlignment(VerticalAlignment::Center);
+  icon.Opacity(.8);
+  line.Children().Append(icon);
+  line.Children().Append(label);
+  return line;
+}
+static void Visible(const UIElement& e, bool on) {
+  e.Visibility(on ? Visibility::Visible : Visibility::Collapsed);
+}
+static UIElement Artwork(const std::vector<uint8_t>& png,
+                         const wchar_t* fallback) {
+  if (!png.empty() && png.size() <= 1024 * 1024)
+    try {
+      using Windows::Storage::Streams::IRandomAccessStream;
+      winrt::com_ptr<IStream> stream;
+      check_hresult(CreateStreamOnHGlobal(nullptr, TRUE, stream.put()));
+      ULONG written = 0;
+      check_hresult(
+          stream->Write(png.data(), static_cast<ULONG>(png.size()), &written));
+      check_hresult(stream->Seek({}, STREAM_SEEK_SET, nullptr));
+      IRandomAccessStream random{nullptr};
+      check_hresult(CreateRandomAccessStreamOverStream(
+          stream.get(), BSOS_DEFAULT, guid_of<IRandomAccessStream>(),
+          put_abi(random)));
+      Microsoft::UI::Xaml::Media::Imaging::BitmapImage bitmap;
+      bitmap.DecodePixelWidth(48);
+      bitmap.SetSource(random);
+      Image image;
+      image.Source(bitmap);
+      image.Width(20);
+      image.Height(20);
+      return image;
+    } catch (const hresult_error&) {
+    }
+  return NamedGlyph(fallback, 19);
+}
+Button Row(const wchar_t* text, const wchar_t* symbol, const TextBlock& label) {
+  auto b = style_.MakeButton(text);
+  b.Height(34);
+  b.HorizontalAlignment(HorizontalAlignment::Stretch);
+  b.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+  b.Padding({7, 0, 7, 0});
+  label.Text(text);
+  label.FontSize(13);
+  label.VerticalAlignment(VerticalAlignment::Center);
+  b.Content(Line(symbol, label));
+  return b;
+}
+Button Link(const wchar_t* label) {
+  auto b = style_.MakeButton(label);
+  b.Content(box_value(hstring(label)));
+  b.FontSize(12);
+  b.Padding({7, 2, 7, 2});
+  b.MinHeight(28);
+  return b;
+}
+void Fail(const wchar_t* error) {
+  failure_.Text(error);
+  Visible(failure_, *error != 0);
+}
+void Command(const Button& b, PageTool command, std::wstring key = {}) {
+  b.Click([this, life = std::weak_ptr<int>(tool_life_), command,
+           key = std::move(key)](auto&&, auto&&) {
+    if (!life.expired())
+      RunTool(command, key);
+  });
+}
+bool ReadTools() {
+  ToolModel next;
+  if (!tools_.perform ||
+      !tools_.perform(tools_.owner, tools_.generation, PageTool::kRead, L"",
+                      false, &next, ToolModel::Read))
+    return false;
+  model_ = std::move(next);
+  return true;
+}
+void RunTool(PageTool action,
+             const std::wstring& key = {},
+             bool enabled = false) {
+  if (!open_ || retiring_ || !tools_.perform || reflecting_)
+    return;
+  auto current = std::weak_ptr<int>(open_);
+  const auto binding = tools_;
+  const bool ok = binding.perform(binding.owner, binding.generation, action,
+                                  key.c_str(), enabled, nullptr, nullptr);
+  if (current.expired())
+    return;
+  if (!ReadTools()) {
+    Close();
+    return;
+  }
+  ReflectTools(action == PageTool::kPin);
+  if (ok && (action == PageTool::kReset || action == PageTool::kCSS))
+    ShowSection(Section::kAppearance);
+  if (!ok)
+    Fail(L"Couldn’t apply the change. Check the site and try again.");
+}
+Grid Switch(const wchar_t* text,
+            const ToggleSwitch& toggle,
+            PageTool command,
+            std::wstring key = {}) {
+  Name(toggle, text);
+  toggle.OnContent(nullptr);
+  toggle.OffContent(nullptr);
+  toggle.MinWidth(0);
+  toggle.Width(48);
+  toggle.Height(34);
+  toggle.Toggled(
+      [this, life = std::weak_ptr<int>(tool_life_), command,
+       key = std::move(key)](
+          const winrt::Windows::Foundation::IInspectable& sender, auto&&) {
+        if (!life.expired() && !reflecting_)
+          RunTool(command, key, sender.as<ToggleSwitch>().IsOn());
+      });
+  auto title = Caption(text);
+  title.TextWrapping(TextWrapping::Wrap);
+  return Pair(title, toggle);
+}
+Button Quick(const wchar_t* text, const wchar_t* label, const wchar_t* symbol) {
+  auto b = style_.MakeButton(label);
+  b.HorizontalAlignment(HorizontalAlignment::Stretch);
+  b.Padding({0, 4, 0, 4});
+  b.Height(51);
+  StackPanel stack;
+  stack.Spacing(4);
+  auto icon = NamedGlyph(symbol, 16);
+  icon.HorizontalAlignment(HorizontalAlignment::Center);
+  stack.Children().Append(icon);
+  auto title = Caption(text, 10, true);
+  title.HorizontalAlignment(HorizontalAlignment::Center);
+  stack.Children().Append(title);
+  b.Content(stack);
+  return b;
+}
+void PaintCard(const Border& card, const UIElement& content, float inset) {
+  card.CornerRadius(Radius(10));
+  card.Padding({inset, inset, inset, inset});
+  card.Background(style_.address());
+  card.Child(content);
+}
+PageToolBinding toolbar_tools_{};
+std::array<Button, 3> extension_pins_{};
+std::array<std::wstring, 3> pin_keys_{};
+void SetupPins() {
+  for (size_t i = 0; i < extension_pins_.size(); ++i) {
+    auto button =
+        style_.MakeAddressButton(L"Extension", L"puzzlepiece.extension");
+    button.Padding({2, 0, 2, 0});
+    Visible(button, false);
+    button.Click(
+        [this, i, life = std::weak_ptr<int>(tool_life_)](auto&&, auto&&) {
+          if (life.expired() || open_ || pin_keys_[i].empty() ||
+              !toolbar_tools_.perform)
+            return;
+          auto binding = toolbar_tools_;
+          auto key = pin_keys_[i];
+          binding.perform(binding.owner, binding.generation,
+                          PageTool::kToolbarExtension, key.c_str(), false,
+                          nullptr, nullptr);
+        });
+    extension_pins_[i] = button;
+  }
+}
+Grid ActionIcon(const ToolChoice& item, bool compact) {
+  Grid face;
+  face.Width(compact ? 24 : 34);
+  face.Height(compact ? 24 : 30);
+  face.Children().Append(Artwork(item.icon, L"puzzlepiece.extension"));
+  if (!item.detail.empty()) {
+    auto badge = Caption(hstring(item.detail.substr(0, 4)), 9, true);
+    Border badge_card;
+    badge_card.Background(style_.address());
+    badge_card.CornerRadius(Radius(3));
+    badge_card.VerticalAlignment(VerticalAlignment::Bottom);
+    badge_card.HorizontalAlignment(HorizontalAlignment::Left);
+    badge_card.Child(badge);
+    face.Children().Append(badge_card);
+  }
+  return face;
+}
+void RenderPins(const ToolModel& snapshot) {
+  size_t i = 0;
+  for (auto& item : snapshot.extensions) {
+    if (!item.selected || i == extension_pins_.size())
+      continue;
+    auto button = extension_pins_[i];
+    pin_keys_[i++] = item.key;
+    Name(button, hstring(item.title));
+    ToolTipService::SetToolTip(button, box_value(hstring(item.title)));
+    button.Content(ActionIcon(item, true));
+    button.IsEnabled(item.enabled);
+    Visible(button, true);
+  }
+  for (; i < extension_pins_.size(); ++i) {
+    if (pin_keys_[i].empty())
+      continue;
+    pin_keys_[i].clear();
+    auto button = extension_pins_[i];
+    Visible(button, false);
+    button.Content(nullptr);
+    Name(button, L"Extension");
+    ToolTipService::SetToolTip(button, nullptr);
+  }
+}
+void BuildOverview() {
+  SetupPins();
+  overview_.Spacing(9);
+  identity_.Width(22);
+  identity_.Height(22);
+  host_text_ = Caption(L"", 14, true);
+  auto subtitle = Caption(L"Page actions", 11);
+  subtitle.Foreground(style_.secondary());
+  title_.Children().Append(host_text_);
+  title_.Children().Append(subtitle);
+  Grid head;
+  head.ColumnSpacing(10);
+  ColumnDefinition mark;
+  mark.Width({24, GridUnitType::Pixel});
+  head.ColumnDefinitions().Append(mark);
+  head.ColumnDefinitions().Append(ColumnDefinition());
+  head.Children().Append(identity_);
+  Grid::SetColumn(title_, 1);
+  head.Children().Append(title_);
+  auto dismiss = style_.MakeButton(L"Close Page Actions", true);
+  dismiss.Content(Glyph(L"\uE711", 12));
+  dismiss.Click([this](auto&&, auto&&) { Dismiss(); });
+  headline_ = Pair(head, dismiss);
+  overview_.Children().Append(headline_);
+  Grid bar;
+  auto share = Quick(L"Share", L"Share Page", L"square.and.arrow.up");
+  auto save = Quick(L"Save", L"Save Page", L"arrow.down.to.line");
+  auto print = Quick(L"Print", L"Print", L"printer");
+  devtools_ = Quick(L"DevTools", L"Developer Tools", L"curlybraces");
+  quick_commands_ = {share, save, print};
+  Command(share, PageTool::kShare);
+  Command(save, PageTool::kSave);
+  Command(print, PageTool::kPrint);
+  devtools_.Click([this](auto&&, auto&&) {
+    if (open_ && !retiring_ && action_)
+      action_(context_, PageAction::kDevTools);
+  });
+  devtools_.IsEnabled(false);
+  int i = 0;
+  for (auto b : {share, save, print, devtools_}) {
+    bar.ColumnDefinitions().Append(ColumnDefinition());
+    Grid::SetColumn(b, i++);
+    bar.Children().Append(b);
+  }
+  PaintCard(quick_bar_, bar, 4);
+  overview_.Children().Append(quick_bar_);
+  StackPanel zoom;
+  zoom.Orientation(Orientation::Horizontal);
+  const wchar_t* labels[] = {L"Zoom Out", L"Reset Zoom", L"Zoom In"};
+  const PageAction ops[] = {PageAction::kZoomOut, PageAction::kResetZoom,
+                            PageAction::kZoomIn};
+  for (int j = 0; j < 3; ++j) {
+    auto button = style_.MakeButton(labels[j]);
+    button.Width(j == 1 ? 54 : 34);
+    button.Height(30);
+    button.Padding({0, 0, 0, 0});
+    if (j != 1)
+      button.Content(NamedGlyph(j ? L"plus" : L"minus", 14));
+    button.Click([this, action = ops[j]](auto&&, auto&&) {
+      if (open_ && !retiring_ && action_)
+        action_(context_, action);
+    });
+    zoom_[j] = button;
+    zoom.Children().Append(button);
+  }
+  Border zoom_card;
+  PaintCard(zoom_card, zoom, 1);
+  overview_.Children().Append(
+      Pair(Line(L"textformat.size", Caption(L"Zoom", 13)), zoom_card));
+  extensions_.Spacing(6);
+  overview_.Children().Append(extensions_);
+  StackPanel rows;
+  reader_button_ = Row(L"Reader Mode", L"text.page", reader_label_);
+  reader_button_.IsEnabled(false);
+  reader_button_.Click([this](auto&&, auto&&) {
+    if (open_ && !retiring_ && action_)
+      action_(context_, PageAction::kReader);
+  });
+  rows.Children().Append(reader_button_);
+  picture_ = Row(L"Picture in Picture", L"pip.enter", picture_label_);
+  Command(picture_, PageTool::kPicture);
+  rows.Children().Append(picture_);
+  appearance_ =
+      Row(L"Transparency and cleanup", L"circle.lefthalf.filled", TextBlock());
+  appearance_.Content(Pair(
+      Line(L"circle.lefthalf.filled", Caption(L"Transparency and cleanup", 13)),
+      NamedGlyph(L"chevron.right", 11)));
+  appearance_.Click(
+      [this](auto&&, auto&&) { ShowSection(Section::kAppearance); });
+  rows.Children().Append(appearance_);
+  auto settings = Row(L"Site Settings", L"gearshape", TextBlock());
+  settings_ = settings;
+  Command(settings, PageTool::kSettings);
+  rows.Children().Append(settings);
+  overview_.Children().Append(rows);
+  privacy_.Spacing(3);
+  privacy_.Children().Append(
+      Line(L"shield.lefthalf.filled", Caption(L"Content blocking", 12, true)));
+  counts_ = Caption(L"", 11);
+  counts_.Foreground(style_.secondary());
+  counts_.Margin({0, 4, 0, 2});
+  ToolTipService::SetToolTip(
+      counts_,
+      box_value(
+          L"Blocked network requests on this page. Categories can overlap."));
+  privacy_.Children().Append(counts_);
+  privacy_.Children().Append(
+      Switch(L"Allow ads on this site", ads_switch_, PageTool::kAllowAds));
+  privacy_.Children().Append(Switch(L"Allow trackers on this site",
+                                    trackers_switch_,
+                                    PageTool::kAllowTrackers));
+  auto reload = Link(L"Reload");
+  reload.Content(Line(L"arrow.clockwise", Caption(L"Reload", 11)));
+  Name(reload, L"Reload Page");
+  Command(reload, PageTool::kReload);
+  auto hint = Caption(L"Reload to apply changes", 10);
+  hint.Foreground(style_.secondary());
+  privacy_.Children().Append(Pair(hint, reload));
+  PaintCard(protection_, privacy_, 10);
+  overview_.Children().Append(protection_);
+  certificate_ = style_.MakeButton(L"View Certificate");
+  certificate_.HorizontalAlignment(HorizontalAlignment::Stretch);
+  certificate_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+  certificate_.Padding({4, 6, 4, 6});
+  certificate_.Click([this](auto&&, auto&&) {
+    if (open_ && !retiring_ && action_)
+      action_(context_, PageAction::kCertificate);
+  });
+  security_.FontSize(12);
+  security_.FontWeight(Windows::UI::Text::FontWeight{600});
+  security_.TextWrapping(TextWrapping::Wrap);
+  connection_detail_ = Caption(L"", 11);
+  connection_detail_.TextWrapping(TextWrapping::Wrap);
+  connection_detail_.Foreground(style_.secondary());
+  connection_.Spacing(3);
+  connection_.Children().Append(security_);
+  connection_.Children().Append(connection_detail_);
+  overview_.Children().Append(certificate_);
+}
+void BuildTools() {
+  BuildOverview();
+  subpanel_.Spacing(10);
+  back_ = Link(L"Back");
+  back_.Content(NamedGlyph(L"chevron.left", 14));
+  back_.Click([this](auto&&, auto&&) { Back(); });
+  StackPanel title;
+  title.Children().Append(Caption(L"Transparency and cleanup", 14, true));
+  detail_host_.FontSize(11);
+  detail_host_.Foreground(style_.secondary());
+  detail_host_.TextTrimming(TextTrimming::CharacterEllipsis);
+  title.Children().Append(detail_host_);
+  subpanel_.Children().Append(Pair(title, back_));
+  options_.Spacing(7);
+  options_.Children().Append(
+      Switch(L"Transparent background", transparent_, PageTool::kTransparent));
+  enable_ = Link(L"Enable Web Transparency");
+  Command(enable_, PageTool::kEnableTransparency);
+  options_.Children().Append(enable_);
+  options_.Children().Append(cleanup_);
+  cleanup_.Spacing(6);
+  css_edit_ = Link(L"Custom CSS…");
+  css_edit_.Click([this](auto&&, auto&&) { ShowSection(Section::kCSS); });
+  reset_ = Link(L"Reset");
+  reset_.Click([this](auto&&, auto&&) { ShowSection(Section::kReset); });
+  options_.Children().Append(Pair(css_edit_, reset_));
+  update_ = Link(L"Check for Style Updates");
+  Command(update_, PageTool::kUpdate);
+  options_.Children().Append(update_);
+  subpanel_.Children().Append(options_);
+  css_.AcceptsReturn(true);
+  css_.TextWrapping(TextWrapping::Wrap);
+  css_.Height(180);
+  css_.FontFamily(FontFamily(L"Consolas"));
+  css_.PlaceholderText(L"/* Custom CSS for this site */");
+  Name(css_, L"Custom CSS");
+  subpanel_.Children().Append(css_);
+  save_css_ = Link(L"Save CSS");
+  save_css_.Click([this](auto&&, auto&&) {
+    RunTool(PageTool::kCSS, std::wstring(css_.Text()));
+  });
+  subpanel_.Children().Append(save_css_);
+  reset_confirm_.Spacing(10);
+  auto explanation = Caption(
+      L"Reset this site’s appearance? This removes the custom CSS and restores "
+      L"the default background and cleanup options.");
+  explanation.TextWrapping(TextWrapping::Wrap);
+  reset_confirm_.Children().Append(explanation);
+  auto cancel = Link(L"Cancel");
+  cancel.Click([this](auto&&, auto&&) { Back(); });
+  auto confirm = Link(L"Reset Site");
+  Command(confirm, PageTool::kReset);
+  reset_confirm_.Children().Append(Pair(confirm, cancel));
+  subpanel_.Children().Append(reset_confirm_);
+  normal_.Children().Append(overview_);
+  normal_.Children().Append(subpanel_);
+  failure_ = Caption(L"", 11);
+  failure_.TextWrapping(TextWrapping::Wrap);
+  Automation::AutomationProperties::SetLiveSetting(
+      failure_, Automation::Peers::AutomationLiveSetting::Polite);
+  normal_.Children().Append(failure_);
+  normal_.RenderTransform(slide_offset_);
+  scroll_.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+  scroll_.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+  scroll_.Content(body_);
+  panel_.Child(scroll_);
+}
+StackPanel cleanup_, reset_confirm_;
+void Back() {
+  ShowSection(section_ == Section::kAppearance ? Section::kOverview
+                                               : Section::kAppearance);
+}
+void ShowSection(Section section, bool animate = true) {
+  if (retiring_)
+    return;
+  const bool forward = section > section_;
+  const auto previous = section_;
+  section_ = section;
+  if (slide_) {
+    slide_.Stop();
+    slide_ = nullptr;
+  }
+  Visible(overview_, section == Section::kOverview);
+  Visible(subpanel_, section != Section::kOverview);
+  Visible(options_, section == Section::kAppearance);
+  Visible(css_, section == Section::kCSS);
+  Visible(save_css_, section == Section::kCSS);
+  Visible(reset_confirm_, section == Section::kReset);
+  if (section == Section::kCSS)
+    css_.Text(model_.css);
+  Fail(section == Section::kAppearance ? model_.status.c_str() : L"");
+  scroll_.ChangeView(
+      nullptr, box_value(0.).as<Windows::Foundation::IReference<double>>(),
+      nullptr, true);
+  if (!animate || !open_)
+    return;
+  Place();
+  panel_.UpdateLayout();
+  if (section == Section::kCSS)
+    css_.Focus(FocusState::Programmatic);
+  else if (section == Section::kOverview)
+    appearance_.Focus(FocusState::Programmatic);
+  else if (section == Section::kAppearance && previous == Section::kCSS)
+    css_edit_.Focus(FocusState::Programmatic);
+  else
+    back_.Focus(FocusState::Programmatic);
+  if (!SidebarAnimationsEnabled())
+    return;
+  using namespace Microsoft::UI::Xaml::Media::Animation;
+  slide_ = Storyboard();
+  slide_.FillBehavior(FillBehavior::Stop);
+  DoubleAnimation transition;
+  transition.From(
+      box_value(forward ? normal_.ActualWidth() : -normal_.ActualWidth())
+          .as<Windows::Foundation::IReference<double>>());
+  transition.To(box_value(0.).as<Windows::Foundation::IReference<double>>());
+  transition.Duration({std::chrono::milliseconds(200), DurationType::TimeSpan});
+  CubicEase ease;
+  ease.EasingMode(EasingMode::EaseOut);
+  transition.EasingFunction(ease);
+  Storyboard::SetTarget(transition, slide_offset_);
+  Storyboard::SetTargetProperty(transition, L"X");
+  slide_.Children().Append(transition);
+  try {
+    slide_.Begin();
+  } catch (const hresult_error&) {
+    slide_ = nullptr;
+  }
+}
+void BuildExtensions() {
+  extensions_.Children().Clear();
+  StackPanel heading;
+  heading.Children().Append(Caption(L"Extensions", 12, true));
+  auto profile = Caption(hstring(model_.profile), 11);
+  Visible(profile, !model_.priv);
+  profile.Foreground(style_.secondary());
+  heading.Children().Append(profile);
+  auto manage = Link(L"Manage");
+  Name(manage, L"Manage Extensions");
+  Command(manage, PageTool::kExtensions);
+  Visible(manage, !model_.priv);
+  extensions_.Children().Append(Pair(heading, manage));
+  StackPanel tiles;
+  tiles.Orientation(Orientation::Horizontal);
+  tiles.Spacing(5);
+  size_t pins = 0;
+  for (const auto& item : model_.extensions)
+    if (item.selected)
+      ++pins;
+  for (auto& item : model_.extensions) {
+    auto action = Link(item.title.c_str());
+    action.IsEnabled(item.enabled);
+    action.Width(52);
+    action.Height(36);
+    action.Padding({0, 0, 0, 0});
+    action.Content(ActionIcon(item, false));
+    Command(action, PageTool::kRunExtension, item.key);
+    if (model_.priv)
+      tiles.Children().Append(action);
+    else {
+      auto pin =
+          Link(((item.selected ? L"Unpin " : L"Pin ") + item.title).c_str());
+      pin.Content(NamedGlyph(item.selected ? L"pin.fill" : L"pin", 9));
+      pin.MinWidth(0);
+      pin.MinHeight(0);
+      pin.Width(16);
+      pin.Height(16);
+      pin.Padding({0, 0, 0, 0});
+      pin.HorizontalAlignment(HorizontalAlignment::Right);
+      pin.VerticalAlignment(VerticalAlignment::Bottom);
+      pin.IsEnabled(item.selected || pins < 3);
+      Command(pin, PageTool::kPin, item.key);
+      Grid tile;
+      tile.Children().Append(action);
+      tile.Children().Append(pin);
+      Border card;
+      PaintCard(card, tile, 1);
+      tiles.Children().Append(card);
+    }
+  }
+  if (!model_.priv) {
+    auto add = Link(L"Add Extension");
+    add.Width(48);
+    add.Height(36);
+    add.Background(style_.address());
+    add.Content(NamedGlyph(L"plus", 15));
+    Command(add, PageTool::kAdd);
+    if (model_.extensions.empty()) {
+      StackPanel hint;
+      hint.VerticalAlignment(VerticalAlignment::Center);
+      hint.Children().Append(Caption(L"No extension buttons yet", 11, true));
+      auto text = Caption(L"Add an extension to this profile.", 10);
+      text.Foreground(style_.secondary());
+      hint.Children().Append(text);
+      tiles.Children().Append(hint);
+    }
+    tiles.Children().Append(add);
+  }
+  ScrollViewer strip;
+  strip.HorizontalScrollMode(ScrollMode::Enabled);
+  strip.HorizontalScrollBarVisibility(ScrollBarVisibility::Auto);
+  strip.VerticalScrollMode(ScrollMode::Disabled);
+  strip.VerticalScrollBarVisibility(ScrollBarVisibility::Disabled);
+  strip.Content(tiles);
+  extensions_.Children().Append(strip);
+  Visible(extensions_,
+          tools_.perform && (!model_.priv || !model_.extensions.empty()));
+}
+void BuildChoices() {
+  cleanup_.Children().Clear();
+  cleanup_switches_.clear();
+  if (model_.cleanup.empty()) {
+    auto text = Caption(
+        L"No cleanup options are bundled for this site. You can add your own "
+        L"CSS below.",
+        11);
+    text.TextWrapping(TextWrapping::Wrap);
+    text.Foreground(style_.secondary());
+    cleanup_.Children().Append(text);
+  } else {
+    cleanup_.Children().Append(Caption(L"Cleanup", 12, true));
+    for (const auto& feature : model_.cleanup) {
+      ToggleSwitch toggle;
+      cleanup_.Children().Append(Switch(feature.title.c_str(), toggle,
+                                        PageTool::kCleanup, feature.key));
+      if (!feature.detail.empty()) {
+        auto detail = Caption(hstring(feature.detail), 11);
+        detail.TextWrapping(TextWrapping::Wrap);
+        detail.Foreground(style_.secondary());
+        cleanup_.Children().Append(detail);
+      }
+      cleanup_switches_.push_back(toggle);
+    }
+  }
+}
+std::vector<ToggleSwitch> cleanup_switches_;
+void Counts(uint64_t ads, uint64_t trackers) {
+  counts_.Text(hstring(std::to_wstring(ads) + L"  Ads blocked       " +
+                       std::to_wstring(trackers) + L"  Trackers blocked"));
+}
+void ReflectTools(bool refresh_extensions) {
+  reflecting_ = true;
+  if (refresh_extensions) {
+    BuildExtensions();
+    if (toolbar_tools_.perform)
+      RenderPins(model_);
+  }
+  for (auto& cmd : quick_commands_)
+    cmd.IsEnabled(tools_.perform != nullptr);
+  settings_.IsEnabled(tools_.perform != nullptr);
+
+  Visible(protection_, model_.blocking);
+  Visible(appearance_, model_.styles);
+  picture_.IsEnabled(model_.can_picture);
+  const wchar_t* text = model_.picture   ? L"Exit Picture in Picture"
+                        : model_.meeting ? L"Float Meeting"
+                                         : L"Picture in Picture";
+  picture_label_.Text(text);
+  Name(picture_, text);
+  Visible(picture_, tools_.perform != nullptr);
+  ads_switch_.IsOn(model_.ads);
+  trackers_switch_.IsOn(model_.trackers);
+  Counts(model_.ads_count, model_.tracker_count);
+  transparent_.IsEnabled(model_.global);
+  transparent_.IsOn(model_.global && model_.transparent);
+  Visible(enable_, !model_.global);
+  reset_.IsEnabled(model_.custom);
+  update_.IsEnabled(!model_.updating);
+  update_.Content(box_value(
+      hstring(model_.updating ? L"Updating…" : L"Check for Style Updates")));
+  for (size_t i = 0;
+       i < std::min(model_.cleanup.size(), cleanup_switches_.size()); ++i)
+    cleanup_switches_[i].IsOn(model_.cleanup[i].selected);
+  Fail(model_.status.c_str());
+  reflecting_ = false;
+}
+void PresentTools() {
+  model_ = {};
+  if (!ReadTools())
+    tools_ = {};
+  host_text_.Text(model_.host.empty() ? origin_.Text() : hstring(model_.host));
+  ToolTipService::SetToolTip(host_text_, box_value(origin_.Text()));
+  detail_host_.Text(host_text_.Text());
+  identity_.Children().Clear();
+  identity_.Children().Append(Artwork(model_.favicon, L"globe"));
+  const bool secure = model_.security == 1;
+  const bool unsafe = insecure_ || model_.security >= 2;
+  connection_detail_.Text(secure ? L"Your connection to this site is encrypted."
+                          : unsafe
+                              ? L"Avoid entering sensitive information here."
+                              : L"");
+  Visible(connection_detail_, secure || unsafe);
+  certificate_.Content(nullptr);
+  auto mark = NamedGlyph(secure   ? L"lock.fill"
+                         : unsafe ? L"lock.open.fill"
+                                  : L"info.circle",
+                         14);
+  if (!high_contrast_) {
+    if (secure)
+      mark.Foreground(Brush(dark_ ? Windows::UI::Color{255, 76, 211, 119}
+                                  : Windows::UI::Color{255, 23, 120, 63}));
+    else if (unsafe)
+      mark.Foreground(Brush(model_.security == 2
+                                ? Windows::UI::Color{255, 228, 142, 31}
+                                : Windows::UI::Color{255, 222, 69, 69}));
+  }
+  Grid trust;
+  ColumnDefinition column;
+  column.Width({22, GridUnitType::Pixel});
+  trust.ColumnDefinitions().Append(column);
+  trust.ColumnDefinitions().Append(ColumnDefinition());
+  trust.ColumnSpacing(6);
+  trust.Children().Append(mark);
+  if (auto parent = connection_.Parent().try_as<Grid>())
+    parent.Children().Clear();
+  Grid::SetColumn(connection_, 1);
+  trust.Children().Append(connection_);
+  certificate_.Content(trust);
+  BuildChoices();
+  ReflectTools(true);
+  ShowSection(Section::kOverview, false);
+}
+TextBlock detail_host_;
+bool insecure_ = false;
+void BeginCounts() {
+  if ((!model_.blocking && !model_.styles) || !tools_.perform || !open_)
+    return;
+  timer_ = panel_.DispatcherQueue().CreateTimer();
+  timer_.Interval(std::chrono::seconds(1));
+  timer_.Tick([this, life = std::weak_ptr<int>(open_)](auto&&, auto&&) {
+    if (life.expired() || retiring_ || !tools_.perform)
+      return;
+    if (model_.updating && ReadTools() && !model_.updating) {
+      BuildChoices();
+      ReflectTools(false);
+    }
+    if (!model_.blocking)
+      return;
+    tools_.perform(tools_.owner, tools_.generation, PageTool::kCounts, L"",
+                   false, this, [](void* ctx, const PageToolState* s) {
+                     static_cast<PageActions*>(ctx)->Counts(s->ads,
+                                                            s->trackers);
+                   });
+  });
+  timer_.Start();
+}
+void ClearTools() {
+  if (timer_) {
+    timer_.Stop();
+    timer_ = nullptr;
+  }
+  if (slide_) {
+    slide_.Stop();
+    slide_ = nullptr;
+  }
+  section_ = Section::kOverview;
+  css_.Text(L"");
+  model_ = {};
+  tools_ = {};
+}
+bool BackFromTools() {
+  if (section_ == Section::kOverview)
+    return false;
+  Back();
+  return true;
+}
