@@ -35,6 +35,9 @@ jobs:
     uses: ./.github/workflows/portable-core.yml
 
   vpn:
+    permissions:
+      actions: read
+      contents: read
     needs: plan
     if: fromJSON(needs.plan.outputs.jobs).vpn
     uses: ./.github/workflows/vpn.yml
