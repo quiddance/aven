@@ -8,9 +8,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -50,14 +52,19 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("usage: aven-updater sign PRIVATE_KEY_PATH MANIFEST_PATH")
 		}
 		return signManifest(args[1], args[2])
+	case "installer":
+		if len(args) != 2 {
+			return errors.New("expected installer channel")
+		}
+		return serveInstaller(ctx, args[1])
 	case "check", "prepare":
-		return runUpdate(ctx, args[0], args[1:])
+		return runUpdate(ctx, args[0], args[1:], nil)
 	default:
 		return errors.New("unknown updater command")
 	}
 }
 
-func runUpdate(ctx context.Context, command string, args []string) error {
+func runUpdate(ctx context.Context, command string, args []string, channel net.Conn) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	directory := flags.String("root", "", "absolute path to Aven’s installation")
 	expected := flags.String("version", "", "release version accepted by the user")
@@ -78,6 +85,23 @@ func runUpdate(ctx context.Context, command string, args []string) error {
 		return err
 	}
 	if command == "prepare" {
+		if runtime.GOOS == "darwin" {
+			if channel == nil {
+				return startInstaller(ctx, root, args)
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			home, err := os.UserHomeDir()
+			if err != nil || (*result != "" && *result != filepath.Join(home, "Library", "Application Support", "Aven", "Updates", "LastFailure.json")) {
+				return errors.New("unexpected installation receipt location")
+			}
+			if exe != filepath.Join(installerApp(root), "Contents", "MacOS", "aven-updater") {
+				return errors.New("wrong installer location")
+			}
+			return prepare(ctx, updateClient(), root, config, *expected, *pid, channel, channel, *result)
+		}
 		return prepare(ctx, updateClient(), root, config, *expected, *pid, os.Stdin, os.Stdout, *result)
 	}
 	manifest, err := getRelease(ctx, updateClient(), config)

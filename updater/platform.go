@@ -50,6 +50,10 @@ func verifyPlatform(ctx context.Context, current, candidate string) error {
 			"-R", "="+requirement, candidate).CombinedOutput(); err != nil {
 			return fmt.Errorf("update does not match Aven’s installed code signature: %w: %s", err, strings.TrimSpace(string(output)))
 		}
+		// The replacement must pass the Mac's execution policy before it is offered.
+		if err := exec.CommandContext(ctx, "/usr/sbin/spctl", "--assess", "--type", "execute", candidate).Run(); err != nil {
+			return fmt.Errorf("Gatekeeper rejected the staged update: %w", err)
+		}
 		return nil
 	}
 	return errors.New("Aven needs a stable code signing identity to install updates")
