@@ -8,7 +8,9 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <span>
 #include <string>
+#include <utility>
 
 #include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
@@ -19,9 +21,34 @@
 #include <winrt/Windows.UI.ViewManagement.h>
 
 #include "../chromium/pinned_browser_bridge.h"
+#include "../chromium/pinned_sidebar_bridge.h"
+#include "../chromium/ui_bridge.h"
 #include "SidebarStyle.h"
 
 namespace aven::winui {
+
+struct ToastTabAction {
+  std::string space;
+  std::string tab;
+  std::function<void(const char*, const char*)> activate;
+
+  bool Available(std::span<const SidebarRowDisplay> rows,
+                 std::span<const PinnedSidebarTarget> targets) const {
+    if (!activate)
+      return true;
+    // Match the owner's current Space and exact command target, including
+    // split panes. A title, row index or metadata ticket is not a tab ID.
+    return std::ranges::any_of(rows,
+                               [&](const auto& row) {
+                                 return row.kind == SidebarRowKind::kSpace &&
+                                        row.selected && row.id &&
+                                        space == row.id;
+                               }) &&
+           std::ranges::any_of(targets, [&](const auto& target) {
+             return target.ticket && target.id && tab == target.id;
+           });
+  }
+};
 
 // One transient message owned by the regular view. The Popup escapes the
 // Island's Chromium aperture without taking focus when shown.
@@ -88,8 +115,8 @@ class Toast {
         return;
       StopExpiry();
       panel_.DispatcherQueue().TryEnqueue([this, lifetime] {
-        if (!lifetime.expired() && identity_ && !hovered_ && !Focused() &&
-            !StartExpiry(identity_))
+        if (!lifetime.expired() && identity_ && !exiting_ && !hovered_ &&
+            !Focused() && !StartExpiry(identity_))
           Close();
       });
     };
@@ -100,15 +127,14 @@ class Toast {
           if (!lifetime.expired())
             Hover(true);
         });
-    panel_.PointerExited([this, lifetime = std::weak_ptr<int>(lifetime_)](
-                             auto&&,
-                             const Input::PointerRoutedEventArgs& args) {
-      if (lifetime.expired())
-        return;
-      const auto point = args.GetCurrentPoint(panel_).Position();
-      Hover(point.X >= 0 && point.Y >= 0 && point.X < panel_.ActualWidth() &&
-            point.Y < panel_.ActualHeight());
-    });
+    // A windowed popup can report its last inside position on exit.
+    // The panel's exit event itself ends the hover, including a fast jump
+    // from the toast directly into Chromium.
+    panel_.PointerExited(
+        [this, lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
+          if (!lifetime.expired())
+            Hover(false);
+        });
     panel_.SizeChanged(
         [this, lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
           if (!lifetime.expired() && identity_)
@@ -168,40 +194,50 @@ class Toast {
     return popup_ && popup_.IsOpen() && child == panel_;
   }
 
+  void UpdateTargets(std::span<const SidebarRowDisplay> rows,
+                     std::span<const PinnedSidebarTarget> targets) {
+    if (!tab_.Available(rows, targets))
+      Close();
+  }
+
   bool Show(const XamlRoot& root,
             const wchar_t* message,
             PinnedToastSymbol symbol,
-            std::function<void()> activate = {}) {
+            ToastTabAction tab = {}) {
     const auto glyph = Symbol(symbol);
     if (!root || !message || !*message || !glyph)
       return false;
     StopExpiry();
     StopTransition();
     const bool appearing = !identity_;
-    if (appearing)
+    if (appearing || exiting_)
       hovered_ = false;
+    exiting_ = false;
+    panel_.IsHitTestVisible(true);
+    dismiss_.IsTabStop(true);
     identity_ = ++next_identity_;
     const auto identity = identity_;
     message_.Text(message);
     Name(message_, message);
     icon_.Glyph(glyph);
     action_click_.revoke();
-    const bool actionable = static_cast<bool>(activate);
+    tab_ = std::move(tab);
+    const bool actionable = static_cast<bool>(tab_.activate);
     action_.IsHitTestVisible(actionable);
     action_.IsTabStop(actionable);
     Automation::AutomationProperties::SetAccessibilityView(
         action_, actionable ? Automation::Peers::AccessibilityView::Content
                             : Automation::Peers::AccessibilityView::Raw);
-    if (activate) {
+    if (actionable) {
       action_click_ = action_.Click(
           auto_revoke,
-          [this, identity, activate = std::move(activate),
-           lifetime = std::weak_ptr<int>(lifetime_)](auto&&, auto&&) {
-            if (lifetime.expired() || identity != identity_)
+          [this, identity, lifetime = std::weak_ptr<int>(lifetime_)](auto&&,
+                                                                     auto&&) {
+            if (lifetime.expired() || identity != identity_ || exiting_)
               return;
-            const auto invoke = activate;
+            auto target = std::move(tab_);
             Close();
-            invoke();
+            target.activate(target.space.c_str(), target.tab.c_str());
           });
     }
     dismiss_click_.revoke();
@@ -226,16 +262,14 @@ class Toast {
       Close();
       return false;
     }
-    if (auto peer =
-            Automation::Peers::FrameworkElementAutomationPeer::FromElement(
-                message_))
-      peer.RaiseAutomationEvent(
-          Automation::Peers::AutomationEvents::LiveRegionChanged);
+    Announce(symbol);
     return true;
   }
 
   void Close() {
     identity_ = 0;
+    exiting_ = false;
+    tab_ = {};
     hovered_ = false;
     action_click_.revoke();
     StopExpiry();
@@ -249,6 +283,26 @@ class Toast {
   using Popup = Microsoft::UI::Xaml::Controls::Primitives::Popup;
   using Timer = Microsoft::UI::Dispatching::DispatcherQueueTimer;
   using Storyboard = Microsoft::UI::Xaml::Media::Animation::Storyboard;
+
+  void Announce(PinnedToastSymbol symbol) {
+    using namespace Automation::Peers;
+    try {
+      auto peer = FrameworkElementAutomationPeer::FromElement(message_);
+      if (!peer)
+        peer = FrameworkElementAutomationPeer::CreatePeerForElement(message_);
+      if (!peer)
+        return;
+      const bool warning = symbol == PinnedToastSymbol::kProfileWarning;
+      peer.RaiseNotificationEvent(
+          warning ? AutomationNotificationKind::ActionAborted
+                  : AutomationNotificationKind::Other,
+          warning ? AutomationNotificationProcessing::ImportantAll
+                  : AutomationNotificationProcessing::CurrentThenMostRecent,
+          message_.Text(), warning ? L"Aven.ProfileWarning" : L"Aven.Feedback");
+    } catch (const hresult_error&) {
+      // An unavailable automation client cannot invalidate visible feedback.
+    }
+  }
 
   void EnsurePopup() {
     if (popup_)
@@ -313,7 +367,7 @@ class Toast {
   }
 
   void Hover(bool hovered) {
-    if (!identity_ || hovered_ == hovered)
+    if (!identity_ || exiting_ || hovered_ == hovered)
       return;
     hovered_ = hovered;
     StopExpiry();
@@ -354,9 +408,14 @@ class Toast {
   }
 
   void Dismiss(uint64_t identity) {
-    if (!identity || identity != identity_)
+    if (!identity || identity != identity_ || exiting_)
       return;
+    exiting_ = true;
     StopExpiry();
+    action_click_.revoke();
+    panel_.IsHitTestVisible(false);
+    action_.IsTabStop(false);
+    dismiss_.IsTabStop(false);
     Animate(false, identity);
   }
 
@@ -429,7 +488,9 @@ class Toast {
   std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
   uint64_t identity_ = 0, next_identity_ = 0;
   uint64_t expiry_generation_ = 0, transition_generation_ = 0;
+  ToastTabAction tab_;
   bool hovered_ = false;
+  bool exiting_ = false;
   double left_ = 0, right_ = 0, top_ = 0, height_ = 0;
 };
 

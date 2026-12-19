@@ -2,6 +2,8 @@
 
 ## Next Windows work
 
+**[A22 · Notifications](../docs/UI_BEHAVIOR.md#windows-notification-lifetime-and-announcements-19-december-2026), 19 December.** Ctrl-click a link, hover over its notification for more than three seconds and move away. Try opening the new tab from the notification. Duplicate a tab and close the copy immediately, or switch Spaces while a tab notification is visible. The old shortcut should disappear.
+
 **[A21 · Page Actions navigation](../docs/UI_BEHAVIOR.md#windows-page-actions-navigation-19-december-2026), 19 December.** Open Transparency and cleanup, then Custom CSS. Press Escape to return to the settings, again for the overview and once more to close. Try reversing while the panel is still sliding. Check that Cancel on a reset returns focus to Reset and keeps the saved style. Nick confirmed the transitions and leading Back button. The final Windows 11 ARM64 build passed 24 checks, including scrolling after Back in a short window.
 
 **[F60 · Windows extensions](../docs/UI_BEHAVIOR.md#windows-extension-actions-and-installation-19-december-2026), 19 December.** Nick confirmed the address bar order. Pinned extensions precede Reader and Page Actions. In Page Actions, check the corner pin, open **Manage**, then return to the original tab. A local popup opening a sign-in tab and closing immediately passed. Confirm with Proton Pass. Check a real store install for Aven consent and absence of a separate Chromium browser. Public store completion and third-party authentication are pending.

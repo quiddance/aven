@@ -16,10 +16,87 @@ def main():
     desktop = (ROOT / "platforms/desktop/chromium/desktop.cc").read_text()
     action = PEERS.method(native, "static void ActivateToastTab(")
     selection = PEERS.method(desktop, "bool Desktop::SelectCreatedTab(").replace("Desktop::", "")
+    ui = (ROOT / "platforms/windows/WinUI/Toast.h").read_text()
+    target = PEERS.method(ui, "struct ToastTabAction")
+    announce = PEERS.method(ui, "void Announce(")
+    update = PEERS.method(ui, "void UpdateTargets(")
     source = r"""
+#include <algorithm>
 #include <cassert>
+#include <span>
 #include <functional>
 #include <string>
+enum class SidebarRowKind { kSpace, kRegular };
+struct SidebarRowDisplay { SidebarRowKind kind; const char* id; bool selected; };
+struct PinnedSidebarTarget { const char* id; unsigned ticket; };
+TARGET;
+struct hresult_error {};
+enum class PinnedToastSymbol { kLink, kProfileWarning };
+struct Label { std::wstring Text() const {return L"Feedback";} };
+namespace Automation::Peers {
+enum class AutomationNotificationKind { Other, ActionAborted };
+enum class AutomationNotificationProcessing { CurrentThenMostRecent, ImportantAll };
+struct FrameworkElementAutomationPeer {
+  static inline int created=0,events=0;
+  static inline bool present=false,failed=false;
+  static inline AutomationNotificationProcessing last{};
+  bool valid;
+  explicit operator bool() const {return valid;}
+  static FrameworkElementAutomationPeer FromElement(Label){return {present};}
+  static FrameworkElementAutomationPeer CreatePeerForElement(Label){
+    ++created; return {true};
+  }
+  void RaiseNotificationEvent(AutomationNotificationKind kind,
+       AutomationNotificationProcessing processing, std::wstring message, std::wstring activity){
+    if(failed)throw hresult_error{};
+    assert(valid && message==L"Feedback" && !activity.empty());
+    assert((kind==AutomationNotificationKind::ActionAborted)==
+           (processing==AutomationNotificationProcessing::ImportantAll));
+    ++events; last=processing;
+  }
+};
+}
+struct Toast {
+  Label message_;
+  ToastTabAction tab_;
+  int closed=0;
+  void Close(){tab_={}; ++closed;}
+  UPDATE
+  ANNOUNCE
+};
+void CheckToast(){
+  using namespace Automation::Peers;
+  using Peer=FrameworkElementAutomationPeer;
+  Toast toast;
+  SidebarRowDisplay rows[]={{SidebarRowKind::kSpace,"work",true}};
+  PinnedSidebarTarget targets[]={{"aven:tab-metadata:created",7},{"created",9}};
+  const ToastTabAction action{"work","created",[](auto,auto){assert(false);}};
+  toast.UpdateTargets({},{});
+  toast.tab_=action;
+  toast.UpdateTargets(rows,targets);
+  assert(!toast.closed);
+  targets[1].ticket=0;
+  toast.UpdateTargets(rows,targets);
+  assert(toast.closed==1);
+  toast.tab_=action;
+  targets[1].ticket=10;
+  rows[0].id="another";
+  toast.UpdateTargets(rows,targets);
+  assert(toast.closed==2);
+  toast.tab_=action;
+  toast.UpdateTargets({},{});
+  assert(toast.closed==3);
+  toast.Announce(PinnedToastSymbol::kLink);
+  assert(Peer::created==1 && Peer::events==1 &&
+         Peer::last==AutomationNotificationProcessing::CurrentThenMostRecent);
+  Peer::present=true;
+  toast.Announce(PinnedToastSymbol::kProfileWarning);
+  assert(Peer::created==1 && Peer::events==2 &&
+         Peer::last==AutomationNotificationProcessing::ImportantAll);
+  Peer::failed=true;
+  toast.Announce(PinnedToastSymbol::kLink);
+  assert(Peer::events==2);
+}
 struct WindowsWindow {
   bool alive=true, foreground=true, other=false, editable=true;
   std::string active_space_id_="space", selected, existing="created";
@@ -40,6 +117,7 @@ struct WindowsWindow {
   ACTION
 };
 int main(){
+  CheckToast();
   WindowsWindow w;
   w.ActivateToastTab(&w,"space","created");assert(w.selected=="created");
   const auto refused=[](auto change){WindowsWindow x;change(x);
@@ -59,6 +137,7 @@ int main(){
   x.ActivateToastTab(&x,"space","");assert(x.selected.empty());
 }
 """.replace("SELECTION", selection).replace("ACTION", action)
+    source = source.replace("TARGET", target).replace("UPDATE", update).replace("ANNOUNCE", announce)
     with tempfile.TemporaryDirectory(prefix="aven-toast-tab-") as directory:
         path = Path(directory)
         (path / "test.cc").write_text(source)

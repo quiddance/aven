@@ -815,10 +815,9 @@ class AvenView {
 
   bool ShowToast(const wchar_t* message,
                  PinnedToastSymbol symbol,
-                 std::function<void()> activate = {}) {
+                 ToastTabAction tab = {}) {
     try {
-      return toast_.Show(root_.XamlRoot(), message, symbol,
-                         std::move(activate));
+      return toast_.Show(root_.XamlRoot(), message, symbol, std::move(tab));
     } catch (const hresult_error& error) {
       toast_.Close();
       OutputDebugStringW(error.message().c_str());
@@ -2455,6 +2454,7 @@ class AvenView {
                            std::span<const PinnedSidebarTarget> targets,
                            void* context,
                            PinnedSidebarDispatch dispatch) {
+    toast_.UpdateTargets(rows, targets);
     SidebarSpaces::PinnedAction send;
     const bool was_pinned = spaces_.pinned();
     if (dispatch) {
