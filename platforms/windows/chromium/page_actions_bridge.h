@@ -94,6 +94,31 @@ struct PageToolBinding {
 };
 using SetPageTools = bool (*)(HWND, void*, const PageToolBinding*);
 
+// Optional live playback snapshots. Strings and images are borrowed only
+// during delivery. The token identifies one document, never a sidebar index.
+enum class PlaybackCommand {
+  kReturn,
+  kPrevious,
+  kPlay,
+  kPause,
+  kNext,
+  kMute,
+  kUnmute,
+  kPicture,
+  kExitPicture,
+  kDismiss
+};
+struct PlaybackRow {
+  uint64_t token;
+  const wchar_t* title;
+  const uint8_t* favicon;
+  size_t favicon_size;
+  bool playing, previous, next, toggle, muted, video, picture;
+};
+using PlaybackAction = bool (*)(void*, uint64_t, PlaybackCommand);
+using SetPlayback =
+    bool (*)(HWND, void*, void*, PlaybackAction, const PlaybackRow*, size_t);
+
 #undef AVEN_TOOL_BORROWED
 
 // Optional reader extension. All pointers are borrowed for this call only.

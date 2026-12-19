@@ -3206,6 +3206,18 @@ class AvenWindow {
            !primary_close_queued_ && view_->SetReader(data, blocks);
   }
 
+  bool PublishPlayback(HWND owner,
+                       void* context,
+                       void* sender,
+                       PlaybackAction send,
+                       std::span<const PlaybackRow> rows) {
+    if (!OwnsPinnedPageActions(owner, context) || !primary_ready_ ||
+        primary_close_queued_)
+      return false;
+    view_->SetPlayback(sender, send, rows);
+    return true;
+  }
+
   bool SetPinnedPageTools(HWND owner,
                           void* context,
                           const PageToolBinding& binding) {
@@ -4198,11 +4210,14 @@ class AvenWindow {
   }
 
   void Resize() {
-    if (!view_ || !hwnd_)
+    // Minimized windows keep their last usable island and renderer geometry.
+    // A zero-size pass would also detach the pane starting automatic PiP.
+    if (!view_ || !hwnd_ || IsIconic(hwnd_))
       return;
     RECT rect{};
-    GetClientRect(hwnd_, &rect);
-    if (site_ && rect.right > 0 && rect.bottom > 0) {
+    if (!GetClientRect(hwnd_, &rect) || rect.right <= 0 || rect.bottom <= 0)
+      return;
+    if (site_) {
       site_.MoveAndResize({0, 0, rect.right, rect.bottom});
       site_.MoveInZOrderAtBottom();
     }
@@ -8597,6 +8612,24 @@ extern "C" __declspec(dllexport) bool AvenSetPinnedReader1(
            target->SetPinnedReaderContent(owner, context, *data, blocks);
   } catch (const winrt::hresult_error& error) {
     OutputDebugStringW(error.message().c_str());
+    return false;
+  }
+}
+
+extern "C" __declspec(dllexport) bool AvenWindowPlayback1(
+    HWND owner,
+    void* context,
+    void* sender,
+    aven::PlaybackAction send,
+    const aven::PlaybackRow* rows,
+    size_t count) {
+  try {
+    if (!sender || !send || (count && !rows))
+      return false;
+    auto target = aven::FindPinnedRegularOwner(owner, context);
+    return target &&
+           target->PublishPlayback(owner, context, sender, send, {rows, count});
+  } catch (const winrt::hresult_error&) {
     return false;
   }
 }

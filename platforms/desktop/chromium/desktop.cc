@@ -23053,7 +23053,53 @@ void Desktop::LoadingStateChanged(content::WebContents* page, bool) {
     Update();
 }
 
+#if BUILDFLAG(IS_WIN)
+bool Desktop::AllowsBackgroundPicture(content::WebContents* page) const {
+  return false;
+}
+
+void Desktop::ReturnToPlayback(content::WebContents* page) {
+  if (closing_ || !IsWorkspacePageAccessible(page) || !CanSwitchSpace())
+    return;
+  if (InActiveSpace(page)) {
+    SelectSidebarPage(page->GetWeakPtr());
+    return;
+  }
+  auto* state = TabState::Get(page);
+  const auto* profile = ProfileID(page);
+  if (!state || !profile)
+    return;
+  auto select = PrepareRecentTabSelection(
+      state->id, state->space_id, *profile,
+      base::BindRepeating(
+          [](base::WeakPtr<content::WebContents> page,
+             content::WeakDocumentPtr document, bool) {
+            return page && document.AsRenderFrameHostIfValid() ==
+                               page->GetPrimaryMainFrame();
+          },
+          page->GetWeakPtr(),
+          page->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+      base::BindOnce(
+          [](base::WeakPtr<content::WebContents> page, std::u16string error) {
+            if (page && error.empty())
+              page->Focus();
+          },
+          page->GetWeakPtr()));
+  if (select)
+    std::move(select).Run();
+}
+#endif
+
 void Desktop::ActivateContents(content::WebContents* page) {
+#if BUILDFLAG(IS_WIN)
+  if (page &&
+      (page->HasPictureInPictureVideo() ||
+       page->HasPictureInPictureDocument()) &&
+      !InActiveSpace(page)) {
+    ReturnToPlayback(page);
+    return;
+  }
+#endif
   if (page != active_ &&
       std::ranges::find(tabs_, page,
                         &std::unique_ptr<content::WebContents>::get) !=
@@ -23190,8 +23236,8 @@ content::WebContents* Desktop::AddNewContents(
   }
   if (disposition == WindowOpenDisposition::kNewPictureInPicture) {
     auto* manager = PictureInPictureWindowManager::GetInstance();
-    if (!source || source != active() || !page ||
-        page->GetBrowserContext() != source->GetBrowserContext() ||
+    if (!source || (source != active() && !AllowsBackgroundPicture(source)) ||
+        !page || page->GetBrowserContext() != source->GetBrowserContext() ||
         !page->GetPictureInPictureOptions() ||
         !manager->IsSupportedForDocumentPictureInPicture(
             source->GetLastCommittedURL())) {
@@ -23200,10 +23246,33 @@ content::WebContents* Desktop::AddNewContents(
       return nullptr;
     }
     auto options = *page->GetPictureInPictureOptions();
-    auto* child = page.get();
+    auto child = page->GetWeakPtr();
+    const auto opener = source->GetWeakPtr();
+    const auto document = source->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    const auto owner = weak_.GetWeakPtr();
     manager->EnterStandaloneDocumentPictureInPicture(
         source, std::move(page), std::move(options), user_gesture);
-    return child;
+    // Like renderer-created tabs, this child is pending resume. Wait for
+    // ownership transfer to finish before allowing its first frame to paint.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<Desktop> owner,
+               base::WeakPtr<content::WebContents> opener,
+               content::WeakDocumentPtr document,
+               base::WeakPtr<content::WebContents> child) {
+              auto* current = PictureInPictureWindowManager::GetInstance();
+              if (!owner || !opener || !child || child->IsBeingDestroyed() ||
+                  current->GetWebContents() != opener.get() ||
+                  current->GetChildWebContents() != child.get() ||
+                  document.AsRenderFrameHostIfValid() !=
+                      opener->GetPrimaryMainFrame() ||
+                  !owner->IsWorkspacePageAccessible(opener.get()))
+                return;
+              child->ResumeLoadingCreatedWebContents();
+            },
+            owner, opener, document, child));
+    return child.get();
   }
   if (user_gesture && disposition == WindowOpenDisposition::kNewSplitView)
     disposition = WindowOpenDisposition::kNewBackgroundTab;

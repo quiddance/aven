@@ -1,0 +1,81 @@
+diff --git a/content/browser/media/media_web_contents_observer.cc b/content/browser/media/media_web_contents_observer.cc
+--- a/content/browser/media/media_web_contents_observer.cc
++++ b/content/browser/media/media_web_contents_observer.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "content/browser/media/media_web_contents_observer.h"
++
++#include "media/base/media_content_type.h"
+
+ #include <algorithm>
+ #include <memory>
+@@ -76,6 +78,11 @@
+
+   void set_has_audio(bool has_audio) { has_audio_ = has_audio; }
+
++  std::optional<media::MediaContentType> content_type() const {
++    return content_type_;
++  }
++  void set_content_type(media::MediaContentType type) { content_type_ = type; }
++
+   bool has_video() const { return has_video_; }
+   void set_has_video(bool has_video) { has_video_ = has_video; }
+
+@@ -139,6 +146,7 @@
+   const MediaPlayerId id_;
+   const raw_ptr<MediaWebContentsObserver> observer_;
+
++  std::optional<media::MediaContentType> content_type_;
+   bool has_audio_ = false;
+   bool has_video_ = false;
+   bool muted_ = false;
+@@ -450,11 +458,11 @@
+     OnMediaMetadataChanged(bool has_audio,
+                            bool has_video,
+                            media::MediaContentType media_content_type) {
++  media_web_contents_observer_->OnMediaMetadataChanged(
++      media_player_id_, has_audio, has_video, media_content_type);
+   media_web_contents_observer_->web_contents_impl()->MediaMetadataChanged(
+       WebContentsObserver::MediaPlayerInfo(has_video, has_audio),
+       media_player_id_);
+-  media_web_contents_observer_->OnMediaMetadataChanged(
+-      media_player_id_, has_audio, has_video, media_content_type);
+
+   NotifyAudioStreamMonitorIfNeeded();
+ }
+@@ -597,6 +605,13 @@
+     const MediaPlayerId& id) const {
+   const auto it = player_info_map_.find(id);
+   return it != player_info_map_.end() ? it->second.get() : nullptr;
++}
++
++std::optional<media::MediaContentType>
++MediaWebContentsObserver::GetMediaPlayerContentType(
++    const MediaPlayerId& player_id) const {
++  const PlayerInfo* player = GetPlayerInfo(player_id);
++  return player ? player->content_type() : std::nullopt;
+ }
+
+ void MediaWebContentsObserver::OnMediaMetadataChanged(
+@@ -612,6 +627,7 @@
+     player_info = it->second.get();
+   }
+
++  player_info->set_content_type(media_content_type);
+   player_info->set_has_audio(has_audio);
+   player_info->set_has_video(has_video);
+
+diff --git a/content/browser/media/media_web_contents_observer.h b/content/browser/media/media_web_contents_observer.h
+--- a/content/browser/media/media_web_contents_observer.h
++++ b/content/browser/media/media_web_contents_observer.h
+@@ -121,5 +121,9 @@
+   // It should only be called while the WebContents is fullscreen.
+   bool IsPictureInPictureAllowedForFullscreenVideo() const;
+
++  // The player's last reported type remains available while paused or muted.
++  std::optional<media::MediaContentType> GetMediaPlayerContentType(
++      const MediaPlayerId& player_id) const;
++
+   // Gets the MediaPlayerId of the fullscreen video if it exists.
+   const std::optional<MediaPlayerId>& GetFullscreenVideoMediaPlayerId() const;

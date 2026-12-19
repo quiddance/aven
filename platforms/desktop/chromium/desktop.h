@@ -1504,6 +1504,10 @@ class Desktop : public content::WebContentsDelegate {
   virtual bool SupportsSpaceSwitching() const;
   const std::string* ProfileID(content::WebContents* page) const;
   bool InActiveSpace(content::WebContents* page) const;
+#if BUILDFLAG(IS_WIN)
+  void ReturnToPlayback(content::WebContents* page);
+  virtual bool AllowsBackgroundPicture(content::WebContents* page) const;
+#endif
   bool WindowClosePending() const { return closing_; }
   bool CanTraversePageFocus() const {
     return PageFocusStateAvailable() && tab_closes_.empty();

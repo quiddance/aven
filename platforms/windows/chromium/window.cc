@@ -2710,6 +2710,9 @@ class WindowsWindow final : public Desktop,
           actions && actions->bind && actions->update && actions->open &&
           actions->can_act && actions->close) {
         pinned_page_actions_ = actions;
+        set_playback_ = reinterpret_cast<SetPlayback>(
+            base::GetFunctionPointerFromNativeLibrary(library,
+                                                      "AvenWindowPlayback1"));
         set_page_tools_ = reinterpret_cast<SetPageTools>(
             base::GetFunctionPointerFromNativeLibrary(library,
                                                       "AvenWindowPageTools1"));
@@ -4490,6 +4493,7 @@ class WindowsWindow final : public Desktop,
     UpdatePanes(selected && group != groups.end() ? &*group : nullptr);
     if (!preview_owner)
       return;
+    QueuePlayback();
     if (!pinned_quick_view_surface_ && selected && selected == active() &&
         HasRetainedQuickView(SidebarPageTabID(selected)) && renderer_ &&
         !renderer_->IsClosed()) {
@@ -7663,6 +7667,7 @@ class WindowsWindow final : public Desktop,
           weak_factory_.GetWeakPtr(), page->GetWeakPtr());
     }
     tools::PreparePage(page);
+    WatchPlayback(page);
     SiteStylePage::CreateForWebContents(page);
     auto* styles = SiteStyles();
     SiteStylePage::FromWebContents(page)->Configure(
@@ -14922,7 +14927,8 @@ class WindowsWindow final : public Desktop,
 
   content::PictureInPictureResult EnterPictureInPicture(
       content::WebContents* source) override {
-    if (!source || source != active() || source->IsBeingDestroyed())
+    if (!source || source->IsBeingDestroyed() ||
+        (source != active() && !AllowsBackgroundPicture(source)))
       return content::PictureInPictureResult::kNotSupported;
     return PictureInPictureWindowManager::GetInstance()
         ->EnterVideoPictureInPicture(source);

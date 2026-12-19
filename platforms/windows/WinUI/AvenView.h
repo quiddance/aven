@@ -32,6 +32,7 @@
 #include "QuickView.h"
 #include "RecentTabs.h"
 #include "SidebarSpaces.h"
+#include "SidebarPlayback.h"
 #include "SpaceEditor.h"
 #include "ShortcutUi.h"
 #include "SpacePicker.h"
@@ -202,7 +203,7 @@ class AvenView {
         });
     sidebar_.Padding({appearance::kSidebarDividerWidth / 2.0, 0,
                       appearance::kSidebarDividerWidth / 2.0, 0});
-    for (int index = 0; index < 3; ++index) {
+    for (int index = 0; index < 4; ++index) {
       RowDefinition row;
       row.Height(index == 1 ? GridLength{1, GridUnitType::Star}
                             : GridLength{0, GridUnitType::Auto});
@@ -297,7 +298,9 @@ class AvenView {
     } else {
       footer_.Child(space_picker_.Control());
     }
-    Grid::SetRow(footer_, 2);
+    Grid::SetRow(playback_.Root(), 2);
+    sidebar_.Children().Append(playback_.Root());
+    Grid::SetRow(footer_, 3);
     sidebar_.Children().Append(footer_);
     downloads_.MountHover(sidebar_, footer_);
     sidebar_host_.Content(sidebar_);
@@ -918,6 +921,12 @@ class AvenView {
 
   bool SetReader(const ReaderDisplay& data, const ReaderBlockDisplay* blocks) {
     return page_actions_.SetReader(data, blocks);
+  }
+
+  void SetPlayback(void* owner,
+                   PlaybackAction send,
+                   std::span<const PlaybackRow> rows) {
+    playback_.Update(background_.style(), owner, send, rows);
   }
 
   void SetPageTools(const PageToolBinding& binding) {
@@ -4275,6 +4284,7 @@ class AvenView {
   ContentControl sidebar_host_;
   Grid root_, browsing_, sidebar_;
   Border divider_;
+  SidebarPlayback playback_;
   Border footer_;
   Button footer_new_tab_{nullptr};
   CommandScrim pinned_create_page_shield_;
