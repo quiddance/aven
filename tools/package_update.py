@@ -90,6 +90,23 @@ def windows_updater_source(directory, arch):
     return source
 
 
+def stage_mac_installer(helper, info):
+    """Package the background installer separately so Launch Services owns its lifetime."""
+    installer = helper.parent / "Aven Installer.app" / "Contents"
+    (installer / "MacOS").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(helper, installer / "MacOS" / helper.name)
+    metadata = {
+        "CFBundleExecutable": helper.name,
+        "CFBundleIdentifier": info["CFBundleIdentifier"] + ".installer",
+        "CFBundlePackageType": "APPL",
+        "CFBundleName": "Aven Installer",
+        "CFBundleVersion": info["CFBundleVersion"],
+        "CFBundleShortVersionString": info["CFBundleShortVersionString"],
+        "LSBackgroundOnly": True,
+    }
+    (installer / "Info.plist").write_bytes(plistlib.dumps(metadata))
+
+
 def configure(args):
     root = args.root.resolve(strict=True)
     executable, helper, config = paths(root, args.os)
@@ -101,7 +118,8 @@ def configure(args):
         raise ValueError("Use a numeric major.minor.patch version")
     if args.os == "darwin":
         with (root / "Contents/Info.plist").open("rb") as stream:
-            if plistlib.load(stream).get("CFBundleShortVersionString") != args.version:
+            info = plistlib.load(stream)
+            if info.get("CFBundleShortVersionString") != args.version:
                 raise ValueError("The macOS bundle version must match the update version")
     key = base64.b64decode(args.public_key, validate=True)
     if len(key) != 32:
@@ -118,6 +136,8 @@ def configure(args):
         helper.parent.mkdir(parents=True, exist_ok=True)
         config.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(binary, helper)
+        if args.os == "darwin":
+            stage_mac_installer(helper, info)
         config.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 
 
