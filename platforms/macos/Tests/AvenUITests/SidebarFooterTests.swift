@@ -96,17 +96,27 @@ final class SidebarFooterTests: XCTestCase {
             try await settle(host)
             let views = descendants(host)
             let paging = try XCTUnwrap(views.compactMap { $0 as? SidebarSwipeRegion.SwipeView }.first)
+            let scrollViews = views.compactMap { $0 as? NSScrollView }
+            // Use the middle of the Space strip in window coordinates. The scroller's
+            // native bounds need not match the height of the SwiftUI icon buttons.
+            let pagingFrame = paging.convert(paging.bounds, to: nil)
+            let bottom = host.convert(host.bounds, to: nil).minY
+            let strip = NSPoint(x: pagingFrame.midX, y: (bottom + pagingFrame.minY) / 2)
             let footer = try XCTUnwrap(
-                views.compactMap { $0 as? NSScrollView }.first { abs($0.bounds.height - 28) < 0.5 })
+                scrollViews.first { $0.visibleRect.contains($0.convert(strip, from: nil)) },
+                "No Space scroller at \(strip). Scroll frames: \(scrollViews.map { $0.convert($0.bounds, to: nil) })")
             XCTAssertFalse(
-                paging.convert(paging.bounds, to: host).intersects(footer.convert(footer.bounds, to: host)),
+                pagingFrame.intersects(footer.convert(footer.bounds, to: nil)),
                 "Horizontal scroll over Space icons must not start a Space-page swipe")
             let footerPoint = footer.convert(NSPoint(x: footer.bounds.midX, y: footer.bounds.midY), to: nil)
             if count == 21 {
                 XCTAssertTrue(SidebarSwipeRegion.SwipeView.horizontalScroller(at: footerPoint, in: window) === footer)
             }
             XCTAssertFalse(paging.canBegin(at: footerPoint))
-            let tabs = try XCTUnwrap(views.compactMap { $0 as? NSScrollView }.first { $0.bounds.height > 100 })
+            let tabs = try XCTUnwrap(
+                scrollViews.first {
+                    $0 !== footer && $0.bounds.height > 100 && $0.convert($0.bounds, to: nil).intersects(pagingFrame)
+                })
             let tabPoint = tabs.convert(NSPoint(x: tabs.bounds.midX, y: tabs.bounds.midY), to: nil)
             XCTAssertNil(
                 SidebarSwipeRegion.SwipeView.horizontalScroller(at: tabPoint, in: window),

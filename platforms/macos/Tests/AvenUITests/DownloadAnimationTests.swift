@@ -6,15 +6,6 @@ import XCTest
 
 @testable import AvenUI
 
-private struct MotionProbe: View {
-    @Environment(\.accessibilityReduceMotion) private var reducedMotion
-    let report: (Bool) -> Void
-
-    var body: some View {
-        Color.clear.onChange(of: reducedMotion, initial: true) { _, value in report(value) }
-    }
-}
-
 final class DownloadAnimationTests: XCTestCase {
     @MainActor
     func testButtonKeepsTheFlightWhileSwiftUIUpdates() async throws {
@@ -30,7 +21,7 @@ final class DownloadAnimationTests: XCTestCase {
         var reducedMotion: Bool?
         let host = NSHostingView(
             rootView: DownloadButton(store: store, downloads: store.downloads, open: {})
-                .background(MotionProbe { reducedMotion = $0 })
+                .background(ReduceMotionProbe { reducedMotion = $0 })
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading))
         host.wantsLayer = true
         window.contentView = host
