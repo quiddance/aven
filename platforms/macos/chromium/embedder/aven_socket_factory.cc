@@ -3,6 +3,7 @@
 #include "aven_embedder/aven_vpn_datagram_socket.h"
 #include "aven_embedder/aven_vpn_stream_socket.h"
 #include "base/check.h"
+#include "base/containers/flat_set.h"
 #include "net/socket/ssl_client_socket.h"
 #include "net/socket/udp_server_socket.h"
 
@@ -79,10 +80,10 @@ class Stream final : public net::TransportClientSocket {
   int SetSendBufferSize(int32_t value) override {
     return inner_->SetSendBufferSize(value);
   }
-  void SetDnsAliases(std::set<std::string> aliases) override {
+  void SetDnsAliases(base::flat_set<std::string> aliases) override {
     inner_->SetDnsAliases(std::move(aliases));
   }
-  const std::set<std::string>& GetDnsAliases() const override {
+  const base::flat_set<std::string>& GetDnsAliases() const override {
     return inner_->GetDnsAliases();
   }
   int Read(net::IOBuffer* buffer,

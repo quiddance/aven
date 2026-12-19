@@ -3,6 +3,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/task/sequenced_task_runner.h"
@@ -18,11 +22,14 @@ namespace {
 
 class VPNStreamSocketTest : public testing::Test {
  protected:
-  std::unique_ptr<VPNStreamSocket> MakeSocket() {
+  std::unique_ptr<VPNStreamSocket> MakeSocket(
+      std::vector<std::string> aliases = {}) {
     net::IPAddress address;
     CHECK(address.AssignFromIPLiteral("192.0.2.1"));
+    net::AddressList addresses(net::IPEndPoint(address, 443));
+    addresses.SetDnsAliases(std::move(aliases));
     return std::make_unique<VPNStreamSocket>(
-        net::AddressList(net::IPEndPoint(address, 443)),
+        std::move(addresses),
         base::BindRepeating(&VPNStreamSocketTest::Open, base::Unretained(this)),
         net::NetLog::Get());
   }
@@ -65,6 +72,15 @@ class VPNStreamSocketTest : public testing::Test {
   base::ScopedFD peer_;
   int opens_ = 0;
 };
+
+TEST_F(VPNStreamSocketTest, KeepsDistinctDnsAliasesBeforeConnecting) {
+  auto socket = MakeSocket({"vpn.test", "alias.test", "vpn.test"});
+  const auto& aliases = socket->GetDnsAliases();
+  EXPECT_EQ(aliases.size(), 2u);
+  EXPECT_TRUE(aliases.contains("vpn.test"));
+  EXPECT_TRUE(aliases.contains("alias.test"));
+  EXPECT_EQ(opens_, 0);
+}
 
 TEST_F(VPNStreamSocketTest,
        ReadsFragmentedReplyBeforeExposingApplicationBytes) {
