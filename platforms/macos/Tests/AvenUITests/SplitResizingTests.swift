@@ -108,6 +108,7 @@ final class SplitResizingTests: XCTestCase {
         let divider = value.layout.dividers(in: bounds)[0]
         var drag = SplitResizeSession(split: value, divider: divider)
         _ = drag.update(translation: 30)
-        XCTAssertEqual(value.layout.frames(in: bounds)[2], value.layout.frames(in: bounds, sizing: drag.sizing)[2])
+        assertSplitFrame(
+            value.layout.frames(in: bounds, sizing: drag.sizing)[2], equals: value.layout.frames(in: bounds)[2])
     }
 }
