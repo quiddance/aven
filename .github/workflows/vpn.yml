@@ -1,10 +1,6 @@
 name: Space VPN
 
 on:
-  pull_request:
-    paths: ['network/vpn/**', 'tools/vpn_smoke.py', 'tools/tests/test_vpn_smoke.py', '.github/workflows/vpn.yml']
-  push:
-    paths: ['network/vpn/**', 'tools/vpn_smoke.py', 'tools/tests/test_vpn_smoke.py', '.github/workflows/vpn.yml']
   workflow_dispatch:
   workflow_call:
     inputs:

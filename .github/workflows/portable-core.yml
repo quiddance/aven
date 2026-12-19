@@ -1,31 +1,8 @@
 name: Portable core
 
 on:
-  push:
-    paths:
-      - "Package.swift"
-      - "core/Sources/AvenCore/**"
-      - "core/Sources/AvenCoreDesktopBridge/**"
-      - "core/Tests/AvenCoreTests/**"
-      - "core/Tests/AvenCoreDesktopBridgeTests/**"
-      - "platforms/desktop/prototype/aven_core_bridge.h"
-      - "platforms/desktop/prototype/downloads.h"
-      - "platforms/desktop/prototype/workspace.h"
-      - "platforms/desktop/prototype/Tests/workspace_test.cc"
-      - ".github/workflows/portable-core.yml"
-  pull_request:
-    paths:
-      - "Package.swift"
-      - "core/Sources/AvenCore/**"
-      - "core/Sources/AvenCoreDesktopBridge/**"
-      - "core/Tests/AvenCoreTests/**"
-      - "core/Tests/AvenCoreDesktopBridgeTests/**"
-      - "platforms/desktop/prototype/aven_core_bridge.h"
-      - "platforms/desktop/prototype/downloads.h"
-      - "platforms/desktop/prototype/workspace.h"
-      - "platforms/desktop/prototype/Tests/workspace_test.cc"
-      - ".github/workflows/portable-core.yml"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

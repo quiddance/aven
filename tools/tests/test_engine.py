@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("engine", Path(__file__).parents[1] / "engine.py")
 engine = importlib.util.module_from_spec(spec)
@@ -310,6 +310,7 @@ class UpdateVerificationTests(unittest.TestCase):
                 patch.object(engine, "require_stopped"),
                 patch.object(engine, "stage_browser_branding") as branding,
                 patch.object(engine, "build_custos") as custos_build,
+                patch.dict(sys.modules, {"vpn": (vpn := Mock())}),
                 patch.object(engine, "signing_targets", side_effect=targets),
                 patch.object(engine, "run", side_effect=run),
             ):
@@ -318,6 +319,7 @@ class UpdateVerificationTests(unittest.TestCase):
                 unchanged = (library.stat().st_ino, library.stat().st_mtime_ns, library.read_bytes())
                 engine.develop(self.lock)
                 self.assertEqual(custos_build.call_count, 2)
+                self.assertEqual(vpn.stage.call_count, 2)
                 self.assertEqual((library.stat().st_ino, library.stat().st_mtime_ns, library.read_bytes()), unchanged)
                 self.assertEqual(sum(call[0] == "cp" for call in calls), 1)
                 self.assertFalse(any("tools/smoke.py" in call for call in calls))
