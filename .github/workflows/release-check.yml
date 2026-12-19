@@ -1,0 +1,40 @@
+name: Release checks
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tools/tests -p 'test_release*.py'
+      - name: Check release intent and generate a preview
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            python3 tools/release_flow.py check
+          fi
+          if [[ ! -f out/release/notes.md ]]; then
+            python3 tools/release_flow.py preview
+          fi
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: updater/go.mod
+          cache: false
+      - name: Parse notes with the native layout and Go updater
+        run: |
+          if [[ -f out/release/notes.md ]]; then
+            swiftc -package-name Aven core/Sources/AvenCore/ReleaseNotes.swift tools/tests/ReleasePreview.swift -o "$RUNNER_TEMP/preview"
+            "$RUNNER_TEMP/preview" out/release/notes.md
+            python3 tools/tests/check_release_feed.py out/release
+          fi

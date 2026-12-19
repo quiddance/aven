@@ -1,0 +1,14 @@
+## What changed
+
+## How I tested it
+
+## Release note
+
+Add a new two-line file under `changes/`, such as `changes/sidebar-focus.md`.
+
+```text
+macos fix
+Closing a background tab keeps keyboard focus on the current page.
+```
+
+Use `feature`, `fix`, `security`, `chromium` or `internal`. For multiple platforms use `all` or a comma-separated list. See [the release guide](https://github.com/quiddance/aven/blob/main/docs/RELEASING.md).
