@@ -2,6 +2,12 @@
 
 [platforms/macos/chromium/lock.json](../platforms/macos/chromium/lock.json) pins the official Chromium and depot_tools revisions for Apple Silicon. [tools/engine.py](../tools/engine.py) keeps source, tools, build products, and verification receipts under `.local/`. Aven's startup integration lives in [the Chromium patch](../platforms/macos/chromium/patches/native-ui.patch) and [embedder](../platforms/macos/chromium/embedder).
 
+## Chromium 159 for macOS ARM64
+
+On 19 December 2026, the [Mac ARM64 Stable feed](https://versionhistory.googleapis.com/v1/chrome/platforms/mac_arm64/channels/stable/versions/all/releases?filter=endtime%3Dnone%2Cfraction%3E0) and [17 December desktop advisory](https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop_01147941507.html) identified [159.0.8154.113](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2). The 160 group was at 0.5% without a matching announcement. The launch target uses the broadly released 159 branch. The depot_tools revision is unchanged.
+
+The 158 overlay from Aven 45439a1c needed twelve hunk updates in ten files. The macOS patch retains Chromium's WebTransport throttling argument, P2P request limit, external protocol checks, fullscreen re-entry state and mutable link target. Aven still passes the network owner, supplies its socket factory, handles native authentication and routes picture-in-picture links. Applying and reversing the patch against all 107 affected upstream files restored their original contents. This verifies patch compatibility only. A new milestone requires a cold compilation and runtime checks before distribution.
+
 ## Local signing setup
 
 Run `security find-identity -v -p codesigning` and select your Apple Development certificate. Create `.local/signing.json` with its 40-character SHA-1 fingerprint:

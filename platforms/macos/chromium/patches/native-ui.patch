@@ -179,8 +179,7 @@
    ProfileNetworkContextService* service =
        ProfileNetworkContextServiceFactory::GetForContext(context);
    if (service) {
-@@ -7536,6 +7560,11 @@
-     const net::IsolationInfo& isolation_info,
+@@ -7634,6 +7634,11 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
      mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) {
    CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
 +
@@ -189,8 +188,9 @@
 +    return false;
 +#endif
  
+   // Direct launch schemes (google-chrome:, chromium:) are not supported on
+   // Android.
  #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
-     BUILDFLAG(IS_WIN)
 --- a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
 +++ b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
 @@ -5,6 +5,8 @@
@@ -1608,9 +1608,9 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
    if (!IsNetworkForNetworkRestrictionsIdAndUrlAllowed(network_restrictions_id,
                                                        url, key)) {
      mojo::Remote<mojom::WebTransportHandshakeClient> remote_handshake_client(
-@@ -2256,7 +2289,11 @@
-       anticipated_concurrent_incoming_bidirectional_streams,
-       std::move(additional_headers), this, std::move(pending_handshake_client),
+@@ -2663,7 +2663,11 @@ void NetworkContext::CreateWebTransport(
+       std::move(additional_headers), throttling_profile_id, this,
+       std::move(pending_handshake_client),
        std::move(url_loader_network_observer),
 -      std::move(client_security_state)));
 +      std::move(client_security_state)
@@ -1675,9 +1675,9 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
    if (!mdns_responder_manager_) {
      mdns_responder_manager_ = std::make_unique<MdnsResponderManager>();
    }
-@@ -2923,6 +2977,15 @@
-         on_url_request_context_builder_configured,
-     net::handles::NetworkHandle bound_network) {
+@@ -3350,6 +3354,15 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
+     OnURLRequestContextBuilderConfiguredCallback
+         on_url_request_context_builder_configured) {
    URLRequestContextBuilderMojo builder;
 +#if BUILDFLAG(IS_MAC)
 +  if (params_->aven_network_broker.is_valid()) {
@@ -1954,12 +1954,12 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
                fingerprints,
 --- a/content/browser/webtransport/web_transport_connector_impl.cc
 +++ b/content/browser/webtransport/web_transport_connector_impl.cc
-@@ -349,7 +349,8 @@
+@@ -354,7 +354,8 @@ void WebTransportConnectorImpl::OnWillCreateWebTransportCompleted(
        anticipated_concurrent_incoming_bidirectional_streams,
-       std::move(additional_headers), std::move(handshake_client),
-       std::move(url_loader_network_observer), std::move(client_security_state),
--      network_restrictions_id_);
-+      network_restrictions_id_,
+       std::move(additional_headers), std::move(throttling_profile_id),
+       std::move(handshake_client), std::move(url_loader_network_observer),
+-      std::move(client_security_state), network_restrictions_id_);
++      std::move(client_security_state), network_restrictions_id_,
 +      GetContentClient()->browser()->GetAvenNetworkOwner(frame_.get()));
  }
  
@@ -2112,9 +2112,9 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
                          nullptr /* net_log */, net::NetLogSource());
  
    net::IPAddress ip_address;
-@@ -393,7 +414,13 @@
-     bool enable_mdns,
-     mojom::P2PSocketManager::GetHostAddressCallback callback) {
+@@ -412,7 +412,13 @@ void P2PSocketManager::GetHostAddress(
+     return;
+   }
    auto request = std::make_unique<DnsRequest>(
 -      url_request_context_->host_resolver(), enable_mdns);
 +      url_request_context_->host_resolver(),
@@ -2126,7 +2126,7 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
 +      target_network_);
    DnsRequest* request_ptr = request.get();
    dns_requests_.insert(std::move(request));
-   request_ptr->Resolve(
+   request_ptr->Resolve(host_name, address_family, network_anonymization_key_,
 @@ -434,13 +461,24 @@
    if (!proxy_resolving_socket_factory_) {
      proxy_resolving_socket_factory_ =
@@ -2781,7 +2781,7 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
        /*traffic_annotation=*/
 --- a/services/network/network_context_unittest.cc
 +++ b/services/network/network_context_unittest.cc
-@@ -2376,7 +2376,7 @@
+@@ -3376,7 +3376,7 @@ TEST_F(NetworkContextTest, P2PHostResolution) {
    network_context_remote_->CreateP2PSocketManager(
        network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
        trusted_socket_manager.BindNewPipeAndPassReceiver(),
@@ -2789,7 +2789,7 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
 +      socket_manager.BindNewPipeAndPassReceiver(), 0);
  
    base::RunLoop run_loop;
-   std::vector<net::IPAddress> results;
+   socket_manager->GetHostAddress(
 @@ -2448,7 +2448,7 @@
    network_context_remote_->CreateP2PSocketManager(
        network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
@@ -2812,25 +2812,24 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
    mojo::MakeSelfOwnedReceiver(std::make_unique<MdnsResponderFactory>(profile_),
 --- a/services/network/web_transport_unittest.cc
 +++ b/services/network/web_transport_unittest.cc
-@@ -572,7 +572,7 @@
-         /*additional_headers=*/{}, std::move(handshake_client),
-         std::move(url_loader_network_observer),
+@@ -574,7 +574,7 @@ class WebTransportTest : public testing::TestWithParam<std::string_view> {
+         /*additional_headers=*/{}, throttling_profile_id,
+         std::move(handshake_client), std::move(url_loader_network_observer),
          std::move(client_security_state),
 -        network::GetTestNetworkRestrictionsId());
 +        network::GetTestNetworkRestrictionsId(), 0);
    }
  
    void CreateWebTransport(
-@@ -634,7 +634,7 @@
-         /*anticipated_concurrent_incoming_bidirectional_streams=*/std::nullopt,
-         std::move(additional_headers), std::move(handshake_client),
-         url_loader_network_observer_.Bind(), mojom::ClientSecurityState::New(),
+@@ -649,7 +649,7 @@ class WebTransportTest : public testing::TestWithParam<std::string_view> {
+         std::move(additional_headers), /*throttling_profile_id=*/std::nullopt,
+         std::move(handshake_client), url_loader_network_observer_.Bind(),
+         mojom::ClientSecurityState::New(),
 -        /*network_restrictions_id=*/network::GetTestNetworkRestrictionsId());
 +        /*network_restrictions_id=*/network::GetTestNetworkRestrictionsId(), 0);
    }
  
    GURL GetURL(std::string_view suffix) {
-
 --- a/content/browser/renderer_host/browser_compositor_view_mac.h
 +++ b/content/browser/renderer_host/browser_compositor_view_mac.h
 @@ -97,6 +97,9 @@
@@ -2964,7 +2963,6 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
  
 
 diff --git a/third_party/blink/renderer/core/frame/fullscreen_controller.cc b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
-index c4572fb2a1..58327c9268 100644
 --- a/third_party/blink/renderer/core/frame/fullscreen_controller.cc
 +++ b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
 @@ -133,6 +133,7 @@ FullscreenController::FullscreenController(WebViewImpl* web_view_base)
@@ -2975,14 +2973,14 @@ index c4572fb2a1..58327c9268 100644
    // |Browser::EnterFullscreenModeForTab()| can enter fullscreen without going
    // through |Fullscreen::RequestFullscreen()|, in which case there will be no
    // fullscreen element. Do nothing.
-@@ -159,6 +160,7 @@ void FullscreenController::DidEnterFullscreen() {
+@@ -168,6 +168,7 @@ void FullscreenController::DidEnterFullscreen() {
  
  void FullscreenController::DidFailToEnterFullscreen() {
    TRACE_EVENT("blink", __PRETTY_FUNCTION__);
 +  browser_fullscreen_ = false;
-   if (state_ != State::kEnteringFullscreen &&
-       state_ != State::kChangingFullscreenDisplays) {
+   if (!IsEnteringFullscreen()) {
      return;
+   }
 @@ -175,6 +177,7 @@ void FullscreenController::DidFailToEnterFullscreen() {
  
  void FullscreenController::DidExitFullscreen() {
@@ -3013,18 +3011,17 @@ index c4572fb2a1..58327c9268 100644
      // will later be fired and the state will be updated then.
      //
 diff --git a/third_party/blink/renderer/core/frame/fullscreen_controller.h b/third_party/blink/renderer/core/frame/fullscreen_controller.h
-index 48d047553b..8b009d0b65 100644
 --- a/third_party/blink/renderer/core/frame/fullscreen_controller.h
 +++ b/third_party/blink/renderer/core/frame/fullscreen_controller.h
-@@ -107,6 +107,8 @@ class CORE_EXPORT FullscreenController {
-     kExitingFullscreen,
+@@ -110,6 +110,8 @@ class CORE_EXPORT FullscreenController {
+     kReenteringFullscreen,
    };
    State state_ = State::kInitial;
 +  bool browser_fullscreen_ = false;
 +  bool request_already_presented_ = false;
  
-   using PendingFullscreenSet = GCedHeapLinkedHashSet<WeakMember<LocalFrame>>;
-   Persistent<PendingFullscreenSet> pending_frames_;
+   // Returns true if an EnterFullscreen request is currently in flight to the
+   // browser.
 --- a/chrome/browser/app_controller_mac.mm
 +++ b/chrome/browser/app_controller_mac.mm
 @@ -2145,6 +2145,9 @@
@@ -3467,17 +3464,17 @@ diff --git a/chrome/browser/external_protocol/external_protocol_handler.cc b/chr
 diff --git a/chrome/browser/ui/views/login_handler_views.cc b/chrome/browser/ui/views/login_handler_views.cc
 --- a/chrome/browser/ui/views/login_handler_views.cc
 +++ b/chrome/browser/ui/views/login_handler_views.cc
-@@ -3,6 +3,10 @@
- // found in the LICENSE file.
- 
+@@ -5,6 +5,10 @@
+ #include <memory>
  #include <string>
+ #include <utility>
 +#include "build/build_config.h"
 +#if BUILDFLAG(IS_MAC)
 +#include "aven_embedder/aven_engine.h"
 +#endif
  
  #include "base/memory/raw_ptr.h"
- #include "base/strings/utf_string_conversions.h"
+ #include "base/memory/weak_ptr.h"
 @@ -231,6 +235,12 @@
      const net::AuthChallengeInfo& auth_info,
      content::WebContents* web_contents,
@@ -3563,7 +3560,7 @@ diff --git a/chrome/browser/ui/login/http_auth_coordinator.cc b/chrome/browser/u
 diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third_party/blink/renderer/core/html/html_anchor_element.cc
 --- a/third_party/blink/renderer/core/html/html_anchor_element.cc
 +++ b/third_party/blink/renderer/core/html/html_anchor_element.cc
-@@ -415,8 +415,13 @@
+@@ -416,8 +416,13 @@ void HTMLAnchorElementBase::NavigateToHyperlink(
    frame_request.SetNavigationPolicy(navigation_policy);
    frame_request.SetClientNavigationReason(ClientNavigationReason::kAnchorClick);
    frame_request.SetSourceElement(this);
@@ -3571,13 +3568,13 @@ diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third
 +  const bool pip_link = is_trusted && window->IsPictureInPictureWindow() &&
 +                        completed_url.ProtocolIsInHttpFamily() &&
 +                        navigation_policy != kNavigationPolicyDownload;
-   const AtomicString target =
+   AtomicString target =
 -      frame_request.CleanNavigationTarget(GetEffectiveTarget());
 +      pip_link ? AtomicString("_blank")
 +               : frame_request.CleanNavigationTarget(GetEffectiveTarget());
-
-   AnchorElementUtils::HandleRelAttribute(frame_request, frame->GetSettings(),
-                                          GetExecutionContext(), target,
+   if (RuntimeEnabledFeatures::WindowOpenSplitTabEnabled()) {
+     WebWindowFeatures window_features = GetWindowFeaturesFromAttribute(
+         FastGetAttribute(html_names::kWindowfeaturesAttr));
 diff --git a/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc b/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc
 --- a/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc
 +++ b/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc
