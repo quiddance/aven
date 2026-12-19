@@ -53,4 +53,6 @@ PRs run on GitHub-hosted machines without private runners, production credential
 
 Source basis on 19 December 2026 includes the maintainer's PR cost and test requirements, release_plan.MAC at 7e21aee8 and the existing core and VPN workflows. See tools/ci_plan.py, tools/tests/test_ci_plan.py and .github/workflows/ci.yml.
 
-The initial full Mac run on 19 December 2026 exposed failures in existing UI and store tests. The workflow runs the full Swift suite on the exact base and tested revision in parallel on disposable Macs. The required check reports shared failures as warnings and blocks newly failing tests, higher total failure counts, more unexpected failures, build errors and incomplete runs. See tools/ci_swift.py and the required check summary for each run.
+The **macOS build and tests** job reuses the client build to run the full Swift suite once on the tested revision. Every failed test blocks the merge, including failures already present on main. Missing or incomplete test output and process errors also fail the check. See the job summary for failed cases. The aggregate job checks that the Mac job actually succeeded whenever selected.
+
+This policy follows the maintainer's 19 December 2026 decision after [the base run](https://github.com/quiddance/aven/actions/runs/50511011862/job/155855148648) exposed existing failures. It replaces the comparison in Aven b6b42336. See tools/ci_swift.py and tools/tests/test_ci_plan.py.

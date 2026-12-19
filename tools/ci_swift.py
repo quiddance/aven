@@ -1,6 +1,5 @@
 """Run the complete macOS XCTest suite and report failures without losing build errors."""
 
-import json
 import os
 import re
 import subprocess
@@ -29,6 +28,11 @@ def report(lines, code):
     return dict(failed=failures, total=final[0], assertions=final[1], unexpected=final[2])
 
 
+def require_success(data):
+    if data["failed"] or data["assertions"] or data["unexpected"]:
+        raise SystemExit("macOS tests failed. See the job summary for the failing cases.")
+
+
 def run():
     lines = []
     with subprocess.Popen(
@@ -39,12 +43,11 @@ def run():
             if "Test Case " in line or "Test Suite " in line or "Executed " in line:
                 lines.append(line)
     data = report(lines, proc.returncode)
-    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
-        print("report=" + json.dumps(data, separators=(",", ":")), file=out)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as out:
         print(f"Ran {data['total']} tests. {len(data['failed'])} failing tests.", file=out)
         for name in data["failed"]:
             print(f"- `{name}`", file=out)
+    require_success(data)
 
 
 if __name__ == "__main__":
