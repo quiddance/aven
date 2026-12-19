@@ -2361,6 +2361,12 @@ final class EngineSmoke {
                 finish(error: "Closed-page history did not match its title or URL"); return false
             }
         }
+        guard await visitAndClose(url, title: "Aven historical page"),
+            let repeated = try? await store.commandBarHistory(matching: "command-history"),
+            repeated.contains(where: { $0.url == url && $0.visitCount >= 2 })
+        else {
+            finish(error: "Command-bar history lost repeated visits"); return false
+        }
         let recent = await query("", profile: profile)
         guard recent.0?.contains(where: { $0["url"] as? String == url.absoluteString }) == true else {
             finish(error: "Recent history omitted a closed page"); return false

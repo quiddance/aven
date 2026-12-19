@@ -21,7 +21,13 @@ enum TabDropTarget: Equatable {
         }
     }
 
-    var isArea: Bool { if case .area = self { true } else { false } }
+    func showsHighlight(insertionFrame: CGRect?) -> Bool {
+        switch self {
+        case .area: true
+        case .folderHeader: insertionFrame == nil
+        case .tab, .end: false
+        }
+    }
 
     static func lastFolderPin(in tabs: [AvenTab], collapsed: Bool, openTabIDs: Set<UUID>) -> UUID? {
         collapsed ? tabs.last(where: { openTabIDs.contains($0.id) })?.id : tabs.last?.id
@@ -71,9 +77,8 @@ enum TabDropTarget: Equatable {
             if point.y < frame.minY + edge {
                 return root(before: .folder(id), y: frame.minY - 1.5)
             }
-            if point.y > frame.maxY - edge,
-                space.sidebarFolderTabs(folder, openTabIDs: openTabIDs).isEmpty
-            {
+            let atBottom = point.y > frame.maxY - edge
+            if atBottom, space.sidebarFolderTabs(folder, openTabIDs: openTabIDs).isEmpty {
                 return root(before: next(after: .folder(id)), y: frame.maxY + 1.5)
             }
             return TabDropLocation(
@@ -81,7 +86,7 @@ enum TabDropTarget: Equatable {
                 before: space.dropMembers(in: .folder(id), excluding: moving).first(where: {
                     !excluding.contains($0.id)
                 })?.id,
-                line: line(frame.maxY + 1.5, indent: 16))
+                line: atBottom ? line(frame.maxY + 1.5, indent: 16) : nil)
         case .tab(let id):
             guard let tab = space.tabs.first(where: { $0.id == id }) else { return nil }
             if let folder = tab.folderID, point.y > frame.maxY + 1.5,

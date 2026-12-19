@@ -112,6 +112,30 @@ public enum QuickViewHoverModifier: String, CaseIterable, Codable, Sendable {
     case shift, option, control, command, off
 }
 
+public struct TabSwitcherPreferences: Codable, Equatable, Sendable {
+    public enum Count: Int, Codable, CaseIterable, Sendable {
+        case three = 3, five = 5, seven = 7
+    }
+
+    public enum Layout: String, Codable, Sendable { case list, gallery }
+    public enum Scope: String, Codable, Sendable { case currentSpace, allSpaces }
+
+    public var count = Count.five
+    public var layout = Layout.list
+    public var scope = Scope.allSpaces
+
+    public init() {}
+
+    private enum CodingKeys: CodingKey { case count, layout, scope }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        count = (try? values.decode(Count.self, forKey: .count)) ?? .five
+        layout = (try? values.decode(Layout.self, forKey: .layout)) ?? .list
+        scope = (try? values.decode(Scope.self, forKey: .scope)) ?? .allSpaces
+    }
+}
+
 public struct BrowserPreferences: Codable, Equatable, Sendable {
     public var liveFolders = LiveFolderPreferences()
     public var contentBlocking = ContentBlockingPreferences()
@@ -123,6 +147,7 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
     public var warnBeforeQuitting = true
     public var automaticAppUpdates = true
     public var showFullURL = false
+    public var tabSwitcher = TabSwitcherPreferences()
     public var tabDragHaptics = true
     public var glanceGlobalShortcut = false
     public var glanceModifierClick = true
@@ -138,7 +163,7 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case liveFolders
         case contentBlocking
-        case quickViewHoverModifier
+        case quickViewHoverModifier, tabSwitcher
         case grain, transparentWebContent, automaticSiteStyleUpdates, siteTransparencyRules
         case restoreSession, warnBeforeQuitting, automaticAppUpdates, showFullURL, tabDragHaptics, glanceGlobalShortcut,
             glanceModifierClick,
@@ -179,6 +204,7 @@ public struct BrowserPreferences: Codable, Equatable, Sendable {
                 [0, 1, 6, 12, 24, 168, 720].contains($0) ? $0 : nil
             } ?? 6
         quickViewShiftClick = (try? values.decode(Bool.self, forKey: .quickViewShiftClick)) ?? true
+        tabSwitcher = (try? values.decode(TabSwitcherPreferences.self, forKey: .tabSwitcher)) ?? .init()
         quickViewHoverModifier =
             (try? values.decode(QuickViewHoverModifier.self, forKey: .quickViewHoverModifier)) ?? .shift
         quickViewPinnedLinks = (try? values.decode(Bool.self, forKey: .quickViewPinnedLinks)) ?? true

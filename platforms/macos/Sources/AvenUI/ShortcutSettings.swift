@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ShortcutSettings: View {
     @ObservedObject var store: AvenStore
+    @ObservedObject private var keyboard = ShortcutKeyboard.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var query = ""
 
@@ -11,7 +12,8 @@ struct ShortcutSettings: View {
 
     private var bindings: [BrowserCommand: [ShortcutBinding]] {
         var bindings = ShortcutController(
-            platform: .macOS, overrides: store.presentationWorkspace.shortcutOverrides(for: .macOS),
+            platform: .macOS,
+            overrides: keyboard.layout.overrides(store.presentationWorkspace.shortcutOverrides(for: .macOS)),
             available: \.isAvailableOnMac
         ).bindings
         bindings[.closeRecentTab] = store.shortcuts(for: .closeRecentTab)
@@ -155,8 +157,7 @@ private struct ShortcutRecorder: NSViewRepresentable {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
                 guard let self else { return event }
                 if event.type == .leftMouseDown || event.window !== self.button?.window { self.stop(); return event }
-                let key = event.charactersIgnoringModifiers ?? ""
-                let binding = ShortcutBinding(key, event.modifierFlags)
+                let binding = MainActor.assumeIsolated { ShortcutKeyboard.shared.layout.binding(for: event) }
                 if binding == .escape { self.stop(); return nil }
                 if binding.isValid { self.stop(); self.save?(binding) } else { NSSound.beep() }
                 return nil
@@ -179,8 +180,10 @@ struct IconSettings: View {
                             store.error = "This icon is missing from the application."
                             return
                         }
-                        NSApp.applicationIconImage = image
                         store.updatePreferences { $0.icon = name }
+                        if !DockIconChoice.apply(name, image: image) {
+                            store.error = "Aven couldn’t save the Dock icon for when the browser is closed."
+                        }
                     } label: {
                         HStack(spacing: 14) {
                             if let image = avenIcon(name) {
@@ -209,4 +212,30 @@ struct IconSettings: View {
 func avenIcon(_ name: String) -> NSImage? {
     guard ["ivory", "cobalt", "midnight", "ember"].contains(name) else { return nil }
     return Bundle.main.resourceURL.flatMap { NSImage(contentsOf: $0.appendingPathComponent("AvenIcons/\(name).png")) }
+}
+
+enum DockIconChoice {
+    static let domain = "dev.aven.browser.docktile"
+
+    @MainActor @discardableResult
+    static func apply(_ name: String, image: NSImage) -> Bool {
+        NSApp.applicationIconImage = image
+        guard Bundle.main.bundleIdentifier == "dev.aven.browser",
+            !ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--aven-smoke-") })
+        else { return true }
+        return publish(name, domain: domain)
+    }
+
+    // The Dock may already be hosting the tile when the selection changes.
+    static func publish(_ name: String, domain: String) -> Bool {
+        let key = "variant" as CFString
+        let suite = domain as CFString
+        let previous = CFPreferencesCopyAppValue(key, suite) as? String
+        guard previous != name else { return true }
+        CFPreferencesSetAppValue(key, name as CFString, suite)
+        guard CFPreferencesAppSynchronize(suite) else { return false }
+        DistributedNotificationCenter.default().postNotificationName(
+            .init(domain + ".changed"), object: nil, userInfo: nil, deliverImmediately: true)
+        return true
+    }
 }

@@ -3370,6 +3370,88 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
              ? [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())]
              : nil;
 }
+namespace {
+
+// Ask Chromium for frequent destinations as well as recent pages. Top Sites
+// alone can miss deep links and imported visits. Only expose visible history
+// rows with their own URL counts, never site-wide segment totals.
+class CommandHistoryTask final : public history::HistoryDBTask {
+ public:
+  using Completion = void (^)(NSArray<NSDictionary<NSString*, id>*>*,
+                              NSString*);
+
+  CommandHistoryTask(std::u16string query, Completion completion)
+      : query_(std::move(query)), completion_(completion) {}
+
+  bool RunOnDBThread(history::HistoryBackend* backend,
+                     history::HistoryDatabase* db) override {
+    if (!db) {
+      failed_ = true;
+      return true;
+    }
+    history::QueryOptions options;
+    options.max_count = 512;
+    options.matching_algorithm =
+        query_parser::MatchingAlgorithm::ALWAYS_PREFIX_SEARCH;
+    options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
+    auto matches = backend->QueryHistory(query_, options);
+    std::set<GURL> seen;
+    for (const auto& match : matches) {
+      if (query_.empty())
+        seen.insert(match.url());
+      rows_.push_back(match);
+    }
+    if (!query_.empty())
+      return true;
+
+    options.max_count = 1;
+    for (const auto& site : backend->QueryMostVisitedURLs(64)) {
+      if (!seen.insert(site.url).second)
+        continue;
+      history::URLRow row;
+      if (!db->GetRowForURL(site.url, &row) || row.hidden())
+        continue;
+      history::VisitVector visits;
+      db->GetVisibleVisitsForURL(row.id(), options, &visits);
+      if (visits.empty())
+        continue;
+      rows_.emplace_back(row);
+      rows_.back().set_visit_time(visits.front().visit_time);
+    }
+    return true;
+  }
+
+  void DoneRunOnMainThread() override {
+    if (failed_) {
+      completion_(nil, @"History is unavailable for this profile.");
+      return;
+    }
+    NSMutableArray* rows = [NSMutableArray array];
+    for (const auto& result : rows_) {
+      if ((!result.url().SchemeIsHTTPOrHTTPS() &&
+           !result.url().SchemeIsFile()) ||
+          result.url().spec().size() > 16384 || result.url().has_username() ||
+          result.url().has_password())
+        continue;
+      [rows addObject:@{
+        @"url" : base::SysUTF8ToNSString(result.url().spec()),
+        @"title" : base::SysUTF16ToNSString(result.title().substr(0, 2048)),
+        @"visits" : @(result.visit_count()),
+        @"visited" : @(result.visit_time().InSecondsFSinceUnixEpoch())
+      }];
+    }
+    completion_(rows, nil);
+  }
+
+ private:
+  std::u16string query_;
+  Completion completion_;
+  std::vector<history::URLResult> rows_;
+  bool failed_ = false;
+};
+
+}  // namespace
+
 - (void)historyForQuery:(NSString*)query
                 profile:(NSString*)identifier
              completion:(void (^)(NSArray<NSDictionary<NSString*, id>*>*,
@@ -3407,33 +3489,10 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
     completion(nil, @"History is unavailable for this profile.");
     return;
   }
-  history::QueryOptions options;
-  options.max_count = 20;
-  options.matching_algorithm =
-      query_parser::MatchingAlgorithm::ALWAYS_PREFIX_SEARCH;
-  options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
-  service->QueryHistory(
-      base::SysNSStringToUTF16(query), options,
-      base::BindOnce(
-          [](decltype(completion) completion, history::QueryResults results) {
-            NSMutableArray* rows = [NSMutableArray array];
-            for (const auto& result : results) {
-              if ((!result.url().SchemeIsHTTPOrHTTPS() &&
-                   !result.url().SchemeIsFile()) ||
-                  result.url().spec().size() > 16384 ||
-                  result.url().has_username() || result.url().has_password())
-                continue;
-              [rows addObject:@{
-                @"url" : base::SysUTF8ToNSString(result.url().spec()),
-                @"title" :
-                    base::SysUTF16ToNSString(result.title().substr(0, 2048)),
-                @"visited" : @(result.visit_time().InSecondsFSinceUnixEpoch())
-              }];
-            }
-            completion(rows, nil);
-          },
-          completion),
-      &_historyTasks);
+  service->ScheduleDBTask(FROM_HERE,
+                          std::make_unique<CommandHistoryTask>(
+                              base::SysNSStringToUTF16(query), completion),
+                          &_historyTasks);
 }
 namespace {
 

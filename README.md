@@ -95,6 +95,8 @@ python3 tools/engine.py run
 
 Once you've accepted a build, `python3 tools/engine.py dev --run` reuses its Chromium runtime for Swift changes. [Engine build and update guide](docs/CHROMIUM_UPDATES.md)
 
+For daily use, open `/Applications/Aven.app`. The managed Mac launcher uses this same path for updates and rollback. For testing and debugging, use a separate candidate with disposable browser data. See [macOS launch paths](docs/CHROMIUM_UPDATES.md#macos-launch-paths) for headless tests, diagnostics and launches with saved profile overrides.
+
 For the current local Mac snapshot:
 
 ```sh

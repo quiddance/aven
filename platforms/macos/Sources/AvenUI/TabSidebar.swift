@@ -45,7 +45,9 @@ private struct TabDrop: ViewModifier {
     private var incomingSplit: SidebarSplitDrop? {
         drag.targetID == id ? drag.sidebarSplit : nil
     }
-    private var targeted: Bool { drag.targetID == id && target.isArea }
+    private var targeted: Bool {
+        drag.targetID == id && target.showsHighlight(insertionFrame: drag.insertionFrame)
+    }
     func body(content: Content) -> some View {
         content.contentShape(Rectangle())
             .background(

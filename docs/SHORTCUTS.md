@@ -16,7 +16,7 @@ Default macOS bindings. ⌘ is Command, ⌥ Option, ⌃ Control, and ⇧ Shift. 
 | Clear unpinned tabs, keeping audible pages | ⇧⌘K |
 | Next / previous sidebar tab | ⌥⌘↓ / ⌥⌘↑; aliases ⌃⌘→ / ⌃⌘← |
 | Sidebar tabs 1–8 / last | ⌘1…⌘8 / ⌘9 |
-| Recent tab switcher | ⌃Tab; reverse ⇧⌃Tab or ⌃` |
+| Recent tab switcher | ⌃Tab forward, ⇧⌃Tab or ⌃` backward. Release Control to select. Choose the loop size, scope and view in Settings → General → Tab switcher. |
 | Next / previous space | ⌥⌘→ / ⌥⌘← |
 | Add / remove split | ⇧⌃= / ⇧⌃- |
 | Toggle sidebar | ⌘S |
@@ -39,6 +39,8 @@ Default macOS bindings. ⌘ is Command, ⌥ Option, ⌃ Control, and ⇧ Shift. 
 | Paste and match style | ⇧⌘V |
 | Hide Aven / hide other apps / quit | ⌘H / ⌥⌘H / ⌘Q |
 | Minimize / full screen | ⌘M / ⌃⌘F |
+
+**Keyboard layouts on macOS.** Aven uses the corresponding Latin key positions for shortcuts while a non-Latin input source is active. For example, with Russian selected, press ⌥⌘ and the key marked **Т** for Glance. The shortcut recorder shows **⌥⌘N**. To use it outside Aven, enable **Settings → Links → Open Glance with ⌥⌘N in any app**. In an empty command bar, ⌘1 through ⌘5 open the numbered history tiles while they are visible.
 
 On macOS, Shift-click selects the inclusive visible range from the active tab; Command-click toggles individual tabs and pins; Command-Shift-click adds a range. Command-W closes the selected group after page approvals. The existing dismissal shortcut clears tab selection after transient features. A plain tab click returns to one active tab. These click modifiers are not configurable shortcut bindings.
 

@@ -38,8 +38,10 @@ final class TabDropLocationTests: XCTestCase {
             XCTAssertEqual(drop.line?.minX, frame.minX)
             XCTAssertEqual(drop.line?.maxX, frame.maxX)
         }
-        XCTAssertEqual(middle.line?.minX, childFrame.minX)
-        XCTAssertEqual(middle.line?.maxX, frame.maxX)
+        XCTAssertNil(middle.line)
+        XCTAssertTrue(header.showsHighlight(insertionFrame: middle.line))
+        XCTAssertFalse(header.showsHighlight(insertionFrame: above.line))
+        XCTAssertFalse(header.showsHighlight(insertionFrame: below.line))
         XCTAssertNil(
             target.location(in: space, moving: child.id, at: CGPoint(x: 80, y: childFrame.midY), frame: childFrame))
     }
@@ -161,7 +163,7 @@ final class TabDropLocationTests: XCTestCase {
             target.location(in: space, moving: ids[4], at: center, frame: frame, allowSplit: true)?.split)
     }
 
-    func testFolderHeaderAndChildUseTheSameIndentedLineAndPinsCanStillGroup() throws {
+    func testFolderTitleHighlightsWhileItsBottomEdgeAndFirstChildShareTheIndentedLine() throws {
         var space = AvenSpace(name: "Test", profileID: UUID())
         let folder = AvenFolder(name: "Folder")
         let pin = AvenTab(url: URL(string: "https://example.com/pin")!, pinned: true)
@@ -172,9 +174,11 @@ final class TabDropLocationTests: XCTestCase {
         XCTAssertTrue(
             TabDropTarget.folderHeader(folder.id).hitFrame(frame).contains(
                 CGPoint(x: 80, y: frame.maxY + 1)))
+        let title = TabDropTarget.folderHeader(folder.id)
         let header = try XCTUnwrap(
-            TabDropTarget.folderHeader(folder.id).location(
-                in: space, moving: moving, at: CGPoint(x: frame.midX, y: frame.midY), frame: frame))
+            title.location(in: space, moving: moving, at: CGPoint(x: frame.midX, y: frame.midY), frame: frame))
+        let bottom = try XCTUnwrap(
+            title.location(in: space, moving: moving, at: CGPoint(x: frame.midX, y: frame.maxY), frame: frame))
         let childFrame = CGRect(x: frame.minX + 16, y: frame.minY, width: frame.width - 16, height: frame.height)
         let childLine = try XCTUnwrap(
             TabDropTarget.tab(child.id).location(
@@ -182,11 +186,16 @@ final class TabDropLocationTests: XCTestCase {
         let root = try XCTUnwrap(TabDropTarget.end(.pins).location(in: space, moving: moving, at: .zero, frame: frame))
         XCTAssertEqual(header.placement, .folder(folder.id))
         XCTAssertEqual(header.before, child.id)
-        XCTAssertEqual(header.line?.minX, frame.minX + 16)
-        XCTAssertEqual(header.line?.width, try XCTUnwrap(root.line).width - 16)
-        XCTAssertEqual(childLine.line?.minX, header.line?.minX)
-        XCTAssertEqual(childLine.line?.width, header.line?.width)
-        for drop in [root, header, childLine] {
+        XCTAssertNil(header.line)
+        XCTAssertTrue(title.showsHighlight(insertionFrame: header.line))
+        XCTAssertFalse(title.showsHighlight(insertionFrame: bottom.line))
+        XCTAssertEqual(bottom.placement, header.placement)
+        XCTAssertEqual(bottom.before, child.id)
+        XCTAssertEqual(bottom.line?.minX, frame.minX + 16)
+        XCTAssertEqual(bottom.line?.width, try XCTUnwrap(root.line).width - 16)
+        XCTAssertEqual(childLine.line?.minX, bottom.line?.minX)
+        XCTAssertEqual(childLine.line?.width, bottom.line?.width)
+        for drop in [root, bottom, childLine] {
             XCTAssertEqual(drop.line?.maxX, frame.maxX)
         }
         let target = TabDropTarget.tab(pin.id)

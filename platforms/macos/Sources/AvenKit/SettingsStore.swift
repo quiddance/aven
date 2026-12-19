@@ -76,6 +76,18 @@ extension AvenStore {
         persist()
         return true
     }
+    package func openCommandSettings(_ address: String, profile: UUID) {
+        guard !isPrivate, profile == commandProfileID, isProfileAccessible(profile),
+            let url = URL(string: address), url.scheme == "chrome", url.host == "settings",
+            url.user == nil, url.password == nil, url.port == nil
+        else { return }
+        librarySection = nil
+        commandBarEditsCurrentTab = false
+        commandBarPresented = false
+        openTab(url, profileID: profile == space.profileID ? nil : profile)
+        focusBrowser()
+    }
+
     public func openSettingsPage(_ address: String, profileID: UUID) {
         guard address.hasPrefix("chrome://"), let url = URL(string: address) else { return }
         openProfileURL(url, profileID: profileID)

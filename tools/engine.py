@@ -22,6 +22,7 @@ MAC_CHROMIUM = Path("platforms/macos/chromium")
 SMART_PAGE = Path("platforms/desktop/chromium/aven_essential_preview_script.inc")
 UPSTREAM = "https://chromium.googlesource.com/chromium/src.git"
 AVEN_VERSION = "1.0.0"
+DOCK_PLUGIN = "AvenDockTile.docktileplugin"
 
 
 def digest(path):
@@ -142,7 +143,7 @@ def signing_identity():
 
 def inputs(lock):
     files = [ROOT / "Package.swift"] + sorted((ROOT / "tools").glob("*.py"))
-    files += [ROOT / "tools/macos_application.swift"]
+    files += [ROOT / "tools/macos_application.swift", ROOT / "tools/macos_branding.swift"]
     for directory in (
         "core/Sources",
         "core/Tests",
@@ -345,7 +346,106 @@ def build_adblock():
         )
 
 
-def stage_browser_branding(app, *, development=False):
+def compile_browser_icon_catalog(icon, directory):
+    """Build the named macOS app icon from the same Fold artwork as the file fallback."""
+    assets = directory / "Aven.xcassets"
+    assets.mkdir()
+    unpacked = directory / "AppIcon.iconset"
+    run("iconutil", "--convert", "iconset", "--output", unpacked, icon)
+    images = assets / "AppIcon.appiconset"
+    unpacked.rename(images)
+    entries = []
+    for size in (16, 32, 128, 256, 512):
+        for scale in (1, 2):
+            points = f"{size}x{size}"
+            suffix = "@2x" if scale == 2 else ""
+            name = f"icon_{points}{suffix}.png"
+            if not (images / name).is_file():
+                raise ValueError(f"Missing Aven icon rendition: {name}")
+            entries.append({"idiom": "mac", "size": points, "scale": f"{scale}x", "filename": name})
+    (images / "Contents.json").write_text(json.dumps({"images": entries, "info": {"version": 1, "author": "Aven"}}))
+    # The Finder document declarations use a separate badge, not the primary AppIcon.
+    badge = assets / "Icon.iconset"
+    badge.mkdir()
+    for filename in ("icon_256x256.png", "icon_256x256@2x.png"):
+        shutil.copyfile(images / filename, badge / filename)
+    run(
+        "xcrun",
+        "actool",
+        assets,
+        "--compile",
+        directory,
+        "--platform",
+        "macosx",
+        "--minimum-deployment-target",
+        "14.0",
+        "--app-icon",
+        "AppIcon",
+        "--output-partial-info-plist",
+        directory / "Info.plist",
+        capture=True,
+    )
+    catalog = directory / "Assets.car"
+    metadata = json.loads(run("xcrun", "assetutil", "--info", catalog, capture=True))
+    for name, sizes in (("AppIcon", [16, 32, 32, 64, 128, 256, 256, 512, 512, 1024]), ("Icon", [256, 512])):
+        found = [
+            item["PixelWidth"] for item in metadata if item.get("AssetType") == "Icon Image" and item["Name"] == name
+        ]
+        if sorted(found) != sizes:
+            raise ValueError(f"Missing macOS {name} renditions: {found}")
+    return catalog
+
+
+def stage_engine_artwork(app, lock, directory):
+    import macos_branding
+
+    run("xcrun", "swift", ROOT / "tools/macos_branding.swift", ROOT / "assets/aven-icon/fold", directory)
+    return macos_branding.stage_resources(app, workspace(lock), directory, stage_file)
+
+
+def stage_dock_tile(app):
+    """Build the standalone AppKit plug-in loaded by the Dock after Aven quits."""
+    contents = app / "Contents/PlugIns" / DOCK_PLUGIN / "Contents"
+    executable = contents / "MacOS/AvenDockTile"
+    info_path = contents / "Info.plist"
+    if contents.resolve() != app.resolve() / "Contents/PlugIns" / DOCK_PLUGIN / "Contents" or any(
+        path.is_symlink() for path in (executable.parent, executable, info_path)
+    ):
+        raise ValueError("Refuse an aliased Dock tile destination")
+    executable.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as directory:
+        binary = Path(directory) / "AvenDockTile"
+        run(
+            "xcrun",
+            "clang",
+            "-bundle",
+            "-fobjc-arc",
+            "-Os",
+            "-mmacosx-version-min=14.0",
+            "-framework",
+            "AppKit",
+            ROOT / "platforms/macos/Sources/AvenDockTile/AvenDockTile.m",
+            "-o",
+            binary,
+        )
+        changed = stage_file(binary, executable)
+        info = Path(directory) / "Info.plist"
+        info.write_bytes(
+            plistlib.dumps(
+                {
+                    "CFBundleIdentifier": "dev.aven.browser.docktile",
+                    "CFBundlePackageType": "BNDL",
+                    "CFBundleExecutable": "AvenDockTile",
+                    "CFBundleVersion": AVEN_VERSION,
+                    "NSPrincipalClass": "AvenDockTile",
+                }
+            )
+        )
+        changed |= stage_file(info, info_path)
+    return changed
+
+
+def stage_browser_branding(app, lock, *, development=False):
     bundles = [app]
     for helper in sorted(app.rglob("*.app")):
         info = plistlib.loads((helper / "Contents/Info.plist").read_bytes())
@@ -353,20 +453,37 @@ def stage_browser_branding(app, *, development=False):
             bundles.append(helper)
     if len(bundles) == 1:
         raise ValueError("Notification helper bundles are missing; browser branding is incomplete")
-    changed = False
+    changed = stage_dock_tile(app)
     icons = app / "Contents/Resources/AvenIcons"
     icons.mkdir(exist_ok=True)
     for name in ("ivory", "cobalt", "midnight", "ember"):
         changed |= stage_file(ROOT / f"assets/aven-icon/fold/{name}.png", icons / f"{name}.png")
+    icon = ROOT / "assets/aven-icon/fold/ivory.icns"
+    # Chromium ships an icon-only catalog alongside app.icns. System surfaces can use
+    # either resource independently of the Dock's runtime image and CFBundleIconFile.
+    with tempfile.TemporaryDirectory() as directory:
+        catalog = compile_browser_icon_catalog(icon, Path(directory))
+        changed |= stage_engine_artwork(app, lock, Path(directory))
+        for bundle in bundles:
+            resources = bundle / "Contents/Resources"
+            for source, name in ((catalog, "Assets.car"), (icon, "Aven.icns"), (icon, "app.icns")):
+                target = resources / name
+                changed |= stage_file(source, target)
+                if target.is_symlink() or digest(target) != digest(source):
+                    raise ValueError(f"Incorrect macOS branding at {target}")
     for bundle in bundles:
-        bundle_changed = stage_file(ROOT / "assets/aven-icon/fold/ivory.icns", bundle / "Contents/Resources/Aven.icns")
         info_path = bundle / "Contents/Info.plist"
         info = plistlib.loads(info_path.read_bytes())
         previous = info.copy()
-        # The upstream asset-catalog name would override our supplied .icns.
-        info.pop("CFBundleIconName", None)
+        info["CFBundleIconName"] = "AppIcon"
         info["CFBundleIconFile"] = "Aven.icns"
         if bundle == app:
+            for key in ("UTExportedTypeDeclarations", "UTImportedTypeDeclarations"):
+                for declaration in info.get(key, []):
+                    badge = declaration.get("UTTypeIcons", {}).get("UTTypeIconBadgeName")
+                    if badge and badge != "Icon":
+                        raise ValueError(f"Unsupported macOS document icon badge: {badge}")
+            info["NSDockTilePlugIn"] = DOCK_PLUGIN
             info["LSMinimumSystemVersion"] = "14.0"
             info["CFBundleShortVersionString"] = AVEN_VERSION
             info["CFBundleVersion"] = AVEN_VERSION
@@ -374,8 +491,7 @@ def stage_browser_branding(app, *, development=False):
             info["AvenDevelopmentBuild"] = development
         if info != previous:
             info_path.write_bytes(plistlib.dumps(info))
-            bundle_changed = True
-        changed |= bundle_changed
+            changed = True
     return changed
 
 
@@ -383,13 +499,15 @@ def signing_targets(app):
     app = app.resolve()
     runtime = app.parent
     bundles = sorted(
-        [*app.rglob("*.app"), *app.rglob("*.framework")], key=lambda path: len(path.parts), reverse=True
+        [*app.rglob("*.app"), *app.rglob("*.framework"), *app.rglob("*.docktileplugin")],
+        key=lambda path: len(path.parts),
+        reverse=True,
     ) + [app]
     executables = set()
     for bundle in bundles:
         if not bundle.resolve().is_relative_to(runtime):
             raise ValueError("Signing target escapes the runtime directory")
-        is_app = bundle.suffix == ".app"
+        is_app = bundle.suffix in (".app", ".docktileplugin")
         info = plistlib.loads((bundle / ("Contents/Info.plist" if is_app else "Resources/Info.plist")).read_bytes())
         executable = (bundle / ("Contents/MacOS" if is_app else "") / info["CFBundleExecutable"]).resolve()
         if not executable.is_relative_to(runtime) or not executable.is_file():
@@ -488,7 +606,11 @@ def sign_code(targets, identity):
             "--preserve-metadata=entitlements,flags",
             "--generate-entitlement-der",
             *(["--entitlements", entitlements] if entitlements else []),
-            *(["--options", "runtime"] if target.name == "CustosGuardian" else []),
+            *(
+                ["--options", "runtime"]
+                if target.name == "CustosGuardian" or target.suffix == ".docktileplugin"
+                else []
+            ),
             target,
         )
 
@@ -526,9 +648,9 @@ def build(lock):
     import vpn
 
     vpn.stage(app)
-    stage_browser_branding(app)
-    # Sign a copy so compiler outputs and running accepted builds are not rewritten.
+    # Brand and sign a copy to keep the engine's generated icon resources intact.
     app = snapshot(app)
+    stage_browser_branding(app, lock)
     sign_browser(app, identity)
     return app
 
@@ -619,14 +741,14 @@ def develop(lock, smoke=False):
     import vpn
 
     vpn_helper = vpn.stage(app)
-    stage_browser_branding(app, development=True)
+    stage_browser_branding(app, lock, development=True)
     # Keep engine libraries at stable paths and leave their signatures untouched for fast macOS startup.
     targets = [
         target
         for target in signing_targets(app)
         if target in (ui, helper, vpn_helper)
         or target.is_relative_to(app / "Contents/Frameworks/VPN")
-        or target.suffix in (".app", ".framework")
+        or target.suffix in (".app", ".framework", ".docktileplugin")
     ]
     sign_code(targets, identity)
     run(
