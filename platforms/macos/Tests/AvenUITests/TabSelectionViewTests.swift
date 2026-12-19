@@ -238,21 +238,15 @@ final class TabSelectionViewTests: XCTestCase {
                     sourceFrame: CGRect(x: 8, y: 0, width: width - 16, height: 37),
                     tabs: group)
                 try await settle(host)
-                let destination = try XCTUnwrap(
-                    drag.destinations.values.first { candidate in
-                        let point = CGPoint(x: candidate.frame.midX, y: candidate.frame.midY)
-                        if case .insertion(_, .folder(let id), _, _) = candidate.cue?(first, point) {
-                            return id == folder
-                        }
-                        return false
-                    })
+                let (target, destination) = try XCTUnwrap(drag.folderHeaderDestination(for: folder, moving: first))
                 let point = CGPoint(x: destination.frame.midX, y: destination.frame.midY)
                 drag.update(
                     first, at: point, startingAt: CGPoint(x: width / 2, y: 18),
                     sourceFrame: CGRect(x: 8, y: 0, width: width - 16, height: 37),
                     tabs: group)
-                XCTAssertNotNil(drag.targetID)
                 try await settle(host)
+                XCTAssertEqual(drag.targetID, target)
+                XCTAssertNil(drag.insertionFrame)
                 try render(host, name: "group-drag-light")
                 drag.finish()
                 try await settle(host)
