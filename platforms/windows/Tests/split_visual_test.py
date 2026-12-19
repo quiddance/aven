@@ -122,6 +122,7 @@ int main(){
                 "static std::optional<size_t> SidebarSplitJoinPosition(",
                 "const Row* DragSourceRow(",
                 "std::optional<DropIntent> ResolveDrop(",
+                "std::optional<BatchDestination> BatchDrop(",
                 "std::optional<DropIntent> PrepareDrop(",
                 "bool DragActive(",
             )
@@ -139,7 +140,7 @@ int main(){
 #include <vector>
 namespace Windows::Foundation { struct Point { float X=0,Y=0; }; struct Rect { float X=0,Y=0,Width=0,Height=0; }; }
 enum class SidebarRowKind {kSpace,kEssential,kRegular,kPin,kFolder,kFolderTab,kSplit,kNewTab};
-enum class PinnedTabPlacement {kBefore,kAfter,kFolderFirst,kEssentials,kPins,kTabs,kFolder};
+enum class PinnedTabPlacement {kBefore,kAfter,kFolderFirst,kEssentials,kPins,kTabs,kFolder,kGroupWithPin,kBeforeFolder,kAfterFolder};
 enum class PinnedSplitSidebarPlacement {kJoinBeforeFirst=7};
 struct SplitDragSource {std::string key,profile;uint64_t ticket;};
 struct Viewport {float ActualWidth()const{return 300;}float ActualHeight()const{return 500;}};
@@ -147,7 +148,14 @@ struct Sidebar {
 """
             + declarations
             + r"""
-struct Drag {std::string split_tab,id="source";uint64_t serial=9;bool started=true,canceled=false,finishing=false,released=false;std::optional<Row> split_source;std::optional<DropIntent> prepared_drop;bool prepared_drop_valid=false;std::vector<Windows::Foundation::Rect> targets;std::vector<DropArea> areas;std::vector<PlacementIntent> placements;};
+enum class BatchPlacement {kUnchanged,kTabs,kPins,kEssentials,kFolder};
+struct BatchDestination {BatchPlacement placement;std::string space,folder,before;};
+std::string batch_space_="desk";uint64_t batch_generation_=42;
+bool InBatch(const std::string&id)const{return id=="source";}
+bool SendBatch(const BatchDestination&target,bool check){return check&&target.space=="desk";}
+struct FolderPreview {bool bound()const{return true;}} preview;
+FolderPreview*folder_preview_=&preview;
+struct Drag {uint64_t batch_epoch=0;std::string split_tab,id="source";uint64_t serial=9;bool started=true,canceled=false,finishing=false,released=false;std::optional<Row> split_source;std::optional<DropIntent> prepared_drop;bool prepared_drop_valid=false;std::vector<Windows::Foundation::Rect> targets;std::vector<DropArea> areas;std::vector<PlacementIntent> placements;};
 struct Actions {std::function<std::optional<SplitDragSource>(const std::string&,uint64_t)>source;std::function<uint64_t(const std::string&,uint64_t,int32_t,const std::string&,uint64_t,bool)>sidebar;}split_drop_;
 Viewport viewport_;int scroll_=0;bool private_mode_=false;std::optional<Drag>drag_{std::in_place};std::vector<Row>last_;std::shared_ptr<int>lifetime_=std::make_shared<int>(0);
 std::function<uint64_t(const std::string&,uint64_t,PinnedTabPlacement,const std::string&)>prepare_pinned_placement_;
@@ -161,6 +169,13 @@ int main(){
  s.last_={{Kind::kRegular,"target","p",L"Target",L"",false,false,false,false,"",{},11},{Kind::kRegular,"source","p",L"Source",L"",false,false,false,false,"",{},12}};
  s.drag_->targets={{0,20,300,37},{}};
  auto resolve=[&](float x,float y=38){return s.ResolveDrop({x,y});};
+ s.drag_->batch_epoch=42;
+ auto group=resolve(10,32);
+ assert(group&&!group->split_join&&s.PrepareDrop(group));
+ assert(s.BatchDrop(*group)->before=="target");
+ ++s.batch_generation_;
+ assert(!s.PrepareDrop(group));
+ s.drag_->batch_epoch=0;
  assert(resolve(10)->split_join==0&&resolve(149)->split_join==0&&resolve(150)->split_join==1&&resolve(299)->split_join==1);
  assert(!resolve(10,21)->split_join&&resolve(10,21)->operation==Place::kBefore);
  assert(!resolve(10,56)->split_join&&resolve(10,56)->operation==Place::kAfter);
@@ -259,7 +274,8 @@ namespace base{
 template<class Signature>struct RepeatingCallback;
 template<>struct RepeatingCallback<bool()>{std::function<bool()>fn;bool Run()const{return fn();}};
 template<class F,class... Args>RepeatingCallback<bool()>BindRepeating(F fn,Args... args){
- return {[=]{return fn(args...);}};
+ if constexpr(requires{fn(args...);})return {[=]{return fn(args...);}};
+ else return {[=]{return fn(args...,false);}};
 }  // BindRepeating
 template<class T>struct WeakPtr{T*p=nullptr;std::weak_ptr<int>token;WeakPtr()=default;WeakPtr(T*v):p(v),token(v?v->life:std::shared_ptr<int>{}){}T*get()const{return token.expired()?nullptr:p;}T*operator->()const{return get();}T&operator*()const{return *get();}explicit operator bool()const{return get();}bool operator==(const WeakPtr&v)const{return get()==v.get();}};
 template<class T>struct Factory{T*p;WeakPtr<T>GetWeakPtr()const{return {p};}};
@@ -277,6 +293,7 @@ struct RenderWidgetHostViewBase{aura::Window native;HWND endpoint=H(3);aura::Win
 struct Frame{int document=1;WeakDocumentPtr GetWeakDocumentPtr(){return {this,document};}};
 Frame*WeakDocumentPtr::AsRenderFrameHostIfValid()const{return frame&&frame->document==document?frame:nullptr;}
 struct WebContents{
+ WebContents*GetBrowserContext(){return this;}bool IsOffTheRecord(){return false;}
  std::shared_ptr<int>life=std::make_shared<int>(0);Frame frame;RenderWidgetHostViewBase view;void*owner=nullptr;std::string profile="profile",draft="retained draft",history="retained history";int focuses=0;views::WebView*host=nullptr;
  struct ScopedIgnoreInputEvents{ScopedIgnoreInputEvents(){++inputs;}~ScopedIgnoreInputEvents(){--inputs;Release();}};
  Frame*GetPrimaryMainFrame(){return &frame;}RenderWidgetHostViewBase*GetRenderWidgetHostView(){return &view;}void*GetDelegate(){return owner;}bool IsBeingDestroyed(){return false;}bool IsCrashed(){return false;}void Focus(){++focuses;}base::WeakPtr<WebContents>GetWeakPtr(){return this;}
@@ -329,7 +346,9 @@ struct WindowsWindow{
             + r"""
 
  struct SplitGroup{int layout=0;std::vector<base::WeakPtr<content::WebContents>>pages;content::WebContents*selected=nullptr;SplitSizing sizing;};
- struct Pane{views::View*frame=nullptr;views::WebView*web=nullptr;views::View*selection=nullptr;bool selected=false;};
+ struct DevToolsDock{static void Bind(content::WebContents&,base::RepeatingCallback<bool()>){}};
+ bool UpdateDockedTools(content::WebContents*,bool){return false;}
+ struct Pane{views::View*frame=nullptr;views::WebView*web=nullptr;views::View*selection=nullptr;bool selected=false;views::WebView*tools=nullptr;};
  struct Motion{bool running=true;void Stop(){running=false;}}pinned_split_motion_;
  AvailablePeer availability;
  struct Api{
@@ -343,9 +362,9 @@ struct WindowsWindow{
  std::optional<PinnedSplitDrop>pinned_split_drop_;std::unique_ptr<views::Widget>renderer_;views::View*board_=nullptr,*pinned_split_slot_=nullptr;HWND host_=H(1);
  std::array<Pane,kSplitLimit>panes_;std::vector<std::unique_ptr<views::View>>storage;views::View board,slot;content::WebContents*model=nullptr;std::optional<int>split_layout_;Api*pinned_split_api_=&api;
  base::Factory<WindowsWindow>weak_factory_{this};int reconciliations=0,layouts=0;
- explicit WindowsWindow(content::WebContents*p):model(p){renderer_=std::make_unique<views::Widget>();board_=&board;pinned_split_slot_=&slot;slot.widget=renderer_.get();for(auto&pane:panes_){auto f=std::make_unique<views::View>();auto w=std::make_unique<views::WebView>();auto s=std::make_unique<views::View>();pane={f.get(),w.get(),s.get(),false};storage.push_back(std::move(f));storage.push_back(std::move(w));storage.push_back(std::move(s));}model->owner=this;panes_[0].web->SetWebContents(model);}
+ explicit WindowsWindow(content::WebContents*p):model(p){renderer_=std::make_unique<views::Widget>();board_=&board;pinned_split_slot_=&slot;slot.widget=renderer_.get();for(auto&pane:panes_){auto f=std::make_unique<views::View>();auto w=std::make_unique<views::WebView>();auto s=std::make_unique<views::View>();auto tools=std::make_unique<views::WebView>();pane={f.get(),w.get(),s.get(),false,tools.get()};storage.push_back(std::move(tools));storage.push_back(std::move(f));storage.push_back(std::move(w));storage.push_back(std::move(s));}model->owner=this;panes_[0].web->SetWebContents(model);}
  ~WindowsWindow(){life.reset();}
- void ReplaceRenderer(){renderer_.reset();for(auto&pane:panes_)pane.web->SetWebContents(nullptr);storage.clear();renderer_=std::make_unique<views::Widget>();for(auto&pane:panes_){auto f=std::make_unique<views::View>();auto w=std::make_unique<views::WebView>();auto s=std::make_unique<views::View>();pane={f.get(),w.get(),s.get(),false};storage.push_back(std::move(f));storage.push_back(std::move(w));storage.push_back(std::move(s));}slot.widget=renderer_.get();slot.visible=false;}
+ void ReplaceRenderer(){renderer_.reset();for(auto&pane:panes_)pane.web->SetWebContents(nullptr);storage.clear();renderer_=std::make_unique<views::Widget>();for(auto&pane:panes_){auto f=std::make_unique<views::View>();auto w=std::make_unique<views::WebView>();auto s=std::make_unique<views::View>();auto tools=std::make_unique<views::WebView>();pane={f.get(),w.get(),s.get(),false,tools.get()};storage.push_back(std::move(tools));storage.push_back(std::move(f));storage.push_back(std::move(w));storage.push_back(std::move(s));}slot.widget=renderer_.get();slot.visible=false;}
  struct DropApi{bool(*captured)(HWND,void*,uint64_t,HWND,bool)=nullptr;};
  bool pinned_split_drop_bound_=false;DropApi*pinned_split_drop_api_=nullptr;
  bool pinned_split_bound_=true,full_regular_ui_=true,parked_=false,primary_ready_=false,

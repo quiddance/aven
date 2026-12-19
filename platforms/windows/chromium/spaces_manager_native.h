@@ -477,6 +477,9 @@ void PublishNativeSpaces() {
           }))
         column_capabilities |=
             SpacesManagerCapability(SpacesManagerAction::kCopySpaceLinks);
+      if (source.flags & 1)
+        column_capabilities |=
+            SpacesManagerCapability(SpacesManagerAction::kMoveSelection);
       if (HasResettablePins(source))
         column_capabilities |=
             SpacesManagerCapability(SpacesManagerAction::kResetSpacePins);
@@ -1040,7 +1043,7 @@ bool NativeSpacesRequestCurrent(const SpacesManagerRequest& request,
   if (!NativeSpacesOwner() || !native_spaces_.snapshot ||
       native_spaces_.publishing ||
       static_cast<uint32_t>(request.action) >
-          static_cast<uint32_t>(SpacesManagerAction::kCopySpaceLinks) ||
+          static_cast<uint32_t>(SpacesManagerAction::kCloseSelection) ||
       static_cast<uint32_t>(request.method) > 2 || request.credential < 1 ||
       request.credential > 2 || request.protection_mode < 1 ||
       request.protection_mode > 3 ||
@@ -1201,6 +1204,7 @@ bool ConfirmSpaceAction(const std::string& space, bool reset) {
 
 bool RunNativeSpaces(const SpacesManagerRequest& request) {
   const bool validation =
+      request.action == SpacesManagerAction::kCheckSelection ||
       request.action == SpacesManagerAction::kValidateName ||
       request.action == SpacesManagerAction::kValidateSecret ||
       request.action == SpacesManagerAction::kCancelRequest ||
@@ -1260,6 +1264,64 @@ bool RunNativeSpaces(const SpacesManagerRequest& request) {
   }
   if (!ticket_matches)
     return false;
+  if (request.action == SpacesManagerAction::kCheckSelection ||
+      request.action == SpacesManagerAction::kMoveSelection ||
+      request.action == SpacesManagerAction::kCloseSelection) {
+    const bool check = request.action == SpacesManagerAction::kCheckSelection;
+    const bool close = request.action == SpacesManagerAction::kCloseSelection;
+    if (!row.empty() || !(column->flags & 1) || (column->flags & 16) ||
+        native_spaces_.open || native_spaces_.busy ||
+        !IsWorkspaceSpaceAccessible(space) || text.empty() ||
+        (!check && !request.request) ||
+        (!close && !IsWorkspaceSpaceAccessible(target)))
+      return false;
+    // Only native ownership can authorize removal instead of pin reset.
+    std::u16string members;
+    for (const auto& id :
+         base::SplitString(base::UTF16ToUTF8(text), ",", base::KEEP_WHITESPACE,
+                           base::SPLIT_WANT_ALL)) {
+      if (id.size() != 36 || id.front() == '-')
+        return false;
+      if (!members.empty())
+        members += u",";
+      if (close) {
+        const auto tab = std::ranges::find(column->rows, id,
+                                           &SpacesManagerSnapshot::Row::id);
+        if (tab != column->rows.end() &&
+            (tab->kind == AVEN_WORKSPACE_PIN ||
+             tab->kind == AVEN_WORKSPACE_ESSENTIAL ||
+             tab->kind == AVEN_WORKSPACE_FOLDER_TAB) &&
+            ManagerPinCloseRemoves(id))
+          members += u"-";
+      }
+      members += base::UTF8ToUTF16(id);
+    }
+    auto plan = PrepareSpaceChange(close ? AVEN_SPACE_CHANGE_CLOSE_SELECTION
+                                         : AVEN_SPACE_CHANGE_MOVE_SELECTION,
+                                   space, members, 0, {}, target,
+                                   request.folder ? request.folder : "",
+                                   request.anchor ? request.anchor : "",
+                                   static_cast<int32_t>(request.placement));
+    if (!plan.first)
+      return false;
+    if (check) {
+      CancelSpaceChange(*plan.first);
+      return true;
+    }
+    return CommitSpaceChange(
+        std::move(*plan.first), false,
+        base::BindOnce(
+            [](base::WeakPtr<WindowsWindow> owner, uint64_t serial,
+               bool committed, std::u16string error) {
+              if (!owner)
+                return;
+              owner->native_spaces_.request = serial;
+              owner->native_spaces_.succeeded = committed;
+              owner->native_spaces_.error = base::UTF16ToWide(error);
+              owner->Update();
+            },
+            weak_factory_.GetWeakPtr(), request.request));
+  }
   if (request.action == SpacesManagerAction::kCopySpaceLinks) {
     if (!row.empty() || (column->flags & (8 | 16)) ||
         !IsWorkspaceSpaceAccessible(space) ||

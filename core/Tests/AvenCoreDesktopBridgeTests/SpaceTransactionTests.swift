@@ -151,6 +151,91 @@ final class DesktopSpaceTransactionTests: XCTestCase {
             }
         }
     #endif
+    func testSelectionCloseIsAtomicAndKeepsOnlyLoadedPins() throws {
+        try withWorkspace { owner, original, _ in
+            let source = original.spaces[0]
+            let tab = source.tabs[0]
+            var pin = AvenTab(url: tab.url)
+            pin.pinned = true
+            pin.pinnedURL = try XCTUnwrap(URL(string: "https://home.example.test"))
+            var unloaded = AvenTab(url: tab.url)
+            unloaded.pinned = true
+            unloaded.pinnedURL = tab.url
+            let survivor = AvenTab(url: tab.url)
+            try owner.mutate { $0.spaces[0].tabs += [survivor, pin, unloaded] }
+            let before = owner.rawSnapshot
+            func close(_ text: String) throws -> DesktopWorkspace.SpaceProfilePlan {
+                try owner.prepareSpaceChange(
+                    in: nil, operation: .closeSelection, space: source.id, name: text, method: nil)
+            }
+            XCTAssertThrowsError(try close("\(tab.id),\(tab.id)"))
+            XCTAssertThrowsError(try close("\(tab.id),\(UUID())"))
+            XCTAssertThrowsError(try close("-\(tab.id)"))
+            let members = "\(tab.id),\(pin.id),-\(unloaded.id)"
+            let cancelled = try close(members)
+            XCTAssertEqual(Set(cancelled.retiring), [tab.id, pin.id, unloaded.id])
+            _ = try owner.finishSpaceChange(in: nil, token: cancelled.token, authenticated: false, commit: false)
+            XCTAssertEqual(owner.rawSnapshot, before)
+            let plan = try close(members)
+            _ = try owner.finishSpaceChange(in: nil, token: plan.token, authenticated: false, commit: true)
+            let result = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertEqual(result.spaces[0].selectedTabID, survivor.id)
+            XCTAssertEqual(result.spaces[0].tabs.map(\.id), [survivor.id, pin.id])
+            XCTAssertEqual(result.spaces[0].tabs.last?.url, pin.pinnedURL)
+            XCTAssertEqual(result.archivedTabs?.count, 2)
+        }
+    }
+
+    func testSelectionMoveBetweenProfilesRetiresOnlyInheritedIdentities() throws {
+        try withWorkspace { owner, original, _ in
+            let first = original.spaces[0].tabs[0]
+            let other = AvenTab(url: first.url)
+            let profile = AvenProfile(name: "Second")
+            try owner.mutate { workspace in
+                workspace.profiles.append(profile)
+                workspace.spaces[0].tabs.append(other)
+                workspace.spaces[1].profileID = profile.id
+            }
+            let child = try XCTUnwrap(owner.openRegularWindow(from: nil))
+            let plan = try owner.prepareSpaceChange(
+                in: nil, operation: .moveSelection, space: original.spaces[0].id,
+                name: "\(other.id),\(first.id)", method: nil, target: original.spaces[1].id, placement: .tabs)
+            XCTAssertEqual(plan.retiring, [first.id, other.id])
+            _ = try owner.finishSpaceChange(in: nil, token: plan.token, authenticated: false, commit: true)
+            let result = try XCTUnwrap(owner.rawSnapshot)
+            XCTAssertTrue(result.spaces[0].tabs.isEmpty)
+            XCTAssertEqual(result.spaces[1].tabs.map(\.id), plan.replacements.map(\.next))
+            XCTAssertEqual(owner.regularWindowSnapshot(child.id)?.selectedSpaceID, original.spaces[0].id)
+            XCTAssertNil(owner.regularWindowSnapshot(child.id)?.spaces[0].selectedTabID)
+        }
+    }
+
+    func testSelectionMovesInVisualOrderAndRejectsStaleCommit() throws {
+        try withWorkspace { owner, original, _ in
+            let source = original.spaces[0]
+            let tab = source.tabs[0]
+            let other = AvenTab(url: tab.url)
+            try owner.mutate { $0.spaces[0].tabs.append(other) }
+            let ids = "\(other.id),\(tab.id)"
+            func prepare(_ space: UUID, _ placement: TabPlacement) throws -> DesktopWorkspace.SpaceProfilePlan {
+                try owner.prepareSpaceChange(
+                    in: nil, operation: .moveSelection, space: source.id, name: ids, method: nil,
+                    target: space, placement: placement)
+            }
+            XCTAssertThrowsError(try prepare(UUID(), .tabs))
+            let draft = try prepare(source.id, .pins)
+            try owner.mutate { $0.spaces[0].name = "Changed" }
+            XCTAssertThrowsError(
+                try owner.finishSpaceChange(in: nil, token: draft.token, authenticated: false, commit: true))
+            XCTAssertTrue(owner.rawSnapshot?.spaces[0].tabs.allSatisfy { !$0.pinned } == true)
+            let plan = try prepare(original.spaces[1].id, .tabs)
+            XCTAssertTrue(plan.retiring.isEmpty)
+            _ = try owner.finishSpaceChange(in: nil, token: plan.token, authenticated: false, commit: true)
+            XCTAssertEqual(owner.rawSnapshot?.spaces[1].tabs.map(\.id), [tab.id, other.id])
+            XCTAssertTrue(owner.rawSnapshot?.spaces[0].tabs.isEmpty == true)
+        }
+    }
+
     func testResetPinsStagesOneSpaceAndCancelPreservesEveryPage() throws {
         try withWorkspace { owner, original, _ in
             let home = try XCTUnwrap(URL(string: "https://home.example.test/"))

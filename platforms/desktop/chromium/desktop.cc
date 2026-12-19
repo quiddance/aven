@@ -13499,13 +13499,18 @@ void Desktop::AdvanceSpaceProfileChange(std::string error, bool approved) {
     for (const auto& owner : request->owners) {
       if (!owner)
         continue;
-      if (!request->change->moving.empty()) {
+      const bool moved_selection =
+          request->change->operation == AVEN_SPACE_CHANGE_MOVE_SELECTION;
+      if (moved_selection || !request->change->moving.empty()) {
         const auto target = owner->swift_workspace_->Space(request->change->space,
                                                            owner->regular_window_.get());
         for (const auto& page : owner->tabs_) {
           auto* state = TabState::Get(page.get());
-          if (state && state->id == request->change->moving &&
-              std::ranges::any_of(target.tabs, [&](const auto& tab) { return tab.id == state->id; }))
+          if (state &&
+              (moved_selection || state->id == request->change->moving) &&
+              std::ranges::any_of(target.tabs, [&](const auto& tab) {
+                return tab.id == state->id;
+              }))
             state->space_id = target.space_id;
         }
       }

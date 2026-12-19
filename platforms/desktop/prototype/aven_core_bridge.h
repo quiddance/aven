@@ -368,6 +368,10 @@ enum AvenCoreSpaceChangeOperation {
   AVEN_SPACE_CHANGE_GROUP_TABS,
   AVEN_SPACE_CHANGE_MOVE_TO_SPACE,
   AVEN_SPACE_CHANGE_RESET_PINS,
+  // Prepare takes comma-separated tab UUIDs in the counted text field.
+  // A '-' prefix requests removal of a verified unloaded pin on close.
+  AVEN_SPACE_CHANGE_CLOSE_SELECTION,
+  AVEN_SPACE_CHANGE_MOVE_SELECTION,
 };
 typedef void (*AvenCoreSpaceChangeVisitor)(void*,
                                            uint64_t token,

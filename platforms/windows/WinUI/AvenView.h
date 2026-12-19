@@ -694,6 +694,9 @@ class AvenView {
     if (command == "closeTab") {
       if (library_.DismissSpacesModal() || library_.DismissMediaPreview())
         return true;
+      if (!command_bar_.presented() && !library_.open() &&
+          !quick_view_.presented() && spaces_.CloseSelection())
+        return true;
       if (selected_close_) {
         const auto result =
             selected_close_(command_bar_.presented(), library_.open());
@@ -723,6 +726,8 @@ class AvenView {
         space_editor_.Close();
       else if (page_actions_.open())
         page_actions_.Dismiss();
+      else if (!find_open_ && spaces_.DeselectTabs())
+        return true;
       else if (callbacks_.dismiss_find)
         callbacks_.dismiss_find(callbacks_.context);
       return true;
@@ -1596,6 +1601,22 @@ class AvenView {
       if (background_.SetSpaceStyle(style))
         ApplyTheme();
     });
+    spaces_.BindBatch(
+        action
+            ? SidebarSpaces::BatchCommand(
+                  [this, context, action](const SpacesManagerRequest& request) {
+                    if (request.action == SpacesManagerAction::kCheckSelection)
+                      return action(context, request);
+                    if (!native_ || !BrowsingSurfaceAvailable(true, false) ||
+                        GetForegroundWindow() != native_ ||
+                        !IsWindowEnabled(native_))
+                      return false;
+                    batch_request_ = request.request;
+                    const bool accepted = action(context, request);
+                    batch_request_ = 0;
+                    return accepted;
+                  })
+            : SidebarSpaces::BatchCommand{});
     library_.BindSpacesManager(
         native_, context, action, save,
         [this, lifetime = std::weak_ptr<int>(sidebar_motion_lifetime_)] {
@@ -1618,12 +1639,14 @@ class AvenView {
   }
   bool SpacesManagerBound() const { return library_.SpacesManagerBound(); }
   bool CanInvokeSpacesManager(uint64_t request) const {
-    return library_.CanInvokeSpacesManager(request);
+    return (batch_request_ && request == batch_request_) ||
+           library_.CanInvokeSpacesManager(request);
   }
   bool UpdateSpacesManager(const SpacesManagerColumn* columns, size_t count,
                            const SpacesManagerProfile* profiles, size_t profile_count,
                            const SpacesManagerProtectionState& protection,
                            const SpacesManagerResult& result, const wchar_t* status) {
+    spaces_.UpdateBatch({columns, count}, result);
     const bool updated = library_.UpdateSpacesManager(columns, count, profiles,
         profile_count, protection, result, status);
     if (updated) {
@@ -2035,10 +2058,14 @@ class AvenView {
     if (command_bar_.presented())
       command_bar_.Dismiss(false);
     ResetReveal();
-    return find_bar_.Show(root_.XamlRoot(), focus);
+    find_open_ = find_bar_.Show(root_.XamlRoot(), focus);
+    return find_open_;
   }
 
-  void HideFind() { find_bar_.Hide(); }
+  void HideFind() {
+    find_open_ = false;
+    find_bar_.Hide();
+  }
   void UpdateFind(int total, int active) {
     find_bar_.UpdateCount(total, active);
   }
@@ -4178,6 +4205,10 @@ class AvenView {
             args.Handled(true);
             return;
           }
+          if (action == Action::kClose && !command_bar_.presented() &&
+              !library_.open() && !quick_view_.presented() &&
+              spaces_.CloseSelection())
+            return;
           if (action == Action::kClose && selected_close_) {
             const auto close =
                 selected_close_(command_bar_.presented(), library_.open());
@@ -4205,6 +4236,8 @@ class AvenView {
   Border foreign_tab_cue_;
   PreparedCloseKey application_quit_key_;
   bool browser_shortcut_routing_ = false;
+  bool find_open_ = false;
+  uint64_t batch_request_ = 0;
   std::function<SelectedCloseResult(bool, bool)> selected_close_;
   bool pinned_regular_child_footer2_ = false;
   bool pinned_regular_child_command_ = false;

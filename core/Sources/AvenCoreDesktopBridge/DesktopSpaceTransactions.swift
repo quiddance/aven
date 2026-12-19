@@ -3,10 +3,31 @@ import Foundation
 
 enum DesktopSpaceChangeOperation: Int32 {
     case profile, deleteSpace, protectSpace, createPrivateSpace, removeProtection, createSpace, transfer, groupTabs
-    case moveToSpace, resetSpacePins
+    case moveToSpace, resetSpacePins, closeSelection, moveSelection
 }
 
 extension DesktopWorkspace {
+    // The bounded UTF-8 field of the existing transaction carries UUIDs only.
+    // A minus prefix marks a pin verified as unloaded by its native owner.
+    private func sidebarBatch(_ text: String, source: AvenSpace, workspace: Workspace) throws
+        -> (ids: [UUID], remove: Set<UUID>)
+    {
+        var members = Set<UUID>()
+        var remove = Set<UUID>()
+        for field in text.split(separator: ",", omittingEmptySubsequences: false) {
+            let unloaded = field.first == "-"
+            guard let id = UUID(uuidString: String(field.dropFirst(unloaded ? 1 : 0))),
+                members.insert(id).inserted, canManageTab(id, in: source.id, workspace: workspace),
+                let tab = source.tabs.first(where: { $0.id == id }), tab.pendingWebNavigation != true,
+                !unloaded || tab.pinned
+            else { throw WorkspaceStatus.invalid }
+            if unloaded { remove.insert(id) }
+        }
+        let ids = source.selectionOrder(includingHidden: true).filter(members.contains)
+        guard !ids.isEmpty, ids.count == members.count, Set(ids) == members else { throw WorkspaceStatus.invalid }
+        return (ids, remove)
+    }
+
     func prepareSpaceChange(
         in window: UUID?, operation: DesktopSpaceChangeOperation, space requested: UUID?, name: String,
         method: SpaceProtection?, target: UUID? = nil, moving: UUID? = nil,
@@ -14,7 +35,10 @@ extension DesktopWorkspace {
     ) throws -> SpaceProfilePlan {
         guard !visiting, spaceAuthentication == nil, nextSpaceProfileToken < UInt64.max,
             let original = rawCommandSnapshot(in: window), operation != .profile,
-            [.deleteSpace, .createSpace, .transfer, .groupTabs, .moveToSpace, .resetSpacePins].contains(operation)
+            [
+                .deleteSpace, .createSpace, .transfer, .groupTabs, .moveToSpace, .resetSpacePins,
+                .closeSelection, .moveSelection,
+            ].contains(operation)
                 || (supportsProtection && protectionReady)
         else { throw WorkspaceStatus.invalid }
         let sourceWindow = window ?? primaryWindowID
@@ -28,7 +52,60 @@ extension DesktopWorkspace {
         var transferPlacement = placement
         var transferBefore = before
         var beforeFolder: UUID?
-        if operation == .groupTabs {
+        if operation == .closeSelection || operation == .moveSelection {
+            guard let requested, requested == original.selectedSpaceID, method == nil, moving == nil,
+                let index = original.spaceIndex(requested), protectedAccess.isAccessible(original.spaces[index])
+            else { throw WorkspaceStatus.invalid }
+            let source = original.spaces[index]
+            let batch = try sidebarBatch(name, source: source, workspace: original)
+            protection = nil
+            purpose = nil
+            if operation == .closeSelection {
+                guard target == nil, placement == nil, before == nil else { throw WorkspaceStatus.invalid }
+                space = requested
+                profile = source.profileID
+                retiring = batch.ids
+                for id in batch.ids {
+                    guard let tab = source.tabs.first(where: { $0.id == id }),
+                        updated.finishClosing(
+                            batch.remove.contains(id) || tab.liveItem != nil ? tab.removedPin() : tab,
+                            selectNext: false) != nil
+                    else { throw WorkspaceStatus.invalid }
+                }
+                let closing = Set(batch.ids)
+                if let active = source.selectedTabID, closing.contains(active) {
+                    updated.spaces[index].selectedTabID =
+                        updated.spaces[index].tabs.last(where: { !closing.contains($0.id) })?.id
+                }
+            } else {
+                guard batch.remove.isEmpty, let target, let placement,
+                    let destination = original.spaces.first(where: { $0.id == target }),
+                    protectedAccess.isAccessible(destination), target == requested || placement == .tabs,
+                    before.map({ !batch.ids.contains($0) }) ?? true
+                else { throw WorkspaceStatus.invalid }
+                space = target
+                profile = destination.profileID
+                let folderEdge = placement == .pins && destination.folders.contains(where: { $0.id == before })
+                if let before, !folderEdge {
+                    guard let anchor = destination.tabs.first(where: { $0.id == before }),
+                        (anchor.isEssential ? TabPlacement.essentials : destination.dropPlacement(for: anchor))
+                            == placement
+                    else { throw WorkspaceStatus.invalid }
+                }
+                let transfer = TabBatchTransfer(
+                    ids: batch.ids, destination: target, placement: placement, before: folderEdge ? nil : before,
+                    beforeFolder: folderEdge ? before : nil)
+                guard case .ready(let result) = transfer.decide(in: original, isPrivate: false)
+                else { throw WorkspaceStatus.unsupported }
+                updated = result.workspace
+                for id in batch.ids {
+                    if let replacement = result.replacements[id] {
+                        retiring.append(id)
+                        replacements.append((id, replacement))
+                    }
+                }
+            }
+        } else if operation == .groupTabs {
             guard method == nil, let requested, let moving, let before,
                 let grouping = TabGrouping(moving: moving, beside: before, name: name, in: original),
                 grouping.sourceID == requested,
@@ -206,7 +283,8 @@ extension DesktopWorkspace {
                 guard updated.setSpaceProtection(nil, space: space, profile: profile) else {
                     throw WorkspaceStatus.invalid
                 }
-            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs, .moveToSpace:
+            case .profile, .createPrivateSpace, .createSpace, .transfer, .groupTabs, .moveToSpace, .closeSelection,
+                .moveSelection:
                 throw WorkspaceStatus.invalid
             }
         }
@@ -295,6 +373,12 @@ extension DesktopWorkspace {
         guard let current = rawCommandSnapshot(in: window), current == plan.original else {
             throw WorkspaceStatus.invalid
         }
+        if plan.operation == .closeSelection || plan.operation == .moveSelection {
+            guard let source = current.spaces.first(where: { $0.id == current.selectedSpaceID }),
+                let destination = current.spaces.first(where: { $0.id == plan.space }),
+                protectedAccess.isAccessible(source), protectedAccess.isAccessible(destination)
+            else { throw WorkspaceStatus.invalid }
+        }
         if plan.protection != nil {
             guard authenticated, let request = spaceAuthentication, request.token == token, request.window == window,
                 request.identity.space == plan.space, request.identity.profile == plan.profile,
@@ -307,7 +391,10 @@ extension DesktopWorkspace {
         }
         // Access-only revocation during this exact device prompt does not alter
         // the independent creation draft or its original durable Workspace.
-        let replacements = plan.replacements
+        // A cross-profile move retires the old identities. Other windows
+        // stay in their own Space and prune missing selections normally.
+        // Session-wide replacement applies only to in-place profile changes.
+        let replacements = plan.operation == .moveSelection ? [] : plan.replacements
         _ = try mutate(
             in: source,
             replacingOutside: plan.transferReplacement.map { pair in { _ in pair } },
