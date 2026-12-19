@@ -44,3 +44,13 @@ With the GitHub CLI signed in and full main history plus tags available, run `py
 ## Implementation sources
 
 Reviewed 19 December 2026. The version parser and notes contract come from `updater/feed.go`, `core/Sources/AvenCore/ReleaseNotes.swift` and `tools/engine.py` at Aven `c82a6c04`. The planner uses the [GitHub release API](https://docs.github.com/en/rest/releases/releases), [commit associations](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit) and [official Chromium tags](https://chromium.googlesource.com/chromium/src/+refs). See `tools/release_plan.py`, `tools/release_flow.py`, `tools/chromium_roll.py` and their focused tests.
+
+## Required checks for main
+
+The release preview checks the change note and release metadata. Aven CI compares the tested merge tree with its base using a complete Git diff, including deleted and renamed files. The **Aven required checks** job waits for each selected build and test. A skipped selected job, cancellation, missing plan or failure blocks the result. An unrelated component may be skipped. The check summary estimates Chromium work using the same macOS inputs as the release plan. A dependency or toolchain mismatch on the trusted build host can change the final decision.
+
+PRs run on GitHub-hosted machines without private runners, production credentials or shared engine cache writes. Applicable checks cover the macOS Swift client and guardian, portable core on Linux and Windows, Go updater, VPN, content blocker, tooling, and Chromium pins and patch structure. Chromium compilation is reserved for trusted builds. The macOS client check builds the Swift products without linking a full browser distribution. Use a manual Aven CI run to exercise all components.
+
+Source basis on 19 December 2026 includes the maintainer's PR cost and test requirements, release_plan.MAC at 7e21aee8 and the existing core and VPN workflows. See tools/ci_plan.py, tools/tests/test_ci_plan.py and .github/workflows/ci.yml.
+
+The initial full Mac run on 19 December 2026 exposed failures in existing UI and store tests. The workflow runs the full Swift suite on the exact base and tested revision in parallel on disposable Macs. The required check reports shared failures as warnings and blocks newly failing tests, higher total failure counts, more unexpected failures, build errors and incomplete runs. See tools/ci_swift.py and the required check summary for each run.

@@ -29,7 +29,14 @@ final class DesktopRecoveryFolderTests: XCTestCase {
         }
         XCTAssertEqual(result, 1)
         let directory = URL(fileURLWithPath: String(decoding: bytes as Data, as: UTF8.self), isDirectory: true)
-        XCTAssertEqual(directory.standardizedFileURL, expected.standardizedFileURL)
+        // Windows can return an 8.3 alias for the temporary directory. Resolve the existing
+        // parent before comparing the name of the intentionally absent child.
+        XCTAssertEqual(directory.lastPathComponent, expected.lastPathComponent)
+        let marker = UUID().uuidString
+        let token = Data(UUID().uuidString.utf8)
+        try token.write(to: root.appendingPathComponent(marker))
+        let sibling = directory.deletingLastPathComponent().appendingPathComponent(marker)
+        XCTAssertEqual(try Data(contentsOf: sibling), token)
         XCTAssertFalse(FileManager.default.fileExists(atPath: expected.path))
     }
 }
