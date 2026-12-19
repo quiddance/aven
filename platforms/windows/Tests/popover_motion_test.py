@@ -111,3 +111,90 @@ int main() {
 }
 """
         links_settings_test.LinksSettingsTests.compile_run(self, fixture.replace("ACTUAL", close + finish))
+
+    def test_page_sections(self):
+        source = (ROOT / "PageTools.h").read_text()
+        section = source[source.index("enum class Section") : source.index("PageToolBinding tools_")]
+        navigate = source[source.index("void Back() {") : source.index("void BuildExtensions()")]
+        dismiss = source[source.index("bool BackFromTools()") :]
+        fixture = r"""
+#include <cassert>
+#include <string>
+#include <cstddef>
+namespace Windows::Foundation { template<class> struct IReference {}; }
+struct Box { template<class T> T as(){ return {}; } };
+Box box_value(double) { return {}; }
+enum class FocusState { kNone, Programmatic };
+struct Control {
+  static inline Control* focused = nullptr;
+  bool enabled = true;
+  bool IsEnabled() const { return enabled; }
+  void Focus(FocusState) { assert(enabled); focused = this; }
+  void Text(const std::wstring&) {}
+};
+struct Scroll {
+  double ActualHeight() const { return 420; }
+  double ActualWidth() const { return 304; }
+  double X() const { return -100; }
+  void UpdateLayout() {}
+  template<typename... Args> void ChangeView(Args...) {}
+};
+SECTION
+struct Panel {
+  using StackPanel = int;
+  StackPanel overview_=1, subpanel_=2, options_=3, editor_=4, reset_confirm_=5;
+  bool visible[6]{}, retiring_=false, open_=true, high_contrast_=false, motion=true;
+  int outgoing_=0, slides=0;
+  double start=0, distance=0;
+  Section section_=Section::kOverview;
+  Control css_, appearance_, css_edit_, reset_, back_;
+  Scroll scroll_, outgoing_x_, panel_;
+  struct Model { std::wstring css, status; } model_;
+  void Visible(int id, bool on) { visible[id]=on; }
+  void Fail(const wchar_t*) {}
+  void Place() {}
+  void FinishSlide() { outgoing_=0; }
+  bool SidebarAnimationsEnabled() { return motion; }
+  void SlideSections(int from, int to, double x, double dx, double height) {
+    assert(!visible[from] && visible[to] && height==420);
+    outgoing_=from; start=x; distance=dx; ++slides;
+  }
+  NAVIGATION
+};
+int main(){
+  Panel p;
+  p.ShowSection(Section::kOverview,false);
+  assert(!p.slides && !p.BackFromTools());
+  p.ShowSection(Section::kAppearance);
+  assert(p.start==304 && p.outgoing_==p.overview_ && Control::focused==&p.back_);
+  assert(p.BackFromTools());
+  assert(p.start==-100 && p.distance==-304 && Control::focused==&p.appearance_);
+  assert(!p.BackFromTools() && !p.outgoing_);
+  p.ShowSection(Section::kAppearance);
+  p.ShowSection(Section::kCSS);
+  assert(p.visible[p.editor_] && Control::focused==&p.css_);
+  p.Back();
+  assert(!p.visible[p.editor_] && Control::focused==&p.css_edit_);
+  p.ShowSection(Section::kReset);
+  p.Back();
+  assert(Control::focused==&p.reset_);
+  p.ShowSection(Section::kReset);
+  p.reset_.enabled=false;
+  p.Back();
+  assert(Control::focused==&p.back_);
+  int count=p.slides;
+  p.motion=false;
+  p.Back();
+  assert(p.visible[p.overview_] && !p.outgoing_ && Control::focused==&p.appearance_);
+  p.motion=true;
+  p.high_contrast_=true;
+  p.ShowSection(Section::kAppearance);
+  assert(p.visible[p.subpanel_] && p.slides==count && !p.outgoing_);
+  p.retiring_=true;
+  p.Back();
+  assert(p.section_==Section::kAppearance);
+}
+"""
+        links_settings_test.LinksSettingsTests.compile_run(
+            self, fixture.replace("SECTION", section).replace("NAVIGATION", navigate + dismiss)
+        )

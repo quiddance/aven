@@ -74,7 +74,6 @@ TextBox css_;
 bool reflecting_ = false;
 Microsoft::UI::Dispatching::DispatcherQueueTimer timer_{nullptr};
 Microsoft::UI::Xaml::Media::Animation::Storyboard slide_{nullptr};
-TranslateTransform slide_offset_;
 std::shared_ptr<int> tool_life_ = std::make_shared<int>();
 static TextBlock Caption(const hstring& label,
                          double size = 12,
@@ -463,7 +462,17 @@ void BuildTools() {
   detail_host_.Foreground(style_.secondary());
   detail_host_.TextTrimming(TextTrimming::CharacterEllipsis);
   title.Children().Append(detail_host_);
-  subpanel_.Children().Append(Pair(title, back_));
+  Grid header;
+  header.ColumnSpacing(8);
+  ColumnDefinition leading;
+  leading.Width({1, GridUnitType::Auto});
+  header.ColumnDefinitions().Append(leading);
+  header.ColumnDefinitions().Append(ColumnDefinition());
+  back_.VerticalAlignment(VerticalAlignment::Center);
+  Grid::SetColumn(title, 1);
+  header.Children().Append(back_);
+  header.Children().Append(title);
+  subpanel_.Children().Append(header);
   options_.Spacing(7);
   options_.Children().Append(
       Switch(L"Transparent background", transparent_, PageTool::kTransparent));
@@ -480,19 +489,19 @@ void BuildTools() {
   update_ = Link(L"Check for Style Updates");
   Command(update_, PageTool::kUpdate);
   options_.Children().Append(update_);
-  subpanel_.Children().Append(options_);
+  editor_.Spacing(10);
   css_.AcceptsReturn(true);
   css_.TextWrapping(TextWrapping::Wrap);
   css_.Height(180);
   css_.FontFamily(FontFamily(L"Consolas"));
   css_.PlaceholderText(L"/* Custom CSS for this site */");
   Name(css_, L"Custom CSS");
-  subpanel_.Children().Append(css_);
+  editor_.Children().Append(css_);
   save_css_ = Link(L"Save CSS");
   save_css_.Click([this](auto&&, auto&&) {
     RunTool(PageTool::kCSS, std::wstring(css_.Text()));
   });
-  subpanel_.Children().Append(save_css_);
+  editor_.Children().Append(save_css_);
   reset_confirm_.Spacing(10);
   auto explanation = Caption(
       L"Reset this site’s appearance? This removes the custom CSS and restores "
@@ -504,21 +513,102 @@ void BuildTools() {
   auto confirm = Link(L"Reset Site");
   Command(confirm, PageTool::kReset);
   reset_confirm_.Children().Append(Pair(confirm, cancel));
-  subpanel_.Children().Append(reset_confirm_);
-  normal_.Children().Append(overview_);
-  normal_.Children().Append(subpanel_);
+  const auto layers = [](std::initializer_list<StackPanel> pages) {
+    Grid host;
+    for (const auto& page : pages) {
+      page.VerticalAlignment(VerticalAlignment::Top);
+      host.Children().Append(page);
+    }
+    return host;
+  };
+  subpanel_.Children().Append(layers({options_, editor_, reset_confirm_}));
+  normal_.Children().Append(layers({overview_, subpanel_}));
   failure_ = Caption(L"", 11);
   failure_.TextWrapping(TextWrapping::Wrap);
   Automation::AutomationProperties::SetLiveSetting(
       failure_, Automation::Peers::AutomationLiveSetting::Polite);
   normal_.Children().Append(failure_);
-  normal_.RenderTransform(slide_offset_);
   scroll_.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
   scroll_.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
   scroll_.Content(body_);
   panel_.Child(scroll_);
 }
-StackPanel cleanup_, reset_confirm_;
+StackPanel cleanup_, editor_, reset_confirm_;
+StackPanel outgoing_{nullptr};
+PopoverMotion outgoing_access_;
+TranslateTransform incoming_x_, outgoing_x_;
+winrt::event_token slide_completed_{};
+std::shared_ptr<int> slide_run_;
+
+void FinishSlide() {
+  slide_run_.reset();
+  if (slide_) {
+    slide_.Completed(slide_completed_);
+    slide_.Stop();
+    slide_ = nullptr;
+  }
+  if (outgoing_) {
+    Visible(outgoing_, false);
+    scroll_.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+    outgoing_access_.RestoreAccessibility();
+    outgoing_.IsHitTestVisible(true);
+    outgoing_ = nullptr;
+  }
+}
+
+void SlideSections(const StackPanel& from,
+                   const StackPanel& to,
+                   double start,
+                   double distance,
+                   double height) {
+  using namespace Microsoft::UI::Xaml::Media::Animation;
+  // The destination has already been laid out on its own. The departing
+  // view shares its grid just for painting and cannot receive another click.
+  const double target = scroll_.ActualHeight();
+  if (height <= 0 || target <= 0 || !distance)
+    return;
+  try {
+    outgoing_ = from;
+    // Two layers briefly share the viewport. Their combined layout can
+    // flash a scrollbar over moving text even when both views fit.
+    scroll_.VerticalScrollBarVisibility(ScrollBarVisibility::Hidden);
+    from.IsHitTestVisible(false);
+    Visible(from, true);
+    outgoing_access_.HideAccessibility(from);
+    outgoing_x_ = TranslateTransform();
+    incoming_x_ = TranslateTransform();
+    from.RenderTransform(outgoing_x_);
+    to.RenderTransform(incoming_x_);
+    slide_ = Storyboard();
+    slide_run_ = std::make_shared<int>();
+    slide_completed_ = slide_.Completed(
+        [this, run = std::weak_ptr<int>(slide_run_)](auto&&, auto&&) {
+          if (!run.expired())
+            FinishSlide();
+        });
+    const auto animate = [&](const DependencyObject& object, const wchar_t* key,
+                             double a, double b, bool layout = false) {
+      DoubleAnimation change;
+      change.EnableDependentAnimation(layout);
+      change.From(box_value(a).as<Windows::Foundation::IReference<double>>());
+      change.To(box_value(b).as<Windows::Foundation::IReference<double>>());
+      change.Duration({std::chrono::milliseconds(200), DurationType::TimeSpan});
+      CubicEase ease;
+      ease.EasingMode(EasingMode::EaseOut);
+      change.EasingFunction(ease);
+      Storyboard::SetTarget(change, object);
+      Storyboard::SetTargetProperty(change, key);
+      slide_.Children().Append(change);
+    };
+    animate(incoming_x_, L"X", start, 0);
+    animate(outgoing_x_, L"X", start - distance, -distance);
+    animate(scroll_, L"Height", height, target, true);
+    slide_.Begin();
+  } catch (const hresult_error&) {
+    FinishSlide();
+  }
+}
+
 void Back() {
   ShowSection(section_ == Section::kAppearance ? Section::kOverview
                                                : Section::kAppearance);
@@ -526,18 +616,30 @@ void Back() {
 void ShowSection(Section section, bool animate = true) {
   if (retiring_)
     return;
-  const bool forward = section > section_;
   const auto previous = section_;
+  const bool root =
+      section == Section::kOverview || previous == Section::kOverview;
+  const auto view = [&](Section value) -> StackPanel {
+    if (root)
+      return value == Section::kOverview ? overview_ : subpanel_;
+    if (value == Section::kCSS)
+      return editor_;
+    return value == Section::kReset ? reset_confirm_ : options_;
+  };
+  const auto from = view(previous);
+  const auto to = view(section);
+  const double height = scroll_.ActualHeight();
+  // Include both padding insets so the moving columns stay separated.
+  const double distance = (section > previous ? 1 : -1) * panel_.ActualWidth();
+  // Reverse from the current position if Back interrupts the same pair.
+  const double start = outgoing_ == to ? outgoing_x_.X() : distance;
+  FinishSlide();
   section_ = section;
-  if (slide_) {
-    slide_.Stop();
-    slide_ = nullptr;
-  }
   Visible(overview_, section == Section::kOverview);
   Visible(subpanel_, section != Section::kOverview);
-  Visible(options_, section == Section::kAppearance);
-  Visible(css_, section == Section::kCSS);
-  Visible(save_css_, section == Section::kCSS);
+  Visible(options_,
+          section == Section::kAppearance || section == Section::kOverview);
+  Visible(editor_, section == Section::kCSS);
   Visible(reset_confirm_, section == Section::kReset);
   if (section == Section::kCSS)
     css_.Text(model_.css);
@@ -555,30 +657,13 @@ void ShowSection(Section section, bool animate = true) {
     appearance_.Focus(FocusState::Programmatic);
   else if (section == Section::kAppearance && previous == Section::kCSS)
     css_edit_.Focus(FocusState::Programmatic);
+  else if (section == Section::kAppearance && previous == Section::kReset &&
+           reset_.IsEnabled())
+    reset_.Focus(FocusState::Programmatic);
   else
     back_.Focus(FocusState::Programmatic);
-  if (!SidebarAnimationsEnabled())
-    return;
-  using namespace Microsoft::UI::Xaml::Media::Animation;
-  slide_ = Storyboard();
-  slide_.FillBehavior(FillBehavior::Stop);
-  DoubleAnimation transition;
-  transition.From(
-      box_value(forward ? normal_.ActualWidth() : -normal_.ActualWidth())
-          .as<Windows::Foundation::IReference<double>>());
-  transition.To(box_value(0.).as<Windows::Foundation::IReference<double>>());
-  transition.Duration({std::chrono::milliseconds(200), DurationType::TimeSpan});
-  CubicEase ease;
-  ease.EasingMode(EasingMode::EaseOut);
-  transition.EasingFunction(ease);
-  Storyboard::SetTarget(transition, slide_offset_);
-  Storyboard::SetTargetProperty(transition, L"X");
-  slide_.Children().Append(transition);
-  try {
-    slide_.Begin();
-  } catch (const hresult_error&) {
-    slide_ = nullptr;
-  }
+  if (from != to && !high_contrast_ && SidebarAnimationsEnabled())
+    SlideSections(from, to, start, distance, height);
 }
 void BuildExtensions() {
   extensions_.Children().Clear();
@@ -802,18 +887,17 @@ void ClearTools() {
     timer_.Stop();
     timer_ = nullptr;
   }
-  if (slide_) {
-    slide_.Stop();
-    slide_ = nullptr;
-  }
+  FinishSlide();
   section_ = Section::kOverview;
   css_.Text(L"");
   model_ = {};
   tools_ = {};
 }
 bool BackFromTools() {
-  if (section_ == Section::kOverview)
+  if (section_ == Section::kOverview) {
+    FinishSlide();
     return false;
+  }
   Back();
   return true;
 }
