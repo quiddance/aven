@@ -502,6 +502,9 @@ int main(){
         )
         actual = actual.replace("Desktop", "WindowsWindow")
         group = (ROOT / "platforms/windows/chromium/pinned_split_group_close.h").read_text()
+        window = (ROOT / "platforms/windows/chromium/window.cc").read_text()
+        start = window.index("if (action == PinnedSplitAction::kCloseGroup)")
+        eligibility = window[window.index("if (!complete", start) : window.index("for (const auto& entry", start)]
         source = (
             r"""
 #include <algorithm>
@@ -545,7 +548,10 @@ struct WindowsWindow{
  struct Weak{WindowsWindow*value;auto GetWeakPtr(){return base::WeakPtr<WindowsWindow>(value);}}weak_{this},weak_factory_{this};
  enum class TabClosePhase{kChecking,kUnloading,kPreparingGroup};std::map<content::WebContents*,TabClosePhase>tab_closes_;bool swift_workspace_=true,space_switch_canceled_=false;
  bool WindowClosePending()const{return pending;}bool HasPendingSpaceProfileChange()const{return false;}bool CanCloseSidebarTab(content::WebContents*p)const{return p&&p->owner==this;}bool IsRegularChild()const{return child;}
- bool CommitTabClose(content::WebContents*p){if(p==refuse)return false;++commits;data="saved";p->state.close_committed=true;return true;}
+ content::WebContents*selection=nullptr;
+ content::WebContents*active()const{return selection;}
+ std::vector<content::WebContents*>saved;
+ bool CommitTabClose(content::WebContents*p){if(p==refuse)return false;saved.push_back(p);++commits;data="saved";p->state.close_committed=true;return true;}
  void BeginChildTabClose(content::WebContents*p,bool consent){assert(consent);++child_consents;if(CommitTabClose(p)){tab_closes_.emplace(p,TabClosePhase::kUnloading);p->ClosePage();}}
  void ShowRegularWindowWarning(const char16_t*,std::u16string message){++warnings;warning=std::move(message);}
  bool PageFocusStateAvailable()const{return !pending&&!closing_;}bool CanTraversePageFocus()const{return PageFocusStateAvailable()&&tab_closes_.empty();}
@@ -553,6 +559,13 @@ struct WindowsWindow{
  bool CanTraversePreparedSidebarClose(std::span<const base::WeakPtr<content::WebContents>>)const;
  std::optional<PinnedSplitRequest>ReadPinnedSplitRequest(int,const char*,uint64_t ticket,PinnedSplitAction,const char*,const PinnedSplitClose*own=nullptr){
   if(ticket!=row || (own?!CanTraversePinnedSplitClose(own):!CanTraversePageFocus()))return std::nullopt;PinnedSplitRequest result;result.space=space;result.selected=selected;result.widget=renderer_;
+  struct Group{std::vector<content::WebContents*>pages;};
+  const std::vector<Group> groups{{members}};
+  const auto group=groups.begin();
+  const bool complete=true;
+"""
+            + eligibility
+            + r"""
   for(auto*page:members){if(!page->loaded||page->owner!=this)return std::nullopt;result.close_group.push_back({page,{page->document},"profile","https://owned.test/"});}return result;
  }
  // This fixture has regular split members only, without associated previews.
@@ -571,7 +584,13 @@ struct WindowsWindow{
             + r"""
 int main(){
  auto drain=[](){base::SingleThreadTaskRunner::GetCurrentDefault()->Drain();};
- auto bind=[](WindowsWindow&window,std::vector<content::WebContents*>&pages){window.members=pages;for(auto*page:pages)page->owner=&window;return *window.ReadPinnedSplitRequest(1,"pane",17,PinnedSplitAction::kCloseGroup,"");};
+ auto bind=[](WindowsWindow&window,std::vector<content::WebContents*>&pages){
+  window.members=pages;
+  for(auto*page:pages)page->owner=&window;
+  auto request=window.ReadPinnedSplitRequest(1,"pane",17,PinnedSplitAction::kCloseGroup,"");
+  assert(request);
+  return *request;
+ };
  auto answer=[](WindowsWindow&window,content::WebContents&page,bool approved){bool fire=true;assert(window.PinnedSplitBeforeUnload(&page,approved,&fire)&&!fire);};
  {
  WindowsWindow window;content::WebContents a,b;std::vector<content::WebContents*>pages{&a,&b};
@@ -591,6 +610,30 @@ int main(){
  }
  {
  WindowsWindow window;content::WebContents a,b;std::vector<content::WebContents*>pages{&a,&b};assert(window.BeginPinnedSplitClose(bind(window,pages)));answer(window,a,true);drain();answer(window,b,false);drain();assert(window.commits==0&&window.data=="original"&&a.document==&a.frame&&b.document==&b.frame&&a.draft=="retained"&&b.draft=="retained"&&a.closed==0&&b.closed==0&&a.input==0&&b.input==0);
+ }
+ for(size_t count=2;count<=4;++count){
+  for(size_t index=0;index<count;++index){
+   WindowsWindow window;
+   content::WebContents a,b,c,d;
+   std::vector<content::WebContents*>pages{&a,&b,&c,&d};
+   pages.resize(count);
+   window.selection=pages[index];
+   window.selected=std::to_string(index);
+   for(bool proceed:{false,true}){
+    assert(window.BeginPinnedSplitClose(bind(window,pages)));
+    for(auto*page:pages){
+     assert(window.IsPendingSplitClosePrompt(page));
+     assert(window.saved.empty());
+     answer(window,*page,proceed||page!=pages.back());
+     drain();
+    }
+    assert(window.tab_closes_.size()==(proceed?count:0));
+    if(!proceed)assert(window.saved.empty());
+   }
+   std::rotate(pages.begin()+index,pages.begin()+index+1,pages.end());
+   assert(window.saved==pages);
+   for(auto*page:pages)assert(page->closed==1&&page->dispatch==2&&!page->input);
+  }
  }
  for(int change=0;change<4;++change){
  WindowsWindow window;content::WebContents a,b;std::vector<content::WebContents*>pages{&a,&b};assert(window.BeginPinnedSplitClose(bind(window,pages)));answer(window,a,true);

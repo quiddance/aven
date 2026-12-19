@@ -13662,8 +13662,7 @@ class WindowsWindow final : public Desktop,
       const auto group = std::ranges::find_if(groups, [&](const auto& group) {
         return std::ranges::find(group.pages, page.get()) != group.pages.end();
       });
-      if (!complete || group == groups.end() || group->pages.size() < 2 ||
-          std::ranges::find(group->pages, active()) != group->pages.end())
+      if (!complete || group == groups.end() || group->pages.size() < 2)
         return std::nullopt;
       for (const auto& entry : group->pages) {
         auto* member = entry.get();

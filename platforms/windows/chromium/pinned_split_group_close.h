@@ -8,7 +8,7 @@ struct PinnedSplitClose {
 };
 std::shared_ptr<PinnedSplitClose> pinned_split_close_;
 
-// A group reserves all its pages, but only one hidden document at a time
+// A group reserves all its pages, but only one document at a time
 // is waiting for a beforeunload decision. Never present for a sibling.
 bool IsPendingSplitClosePrompt(content::WebContents* page) const {
   const auto& request = pinned_split_close_;
@@ -86,6 +86,14 @@ void AdvancePinnedSplitClose(std::shared_ptr<PinnedSplitClose> request) {
   }
   // Every page consented and the complete group still matches before any save.
   pinned_split_close_.reset();
+  // Ask in visual order, then retire the selected pane last. A partial
+  // save must not move focus to a sibling that is itself about to close.
+  auto& targets = request->source.close_group;
+  const auto selected = std::ranges::find_if(
+      targets,
+      [this](const auto& target) { return target.page.get() == active(); });
+  if (selected != targets.end())
+    std::rotate(selected, selected + 1, targets.end());
   size_t closed = 0;
   for (const auto& target : request->source.close_group) {
     const auto lifetime = weak_factory_.GetWeakPtr();
