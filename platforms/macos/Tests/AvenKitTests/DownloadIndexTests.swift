@@ -46,41 +46,61 @@ final class DownloadIndexTests: XCTestCase {
         XCTAssertNil(indexed.previewURL)
     }
 
-    @MainActor func testPreviewSelectionFollowsRenamesDeletionAndFilterChanges() async throws {
+    @MainActor
+    func testPreviewSelectionFollowsRenamesDeletionAndFilterChanges() async throws {
+        let files = FileManager.default
         let directory = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let source = directory.appendingPathComponent("preview.txt"), renamed = directory.appendingPathComponent("renamed.txt")
+        defer { try? files.removeItem(at: directory) }
+        // As in AvenStore, keep SQLite and its sidecars outside the watched download directory.
+        let downloads = directory.appendingPathComponent("Downloads", isDirectory: true)
+        try files.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let source = downloads.appendingPathComponent("preview.txt")
+        let renamed = downloads.appendingPathComponent("renamed.txt")
         try Data("Preview fixture".utf8).write(to: source)
+        let identity = try XCTUnwrap(DownloadIndex.identity(source))
         let store = DownloadStore(databaseURL: directory.appendingPathComponent("index.sqlite"))
-        var record = DownloadRecord(id: UUID().uuidString, profile: UUID(), name: "preview.txt", path: source.path,
-                                    source: "https://example.com/preview.txt", mime: "text/plain", state: .complete, started: Date())
-        func waitFor(_ condition: () -> Bool) async -> Bool {
-            for _ in 0..<100 {
-                if condition() { return true }
-                try? await Task.sleep(for: .milliseconds(20))
+        var record = DownloadRecord(
+            id: UUID().uuidString, profile: UUID(), name: "preview.txt", path: source.path,
+            source: "https://example.com/preview.txt", mime: "text/plain", state: .complete, started: Date())
+
+        func waitFor(_ stage: String, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(30)
+            while !condition(), store.failure == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
             }
-            return condition()
+            XCTAssertNil(store.failure, stage)
+            XCTAssertTrue(
+                condition(),
+                "\(stage) timed out, selected \(store.selection?.name ?? "none"), rows \(store.items.count)")
         }
+
         store.receive(record)
-        let indexed = await waitFor { store.items.count == 1 }; XCTAssertTrue(indexed)
+        try await waitFor("Initial indexing") { store.items.count == 1 }
         store.select(store.items.first)
         XCTAssertEqual(store.selection?.previewURL, source)
-        record.blocked = true; XCTAssertNil(record.previewURL)
-        record.blocked = false; record.state = .running; XCTAssertNil(record.previewURL)
-        record.state = .complete
-        try FileManager.default.moveItem(at: source, to: renamed)
+        record.blocked = true
+        XCTAssertNil(record.previewURL)
+        record.blocked = false
+        record.state = .running
+        XCTAssertNil(record.previewURL)
+
+        try files.moveItem(at: source, to: renamed)
+        XCTAssertEqual(DownloadIndex.identity(renamed), identity)
         store.reconcileFiles()
-        let moved = await waitFor { store.selection?.path == renamed.path }; XCTAssertTrue(moved)
+        try await waitFor("Rename") { store.selection?.path == renamed.path }
+        XCTAssertEqual(store.selection?.id, record.id)
         XCTAssertEqual(store.selection?.name, "renamed.txt")
         XCTAssertEqual(store.selection?.previewURL, renamed)
         store.filter.query = "renamed"
         XCTAssertNil(store.selection)
-        let filtered = await waitFor { store.items.first?.path == renamed.path }; XCTAssertTrue(filtered)
-        store.select(store.items.first)
-        try FileManager.default.removeItem(at: renamed)
+        try await waitFor("Filtered search") { store.items.first?.path == renamed.path }
+        let result = try XCTUnwrap(store.items.first)
+        XCTAssertEqual(result.id, record.id)
+        store.select(result)
+        XCTAssertEqual(store.selection?.previewURL, renamed)
+        try files.removeItem(at: renamed)
         store.reconcileFiles()
-        let removed = await waitFor { store.selection == nil }; XCTAssertTrue(removed)
+        try await waitFor("Deletion") { store.selection == nil && store.items.isEmpty }
     }
 
     func testIndexedSearchFiltersAndKeysetPagination() async throws {
