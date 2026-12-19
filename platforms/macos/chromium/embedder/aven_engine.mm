@@ -4982,7 +4982,10 @@ class AvenLoginHandler : public LoginHandler,
                    content::LoginDelegate::LoginAuthRequiredCallback callback)
       : LoginHandler(auth_info, contents, std::move(callback)),
         content::WebContentsObserver(contents) {}
-  ~AvenLoginHandler() override { CloseDialog(); }
+  ~AvenLoginHandler() override {
+    PrepareForDestruction();
+    CloseDialog();
+  }
 
   void WebContentsDestroyed() override { CancelAuth(false); }
   void PrimaryPageChanged(content::Page&) override { CancelAuth(false); }

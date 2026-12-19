@@ -138,6 +138,11 @@ struct LoginHandler {
  content::LoginDelegate::LoginAuthRequiredCallback callback;
  LoginHandler(const net::AuthChallengeInfo&, content::WebContents* c, content::LoginDelegate::LoginAuthRequiredCallback cb): contents(c), callback(std::move(cb)) {}
  virtual ~LoginHandler() = default;
+ std::function<void()> on_prepare;
+ void PrepareForDestruction() {
+  callback = nullptr;
+  if (on_prepare) on_prepare();
+ }
  content::WebContents* web_contents() { return contents; }
  virtual bool BuildViewImpl(const std::u16string&, const std::u16string&, LoginModelData*) = 0;
  virtual void CloseDialog() = 0;
@@ -263,7 +268,15 @@ int main() { @autoreleasepool {
   if (mode == 2) f.page->_accessLocked = YES;
   if (mode == 3) content::observer->OnVisibilityChanged(content::Visibility::HIDDEN);
   if (mode == 4) { content::Page page; content::observer->PrimaryPageChanged(page); }
-  if (mode == 5) handler.reset();
+  if (mode == 5) {
+   bool prepared = false;
+   handler->on_prepare = [&] {
+    assert(model.observer && content::observer->web_contents() == f.page->_contents.get());
+    prepared = true;
+   };
+   handler.reset();
+   assert(prepared);
+  }
   if (mode == 6) f.page->_nativeHost.window = [NSWindow new];
   authentication_reply(mode == 7 ? nil : @"name", @"password");
   NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:0.02];
