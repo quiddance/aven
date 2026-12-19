@@ -20,10 +20,13 @@ final class PrivateSpaceViewTests: XCTestCase {
         let space = store.space
         let enabled = await access.unlock(space, secret: "", preparing: { _ in space.protection })
         XCTAssertTrue(enabled)
-        let coordinator = GlanceCoordinator(store: store)
+        let coordinator = GlanceCoordinator(store: store, registerGlobalShortcut: false)
         defer { coordinator.shutdown(); store.shutdown() }
+        store.navigate("https://example.test/private-source")
+        let source = try XCTUnwrap(store.selectedTab?.id)
         coordinator.open(try XCTUnwrap(URL(string: "https://example.test/private-preview")), asQuickView: true)
         let session = try XCTUnwrap(coordinator.quickView)
+        XCTAssertEqual(session.sourceID, source)
         let page = QuickViewTestPage(session.id.uuidString)
         page.url = session.record.url
         session.page = page
@@ -34,7 +37,9 @@ final class PrivateSpaceViewTests: XCTestCase {
         let accepted = await access.unlock(space, secret: "", preparing: { _ in space.protection })
         XCTAssertTrue(accepted)
         XCTAssertFalse(page.accessLocked)
+        XCTAssertEqual(store.selectedTab?.id, source)
         XCTAssertTrue(coordinator.quickView === session)
+        XCTAssertTrue(session.page === page)
         XCTAssertEqual(page.loadCount, 0)
     }
 

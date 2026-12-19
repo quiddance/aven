@@ -53,4 +53,14 @@ PRs run on GitHub-hosted machines without private runners, production credential
 
 Source basis on 19 December 2026 includes the maintainer's PR cost and test requirements, release_plan.MAC at 7e21aee8 and the existing core and VPN workflows. See tools/ci_plan.py, tools/tests/test_ci_plan.py and .github/workflows/ci.yml.
 
-The initial full Mac run on 19 December 2026 exposed failures in existing UI and store tests. The workflow runs the full Swift suite on the exact base and tested revision in parallel on disposable Macs. The required check reports shared failures as warnings and blocks newly failing tests, higher total failure counts, more unexpected failures, build errors and incomplete runs. See tools/ci_swift.py and the required check summary for each run.
+The **macOS build and tests** job reuses the client build to run the full Swift suite once on the tested revision. Every failed test blocks the merge, including failures already present on main. Missing or incomplete test output and process errors also fail the check. See the job summary for failed cases. The aggregate job checks that the Mac job actually succeeded whenever selected.
+
+This policy follows the maintainer's 19 December 2026 decision after [the base run](https://github.com/quiddance/aven/actions/runs/50511011862/job/155855148648) exposed existing failures. It replaces the comparison in Aven b6b42336. See tools/ci_swift.py and tools/tests/test_ci_plan.py.
+
+### macOS suite verification
+
+On 19 December 2026 the [first strict run](https://github.com/quiddance/aven/actions/runs/50512847438/job/155860814686) reported 12 failed cases. [Earlier runs](https://github.com/quiddance/aven/actions/runs/50512334228) also showed timing-sensitive download and theme fixtures. Reproduce on the isolated macOS runner with the full suite. Keep the same failure policy for test changes and product changes.
+
+The fixture updates in `platforms/macos/Tests` use Aven 10ea6ae6 as their reference. Essential address submissions open a separate tab, whereas editing a folder pin navigates it in place. See [Essential navigation](UI_BEHAVIOR.md#essentials-pinned-sections-and-tab-rows) and `EssentialNavigationTests`. The shared workspace preserves the portable quit preference covered by `GeneralBrowserPreferencesTests`. The separate macOS prompt preference is covered by `AvenPromptTests`.
+
+Quick View tests provide the source tab used by `GlanceCoordinator` and `QuickViewHost`. The download fixtures verify the indexed file identity and check animation under both motion settings. Split geometry assertions compare each coordinate and size to within one billionth of a point to accommodate rounding in the three-pane layout. These tests use Aven's own models, SwiftUI views and AppKit fixtures. They do not require Chromium.

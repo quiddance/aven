@@ -79,7 +79,7 @@ final class PageLoadingIndicatorTests: XCTestCase {
             let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
             defer { store.shutdown() }
             store.navigate("https://example.test/loading")
-            let coordinator = GlanceCoordinator(store: store)
+            let coordinator = GlanceCoordinator(store: store, registerGlobalShortcut: false)
             defer { coordinator.shutdown() }
             let id = try XCTUnwrap(store.selectedTab?.id)
             let page = QuickViewTestPage(id.uuidString)
@@ -88,7 +88,7 @@ final class PageLoadingIndicatorTests: XCTestCase {
             page.nativeView.layer?.backgroundColor = NSColor.magenta.cgColor
             store.pages[id] = page
             if quickView {
-                coordinator.open(page.url, asQuickView: true)
+                coordinator.open(page.url, asQuickView: true, sourceID: id)
                 let session = try XCTUnwrap(coordinator.quickView)
                 session.page = page; session.error = nil; session.phase = .presented; session.contentRevealed = true
             }
@@ -96,7 +96,7 @@ final class PageLoadingIndicatorTests: XCTestCase {
             let host = NSHostingView(
                 rootView: Group {
                     if quickView {
-                        QuickViewHost(coordinator: coordinator) { Color(nsColor: .magenta) }
+                        QuickViewHost(coordinator: coordinator, sourceID: id) { Color(nsColor: .magenta) }
                     } else {
                         SplitBoard(store: store, acceptsDrop: false).environmentObject(drag)
                     }
@@ -108,6 +108,7 @@ final class PageLoadingIndicatorTests: XCTestCase {
                 page.failure = state == 2 ? "Fixture failure" : state == 3 ? "net::ERR_NAME_NOT_RESOLVED" : nil
                 store.objectWillChange.send(); coordinator.quickView?.objectWillChange.send()
                 let bitmap = try await capture(host, name: "surface-\(quickView)-\(state)")
+                XCTAssertTrue(page.nativeView.isDescendant(of: host))
                 let frame = host.convert(page.nativeView.bounds, from: page.nativeView)
                 let color = try pixel(bitmap, x: frame.maxX - 34, y: frame.minY + 34)
                 XCTAssertEqual(color.greenComponent > 0.5, state == 0)

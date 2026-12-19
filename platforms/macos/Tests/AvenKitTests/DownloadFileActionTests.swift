@@ -137,20 +137,32 @@ final class DownloadFileActionTests: XCTestCase {
     @MainActor
     private func download(in directory: URL, store: AvenStore) async throws -> DownloadRecord {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let file = directory.appendingPathComponent("aven-download-fixture-\(UUID().uuidString).txt")
+        // Bookmark reconciliation can resolve the temporary directory's /var symlink.
+        let file = directory.resolvingSymlinksInPath().appendingPathComponent(
+            "aven-download-fixture-\(UUID().uuidString).txt")
         try Data("owned download fixture".utf8).write(to: file)
+        let identity = try XCTUnwrap(DownloadIndex.identity(file))
+        let id = UUID().uuidString
         store.downloads.receive(
             DownloadRecord(
-                id: UUID().uuidString, profile: store.selectedProfileID, name: file.lastPathComponent, path: file.path,
+                id: id, profile: store.selectedProfileID, name: file.lastPathComponent, path: file.path,
                 source: "https://example.test/file", mime: "text/plain", state: .complete, started: Date()))
-        let indexed = await waitFor { store.downloads.items.first?.previewURL == file }
-        XCTAssertTrue(indexed)
-        return try XCTUnwrap(store.downloads.items.first)
+        let indexed = await waitFor {
+            store.downloads.items.first?.id == id || store.downloads.failure != nil
+        }
+        XCTAssertTrue(indexed, "Timed out waiting for the verified download to appear")
+        XCTAssertNil(store.downloads.failure)
+        let item = try XCTUnwrap(store.downloads.items.first)
+        let preview = try XCTUnwrap(item.previewURL)
+        XCTAssertEqual(preview.resolvingSymlinksInPath(), file)
+        XCTAssertEqual(DownloadIndex.identity(preview), identity)
+        return item
     }
 
     @MainActor
     private func waitFor(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<100 {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !Task.isCancelled, ContinuousClock.now < deadline {
             if condition() { return true }
             try? await Task.sleep(for: .milliseconds(20))
         }

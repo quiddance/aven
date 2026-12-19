@@ -10,11 +10,19 @@ final class PrivateWindowListTests: XCTestCase {
         let app = NSApplication.shared
         let policy = app.activationPolicy()
         let menu = app.windowsMenu
+        let fixtureMenu = menu ?? NSMenu(title: "Window")
+        app.windowsMenu = fixtureMenu
         app.setActivationPolicy(.prohibited)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            app.windowsMenu = menu
+            app.setActivationPolicy(policy)
+            try? FileManager.default.removeItem(at: directory)
+        }
         let controller = AvenWindowController(
             engine: nil, privateProfile: AvenProfile(name: "Fixture"),
             stateURL: directory.appendingPathComponent("workspace.json"))
+        defer { controller.shutdown() }
         let original = try XCTUnwrap(controller.window)
         let window = HiddenWindow(
             contentRect: original.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -24,23 +32,25 @@ final class PrivateWindowListTests: XCTestCase {
         controller.window = window
         original.contentView = nil
         original.close()
-        let fixtureMenu = NSMenu(title: "Window")
-        app.windowsMenu = fixtureMenu
-        defer {
-            controller.shutdown()
-            app.windowsMenu = menu
-            app.setActivationPolicy(policy)
-            try? FileManager.default.removeItem(at: directory)
+        // A private controller inherits the regular Window menu, including its commands.
+        func titles() throws -> [String] {
+            let active = try XCTUnwrap(app.windowsMenu)
+            XCTAssertTrue(active === fixtureMenu)
+            return active.items.filter { !$0.isSeparatorItem }.map(\.title)
         }
+        let commands = try titles()
+        let genericTitle = "Aven — Private Browsing"
+        XCTAssertFalse(commands.contains(genericTitle))
         controller.store.navigate("https://private.example.test/sensitive")
+        XCTAssertEqual(controller.store.selectedTab?.url.path, "/sensitive")
         controller.showWindow(nil)
-        XCTAssertEqual(app.windowsMenu?.items.map(\.title), ["Aven — Private Browsing"])
+        XCTAssertEqual(try titles(), commands + [genericTitle])
         controller.showFrontWindow()
-        XCTAssertEqual(app.windowsMenu?.items.map(\.title), ["Aven — Private Browsing"])
+        XCTAssertEqual(try titles(), commands + [genericTitle])
         XCTAssertFalse(window.isVisible)
         XCTAssertFalse(window.isKeyWindow)
         controller.shutdown()
-        XCTAssertTrue(app.windowsMenu?.items.isEmpty == true)
+        XCTAssertEqual(try titles(), commands)
     }
 
     @MainActor
