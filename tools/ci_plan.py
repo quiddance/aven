@@ -22,7 +22,16 @@ def engine_route(before, after, changed):
 
 
 def classify(paths):
-    all_jobs = touches(paths, (".github/workflows/ci.yml", "tools/ci_plan.py", "tools/tests/test_ci_plan.py"))
+    all_jobs = touches(
+        paths,
+        (
+            ".github/workflows/ci.yml",
+            ".github/workflows/swift-tests.yml",
+            "tools/ci_swift.py",
+            "tools/ci_plan.py",
+            "tools/tests/test_ci_plan.py",
+        ),
+    )
     core = all_jobs or touches(
         paths,
         (

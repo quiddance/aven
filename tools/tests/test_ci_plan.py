@@ -40,3 +40,18 @@ class CheckPlanTests(unittest.TestCase):
             self.assertIn("--no-renames", diff.call_args.args[0])
             self.assertTrue(ci.classify(paths)["native"])
             self.assertEqual(paths[0], "docs/a\nfile")
+
+    def test_xctest_reports_never_accept_incomplete_or_mismatched_runs(self):
+        from ci_swift import report
+
+        failure = [
+            "Test Case '-[AvenKitTests.Example testOne]' failed (0.01 seconds).",
+            "Test Suite 'All tests' failed at 2026-12-19.",
+            "Executed 1 test, with 1 failure (0 unexpected) in 0.01 seconds",
+        ]
+        self.assertEqual(report(failure, 1)["failed"], ["AvenKitTests.Example testOne"])
+        self.assertRaises(ValueError, report, failure, 0)
+        self.assertRaises(ValueError, report, failure[:-1], 1)
+        self.assertRaises(ValueError, report, failure[1:], 1)
+        self.assertRaises(ValueError, report, [], 0)
+        self.assertRaises(ValueError, report, failure, -9)
