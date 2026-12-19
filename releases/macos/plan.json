@@ -1,0 +1,29 @@
+{
+  "arch": "arm64",
+  "base": "d6d06f48eab9a1abb701f3218499ffdf4d5853c1",
+  "bump": "auto",
+  "channel": "stable",
+  "chromium": {
+    "commit": "6449d9f9a6a906edff724b7b220199b3fde4615c",
+    "depot_tools_commit": "500126d6e351e4f0834b70f71b454ce5c3733c54",
+    "schema": 1,
+    "target": "arm64-mac",
+    "upstream": "https://chromium.googlesource.com/chromium/src.git",
+    "version": "158.0.8127.18"
+  },
+  "fragments": [
+    "changes/release-automation.md"
+  ],
+  "generated_notes_sha256": "9a34b03639620a5d02d26b333537b55c13a865907df0d1ec87d0f5c39f0c6458",
+  "native_changed": true,
+  "native_inputs_sha256": "a36765da4b53127fea4c6fa89d518b84cc060d2a9088ba3e06cce4b0f3afa26b",
+  "os": "darwin",
+  "previous": null,
+  "previous_commit": null,
+  "priority": "regular",
+  "schema": 1,
+  "tag": "macos/v1.0.0",
+  "target": "macos",
+  "urgency": "auto",
+  "version": "1.0.0"
+}
