@@ -5,6 +5,7 @@
 #include <fcntl.h>
 
 #include "base/check.h"
+#include "base/containers/flat_set.h"
 #include "base/json/json_reader.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/task/sequenced_task_runner.h"
@@ -30,8 +31,7 @@ VPNStreamSocket::VPNStreamSocket(net::AddressList addresses,
       log_(
           net::NetLogWithSource::Make(net_log, net::NetLogSourceType::SOCKET)) {
   CHECK(open_);
-  SetDnsAliases(std::set<std::string>(addresses_.dns_aliases().begin(),
-                                      addresses_.dns_aliases().end()));
+  SetDnsAliases(base::flat_set<std::string>(addresses_.dns_aliases()));
 }
 
 VPNStreamSocket::~VPNStreamSocket() {

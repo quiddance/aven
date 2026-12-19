@@ -8,6 +8,10 @@ On 19 December 2026, the [Mac ARM64 Stable feed](https://versionhistory.googleap
 
 The 158 overlay from Aven 45439a1c needed twelve hunk updates in ten files. The macOS patch retains Chromium's WebTransport throttling argument, P2P request limit, external protocol checks, fullscreen re-entry state and mutable link target. Aven still passes the network owner, supplies its socket factory, handles native authentication and routes picture-in-picture links. Applying and reversing the patch against all 107 affected upstream files restored their original contents. This verifies patch compatibility only. A new milestone requires a cold compilation and runtime checks before distribution.
 
+On 19 December 2026, compiling the macOS adapters against the same revision exposed a DNS alias API change. Chromium’s [host resolver](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/net/dns/host_resolver.h) and [socket](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/net/socket/socket.h) use `base::flat_set`, while [AddressList](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/net/base/address_list.h) provides a vector. `aven_host_resolver.cc` and `aven_socket_factory.cc` follow the updated interfaces. `aven_vpn_stream_socket.cc` converts the address list once and `VPNStreamSocketTest.KeepsDistinctDnsAliasesBeforeConnecting` checks that distinct names survive without opening a connection.
+
+The same review on 19 December 2026 covered Chromium 159’s [LoginHandler teardown contract](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/chrome/browser/ui/login/login_handler.h). `AvenLoginHandler` in `aven_engine.mm` now unregisters pending authentication before closing the macOS sheet. The [non-UI regression harness](../platforms/macos/Tests/external_protocol_test.py) exercises pending destruction and late completion.
+
 ## Local signing setup
 
 Run `security find-identity -v -p codesigning` and select your Apple Development certificate. Create `.local/signing.json` with its 40-character SHA-1 fingerprint:

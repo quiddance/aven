@@ -1,5 +1,6 @@
 #include "aven_embedder/aven_host_resolver.h"
 
+#include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "net/base/host_port_pair.h"
 #include "net/base/network_anonymization_key.h"
@@ -74,7 +75,7 @@ class Request final : public ResolveRequest {
     return direct_ ? direct_->GetHostnameResults()
                    : base::span<const net::HostPortPair>();
   }
-  const std::set<std::string>& GetDnsAliasResults() const override {
+  const base::flat_set<std::string>& GetDnsAliasResults() const override {
     return direct_ ? direct_->GetDnsAliasResults() : aliases_;
   }
   net::ResolveErrorInfo GetResolveErrorInfo() const override {
@@ -136,7 +137,7 @@ class Request final : public ResolveRequest {
   std::unique_ptr<ResolveRequest> direct_;
   net::AddressList addresses_;
   std::vector<net::HostResolverEndpointResult> endpoints_;
-  std::set<std::string> aliases_;
+  base::flat_set<std::string> aliases_;
   std::optional<net::HostCache::EntryStaleness> stale_;
   int error_ = net::ERR_NAME_NOT_RESOLVED;
   net::CompletionOnceCallback callback_;
@@ -178,7 +179,7 @@ class ServiceRequest final
   base::span<const net::ServiceEndpoint> GetEndpointResults() override {
     return direct_ ? direct_->GetEndpointResults() : endpoints_;
   }
-  const std::set<std::string>& GetDnsAliasResults() override {
+  const base::flat_set<std::string>& GetDnsAliasResults() override {
     return direct_ ? direct_->GetDnsAliasResults() : aliases_;
   }
   bool EndpointsCryptoReady() override {
@@ -247,7 +248,7 @@ class ServiceRequest final
   std::unique_ptr<net::HostResolver::ServiceEndpointRequest> direct_;
   std::unique_ptr<ResolveRequest> tunnel_;
   std::vector<net::ServiceEndpoint> endpoints_;
-  std::set<std::string> aliases_;
+  base::flat_set<std::string> aliases_;
   int error_ = net::ERR_NAME_NOT_RESOLVED;
   bool finished_ = false;
   raw_ptr<Delegate> delegate_ = nullptr;
