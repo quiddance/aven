@@ -3034,6 +3034,17 @@ class SidebarSpaces {
     menu.Items().Append(toggle);
   }
 
+  hstring CloseSelectionLabel() const {
+    return hstring(
+        L"Close " + std::to_wstring(batch_ids_.size()) +
+        (batch_ids_.size() == 1 ? L" Selected Tab" : L" Selected Tabs"));
+  }
+
+  bool SplitHasSelection(const Row& row) const {
+    return std::ranges::any_of(
+        row.panes, [this](const Pane& pane) { return InBatch(pane.id); });
+  }
+
   void PopulateBatchMenu(const MenuFlyout& menu, const std::string& key) {
     menu.Items().Clear();
     if (!InBatch(key))
@@ -3041,9 +3052,7 @@ class SidebarSpaces {
     const auto life = std::weak_ptr<int>(lifetime_);
     const auto epoch = batch_generation_;
     MenuFlyoutItem close;
-    close.Text(hstring(
-        L"Close " + std::to_wstring(batch_ids_.size()) +
-        (batch_ids_.size() == 1 ? L" Selected Tab" : L" Selected Tabs")));
+    close.Text(CloseSelectionLabel());
     close.Click([this, life, epoch](auto&&, auto&&) {
       if (!life.expired() && batch_generation_ == epoch)
         CloseSelection();
@@ -8449,10 +8458,20 @@ class SidebarSpaces {
       }
     }
     if (control.split_close) {
+      const bool selected = SplitHasSelection(row);
+      const auto label =
+          selected ? CloseSelectionLabel() : hstring(L"Close Split View");
+      if (Automation::AutomationProperties::GetName(control.split_close) !=
+          label) {
+        Name(control.split_close, label);
+        ToolTipService::SetToolTip(control.split_close, box_value(label));
+      }
       const bool permitted =
-          !row.panes.empty() && split_actions_.query &&
-          split_actions_.query(row.panes.front().id, row.panes.front().ticket,
-                               PinnedSplitAction::kCloseGroup, "");
+          selected ? batch_ticket_ && !batch_pending_
+                   : !row.panes.empty() && split_actions_.query &&
+                         split_actions_.query(
+                             row.panes.front().id, row.panes.front().ticket,
+                             PinnedSplitAction::kCloseGroup, "");
       control.split_close.IsEnabled(permitted);
       reveal(control.split_close, !active && permitted);
     }
@@ -8468,6 +8487,10 @@ class SidebarSpaces {
       if (row.kind == SidebarRowKind::kSplit &&
           controls_[i].split_close == sender && !row.panes.empty() &&
           std::ranges::none_of(row.panes, &Pane::selected)) {
+        if (SplitHasSelection(row)) {
+          CloseSelection();
+          return;
+        }
         const auto token = split_actions_.prepare(
             row.panes.front().id, row.panes.front().ticket,
             PinnedSplitAction::kCloseGroup, "");

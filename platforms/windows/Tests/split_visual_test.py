@@ -489,6 +489,84 @@ int main(){
         )
         PEER.BASE.LinksSettingsTests.compile_run(self, source)
 
+    def test_inactive_split_close_follows_only_a_participating_selection(self):
+        sidebar = (ROOT / "platforms/windows/WinUI/SidebarSpaces.h").read_text()
+        actual = "\n".join(
+            PEER.method(sidebar, marker)
+            for marker in (
+                "std::string BatchID(",
+                "bool InBatch(",
+                "hstring CloseSelectionLabel(",
+                "bool SplitHasSelection(",
+                "void InvokeSplitGroupClose(",
+            )
+        )
+        source = (
+            r"""
+#include <algorithm>
+#include <cassert>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+using hstring = std::wstring;
+enum class SidebarRowKind { kSplit };
+enum class PinnedSplitAction { kCloseGroup };
+struct Pane { std::string id; int ticket; bool selected = false; };
+struct Row { SidebarRowKind kind; std::vector<Pane> panes; };
+struct Button {
+  int id;
+  bool IsEnabled() const { return id != 0; }
+  bool operator==(const Button&) const = default;
+};
+struct Sidebar {
+  struct { std::function<int(std::string, int, PinnedSplitAction, std::string)> prepare;
+           std::function<void(int)> commit; std::function<bool()> can_commit; } split_actions_;
+  struct Control { Button split_close; };
+  std::vector<Control> controls_{{{1}}};
+  std::vector<Row> last_{{SidebarRowKind::kSplit, {{"s:0", 10}, {"s:1", 11}}}};
+  std::map<std::string, std::string> batch_panes_{{"s:0","A"}, {"s:1","B"}};
+  std::set<std::string> batch_ids_, closed;
+  void CloseSelection() { closed = batch_ids_; }
+"""
+            + actual
+            + r"""
+};
+int main() {
+  Sidebar bar;
+  int prepared = 0, committed = 0;
+  bar.split_actions_.can_commit = [] { return true; };
+  bar.split_actions_.prepare = [&](auto id, int ticket, auto, auto) {
+    assert(id == "s:0" && ticket == 10);
+    return ++prepared;
+  };
+  bar.split_actions_.commit = [&](int token) { assert(token == ++committed); };
+  bar.batch_ids_ = {"unrelated"};
+  bar.InvokeSplitGroupClose({1});
+  assert(committed == 1 && bar.closed.empty());
+  bar.batch_ids_.insert("B");
+  assert(bar.CloseSelectionLabel() == L"Close 2 Selected Tabs");
+  bar.InvokeSplitGroupClose({1});
+  assert(bar.closed == bar.batch_ids_ && !bar.closed.contains("A"));
+  bar.closed.clear();
+  bar.batch_ids_ = {"A"};
+  assert(bar.CloseSelectionLabel() == L"Close 1 Selected Tab");
+  bar.InvokeSplitGroupClose({2});
+  bar.last_.front().panes.front().selected = true;
+  bar.InvokeSplitGroupClose({1});
+  assert(bar.closed.empty() && prepared == 1);
+  bar.last_.front().panes.front().selected = false;
+  bar.InvokeSplitGroupClose({1});
+  assert(bar.closed == bar.batch_ids_ && prepared == 1);
+  bar.batch_ids_.clear();
+  bar.InvokeSplitGroupClose({1});
+  assert(committed == 2);
+}
+"""
+        )
+        PEER.BASE.LinksSettingsTests.compile_run(self, source)
+
     def test_actual_group_consent_barrier_veto_stale_and_normal_close_helper(self):
         desktop = (ROOT / "platforms/desktop/chromium/desktop.cc").read_text()
         actual = "\n".join(
