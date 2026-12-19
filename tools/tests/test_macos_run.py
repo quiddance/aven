@@ -107,6 +107,7 @@ class MacRunTests(unittest.TestCase):
         with (
             patch.object(RUN.sys, "version_info", (3, 9)),
             patch.object(Path, "glob", return_value=[interpreter]),
+            patch.object(Path, "is_file", lambda path: path == interpreter),
             patch.object(RUN.subprocess, "run", return_value=Mock(returncode=0)),
             patch.object(RUN.os, "execv", side_effect=RuntimeError("exec")) as execute,
             self.assertRaisesRegex(RuntimeError, "exec"),

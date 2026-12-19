@@ -1,0 +1,205 @@
+name: Aven CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aven-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 tools/ci_plan.py
+
+  core:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).core
+    uses: ./.github/workflows/portable-core.yml
+
+  vpn:
+    permissions:
+      actions: read
+      contents: read
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).vpn
+    uses: ./.github/workflows/vpn.yml
+
+  mac:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).mac
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      AVEN_DISABLE_DIAGNOSTICS: '1'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: aven
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: quiddance/custos
+          ref: c3bd01f20d8f070acc997a362b6fd55b25ef0ab0
+          path: custos
+          persist-credentials: false
+      - name: Build the locked Custos library
+        working-directory: custos
+        run: cargo build --locked --release
+      - name: Build the macOS client and guardian without Chromium
+        working-directory: aven
+        run: |
+          swift build -c release --product AvenUI
+          swift build -c release --product CustosGuardian
+  swift_base:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).mac
+    uses: ./.github/workflows/swift-tests.yml
+    with:
+      revision: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+
+  swift_head:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).mac
+    uses: ./.github/workflows/swift-tests.yml
+    with:
+      revision: ${{ github.sha }}
+
+  updater:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).updater
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: updater/go.mod
+          cache: false
+      - name: Test the macOS installer and compile the updater
+        working-directory: updater
+        run: |
+          go test -race ./...
+          go vet ./...
+          go build -o "$RUNNER_TEMP/aven-updater" .
+      - run: python3 -m unittest discover -s tools/tests -p 'test_macos_update_package.py'
+
+  native:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: aven
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: quiddance/custos
+          ref: c3bd01f20d8f070acc997a362b6fd55b25ef0ab0
+          path: custos
+          persist-credentials: false
+      - working-directory: aven
+        name: Check engine tooling, patch syntax and GN inputs
+        run: |
+          python3 -m unittest discover -s tools/tests -p 'test_engine.py'
+          git apply --numstat platforms/macos/chromium/patches/native-ui.patch
+          test "$(grep -cx 'is_component_build = true' platforms/macos/chromium/args.gn)" = 1
+
+  adblock:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).adblock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - working-directory: chromium/adblock
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+
+  tooling:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).tooling
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: aven
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: quiddance/custos
+          ref: c3bd01f20d8f070acc997a362b6fd55b25ef0ab0
+          path: custos
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - working-directory: aven
+        run: python3 -m unittest discover -s tools/tests
+
+  required:
+    name: Aven required checks
+    needs: [plan, core, vpn, mac, swift_base, swift_head, updater, native, adblock, tooling]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require success for every selected job
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ['RESULTS'])
+          plan = jobs.pop('plan')
+          if plan['result'] != 'success':
+              raise SystemExit('Missing build plan')
+          selected = json.loads(plan['outputs']['jobs'])
+          selected['swift_base'] = selected['swift_head'] = selected['mac']
+          if selected.keys() != jobs.keys() or any(type(flag) is not bool for flag in selected.values()):
+              raise SystemExit('Build plan and required jobs disagree')
+          for job, enabled in selected.items():
+              result = jobs[job]['result']
+              print(job, result)
+              if result != ('success' if enabled else 'skipped'):
+                  raise SystemExit(f'Unexpected result for {job}')
+          if selected['mac']:
+              base = json.loads(jobs['swift_base']['outputs']['report'])
+              head = json.loads(jobs['swift_head']['outputs']['report'])
+              added = sorted(set(head['failed']) - set(base['failed']))
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+                  print(f"### Mac tests\n\n{head['total']} tests, {len(added)} new failures", file=out)
+                  for name in head['failed']:
+                      label = 'NEW' if name in added else 'Also failing on base'
+                      print(f"- {label} — `{name}`", file=out)
+              if added or head['assertions'] > base['assertions'] or head['unexpected'] > base['unexpected']:
+                  raise SystemExit('Mac test regressions: ' + ', '.join(added))
+              if head['failed']:
+                  print(f"::warning::{len(head['failed'])} tests also failed on the base revision. See the summary.")
+          PY

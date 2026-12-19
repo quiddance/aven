@@ -1,10 +1,22 @@
 # Aven app updates
 
-The Go updater supports portable installations on macOS, Windows, and Linux on arm64 and x64. The macOS and Windows clients integrate the helper in configured releases. The helper reads an HTTPS release feed, verifies its Ed25519 signature against the public key bundled with Aven, and offers a strictly newer release for the running platform and architecture. It checks the download against the signed byte count and SHA-256 before extracting it. On macOS it also verifies the candidate against the installed app’s designated code-signing requirement.
+The Go updater supports portable installations on macOS, Windows, and Linux on arm64 and x64. The macOS and Windows clients integrate the helper in configured releases. The helper reads an HTTPS release feed, verifies its Ed25519 signature against the public key bundled with Aven, and offers a strictly newer release for the running platform and architecture. It checks the download against the signed byte count and SHA-256 before extracting it. On macOS the candidate must match the installed app’s designated code-signing requirement, contain the next background installer and pass Gatekeeper assessment.
 
 On macOS, Aven checks at startup and every four hours while automatic updates are enabled. The General settings toggle is browser-wide and defaults on. Aven stages updates in the background and shows a sidebar badge once verification and staging finish. Restart to Update checks for unsaved work before quitting. Aven opens a temporary What’s New tab on the first launch of the installed version. Chromium source synchronization and verification continue through the separate [Chromium workflow](CHROMIUM_UPDATES.md).
 
 On Windows, **Settings → General → Updates** shows the saved automatic download preference and the current status. With automatic downloads on, Aven checks at startup, when enabled and every four hours. **Check for Updates** also works when automatic downloads are off. A verified, staged update replaces that action with **Restart to Update**. Only the eligible main window can initiate restart. Aven requests normal quit approval before authorizing installation. A development build shows why updates are unavailable and makes no requests. See [Windows behavior and test limits](UI_BEHAVIOR.md#windows-app-updates--15-december-2026).
+
+## macOS installation and restart
+
+Package both the command-line helper and `Contents/Helpers/Aven Installer.app` with `tools/package_update.py configure`. Sign the helper and the background app separately with the release identity before signing and notarizing Aven. Keep the browser’s file quarantine settings intact. Install Aven in a writable Applications folder before testing an upgrade.
+
+The Go helper checks the feed. For preparation it asks Launch Services to start the bundled installer in the background. A one-use Unix socket in a private directory carries the request, progress and browser decision. The installer checks its own location against the installation and only accepts the standard Aven failure receipt path when supplied. It downloads and verifies the package, then waits for the browser's approval and exit before replacing the application and reopening it through Launch Services. A canceled request closes the pipe without sending approval. Test both cancellation and acceptance with `go -C updater test ./...` on macOS.
+
+### Verification and sources
+
+On 19 December 2026, macOS ARM64 testing of Aven main `d6d06f48` and launch draft `ab38ed9b` found that a replacement created by the browser’s child process acquired download quarantine. The system asked whether to open the app and the release receipt stayed pending. A signed background installer allowed the normal restart into 1.0.0 and a visible What’s New page. The test used a private HTTPS feed, a synthetic 0.0.0 predecessor and an automated restart action. The updated browser checked again on launch. The four-hour timer and production distribution were outside this test.
+
+Implementation references include [installer transport](../updater/installer.go), [platform checks](../updater/platform.go), [approval tests](../updater/installer_test.go), [packaging](../tools/package_update.py) and [bundle tests](../tools/tests/test_macos_update_package.py). Platform references include Apple’s [file quarantine setting](https://developer.apple.com/documentation/bundleresources/information-property-list/lsfilequarantineenabled), [updating Mac software](https://developer.apple.com/documentation/security/updating-mac-software) and the macOS `open` command.
 
 ## Build a release artifact
 
