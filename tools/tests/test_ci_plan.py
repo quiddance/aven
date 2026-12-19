@@ -42,14 +42,24 @@ class CheckPlanTests(unittest.TestCase):
             self.assertEqual(paths[0], "docs/a\nfile")
 
     def test_xctest_reports_never_accept_incomplete_or_mismatched_runs(self):
-        from ci_swift import report
+        from ci_swift import report, require_success
 
         failure = [
             "Test Case '-[AvenKitTests.Example testOne]' failed (0.01 seconds).",
             "Test Suite 'All tests' failed at 2026-12-19.",
             "Executed 1 test, with 1 failure (0 unexpected) in 0.01 seconds",
         ]
-        self.assertEqual(report(failure, 1)["failed"], ["AvenKitTests.Example testOne"])
+        data = report(failure, 1)
+        self.assertEqual(data["failed"], ["AvenKitTests.Example testOne"])
+        self.assertRaises(SystemExit, require_success, data)
+        success = [
+            "Test Case '-[AvenKitTests.Example testOne]' passed (0.01 seconds).",
+            "Test Suite 'All tests' passed at 2026-12-19.",
+            "Executed 1 test, with 0 failures (0 unexpected) in 0.01 seconds",
+        ]
+        require_success(report(success, 0))
+        self.assertRaises(ValueError, report, success, 1)
+        self.assertRaises(SystemExit, require_success, dict(report(success, 0), unexpected=1))
         self.assertRaises(ValueError, report, failure, 0)
         self.assertRaises(ValueError, report, failure[:-1], 1)
         self.assertRaises(ValueError, report, failure[1:], 1)

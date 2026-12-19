@@ -94,12 +94,17 @@ final class PreferencesTests: XCTestCase {
         XCTAssertFalse(try decoder.decode(BrowserPreferences.self, from: saved).tabDragHaptics)
     }
 
-    func testLegacyQuitWarningDoesNotPersistInWorkspacePreferences() throws {
+    func testWorkspaceRoundTripsThePortableQuitWarningIndependentlyOfSessionRestore() throws {
         let legacy = Data(#"{"warnBeforeQuitting":false,"restoreSession":false}"#.utf8)
         let preferences = try JSONDecoder().decode(BrowserPreferences.self, from: legacy)
         XCTAssertFalse(preferences.restoreSession)
+        XCTAssertFalse(preferences.warnBeforeQuitting)
         let saved = try JSONEncoder().encode(preferences)
-        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
-        XCTAssertNil(fields["warnBeforeQuitting"])
+        var restored = try JSONDecoder().decode(BrowserPreferences.self, from: saved)
+        XCTAssertFalse(restored.warnBeforeQuitting)
+        restored.warnBeforeQuitting = true
+        let updated = try JSONDecoder().decode(BrowserPreferences.self, from: JSONEncoder().encode(restored))
+        XCTAssertTrue(updated.warnBeforeQuitting)
+        XCTAssertFalse(updated.restoreSession)
     }
 }

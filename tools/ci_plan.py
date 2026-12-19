@@ -26,7 +26,6 @@ def classify(paths):
         paths,
         (
             ".github/workflows/ci.yml",
-            ".github/workflows/swift-tests.yml",
             "tools/ci_swift.py",
             "tools/ci_plan.py",
             "tools/tests/test_ci_plan.py",

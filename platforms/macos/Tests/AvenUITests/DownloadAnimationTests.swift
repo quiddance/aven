@@ -18,8 +18,10 @@ final class DownloadAnimationTests: XCTestCase {
             styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
+        var reducedMotion: Bool?
         let host = NSHostingView(
             rootView: DownloadButton(store: store, downloads: store.downloads, open: {})
+                .background(ReduceMotionProbe { reducedMotion = $0 })
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading))
         host.wantsLayer = true
         window.contentView = host
@@ -33,13 +35,37 @@ final class DownloadAnimationTests: XCTestCase {
             (view as? DownloadLandingView) ?? view.subviews.lazy.compactMap { target(in: $0) }.first
         }
         let landing = try XCTUnwrap(target(in: host))
-        XCTAssertEqual(landing.last, store.downloads.flight?.id)
-        XCTAssertNotNil(
-            landing.overlay, "frame=\(landing.frame) visible=\(landing.visibleRect) allowed=\(landing.motionAllowed)")
+        let flight = try XCTUnwrap(store.downloads.flight)
+        XCTAssertEqual(landing.last, flight.id)
+        let reduced = try XCTUnwrap(reducedMotion)
+        XCTAssertEqual(landing.motionAllowed, !reduced)
+        XCTAssertEqual(landing.overlay != nil, !reduced)
         try await Task.sleep(for: .milliseconds(750))
         XCTAssertNil(landing.overlay)
         XCTAssertTrue(window.contentView === host)
         XCTAssertTrue(host.window === window)
+
+        // Exercise the animated SwiftUI update path even on a runner with Reduce Motion enabled.
+        func pad(_ reduced: Bool) -> some View {
+            DownloadLandingPad(flight: flight, reducedMotion: reduced, arrived: {})
+                .frame(width: 28, height: 28)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        }
+        let animated = NSHostingView(rootView: pad(false))
+        window.contentView = animated
+        animated.layoutSubtreeIfNeeded()
+        let targetView = try XCTUnwrap(target(in: animated))
+        for _ in 0..<30 where targetView.overlay == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let overlay = try XCTUnwrap(targetView.overlay)
+        animated.rootView = pad(false)
+        animated.layoutSubtreeIfNeeded()
+        XCTAssertTrue(targetView.overlay === overlay)
+        animated.rootView = pad(true)
+        animated.layoutSubtreeIfNeeded()
+        XCTAssertFalse(targetView.motionAllowed)
+        XCTAssertNil(targetView.overlay)
     }
 
     @MainActor

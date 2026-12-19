@@ -7,8 +7,41 @@ import XCTest
 
 @MainActor
 private final class SidebarRevealSample {
-    var frame: CGRect?
-    var edge: VerticalEdge?
+    struct Measurement: Equatable {
+        let row: TabStackItem
+        let frame: CGRect?
+        let edge: VerticalEdge?
+    }
+    var current: Measurement?
+}
+
+private struct SidebarRevealFixture: View {
+    @ObservedObject var store: AvenStore
+    let sample: SidebarRevealSample
+
+    var body: some View {
+        // Selection can change without any row moving. Observe it alongside the anchor preferences.
+        let space = store.space
+        let selected = space.activeSplit?.anchor ?? space.selectedTabID
+        let order = TabStackOrder(space: space, manager: false, openTabIDs: store.openSidebarTabIDs(in: space))
+        TabList(store: store, edit: { _ in })
+            .overlayPreferenceValue(SidebarRowBounds.self) { rows in
+                if let selected {
+                    GeometryReader { viewport in
+                        let item = TabStackItem.tab(selected)
+                        let pinned = order.pins.contains(item)
+                        let frame = rows[.row(item)].map { viewport[$0] }
+                        let edge = SidebarTabReveal.edge(
+                            of: item, in: pinned ? order.pins : order.regular,
+                            viewport: CGRect(origin: .zero, size: viewport.size),
+                            sectionFrame: rows[pinned ? .pins : .tabs].map { viewport[$0] },
+                            frame: { row in rows[.row(row)].map { viewport[$0] } })
+                        let measurement = SidebarRevealSample.Measurement(row: item, frame: frame, edge: edge)
+                        Color.clear.onChange(of: measurement, initial: true) { _, value in sample.current = value }
+                    }.allowsHitTesting(false)
+                }
+            }
+    }
 }
 
 final class SidebarTabRevealTests: XCTestCase {
@@ -62,26 +95,7 @@ final class SidebarTabRevealTests: XCTestCase {
         store.selectTab(tabs[25].id)
         let sample = SidebarRevealSample()
         let host = NSHostingView(
-            rootView: TabList(store: store, edit: { _ in })
-                .environmentObject(TabDragSession())
-                .overlayPreferenceValue(SidebarRowBounds.self) { rows in
-                    GeometryReader { viewport in
-                        let selected = store.space.activeSplit?.anchor ?? store.space.selectedTabID
-                        let frame = selected.flatMap { rows[.row(.tab($0))] }.map { viewport[$0] }
-                        let edge = selected.flatMap {
-                            let item = TabStackItem.tab($0)
-                            let order = TabStackOrder(space: store.space, manager: false)
-                            let pinned = order.pins.contains(item)
-                            return SidebarTabReveal.edge(
-                                of: item, in: pinned ? order.pins : order.regular,
-                                viewport: CGRect(origin: .zero, size: viewport.size),
-                                sectionFrame: rows[pinned ? .pins : .tabs].map { viewport[$0] },
-                                frame: { item in rows[.row(item)].map { viewport[$0] } })
-                        }
-                        Color.clear.onChange(of: frame, initial: true) { _, frame in sample.frame = frame }
-                            .onChange(of: edge, initial: true) { _, edge in sample.edge = edge }
-                    }.allowsHitTesting(false)
-                })
+            rootView: SidebarRevealFixture(store: store, sample: sample).environmentObject(TabDragSession()))
         host.frame = viewport
         let window = NSWindow(contentRect: viewport, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -99,9 +113,9 @@ final class SidebarTabRevealTests: XCTestCase {
             return false
         }
 
-        func reveal(at edge: VerticalEdge) async throws {
-            let appeared = try await waitFor { sample.edge == edge }
-            XCTAssertTrue(appeared)
+        func reveal(_ id: UUID, at edge: VerticalEdge) async throws {
+            let appeared = try await waitFor { sample.current?.row == .tab(id) && sample.current?.edge == edge }
+            XCTAssertTrue(appeared, "Expected \(edge) for \(id), measured \(String(describing: sample.current))")
             let y = edge == .top ? viewport.height - 15 : 15
             let local = NSPoint(x: viewport.midX, y: host.isFlipped ? viewport.height - y : y)
             let point = host.convert(local, to: nil)
@@ -113,17 +127,19 @@ final class SidebarTabRevealTests: XCTestCase {
                 window.sendEvent(event)
             }
             let aligned = try await waitFor {
-                guard let frame = sample.frame, sample.edge == nil else { return false }
+                guard let current = sample.current, current.row == .tab(id), let frame = current.frame,
+                    current.edge == nil
+                else { return false }
                 return edge == .top ? abs(frame.minY) <= 0.5 : abs(frame.maxY - viewport.height) <= 0.5
             }
-            XCTAssertTrue(aligned, "Row did not align to \(edge). Frame: \(String(describing: sample.frame))")
+            XCTAssertTrue(aligned, "Row did not align to \(edge). Measured \(String(describing: sample.current))")
         }
 
-        try await reveal(at: .bottom)
+        try await reveal(tabs[24].id, at: .bottom)
         store.selectTab(tabs[5].id)
-        try await reveal(at: .top)
+        try await reveal(tabs[5].id, at: .top)
 
         store.selectTab(pin.id)
-        try await reveal(at: .top)
+        try await reveal(pin.id, at: .top)
     }
 }

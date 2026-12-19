@@ -503,23 +503,39 @@ final class SidebarSwipeTests: XCTestCase {
         store.workspace.spaces[1].tabs = [secret]
         let ids = store.workspace.spaces.map(\.id), session = SidebarSwipeSession()
         var rendered = [UUID: AvenSpace]()
+        var reducedMotion: Bool?
         let host = NSHostingView(
             rootView: SidebarSpaces(store: store, swipeSession: session) { space in
                 let _ = rendered.updateValue(space, forKey: space.id)
                 Text(space.name)
-            })
+            }.background(ReduceMotionProbe { reducedMotion = $0 }))
         host.frame = NSRect(x: 0, y: 0, width: 320, height: 400)
-        host.layoutSubtreeIfNeeded()
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        try await settle(host)
+        let reduced = try XCTUnwrap(reducedMotion)
+        XCTAssertNotNil(rendered[ids[0]])
+        XCTAssertTrue(store.isSpaceLocked(ids[1]))
         let swipe = try XCTUnwrap(session.begin(selection: ids[0], spaces: ids))
         XCTAssertTrue(session.update(swipe.id, amount: -0.4, finished: false, store: store))
         try await settle(host)
-        XCTAssertTrue(try XCTUnwrap(rendered[ids[1]]).tabs.isEmpty)
+        XCTAssertTrue(store.presentationWorkspace.spaces[1].tabs.isEmpty)
+        if reduced {
+            XCTAssertNil(rendered[ids[1]], "Reduce Motion keeps the neighbor offscreen until selection")
+        } else {
+            XCTAssertTrue(try XCTUnwrap(rendered[ids[1]]).tabs.isEmpty)
+        }
         XCTAssertEqual(store.workspace.spaces[1].tabs.map(\.id), [secret.id])
+        rendered.removeAll()
         XCTAssertTrue(session.update(swipe.id, amount: -0.4, phase: .ended, finished: false, store: store))
         XCTAssertTrue(store.isSpaceLocked(ids[1]))
         XCTAssertTrue(session.update(swipe.id, amount: -1, finished: true, store: store))
         try await settle(host)
+        XCTAssertEqual(store.space.id, ids[1])
         XCTAssertTrue(store.isSpaceLocked(ids[1]))
+        XCTAssertTrue(try XCTUnwrap(rendered[ids[1]]).tabs.isEmpty)
         XCTAssertTrue(store.presentationWorkspace.spaces[1].tabs.isEmpty)
     }
 

@@ -39,7 +39,10 @@ final class BrowserBackgroundTests: XCTestCase {
         XCTAssertEqual(surface.sublayers?.filter { $0.animation(forKey: "spaceTheme") != nil }.count, 3)
         XCTAssertNotNil(view.subviews.last?.subviews.first?.layer?.animation(forKey: "spaceTheme"))
         CATransaction.flush()
-        try await Task.sleep(for: .milliseconds(350))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while view.subviews.contains(where: { $0 is NSVisualEffectView }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertFalse(view.subviews.contains { $0 is NSVisualEffectView }, "Opaque themes no longer need blur")
 
         view.update(

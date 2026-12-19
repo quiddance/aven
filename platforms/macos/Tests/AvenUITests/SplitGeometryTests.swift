@@ -2,6 +2,15 @@ import AvenKit
 import XCTest
 @testable import AvenUI
 
+// Reordering and resizing can compute the same divider through different fractions.
+func assertSplitFrame(_ actual: CGRect, equals expected: CGRect, file: StaticString = #filePath, line: UInt = #line) {
+    let accuracy: CGFloat = 1e-9
+    XCTAssertEqual(actual.origin.x, expected.origin.x, accuracy: accuracy, file: file, line: line)
+    XCTAssertEqual(actual.origin.y, expected.origin.y, accuracy: accuracy, file: file, line: line)
+    XCTAssertEqual(actual.size.width, expected.size.width, accuracy: accuracy, file: file, line: line)
+    XCTAssertEqual(actual.size.height, expected.size.height, accuracy: accuracy, file: file, line: line)
+}
+
 final class SplitGeometryTests: XCTestCase {
     private let bounds = CGRect(x: 300, y: 30, width: 900, height: 600)
 
@@ -62,7 +71,7 @@ final class SplitGeometryTests: XCTestCase {
                     }
                     XCTAssertEqual(plan.layout, zone.layout)
                     XCTAssertEqual(plan.ids, order)
-                    XCTAssertEqual(plan.frame, zone.layout.frames(in: bounds)[zone.slot])
+                    assertSplitFrame(plan.frame, equals: zone.layout.frames(in: bounds)[zone.slot])
                 }
             }
         }

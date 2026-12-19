@@ -159,10 +159,24 @@ final class WindowHoverRegionTests: XCTestCase {
         window.contentView = host
         defer { window.contentView = nil; window.close() }
 
+        func waitForSidebar(revealed: Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < deadline {
+                host.layoutSubtreeIfNeeded()
+                if store.sidebarRevealed == revealed, let current = tracker(in: host),
+                    case .sidebar(let side) = current.region, side == store.sidebarPosition,
+                    (revealed ? current.bounds.width > 8 : abs(current.bounds.width - 8) <= 1)
+                {
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            XCTFail("Sidebar failed to reach revealed=\(revealed) on \(store.sidebarPosition)")
+        }
+
         for position in [SidebarPosition.left, .right] {
             store.setSidebarPosition(position)
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(60))
+            try await waitForSidebar(revealed: false)
             let view = try XCTUnwrap(tracker(in: host), "The collapsed sidebar must already track the pointer")
             let frame = window.convertToScreen(view.convert(view.bounds, to: nil))
             let windowEdge = position == .left ? window.frame.minX : window.frame.maxX
@@ -174,10 +188,12 @@ final class WindowHoverRegionTests: XCTestCase {
             view.stop()
             let direction: CGFloat = position == .left ? -1 : 1
             view.sample(at: NSPoint(x: windowEdge + direction * 16, y: frame.midY))
-            try await Task.sleep(for: .milliseconds(180))
+            try await waitForSidebar(revealed: true)
             XCTAssertTrue(store.sidebarRevealed)
-            view.sample(at: NSPoint(x: windowEdge + direction * 30, y: frame.midY))
-            try await Task.sleep(for: .milliseconds(300))
+            let expanded = try XCTUnwrap(tracker(in: host))
+            expanded.stop()
+            expanded.sample(at: NSPoint(x: windowEdge + direction * 30, y: frame.midY))
+            try await waitForSidebar(revealed: false)
             XCTAssertFalse(store.sidebarRevealed)
         }
     }
