@@ -101,6 +101,11 @@ func prepare(ctx context.Context, client *http.Client, root string, config confi
 	if err := requireExecutable(helperPath(next)); err != nil {
 		return err
 	}
+	if runtime.GOOS == "darwin" {
+		if err := requireExecutable(filepath.Join(installerApp(next), "Contents", "MacOS", "aven-updater")); err != nil {
+			return fmt.Errorf("the release is missing its background installer: %w", err)
+		}
+	}
 	if err := verifyPlatform(transfer, root, next); err != nil {
 		return err
 	}
