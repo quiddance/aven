@@ -96,8 +96,13 @@ struct WindowHoverRegion: NSViewRepresentable {
 
     enum Region { case sidebar(SidebarPosition), topPanel(revealed: Bool) }
     let region: Region
+    var holdUntilMovement = false
     let changed: (Bool) -> Void
-    func makeNSView(context: Context) -> HoverView { HoverView() }
+    func makeNSView(context: Context) -> HoverView {
+        let view = HoverView()
+        if holdUntilMovement { view.returnPointer = NSEvent.mouseLocation }
+        return view
+    }
     func updateNSView(_ view: HoverView, context: Context) {
         view.region = region; view.changed = changed; view.refresh()
     }
@@ -109,6 +114,7 @@ struct WindowHoverRegion: NSViewRepresentable {
         private var local: Any?
         private var global: Any?
         private var inside: Bool?
+        var returnPointer: NSPoint?
         private lazy var sidebarTracking = NSTrackingArea(
             rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self,
             userInfo: nil)
@@ -152,6 +158,7 @@ struct WindowHoverRegion: NSViewRepresentable {
         private func sample(_ event: NSEvent? = nil) {
             guard local != nil || global != nil, let window, !window.ignoresMouseEvents else { return }
             if case .sidebar = region, !window.isKeyWindow || !NSApp.isActive || window.attachedSheet != nil {
+                returnPointer = nil
                 report(false)
                 return
             }
@@ -163,7 +170,13 @@ struct WindowHoverRegion: NSViewRepresentable {
         }
         func sample(at point: NSPoint) {
             guard let window else { return }
-            let frame = window.convertToScreen(convert(bounds, to: nil))
+            sample(at: point, frame: window.convertToScreen(convert(bounds, to: nil)))
+        }
+        func sample(at point: NSPoint, frame: NSRect) {
+            // A two-finger return can leave the cursor over the wider drawer's
+            // old bounds. Do not immediately hide the newly revealed sidebar.
+            if point == returnPointer { report(true); return }
+            returnPointer = nil
             report(Self.contains(point, frame: frame, region: region))
         }
         private func report(_ value: Bool) {

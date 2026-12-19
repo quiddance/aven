@@ -836,6 +836,7 @@ def main(
                     "document-pip",
                     "meeting-pip",
                     "meeting-pip-chat",
+                    "meeting-pip-links",
                     "meeting-pip-resize",
                     "meeting-pip-unsupported",
                     "meeting-pip-lock",

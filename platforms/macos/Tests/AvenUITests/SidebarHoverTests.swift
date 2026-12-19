@@ -6,6 +6,22 @@ import XCTest
 
 final class SidebarHoverTests: XCTestCase {
     @MainActor
+    func testSpaceEditorKeepsTemporarySidebarUntilDismissal() {
+        let id = UUID()
+        for kind in [SpaceSheet.theme, .edit] {
+            var editor: SpaceEditorPresentation? = SpaceEditorPresentation(
+                spaceID: id, kind: kind, pinned: false, revealed: true)
+            XCTAssertTrue(editor?.holdsSidebar == true)
+            editor = nil
+            XCTAssertFalse(editor?.holdsSidebar == true)
+        }
+        // Losing hover during the context menu handoff must not hide the theme preview.
+        XCTAssertTrue(SpaceEditorPresentation(spaceID: id, kind: .theme, pinned: false, revealed: false).holdsSidebar)
+        XCTAssertFalse(SpaceEditorPresentation(spaceID: id, kind: .edit, pinned: false, revealed: false).holdsSidebar)
+        XCTAssertFalse(SpaceEditorPresentation(spaceID: id, kind: .theme, pinned: true, revealed: true).holdsSidebar)
+    }
+
+    @MainActor
     func testDeveloperStripesAreSubtleAndClippedInBothColorSchemes() throws {
         for scheme in [ColorScheme.light, .dark] {
             let background: Color = scheme == .light ? .white : .black

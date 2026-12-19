@@ -31,9 +31,10 @@ struct TabFavicon: View {
 }
 
 private struct TabDrop: ViewModifier {
-    @ObservedObject var store: AvenStore
+    let store: AvenStore
     let spaceID: UUID
     let target: TabDropTarget
+    var lastFolderPin: UUID?
     var group: ((UUID, UUID) -> Void)?
     @State private var id = UUID()
     @EnvironmentObject private var drag: TabDragSession
@@ -44,10 +45,8 @@ private struct TabDrop: ViewModifier {
     private var incomingSplit: SidebarSplitDrop? {
         drag.targetID == id ? drag.sidebarSplit : nil
     }
-    private var targeted: Bool { drag.targetID == id && target.isArea }
-    private var openTabIDs: Set<UUID> {
-        store.presentationWorkspace.spaces.first(where: { $0.id == spaceID })
-            .map { store.openSidebarTabIDs(in: $0) } ?? []
+    private var targeted: Bool {
+        drag.targetID == id && target.showsHighlight(insertionFrame: drag.insertionFrame)
     }
     func body(content: Content) -> some View {
         content.contentShape(Rectangle())
@@ -55,10 +54,9 @@ private struct TabDrop: ViewModifier {
                 GeometryReader { geometry in
                     let frame = geometry.frame(in: .global)
                     Color.clear.onAppear { register(frame) }.onChange(of: frame) { register(frame) }
-                        .onChange(of: drag.tabID) { register(frame) }
                         .onChange(of: bounds) { register(frame) }
                         .onChange(of: dropEnabled) { register(frame) }
-                        .onChange(of: openTabIDs) { register(frame) }
+                        .onChange(of: lastFolderPin) { register(frame) }
                 }
             )
             .background(.tint.opacity(targeted ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 10))
@@ -81,11 +79,11 @@ private struct TabDrop: ViewModifier {
     }
     private func register(_ frame: CGRect) {
         guard dropEnabled else { drag.remove(id); return }
-        guard let space = store.presentationWorkspace.spaces.first(where: { $0.id == spaceID }) else {
-            drag.remove(id); return
-        }
-        let hit = target.hitFrame(frame, in: space, moving: drag.tabID, openTabIDs: openTabIDs)
+        // Incoming drags from other windows need current frames even while idle.
+        // Read the live workspace only when resolving an actual drop.
+        let hit = target.hitFrame(frame, lastFolderPin: lastFolderPin)
         let clipped = bounds.map { hit.intersection($0) } ?? hit
+        guard !clipped.isEmpty else { drag.remove(id); return }
         let store = store, target = target, owner = spaceID, group = group, area = id
         let isSource = { [weak drag] (moving: UUID, point: CGPoint) in
             if case .tab(let row) = target {
@@ -770,6 +768,7 @@ private struct SidebarTab: View {
     @ObservedObject var store: AvenStore
     let edit: (TabEdit) -> Void
     var open: (() -> Void)?
+    var lastFolderPin: UUID?
     var detail = false
     @State private var hovered = false
     @State private var returnHovered = false
@@ -789,7 +788,9 @@ private struct SidebarTab: View {
                 row
                     .modifier(TabDragSource(id: tab.id, selection: store.sidebarActionIDs(for: tab.id)))
                     .modifier(
-                        TabDrop(store: store, spaceID: space.id, target: .tab(tab.id), group: { edit(.group($0, $1)) })
+                        TabDrop(
+                            store: store, spaceID: space.id, target: .tab(tab.id), lastFolderPin: lastFolderPin,
+                            group: { edit(.group($0, $1)) })
                     )
                     .contextMenu { TabContextMenu(tab: tab, space: space, store: store, edit: edit, rename: { renaming = true }, open: open) }
             }
@@ -1016,8 +1017,11 @@ private struct FolderRow: View {
                         LiveFolderConnectionEditor(store: store, spaceID: space.id, service: source.service)
                     }
                 }
-            FolderPinStack(tabs: contents, openTabIDs: openTabIDs, collapsed: collapsed) { tab in
-                SidebarTab(tab: tab, space: space, store: store, edit: edit, open: open)
+            let pins = contents
+            let openIDs = openTabIDs
+            let last = TabDropTarget.lastFolderPin(in: pins, collapsed: collapsed, openTabIDs: openIDs)
+            FolderPinStack(tabs: pins, openTabIDs: openIDs, collapsed: collapsed) { tab in
+                SidebarTab(tab: tab, space: space, store: store, edit: edit, open: open, lastFolderPin: last)
                     .padding(.leading, 16)
             }
         }.onDisappear {

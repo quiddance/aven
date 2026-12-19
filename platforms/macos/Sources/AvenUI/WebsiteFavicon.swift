@@ -5,6 +5,7 @@ import SwiftUI
 struct WebsiteFavicon: View {
     let url: URL
     @ObservedObject var store: AvenStore
+    var size: CGFloat = 16
     var fallback = "globe"
     var profileID: UUID?
     var fallbackStyle: HierarchicalShapeStyle = .secondary
@@ -24,7 +25,7 @@ struct WebsiteFavicon: View {
                 Image(avenSymbol: fallback).foregroundStyle(fallbackStyle)
             }
         }
-        .frame(width: 16, height: 16).accessibilityHidden(true)
+        .frame(width: size, height: size).accessibilityHidden(true)
         .task(id: Request(url: url, profile: profile)) {
             image = nil
             let profile = self.profile

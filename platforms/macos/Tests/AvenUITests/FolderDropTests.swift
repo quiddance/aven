@@ -4,6 +4,21 @@ import SwiftUI
 import XCTest
 @testable import AvenUI
 
+extension TabDragSession {
+    func folderHeaderDestination(for folder: UUID, moving: UUID) -> (UUID, Destination)? {
+        destinations.first { id, destination in
+            let frame = destination.frame
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            let top = CGPoint(x: frame.midX, y: frame.minY + 3)
+            // The title highlights the folder. Its upper edge identifies which folder it precedes.
+            guard destination.cue?(moving, center) == .area(id),
+                case .insertion(_, .pins, let before, _) = destination.cue?(moving, top)
+            else { return false }
+            return before == folder
+        }
+    }
+}
+
 final class FolderDropTests: XCTestCase {
     @MainActor
     func testFolderHeaderAcceptsSingleAndMultipleTabsWithoutChangingDisclosure() async throws {
@@ -31,27 +46,24 @@ final class FolderDropTests: XCTestCase {
                     .environmentObject(drag)
                     .transaction { $0.disablesAnimations = true })
                 let bounds = CGRect(x: 0, y: 0, width: 640, height: 400)
-                let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
-                window.isReleasedWhenClosed = false
-                window.contentView = host; host.frame = bounds
-                defer { drag.cancel(); window.contentView = nil; window.close() }
+                host.frame = bounds
+                defer { drag.cancel() }
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(100))
-                let target = try XCTUnwrap(
-                    drag.destinations.values.first {
-                        if case .insertion(_, .folder(let id), _, _) = $0.cue?(
-                            moving, CGPoint(x: $0.frame.midX, y: $0.frame.midY))
-                        {
-                            return id == folder
-                        }
-                        return false
-                    })
+                let (id, target) = try XCTUnwrap(drag.folderHeaderDestination(for: folder, moving: moving))
                 let point = CGPoint(x: target.frame.midX, y: target.frame.midY)
-                drag.update(moving, at: point, startingAt: .zero, sourceFrame: .zero, tabs: selected)
-                XCTAssertNotNil(drag.targetID)
-                XCTAssertEqual(try XCTUnwrap(drag.insertionFrame).minX, target.frame.minX + 16, accuracy: 0.5)
+                let edge = CGPoint(x: point.x, y: target.frame.minY + 3)
+                let title = TabDropTarget.folderHeader(folder)
+                for position in [point, edge, point] {
+                    drag.update(moving, at: position, startingAt: .zero, sourceFrame: .zero, tabs: selected)
+                    XCTAssertEqual(drag.targetID, id)
+                    XCTAssertEqual(title.showsHighlight(insertionFrame: drag.insertionFrame), position == point)
+                    XCTAssertEqual(drag.insertionFrame == nil, position == point)
+                }
                 drag.finish()
                 try await Task.sleep(for: .milliseconds(100))
+                XCTAssertNil(drag.targetID)
+                XCTAssertNil(drag.insertionFrame)
                 XCTAssertEqual(store.space.tabs.filter { $0.folderID == folder }.map(\.id), selected + [existing])
                 XCTAssertEqual(store.space.folders[0].collapsed, collapsed)
             }

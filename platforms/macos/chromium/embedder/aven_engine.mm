@@ -257,6 +257,7 @@ class AvenDownloads;
   NSUInteger _openingModifiers;
   NSValue* _openingScreenPoint;
   BOOL _openedFromContextMenu;
+  BOOL _openedFromPictureInPicture;
   NSString* _failure;
   __weak AVEngineImpl* _engine;
   std::unique_ptr<ScopedProfileKeepAlive> _profileKeepAlive;
@@ -475,7 +476,8 @@ struct AvenNativeRequest {
                   foreground:(BOOL)foreground
                          URL:(const GURL&)url
                    modifiers:(NSUInteger)modifiers
-                 contextMenu:(BOOL)contextMenu;
+                 contextMenu:(BOOL)contextMenu
+                      source:(content::WebContents*)source;
 - (void)watchProfile:(Profile*)profile identifier:(NSString*)identifier;
 - (BOOL)canLoadProfile:(NSString*)identifier;
 - (id)beginProfileOperation:(NSString*)identifier;
@@ -1317,7 +1319,7 @@ class PageDelegate : public content::WebContentsObserver,
     });
   }
   content::WebContents* OpenURLFromTab(
-      content::WebContents*,
+      content::WebContents* source,
       const content::OpenURLParams& params,
       base::OnceCallback<void(content::NavigationHandle&)> callback) override {
     if (page_->_accessLocked || page_->_linkPreview ||
@@ -1363,7 +1365,8 @@ class PageDelegate : public content::WebContentsObserver,
                                   base::Seconds(1)
                               ? page_->_lastClickModifiers
                               : 0
-              contextMenu:params.started_from_context_menu];
+              contextMenu:params.started_from_context_menu
+                   source:source];
         break;
       }
       default:
@@ -1376,7 +1379,7 @@ class PageDelegate : public content::WebContentsObserver,
     return target;
   }
   content::WebContents* AddNewContents(
-      content::WebContents*,
+      content::WebContents* source,
       std::unique_ptr<content::WebContents> contents,
       const GURL& target_url,
       WindowOpenDisposition disposition,
@@ -1421,7 +1424,8 @@ class PageDelegate : public content::WebContentsObserver,
                               base::Seconds(1)
                           ? page_->_lastClickModifiers
                           : 0
-          contextMenu:NO];
+          contextMenu:NO
+               source:source];
     return result;
   }
 
@@ -1662,6 +1666,9 @@ class PageDelegate : public content::WebContentsObserver,
 }
 - (BOOL)openedFromContextMenu {
   return _openedFromContextMenu;
+}
+- (BOOL)openedFromPictureInPicture {
+  return _openedFromPictureInPicture;
 }
 - (NSView*)nativeView {
   return _nativeHost;
@@ -3363,6 +3370,88 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
              ? [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())]
              : nil;
 }
+namespace {
+
+// Ask Chromium for frequent destinations as well as recent pages. Top Sites
+// alone can miss deep links and imported visits. Only expose visible history
+// rows with their own URL counts, never site-wide segment totals.
+class CommandHistoryTask final : public history::HistoryDBTask {
+ public:
+  using Completion = void (^)(NSArray<NSDictionary<NSString*, id>*>*,
+                              NSString*);
+
+  CommandHistoryTask(std::u16string query, Completion completion)
+      : query_(std::move(query)), completion_(completion) {}
+
+  bool RunOnDBThread(history::HistoryBackend* backend,
+                     history::HistoryDatabase* db) override {
+    if (!db) {
+      failed_ = true;
+      return true;
+    }
+    history::QueryOptions options;
+    options.max_count = 512;
+    options.matching_algorithm =
+        query_parser::MatchingAlgorithm::ALWAYS_PREFIX_SEARCH;
+    options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
+    auto matches = backend->QueryHistory(query_, options);
+    std::set<GURL> seen;
+    for (const auto& match : matches) {
+      if (query_.empty())
+        seen.insert(match.url());
+      rows_.push_back(match);
+    }
+    if (!query_.empty())
+      return true;
+
+    options.max_count = 1;
+    for (const auto& site : backend->QueryMostVisitedURLs(64)) {
+      if (!seen.insert(site.url).second)
+        continue;
+      history::URLRow row;
+      if (!db->GetRowForURL(site.url, &row) || row.hidden())
+        continue;
+      history::VisitVector visits;
+      db->GetVisibleVisitsForURL(row.id(), options, &visits);
+      if (visits.empty())
+        continue;
+      rows_.emplace_back(row);
+      rows_.back().set_visit_time(visits.front().visit_time);
+    }
+    return true;
+  }
+
+  void DoneRunOnMainThread() override {
+    if (failed_) {
+      completion_(nil, @"History is unavailable for this profile.");
+      return;
+    }
+    NSMutableArray* rows = [NSMutableArray array];
+    for (const auto& result : rows_) {
+      if ((!result.url().SchemeIsHTTPOrHTTPS() &&
+           !result.url().SchemeIsFile()) ||
+          result.url().spec().size() > 16384 || result.url().has_username() ||
+          result.url().has_password())
+        continue;
+      [rows addObject:@{
+        @"url" : base::SysUTF8ToNSString(result.url().spec()),
+        @"title" : base::SysUTF16ToNSString(result.title().substr(0, 2048)),
+        @"visits" : @(result.visit_count()),
+        @"visited" : @(result.visit_time().InSecondsFSinceUnixEpoch())
+      }];
+    }
+    completion_(rows, nil);
+  }
+
+ private:
+  std::u16string query_;
+  Completion completion_;
+  std::vector<history::URLResult> rows_;
+  bool failed_ = false;
+};
+
+}  // namespace
+
 - (void)historyForQuery:(NSString*)query
                 profile:(NSString*)identifier
              completion:(void (^)(NSArray<NSDictionary<NSString*, id>*>*,
@@ -3400,33 +3489,10 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
     completion(nil, @"History is unavailable for this profile.");
     return;
   }
-  history::QueryOptions options;
-  options.max_count = 20;
-  options.matching_algorithm =
-      query_parser::MatchingAlgorithm::ALWAYS_PREFIX_SEARCH;
-  options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
-  service->QueryHistory(
-      base::SysNSStringToUTF16(query), options,
-      base::BindOnce(
-          [](decltype(completion) completion, history::QueryResults results) {
-            NSMutableArray* rows = [NSMutableArray array];
-            for (const auto& result : results) {
-              if ((!result.url().SchemeIsHTTPOrHTTPS() &&
-                   !result.url().SchemeIsFile()) ||
-                  result.url().spec().size() > 16384 ||
-                  result.url().has_username() || result.url().has_password())
-                continue;
-              [rows addObject:@{
-                @"url" : base::SysUTF8ToNSString(result.url().spec()),
-                @"title" :
-                    base::SysUTF16ToNSString(result.title().substr(0, 2048)),
-                @"visited" : @(result.visit_time().InSecondsFSinceUnixEpoch())
-              }];
-            }
-            completion(rows, nil);
-          },
-          completion),
-      &_historyTasks);
+  service->ScheduleDBTask(FROM_HERE,
+                          std::make_unique<CommandHistoryTask>(
+                              base::SysNSStringToUTF16(query), completion),
+                          &_historyTasks);
 }
 namespace {
 
@@ -4361,7 +4427,8 @@ std::optional<MigrationCookie> ParseMigrationCookie(
                   foreground:(BOOL)foreground
                          URL:(const GURL&)url
                    modifiers:(NSUInteger)modifiers
-                 contextMenu:(BOOL)contextMenu {
+                 contextMenu:(BOOL)contextMenu
+                      source:(content::WebContents*)source {
   if (![self canLoadProfile:profileID])
     return nil;
   AVPageImpl* openerPage = _pages[opener];
@@ -4374,11 +4441,17 @@ std::optional<MigrationCookie> ParseMigrationCookie(
   page->_openingURL =
       url.is_valid() ? [NSURL URLWithString:base::SysUTF8ToNSString(url.spec())]
                      : nil;
-  page->_openingModifiers = modifiers;
-  AVPageImpl* source = _pages[opener];
-  if (source &&
-      base::TimeTicks::Now() - source->_lastClickTime < base::Seconds(1))
-    page->_openingScreenPoint = [NSValue valueWithPoint:source->_lastClick];
+  // The call owns the profile and route, but the floating document owns the
+  // click. Never reuse the meeting tab's last modifiers or anchor for it.
+  page->_openedFromPictureInPicture =
+      source && PictureInPictureWindowManager::IsChildWebContents(source);
+  if (!page->_openedFromPictureInPicture) {
+    page->_openingModifiers = modifiers;
+    if (openerPage &&
+        base::TimeTicks::Now() - openerPage->_lastClickTime < base::Seconds(1))
+      page->_openingScreenPoint =
+          [NSValue valueWithPoint:openerPage->_lastClick];
+  }
   page->_openedFromContextMenu = contextMenu;
   _pages[identifier] = page;
   [_eventSink didCreatePage:page

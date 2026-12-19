@@ -52,7 +52,8 @@ struct SidebarSpaces<Pane: View>: View {
             ZStack {
                 ForEach(panes) { space in
                     let selected = space.id == store.presentationWorkspace.selectedSpaceID
-                    let interactive = selected && slide == nil && swipeSession.swipe == nil
+                    let interactive =
+                        selected && store.librarySection == nil && slide == nil && swipeSession.swipe == nil
                     pane(space)
                         .frame(width: width, height: geometry.size.height)
                         .allowsHitTesting(interactive)
@@ -61,7 +62,7 @@ struct SidebarSpaces<Pane: View>: View {
                         .modifier(
                             SidebarSwipeOffset(
                                 progress: swipeSession.progress, swipe: swipeSession.swipe,
-                                layer: .space(space.id), width: width)
+                                space: space.id, width: width)
                         )
                         .offset(
                             x: reduceMotion
@@ -133,29 +134,53 @@ struct SidebarSpaces<Pane: View>: View {
     }
 }
 
-enum SidebarSwipeLayer {
-    case space(UUID), browser, drawer
-}
-
 struct SidebarSwipeOffset: ViewModifier {
     @ObservedObject var progress: SidebarSwipeProgress
     let swipe: SidebarSwipe?
-    let layer: SidebarSwipeLayer
+    let space: UUID
     let width: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var offset: CGFloat {
-        guard let swipe, !reduceMotion else { return 0 }
-        switch layer {
-        case .space(let id): return swipe.offset(for: id, width: width, amount: progress.amount)
-        case .browser: return swipe.panelOffset(drawer: false, width: width, amount: progress.amount)
-        case .drawer: return swipe.panelOffset(drawer: true, width: width, amount: progress.amount)
-        }
-    }
-
     func body(content: Content) -> some View {
+        let offset = reduceMotion ? 0 : swipe?.offset(for: space, width: width, amount: progress.amount) ?? 0
         content.offset(x: offset)
             .transaction { if let swipe, swipe.librarySection == nil { $0.disablesAnimations = true } }
+    }
+}
+
+/// Drive the same width and opacity properties during a swipe and a button transition.
+/// Keep sample observation below AvenView so a gesture does not rebuild the browser.
+struct DrawerTransition: ViewModifier {
+    enum Layer {
+        case panel, reservation, sidebar, drawer, page
+    }
+
+    @ObservedObject var progress: SidebarSwipeProgress
+    let swipe: SidebarSwipe?
+    let section: LibrarySection?
+    let layer: Layer
+    let sidebarWidth: CGFloat
+    let drawerWidth: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let fraction =
+            swipe?.drawerFraction(amount: progress.amount, reduceMotion: reduceMotion)
+            ?? (section == nil ? 0 : 1)
+        switch layer {
+        case .panel:
+            content.frame(width: sidebarWidth + (drawerWidth - sidebarWidth) * fraction)
+        case .reservation:
+            // A covered page keeps its browser viewport. Only Media shares
+            // the visible content area with the live page.
+            content.frame(width: section == .media ? drawerWidth * fraction : 0)
+        case .sidebar:
+            content.opacity(1 - fraction)
+        case .drawer:
+            content.opacity(fraction)
+        case .page:
+            content.opacity(section == .media ? 1 : 1 - fraction)
+        }
     }
 }
 

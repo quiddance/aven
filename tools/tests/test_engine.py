@@ -197,6 +197,18 @@ class UpdateVerificationTests(unittest.TestCase):
                 runpy.run_path(str(launcher), run_name="__main__")
             execute.assert_not_called()
 
+    def testDevelopmentLauncherRefusesUnrelatedFiles(self):
+        import runpy
+
+        launcher = Path(__file__).parents[1] / "run.py"
+        with (
+            patch.object(sys, "argv", [str(launcher), "/tmp/unrelated.txt"]),
+            patch("os.execv") as execute,
+            self.assertRaisesRegex(SystemExit, "application bundle"),
+        ):
+            runpy.run_path(str(launcher), run_name="__main__")
+        execute.assert_not_called()
+
     def testLocalWidevineMarkerCannotEnableDevelopmentLaunch(self):
         import runpy
 
@@ -206,12 +218,15 @@ class UpdateVerificationTests(unittest.TestCase):
                 self.subTest(enabled=enabled),
                 patch.object(sys, "argv", [str(launcher), "/tmp/Aven.app"]),
                 patch.dict(engine.os.environ),
-                patch.object(Path, "is_file", return_value=enabled),
+                patch.object(Path, "is_file", lambda path, enabled=enabled: path.name == "Aven" or enabled),
                 patch("os.execv") as execute,
             ):
                 runpy.run_path(str(launcher), run_name="__main__")
             executable, arguments = execute.call_args.args
-            self.assertEqual(executable, Path("/tmp/Aven.app").resolve() / "Contents/MacOS/Aven")
+            self.assertEqual(executable, "/usr/bin/open")
+            self.assertEqual(arguments[:4], [executable, "-n", str(Path("/tmp/Aven.app").resolve()), "--env"])
+            self.assertTrue(arguments[4].startswith("AVEN_WORKSPACE_PATH="))
+            self.assertEqual(arguments[5], "--args")
             self.assertNotIn("--aven-enable-widevine", arguments)
             self.assertIn("--disable-sync", arguments)
             self.assertIn("--disable-background-networking", arguments)
@@ -357,6 +372,17 @@ class UpdateVerificationTests(unittest.TestCase):
             icon = root / "assets/aven-icon/fold/ivory.icns"
             icon.parent.mkdir(parents=True)
             icon.write_bytes(b"Aven icon")
+            catalog = root / "Assets.car"
+            catalog.write_bytes(b"Aven AppIcon")
+            compiler = patch.object(engine, "compile_browser_icon_catalog", return_value=catalog)
+            compile_catalog = compiler.start()
+            self.addCleanup(compiler.stop)
+            dock = patch.object(engine, "stage_dock_tile", return_value=False)
+            self.addCleanup(dock.stop)
+            stage_dock = dock.start()
+            artwork = patch.object(engine, "stage_engine_artwork", return_value=False)
+            self.addCleanup(artwork.stop)
+            stage_artwork = artwork.start()
             for name in ("ivory", "cobalt", "midnight", "ember"):
                 (icon.parent / f"{name}.png").write_bytes(name.encode())
             app = root / "Aven.app"
@@ -371,6 +397,7 @@ class UpdateVerificationTests(unittest.TestCase):
                 contents = bundle / "Contents"
                 (contents / "Resources").mkdir(parents=True)
                 (contents / "Resources/app.icns").write_bytes(b"Chromium icon")
+                (contents / "Resources/Assets.car").write_bytes(b"Chromium AppIcon")
                 identifier = (
                     "dev.aven.browser" if bundle == app else "dev.aven.browser.framework.AlertNotificationService"
                 )
@@ -383,17 +410,28 @@ class UpdateVerificationTests(unittest.TestCase):
                 )
             originals = [(p / "Contents/Info.plist").read_bytes() for p in bundles]
             with patch.object(engine, "ROOT", root), patch.object(engine, "run") as sign:
-                self.assertTrue(engine.stage_browser_branding(app))
-                self.assertFalse(engine.stage_browser_branding(app))
+                self.assertTrue(engine.stage_browser_branding(app, self.lock))
+                self.assertEqual(compile_catalog.call_count, 1)
+                stage_dock.assert_called_once_with(app)
+                self.assertEqual(stage_artwork.call_args.args[:2], (app, self.lock))
+                self.assertEqual(compile_catalog.call_args.args[0], icon)
+                self.assertFalse(engine.stage_browser_branding(app, self.lock))
+                # An incremental update must repair a stale catalog even with the plist already branded.
+                (app / "Contents/Resources/Assets.car").write_bytes(b"Chromium AppIcon")
+                self.assertTrue(engine.stage_browser_branding(app, self.lock))
                 sign.assert_not_called()
             for name in ("ivory", "cobalt", "midnight", "ember"):
                 self.assertEqual((app / f"Contents/Resources/AvenIcons/{name}.png").read_bytes(), name.encode())
-            for bundle, original in zip(bundles[:3], originals):
+            for bundle, original in zip(bundles[:3], originals[:3], strict=True):
                 info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
-                self.assertNotIn("CFBundleIconName", info)
+                self.assertEqual(info.get("NSDockTilePlugIn"), engine.DOCK_PLUGIN if bundle == app else None)
+                self.assertEqual(info["CFBundleIconName"], "AppIcon")
                 self.assertEqual(info["CFBundleIconFile"], "Aven.icns")
                 self.assertEqual(info["CFBundleIdentifier"], plistlib.loads(original)["CFBundleIdentifier"])
                 self.assertEqual((bundle / "Contents/Resources/Aven.icns").read_bytes(), icon.read_bytes())
+                self.assertEqual((bundle / "Contents/Resources/app.icns").read_bytes(), icon.read_bytes())
+                self.assertEqual((bundle / "Contents/Resources/Assets.car").read_bytes(), catalog.read_bytes())
+            self.assertEqual((bundles[3] / "Contents/Resources/Assets.car").read_bytes(), b"Chromium AppIcon")
             self.assertEqual((bundles[3] / "Contents/Info.plist").read_bytes(), originals[3])
             self.assertEqual((bundles[3] / "Contents/Resources/app.icns").read_bytes(), b"Chromium icon")
             info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
@@ -402,15 +440,15 @@ class UpdateVerificationTests(unittest.TestCase):
             self.assertEqual(info["NSHumanReadableCopyright"], "Copyright © 2026 Quiddance, LLC. All rights reserved.")
             self.assertFalse(info["AvenDevelopmentBuild"])
             with patch.object(engine, "ROOT", root):
-                engine.stage_browser_branding(app, development=True)
+                engine.stage_browser_branding(app, self.lock, development=True)
                 self.assertTrue(plistlib.loads((app / "Contents/Info.plist").read_bytes())["AvenDevelopmentBuild"])
-                engine.stage_browser_branding(app)
+                engine.stage_browser_branding(app, self.lock)
                 self.assertFalse(plistlib.loads((app / "Contents/Info.plist").read_bytes())["AvenDevelopmentBuild"])
 
     def testMissingNotificationHelpersCannotSilentlySkipBranding(self):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaisesRegex(ValueError, "Notification helper bundles are missing"):
-                engine.stage_browser_branding(Path(temporary) / "Aven.app")
+                engine.stage_browser_branding(Path(temporary) / "Aven.app", self.lock)
 
     def testSigningIdentityMustBeConfiguredAndCannotFallBackToAdHoc(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(engine, "LOCAL", Path(temporary)):
@@ -423,6 +461,27 @@ class UpdateVerificationTests(unittest.TestCase):
                     engine.signing_identity()
             config.write_text(json.dumps({"identity": "a" * 40}))
             self.assertEqual(engine.signing_identity(), "A" * 40)
+
+    def testDockTilePackagingAndSigningOrder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary).resolve() / "Aven.app"
+            (app / "Contents/MacOS").mkdir(parents=True)
+            (app / "Contents/MacOS/Aven").write_bytes(b"app")
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "Aven"}))
+
+            def compile_plugin(*args):
+                self.assertIn("-bundle", args)
+                self.assertIn("-fobjc-arc", args)
+                args[-1].write_bytes(b"\xcf\xfa\xed\xfe" + b"fixture")
+
+            with patch.object(engine, "run", side_effect=compile_plugin):
+                self.assertTrue(engine.stage_dock_tile(app))
+                self.assertFalse(engine.stage_dock_tile(app))
+            plugin = app / "Contents/PlugIns" / engine.DOCK_PLUGIN
+            info = plistlib.loads((plugin / "Contents/Info.plist").read_bytes())
+            self.assertEqual(info["NSPrincipalClass"], "AvenDockTile")
+            self.assertEqual(info["CFBundleIdentifier"], "dev.aven.browser.docktile")
+            self.assertEqual(engine.signing_targets(app), [plugin, app])
 
     def testSigningCoversMachOLeavesBeforeBundlesAndRegeneratesRequirements(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -499,6 +558,7 @@ class UpdateVerificationTests(unittest.TestCase):
             for name in [
                 "Package.swift",
                 "tools/macos_application.swift",
+                "tools/macos_branding.swift",
                 "core/Sources/AvenCore/Workspace.swift",
                 "platforms/macos/Sources/AvenUI/AvenWindow.swift",
                 engine.SMART_PAGE,

@@ -41,6 +41,32 @@ python3 tools/engine.py run
 
 Acceptance requires the completed checks and matching inputs and artifacts. It updates `.local/accepted.json` and records the lock in `platforms/macos/chromium/lock.json`. The previous receipt stays in `.local/previous-accepted.json`. Launch validates the accepted artifacts and keeps development browser data under `.local/`.
 
+## macOS launch paths
+
+### Installed browser
+
+For everyday use open **Aven** from Applications or the Dock. The Terminal equivalent is `open /Applications/Aven.app` after verifying that the link points to the intended signed build. Launch the bundle through macOS so the browser owns the session. Running `Contents/MacOS/Aven` from a script can attribute camera and microphone use to the script host. The installed app needs no Python interpreter, log collector or debugging endpoint.
+
+For a managed local installation with a recorded profile or workspace override, use `make macos-run` in the checkout that owns the snapshot. It verifies the saved build and its Applications link, asks Launch Services to open `/Applications/Aven.app` and exits after checking the browser PID and activating it. If Aven is already open this only activates it. A change to launch attribution takes effect after a normal quit and fresh launch. Wait for the user's go-ahead before interrupting a call or private session.
+
+For managed updates, use `tools/macos_run.py`’s `relaunch` under the operation lock. The first runtime slot holds the installed browser. Keep both the Applications link and the resolved `Aven.app` directory stable because Dock pins can remember the resolved URL and file ID. Only a one-time transition from a legacy installation replaces the link. Build and test in a spare slot. After normal quit, the updater exchanges signed Contents and changed component libraries, keeping the prior version in the spare slot for rollback. Failed startup restores the old version at the installed path. Read the updated build and rollback paths from the receipts after success. Never rotate the link between test builds, edit Dock preferences or restart the Dock as part of an update.
+
+### Testing and debugging
+
+Keep the installed app running and untouched. Build a separate signed candidate on the host. Use its absolute path and matching Chromium version with the [isolated smoke runner](#run-smoke-tests-off-your-desktop). For example, with `CANDIDATE_APP` and `ENGINE_VERSION` set to the verified spare app and its version, run
+
+```sh
+python3 tools/smoke.py "$CANDIDATE_APP" "$ENGINE_VERSION" --history-only --headless
+```
+
+The runner supplies a temporary profile and workspace. Use the hidden macOS guest for interactive debugging, native dialogs or focus tests. Enable [remote debugging](#remote-debugging) only in that disposable session when needed. Close the owned test browser and discard its test data afterward. The accepted-engine and development commands use persistent checkout data by default and do not provide disposable test isolation.
+
+For timing diagnostics, pipe the owned test process's combined output to `python3 tools/macos_run.py --filter-timings` without saving raw logs. This command reads standard input to EOF and never launches or attaches to Aven. It appends only validated timing records, renderer-exit markers and reduced IPC rejection metadata to the private, 8 MiB capped `.local/macos-run/performance.jsonl`.
+
+### Browser identity checks
+
+The Mac packaging step builds the app and document icon catalog from Aven’s existing Fold artwork. Retain the matching engine checkout and its generated `gen/repack/*.pak` and `.pak.info` files for incremental staging. The [packaging check](../tools/macos_branding.py) resolves resource names against that build and verifies the staged pack contents before signing. When updating Chromium, review added or removed identity slots and changed dimensions. Do not reuse numeric resource IDs from an older engine. Run `python3 -m unittest tools.tests.test_macos_branding tools.tests.test_macos_run` for the isolated branding and launcher checks.
+
 ## Fast daily development
 
 Use the local Mac snapshot targets when working in the current qualified workspace:
@@ -52,9 +78,9 @@ make macos-run
 
 `macos-build` compiles the Custos and Swift products, stages an independent signed runtime, and asks the existing browser to quit normally only after compilation and signing succeed. It waits for native startup, publishes `.local/macos-arm64-build.json`, and keeps the preceding runtime in `.local/macos-build-rollback.json`. The existing quit/unsaved-page dialogs are respected; a cancelled or unfinished quit does not replace the current runtime. Changed or unrecognized rollback contents are preserved for review. Profiles and workspaces are never copied into runtime slots, reset or restored from a binary rollback.
 
-`macos-run` reads the latest local snapshot receipt and starts or activates that exact build with its saved profile/workspace and the native no-startup-window flags. It does not invoke the browser build. The first invocation compiles a small cached AppKit control utility for scoped activation/normal quit. Both targets use Python 3.11+, selecting an installed Homebrew interpreter if needed. Without a local snapshot receipt, they use the accepted engine and the existing development-data defaults.
+`macos-run` reads the latest local snapshot receipt and starts or activates that exact build with its saved profile/workspace and the native no-startup-window flags. It does not invoke the browser build. The first invocation compiles a small cached AppKit control utility for bundle launch, scoped activation and normal quit. Both targets use Python 3.11+, selecting an installed Homebrew interpreter if needed. Without a local snapshot receipt, they use the accepted engine and the existing development-data defaults.
 
-`make macos-build` now compiles the Swift UI and guardian with the release configuration, while retaining development branding and normal runtime guards. The launcher still attaches its bounded timing-output collector; a standard optimized UI does not contain the earlier injected lock/unlock spans. The collector also retains validated instantaneous renderer-exit markers and numeric/interface metadata for Chromium IPC rejection lines. The recorded `swift_configuration` must also be `release` before a source-matching diagnostic UI may be reused; a previous debug or unlabelled UI is rebuilt. `make macos-run` still opens the exact recorded build without compiling. This does not bypass native/SDK qualification or change the running app automatically.
+`make macos-build` now compiles the Swift UI and guardian with the release configuration, while retaining development branding and normal runtime guards. Normal launches have no background collector. The optimized UI omits the earlier injected lock/unlock spans. The recorded `swift_configuration` must also be `release` before a source-matching diagnostic UI may be reused; a previous debug or unlabelled UI is rebuilt. `make macos-run` still opens the exact recorded build without compiling. This does not bypass native/SDK qualification or change the running app automatically.
 
 The targets share the engine-operation lock, reuse the bounded local runtime slots and reject changed Chromium/toolchain or SDK cohorts before replacing a browser. Full native/SDK qualification and release acceptance remain separate. Full verification receipts now include SDK source hashes for incremental admission. Existing diagnostic binaries can be retained after a no-product-source-change rebuild; changed product sources use freshly compiled outputs. Available duration records are filtered to numeric `AVEN_PERF` events in `.local/macos-run/performance.jsonl`, mode 0600 and capped at 8 MiB; unrelated browser output is discarded. Existing diagnostic logs are retained.
 

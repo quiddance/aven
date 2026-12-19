@@ -90,7 +90,10 @@ async function openMeetingPip(details) {
         grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
       #grid div { min-height:120px; background:#30556d; color:white; padding:12px }
     </style><button id="mute">Microphone</button><button id="hangup">Hang up</button>
-    <p>Aven compact meeting fixture</p><input id="chat" aria-label="Meeting chat" placeholder="Chat">
+    <p style="margin:0;line-height:40px">
+      <a style="display:inline-block;width:130px" target="_blank" href="/tab-opener-child">Chat link</a>
+      <a style="display:inline-block;width:130px" href="/tab-opener-next">Plain link</a>
+    </p><input id="chat" aria-label="Meeting chat" placeholder="Chat">
     <button id="report">Report size</button><button id="back">Return to meeting</button>
     <button id="previous" aria-label="Previous participants">Previous</button>
     <button id="next" aria-label="Next participants">Next</button>

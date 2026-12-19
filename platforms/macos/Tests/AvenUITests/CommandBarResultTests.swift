@@ -5,6 +5,26 @@ import AvenKit
 @testable import AvenUI
 
 final class CommandBarResultTests: XCTestCase {
+    func testHoverChangesReturnTargetWithoutRequestingScroll() {
+        var session = CommandBarSession()
+        var selection = CommandBarSelection(pointerAtSelection: .zero)
+        let edge = CGPoint(x: 30, y: 200)
+        selection.hover(&session, index: 8, pointer: edge)
+        XCTAssertEqual(session.selectedIndex, 8)
+        XCTAssertNil(selection.keyboardTarget)
+
+        selection.move(&session, by: 1, rowCount: 20, pointer: edge)
+        XCTAssertEqual(selection.keyboardTarget, 9)
+        selection.hover(&session, index: 10, pointer: edge)
+        XCTAssertEqual(session.selectedIndex, 9)
+
+        selection.hover(&session, index: 10, pointer: CGPoint(x: 30, y: 201))
+        XCTAssertEqual(session.selectedIndex, 10)
+        XCTAssertNil(selection.keyboardTarget)
+        selection.move(&session, by: -1, rowCount: 20, pointer: edge)
+        XCTAssertEqual(selection.keyboardTarget, 9)
+    }
+
     @MainActor
     func testCommandBarWidthAdaptsAndKeepsWindowGutters() {
         XCTAssertEqual(CommandBar.width(for: 560), 528)

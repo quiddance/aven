@@ -214,6 +214,8 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var mainWindowObservation: AnyCancellable?
     private weak var lastBrowsingWindow: NSWindow?
     private(set) var glances: GlanceCoordinator!
+    weak var commandInput: CommandBarInput.Coordinator?
+    private var paletteMenuItems = [NSMenuItem]()
     private var shortcutItems = [BrowserCommand: NSMenuItem]()
     private var shortcutAliases = [NSMenuItem]()
     private var shortcutController = ShortcutController(platform: .macOS, available: \.isAvailableOnMac)
@@ -448,6 +450,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                     self?.lastBrowsingWindow = window
                 }
         }
+        if store.isPrivate { store.tabSwitcherOwner = owner?.store }
         let hoverPreview = LinkHoverPreview(
             store: store, preferences: store.isPrivate ? { [weak owner] in
                 owner?.store.preferences ?? BrowserPreferences()
@@ -493,14 +496,18 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             guard let self else { return ([], nil, false) }
             return (self.regularChildren.compactMap(\.savedWindow), self.window?.frame, self.primaryHidden)
         }
-        if let image = avenIcon(store.preferences.icon) { NSApp.applicationIconImage = image }
+        if let image = avenIcon(store.preferences.icon) {
+            DockIconChoice.apply(store.preferences.icon, image: image)
+        }
         settingsObservation = store.$settingsPresented.removeDuplicates().sink { [weak self] presented in
             guard presented else { return }; DispatchQueue.main.async { self?.showSettings() }
         }
         installMenu()
-        shortcutObservation = store.$workspace.map { $0.shortcutOverrides(for: .macOS) }.removeDuplicates().sink {
-            [weak self] overrides in self?.applyShortcuts(overrides)
-        }
+        shortcutObservation = store.$workspace.map { $0.shortcutOverrides(for: .macOS) }.removeDuplicates()
+            .combineLatest(ShortcutKeyboard.shared.$layout)
+            .map { saved, layout in layout.overrides(saved) }
+            .removeDuplicates()
+            .sink { [weak self] overrides in self?.applyShortcuts(overrides) }
         keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             let forward = MainActor.assumeIsolated {
                 guard let self else { return true }
@@ -899,6 +906,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         func native(_ title: String, _ action: Selector, in submenu: NSMenu, target: AnyObject? = nil, object: Any? = nil) {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = target; item.representedObject = object; submenu.addItem(item)
+            paletteMenuItems.append(item)
         }
         func nested(_ title: String, in parent: NSMenu) -> NSMenu {
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -906,7 +914,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         let app = section("Aven")
         let aboutItem = NSMenuItem(title: "About Aven", action: #selector(about), keyEquivalent: "")
-        aboutItem.target = self; app.addItem(aboutItem)
+        aboutItem.target = self; app.addItem(aboutItem); paletteMenuItems.append(aboutItem)
         command(.settings, in: app)
         if store.engine == nil {
             native("Preview App Update", #selector(previewAppUpdate), in: app, target: self)
@@ -959,7 +967,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         command(.reader, in: view)
         command(.developerMode, in: view)
         let move = NSMenuItem(title: "Move Sidebar to Right", action: #selector(moveSidebar), keyEquivalent: "")
-        move.target = self; view.addItem(move)
+        move.target = self; view.addItem(move); paletteMenuItems.append(move)
         for action in [BrowserCommand.stop, .reload, .forceReload] { command(action, in: view) }
         let split = nested("Split View", in: view)
         for action in [.addSplit] + BrowserCommand.splitPaneCommands { command(action, in: split) }
@@ -1059,8 +1067,9 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             }
             return event
         }
-        let key = event.charactersIgnoringModifiers ?? ""
-        let binding = ShortcutBinding(key, event.modifierFlags)
+        let binding = ShortcutKeyboard.shared.layout.binding(for: event)
+        let translated = binding != ShortcutBinding(event.charactersIgnoringModifiers ?? "", event.modifierFlags)
+        if translated, (keyWindow.firstResponder as? NSTextView)?.hasMarkedText() == true { return event }
         if let dismiss = (keyWindow as? AvenPopoverWindow)?.popoverRegion?.dismiss {
             if effectiveShortcuts[.dismissFeature]?.contains(binding) == true,
                 (keyWindow.firstResponder as? NSTextView)?.hasMarkedText() != true
@@ -1069,6 +1078,13 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 return nil
             }
             return event
+        }
+        if keyWindow === browser.window, store.commandBarPresented, !store.isPrivate,
+            let input = browser.commandInput, let editor = input.field?.currentEditor() as? NSTextView,
+            keyWindow.firstResponder === editor, !editor.hasMarkedText(), editor.string.isEmpty,
+            let index = CommandBar.historyIndex(binding), input.parent.selectHistory?(index) == true
+        {
+            return nil
         }
         let command =
             (store.recentTabIDs.isEmpty
@@ -1085,6 +1101,16 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let item = shortcutItems[command], validateMenuItem(item)
         {
             if !event.isARepeat || (command != .developerTools && command != .developerMode) { runCommand(item) }
+            return nil
+        }
+        // AppKit menu equivalents can miss a chord when the active input source
+        // produces a different character. Keep editing actions on the responder chain.
+        if translated, store.recentTabIDs.isEmpty, let command,
+            command != .recentTab, command != .previousRecentTab,
+            let item = shortcutItems[BrowserCommand.legacySpaceEditorCommands.contains(command) ? .editSpace : command],
+            let selector = item.action, validateMenuItem(item),
+            NSApp.sendAction(selector, to: item.target, from: item)
+        {
             return nil
         }
         guard keyWindow === browser.window else { return event }
@@ -1338,6 +1364,23 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         guard let command else { return true }
         if !store.hasSpaceSidebar && [.newSpace, .newFolder, .pinTab, .nextSpace, .previousSpace].contains(command) { return false }
+        if let session = activeGlances.activeSession {
+            if !session.quickView, command == .copyURL || command == .copyMarkdown {
+                return session.copyableURL(in: activeGlances.store) != nil
+                    && (key?.firstResponder as? NSTextView)?.hasMarkedText() != true
+            }
+        }
+        let state = menuState(for: command)
+        let status = state.status(for: command)
+        if let title = status.title { menuItem.title = title }
+        if let checked = status.checked { menuItem.state = checked ? .on : .off }
+        return status.enabled
+    }
+
+    private func menuState(for command: BrowserCommand? = nil) -> BrowserMenuState {
+        let browser = activeBrowser
+        let store = browser.store
+        let key = NSApp.keyWindow
         var state = BrowserMenuState()
         state.isPrivate = store.isPrivate
         state.hasKeyWindow = key != nil
@@ -1347,17 +1390,15 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         state.checkingQuit = checkingQuit
         state.openingPrivateWindow = openingPrivateWindow
         state.hasEngine = self.store.engine != nil
-        if command == .privateWindow, privateWindow == nil, store.privateWindowProfile == nil { state.hasEngine = false }
+        if command == nil || command == .privateWindow, privateWindow == nil, store.privateWindowProfile == nil {
+            state.hasEngine = false
+        }
         state.regularWindowCount = regularChildren.count
         state.page = MenuPageState(page: store.selectedPage)
         state.page.canGoBack = store.canGoBack
         if let session = activeGlances.activeSession {
-            if !session.quickView, command == .copyURL || command == .copyMarkdown {
-                return session.copyableURL(in: activeGlances.store) != nil
-                    && (key?.firstResponder as? NSTextView)?.hasMarkedText() != true
-            }
             state.auxiliary = MenuPageState(page: session.page)
-            state.auxiliaryHandlesCommand = activeGlances.handles(command)
+            state.auxiliaryHandlesCommand = command.map { activeGlances.handles($0) } ?? false
         }
         state.spaceCount = store.presentationWorkspace.spaces.count
         state.selectedTab = store.selectedTab
@@ -1365,16 +1406,171 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         state.developerMode = store.developerMode
         state.findHasQuery = !store.findQuery.isEmpty
         state.canClear =
-            command == .clearTabs && store.canClearTabs(inSpace: store.space.id)
-        state.readerAvailable = command == .reader && store.canToggleReader
+            (command == nil || command == .clearTabs) && store.canClearTabs(inSpace: store.space.id)
+        state.readerAvailable = (command == nil || command == .reader) && store.canToggleReader
         state.hasArchive = store.presentationWorkspace.archivedTabs?.isEmpty == false
-        state.hasPins = command == .resetSpacePins && store.space.tabs.contains(where: \.pinned)
+        state.hasPins = (command == nil || command == .resetSpacePins) && store.space.tabs.contains(where: \.pinned)
         state.canControlSplit = activeGlances.quickView == nil && store.canControlSplit
         state.canAddSplit = store.canAddSplit
-        let status = state.status(for: command)
-        if let title = status.title { menuItem.title = title }
-        if let checked = status.checked { menuItem.state = checked ? .on : .off }
-        return status.enabled
+        return state
+    }
+
+    func commandActions() -> [CommandAction] {
+        let root = regularOwner ?? self
+        let state = root.menuState()
+        let workspace = store.presentationWorkspace
+        let bindings = root.effectiveShortcuts
+        let space = store.space
+        let tabs = space.sidebarTabIDs(openTabIDs: store.openSidebarTabIDs(in: space))
+        var actions = BrowserCommand.allCases.compactMap { command -> CommandAction? in
+            var title: String?
+            var restriction: String?
+            if command.requiresRegularWorkspace && !store.hasSpaceSidebar {
+                restriction = "Regular Spaces only"
+            } else if let index = BrowserCommand.numberedSpaces.firstIndex(of: command) {
+                if workspace.spaces.indices.contains(index) {
+                    title = workspace.shortcutTitle(command)
+                } else {
+                    restriction = "No Space at this position"
+                }
+            } else if let index = BrowserCommand.numberedTabs.firstIndex(of: command) {
+                if tabs.indices.contains(index), let tab = store.tab(tabs[index]) {
+                    title = "Go to Tab \(index + 1) · \(tab.displayTitle)"
+                } else {
+                    restriction = "No tab at this position"
+                }
+            } else if command == .lastTab && tabs.isEmpty {
+                restriction = "Open a tab first"
+            }
+            var shortcuts = bindings[command] ?? []
+            if command == .editSpace {
+                shortcuts += BrowserCommand.legacySpaceEditorCommands.flatMap { bindings[$0] ?? [] }
+            }
+            return CommandAction.browser(
+                command, state: state, bindings: shortcuts, title: title, restriction: restriction)
+        }
+        for item in root.paletteMenuItems {
+            let enabled = item.target !== root || root.validateMenuItem(item)
+            actions.append(
+                CommandAction(
+                    .menu(item.title), item.title,
+                    category: item.menu?.title ?? "Menu", unavailable: enabled ? nil : "Unavailable here"))
+        }
+        actions += CommandAction.settings
+        let tab = store.selectedTab
+        if !store.isPrivate {
+            actions += CommandAction.chromium
+            let hasSite = tab.flatMap { PageActionPresentation.siteSettingsURL(for: $0.url) } != nil
+            actions.append(
+                CommandAction(
+                    .siteSettings, "Settings for This Site", category: "Site",
+                    symbol: "gearshape", keywords: "permissions", unavailable: hasSite ? nil : "Open a website first"))
+        }
+        guard store.hasSpaceSidebar else { return actions }
+        let reason = tab == nil ? "Select a tab first" : tab?.liveItem != nil ? "Keep as a regular pin first" : nil
+        for target in workspace.spaces where target.id != space.id {
+            if !store.isSpaceLocked(target.id) {
+                actions.append(
+                    CommandAction(
+                        .move(target.id), "Move Tab to \(target.name)", category: "Space",
+                        symbol: "arrow.right", keywords: "move to space", unavailable: reason))
+            }
+        }
+        if tab?.liveItem != nil {
+            actions.append(CommandAction(.keepPin, "Keep as Regular Pin"))
+        }
+        for folder in space.folders where folder.live == nil && folder.id != tab?.folderID {
+            actions.append(
+                CommandAction(
+                    .folder(folder.id), "Move Tab to \(folder.name)", category: "Folder",
+                    symbol: "folder", keywords: "move to folder pin", unavailable: reason))
+        }
+        if tab?.folderID != nil {
+            actions.append(CommandAction(.folder(nil), "Move Out of Folder", unavailable: reason))
+        }
+        actions.append(CommandAction(.moveNew, "Move Tab to New Space…", symbol: "arrow.right", unavailable: reason))
+        for target in workspace.spaceMenuRows.dropFirst(BrowserCommand.numberedSpaces.count) {
+            actions.append(CommandAction(.focusSpace(target.id), "Go to “\(target.title)”", category: "Space"))
+        }
+        for profile in workspace.profileMenuRows(inSpace: space.id) {
+            actions.append(CommandAction(.profile(profile.id), "Set Profile to \(profile.title)", category: "Space"))
+        }
+        actions.append(
+            CommandAction(.changeIcon, "Change Tab Icon…", unavailable: tab == nil ? "Select a tab first" : nil))
+        actions.append(
+            CommandAction(
+                .editPin, "Edit Pinned URL…", unavailable: tab?.pinned == true ? reason : "Select a pin first"))
+        actions.append(
+            CommandAction(
+                .toggleEssential, tab?.isEssential == true ? "Remove from Essentials" : "Add to Essentials",
+                unavailable: reason))
+        actions.append(
+            CommandAction(
+                .originalURL, "Reset to Original URL",
+                unavailable: tab?.isAwayFromPinnedURL == true ? nil : "No changed URL"))
+        if store.showTabInNewWindow != nil {
+            actions.append(
+                CommandAction(
+                    .newWindowForTab, "Show Tab in New Window",
+                    unavailable: tab == nil ? "Select a tab first" : nil))
+        }
+        return actions
+    }
+
+    func performAction(_ action: CommandAction, profile: UUID, edit: (TabEdit) -> Void) {
+        let root = regularOwner ?? self
+        guard root.activeBrowser === self, window?.isKeyWindow == true, window?.attachedSheet == nil,
+            !store.isSpaceLocked(store.space.id), action.unavailable == nil
+        else { return }
+        let id = store.selectedTab?.id
+        switch action.target {
+        case .command(.dismissFeature):
+            store.selectedPage?.focus()
+        case .command(let command):
+            guard let item = root.shortcutItems[command], root.validateMenuItem(item) else { return }
+            root.invokeMenuAction(item)
+        case .menu(let name):
+            guard let item = root.paletteMenuItems.first(where: { $0.title == name }),
+                item.target !== root || root.validateMenuItem(item)
+            else { return }
+            root.invokeMenuAction(item)
+        case .settings(let section):
+            root.showSettings()
+            root.settingsWindow?.select(section)
+        case .chromium(let address):
+            guard !store.isPrivate, store.isProfileAccessible(profile) else { return }
+            store.openCommandSettings(address, profile: profile)
+        case .siteSettings:
+            if let id, !store.isPrivate { store.openSiteSettings(forTab: id) }
+        case .keepPin:
+            if let id { store.keepLiveItemAsPin(id) }
+        case .folder(let folder):
+            if let id { store.moveTab(id, toFolder: folder) }
+        case .move(let target):
+            if let id { store.moveTab(id, toSpace: target) }
+        case .focusSpace(let target):
+            store.selectSpace(target)
+        case .profile(let profile):
+            store.assignProfile(profile, toSpace: store.space.id)
+        case .moveNew: if let id { edit(.newSpace(id)) }
+        case .changeIcon: if let id { edit(.icon(id)) }
+        case .editPin: if let id { edit(.address(id)) }
+        case .originalURL: if let id { store.returnToPinnedURL(id) }
+        case .toggleEssential:
+            if let id { store.placeTab(id, in: store.selectedTab?.isEssential == true ? .tabs : .essentials) }
+        case .newWindowForTab: if let id { store.showTabInNewWindow?(id) }
+        }
+    }
+
+    private func invokeMenuAction(_ item: NSMenuItem) {
+        guard let selector = item.action else { return }
+        if item.target == nil
+            || item.action == #selector(runCommand(_:))
+                && item.representedObject as? String == BrowserCommand.pasteMatchingStyle.rawValue
+        {
+            activeBrowser.store.selectedPage?.focus()
+        }
+        if !NSApp.sendAction(selector, to: item.target, from: item) { NSSound.beep() }
     }
 
     @objc private func about() {

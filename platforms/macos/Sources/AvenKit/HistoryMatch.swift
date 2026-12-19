@@ -24,6 +24,6 @@ extension AvenStore {
         if let failure {
             throw NSError(domain: "AvenHistory", code: 1, userInfo: [NSLocalizedDescriptionKey: failure])
         }
-        return (rows ?? []).compactMap(HistoryMatch.init(snapshot:))
+        return HistoryMatch.ranked((rows ?? []).compactMap(HistoryMatch.init(snapshot:)))
     }
 }

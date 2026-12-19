@@ -9,6 +9,13 @@ import QuartzCore
 public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     @Published public var workspace: Workspace {
         didSet {
+            // Workspace visit dates are shared by windows. Keep this window's
+            // actual departure for Ctrl-Tab, even across a Space change.
+            if let previous = oldValue.spaces.first(where: { $0.id == oldValue.selectedSpaceID })?.selectedTabID,
+                previous != workspace.spaces.first(where: { $0.id == workspace.selectedSpaceID })?.selectedTabID
+            {
+                previousTabID = previous
+            }
             if !publishingWorkspace, var owned = windowTabIDs {
                 let previous = Set(oldValue.spaces.flatMap { $0.tabs.map(\.id) })
                 owned.append(contentsOf: workspace.spaces.flatMap { $0.tabs.map(\.id) }.filter { !previous.contains($0) })
@@ -117,6 +124,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     private var readerDetection: ReaderRequest<ObjectIdentifier>?
     @Published public var findQuery = "" { didSet { if findPresented { findInPage() } } }
     @Published public var requestedEditor: BrowserCommand?
+    private var previousTabID: UUID?
+    package weak var tabSwitcherOwner: AvenStore?
+    public var tabSwitcherPreferences: TabSwitcherPreferences {
+        (tabSwitcherOwner ?? self).preferences.tabSwitcher
+    }
     @Published public private(set) var recentTabIDs = [UUID]()
     @Published public private(set) var recentTabIndex = 0
     @Published public var librarySection: LibrarySection? {
@@ -431,7 +443,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
 
     public func shortcutController(scope: ShortcutScope = .regular) -> ShortcutController {
         ShortcutController(
-            platform: .macOS, scope: scope, overrides: workspace.shortcutOverrides(for: .macOS),
+            platform: .macOS, scope: scope,
+            overrides: ShortcutKeyboard.shared.layout.overrides(workspace.shortcutOverrides(for: .macOS)),
             available: \.isAvailableOnMac)
     }
 
@@ -447,7 +460,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         guard command.isAvailableOnMac else { throw ShortcutError.invalidBinding }
         var overrides = workspace.shortcutOverrides(for: .macOS) ?? [:]
         overrides[command.rawValue] = ShortcutOverride(binding: binding)
-        try ShortcutController.validate(overrides, platform: .macOS, changing: command, available: \.isAvailableOnMac)
+        try ShortcutController.validate(
+            ShortcutKeyboard.shared.layout.overrides(overrides), platform: .macOS,
+            changing: command, available: \.isAvailableOnMac)
         workspace.setShortcutOverrides(overrides, for: .macOS)
         persist()
     }
@@ -455,7 +470,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     public func resetShortcut(_ command: BrowserCommand) throws {
         var overrides = workspace.shortcutOverrides(for: .macOS) ?? [:]
         overrides.removeValue(forKey: command.rawValue)
-        try ShortcutController.validate(overrides, platform: .macOS, changing: command, available: \.isAvailableOnMac)
+        try ShortcutController.validate(
+            ShortcutKeyboard.shared.layout.overrides(overrides), platform: .macOS,
+            changing: command, available: \.isAvailableOnMac)
         workspace.setShortcutOverrides(overrides, for: .macOS)
         persist()
     }
@@ -488,12 +505,33 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         set { recentTabIDs = newValue.ids; recentTabIndex = newValue.index }
     }
 
+    private var switcherWorkspace: Workspace {
+        var visible = presentationWorkspace
+        if tabSwitcherPreferences.scope == .currentSpace {
+            let current = visible.selectedSpaceID
+            visible.spaces.removeAll { $0.id != current }
+        }
+        return visible
+    }
+
     public func cycleRecentTabs(backward: Bool = false) {
-        recentTabs.advance(in: presentationWorkspace, selected: selectedTab?.id, backward: backward)
+        let visible = switcherWorkspace
+        var snapshot = recentTabs
+        if snapshot.ids.isEmpty {
+            let selected = selectedTab?.id
+            snapshot = RecentTabs.switcher(
+                in: visible, selected: selected, previous: previousTabID, preferences: tabSwitcherPreferences,
+                openTabIDs: Set(visible.spaces.flatMap { openSidebarTabIDs(in: $0) }))
+            if backward || selected != nil { snapshot.step(backward: backward) }
+        } else {
+            snapshot.discardMissing(in: visible)
+            snapshot.step(backward: backward)
+        }
+        recentTabs = snapshot
     }
 
     public func finishRecentTabs(commit: Bool = true, selecting selected: UUID? = nil) {
-        let id = commit ? recentTabs.choice(selected, in: presentationWorkspace) : nil
+        let id = commit ? recentTabs.choice(selected, in: switcherWorkspace) : nil
         recentTabs = RecentTabs(ids: [], index: 0)
         if let id, tab(id) != nil { selectFromShortcut(id) }
     }
@@ -1558,11 +1596,14 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         if shared == nil, let owner = regularWindows?.eventStore(for: openerIdentifier), owner !== self {
             owner.didCreatePage(page, profile: profileID, opener: openerIdentifier, foreground: foreground); return
         }
-        if auxiliaryPageCreated?(page, profileID, openerIdentifier) == true { return }
+        // Only a tab-backed meeting can supply the Space for a standalone child.
+        let openerID = UUID(uuidString: openerIdentifier)
+        let fromPiP = page.openedFromPictureInPicture == true && openerID.flatMap { tab($0) } != nil
+        if !fromPiP, auxiliaryPageCreated?(page, profileID, openerIdentifier) == true { return }
         guard let id = UUID(uuidString: page.identifier) else { engine?.closePage(page.identifier); return }
         let adoption = applyWorkspace {
             $0.adoptRendererTab(
-                id, opener: UUID(uuidString: openerIdentifier), profile: UUID(uuidString: profileID),
+                id, opener: openerID, profile: profile,
                 url: page.url, title: page.title)
         }
         switch adoption {
@@ -1571,11 +1612,15 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         case .rejected:
             engine?.closePage(page.identifier)
         case .adopted(let spaceID):
-            if let opener = UUID(uuidString: openerIdentifier) {
+            if let opener = openerID {
                 session.recordOpener(forTab: id, opener: opener, in: sessionWindowID)
             }
             engineOwner.pages[id] = page
-            if foreground {
+            if fromPiP {
+                // Select directly across Spaces. Showing the call first would exit automatic PiP.
+                librarySection = nil
+                pageRequestedActivation(page.identifier)
+            } else if foreground {
                 selectSpace(spaceID)
                 selectTab(id)
             } else {

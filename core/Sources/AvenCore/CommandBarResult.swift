@@ -67,6 +67,9 @@ public enum CommandBarResult: Equatable {
             return query.isEmpty || $0.element.displayTitle.localizedCaseInsensitiveContains(query)
                 || $0.element.title.localizedCaseInsensitiveContains(query)
                 || $0.element.url.absoluteString.localizedCaseInsensitiveContains(query)
+                || ($0.element.pinned
+                    && ($0.element.pinnedTitle?.localizedCaseInsensitiveContains(query) == true
+                        || $0.element.pinnedURL?.absoluteString.localizedCaseInsensitiveContains(query) == true))
         }.sorted {
             let first = $0.element.lastVisitedAt ?? .distantPast
             let second = $1.element.lastVisitedAt ?? .distantPast

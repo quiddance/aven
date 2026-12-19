@@ -10,6 +10,7 @@ struct SidebarSwipe: Equatable {
     let next: UUID?
     var amount: CGFloat = 0
     var finished = false
+    var previewingDownloads = false
     var committedSpace: UUID?
 
     init?(selection: UUID, spaces: [UUID], librarySection: LibrarySection? = nil) {
@@ -20,7 +21,9 @@ struct SidebarSwipe: Equatable {
         next = librarySection == nil && index + 1 < spaces.count ? spaces[index + 1] : nil
     }
 
-    var panes: [UUID] { librarySection == nil ? [previous, source, next].compactMap { $0 } : [source] }
+    var panes: [UUID] {
+        librarySection == nil && !previewingDownloads ? [previous, source, next].compactMap { $0 } : [source]
+    }
     var includesDrawer: Bool { librarySection != nil || previous == nil }
     var opensDrawer: Bool { librarySection == nil && previous == nil && amount >= 0.5 }
     var closesDrawer: Bool { librarySection != nil && amount <= -0.5 }
@@ -41,10 +44,10 @@ struct SidebarSwipe: Equatable {
         return (movement + (space == previous ? -1 : space == next ? 1 : 0)) * width
     }
 
-    func panelOffset(drawer: Bool, width: CGFloat, amount: CGFloat) -> CGFloat {
-        if librarySection != nil { return 0 }
-        guard previous == nil else { return 0 }
-        return (max(0, amount) - (drawer ? 1 : 0)) * width
+    func drawerFraction(amount: CGFloat, reduceMotion: Bool) -> CGFloat {
+        let initial: CGFloat = librarySection == nil ? 0 : 1
+        guard includesDrawer, !reduceMotion else { return initial }
+        return min(1, max(0, initial + amount))
     }
 }
 
@@ -58,13 +61,18 @@ final class SidebarSwipeSession: ObservableObject {
     @Published private(set) var swipe: SidebarSwipe?
     let progress = SidebarSwipeProgress()
     var selectionAnimating = false
+    private var cancelledBySystem = false
 
-    func begin(selection: UUID, spaces: [UUID], librarySection: LibrarySection? = nil) -> SidebarSwipe? {
+    func begin(
+        selection: UUID, spaces: [UUID], librarySection: LibrarySection? = nil, towardDownloads: Bool = false
+    ) -> SidebarSwipe? {
         guard !selectionAnimating, swipe == nil,
-            let swipe = SidebarSwipe(selection: selection, spaces: spaces, librarySection: librarySection)
+            var swipe = SidebarSwipe(selection: selection, spaces: spaces, librarySection: librarySection)
         else {
             return nil
         }
+        swipe.previewingDownloads = towardDownloads && swipe.librarySection == nil && swipe.previous == nil
+        cancelledBySystem = false
         progress.amount = 0
         self.swipe = swipe
         return swipe
@@ -84,20 +92,40 @@ final class SidebarSwipeSession: ObservableObject {
         }
         swipe.amount = min(1, max(-1, amount))
         swipe.finished = finished
-        if swipe.librarySection != nil,
-            (phase == .ended && swipe.amount < 0)
-                || (finished && phase != .cancelled && swipe.closesDrawer)
-        {
-            // Retire the paging transaction before using the drawer's normal Back transition.
-            cancel()
-            LibraryView.dismiss(store, reduceMotion: reduceMotion)
+        if phase.contains(.cancelled) { cancelledBySystem = true }
+        let accepted = phase.contains(.ended)
+        let opening =
+            swipe.librarySection == nil && swipe.previous == nil
+            && (accepted ? swipe.amount > 0 : finished && swipe.opensDrawer)
+        let closing =
+            swipe.librarySection != nil
+            && (accepted ? swipe.amount < 0 : finished && swipe.closesDrawer)
+        if !cancelledBySystem, swipe.committedSpace == nil, opening || closing {
+            // Hand the current width and crossfade to the button transition on finger lift.
+            if opening {
+                LibraryView.openDownloads(store, reduceMotion: reduceMotion, swipe: self)
+            } else {
+                LibraryView.dismiss(store, reduceMotion: reduceMotion, swipe: self)
+            }
             return true
         }
-        // Only the lightweight offset modifiers observe the continuous samples.
+        if finished && (swipe.librarySection != nil || cancelledBySystem) {
+            cancel()
+            return true
+        }
+        // Only mount the destination on the active side. Rebuild once if a
+        // reversal crosses the origin, never for samples within the same side.
+        if swipe.librarySection == nil, swipe.previous == nil, swipe.amount != 0,
+            swipe.previewingDownloads != (swipe.amount > 0), !finished, swipe.committedSpace == nil
+        {
+            swipe.previewingDownloads = swipe.amount > 0
+            self.swipe = swipe
+        }
+        // Only the lightweight layout modifiers observe the continuous samples.
         progress.amount = swipe.amount
         // AppKit accepts the gesture before it finishes animating the sidebar.
         let acceptedSpace =
-            phase == .ended && swipe.committedSpace == nil && swipe.librarySection == nil
+            accepted && !cancelledBySystem && swipe.committedSpace == nil && swipe.librarySection == nil
             ? (swipe.amount < 0 ? swipe.next : swipe.amount > 0 ? swipe.previous : nil) : nil
         if let acceptedSpace { swipe.committedSpace = acceptedSpace }
         if finished || acceptedSpace != nil {
@@ -107,12 +135,8 @@ final class SidebarSwipeSession: ObservableObject {
                 self.swipe = swipe
                 if let acceptedSpace {
                     store.selectSpace(acceptedSpace)
-                } else if swipe.committedSpace == nil {
-                    if swipe.opensDrawer {
-                        store.librarySection = .downloads
-                    } else if swipe.destination != swipe.source {
-                        store.selectSpace(swipe.destination)
-                    }
+                } else if swipe.committedSpace == nil && swipe.destination != swipe.source {
+                    store.selectSpace(swipe.destination)
                 }
             }
         }
@@ -129,6 +153,7 @@ struct SidebarSwipeAxis {
     private var x: CGFloat = 0
     private var y: CGFloat = 0
     private var ownsGesture = false
+    var towardDownloads: Bool { x > 0 }
 
     mutating func accepts(_ event: NSEvent, canBegin: Bool) -> Bool {
         if event.phase.contains(.mayBegin) { self = Self() }
@@ -223,7 +248,8 @@ struct SidebarSwipeRegion: NSViewRepresentable {
             guard accepts, NSEvent.isSwipeTrackingFromScrollEventsEnabled,
                 let swipe = session.begin(
                     selection: store.presentationWorkspace.selectedSpaceID,
-                    spaces: store.presentationWorkspace.spaces.map(\.id), librarySection: store.librarySection)
+                    spaces: store.presentationWorkspace.spaces.map(\.id), librarySection: store.librarySection,
+                    towardDownloads: axis.towardDownloads)
             else { return event }
             trackingID = swipe.id
             event.trackSwipeEvent(
@@ -242,7 +268,10 @@ struct SidebarSwipeRegion: NSViewRepresentable {
                     stop.pointee = true
                     return
                 }
-                if complete { self.trackingID = nil }
+                if complete || self.session?.swipe?.id != swipe.id {
+                    self.trackingID = nil
+                    stop.pointee = true
+                }
             }
             return nil
         }

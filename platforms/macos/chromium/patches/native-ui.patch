@@ -3542,6 +3542,42 @@ diff --git a/chrome/browser/ui/login/http_auth_coordinator.cc b/chrome/browser/u
  #endif
  
    restore_focus_on_activation_ = true;
+@@ -436,7 +442,7 @@
+   content::WebContents* opener = GetOpenerWebContents();
+   if (opener && opener->GetDelegate()) {
+     return opener->GetDelegate()->AddNewContents(
+-        opener, std::move(new_contents), target_url, disposition,
++        source, std::move(new_contents), target_url, disposition,
+         window_features, user_gesture, was_blocked);
+   }
+   // Opener is gone - block the popup.
+@@ -462,7 +468,7 @@
+   content::WebContents* opener = GetOpenerWebContents();
+   if (opener && opener->GetDelegate()) {
+     return opener->GetDelegate()->OpenURLFromTab(
+-        opener, params, std::move(navigation_handle_callback));
++        source, params, std::move(navigation_handle_callback));
+   }
+   return nullptr;
+ }
+diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third_party/blink/renderer/core/html/html_anchor_element.cc
+--- a/third_party/blink/renderer/core/html/html_anchor_element.cc
++++ b/third_party/blink/renderer/core/html/html_anchor_element.cc
+@@ -415,8 +415,13 @@
+   frame_request.SetNavigationPolicy(navigation_policy);
+   frame_request.SetClientNavigationReason(ClientNavigationReason::kAnchorClick);
+   frame_request.SetSourceElement(this);
++  // In a floating call, following a link must not navigate the PiP document.
++  const bool pip_link = is_trusted && window->IsPictureInPictureWindow() &&
++                        completed_url.ProtocolIsInHttpFamily() &&
++                        navigation_policy != kNavigationPolicyDownload;
+   const AtomicString target =
+-      frame_request.CleanNavigationTarget(GetEffectiveTarget());
++      pip_link ? AtomicString("_blank")
++               : frame_request.CleanNavigationTarget(GetEffectiveTarget());
+
+   AnchorElementUtils::HandleRelAttribute(frame_request, frame->GetSettings(),
+                                          GetExecutionContext(), target,
 diff --git a/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc b/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc
 --- a/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc
 +++ b/chrome/browser/ui/views/picture_in_picture/document_pip_frame_view.cc

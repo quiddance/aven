@@ -1,5 +1,6 @@
 import AppKit
 import AvenKit
+import struct AvenCore.TabSwitcherPreferences
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -282,6 +283,7 @@ private struct AvenSettings: View {
                     Divider()
                     SettingsToggle("Show full URL in the address bar", isOn: preference(\.showFullURL))
                 }
+                TabSwitcherSettings(preferences: preference(\.tabSwitcher))
                 SettingsGroup("Web transparency") {
                     SettingsToggle(
                         "Make supported websites transparent", isOn: preference(\.transparentWebContent))
@@ -546,6 +548,43 @@ struct SettingsSearchField: View {
             RoundedRectangle(cornerRadius: 8).strokeBorder(
                 focused ? AnyShapeStyle(.tint.opacity(0.7)) : AnyShapeStyle(.primary.opacity(0.09))
             ).allowsHitTesting(false)
+        }
+    }
+}
+
+struct TabSwitcherSettings: View {
+    @Binding var preferences: TabSwitcherPreferences
+
+    var body: some View {
+        SettingsGroup("Tab switcher") {
+            row("View", selection: $preferences.layout) {
+                Text("List").tag(TabSwitcherPreferences.Layout.list)
+                Text("Gallery").tag(TabSwitcherPreferences.Layout.gallery)
+            }
+            Divider()
+            row("Number of tabs", selection: $preferences.count) {
+                ForEach(TabSwitcherPreferences.Count.allCases, id: \.self) { count in
+                    Text(String(count.rawValue)).tag(count)
+                }
+            }
+            Divider()
+            row("Include tabs from", selection: $preferences.scope) {
+                Text("Current Space").tag(TabSwitcherPreferences.Scope.currentSpace)
+                Text("All Spaces").tag(TabSwitcherPreferences.Scope.allSpaces)
+            }
+        }
+    }
+
+    private func row<Value: Hashable, Options: View>(
+        _ title: String, selection: Binding<Value>, @ViewBuilder options: () -> Options
+    ) -> some View {
+        HStack {
+            Text(title).accessibilityHidden(true)
+            Spacer()
+            Picker(title, selection: selection, content: options)
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 160, alignment: .trailing)
         }
     }
 }

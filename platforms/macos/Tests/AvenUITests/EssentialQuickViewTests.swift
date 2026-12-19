@@ -6,6 +6,49 @@ import XCTest
 
 final class EssentialQuickViewTests: XCTestCase {
     @MainActor
+    func testFloatingMeetingLinkSelectsANewTabInTheCallSpaceWithoutQuickView() throws {
+        for placement in [TabPlacement.essentials, .pins, .tabs] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
+            let coordinator = GlanceCoordinator(store: store, registerGlobalShortcut: false)
+            defer { coordinator.shutdown(); store.shutdown() }
+            store.navigate("https://example.test/call")
+            let opener = try XCTUnwrap(store.selectedTab?.id)
+            if placement != .tabs { XCTAssertTrue(store.placeTab(opener, in: placement)) }
+            let original = try XCTUnwrap(store.tab(opener))
+            let callSpace = store.space
+            store.addProfile(name: "Elsewhere")
+            XCTAssertNotEqual(store.space.profileID, callSpace.profileID)
+            XCTAssertNotEqual(store.space.id, callSpace.id)
+            store.navigate("https://example.test/other")
+            store.librarySection = .downloads
+            store.commandBarPresented = true
+            let focus = store.focusBrowserRequest
+            let page = QuickViewTestPage(UUID().uuidString)
+            page.url = URL(string: "https://example.test/chat-link")
+            page.openingURL = page.url
+            page.openedFromPictureInPicture = true
+
+            store.didCreatePage(
+                page, profile: callSpace.profileID.uuidString, opener: opener.uuidString, foreground: false)
+
+            XCTAssertEqual(store.space.id, callSpace.id)
+            XCTAssertEqual(store.selectedTab?.id.uuidString, page.identifier)
+            XCTAssertFalse(try XCTUnwrap(store.selectedTab).pinned)
+            XCTAssertTrue(store.selectedPage === page)
+            XCTAssertEqual(store.focusBrowserRequest, focus + 1)
+            XCTAssertNil(store.librarySection)
+            XCTAssertFalse(store.commandBarPresented)
+            XCTAssertNil(coordinator.quickView)
+            XCTAssertNil(store.toast)
+            XCTAssertEqual(store.tab(opener), original)
+            XCTAssertEqual(page.loadCount, 0)
+            XCTAssertTrue(store.canGoBack)
+        }
+    }
+
+    @MainActor
     func testRendererCreatedPagesFromEssentialsAreAdoptedAsQuickViewWithoutNewTabs() throws {
         let modifiers: [NSEvent.ModifierFlags] = [[], .command, [.command, .shift]]
         for flags in modifiers {

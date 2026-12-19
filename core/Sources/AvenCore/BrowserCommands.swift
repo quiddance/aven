@@ -151,6 +151,37 @@ package struct RecentTabs {
         self.index = index
     }
 
+    /// Build the fixed ring once per modifier hold. Keep the current and
+    /// previous tab at the front so repeated taps alternate between them.
+    package static func switcher(
+        in workspace: Workspace, selected: UUID?, previous: UUID? = nil, preferences: TabSwitcherPreferences,
+        openTabIDs: Set<UUID>
+    ) -> RecentTabs {
+        let spaces = workspace.spaces.filter {
+            preferences.scope == .allSpaces || $0.id == workspace.selectedSpaceID
+        }
+        let tabs = spaces.flatMap(\.tabs)
+        let current = selected.flatMap { id in tabs.contains { $0.id == id } ? id : nil }
+        let last =
+            previous.flatMap { id in id != current && tabs.contains { $0.id == id } ? id : nil }
+            ?? tabs.lazy.filter { $0.id != current && $0.lastVisitedAt != nil }
+            .max { ($0.lastVisitedAt ?? .distantPast) < ($1.lastVisitedAt ?? .distantPast) }?.id
+        var ids = [current, last].compactMap { $0 }
+        let eligible = Set(tabs.map(\.id))
+        for space in spaces {
+            for id in space.sidebarTabIDs(openTabIDs: openTabIDs) where eligible.contains(id) && !ids.contains(id) {
+                ids.append(id)
+                if ids.count == preferences.count.rawValue { break }
+            }
+            if ids.count == preferences.count.rawValue { break }
+        }
+        return RecentTabs(ids: ids)
+    }
+
+    package mutating func step(backward: Bool) {
+        index = ids.isEmpty ? 0 : (index + (backward ? -1 : 1) + ids.count) % ids.count
+    }
+
     package mutating func advance(in workspace: Workspace, selected: UUID?, backward: Bool) {
         if ids.isEmpty {
             let selected = selected.flatMap { workspace.tabLocation($0) == nil ? nil : $0 }
@@ -164,7 +195,7 @@ package struct RecentTabs {
         } else {
             discardMissing(in: workspace)
         }
-        index = ids.isEmpty ? 0 : (index + (backward ? -1 : 1) + ids.count) % ids.count
+        step(backward: backward)
     }
 
     package func choice(_ selected: UUID?, in workspace: Workspace) -> UUID? {

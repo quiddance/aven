@@ -8,6 +8,11 @@ package struct CommandBarSession {
         let providerID: UUID?
         let addingSplit: Bool
 
+        package func sharesResultsContext(with other: Self) -> Bool {
+            windowSession == other.windowSession && profileID == other.profileID
+                && providerID == other.providerID && addingSplit == other.addingSplit
+        }
+
         package func canRequestSuggestions(isPrivate: Bool) -> Bool {
             !isPrivate && providerID == nil && (2...200).contains(query.count)
         }
@@ -102,23 +107,86 @@ package struct CommandBarSession {
         historyUnavailable = rows == nil
     }
 
+    package func mostVisited(for lookup: Lookup, excluding urls: [URL]) -> [HistoryMatch] {
+        guard lookup.query.isEmpty, lookup.providerID == nil, let history, history.lookup == lookup else { return [] }
+        let frequent = history.rows.sorted {
+            if $0.visitCount != $1.visitCount { return $0.visitCount > $1.visitCount }
+            return $0.visitedAt > $1.visitedAt
+        }
+        return CommandBarResult.matches(
+            tabs: [], history: frequent, closedTabs: [], suggestions: [], excluding: urls
+        ).compactMap {
+            if case .history(let entry) = $0 { return entry }
+            return nil
+        }
+    }
+
     package mutating func clearSuggestions() { suggestions = nil }
 
     package mutating func finishSuggestions(_ rows: [String], request: SuggestionRequest, current: SuggestionRequest?) {
         if request == current { suggestions = (request, rows) }
     }
 
+    package enum Ordering {
+        case standard
+        case adaptive(NavigationInput?)
+    }
+
+    /// Only a single name or name prefix should take Return away from a web search.
+    /// A URL path, an old search parameter or a word inside a longer title is weaker evidence.
+    private func preferredTab(in tabs: [AvenTab], input: NavigationInput?) -> Int? {
+        guard case .search = input, !tabs.isEmpty else { return nil }
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !text.isEmpty, text.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
+        else { return nil }
+
+        func matchesHost(_ url: URL) -> Bool {
+            guard let host = url.host?.lowercased() else { return false }
+            return host.hasPrefix(text) || host.split(separator: ".").dropLast().contains { $0.hasPrefix(text) }
+        }
+        func matchesTitle(_ title: String, url: URL) -> Bool {
+            guard title.lowercased().hasPrefix(text) else { return false }
+            // An existing results page often starts its title with the previous query.
+            let parameters = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return !parameters.contains { item in
+                ["q", "query", "search"].contains(item.name.lowercased())
+                    && item.value?.lowercased().hasPrefix(text) == true
+            }
+        }
+        return tabs.firstIndex { tab in
+            if matchesHost(tab.url) || matchesTitle(tab.displayTitle, url: tab.url) { return true }
+            guard tab.pinned, let original = tab.pinnedURL else { return false }
+            return matchesHost(original) || matchesTitle(tab.pinnedTitle ?? "", url: original)
+        }
+    }
+
     package func results(
         tabs: @autoclosure () -> [AvenTab], providers: @autoclosure () -> [SearchProvider],
         closed: @autoclosure () -> [AvenTab], excluding urls: @autoclosure () -> [URL],
-        suggestions request: SuggestionRequest?, history lookup: Lookup? = nil
+        suggestions request: SuggestionRequest?, history lookup: Lookup? = nil, ordering: Ordering = .standard
     ) -> [CommandBarResult] {
         if provider != nil { return hasQuery ? [.navigation] : [] }
-        return providers().map(CommandBarResult.provider) + (hasQuery ? [.navigation] : [])
-            + CommandBarResult.matches(
-                tabs: tabs(), history: history.flatMap { $0.lookup == lookup ? $0.rows : nil } ?? [],
-                closedTabs: closed(),
-                suggestions: suggestions.flatMap { $0.request == request ? $0.rows : nil } ?? [], excluding: urls())
+        let open = tabs()
+        let providers = providers().map(CommandBarResult.provider)
+        var matches = CommandBarResult.matches(
+            tabs: open, history: history.flatMap { $0.lookup == lookup ? $0.rows : nil } ?? [],
+            closedTabs: closed(),
+            suggestions: suggestions.flatMap { $0.request == request ? $0.rows : nil } ?? [], excluding: urls())
+        switch ordering {
+        case .standard:
+            matches.insert(contentsOf: providers + (hasQuery ? [.navigation] : []), at: 0)
+        case .adaptive(let input):
+            guard hasQuery else { return matches }
+            if let index = preferredTab(in: open, input: input) {
+                let preferred = matches.remove(at: index)
+                matches.insert(preferred, at: 0)
+                matches.insert(contentsOf: providers + [.navigation], at: open.count)
+            } else {
+                matches.insert(contentsOf: providers, at: open.count)
+                matches.insert(.navigation, at: 0)
+            }
+        }
+        return matches
     }
 
     package mutating func submit(_ item: CommandBarResult, canNavigate: Bool, addingSplit: Bool) -> Submission {

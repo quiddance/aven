@@ -162,16 +162,19 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         }
         store.auxiliaryEscapePressed = { [weak self] in self?.escapePressed($0) ?? false }
         store.auxiliaryEscapeUnhandled = { [weak self] in self?.escapeUnhandled($0) ?? false }
-        let hotKeyState = store.$workspace.combineLatest(store.$shortcutRecording).map { workspace, recording -> HotKeyState in
-            HotKeyState(
-                enabled: (workspace.preferences?.glanceGlobalShortcut ?? false) && !recording,
-                binding: ShortcutController(
-                    platform: .macOS, overrides: workspace.shortcutOverrides(for: .macOS),
-                    available: \.isAvailableOnMac
-                ).bindings[BrowserCommand.glance]?.first)
-        }.removeDuplicates()
         if registerGlobalShortcut {
-            subscription = hotKeyState.sink { [weak self] state in self?.configureHotKey(state.enabled, binding: state.binding) }
+            subscription = store.$workspace.combineLatest(store.$shortcutRecording, ShortcutKeyboard.shared.$layout)
+                .map { workspace, recording, layout in
+                    let enabled = (workspace.preferences?.glanceGlobalShortcut ?? false) && !recording
+                    guard enabled else { return HotKeyState.disabled }
+                    let binding = ShortcutController(
+                        platform: .macOS, overrides: layout.overrides(workspace.shortcutOverrides(for: .macOS)),
+                        available: \.isAvailableOnMac
+                    ).bindings[.glance]?.first
+                    return HotKeyState.resolve(binding, layout: layout)
+                }
+                .removeDuplicates()
+                .sink { [weak self] state in self?.configureHotKey(state) }
         }
         if !store.isPrivate {
             timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in Task { @MainActor in self?.archiveInactive() } }
@@ -184,7 +187,11 @@ final class GlanceCoordinator: NSObject, ObservableObject {
                     let session = self.activeSession,
                     (window.firstResponder as? NSTextView)?.hasMarkedText() != true
                 else { return false }
-                let binding = ShortcutBinding(event.charactersIgnoringModifiers ?? "", event.modifierFlags)
+                let binding = ShortcutKeyboard.shared.layout.binding(for: event)
+                if !session.quickView, binding == ShortcutBinding("o") {
+                    if !event.isARepeat { self.promote(session, to: self.store.space) }
+                    return true
+                }
                 if session.handleCopyShortcut(binding, in: self.store, repeating: event.isARepeat) { return true }
                 guard session.quickView || session.editingAddress,
                     self.store.shortcuts(for: .dismissFeature).contains(binding)
@@ -681,7 +688,7 @@ final class GlanceCoordinator: NSObject, ObservableObject {
     }
     func shutdown() {
         if let keyboardMonitor { NSEvent.removeMonitor(keyboardMonitor) }; keyboardMonitor = nil
-        timer?.invalidate(); timer = nil; subscription = nil; presentationSubscription = nil; configureHotKey(false)
+        timer?.invalidate(); timer = nil; subscription = nil; presentationSubscription = nil; configureHotKey(.disabled)
         for controller in windows.values {
             if let window = controller.window {
                 NSApp.removeWindowsItem(window)
@@ -694,28 +701,21 @@ final class GlanceCoordinator: NSObject, ObservableObject {
         windows = [:]
         sessions = [:]
     }
-    private struct HotKeyState: Equatable { let enabled: Bool; let binding: ShortcutBinding? }
-    private func keyCode(for key: String) -> UInt32? {
-        let special: [String: Int] = ["\t": kVK_Tab, " ": kVK_Space, "\u{F700}": kVK_UpArrow, "\u{F701}": kVK_DownArrow, "\u{F702}": kVK_LeftArrow, "\u{F703}": kVK_RightArrow, "\u{F70F}": kVK_F12]
-        if let code = special[key] { return UInt32(code) }
-        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-        let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue()
-        let layout = UnsafeRawPointer(CFDataGetBytePtr(data)).assumingMemoryBound(to: UCKeyboardLayout.self)
-        for code in UInt16(0)..<128 {
-            var dead: UInt32 = 0; var count = 0; var characters = [UniChar](repeating: 0, count: 4)
-            let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &count, &characters)
-            if status == noErr && String(utf16CodeUnits: characters, count: count).lowercased() == key { return UInt32(code) }
+    enum HotKeyState: Equatable {
+        case disabled
+        case unavailable
+        case ready(ShortcutBinding, UInt32)
+
+        static func resolve(_ binding: ShortcutBinding?, layout: ShortcutLayout) -> Self {
+            guard let binding, binding.isValid, let code = layout.keyCode(for: binding.key) else { return .unavailable }
+            return .ready(binding, code)
         }
-        return nil
     }
-    private func configureHotKey(_ enabled: Bool, binding: ShortcutBinding? = nil) {
+
+    private func configureHotKey(_ state: HotKeyState) {
         if let hotKey { UnregisterEventHotKey(hotKey); self.hotKey = nil }
         if let eventHandler { RemoveEventHandler(eventHandler); self.eventHandler = nil }
-        guard enabled else { return }
-        guard let binding, let code = keyCode(for: binding.key) else {
-            DispatchQueue.main.async { [weak self] in self?.store.error = "Assign a supported Glance shortcut before enabling it globally."; self?.store.updatePreferences { $0.glanceGlobalShortcut = false } }; return
-        }
+        guard case .ready(let binding, let code) = state else { return }
         var modifiers: UInt32 = 0
         if binding.flags.contains(.command) { modifiers |= UInt32(cmdKey) }
         if binding.flags.contains(.option) { modifiers |= UInt32(optionKey) }
@@ -844,11 +844,6 @@ struct GlanceBrowser: View {
                 address =
                     session.record.url.absoluteString == "about:blank" ? "" : session.record.url.absoluteString
             }
-        }
-        .background {
-            Button("") {
-                if let active = coordinator.activeSession { coordinator.promote(active, to: coordinator.store.space) }
-            }.keyboardShortcut("o").hidden()
         }
         .alert(
             "Glance",

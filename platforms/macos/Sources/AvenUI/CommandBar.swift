@@ -1,15 +1,50 @@
 import AvenKit
 import SwiftUI
 
+/// Hover changes the Return target without pulling a partially visible row into view.
+struct CommandBarSelection {
+    var pointerAtSelection: CGPoint?
+    var keyboardTarget: Int?
+
+    mutating func move(_ session: inout CommandBarSession, by offset: Int, rowCount: Int, pointer: CGPoint) {
+        pointerAtSelection = pointer
+        session.moveSelection(by: offset, rowCount: rowCount)
+        keyboardTarget = rowCount > 0 ? session.selectedIndex : nil
+    }
+
+    mutating func hover(_ session: inout CommandBarSession, index: Int, pointer: CGPoint) {
+        // A row arriving under a stationary pointer must not change the Return target.
+        guard pointer != pointerAtSelection else { return }
+        pointerAtSelection = pointer
+        keyboardTarget = nil
+        session.selectedIndex = index
+    }
+}
+
 struct CommandBar: View {
     @ObservedObject var store: AvenStore
+    var controller: () -> AvenWindowController? = { nil }
+    var edit: (TabEdit) -> Void = { _ in }
+    @State private var catalog: [CommandAction] = []
+    @State private var completed: CommandDisplay?
+    @State private var waitingForHistory = false
+    @State private var tiles: [HistoryMatch] = []
+    @State private var selection = CommandBarSelection()
+    @State private var inputID = UUID()
     @State private var workflow = CommandBarSession()
     @State private var splitWarning: String?
 
     private var query: String { workflow.query }
     private var provider: SearchProvider? { workflow.provider }
     private var selectedIndex: Int { workflow.selectedIndex }
-    private var historyUnavailable: Bool { workflow.historyUnavailable }
+    private var allowsActions: Bool { provider == nil && !store.commandBarAddsSplit }
+    private var commandsOnly: Bool { CommandRow.commandQuery(query, enabled: allowsActions) != nil }
+    private var usesHistory: Bool { !store.isPrivate && provider == nil && !commandsOnly }
+    private var retained: CommandDisplay? {
+        guard waitingForHistory, usesHistory, completed?.canRetain(for: lookup) == true else { return nil }
+        return completed
+    }
+
     private let secondaryText = Color.primary.opacity(0.72)
     private static let rowHeight: CGFloat = 43
     private static let rowSpacing: CGFloat = 3
@@ -21,7 +56,7 @@ struct CommandBar: View {
 
     private var suggestionRequest: CommandBarSession.SuggestionRequest? {
         let lookup = lookup
-        guard lookup.canRequestSuggestions(isPrivate: store.isPrivate),
+        guard !commandsOnly, lookup.canRequestSuggestions(isPrivate: store.isPrivate),
             case .search = NavigationInput.resolve(lookup.query),
             let url = store.engine?.suggestionURL(for: lookup.query, profile: lookup.profileID.uuidString)
         else { return nil }
@@ -30,7 +65,7 @@ struct CommandBar: View {
 
     private var suggestionWarmup: SuggestionWarmup? {
         let profileID = store.commandProfileID
-        guard store.commandBarPresented, !store.isPrivate,
+        guard store.commandBarPresented, !commandsOnly, !store.isPrivate,
             let url = store.engine?.suggestionURL(for: "", profile: profileID.uuidString),
             let request = Self.suggestionWarmupRequest(for: url)
         else { return nil }
@@ -54,15 +89,39 @@ struct CommandBar: View {
     }
 
     private func results(for request: CommandBarSession.SuggestionRequest?) -> [CommandBarResult] {
-        workflow.results(
+        let input = NavigationInput.resolve(query)
+        return workflow.results(
             tabs: store.commandBarTabs(matching: query), providers: store.commandBarProviders(matching: query),
-            closed: store.commandBarClosedTabs(matching: query), excluding: excludedURLs(), suggestions: request,
-            history: store.isPrivate ? nil : lookup)
+            closed: store.commandBarClosedTabs(matching: query), excluding: excludedURLs(input) + tiles.map(\.url),
+            suggestions: request, history: store.isPrivate || query.isEmpty ? nil : lookup, ordering: .adaptive(input))
     }
 
-    private func excludedURLs() -> [URL] {
+    private func currentRows() -> [CommandRow] {
+        CommandRow.rows(
+            query: query, enabled: allowsActions, actions: catalog, destinations: results(for: suggestionRequest))
+    }
+
+    private func publish() {
+        waitingForHistory = false
+        selection.pointerAtSelection = NSEvent.mouseLocation
+        completed = CommandDisplay(
+            lookup: lookup, rows: currentRows(), unavailable: workflow.historyUnavailable(for: lookup))
+    }
+
+    private func updateQuery(_ text: String) {
+        guard text != query else { return }
+        tiles = []
+        selection = CommandBarSelection(pointerAtSelection: NSEvent.mouseLocation)
+        workflow.query = text
+        workflow.queryChanged()
+        waitingForHistory = usesHistory && completed != nil
+        if !usesHistory { completed = nil }
+        splitWarning = nil
+    }
+
+    private func excludedURLs(_ input: NavigationInput?) -> [URL] {
         var urls = store.commandBarAddsSplit ? store.visibleTabIDs.compactMap { store.tab($0)?.url } : []
-        if case .page(let url) = NavigationInput.resolve(query) { urls.append(url) }
+        if case .page(let url) = input { urls.append(url) }
         return urls
     }
 
@@ -70,10 +129,10 @@ struct CommandBar: View {
         min(max(0, windowWidth - 32), max(600, min(740, windowWidth * 0.64)))
     }
 
-    static func resultsHeight(for windowHeight: CGFloat, rowCount: Int) -> CGFloat {
+    static func resultsHeight(for windowHeight: CGFloat, rowCount: Int, hasTiles: Bool = false) -> CGFloat {
         let rows = CGFloat(max(1, rowCount))
         let contentHeight = rows * rowHeight + (rows - 1) * rowSpacing + 2 * resultsPadding
-        return min(contentHeight, 384, max(0, windowHeight * 0.54))
+        return min(contentHeight, 384, max(0, windowHeight * 0.54 - (hasTiles ? 64 : 0)))
     }
 
     private var action: (title: String, symbol: String, available: Bool) {
@@ -90,7 +149,10 @@ struct CommandBar: View {
     var body: some View {
         let request = suggestionRequest
         let warmup = suggestionWarmup
-        let items = results(for: request)
+        let snapshot = retained
+        let items = snapshot?.rows ?? currentRows()
+        let historyUnavailable = snapshot?.unavailable ?? workflow.historyUnavailable(for: lookup)
+        let displayedLookup = snapshot?.lookup ?? lookup
         let rowCount = max(1, items.count) + (historyUnavailable ? 1 : 0) + (splitWarning == nil ? 0 : 1)
         GeometryReader { geometry in
             VStack(spacing: 0) {
@@ -103,18 +165,33 @@ struct CommandBar: View {
                         Image(avenSymbol: "magnifyingglass").foregroundStyle(secondaryText).padding(.leading, 6)
                     }
                     CommandBarInput(
-                        text: $workflow.query,
+                        text: Binding(get: { query }, set: updateQuery),
                         placeholder: provider.map { "Search \($0.name)…" }
-                            ?? (store.commandBarAddsSplit ? "Add a Tab to Split View…" : "Search or Enter URL…"),
-                        command: handleCommand
+                            ?? (store.commandBarAddsSplit
+                                ? "Add a Tab to Split View…" : "Search, enter URL, or type > for commands…"),
+                        selectHistory: openHistory, command: handleCommand
                     )
-                    if store.selectedTab != nil && !store.commandBarAddsSplit {
+                    .id(inputID)
+                    if store.selectedTab != nil && !store.commandBarAddsSplit && !commandsOnly {
                         Text("⌥↩ Add to Split")
                             .font(.system(size: 11)).foregroundStyle(secondaryText)
                             .fixedSize()
                             .accessibilityLabel("Option Return: Add to Split View")
                     }
                 }.padding(10).frame(minHeight: 66)
+                if !tiles.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(Array(tiles.enumerated()), id: \.element.id) { index, entry in
+                            FrequentHistoryTile(entry: entry, store: store, number: index + 1) {
+                                guard tiles.indices.contains(index), tiles[index] == entry else { return }
+                                _ = openHistory(index)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12).padding(.bottom, 12)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Most visited")
+                }
                 Divider().opacity(0.5)
                 ScrollViewReader { scroll in
                     ScrollView {
@@ -131,12 +208,15 @@ struct CommandBar: View {
                                 .id("split-warning")
                             }
                             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                                row(item, index: index).id(index)
+                                row(item, index: index)
+                                    .allowsHitTesting(snapshot == nil)
+                                    .accessibilityHidden(snapshot != nil)
+                                    .id(index)
                             }
                             if items.isEmpty {
                                 Text(
                                     provider.map { "Enter a search for \($0.name)." }
-                                        ?? "Enter a web address or search."
+                                        ?? (commandsOnly ? "No matching commands." : "Enter a web address or search.")
                                 )
                                 .font(.system(size: 12)).foregroundStyle(secondaryText)
                                 .padding(.horizontal, 14)
@@ -150,8 +230,16 @@ struct CommandBar: View {
                             }
                         }.padding(Self.resultsPadding)
                     }
-                    .frame(height: Self.resultsHeight(for: geometry.size.height, rowCount: rowCount))
-                    .onChange(of: selectedIndex) { _, index in scroll.scrollTo(index) }
+                    .frame(
+                        height: Self.resultsHeight(
+                            for: geometry.size.height, rowCount: rowCount, hasTiles: !tiles.isEmpty)
+                    )
+                    .onChange(of: displayedLookup) { scroll.scrollTo(0, anchor: .top) }
+                    .onChange(of: selection.keyboardTarget) { _, target in
+                        guard let target else { return }
+                        selection.keyboardTarget = nil
+                        if target == selectedIndex, items.indices.contains(target) { scroll.scrollTo(target) }
+                    }
                     .onChange(of: splitWarning) { _, warning in
                         if warning != nil { scroll.scrollTo("split-warning", anchor: .top) }
                     }
@@ -165,10 +253,9 @@ struct CommandBar: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .onAppear {
-            if store.commandBarEditsCurrentTab { workflow.query = store.selectedTab?.url.absoluteString ?? "" }
-        }
-        .onChange(of: query) {
-            workflow.queryChanged(); splitWarning = nil
+            selection.pointerAtSelection = NSEvent.mouseLocation
+            catalog = controller()?.commandActions() ?? []
+            if store.commandBarEditsCurrentTab { updateQuery(store.selectedTab?.url.absoluteString ?? "") }
         }
         .onChange(of: store.canAddSplit) { splitWarning = nil }
         .onChange(of: items.count) { _, count in workflow.clampSelection(rowCount: count) }
@@ -186,13 +273,18 @@ struct CommandBar: View {
     }
 
     @MainActor private func loadHistory() async {
-        guard !Task.isCancelled, let request = workflow.beginHistory(for: lookup) else { return }
+        guard usesHistory, !Task.isCancelled, let request = workflow.beginHistory(for: lookup) else { return }
+        if completed == nil { publish() }
         do {
             let rows = try await store.commandBarHistory(
                 matching: request.lookup.query, profileID: request.lookup.profileID)
             if !Task.isCancelled { workflow.finishHistory(rows, request: request, current: lookup) }
         } catch {
             if !Task.isCancelled { workflow.finishHistory(nil, request: request, current: lookup) }
+        }
+        if !Task.isCancelled, request.lookup == lookup {
+            tiles = workflow.mostVisited(for: lookup, excluding: excludedURLs(nil))
+            publish()
         }
     }
 
@@ -214,7 +306,24 @@ struct CommandBar: View {
             guard response.statusCode == 200, data.count <= 1_048_576, store.space.id == spaceID else { return }
             guard !Task.isCancelled, store.commandBarPresented, request == suggestionRequest else { return }
             workflow.finishSuggestions(SearchSuggestions.parse(data), request: request, current: suggestionRequest)
+            if retained == nil { publish() }
         } catch {}
+    }
+
+    static func historyIndex(_ binding: ShortcutBinding) -> Int? {
+        guard binding.flags == .command, binding.key.count == 1,
+            let number = Int(binding.key), (1...5).contains(number)
+        else { return nil }
+        return number - 1
+    }
+
+    private func openHistory(_ index: Int) -> Bool {
+        guard store.commandBarPresented, query.isEmpty, usesHistory, tiles.indices.contains(index),
+            completed?.lookup == lookup, store.isProfileAccessible(lookup.profileID),
+            !store.isSpaceLocked(store.space.id)
+        else { return false }
+        submit(.history(tiles[index]))
+        return true
     }
 
     static func addsSplit(_ modifiers: NSEvent.ModifierFlags) -> Bool {
@@ -222,20 +331,28 @@ struct CommandBar: View {
     }
 
     private func handleCommand(_ selector: Selector, modifiers: NSEvent.ModifierFlags) -> Bool {
+        let rows = currentRows()
+        let selected = rows.indices.contains(selectedIndex) ? rows[selectedIndex] : nil
         switch NSStringFromSelector(selector) {
         case "insertNewline:", "insertNewlineIgnoringFieldEditor:":
-            if let item = workflow.selected(from: results(for: suggestionRequest)) {
-                submit(item, addingSplit: Self.addsSplit(modifiers))
+            guard let selected else { return true }
+            switch selected {
+            case .destination(let item): submit(item, addingSplit: Self.addsSplit(modifiers))
+            case .action(let action): run(action)
+            case .browse(let text): updateQuery(">" + text)
             }
-        case "moveDown:":
-            workflow.moveSelection(by: 1, rowCount: results(for: suggestionRequest).count)
-        case "moveUp:":
-            workflow.moveSelection(by: -1, rowCount: results(for: suggestionRequest).count)
+        case "moveDown:", "moveUp:":
+            if retained != nil { publish() }
+            selection.move(
+                &workflow, by: NSStringFromSelector(selector) == "moveDown:" ? 1 : -1,
+                rowCount: rows.count, pointer: NSEvent.mouseLocation)
         case "insertTab:":
-            guard let item = workflow.selected(from: results(for: suggestionRequest)), case .provider = item else {
+            let searching: Bool
+            if case .search = NavigationInput.resolve(query) { searching = true } else { searching = false }
+            guard let provider = CommandRow.providerForTab(selected, rows: rows, searching: searching) else {
                 return false
             }
-            submit(item)
+            submit(.provider(provider))
         case "deleteBackward:":
             guard query.isEmpty, provider != nil else { return false }
             workflow.clearProvider()
@@ -245,13 +362,18 @@ struct CommandBar: View {
     }
 
     private func submit(_ item: CommandBarResult, addingSplit: Bool = false) {
+        if case .provider = item {
+            tiles = []
+            completed = nil
+            waitingForHistory = false
+        }
         let canNavigate: Bool
         if case .navigation = item { canNavigate = action.available } else { canNavigate = true }
         splitWarning = Self.submit(
             item, workflow: &workflow, store: store, canNavigate: canNavigate, addingSplit: addingSplit)
         if let splitWarning {
             NSAccessibility.post(
-                element: NSApp, notification: .announcementRequested,
+                element: NSApplication.shared, notification: .announcementRequested,
                 userInfo: [.announcement: splitWarning, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         }
     }
@@ -279,7 +401,54 @@ struct CommandBar: View {
         return nil
     }
 
-    @ViewBuilder private func row(_ item: CommandBarResult, index: Int) -> some View {
+    private func run(_ action: CommandAction) {
+        guard let owner = controller(), store.commandBarPresented, retained == nil,
+            !store.isSpaceLocked(store.space.id)
+        else { return }
+        catalog = owner.commandActions()
+        guard currentRows().contains(.action(action)), action.unavailable == nil else { return }
+        switch action.target {
+        case .command(.newTab), .command(.openLocation), .command(.addSplit):
+            let editing = action.target == .command(.openLocation)
+            store.showCommandBar(editCurrent: editing, addingSplit: action.target == .command(.addSplit))
+            workflow = CommandBarSession()
+            tiles = []
+            completed = nil
+            waitingForHistory = false
+            splitWarning = nil
+            if editing { updateQuery(store.selectedTab?.url.absoluteString ?? "") }
+            inputID = UUID()
+        default:
+            let profile = store.commandProfileID
+            let space = store.space.id
+            let tab = store.selectedTab?.id
+            store.commandBarPresented = false
+            DispatchQueue.main.async {
+                guard !store.commandBarPresented, store.space.id == space, store.selectedTab?.id == tab else { return }
+                owner.performAction(action, profile: profile, edit: edit)
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ item: CommandRow, index: Int) -> some View {
+        switch item {
+        case .destination(let item):
+            destinationRow(item, index: index)
+        case .browse(let text):
+            result(
+                nil, title: text.isEmpty ? "Browse Commands" : "Show All Matching Commands",
+                subtitle: ">", symbol: "keyboard", index: index
+            ) { updateQuery(">" + text) }
+        case .action(let entry):
+            result(
+                nil, title: entry.title, detail: entry.unavailable, subtitle: entry.shortcut ?? entry.category,
+                symbol: entry.symbol, index: index
+            ) { run(entry) }
+            .disabled(entry.unavailable != nil)
+        }
+    }
+
+    @ViewBuilder private func destinationRow(_ item: CommandBarResult, index: Int) -> some View {
         switch item {
         case .provider(let provider):
             result(item, title: provider.name, subtitle: "Press Tab to search", symbol: "magnifyingglass", index: index)
@@ -336,14 +505,20 @@ struct CommandBar: View {
     }
 
     private func result(
-        _ item: CommandBarResult, title: String, detail: String? = nil, subtitle: String, symbol: String,
+        _ item: CommandBarResult?, title: String, detail: String? = nil, subtitle: String, symbol: String,
         index: Int, action: @escaping () -> Void
     )
         -> some View
     {
-        Button(action: action) {
+        let rendered = lookup
+        return Button {
+            guard lookup == rendered, retained == nil else { return }
+            action()
+        } label: {
             HStack(spacing: 12) {
-                icon(item, fallback: symbol).frame(width: 20, height: 20).foregroundStyle(secondaryText)
+                Group {
+                    if let item { icon(item, fallback: symbol) } else { Image(avenSymbol: symbol) }
+                }.frame(width: 20, height: 20).foregroundStyle(secondaryText)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).lineLimit(1)
                     if let detail { Text(detail).font(.system(size: 11)).foregroundStyle(secondaryText).lineLimit(1) }
@@ -359,7 +534,37 @@ struct CommandBar: View {
                     Color.primary.opacity(index == selectedIndex ? 0.11 : 0), in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(AvenButtonStyle(layout: .row))
             .environment(\.sidebarHoverEnabled, index != selectedIndex)
-            .onHover { if $0 { workflow.selectedIndex = index } }
+            .onContinuousHover { phase in
+                guard case .active = phase, retained == nil, lookup == rendered, index != selectedIndex else { return }
+                selection.hover(&workflow, index: index, pointer: NSEvent.mouseLocation)
+            }
             .accessibilityAddTraits(index == selectedIndex ? .isSelected : [])
+    }
+}
+
+private struct FrequentHistoryTile: View {
+    let entry: HistoryMatch
+    let store: AvenStore
+    let number: Int
+    let open: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: open) {
+            WebsiteFavicon(url: entry.url, store: store, size: 24)
+                .frame(maxWidth: .infinity).frame(height: 52)
+                .overlay(alignment: .topTrailing) {
+                    Text("⌘\(number)")
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary).padding(6)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(AvenButtonStyle(layout: .row, radius: 12, hoverOpacity: 0))
+        .background { EssentialTileSurface(selected: false, hovered: hovered, colors: []) }
+        .onHover { hovered = $0 }
+        .help("\(entry.displayTitle)\n\(CommandBar.displayAddress(entry.url))")
+        .accessibilityLabel("\(entry.displayTitle), Command \(number)")
+        .accessibilityHint(CommandBar.displayAddress(entry.url))
     }
 }

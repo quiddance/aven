@@ -10,8 +10,19 @@ struct LibraryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query: String
 
-    static func dismiss(_ store: AvenStore, reduceMotion: Bool) {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { store.librarySection = nil }
+    static func openDownloads(_ store: AvenStore, reduceMotion: Bool, swipe: SidebarSwipeSession? = nil) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+            swipe?.cancel()
+            store.librarySection = .downloads
+        }
+    }
+
+    static func dismiss(_ store: AvenStore, reduceMotion: Bool, swipe: SidebarSwipeSession? = nil) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            swipe?.cancel()
+            store.librarySection = nil
+            if swipe != nil { store.setSidebarRevealed(true) }
+        }
     }
 
     init(

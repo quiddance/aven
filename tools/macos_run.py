@@ -2,6 +2,7 @@
 """Build/relaunch or reopen the qualified local macOS Aven snapshot."""
 
 import argparse
+import ctypes
 import fcntl
 import json
 import math
@@ -12,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -20,6 +22,7 @@ import vpn
 
 ROOT = engine.ROOT
 LOCAL = engine.LOCAL
+INSTALLED = Path("/Applications/Aven.app")
 STATE = LOCAL / "macos-arm64-build.json"
 ROLLBACK = LOCAL / "macos-build-rollback.json"
 PENDING = LOCAL / "macos-build-pending.json"
@@ -108,7 +111,7 @@ def processes(app, children=False):
     return [int(pid) for pid in result.stdout.split()]
 
 
-def application_control(action, pid, app):
+def application_control_binary():
     source = ROOT / "tools/macos_application.swift"
     binary, receipt = RUN / "application-control", RUN / "application-control.json"
     previous = json.loads(receipt.read_text()) if receipt.is_file() else {}
@@ -120,6 +123,11 @@ def application_control(action, pid, app):
         engine.require_stopped("^" + re.escape(str(binary)) + "( |$)", "Application control is still running.")
         engine.run("xcrun", "swiftc", source, "-o", binary)
         engine.atomic_json(receipt, {"source": engine.digest(source), "binary": engine.digest(binary)})
+    return binary
+
+
+def application_control(action, pid, app):
+    binary = application_control_binary()
     subprocess.run([str(binary), action, str(pid), str(Path(app) / "Contents/MacOS/Aven")], check=True)
 
 
@@ -148,9 +156,34 @@ var defaults = {};
         app: ObjC.unwrap(url.path), bundle: ObjC.unwrap($.NSBundle.bundleWithURL(url).bundleIdentifier)
     } : null;
 });
-JSON.stringify({apps: apps, defaults: defaults});
+var preferred = workspace.URLForApplicationWithBundleIdentifier('dev.aven.browser');
+JSON.stringify({apps: apps, defaults: defaults, preferred: preferred ? ObjC.unwrap(preferred.path) : null});
 """
     return json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", script], text=True))
+
+
+def generated_browser(path):
+    """Only unregister known local outputs, never a user's second installed browser."""
+    local = path.is_relative_to(LOCAL.resolve())
+    if not local and not path.is_relative_to(Path.home().resolve()):
+        return False
+    if not path.is_dir() or path.stat().st_uid != os.getuid():
+        return False
+    if path.name not in {"Aven.app", "Aven.rollback.app", "AvenCryptoProbe.app"}:
+        return False
+    if ".local" not in path.parts and "build" not in path.parts:
+        return False
+    info_path = path / "Contents/Info.plist"
+    if not info_path.is_file() or info_path.is_symlink():
+        return False
+    info = plistlib.loads(info_path.read_bytes())
+    if info.get("CFBundleIdentifier") != "dev.aven.browser":
+        return False
+    if path.name == "AvenCryptoProbe.app":
+        return local and info.get("CFBundleExecutable") == "AvenCryptoProbe"
+    return info.get("CFBundleExecutable") == "Aven" and (
+        ".local" in path.parts or info.get("AvenDevelopmentBuild") is True
+    )
 
 
 def register_application(value):
@@ -166,7 +199,7 @@ def register_application(value):
     retired = []
     for name in before["apps"]:
         path = Path(name).resolve()
-        if path != app and path.name == "Aven.app" and path.is_relative_to(LOCAL.resolve()):
+        if path != app and generated_browser(path):
             if not processes(path, children=True):
                 subprocess.run([registrar, "-u", str(path)], check=True)
                 retired.append(str(path))
@@ -179,6 +212,8 @@ def register_application(value):
                 raise ValueError(f"macOS still routes {scheme} links to another Aven copy.")
         elif current != previous:
             raise ValueError(f"The existing {scheme} default browser changed unexpectedly.")
+    if not after.get("preferred") or Path(after["preferred"]).resolve() != app:
+        raise ValueError("macOS still resolves Aven's bundle identifier to a different copy.")
     engine.atomic_json(
         LOCAL / "browser-registration.json",
         {"app": str(app), "before": before, "after": after, "unregistered_inactive_copies": retired},
@@ -272,7 +307,7 @@ def stage(base):
     engine.stage_swift_resources(binary, app)
     vpn_helper = vpn.stage(app, binary=vpn_binary)
     development = bool(plistlib.loads((app / "Contents/Info.plist").read_bytes()).get("AvenDevelopmentBuild"))
-    branding_changed = engine.stage_browser_branding(app, development=development)
+    branding_changed = engine.stage_browser_branding(app, lock, development=development)
     for name in (
         "Contents/MacOS/Aven",
         "Contents/Frameworks/AvenUI.dylib",
@@ -289,7 +324,7 @@ def stage(base):
         targets = [
             target
             for target in engine.signing_targets(app)
-            if target in (ui, guardian) or target.suffix in (".app", ".framework")
+            if target in (ui, guardian) or target.suffix in (".app", ".framework", ".docktileplugin")
         ]
         targets = [*vpn_targets, *targets]
     engine.sign_code(targets, identity)
@@ -353,29 +388,12 @@ def renderer_rejection(line):
     }
 
 
-def monitor(value):
-    if RUN.is_symlink():
-        raise ValueError("Refuse an aliased launch-control directory.")
-    environment = os.environ.copy()
-    environment["AVEN_WORKSPACE_PATH"] = value["launch_workspace"]
-    flags = [
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--no-startup-window",
-        "--user-data-dir=" + value["launch_profile"],
-    ]
-    process = subprocess.Popen(
-        [str(Path(value["app"]) / "Contents/MacOS/Aven"), *flags, "about:blank"],
-        env=environment,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
-    print(process.pid, flush=True)
+def filter_timings(stream):
+    """Reduce an isolated test's output without launching or attaching to a browser."""
     fd = os.open(RUN / "performance.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as output:
         written = os.fstat(output.fileno()).st_size
-        for line in iter(lambda: process.stdout.readline(128 * 1024), b""):
+        for line in iter(lambda: stream.readline(128 * 1024), b""):
             try:
                 record = json.loads(line[10:]) if line.startswith(b"AVEN_PERF ") else renderer_rejection(line)
                 if not valid_timing(record):
@@ -387,7 +405,38 @@ def monitor(value):
                     written += len(encoded)
             except (ValueError, TypeError):
                 continue
-    return process.wait()
+
+
+def require_installed(value):
+    if not INSTALLED.is_symlink() or INSTALLED.resolve(strict=True) != Path(value["app"]):
+        raise ValueError(f"{INSTALLED} must link to the verified Aven build. Check the installation before launching.")
+
+
+def launch_bundle(value):
+    validate(value)
+    require_installed(value)
+    result = subprocess.run(
+        [
+            str(application_control_binary()),
+            "launch",
+            str(INSTALLED),
+            value["app"],
+            value["launch_workspace"],
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--no-startup-window",
+            "--user-data-dir=" + value["launch_profile"],
+            "about:blank",
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+        timeout=240,
+    )
+    pid = result.stdout.strip()
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", pid) or processes(value["app"]) != [int(pid)]:
+        raise ValueError("Could not verify the launched Aven process.")
+    return int(pid)
 
 
 def launch(value):
@@ -403,25 +452,139 @@ def launch(value):
             if slot / "out/Aven.app" != Path(value["app"])
         ):
             raise ValueError("Another Aven build or its profile helpers are still running; finish closing it first.")
-        child = subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "--monitor"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=None,
-            text=True,
-            start_new_session=True,
-        )
-        child.stdin.write(json.dumps(value) + "\n")
-        child.stdin.close()
-        line = child.stdout.readline().strip()
-        child.stdout.close()
-        if not line.isdecimal():
-            raise ValueError("Aven could not be launched; the previous build remains available.")
-        pid = int(line)
+        pid = launch_bundle(value)
     application_control("activate", pid, value["app"])
     register_application(value)
     print(f"Aven running (PID {pid}); profile preserved.", flush=True)
     return pid
+
+
+def exchange(first, second):
+    """Atomically exchange two names on the same macOS volume (sys/stdio.h)."""
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    rename_swap = 0x00000002
+    if rename(os.fsencode(first), os.fsencode(second), rename_swap) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(first))
+
+
+def relocated(value, destination):
+    """Map the verified artifact names to a new slot without accepting new digests."""
+    source = Path(value["app"]).parent
+    output = Path(destination["app"]).parent
+    artifacts = {str(output / Path(key).relative_to(source)): digest for key, digest in value["artifacts"].items()}
+    result = dict(value, app=destination["app"], artifacts=artifacts)
+    if result.get("diagnostic_receipt") == str(source.parent / "macos-build.json"):
+        result["diagnostic_receipt"] = str(output.parent / "macos-build.json")
+    return result
+
+
+def replacement_paths(base, candidate):
+    # Keep the pinned .app directory itself, even its file ID. Component builds
+    # also ship engine libraries alongside it. Exchange only changed siblings.
+    outputs = []
+    for value in (base, candidate):
+        app = Path(value["app"])
+        if app not in [slot / "out/Aven.app" for slot in SLOTS] or (app / "Contents").is_symlink():
+            raise ValueError("Expected a managed browser with its own Contents directory.")
+        entries = inventory(app.parent)
+        recorded = value["runtime_entries"]
+        if value is base and (app.parent / ".DS_Store").is_file() and not (app.parent / ".DS_Store").is_symlink():
+            # Finder can update its folder view while the browser is running.
+            recorded = {**recorded, ".DS_Store": entries[".DS_Store"]}
+        if recorded != entries:
+            raise ValueError("Runtime inventory changed. Preserve the installation for review.")
+        outputs.append(entries)
+    current, staged = outputs
+    changed = {key for key in current.keys() | staged.keys() if current.get(key) != staged.get(key)}
+    siblings = {key.split("/", 1)[0] for key in changed} - {"Aven.app", ".DS_Store"}
+    if any(key.startswith("Aven.app/") and not key.startswith("Aven.app/Contents/") for key in changed):
+        raise ValueError("Unexpected change outside the signed app contents.")
+    return [*sorted(siblings), "Aven.app/Contents"]
+
+
+def replace_in_place(base, candidate, verify):
+    installed, staged = (Path(value["app"]).parent for value in (base, candidate))
+    if installed == staged or processes(candidate["app"], children=True):
+        raise ValueError("The replacement must be a separate, inactive build.")
+    successor = relocated(candidate, base)
+    rollback = relocated(base, candidate)
+    successor["previous_app"] = rollback["app"]
+    stop(base)
+    require_installed(base)
+    if processes(base["app"], children=True) or processes(candidate["app"], children=True):
+        raise ValueError("Aven reopened during the update. No files were replaced.")
+    # A quit dialog can stay open for minutes. Compare inventories only after
+    # shutdown so nothing added while waiting is moved to the rollback slot.
+    undo = []
+    try:
+        paths = replacement_paths(base, candidate)
+        if processes(base["app"], children=True) or processes(candidate["app"], children=True):
+            raise ValueError("Aven reopened during validation.")
+        for name in paths:
+            old, new = installed / name, staged / name
+            if not os.path.lexists(old) or not os.path.lexists(new):
+                source, target = (old, new) if os.path.lexists(old) else (new, old)
+                source.rename(target)
+                undo.append((Path.rename, target, source))
+            else:
+                exchange(old, new)
+                undo.append((exchange, old, new))
+        validate(successor)
+        validate(rollback)
+        pid = launch(successor)
+        if verify is not None:
+            verify(pid)
+    except BaseException:
+        if undo and processes(successor["app"], children=True):
+            stop(successor)
+        for reverse, first, second in reversed(undo):
+            reverse(first, second)
+        if not processes(base["app"], children=True) and not processes(candidate["app"], children=True):
+            validate(base)
+            launch(base)
+        raise
+    candidate.update(successor)
+    base.update(rollback)
+    return pid
+
+
+def relaunch(base, candidate, *, verify=None):
+    """Install under the operation lock. On success base and candidate follow their builds."""
+    require_installed(base)
+    validate(base)
+    validate(candidate)
+    # Preserve the installed folder. Only a legacy installation moving to
+    # the original Dock path needs to replace the Applications link.
+    fixed = SLOTS[0] / "out/Aven.app"
+    if Path(base["app"]) == fixed or Path(candidate["app"]) != fixed:
+        replacement_paths(base, candidate)
+        return replace_in_place(base, candidate, verify)
+    with tempfile.TemporaryDirectory(prefix=".aven-", dir=INSTALLED.parent) as directory:
+        update = Path(directory) / "update"
+        restore = Path(directory) / "restore"
+        update.symlink_to(candidate["app"])
+        restore.symlink_to(base["app"])
+        stop(base)
+        require_installed(base)
+        try:
+            update.replace(INSTALLED)
+        except OSError:
+            launch(base)
+            raise
+        try:
+            pid = launch(candidate)
+            if verify is not None:
+                verify(pid)
+            return pid
+        except BaseException:
+            stop(candidate)
+            require_installed(candidate)
+            restore.replace(INSTALLED)
+            launch(base)
+            raise
 
 
 def retire(value):
@@ -441,19 +604,19 @@ def retire(value):
 def main():
     require_python()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build", action="store_true", help="Build first, then quit and replace the current preview")
-    parser.add_argument("--monitor", action="store_true", help=argparse.SUPPRESS)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--build", action="store_true", help="Build first, then quit and replace the current preview")
+    mode.add_argument("--filter-timings", action="store_true", help="Filter test logs from stdin without opening Aven")
     args = parser.parse_args()
-    if args.monitor:
-        value = json.loads(sys.stdin.readline())
-        validate(value)
-        return monitor(value)
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise ValueError("These targets require Apple Silicon macOS and Xcode.")
     LOCAL.mkdir(exist_ok=True)
     if RUN.is_symlink():
         raise ValueError("Refuse an aliased launch-control directory.")
     RUN.mkdir(mode=0o700, exist_ok=True)
+    if args.filter_timings:
+        filter_timings(sys.stdin.buffer)
+        return 0
     with (LOCAL / "engine-operation.lock").open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         base = read_snapshot()
@@ -466,21 +629,11 @@ def main():
             validate(previous)
             if inventory(Path(previous["app"]).parent) != previous.get("runtime_entries"):
                 raise ValueError("Older rollback inventory changed; current browser was left intact.")
-        stop(base)
-        try:
-            pid = launch(candidate)
-        except BaseException:
-            stop(candidate)
-            launch(base)
-            raise
+        pid = relaunch(base, candidate)
+        candidate["runtime_entries"] = inventory(Path(candidate["app"]).parent)
         base["runtime_entries"] = inventory(Path(base["app"]).parent)
         base.update(status="retained-working-rollback", pid=None, launch_pid=None)
         engine.atomic_json(ROLLBACK, base)
-        if Path(base["app"]).parent.parent in SLOTS:
-            engine.atomic_json(
-                Path(base["app"]).parent.parent / "slot.json",
-                {"owner": "macos-aven-crypto", "status": "retained-working-rollback"},
-            )
         candidate.update(
             status="running-for-user-testing",
             pid=pid,
@@ -488,6 +641,11 @@ def main():
             verification_scope="Incremental development build/signing and native application startup; full qualification remains separate.",
         )
         engine.atomic_json(STATE, candidate)
+        for value in (base, candidate):
+            slot = Path(value["app"]).parent.parent
+            if slot in SLOTS:
+                engine.atomic_json(slot / "macos-build.json", value)
+                engine.atomic_json(slot / "slot.json", {"owner": "macos-aven-crypto", "status": value["status"]})
         PENDING.unlink()
         if previous and previous["app"] not in (base["app"], candidate["app"]):
             retire(previous)

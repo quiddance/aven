@@ -566,7 +566,8 @@ final class ShortcutTests: XCTestCase {
                 XCTAssertEqual(try Workspace.load(from: state), store.workspace)
 
                 store.performCommand(.previousRecentTab)
-                XCTAssertEqual(store.recentTabIDs, [b.id, d.id, a.id, c.id])
+                // This window just left A. The newer visit on D must not steal its position.
+                XCTAssertEqual(store.recentTabIDs, [b.id, a.id, c.id, d.id])
                 XCTAssertEqual(store.recentTabIndex, 3)
                 store.finishRecentTabs(commit: false)
                 XCTAssertEqual(store.selectedTab?.id, b.id)

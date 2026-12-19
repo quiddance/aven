@@ -4,6 +4,7 @@ import SwiftUI
 struct CommandBarInput: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
+    var selectHistory: ((Int) -> Bool)?
     let command: (Selector, NSEvent.ModifierFlags) -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -38,6 +39,8 @@ struct CommandBarInput: NSViewRepresentable {
         if !context.coordinator.focused {
             DispatchQueue.main.async { [weak field, weak coordinator = context.coordinator] in
                 guard let field, let window = field.window, let coordinator, !coordinator.focused else { return }
+                coordinator.field = field
+                (window.windowController as? AvenWindowController)?.commandInput = coordinator
                 coordinator.focused = window.makeFirstResponder(field)
                 field.selectText(nil)
             }
@@ -47,6 +50,7 @@ struct CommandBarInput: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: CommandBarInput
         var focused = false
+        weak var field: NSTextField?
         init(_ parent: CommandBarInput) { self.parent = parent }
 
         func controlTextDidChange(_ notification: Notification) {

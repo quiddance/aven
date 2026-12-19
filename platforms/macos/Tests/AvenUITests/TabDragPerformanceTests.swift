@@ -4,6 +4,33 @@ import XCTest
 
 @MainActor
 final class TabDragPerformanceTests: XCTestCase {
+    func testScrollingKeepsIncomingTargetsCurrentWithoutResolvingIdleRows() {
+        let drag = TabDragSession(), tab = UUID(), before = UUID(), target = UUID(), space = UUID()
+        var resolutions = 0
+        func register(y: CGFloat) {
+            let frame = CGRect(x: 0, y: y, width: 300, height: 37)
+            drag.register(
+                target, frame: frame, priority: 2, insertion: { _, _ in frame },
+                cue: { _, _ in
+                    resolutions += 1
+                    return .insertion(space: space, placement: .tabs, before: before, groupWith: nil)
+                }
+            ) { _, _ in }
+        }
+        for y in 0...200 { register(y: CGFloat(y)) }
+        XCTAssertEqual(resolutions, 0)
+        XCTAssertNil(drag.incomingTab(tab, at: CGPoint(x: 10, y: 10)))
+        XCTAssertEqual(drag.incomingTab(tab, at: CGPoint(x: 10, y: 210)), before)
+        XCTAssertEqual(resolutions, 1)
+        // Unrelated scrolling rows must not clear another window's active insertion line.
+        let other = UUID()
+        drag.register(other, frame: .zero, priority: 0) { _, _ in }
+        drag.remove(other)
+        XCTAssertEqual(drag.insertionFrame?.minY, 200)
+        _ = drag.incomingTab(tab, at: nil)
+        XCTAssertNil(drag.insertionFrame)
+    }
+
     func testPointerMovementDoesNotInvalidateTheBrowserAndEverySidebarRow() {
         let drag = TabDragSession(), tab = UUID(), target = UUID()
         let frame = CGRect(x: 0, y: 0, width: 300, height: 400)

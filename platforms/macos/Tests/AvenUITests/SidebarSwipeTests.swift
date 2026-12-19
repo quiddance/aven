@@ -15,13 +15,105 @@ final class SidebarSwipeTests: XCTestCase {
             var transactions = [Transaction]()
             let host = NSHostingView(
                 rootView: SwipeTransactionProbe { transactions.append($0) }
-                    .modifier(SidebarSwipeOffset(progress: progress, swipe: swipe, layer: .drawer, width: 320))
+                    .modifier(
+                        DrawerTransition(
+                            progress: progress, swipe: swipe, section: section, layer: .drawer,
+                            sidebarWidth: 320, drawerWidth: 540)
+                    )
                     .transaction { $0.animation = .easeOut(duration: 0.2) })
             host.frame = NSRect(x: 0, y: 0, width: 320, height: 400)
             host.layoutSubtreeIfNeeded()
-            XCTAssertEqual(try XCTUnwrap(transactions.last).disablesAnimations, section == nil)
+            XCTAssertFalse(try XCTUnwrap(transactions.last).disablesAnimations)
             XCTAssertNotNil(transactions.last?.animation)
         }
+    }
+
+    @MainActor
+    func testDrawerTrackingUsesIntermediateWidthsInBothDirections() throws {
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        for section: LibrarySection? in [nil, .downloads, .media, .archived] {
+            let id = UUID(), progress = SidebarSwipeProgress()
+            let swipe = try XCTUnwrap(SidebarSwipe(selection: id, spaces: [id], librarySection: section))
+            progress.amount = section == nil ? 0.25 : -0.75
+            for layer in [DrawerTransition.Layer.panel, .reservation] {
+                let host = NSHostingView(
+                    rootView: Color.clear.frame(height: 10)
+                        .modifier(
+                            DrawerTransition(
+                                progress: progress, swipe: swipe, section: section, layer: layer,
+                                sidebarWidth: 320, drawerWidth: 540)))
+                let initial: CGFloat = layer == .panel ? 320 : 0
+                let expected: CGFloat = reduced ? (section == nil ? initial : 540) : initial + (540 - initial) / 4
+                let coversPage = layer == .reservation && section != .media
+                XCTAssertEqual(host.fittingSize.width, coversPage ? 0 : expected, accuracy: 0.5)
+            }
+        }
+    }
+
+    @MainActor
+    func testDrawerTrackingOnlyPreparesTheDestinationOnTheActiveSide() throws {
+        let (store, directory) = fixture()
+        defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
+        let ids = store.workspace.spaces.map(\.id)
+        let session = SidebarSwipeSession()
+        let swipe = try XCTUnwrap(session.begin(selection: ids[0], spaces: ids, towardDownloads: true))
+        XCTAssertEqual(swipe.panes, [ids[0]])
+        var changes = 0
+        let observer = session.$swipe.dropFirst().sink { _ in changes += 1 }
+        defer { observer.cancel() }
+        for amount: CGFloat in [0.1, 0.45, 0.2, 0] {
+            XCTAssertTrue(session.update(swipe.id, amount: amount, finished: false, store: store))
+        }
+        XCTAssertEqual(changes, 0)
+        XCTAssertTrue(session.update(swipe.id, amount: -0.2, finished: false, store: store))
+        XCTAssertEqual(session.swipe?.panes, [ids[0], ids[1]])
+        XCTAssertEqual(session.swipe?.previewingDownloads, false)
+        XCTAssertTrue(session.update(swipe.id, amount: 0.3, finished: false, store: store))
+        XCTAssertEqual(session.swipe?.panes, [ids[0]])
+        XCTAssertEqual(session.swipe?.previewingDownloads, true)
+        XCTAssertEqual(changes, 2)
+        XCTAssertNil(store.librarySection)
+        XCTAssertEqual(store.space.id, ids[0])
+    }
+
+    @MainActor
+    func testDrawerTrackingPreservesLastSampleForTheButtonTransition() throws {
+        let (store, directory) = fixture()
+        defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
+        store.toggleSidebar()
+        store.setSidebarRevealed(true)
+        let ids = store.workspace.spaces.map(\.id)
+        let session = SidebarSwipeSession()
+        var samples = [CGFloat]()
+        let observer = store.$librarySection.dropFirst().sink { _ in
+            XCTAssertNil(session.swipe)
+            samples.append(session.progress.amount)
+        }
+        defer { observer.cancel() }
+        for section: LibrarySection? in [nil, .downloads] {
+            let swipe = try XCTUnwrap(session.begin(selection: ids[0], spaces: ids, librarySection: section))
+            let amount: CGFloat = section == nil ? 0.3 : -0.3
+            XCTAssertTrue(session.update(swipe.id, amount: amount, phase: .changed, finished: false, store: store))
+            XCTAssertTrue(session.update(swipe.id, amount: amount, phase: .ended, finished: false, store: store))
+        }
+        XCTAssertEqual(samples, [0.3, -0.3])
+        XCTAssertTrue(store.sidebarRevealed)
+    }
+
+    @MainActor
+    func testDrawerTrackingKeepsSidebarUntilPointerMovesOutside() {
+        let view = WindowHoverRegion.HoverView()
+        let frame = NSRect(x: 0, y: 0, width: 320, height: 500)
+        let point = NSPoint(x: 440, y: 100)
+        var events = [Bool]()
+        view.changed = { events.append($0) }
+        view.returnPointer = point
+        view.sample(at: point, frame: frame)
+        view.sample(at: point, frame: frame)
+        XCTAssertEqual(events, [true])
+        view.sample(at: NSPoint(x: 200, y: 100), frame: frame)
+        view.sample(at: point, frame: frame)
+        XCTAssertEqual(events, [true, false])
     }
 
     @MainActor
@@ -200,7 +292,7 @@ final class SidebarSwipeTests: XCTestCase {
     }
 
     @MainActor
-    func testFirstSpaceOpensDownloadsOnlyAtTheSettledEndpoint() throws {
+    func testFirstSpaceOpensDownloadsOnSettledFallback() throws {
         let (store, directory) = fixture()
         defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
         let id = store.space.id, session = SidebarSwipeSession()
@@ -331,19 +423,70 @@ final class SidebarSwipeTests: XCTestCase {
         XCTAssertNil(session.swipe)
     }
 
-    func testDrawerOpeningTracksAndClosingUsesTheBackTransition() throws {
+    func testDrawerTracksBothDirectionsAndReversalWithoutPagingTheFirstSpace() throws {
         let ids = [UUID(), UUID()]
         let first = try XCTUnwrap(SidebarSwipe(selection: ids[0], spaces: ids))
-        XCTAssertEqual(first.offset(for: ids[0], width: 320, amount: 0.5), 0)
-        XCTAssertEqual(first.panelOffset(drawer: false, width: 320, amount: 0.5), 160)
-        XCTAssertEqual(first.panelOffset(drawer: true, width: 320, amount: 0.5), -160)
-        XCTAssertEqual(first.offset(for: ids[0], width: 320, amount: -0.5), -160)
-        XCTAssertEqual(first.panelOffset(drawer: false, width: 320, amount: -0.5), 0)
-        let drawer = try XCTUnwrap(SidebarSwipe(selection: ids[1], spaces: ids, librarySection: .media))
-        XCTAssertEqual(drawer.panes, [ids[1]])
-        for amount: CGFloat in [-0.1, -0.5, -1] {
-            XCTAssertEqual(drawer.panelOffset(drawer: true, width: 320, amount: amount), 0)
-            XCTAssertEqual(drawer.panelOffset(drawer: false, width: 320, amount: amount), 0)
+        let next = try XCTUnwrap(SidebarSwipe(selection: ids[1], spaces: ids))
+        for amount: CGFloat in [0, 0.25, 0.75, 0.5, 1] {
+            XCTAssertEqual(first.drawerFraction(amount: amount, reduceMotion: false), amount)
+            XCTAssertEqual(first.offset(for: ids[0], width: 320, amount: amount), 0)
+            XCTAssertEqual(next.drawerFraction(amount: amount, reduceMotion: false), 0)
+            XCTAssertEqual(first.drawerFraction(amount: amount, reduceMotion: true), 0)
+            for section in [LibrarySection.media, .downloads, .archived, .spaces] {
+                let drawer = try XCTUnwrap(SidebarSwipe(selection: ids[0], spaces: ids, librarySection: section))
+                XCTAssertEqual(drawer.drawerFraction(amount: -amount, reduceMotion: false), 1 - amount)
+                XCTAssertEqual(drawer.drawerFraction(amount: -amount, reduceMotion: true), 1)
+            }
+        }
+        XCTAssertEqual(first.drawerFraction(amount: -0.5, reduceMotion: false), 0)
+    }
+
+    @MainActor
+    func testDrawerFlickCommitsOnLiftAndBackRestoresTheTemporarySidebar() throws {
+        let (store, directory) = fixture()
+        defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
+        let ids = store.workspace.spaces.map(\.id)
+        let session = SidebarSwipeSession()
+        store.toggleSidebar()
+        for side in [SidebarPosition.left, .right] {
+            store.setSidebarPosition(side)
+            store.setSidebarRevealed(true)
+            let open = try XCTUnwrap(session.begin(selection: ids[0], spaces: ids))
+            XCTAssertTrue(session.update(open.id, amount: 0.12, phase: .changed, finished: false, store: store))
+            XCTAssertNil(store.librarySection)
+            XCTAssertTrue(session.update(open.id, amount: 0.15, phase: .ended, finished: false, store: store))
+            XCTAssertEqual(store.librarySection, .downloads)
+            XCTAssertNil(session.swipe)
+            XCTAssertFalse(session.update(open.id, amount: 1, finished: true, store: store))
+            for section in [LibrarySection.downloads, .media, .spaces, .archived] {
+                store.librarySection = section
+                let close = try XCTUnwrap(session.begin(selection: ids[0], spaces: ids, librarySection: section))
+                XCTAssertTrue(session.update(close.id, amount: -0.2, phase: .ended, finished: false, store: store))
+                XCTAssertNil(store.librarySection)
+                XCTAssertTrue(store.sidebarRevealed)
+                XCTAssertFalse(store.sidebarVisible)
+                XCTAssertEqual(store.space.id, ids[0])
+            }
+            store.librarySection = .downloads
+            LibraryView.dismiss(store, reduceMotion: true)
+            XCTAssertFalse(store.sidebarShown)
+        }
+    }
+
+    @MainActor
+    func testCancelledDrawerCanImmediatelyRetryAndIgnoresLateEndpoint() throws {
+        let (store, directory) = fixture()
+        defer { store.shutdown(); try? FileManager.default.removeItem(at: directory) }
+        let ids = store.workspace.spaces.map(\.id)
+        let session = SidebarSwipeSession()
+        for section: LibrarySection? in [nil, .downloads] {
+            store.librarySection = section
+            let swipe = try XCTUnwrap(session.begin(selection: ids[0], spaces: ids, librarySection: section))
+            let amount: CGFloat = section == nil ? 1 : -1
+            XCTAssertTrue(session.update(swipe.id, amount: amount, phase: .cancelled, finished: false, store: store))
+            XCTAssertTrue(session.update(swipe.id, amount: amount, finished: true, store: store))
+            XCTAssertEqual(store.librarySection, section)
+            XCTAssertNil(session.swipe)
         }
     }
 

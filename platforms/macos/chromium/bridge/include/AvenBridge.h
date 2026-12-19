@@ -146,6 +146,7 @@ NS_SWIFT_UI_ACTOR
 - (void)focus;
 - (void)requestClose:(void (^)(BOOL allowed))completion;
 @optional
+@property(nonatomic, readonly) BOOL openedFromPictureInPicture;
 @property(nonatomic, readonly) BOOL hasDisplayFrame;
 @property(nonatomic, readonly, nullable) NSString* cachedDisplayFrameID;
 - (void)openEssentialItem:(NSURL*)item
