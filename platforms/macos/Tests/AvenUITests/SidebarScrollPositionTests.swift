@@ -20,17 +20,16 @@ final class SidebarScrollPositionTests: XCTestCase {
         store.workspace.spaces[0].tabs = (0..<40).map { AvenTab(url: url, title: "Tab \($0)", pinned: $0 < 8) }
         store.workspace.spaces.append(second)
         store.toggleSidebar()
-        let host = NSHostingView(rootView: AvenView(store: store))
+        let host = NSHostingView(rootView: SidebarOverlay(store: store))
         host.frame = NSRect(x: 0, y: 0, width: 1000, height: 640)
         let window = NSWindow(contentRect: host.frame, styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        // Drive reveal directly. A hidden window would otherwise schedule a hide on loss of key status.
         window.ignoresMouseEvents = true
         window.contentView = host
         defer { window.contentView = nil; window.close() }
 
         func list(_ view: NSView) -> NSScrollView? {
-            if let scroll = view as? NSScrollView, scroll.bounds.height > 100, scroll.bounds.width < 480 {
+            if let scroll = view as? NSScrollView {
                 return scroll
             }
             for child in view.subviews {
@@ -48,10 +47,11 @@ final class SidebarScrollPositionTests: XCTestCase {
             XCTFail("The sidebar did not finish updating")
         }
 
-        func reveal() async throws -> NSScrollView {
+        func reveal(line: UInt = #line) async throws -> NSScrollView {
             withAnimation(.spring(response: 0.22, dampingFraction: 0.95)) { store.setSidebarRevealed(true) }
             try await settle { list(host) != nil }
-            return try XCTUnwrap(list(host))
+            XCTAssertTrue(store.sidebarRevealed, line: line)
+            return try XCTUnwrap(list(host), line: line)
         }
 
         func scrollAndHide(_ scroll: NSScrollView, _ offset: CGFloat) async throws {
@@ -97,5 +97,28 @@ final class SidebarScrollPositionTests: XCTestCase {
         let short = try await reveal()
         XCTAssertEqual(short.contentView.bounds.minY, 0, accuracy: 0.5)
         XCTAssertFalse(window.isVisible)
+    }
+}
+
+/// Exercise the real Space panes and tab list without the app-wide focus and
+/// editing notifications that dismiss a browser overlay in a background window.
+private struct SidebarOverlay: View {
+    @ObservedObject var store: AvenStore
+    @StateObject private var drag = TabDragSession()
+    @StateObject private var swipe = SidebarSwipeSession()
+    @State private var positions = SidebarScrollPositions()
+
+    var body: some View {
+        let left = store.sidebarPosition == .left
+        Color.clear.overlay(alignment: left ? .leading : .trailing) {
+            if store.sidebarRevealed {
+                SidebarSpaces(store: store, swipeSession: swipe) { space in
+                    TabList(store: store, space: space, scrollPositions: positions, edit: { _ in })
+                }
+                .frame(width: 320, height: 450)
+                .transition(.move(edge: left ? .leading : .trailing))
+            }
+        }
+        .environmentObject(drag)
     }
 }
