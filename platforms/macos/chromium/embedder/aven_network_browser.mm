@@ -297,10 +297,7 @@ class Broker final : public aven::mojom::NetworkBroker {
     int64_t owner = tokens.background;
     if ([space isKindOfClass:NSString.class]) {
       std::string key = base::SysNSStringToUTF8(space);
-      auto [slot, added] = tokens.owners.try_emplace(key, 0);
-      if (added)
-        slot->second = NewToken();
-      owner = slot->second;
+      owner = AvenSpaceNetworkOwner(profile, key);
       spaces[key] = row;
     }
     specifications[owner] = row;
@@ -523,7 +520,13 @@ int64_t AvenSpaceNetworkOwner(content::RenderFrameHost* frame) {
   auto page = tokens.pages.find(data->owner);
   if (page == tokens.pages.end())
     return INT64_MAX;
-  auto [slot, added] = tokens.owners.try_emplace(page->second.space, 0);
+  return AvenSpaceNetworkOwner(contents->GetBrowserContext(),
+                               page->second.space);
+}
+int64_t AvenSpaceNetworkOwner(content::BrowserContext* context,
+                              const std::string& space) {
+  auto& tokens = Tokens(Profile::FromBrowserContext(context));
+  auto [slot, added] = tokens.owners.try_emplace(space, 0);
   if (added)
     slot->second = NewToken();
   return slot->second;

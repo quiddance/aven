@@ -435,7 +435,7 @@ struct AvenNativeRequest {
   std::unique_ptr<network::SimpleURLLoader> loader;
   mojo::Remote<network::mojom::URLLoaderFactory> factory;
   __strong id operation;
-  __strong NSString* profile;
+  std::string profile_key;
   void (^completion)(NSData*, NSInteger, NSDictionary<NSString*, NSString*>*, NSURL*, NSString*);
   ~AvenNativeRequest() {
     if (completion) completion(nil, 0, @{}, nil, @"The network request was cancelled.");
@@ -480,6 +480,8 @@ struct AvenNativeRequest {
                  contextMenu:(BOOL)contextMenu
                       source:(content::WebContents*)source;
 - (void)watchProfile:(Profile*)profile identifier:(NSString*)identifier;
+- (void)withBrowserProfile:(NSString*)profileID
+                     ready:(void (^)(Profile*, NSString*))ready;
 - (BOOL)canLoadProfile:(NSString*)identifier;
 - (id)beginProfileOperation:(NSString*)identifier;
 - (void)endProfileOperation:(NSString*)identifier;
@@ -3048,7 +3050,11 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
   _encryptedProfiles[key] = 0;
   ++_profileEpochs[key];
   for (auto it = _networkRequests.begin(); it != _networkRequests.end();) {
-    if ([it->second->profile isEqual:identifier]) it = _networkRequests.erase(it); else ++it;
+    if (it->second->profile_key == key) {
+      it = _networkRequests.erase(it);
+    } else {
+      ++it;
+    }
   }
   for (AVPageImpl* page in [_pages.allValues copy]) {
     if (ProfileStorageKey(page->_profileID) == key) {
@@ -4207,6 +4213,9 @@ std::optional<MigrationCookie> ParseMigrationCookie(
         }
       }));
 }
+- (NSUInteger)pageCountForTesting {
+  return _pages.count;
+}
 - (void)cancelNetworkRequest:(NSString*)identifier { _networkRequests.erase(base::SysNSStringToUTF8(identifier)); }
 - (void)fetchNetworkRequest:(NSString*)identifier request:(NSURLRequest*)request profile:(NSString*)profileID
                      space:(NSString*)spaceID
@@ -4224,29 +4233,37 @@ std::optional<MigrationCookie> ParseMigrationCookie(
   const auto key = base::SysNSStringToUTF8(identifier);
   if (_networkRequests.contains(key)) { completion(nil, 0, @{}, nil, @"Duplicate network request."); return; }
   auto operation = std::make_unique<AvenNativeRequest>();
-  operation->operation = [self beginProfileOperation:profileID];
-  operation->profile = profileID;
+  id ticket = [self beginProfileOperation:profileID];
+  operation->operation = ticket;
+  operation->profile_key = ProfileStorageKey(profileID);
   operation->completion = [completion copy];
   _networkRequests.emplace(key, std::move(operation));
   __weak AVEngineImpl* weakSelf = self;
-  NSString* temporary = NSUUID.UUID.UUIDString;
-  [self createPage:temporary profile:profileID completion:^(id<AVPage> result, NSString* error) {
+  [self withBrowserProfile:profileID ready:^(Profile* profile, NSString*) {
     AVEngineImpl* owner = weakSelf;
     if (!owner) return;
     auto found = owner->_networkRequests.find(key);
-    AVPageImpl* page = owner->_pages[temporary];
-    if (found == owner->_networkRequests.end() || error || !page || ![owner canLoadProfile:profileID]) {
-      [owner closePage:temporary]; owner->_networkRequests.erase(key); return;
+    // A cancelled request's profile lookup can finish after its ID is reused.
+    if (found == owner->_networkRequests.end() ||
+        found->second->operation != ticket) {
+      return;
     }
-    if (spaceID) AvenSetNetworkSpace(page->_contents.get(), base::SysNSStringToUTF8(spaceID));
+    if (!profile || ![owner canLoadProfile:profileID]) {
+      owner->_networkRequests.erase(found);
+      return;
+    }
     auto params = network::mojom::URLLoaderFactoryParams::New();
     params->process_id = network::OriginatingProcessId::browser();
     params->is_trusted = true;
     params->is_orb_enabled = false;
-    params->aven_owner = AvenNetworkOwner(page->_contents.get());
+    // Network-only requests share the configured Space route. Only unscoped
+    // requests use the profile background route (owner zero).
+    params->aven_owner = spaceID ? AvenSpaceNetworkOwner(
+                                      profile, base::SysNSStringToUTF8(spaceID))
+                                : 0;
     params->automatically_assign_isolation_info = true;
     params->network_restrictions_id = network::GetNoOpNetworkRestrictionsId();
-    auto* partition = page->_contents->GetBrowserContext()->GetDefaultStoragePartition();
+    auto* partition = profile->GetDefaultStoragePartition();
     auto& state = *found->second;
     partition->GetNetworkContext()->CreateURLLoaderFactory(state.factory.BindNewPipeAndPassReceiver(), std::move(params));
     auto resource = std::make_unique<network::ResourceRequest>();
@@ -4260,7 +4277,8 @@ std::optional<MigrationCookie> ParseMigrationCookie(
       if (name.length > 1024 || value.length > 16384 ||
           !net::HttpUtil::IsValidHeaderName(base::SysNSStringToUTF8(name)) ||
           !net::HttpUtil::IsValidHeaderValue(base::SysNSStringToUTF8(value))) {
-        [owner closePage:temporary]; owner->_networkRequests.erase(key); return;
+        owner->_networkRequests.erase(key);
+        return;
       }
       resource->headers.SetHeader(base::SysNSStringToUTF8(name), base::SysNSStringToUTF8(value));
     }
@@ -4279,13 +4297,11 @@ std::optional<MigrationCookie> ParseMigrationCookie(
       if (noRedirect || !redirect.new_url.SchemeIsHTTPOrHTTPS() || redirect.new_url.has_username() || redirect.new_url.has_password() ||
           (before.SchemeIs("https") && !redirect.new_url.SchemeIs("https"))) {
         AVEngineImpl* current = weakSelf;
-        [current closePage:temporary];
         if (current) current->_networkRequests.erase(key);
       }
     }));
     state.loader->SetAllowHttpErrorResults(true);
     state.loader->SetTimeoutDuration(base::Seconds(15));
-    // Keep the temporary owner alive through the request; it never navigates.
     state.loader->DownloadToString(state.factory.get(), base::BindOnce(^(std::optional<std::string> body) {
       AVEngineImpl* current = weakSelf;
       if (!current) return;
@@ -4306,7 +4322,6 @@ std::optional<MigrationCookie> ParseMigrationCookie(
       NSURL* finalURL = [NSURL URLWithString:base::SysUTF8ToNSString(value->loader->GetFinalURL().spec())];
       NSData* data = body ? [NSData dataWithBytes:body->data() length:body->size()] : nil;
       BOOL valid = [current canLoadProfile:profileID] && value->loader->NetError() == net::OK && body.has_value();
-      [current closePage:temporary];
       reply(valid ? data : nil, status, headers, finalURL, valid ? nil : @"The scoped network request failed.");
     }), 2097152);
   }];
@@ -4361,15 +4376,28 @@ std::optional<MigrationCookie> ParseMigrationCookie(
     completion(_pages[identifier], nil);
     return;
   }
+  [self withBrowserProfile:profileID
+                     ready:^(Profile* profile, NSString* error) {
+                       AVEngineImpl* owner = weakOperationOwner;
+                       if (!profile || !owner) {
+                         completion(nil, error);
+                         return;
+                       }
+                       [owner createPage:identifier
+                             withProfile:profile
+                               profileID:profileID
+                              completion:completion];
+                     }];
+}
+- (void)withBrowserProfile:(NSString*)profileID
+                     ready:(void (^)(Profile*, NSString*))ready {
+  CHECK([NSThread isMainThread]);
   if (_privateProfile) {
     if (![profileID isEqualToString:_privateProfileID]) {
-      completion(nil, @"This profile does not belong to the private window.");
+      ready(nullptr, @"This profile does not belong to the private window.");
       return;
     }
-    [self createPage:identifier
-         withProfile:_privateProfile
-           profileID:profileID
-          completion:completion];
+    ready(_privateProfile, nil);
     return;
   }
   ProfileManager* manager = g_browser_process->profile_manager();
@@ -4382,7 +4410,7 @@ std::optional<MigrationCookie> ParseMigrationCookie(
         AVEngineImpl* owner = weak_self;
         if (!owner || !profile || ![owner canLoadProfile:profileID] ||
             owner->_profileEpochs[ProfileStorageKey(profileID)] != epoch) {
-          completion(nil, @"Could not initialize the browser profile.");
+          ready(nullptr, @"Could not initialize the browser profile.");
           return;
         }
         const std::string key = ProfileStorageKey(profileID);
@@ -4392,15 +4420,12 @@ std::optional<MigrationCookie> ParseMigrationCookie(
           auto keep_alive = ScopedProfileKeepAlive::TryAcquire(
               profile, ProfileKeepAliveOrigin::kBrowserWindow);
           if (!keep_alive) {
-            completion(nil, @"The browser profile is closing.");
+            ready(nullptr, @"The browser profile is closing.");
             return;
           }
           owner->_profiles.emplace(key, std::move(keep_alive));
         }
-        [owner createPage:identifier
-              withProfile:profile
-                profileID:profileID
-               completion:completion];
+        ready(profile, nil);
       }));
 }
 - (void)createPage:(NSString*)identifier

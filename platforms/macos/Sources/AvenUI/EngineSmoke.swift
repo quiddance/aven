@@ -168,6 +168,7 @@ final class EngineSmoke {
                 return
             }
             if ProcessInfo.processInfo.arguments.contains("--aven-smoke-history-only") {
+                guard await checkNetworkRequestCleanup() else { return }
                 guard shortcutStore.createProfile("History isolation") != nil else {
                     finish(error: "Could not create the history isolation profile"); return
                 }
