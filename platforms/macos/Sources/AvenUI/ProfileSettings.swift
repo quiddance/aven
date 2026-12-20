@@ -15,6 +15,19 @@ struct ProfileSettings: View {
 
     private var native: [String: Any] { store.engineProfileSettings[id] ?? [:] }
 
+    @ViewBuilder
+    private var searchEngineChoices: some View {
+        let engines = SearchEngine.profileChoices(in: native)
+        if let current = native["searchKeyword"] as? String,
+            !engines.contains(where: { $0["keyword"] == current })
+        {
+            Text(native["searchName"] as? String ?? current).tag(current).disabled(true)
+        }
+        ForEach(engines, id: \.self) {
+            Text($0["name"] ?? "Search").tag($0["keyword"] ?? "")
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             profileControls
@@ -35,14 +48,7 @@ struct ProfileSettings: View {
                                             ?? store.profilePreferences(id).searchEngine.keyword
                                     }, set: { set(["searchKeyword": $0]) })
                             ) {
-                                let engines =
-                                    native["searchEngines"] as? [[String: String]]
-                                    ?? SearchEngine.allCases.map {
-                                        ["name": $0.rawValue, "keyword": $0.keyword]
-                                    }
-                                ForEach(engines, id: \.self) {
-                                    Text($0["name"] ?? "Search").tag($0["keyword"] ?? "")
-                                }
+                                searchEngineChoices
                             }.labelsHidden().frame(maxWidth: 170, alignment: .trailing)
                         }
                         Divider()

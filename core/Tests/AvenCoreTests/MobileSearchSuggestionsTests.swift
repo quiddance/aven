@@ -6,9 +6,10 @@ import XCTest
 final class MobileSearchSuggestionsTests: XCTestCase {
     func testKnownSuggestionProvidersUseHTTPSAndEncodeQuerySeparately() throws {
         let hosts: [SearchEngine: String] = [
-            .duckDuckGo: "duckduckgo.com", .google: "www.google.com", .bing: "www.bing.com",
+            .duckDuckGo: "duckduckgo.com", .google: "www.google.com",
             .brave: "search.brave.com", .ecosia: "ac.ecosia.org",
         ]
+        XCTAssertEqual(SearchEngine.allCases, [.duckDuckGo, .google, .brave, .ecosia])
         for engine in SearchEngine.allCases {
             var preferences = ProfilePreferences()
             preferences.searchEngine = engine

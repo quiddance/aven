@@ -15,7 +15,6 @@ ASSETS = ROOT / "assets/search-engines"
 PROVIDERS = {
     "duckduckgo": "duckduckgo.com",
     "google": "google.com",
-    "microsoftbing": "bing.com",
     "brave": "search.brave.com",
     "ecosia": "ecosia.org",
 }

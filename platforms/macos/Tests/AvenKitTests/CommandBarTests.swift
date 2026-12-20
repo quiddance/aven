@@ -135,15 +135,20 @@ final class CommandBarTests: XCTestCase {
     }
 
     func testProvidersRoundTripAndOlderProfilesKeepTheirDefaults() throws {
-        let old = try JSONDecoder().decode(ProfilePreferences.self, from: Data("{\"searchEngine\":\"Bing\"}".utf8))
+        let old = try JSONDecoder().decode(ProfilePreferences.self, from: Data("{\"searchEngine\":\"Brave\"}".utf8))
         XCTAssertTrue(old.searchProviders.isEmpty)
-        XCTAssertEqual(old.searchEngine, .bing)
+        XCTAssertEqual(old.searchEngine, .brave)
         var preferences = old
         preferences.searchProviders = [
             try XCTUnwrap(SearchProvider(name: "Video", queryURL: "https://example.com/?q={query}"))
         ]
         XCTAssertEqual(
             try JSONDecoder().decode(ProfilePreferences.self, from: JSONEncoder().encode(preferences)), preferences)
+        let legacy = try JSONEncoder().encode(preferences)
+        let saved = String(decoding: legacy, as: UTF8.self).replacingOccurrences(of: "Brave", with: "Bing")
+        let migrated = try JSONDecoder().decode(ProfilePreferences.self, from: Data(saved.utf8))
+        XCTAssertEqual(migrated.searchEngine, .duckDuckGo)
+        XCTAssertEqual(migrated.searchProviders, preferences.searchProviders)
     }
 
     func testRecentTabsAndSearchStayInTheCurrentSpaceAndSwitchWithoutDuplicating() async throws {
@@ -179,13 +184,13 @@ final class CommandBarTests: XCTestCase {
             XCTAssertEqual(store.space.tabs.count, 8)
             let provider = try XCTUnwrap(SearchProvider(name: "Video", queryURL: "https://video.example/?q={query}"))
             store.updateProfilePreferences(profileID) {
-                $0.searchProviders = [provider]; $0.searchEngine = .bing
+                $0.searchProviders = [provider]; $0.searchEngine = .brave
             }
             XCTAssertEqual(store.commandBarProviders(matching: " VID "), [provider])
             XCTAssertTrue(store.commandBarProviders(matching: "").isEmpty)
             store.commandBarEditsCurrentTab = false
             store.search("arbitrary words")
-            XCTAssertEqual(store.selectedTab?.url.host, "bing.com")
+            XCTAssertEqual(store.selectedTab?.url.host, "search.brave.com")
             let count = store.space.tabs.count
             store.commandBarEditsCurrentTab = true
             store.search("cats & dogs", provider: provider)

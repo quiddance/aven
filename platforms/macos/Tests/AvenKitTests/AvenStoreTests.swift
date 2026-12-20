@@ -348,12 +348,12 @@ final class AvenStoreTests: XCTestCase {
             let first = store.space.profileID
             let second = try XCTUnwrap(store.createProfile("Work", icon: "👩🏽‍💻"))
             store.updateProfilePreferences(second) {
-                $0.searchEngine = .bing; $0.archiveHours = 168
+                $0.searchEngine = .brave; $0.archiveHours = 168
             }
             XCTAssertEqual(store.profilePreferences(first).searchEngine, .duckDuckGo)
             store.addSpace(name: "Work", profileID: second)
             store.navigate("a phrase & more")
-            XCTAssertEqual(store.selectedTab?.url.host, "bing.com")
+            XCTAssertEqual(store.selectedTab?.url.host, "search.brave.com")
             XCTAssertEqual(
                 URLComponents(url: store.selectedTab!.url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value,
                 "a phrase & more")
