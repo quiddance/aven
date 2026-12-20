@@ -8,6 +8,15 @@
 It’s a spiritual successor to Arc.</p>
 
 <p align="center">
+  <a href="https://github.com/quiddance/aven/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img alt="Builds and tests on main" src="https://img.shields.io/github/actions/workflow/status/quiddance/aven/ci.yml?branch=main&amp;event=push&amp;label=builds%20%26%20tests"></a>
+  <a href="https://github.com/quiddance/aven/actions/workflows/release-check.yml?query=event%3Apull_request"><img alt="Release tests on pull requests" src="https://img.shields.io/github/actions/workflow/status/quiddance/aven/release-check.yml?event=pull_request&amp;label=release%20tests"></a>
+  <a href="platforms/macos/chromium/lock.json"><img alt="Pinned Chromium version for macOS" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fquiddance%2Faven%2Fmain%2Fplatforms%2Fmacos%2Fchromium%2Flock.json&amp;query=%24.version&amp;label=Chromium&amp;color=4285F4"></a>
+  <a href="LICENSE"><img alt="Source license, MPL 2.0" src="https://img.shields.io/github/license/quiddance/aven"></a>
+  <a href="https://aven.space/"><img alt="Aven website" src="https://img.shields.io/badge/website-aven.space-14736c"></a>
+</p>
+
+<p align="center">
+  <a href="https://aven.space/docs">User guide</a> ·
   <a href="docs/ARC_COMPARISON.md">Arc vs. Aven</a> ·
   <a href="#features-by-platform">Features by platform</a> ·
   <a href="ROADMAP.md">Roadmap</a> ·
@@ -55,9 +64,11 @@ Private browsing is temporary. Private Spaces persist and can be locked. On Wind
 
 ## Community
 
-Join us on [Discord](https://aven.space/discord) to ask a question, share your setup, or talk about what you’d like to see in Aven.
+Visit [aven.space](https://aven.space/) or join us on [Discord](https://aven.space/discord) to ask a question, share your setup, or talk about what you’d like to see in Aven.
 
-Something not working? [Report a problem](https://github.com/quiddance/aven/issues/new?template=bug_report.yml). Include your Aven version, operating system, and the steps that led to it. The form has room for screenshots and logs if they help.
+- [Report a security issue privately](SECURITY.md) if you think a bug could expose data or put someone at risk.
+- [Report a bug](https://github.com/quiddance/aven/issues/new?template=bug_report.yml) with your Aven version, operating system and steps to reproduce it.
+- [Contribute to Aven](CONTRIBUTING.md) and read our [code of conduct](CODE_OF_CONDUCT.md).
 
 ## License and source materials
 

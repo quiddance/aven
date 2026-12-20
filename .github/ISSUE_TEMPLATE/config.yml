@@ -2,6 +2,9 @@
 # https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository
 blank_issues_enabled: true
 contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/quiddance/aven/security/advisories/new
+    about: Send sensitive details directly to the maintainers.
   - name: Questions and community
     url: https://aven.space/discord
     about: Ask a question, share your setup, or talk with other Aven users on Discord.

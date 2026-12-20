@@ -4,7 +4,7 @@ These workflows prepare macOS Apple Silicon releases. A release PR freezes the r
 
 ## Contributing
 
-Add one uniquely named file under `changes/` per change. For example, `changes/sidebar-focus.md` contains two lines.
+[Documentation-only changes](../CONTRIBUTING.md#documentation-only-changes) need no release fragment. For other contributions, add one uniquely named file under `changes/` per change. For example, `changes/sidebar-focus.md` contains two lines.
 
 ```text
 macos fix
@@ -47,11 +47,15 @@ Reviewed 19 December 2026. The version parser and notes contract come from `upda
 
 ## Required checks for main
 
-The release preview checks the change note and release metadata. Aven CI compares the tested merge tree with its base using a complete Git diff, including deleted and renamed files. The **Aven required checks** job waits for each selected build and test. A skipped selected job, cancellation, missing plan or failure blocks the result. An unrelated component may be skipped. The check summary estimates Chromium work using the same macOS inputs as the release plan. A dependency or toolchain mismatch on the trusted build host can change the final decision.
+Aven CI and the release preview compare the tested merge tree with its base using a complete Git diff, including deleted and renamed files. For a nonempty diff containing only [documentation](../CONTRIBUTING.md#documentation-only-changes), the planner selects no component jobs and skips Chromium inspection. The required **preview** check reports the scope and skips release tests, fragment validation, preview generation and the Swift and Go checks. The workflows still report to branch protection. Manual runs keep their full scope.
+
+For other PRs the release preview checks the change note and release metadata. The **Aven required checks** job waits for each selected build and test. A skipped selected job, cancellation, missing plan or failure blocks the result. An unrelated component may be skipped. The check summary estimates Chromium work using the same macOS inputs as the release plan. A dependency or toolchain mismatch on the trusted build host can change the final decision.
 
 PRs run on GitHub-hosted machines without private runners, production credentials or shared engine cache writes. Applicable checks cover the macOS Swift client and guardian, portable core on Linux and Windows, Go updater, VPN, content blocker, tooling, and Chromium pins and patch structure. Chromium compilation is reserved for trusted builds. The macOS client check builds the Swift products without linking a full browser distribution. Use a manual Aven CI run to exercise all components.
 
 Source basis on 19 December 2026 includes the maintainer's PR cost and test requirements, release_plan.MAC at 7e21aee8 and the existing core and VPN workflows. See tools/ci_plan.py, tools/tests/test_ci_plan.py and .github/workflows/ci.yml.
+
+On 20 December 2026 the maintainer requested a documentation-only exception. Aven `c62f2faf` used [packaged VPN Markdown](../tools/vpn.py) and [Markdown release inputs](../tools/release_plan.py), so the [planner](../tools/ci_plan.py) checks paths as well as file types. See the [planner tests](../tools/tests/test_ci_plan.py), [release workflow](../.github/workflows/release-check.yml) and [GitHub’s skipped job behavior](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions).
 
 The **macOS build and tests** job reuses the client build to run the full Swift suite once on the tested revision. Every failed test blocks the merge, including failures already present on main. Missing or incomplete test output and process errors also fail the check. See the job summary for failed cases. The aggregate job checks that the Mac job actually succeeded whenever selected.
 

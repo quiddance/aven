@@ -6,7 +6,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Describe the problem below. For questions or help getting started, [join us on Discord](https://aven.space/discord).
+        This report will be public. If the problem could expose data or compromise someone’s browser, [report it privately](https://github.com/quiddance/aven/security/advisories/new).
+
+        For questions or help getting started, [join us on Discord](https://aven.space/discord).
   - type: dropdown
     id: platform
     attributes:
