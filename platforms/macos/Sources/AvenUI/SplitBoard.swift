@@ -120,6 +120,7 @@ struct SplitBoard: View {
         guard store.space.activeSplit == split else { resizing = nil; return }
         var session = resizing ?? SplitResizeSession(split: split, divider: divider)
         guard session.divider.id == divider.id else { return }
+        if !translation.isFinite { store.diagnostics?.record(.invalidLayout) }
         let snapped = session.update(translation: translation)
         resizing = session
         if snapped { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .drawCompleted) }

@@ -1,0 +1,83 @@
+{
+  "dashboard": {
+    "name": "Browser installs and stability",
+    "description": "Opted-in reports only. Each first install counts once. Updates include reinstalls. Aven suppresses repeated faults, so counts reflect reports received."
+  },
+  "insights": [
+    {
+      "name": "Cumulative first installs",
+      "description": "All reported first installations. Later installs and updates are excluded.",
+      "query": {
+        "kind": "DataVisualizationNode",
+        "display": "BoldNumber",
+        "source": {
+          "kind": "HogQLQuery",
+          "query": "SELECT count() AS first_installs FROM events WHERE event = 'aven_install' AND {filters} LIMIT 1"
+        }
+      }
+    },
+    {
+      "name": "Installations by Aven release",
+      "description": "First installs and updates include separate installations of the same version.",
+      "query": {
+        "kind": "DataVisualizationNode",
+        "display": "ActionsTable",
+        "source": {
+          "kind": "HogQLQuery",
+          "query": "SELECT properties.version AS aven_version, count() AS total, countIf(event = 'aven_install') AS first_installs, countIf(event = 'aven_release_install') AS updates FROM events WHERE event IN ('aven_install', 'aven_release_install') AND {filters} GROUP BY aven_version ORDER BY total DESC LIMIT 50000"
+        }
+      }
+    },
+    {
+      "name": "Updates by day and release",
+      "description": "Counts subsequent installations by day received and Aven version.",
+      "query": {
+        "kind": "DataVisualizationNode",
+        "display": "ActionsTable",
+        "source": {
+          "kind": "HogQLQuery",
+          "query": "SELECT toDate(timestamp) AS day, properties.version AS aven_version, count() AS updates FROM events WHERE event = 'aven_release_install' AND {filters} GROUP BY day, aven_version ORDER BY day DESC, updates DESC LIMIT 50000",
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Faults by release and OS",
+      "description": "Received crash and handled error reports by Aven and operating system version.",
+      "query": {
+        "kind": "DataVisualizationNode",
+        "display": "ActionsTable",
+        "source": {
+          "kind": "HogQLQuery",
+          "query": "SELECT properties.version AS aven_version, properties.platform AS platform, properties.os_version AS os_version, countIf(properties.kind = 'crash') AS crashes, countIf(properties.kind = 'error') AS errors FROM events WHERE event = '$exception' AND properties.kind IN ('crash', 'error') AND {filters} GROUP BY aven_version, platform, os_version ORDER BY crashes DESC, errors DESC LIMIT 50000",
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Faults by code and stack",
+      "description": "Different Aven code locations split faults with the same code. Reports without a registered stack share a code-based group.",
+      "query": {
+        "kind": "DataVisualizationNode",
+        "display": "ActionsTable",
+        "source": {
+          "kind": "HogQLQuery",
+          "query": "SELECT properties.kind AS category, properties.code AS fault, properties.version AS aven_version, properties.$exception_fingerprint AS signature, count() AS reports FROM events WHERE event = '$exception' AND properties.kind IN ('crash', 'error') AND {filters} GROUP BY category, fault, aven_version, signature ORDER BY reports DESC LIMIT 50000",
+          "filters": {
+            "dateRange": {
+              "date_from": "-30d"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

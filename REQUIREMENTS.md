@@ -27,7 +27,7 @@ Aven excludes AI features, cloud sync, and the following vendor services:
 - No browser AI features.
 - No cloud sync.
 - No mandatory account or sign-in to use the browser.
-- No telemetry.
+- No behavioral telemetry, website tracking, session recordings, user or device identifiers, or raw crash and error data. A single [diagnostics](docs/DIAGNOSTICS.md) switch in onboarding and Privacy defaults off. All reports require revocable opt-in. Count the first installation once and each subsequent installation as an update, including same-version reinstalls. Relaunches send no counts. The same opt-in covers crashes and handled errors. Reports carry the platform and numeric OS and browser versions. Faults can include a fixed code, bounded Aven-only code offsets, a shared build ID and a coarse repeat band. Users can inspect each outgoing report in a local log.
 - No promotions or upsells.
 - No vendor account, promotion, or hosted browser services beyond the requirements below.
 

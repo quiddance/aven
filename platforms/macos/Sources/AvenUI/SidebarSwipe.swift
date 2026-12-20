@@ -83,7 +83,11 @@ final class SidebarSwipeSession: ObservableObject {
         _ id: UUID, amount: CGFloat, phase: NSEvent.Phase = [], finished: Bool, store: AvenStore,
         reduceMotion: Bool = false
     ) -> Bool {
-        guard var swipe, swipe.id == id, !swipe.finished, amount.isFinite else { return false }
+        guard var swipe, swipe.id == id, !swipe.finished else { return false }
+        guard amount.isFinite else {
+            store.diagnostics?.record(.invalidTransition)
+            return false
+        }
         guard store.presentationWorkspace.selectedSpaceID == (swipe.committedSpace ?? swipe.source),
             store.librarySection == swipe.librarySection
         else {

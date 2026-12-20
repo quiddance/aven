@@ -44,6 +44,7 @@ struct OnboardingHeading: View {
 
 struct OnboardingReady: View {
     var failure: String?
+    var diagnostics: Binding<Bool>? = nil
     let onBack: () -> Void
     let onTour: () -> Void
     let onFinish: () -> Void
@@ -51,12 +52,22 @@ struct OnboardingReady: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 20) {
-                OnboardingArtwork(name: "App").frame(width: 280).padding(30)
+                OnboardingArtwork(name: "App")
+                    .frame(width: diagnostics == nil ? 280 : 210)
+                    .padding(diagnostics == nil ? 30 : 24)
                 VStack(alignment: .leading, spacing: 18) {
-                    OnboardingHeading(title: "Make yourself\nat home.", detail: "Aven is ready for you.")
-                    Text("Want a quick look around?").font(.system(size: 14))
-                        .foregroundStyle(OnboardingStyle.secondary)
-                    Button("Explore Aven", action: onTour).onboardingButtons()
+                    if let diagnostics {
+                        OnboardingHeading(title: "Make yourself at home.", detail: "Aven is ready for you.")
+                        HStack(spacing: 14) {
+                            tourPrompt
+                            exploreButton
+                        }
+                        diagnosticsChoice(diagnostics)
+                    } else {
+                        OnboardingHeading(title: "Make yourself\nat home.", detail: "Aven is ready for you.")
+                        tourPrompt
+                        exploreButton
+                    }
                     if let failure {
                         Text(failure).font(.system(size: 12)).foregroundStyle(.red)
                             .fixedSize(horizontal: false, vertical: true)
@@ -70,6 +81,28 @@ struct OnboardingReady: View {
                 Button("Start Browsing", action: onFinish).onboardingPrimary().keyboardShortcut(.defaultAction)
             }.onboardingButtons().padding(.horizontal, 26).padding(.vertical, 16)
         }.onboardingSurface()
+    }
+
+    private var tourPrompt: some View {
+        Text("Want a quick look around?").font(.system(size: 14)).foregroundStyle(OnboardingStyle.secondary)
+    }
+
+    private var exploreButton: some View {
+        Button("Explore Aven", action: onTour).onboardingButtons()
+    }
+
+    private func diagnosticsChoice(_ choice: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            DiagnosticsSwitch(isOn: choice, hintColor: OnboardingStyle.secondary)
+                .tint(OnboardingStyle.blue)
+            Divider()
+            DiagnosticsSummary(
+                secondaryColor: OnboardingStyle.secondary,
+                sharingColor: OnboardingStyle.blue, privacyColor: OnboardingStyle.success)
+        }
+        .padding(16)
+        .background(OnboardingStyle.paper.opacity(0.65), in: .rect(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(OnboardingStyle.line, lineWidth: 0.8) }
     }
 }
 

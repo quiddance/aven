@@ -39,6 +39,24 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertEqual(flow.step, .review)
     }
 
+    func testSkippingPreferencesKeepsTourNavigationAvailableAndReturnsToSkippedStep() {
+        for skipped in [BrowserMigrationStep.blocking, .defaultBrowser, .search] {
+            var flow = OnboardingFlow()
+            XCTAssertTrue(flow.beginPreferences(importOnly: false))
+            if skipped != .blocking { XCTAssertFalse(flow.advanceSetup(from: .blocking)) }
+            if skipped == .search { XCTAssertFalse(flow.advanceSetup(from: .defaultBrowser)) }
+            flow.skipPreferences()
+            XCTAssertEqual(flow.step, .source, "The tour footer requires the source step")
+            flow.backFromTour()
+            XCTAssertEqual(flow.step, skipped)
+            if skipped == .blocking { XCTAssertFalse(flow.advanceSetup(from: .blocking)) }
+            if skipped != .search { XCTAssertFalse(flow.advanceSetup(from: .defaultBrowser)) }
+            flow.preferencesSaved()
+            flow.backFromTour()
+            XCTAssertEqual(flow.step, .search)
+        }
+    }
+
     func testSkippingImportAndStaleActionsNeverRestartOrAdvanceTheWrongStep() {
         var flow = OnboardingFlow()
         XCTAssertTrue(flow.beginPreferences(importOnly: false))
