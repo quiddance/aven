@@ -59,6 +59,25 @@ Join us on [Discord](https://aven.space/discord) to ask a question, share your s
 
 Something not working? [Report a problem](https://github.com/quiddance/aven/issues/new?template=bug_report.yml). Include your Aven version, operating system, and the steps that led to it. The form has room for screenshots and logs if they help.
 
+## License and source materials
+
+Aven-owned source code in this repository is subject to the [Mozilla Public License 2.0](LICENSE).
+This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+Changes to covered files distributed in executable form must also be made available in source form under the MPL.
+Separate third-party code, including upstream Chromium, keeps its own terms. The MPL grant excludes
+Aven and Quiddance names, marks, logos and artwork. Other artwork and marks remain subject to their
+owners’ terms. See [provenance](docs/PROVENANCE.md).
+
+Aven for macOS uses OpenConnect under GNU LGPL 2.1 and Chromium’s FFmpeg under GNU LGPL 2.1 or later.
+Those terms cover the libraries and their use in Aven. You may modify Aven for your own use and
+reverse engineer it to debug those modifications. OpenH264 source uses the BSD 2-Clause license.
+See **About Aven → Open Source Acknowledgments** for credits and license texts.
+
+Find the source archive for your version under [Releases](https://github.com/quiddance/aven/releases).
+The [relinking guide](docs/RELINKING.md) explains how to rebuild the media framework or substitute a
+compatible VPN library in a separate copy. The Aven source for each release is also available at its Git tag.
+
 ## Build from source
 
 [Shared core](core/Sources) · [macOS](platforms/macos/Sources) · [Windows](platforms/windows) · [Linux](platforms/linux) · [iPhone and iPad](platforms/ios/Sources)

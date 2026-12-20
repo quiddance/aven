@@ -114,6 +114,44 @@ private struct AcknowledgmentsView: View {
             Text("Open Source Acknowledgments").font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    acknowledgment(
+                        "Aven",
+                        text: "Aven’s source code is available under the Mozilla Public License 2.0."
+                    ) {
+                        if let release = LibraryAcknowledgments.release(in: Bundle.main.resourceURL) {
+                            Link("Source code and relinking kit for this release", destination: release)
+                        } else {
+                            Link("Aven source code", destination: URL(string: "https://github.com/quiddance/aven")!)
+                        }
+                        Link("How to rebuild and relink", destination: LibraryAcknowledgments.guide)
+                        noticeLink("Mozilla Public License 2.0", path: "Libraries/MPL-2.0.txt")
+                    }
+                    acknowledgment(
+                        "OpenConnect",
+                        text:
+                            "Aven VPN uses OpenConnect. OpenConnect and its use in Aven are covered by the GNU LGPL 2.1. Copyright © 2008–2016 Intel Corporation, © 2008 Nick Andrew, © 2013 John Morrissey and other contributors."
+                    ) {
+                        noticeLink("OpenConnect license", path: "VPNNotices/openconnect/COPYING.LGPL")
+                        noticeLink("VPN library credits and licenses", path: "Libraries/VPN.txt")
+                        Link("OpenConnect project", destination: URL(string: "https://www.infradead.org/openconnect/")!)
+                    }
+                    acknowledgment(
+                        "FFmpeg",
+                        text:
+                            "Aven uses FFmpeg for media playback. FFmpeg and its use in Aven are covered by the GNU LGPL 2.1 or later. Copyright © the FFmpeg developers and contributors."
+                    ) {
+                        noticeLink("GNU Lesser General Public License 2.1", path: "Libraries/LGPL-2.1.txt")
+                        noticeLink("FFmpeg credits and licenses", path: "Libraries/FFmpeg.txt")
+                        Link("FFmpeg licensing", destination: URL(string: "https://ffmpeg.org/legal.html")!)
+                    }
+                    acknowledgment(
+                        "OpenH264",
+                        text:
+                            "Copyright © 2013 Cisco Systems. OpenH264 source is licensed under the BSD 2-Clause license."
+                    ) {
+                        noticeLink("OpenH264 license", path: "Libraries/OpenH264.txt")
+                    }
+                    Divider()
                     Text("Quiddance projects").font(.title3.bold()).accessibilityAddTraits(.isHeader)
                     ForEach(QuiddanceProject.acknowledgments, id: \.repository) { project in
                         acknowledgment(project.name, text: project.description) {
