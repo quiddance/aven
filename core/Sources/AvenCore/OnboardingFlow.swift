@@ -5,6 +5,7 @@ package enum BrowserMigrationStep: Int, Sendable {
 package struct OnboardingFlow: Sendable {
     package init() {}
     package private(set) var step = BrowserMigrationStep.source
+    private var returnStep = BrowserMigrationStep.search
 
     package mutating func showReview() -> Bool {
         guard step == .source else { return false }
@@ -47,8 +48,15 @@ package struct OnboardingFlow: Sendable {
 
     package mutating func preferencesSaved() {
         guard step == .search else { return }
+        returnStep = .search
         step = .source
     }
 
-    package mutating func backFromTour() { step = .search }
+    package mutating func skipPreferences() {
+        guard step == .blocking || step == .defaultBrowser || step == .search else { return }
+        returnStep = step
+        step = .source
+    }
+
+    package mutating func backFromTour() { step = returnStep }
 }

@@ -174,6 +174,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     public var hasSpaceSidebar: Bool { !isPrivate && !isTabWindow }
     public var tabWindowDidEmpty: (() -> Void)?
     private let stateURL: URL
+    package let diagnostics: BrowserDiagnostics?
     public var workspaceURL: URL { stateURL }
     private let pasteboard: NSPasteboard
     @Published private var pageCreation = PageCreationRequests()
@@ -196,6 +197,15 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         self.engine = engine
         self.shared = shared
         self.isPrivate = privateProfile != nil
+        if let shared {
+            diagnostics = shared.diagnostics
+        } else if privateProfile == nil, engine != nil, stateURL == nil,
+            !CommandLine.arguments.contains(where: { $0.hasPrefix("--aven-smoke") })
+        {
+            diagnostics = BrowserDiagnostics.installed()
+        } else {
+            diagnostics = nil
+        }
         self.pasteboard = pasteboard
         self.privateSpaces = shared?.privateSpaces ?? privateSpaces ?? PrivateSpaces()
         self.stateURL =
@@ -237,6 +247,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
                 }
                 initialWorkspace = loaded
             } catch {
+                diagnostics?.record(.loadFailure(error))
                 initialWorkspace = Workspace()
                 canPersist = false
                 startupError = "Could not read the saved workspace. It has been preserved: \(error.localizedDescription)"
@@ -262,6 +273,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         self.privateSpaces.onChange = { [weak self] in self?.privateSpaceAccessDidChange() }
         protectionObservers = installProtectionObservers()
         if let engine, engine.bridgeVersion != AVBridgeVersion {
+            diagnostics?.record(.bridgeMismatch)
             self.error = "The browser framework and Chromium engine versions do not match."
             return
         }
@@ -2171,6 +2183,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         guard shared == nil, canPersist else { return }
         pruneSavedNavigation()
         do { try workspace.save(to: stateURL) } catch {
+            diagnostics?.record(.saveFailure(error))
             self.error = "Could not save the workspace: \(error.localizedDescription)"
         }
     }

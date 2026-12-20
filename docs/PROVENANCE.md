@@ -544,3 +544,7 @@ Windows implementation uses Aven’s SettingsStyle.h, shared shield glyph and na
 ### Windows VPN editor scrolling, 15 December 2026
 
 Nick reported clipped controls with Advanced open in the Add and Edit VPN dialogs. In a shortened disposable Windows ARM64 Settings window, the Aven build with WinUI hash prefix 61F111A6 exposed neither a visible final switch nor a vertical scroll range in either editor. The source baseline was the Windows worktree at 4aad738b plus the pending Settings batch. The implementation in SpaceVPNSettings.h uses Aven's existing Settings layout and WinUI scrolling and focus APIs. The viewport regression in platforms/windows/Tests/pinned_settings_vpn.ps1 checks the scroll range, first and last fields and fixed footer in an owned test window. No external implementation or artwork was used.
+
+## macOS download selection during a rename — 20 December 2026
+
+The Aven macOS CI job 156125983429 on ff9f2619 reported a lost selection with one row remaining in DownloadIndexTests.testPreviewSelectionFollowsRenamesDeletionAndFilterChanges. Review of Aven's own DownloadIndex and DownloadStore identified a possible rename between identity checks and a superseded refresh publishing a stale result. The exact interleaving on CI is unknown. Reuse the verified identity for availability and ignore cancelled selection refreshes. DownloadIndexTests and DownloadRenameTests cover preview identity, replacement, search, filtering and deletion. No external implementation sources.

@@ -102,6 +102,7 @@ struct OnboardingView: View {
     @State private var choosingDiaExport = false
     @State private var diaExport: URL?
     @State private var tourRequested = false
+    @State private var reporting = false
 
     private var step: OnboardingProgress.Step { progress.step }
     private var stepIndex: Int { progress.index }
@@ -229,7 +230,15 @@ struct OnboardingView: View {
                     onBack: { backSetup(from: expectedStep) },
                     onCancel: {
                         guard !importing, migrationStep == expectedStep else { return }
-                        finish()
+                        if diagnosticsChoice != nil {
+                            // Keep the opt-in visible even when skipping browsing preferences.
+                            flow.skipPreferences()
+                            movingForward = true
+                            tourRequested = false
+                            _ = progress.advance()
+                        } else {
+                            finish()
+                        }
                     },
                     onNext: {
                         advanceSetup(from: expectedStep)
@@ -237,6 +246,7 @@ struct OnboardingView: View {
             } else if offeringTour {
                 OnboardingReady(
                     failure: failure,
+                    diagnostics: diagnosticsChoice,
                     onBack: {
                         guard offeringTour else { return }
                         movingForward = false
@@ -245,7 +255,7 @@ struct OnboardingView: View {
                     },
                     onTour: {
                         movingForward = true; tourRequested = true
-                    }, onFinish: finish)
+                    }, onFinish: startBrowsing)
             } else {
                 HStack(spacing: 0) {
                     explanation
@@ -660,16 +670,35 @@ struct OnboardingView: View {
             Button(progress.isLast ? "Start Browsing" : "Continue") {
                 guard stepIndex == expectedIndex else { return }
                 movingForward = true
-                if progress.advance() { finish() }
+                if progress.advance() { startBrowsing() }
             }
             .onboardingPrimary()
             .keyboardShortcut(.defaultAction)
         }
     }
 
+    private var diagnosticsChoice: Binding<Bool>? {
+        guard !importOnly, store.workspace.onboardingPending == true, store.diagnostics?.awaitingChoice == true
+        else { return nil }
+        return $reporting
+    }
+
+    private func startBrowsing() {
+        finishSetup(sharing: reporting)
+    }
+
     private func finish() {
+        finishSetup(sharing: false)
+    }
+
+    private func finishSetup(sharing: Bool) {
+        let presented = diagnosticsChoice != nil
         do {
             try store.completeOnboarding()
+            if presented, store.workspace.onboardingPending != true {
+                store.diagnostics?.completeSetup(sharing: sharing)
+                if let warning = store.diagnostics?.warning { store.error = warning }
+            }
             onFinish()
         } catch {
             failure = "Couldn’t save setup. \(error.localizedDescription)"
