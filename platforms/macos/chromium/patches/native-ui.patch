@@ -4103,16 +4103,19 @@ index 9263ebf..502308f 100644
        /*chroma_sampling=*/VideoChromaSampling::k420,
        /*has_alpha=*/false,
 diff --git a/media/gpu/mac/video_toolbox_video_decoder.cc b/media/gpu/mac/video_toolbox_video_decoder.cc
-index afb7cf6..2f22d44 100644
+index afb7cf6..eeb5011 100644
 --- a/media/gpu/mac/video_toolbox_video_decoder.cc
 +++ b/media/gpu/mac/video_toolbox_video_decoder.cc
-@@ -42,7 +42,8 @@ namespace media {
+@@ -42,7 +42,12 @@ namespace media {
  namespace {
 
  bool SupportsH264() {
--  return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264);
++#if BUILDFLAG(IS_MAC)
 +  // VideoToolbox also supplies the system software H.264 decoder on macOS.
-+  return BUILDFLAG(IS_MAC) || VTIsHardwareDecodeSupported(kCMVideoCodecType_H264);
++  return true;
++#else
+   return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264);
++#endif
  }
 
  bool InitializeVP9() {
