@@ -55,7 +55,6 @@ def stage_swift_resources(bin_path, app):
             target.parent.mkdir(parents=True, exist_ok=True)
             stage_file(resource, target)
     stage_file(ROOT / "chromium/adblock/THIRD_PARTY_NOTICES.txt", app / "Contents/Resources/ContentBlockingNotices.txt")
-    stage_file(ROOT / "chromium/adblock/ADGUARD_LICENSE.txt", app / "Contents/Resources/AdGuardScriptletsLicense.txt")
     notices = app / "Contents/Resources/CustosNotices.txt"
     notices.parent.mkdir(parents=True, exist_ok=True)
     notices.write_text(

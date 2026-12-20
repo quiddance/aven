@@ -960,6 +960,9 @@ def main(
                     expected = {
                         "bridge-version",
                         "network-request-cleanup",
+                        "encrypted-media-playback",
+                        "h264-aac-codecs",
+                        "widevine-license-gate",
                         "command-history-search",
                         "command-history-profile-isolation",
                         "command-history-favicon",
