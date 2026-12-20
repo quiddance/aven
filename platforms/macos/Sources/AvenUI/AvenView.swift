@@ -32,6 +32,7 @@ struct AvenView: View {
     @StateObject private var linkHoverPreview: LinkHoverPreview
     @StateObject private var developerCapture = DeveloperCapture()
     @StateObject private var spaceSwipe = SidebarSwipeSession()
+    @State private var sidebarScrollPositions = SidebarScrollPositions()
     @State private var sidebarWidth: CGFloat = 320
     @State private var mediaWidth: CGFloat = 420
     @State private var quickViewPresented = false
@@ -747,7 +748,9 @@ struct AvenView: View {
                     }
                 }.padding(.horizontal, 8).padding(.top, 14)
 
-                TabList(store: store, space: space, edit: { beginTab($0, inSpace: space.id) })
+                TabList(
+                    store: store, space: space, scrollPositions: sidebarScrollPositions,
+                    edit: { beginTab($0, inSpace: space.id) })
             }
         }
     }
