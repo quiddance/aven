@@ -3783,6 +3783,186 @@ diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/brows
  #if BUILDFLAG(IS_ANDROID)
    save_update_address_profile_flow_manager_->OfferSave(
        profile, original_profile,
+diff --git a/content/renderer/media/audio_decoder.cc b/content/renderer/media/audio_decoder.cc
+index d7ca1c3..6e3e86b 100644
+--- a/content/renderer/media/audio_decoder.cc
++++ b/content/renderer/media/audio_decoder.cc
+@@ -23,6 +23,24 @@
+ #include "media/media_buildflags.h"
+ #include "third_party/blink/public/platform/web_audio_bus.h"
+
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_FFMPEG)
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/memory/ref_counted.h"
++#include "base/memory/weak_ptr.h"
++#include "base/synchronization/waitable_event.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/task/thread_pool.h"
++#include "base/threading/sequence_bound.h"
++#include "media/base/audio_buffer.h"
++#include "media/base/media_util.h"
++#include "media/mojo/clients/mojo_audio_decoder.h"
++#include "media/mojo/mojom/interface_factory.mojom.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
++#include "third_party/blink/public/platform/platform.h"
++#endif
++
+ using media::AudioBus;
+ using media::AudioFileReader;
+ using media::InMemoryUrlProtocol;
+@@ -31,6 +49,138 @@ using blink::WebAudioBus;
+
+ namespace content {
+
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_FFMPEG)
++namespace {
++
++// AudioFileReader has a synchronous interface on the Web Audio decode worker.
++// Keep AudioToolbox in the same sandboxed service that handles media elements.
++// Each operation owns its reply so a timeout cannot leave a callback pointing
++// into the reader, its input span or the worker stack.
++struct AudioReply : base::RefCountedThreadSafe<AudioReply> {
++  base::WaitableEvent ready;
++  media::DecoderStatus status = media::DecoderStatus::Codes::kFailed;
++  std::vector<scoped_refptr<media::AudioBuffer>> buffers;
++
++  void Complete(media::DecoderStatus result) {
++    status = std::move(result);
++    ready.Signal();
++  }
++
++ private:
++  friend class base::RefCountedThreadSafe<AudioReply>;
++  ~AudioReply() = default;
++};
++
++class PlatformAacSession {
++ public:
++  void Start(scoped_refptr<blink::ThreadSafeBrowserInterfaceBrokerProxy> broker,
++             media::AudioDecoderConfig config,
++             scoped_refptr<AudioReply> reply) {
++    broker->GetInterface(factory_.BindNewPipeAndPassReceiver());
++    mojo::PendingRemote<media::mojom::AudioDecoder> remote;
++    factory_->CreateAudioDecoder(remote.InitWithNewPipeAndPassReceiver());
++    decoder_ = std::make_unique<media::MojoAudioDecoder>(
++        base::SequencedTaskRunner::GetCurrentDefault(), &log_,
++        std::move(remote));
++    decoder_->Initialize(
++        config, nullptr, base::BindOnce(&AudioReply::Complete, reply),
++        base::BindRepeating(&PlatformAacSession::OnBuffer,
++                            weak_.GetWeakPtr()),
++        base::DoNothing());
++  }
++
++  void Submit(scoped_refptr<media::DecoderBuffer> packet,
++              scoped_refptr<AudioReply> reply) {
++    pending_ = reply;
++    decoder_->Decode(std::move(packet),
++                     base::BindOnce(&PlatformAacSession::Finish,
++                                    weak_.GetWeakPtr()));
++  }
++
++ private:
++  void Finish(media::DecoderStatus result) {
++    auto reply = std::move(pending_);
++    reply->Complete(std::move(result));
++  }
++
++  void OnBuffer(scoped_refptr<media::AudioBuffer> buffer) {
++    if (pending_) {
++      pending_->buffers.push_back(std::move(buffer));
++    }
++  }
++
++  media::NullMediaLog log_;
++  mojo::Remote<media::mojom::InterfaceFactory> factory_;
++  scoped_refptr<AudioReply> pending_;
++  std::unique_ptr<media::MojoAudioDecoder> decoder_;
++  base::WeakPtrFactory<PlatformAacSession> weak_{this};
++};
++
++class WebAudioAacDecoder final : public media::AudioDecoder {
++ public:
++  media::AudioDecoderType GetDecoderType() const override {
++    return media::AudioDecoderType::kMojo;
++  }
++
++  void Initialize(const media::AudioDecoderConfig& config,
++                  media::CdmContext*,
++                  InitCB done,
++                  const OutputCB& output,
++                  const media::WaitingCB&) override {
++    auto* platform = blink::Platform::Current();
++    if (!platform || base::SingleThreadTaskRunner::HasCurrentDefault() ||
++        !platform->GetBrowserInterfaceBroker() || config.is_encrypted() ||
++        config.codec() != media::AudioCodec::kAAC) {
++      std::move(done).Run(media::DecoderStatus::Codes::kUnsupportedCodec);
++      return;
++    }
++    output_ = output;
++    session_.emplace(base::ThreadPool::CreateSequencedTaskRunner(
++        {base::TaskPriority::USER_VISIBLE}));
++    auto reply = base::MakeRefCounted<AudioReply>();
++    session_.AsyncCall(&PlatformAacSession::Start)
++        .WithArgs(base::WrapRefCounted(platform->GetBrowserInterfaceBroker()),
++                  config, reply);
++    Complete(std::move(reply), std::move(done));
++  }
++
++  void Decode(scoped_refptr<media::DecoderBuffer> packet,
++              DecodeCB done) override {
++    if (session_.is_null()) {
++      std::move(done).Run(media::DecoderStatus::Codes::kFailed);
++      return;
++    }
++    auto reply = base::MakeRefCounted<AudioReply>();
++    session_.AsyncCall(&PlatformAacSession::Submit)
++        .WithArgs(std::move(packet), reply);
++    Complete(std::move(reply), std::move(done));
++  }
++
++  void Reset(base::OnceClosure done) override {
++    session_.Reset();
++    std::move(done).Run();
++  }
++
++ private:
++  void Complete(scoped_refptr<AudioReply> reply, DecodeCB done) {
++    if (!reply->ready.TimedWait(base::Seconds(5))) {
++      session_.Reset();
++      std::move(done).Run(media::DecoderStatus::Codes::kFailed);
++      return;
++    }
++    for (auto& buffer : reply->buffers) {
++      output_.Run(std::move(buffer));
++    }
++    std::move(done).Run(std::move(reply->status));
++  }
++
++  OutputCB output_;
++  base::SequenceBound<PlatformAacSession> session_;
++};
++
++}  // namespace
++#endif
++
+ // Decode in-memory audio file data.
+ std::unique_ptr<blink::WebAudioBus> DecodeAudioFileData(
+     base::span<const char> data) {
+@@ -39,7 +189,11 @@ std::unique_ptr<blink::WebAudioBus> DecodeAudioFileData(
+
+   InMemoryUrlProtocol url_protocol(base::as_byte_span(data), false);
+   auto reader = std::make_unique<AudioFileReader>(&url_protocol);
++#if BUILDFLAG(IS_MAC)
++  bool open_success = reader->Open(std::make_unique<WebAudioAacDecoder>());
++#else
+   bool open_success = reader->Open();
++#endif
+   base::UmaHistogramBoolean("Media.ContentAudioDecoder.CreateReaderSuccess",
+                             open_success);
+   if (!open_success) {
 diff --git a/media/BUILD.gn b/media/BUILD.gn
 index 9cc1dab..ef96d3c 100644
 --- a/media/BUILD.gn
@@ -3836,33 +4016,58 @@ index e4c4430..15e34eb 100644
  #else
  #define EXTRA_CODECS
 diff --git a/media/filters/audio_file_reader.cc b/media/filters/audio_file_reader.cc
-index 417eca7..aff8769 100644
+index 417eca7..eb584b5 100644
 --- a/media/filters/audio_file_reader.cc
 +++ b/media/filters/audio_file_reader.cc
-@@ -29,6 +29,9 @@
- #include "media/ffmpeg/scoped_av_packet.h"
- #include "media/filters/ffmpeg_audio_decoder.h"
- #include "media/filters/opus_audio_decoder.h"
-+#if BUILDFLAG(IS_MAC)
-+#include "media/filters/mac/audio_toolbox_audio_decoder.h"
-+#endif
- #include "media/formats/mpeg/mpeg1_audio_stream_parser.h"
+@@ -52,11 +52,11 @@ AudioFileReader::~AudioFileReader() {
+   Close();
+ }
 
- #if BUILDFLAG(ENABLE_SYMPHONIA)
-@@ -90,6 +93,13 @@ bool AudioFileReader::OpenDecoder() {
+-bool AudioFileReader::Open() {
+-  return OpenDemuxer() && OpenDecoder();
++bool AudioFileReader::Open(std::unique_ptr<AudioDecoder> aac_decoder) {
++  return OpenDemuxer() && OpenDecoder(std::move(aac_decoder));
+ }
+
+-bool AudioFileReader::OpenDecoder() {
++bool AudioFileReader::OpenDecoder(std::unique_ptr<AudioDecoder> aac_decoder) {
+   AudioDecoderConfig config;
+   if (!AVCodecContextToAudioDecoderConfig(
+           codec_context_.get(), EncryptionScheme::kUnencrypted, &config)) {
+@@ -90,6 +90,10 @@ bool AudioFileReader::OpenDecoder() {
          nullptr, OpusAudioDecoder::ExecutionMode::kSynchronous);
    }
 
-+#if BUILDFLAG(IS_MAC)
-+  if (config.codec() == AudioCodec::kAAC) {
-+    decoder_ = std::make_unique<AudioToolboxAudioDecoder>(
-+        media_log_.Clone(), /*synchronous=*/true);
++  if (config.codec() == AudioCodec::kAAC && aac_decoder) {
++    decoder_ = std::move(aac_decoder);
 +  }
-+#endif
 +
    // By default, use the FFmpegAudioDecoder.
    if (!decoder_) {
      decoder_ = std::make_unique<FFmpegAudioDecoder>(
+diff --git a/media/filters/audio_file_reader.h b/media/filters/audio_file_reader.h
+index 99e6f50..642b953 100644
+--- a/media/filters/audio_file_reader.h
++++ b/media/filters/audio_file_reader.h
+@@ -46,7 +46,8 @@ class MEDIA_EXPORT AudioFileReader {
+   // Open() reads the audio data format so that the sample_rate(),
+   // channels(), GetDuration(), and GetNumberOfFrames() methods can be called.
+   // It returns `true` on success.
+-  bool Open();
++  // The optional decoder delivers AAC output and completion inline.
++  bool Open(std::unique_ptr<AudioDecoder> aac_decoder = nullptr);
+   void Close();
+
+   // After a call to Open(), attempts to decode up to `packets_to_read` amount
+@@ -95,7 +96,7 @@ class MEDIA_EXPORT AudioFileReader {
+
+  private:
+   bool OpenDemuxer();
+-  bool OpenDecoder();
++  bool OpenDecoder(std::unique_ptr<AudioDecoder> aac_decoder);
+   bool ReadPacket(AVPacket* output_packet);
+   bool DecodePacket(const ScopedAVPacket& packet);
+   void FinalizeDecodedBuffer(scoped_refptr<AudioBuffer> buffer,
 diff --git a/media/filters/ffmpeg_audio_decoder.cc b/media/filters/ffmpeg_audio_decoder.cc
 index 729c35f..5f461bb 100644
 --- a/media/filters/ffmpeg_audio_decoder.cc
@@ -3878,7 +4083,7 @@ index 729c35f..5f461bb 100644
          .Run(DecoderStatus(DecoderStatus::Codes::kUnsupportedProfile)
                   .WithData("decoder", "FFmpegAudioDecoder")
 diff --git a/media/filters/mac/audio_toolbox_audio_decoder.cc b/media/filters/mac/audio_toolbox_audio_decoder.cc
-index 03c8cf1..886c738 100644
+index 03c8cf1..eb0bada 100644
 --- a/media/filters/mac/audio_toolbox_audio_decoder.cc
 +++ b/media/filters/mac/audio_toolbox_audio_decoder.cc
 @@ -40,13 +40,12 @@ bool CanUseAudioToolbox(const AudioDecoderConfig& config) {
@@ -3913,19 +4118,7 @@ index 03c8cf1..886c738 100644
 
    if (packets)
      *packets = &input_data->packet;
-@@ -100,8 +101,9 @@ void AudioToolboxAudioDecoder::ScopedAudioConverterRefTraits::Release(
- }
-
- AudioToolboxAudioDecoder::AudioToolboxAudioDecoder(
--    std::unique_ptr<MediaLog> media_log)
--    : media_log_(std::move(media_log)) {}
-+    std::unique_ptr<MediaLog> media_log,
-+    bool synchronous)
-+    : synchronous_(synchronous), media_log_(std::move(media_log)) {}
-
- AudioToolboxAudioDecoder::~AudioToolboxAudioDecoder() = default;
-
-@@ -116,7 +118,7 @@ void AudioToolboxAudioDecoder::Initialize(const AudioDecoderConfig& config,
+@@ -116,7 +117,7 @@ void AudioToolboxAudioDecoder::Initialize(const AudioDecoderConfig& config,
                                            const WaitingCB& waiting_cb) {
    if (!CanUseAudioToolbox(config)) {
      DLOG(WARNING)
@@ -3934,31 +4127,7 @@ index 03c8cf1..886c738 100644
      std::move(init_cb).Run(DecoderStatus::Codes::kUnsupportedCodec);
      return;
    }
-@@ -135,16 +137,19 @@ void AudioToolboxAudioDecoder::Initialize(const AudioDecoderConfig& config,
-   if (!success) {
-     decoder_.reset();
-   }
--  base::BindPostTaskToCurrentDefault(std::move(init_cb))
--      .Run(success ? DecoderStatus::Codes::kOk
--                   : DecoderStatus::Codes::kFailedToCreateDecoder);
-+  if (!synchronous_) {
-+    init_cb = base::BindPostTaskToCurrentDefault(std::move(init_cb));
-+  }
-+  std::move(init_cb).Run(success ? DecoderStatus::Codes::kOk
-+                                 : DecoderStatus::Codes::kFailedToCreateDecoder);
- }
-
- void AudioToolboxAudioDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
-                                       DecodeCB decode_cb) {
-   CHECK(decoder_);
-   DecodeCB decode_cb_bound =
--      base::BindPostTaskToCurrentDefault(std::move(decode_cb));
-+      synchronous_ ? std::move(decode_cb)
-+                   : base::BindPostTaskToCurrentDefault(std::move(decode_cb));
-
-   // Make sure we are notified if https://crbug.com/49709 returns. Issue also
-   // occurs with some damaged files.
-@@ -171,7 +176,20 @@ void AudioToolboxAudioDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
+@@ -171,7 +172,20 @@ void AudioToolboxAudioDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
        return;
      }
      last_input_timestamp_ = buffer->timestamp();
@@ -3980,15 +4149,7 @@ index 03c8cf1..886c738 100644
    }
 
    // Must be filled in each time in case AudioConverterFillComplexBuffer()
-@@ -257,24 +275,31 @@ void AudioToolboxAudioDecoder::Reset(base::OnceClosure reset_cb) {
-   discard_helper_->Reset(discard_helper_->decoder_delay());
-   limiter_queue_->Clear();
-   last_input_timestamp_ = kNoTimestamp;
--  base::BindPostTaskToCurrentDefault(std::move(reset_cb)).Run();
-+  if (!synchronous_) {
-+    reset_cb = base::BindPostTaskToCurrentDefault(std::move(reset_cb));
-+  }
-+  std::move(reset_cb).Run();
+@@ -261,20 +275,24 @@ void AudioToolboxAudioDecoder::Reset(base::OnceClosure reset_cb) {
  }
 
  bool AudioToolboxAudioDecoder::NeedsBitstreamConversion() const {
@@ -4018,7 +4179,7 @@ index 03c8cf1..886c738 100644
        magic_cookie = mp4::ESDescriptor::CreateEsds(config.extra_data());
 
        // Have macOS fill in the rest of the input_format for us.
-@@ -287,6 +312,15 @@ bool AudioToolboxAudioDecoder::CreateDecoder(const AudioDecoderConfig& config) {
+@@ -287,6 +305,15 @@ bool AudioToolboxAudioDecoder::CreateDecoder(const AudioDecoderConfig& config) {
              << "AudioFormatGetProperty() failed";
          return false;
        }
@@ -4034,7 +4195,7 @@ index 03c8cf1..886c738 100644
        break;
      }
  #if BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
-@@ -424,7 +458,9 @@ bool AudioToolboxAudioDecoder::CreateDecoder(const AudioDecoderConfig& config) {
+@@ -424,7 +451,9 @@ bool AudioToolboxAudioDecoder::CreateDecoder(const AudioDecoderConfig& config) {
            << "AudioConverterSetProperty() failed";
        return false;
      }
@@ -4044,41 +4205,14 @@ index 03c8cf1..886c738 100644
      // macOS doesn't provide a default target loudness. Use the value
      // recommended by Fraunhofer. AC3/E-AC3 doesn't support set this,
      // so limit this to xHE-AAC only.
-@@ -480,8 +516,12 @@ void AudioToolboxAudioDecoder::OnOutputReady(
-     AudioDiscardHelper::TimeInfo time_info,
-     scoped_refptr<AudioBuffer> output_buffer) {
-   if (discard_helper_->ProcessBuffers(time_info, output_buffer.get())) {
--    base::BindPostTaskToCurrentDefault(output_cb_)
--        .Run(std::move(output_buffer));
-+    if (synchronous_) {
-+      output_cb_.Run(std::move(output_buffer));
-+    } else {
-+      base::BindPostTaskToCurrentDefault(output_cb_)
-+          .Run(std::move(output_buffer));
-+    }
-   }
- }
-
 diff --git a/media/filters/mac/audio_toolbox_audio_decoder.h b/media/filters/mac/audio_toolbox_audio_decoder.h
-index b50c0ca..77c0aeb 100644
+index b50c0ca..e1b36bc 100644
 --- a/media/filters/mac/audio_toolbox_audio_decoder.h
 +++ b/media/filters/mac/audio_toolbox_audio_decoder.h
-@@ -26,7 +26,8 @@ class MediaLog;
- // API is required to decode codecs that aren't supported by Chromium.
- class MEDIA_EXPORT AudioToolboxAudioDecoder : public AudioDecoder {
-  public:
--  explicit AudioToolboxAudioDecoder(std::unique_ptr<MediaLog> media_log);
-+  explicit AudioToolboxAudioDecoder(std::unique_ptr<MediaLog> media_log,
-+                                    bool synchronous = false);
-
-   AudioToolboxAudioDecoder(const AudioToolboxAudioDecoder&) = delete;
-   AudioToolboxAudioDecoder& operator=(const AudioToolboxAudioDecoder&) = delete;
-@@ -59,6 +60,9 @@ class MEDIA_EXPORT AudioToolboxAudioDecoder : public AudioDecoder {
+@@ -59,6 +59,7 @@ class MEDIA_EXPORT AudioToolboxAudioDecoder : public AudioDecoder {
    void OnOutputReady(AudioDiscardHelper::TimeInfo time_info,
                       scoped_refptr<AudioBuffer> output_buffer);
 
-+  // Web Audio's in-memory AudioFileReader requires inline callbacks.
-+  const bool synchronous_;
 +  bool strip_adts_ = false;
    std::unique_ptr<MediaLog> media_log_;
 
@@ -4146,6 +4280,29 @@ index 1d1ec8a..9421537 100644
      audio_configs.emplace_back(AudioCodec::kAAC, AudioCodecProfile::kXHE_AAC);
  #if BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
      audio_configs.emplace_back(AudioCodec::kAC3, AudioCodecProfile::kUnknown);
+diff --git a/third_party/blink/renderer/modules/webaudio/base_audio_context.cc b/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
+index a54f734..adc81e5 100644
+--- a/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
+@@ -26,6 +26,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
+
+ #include "base/metrics/histogram_functions.h"
++#include "base/task/task_traits.h"
+ #include "build/build_config.h"
+ #include "media/base/audio_bus.h"
+ #include "third_party/blink/public/mojom/devtools/console_message.mojom-blink.h"
+@@ -431,6 +432,10 @@ ScriptPromise<AudioBuffer> BaseAudioContext::decodeAudioData(
+     // with the caller to process the decoding appropriately when finished.
+     worker_pool::PostTask(
+         FROM_HERE,
++#if BUILDFLAG(IS_MAC)
++        {base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN,
++         base::WithBaseSyncPrimitives()},
++#endif
+         CrossThreadBindOnce(
+             &DecodeOnBackgroundThread, std::move(audio_data_contents),
+             sampleRate(), MakeCrossThreadHandle(success_callback),
 diff --git a/third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.cc b/third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.cc
 index 10b58c8..2187734 100644
 --- a/third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.cc
