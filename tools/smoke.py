@@ -50,6 +50,20 @@ def seal_private_storage_fixture(directory):
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
+        if re.fullmatch(r"/network-pending-[0-9]+", self.path) and getattr(self.server, "network_markers", None):
+            # Signal only once the request is on the wire. Hold the response until cancellation.
+            marker = self.server.network_markers / self.path[1:]
+            marker.touch()
+            self.connection.settimeout(10)
+            try:
+                if self.connection.recv(1):
+                    return
+            except ConnectionResetError:
+                pass
+            except OSError:
+                return
+            marker.with_suffix(".closed").touch()
+            return
         if self.path == "/glance-colors":
             body = (
                 "<!doctype html><title>Aven color fixture</title>"
@@ -582,6 +596,8 @@ def main(
         with tempfile.TemporaryDirectory(prefix="aven-smoke-") as temporary:
             temporary = Path(temporary)
             result = temporary / "result.json"
+            if history_only:
+                server.network_markers = temporary
             (temporary / "Downloads").mkdir()
             media = temporary / "Media"
             media.mkdir()
@@ -943,6 +959,7 @@ def main(
                 if history_only:
                     expected = {
                         "bridge-version",
+                        "network-request-cleanup",
                         "command-history-search",
                         "command-history-profile-isolation",
                         "command-history-favicon",

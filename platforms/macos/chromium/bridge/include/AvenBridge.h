@@ -269,6 +269,7 @@ NS_SWIFT_UI_ACTOR
                      space:(nullable NSString*)spaceID
                 completion:(void (^)(NSData* _Nullable data, NSInteger status, NSDictionary<NSString*, NSString*>* headers, NSURL* _Nullable url, NSString* _Nullable error))completion;
 - (void)cancelNetworkRequest:(NSString*)identifier;
+@property(nonatomic, readonly) NSUInteger pageCountForTesting;
 @property(nonatomic, readonly) NSUInteger spaceNetworkCapabilities;
 - (void)setNetworkSpace:(NSString*)space forPage:(NSString*)identifier NS_SWIFT_NAME(setNetworkSpace(_:forPage:));
 - (void)configureNetworks:(NSDictionary<NSString*, id>*)snapshot

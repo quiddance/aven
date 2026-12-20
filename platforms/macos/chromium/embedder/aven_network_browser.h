@@ -15,6 +15,8 @@ void AvenConfigureNetworkContext(content::BrowserContext* context,
                                  network::mojom::NetworkContextParams* params);
 int64_t AvenNetworkOwner(content::RenderFrameHost* frame);
 int64_t AvenSpaceNetworkOwner(content::RenderFrameHost* frame);
+int64_t AvenSpaceNetworkOwner(content::BrowserContext* context,
+                              const std::string& space);
 int64_t AvenNetworkOwner(content::WebContents* contents);
 void AvenSetNetworkSpace(content::WebContents* contents,
                          const std::string& space);
