@@ -79,6 +79,7 @@ def libraries(path):
 def substitute(target, replacement):
     """Reuse the release's install names for dependencies of an ABI-compatible replacement."""
     require(replacement.is_file() and replacement.name == target.name, f"Unexpected replacement for {target.name}")
+    replacement = replacement.absolute()
     engine.run("lipo", replacement, "-verify_arch", "arm64")
     old = libraries(target)
     require(old, "Missing install name")
@@ -88,7 +89,11 @@ def substitute(target, replacement):
     for dep in new[1:]:
         if dep in old[1:] or dep.startswith(("/System/Library/", "/usr/lib/")):
             continue
-        matches = [name for name in old[1:] if Path(name).name == Path(dep).name]
+        # Homebrew links an ABI alias such as libhogweed.7 to a bundled libhogweed.7.0.
+        names = {Path(dep).name}
+        if Path(dep).is_absolute():
+            names.add(Path(dep).resolve().name)
+        matches = [name for name in old[1:] if Path(name).name in names]
         require(len(matches) == 1, f"Review new dependency {dep}")
         edits.extend(["-change", dep, matches[0]])
     target.unlink()

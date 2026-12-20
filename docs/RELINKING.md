@@ -21,14 +21,15 @@ The `source/` directory contains the upstream archives. Use the corresponding `f
 For example, with Xcode and Homebrew build tools installed, build a modified OpenConnect 9.21 dylib. Check `formulas/openconnect.rb` for exact flags and any additional dependencies. The package's own INSTALL instructions cover other platforms.
 
 ```sh
-brew install pkgconf gettext gnutls libxml2 nettle gmp p11-kit stoken
+brew install pkgconf gettext gnutls nettle gmp p11-kit stoken
 mkdir vpn-build
 tar -xf source/openconnect.tar.gz -C vpn-build
 cd vpn-build/openconnect-9.21
 # Edit the library here. These flags build the library for a separate local prefix.
 export PATH="$(brew --prefix gettext)/bin:$PATH"
-export PKG_CONFIG_PATH="$(brew --prefix libxml2)/lib/pkgconfig:$(brew --prefix gnutls)/lib/pkgconfig"
-./configure --prefix="$PWD/local" --with-gnutls --without-openssl --disable-nls --with-vpnc-script=/etc/vpnc/vpnc-script
+export PKG_CONFIG_PATH="$(brew --prefix gnutls)/lib/pkgconfig"
+export LDFLAGS="-Wl,-headerpad_max_install_names"
+./configure --prefix="$PWD/local" --with-gnutls --without-openssl --without-lz4 --without-libproxy --disable-nls --with-vpnc-script=/etc/vpnc/vpnc-script
 make -j4
 make install
 cd ../..

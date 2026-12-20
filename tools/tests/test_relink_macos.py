@@ -45,6 +45,21 @@ class RelinkTests(unittest.TestCase):
         expected = self.root / "Local.app"
         self.assertEqual(relink.output_slot(self.app, expected), (self.app, expected))
 
+    def test_homebrew_alias_resolves_to_bundled_filename(self):
+        path = self.root / "libhogweed.7.dylib"
+        path.symlink_to("libhogweed.7.0.dylib")
+        target = self.app / "test.dylib"
+        other = self.root / target.name
+        target.write_bytes(b"old")
+        other.write_bytes(b"new")
+        name = "@loader_path/libhogweed.7.0.dylib"
+        with (
+            patch.object(relink.engine, "run") as run,
+            patch.object(relink, "libraries", side_effect=[["old", name], ["new", str(path)]]),
+        ):
+            relink.substitute(target, other)
+        run.assert_called_with("install_name_tool", "-id", "old", "-change", str(path), name, target)
+
     def test_unbundled_dependency_cannot_replace_input(self):
         target = self.app / "example.dylib"
         target.write_text("original")
