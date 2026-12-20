@@ -121,6 +121,8 @@ jobs:
         name: Check engine tooling, patch syntax and GN inputs
         run: |
           python3 -m unittest discover -s tools/tests -p 'test_engine.py'
+          python3 -m unittest discover -s tools/tests -p 'test_platform_media.py'
+          git apply --numstat platforms/macos/chromium/patches/ffmpeg-adts.patch
           node --test tools/tests/youtube_player.test.mjs
           git apply --numstat platforms/macos/chromium/patches/native-ui.patch
           test "$(grep -cx 'is_component_build = true' platforms/macos/chromium/args.gn)" = 1

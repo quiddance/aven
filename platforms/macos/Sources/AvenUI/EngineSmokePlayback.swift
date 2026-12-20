@@ -3,6 +3,11 @@ import AvenKit
 import SwiftUI
 
 extension EngineSmoke {
+    static let mediaChecks = [
+        "encrypted-media-playback", "h264-aac-codecs", "widevine-license-gate",
+        "progressive-mp4-adts", "web-audio-aac", "webrtc-h264-vp8-opus",
+    ]
+
     func checkHeadlessPlayback() async -> Bool {
         guard let root = window.contentView else {
             finish(error: "Missing media fixture host")
@@ -28,12 +33,12 @@ extension EngineSmoke {
         page.load(fixture.appendingPathComponent("protected-media"))
         let ready = "protected-media-ready"
         let completed = await waitFor(
-            { page.title == ready || page.title.hasPrefix("protected-media-error:") }, iterations: 200)
+            { page.title == ready || page.title.hasPrefix("protected-media-error:") }, iterations: 500)
         guard completed, page.title == ready else {
-            finish(error: "Clear Key H.264/AAC playback failed or timed out. \(page.title)")
+            finish(error: "Media playback or WebRTC failed or timed out. \(page.title)")
             return false
         }
-        checks += ["encrypted-media-playback", "h264-aac-codecs", "widevine-license-gate"]
+        checks += Self.mediaChecks
         return true
     }
 }

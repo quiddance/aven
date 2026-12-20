@@ -47,12 +47,13 @@ This route uses source rebuilding. It needs network access to Chromium’s Git a
 python3 aven/tools/relink_macos.py prepare
 # Edit third_party/ffmpeg in the printed checkout.
 # To use the supplied archive as the starting tree, extract it over that directory
-# before editing, with tar -xzf source/ffmpeg.tar.gz --strip-components=1 -C PATH.
+# before editing, then reapply aven/platforms/macos/chromium/patches/ffmpeg-adts.patch
+# in the extracted FFmpeg tree. The preparation command already does this for the Git checkout.
 python3 aven/tools/relink_macos.py media -j 8
 python3 aven/tools/relink_macos.py copy "/Volumes/Aven/Aven.app" ./AvenMedia.app --media
 ```
 
-Preparation applies Aven’s patch and embedder, builds the pinned ad blocker and writes `distribution.gn` to `out/Aven/args.gn`. It verifies the FFmpeg and OpenH264 Git revisions against the kit. The media command runs GN and the chrome target without re-syncing over your changes. Run it again after editing. The copy command replaces the framework executable using the release’s install names. Keep the public bridge, Chromium version and resource ABI compatible. You may combine `--media` and `--vpn`.
+Preparation applies Aven’s patch and embedder, builds the pinned ad blocker and writes `distribution.gn` to `out/Aven/args.gn`. It verifies the FFmpeg revision and applies the accompanying LGPL ADTS demuxer patch. Apple frameworks handle AAC and H.264. The media command runs GN and the chrome target without re-syncing over your changes. Run it again after editing. The copy command replaces the framework executable using the release’s install names. Keep the public bridge, Chromium version and resource ABI compatible. You may combine `--media` and `--vpn`.
 
 ## Test the local copy
 

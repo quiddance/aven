@@ -71,7 +71,8 @@ owners’ terms. See [provenance](docs/PROVENANCE.md).
 
 Aven for macOS uses OpenConnect under GNU LGPL 2.1 and Chromium’s FFmpeg under GNU LGPL 2.1 or later.
 Those terms cover the libraries and their use in Aven. You may modify Aven for your own use and
-reverse engineer it to debug those modifications. OpenH264 source uses the BSD 2-Clause license.
+reverse engineer it to debug those modifications. On Apple silicon, VideoToolbox handles H.264 playback and WebRTC, and AudioToolbox decodes AAC.
+The Mac build excludes OpenH264 and the FFmpeg H.264 and AAC decoders.
 See **About Aven → Open Source Acknowledgments** for credits and license texts.
 
 Find the source archive for your version under [Releases](https://github.com/quiddance/aven/releases).

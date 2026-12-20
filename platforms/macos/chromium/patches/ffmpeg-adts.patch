@@ -1,0 +1,117 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index d4a3c8f219d6756c213c06bb03967adcdc551e9d..9305da0d5f4972c512ae3de192794394f9e205cc 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -252,8 +252,12 @@ target(link_target_type, "ffmpeg_internal") {
+   sources = ffmpeg_c_sources + ffmpeg_gas_sources + [
+               "$platform_config_root/config.h",
+               "$platform_config_root/libavutil/avconfig.h",
+             ]
++  if (is_mac && current_cpu == "arm64" && ffmpeg_branding == "Chromium") {
++    # Aven keeps ADTS packet framing, without the libavcodec AAC decoder.
++    sources += [ "libavformat/aacdec.c" ]
++  }
+   inputs = ffmpeg_c_deps
+   include_dirs = [
+     platform_config_root,
+     ".",
+diff --git a/chromium/config/Chromium/mac/arm64/config_components.h b/chromium/config/Chromium/mac/arm64/config_components.h
+index 892b8df6e760395ddd03f76b49a8c48763e083c1..49faf7e097841dcb414d236541e3c90e64de4b7c 100644
+--- a/chromium/config/Chromium/mac/arm64/config_components.h
++++ b/chromium/config/Chromium/mac/arm64/config_components.h
+@@ -1715,9 +1715,9 @@
+ #define CONFIG_AVSYNCTEST_FILTER 0
+ #define CONFIG_AMOVIE_FILTER 0
+ #define CONFIG_MOVIE_FILTER 0
+ #define CONFIG_AA_DEMUXER 0
+-#define CONFIG_AAC_DEMUXER 0
++#define CONFIG_AAC_DEMUXER 1
+ #define CONFIG_AAX_DEMUXER 0
+ #define CONFIG_AC3_DEMUXER 0
+ #define CONFIG_AC4_DEMUXER 0
+ #define CONFIG_ACE_DEMUXER 0
+diff --git a/chromium/config/Chromium/mac/arm64/libavformat/demuxer_list.c b/chromium/config/Chromium/mac/arm64/libavformat/demuxer_list.c
+index 570a6441d36f99ab0b55dc3b4c320d4f6671d771..29f1f5938185eb39ecb89b8d75da5004c274f075 100644
+--- a/chromium/config/Chromium/mac/arm64/libavformat/demuxer_list.c
++++ b/chromium/config/Chromium/mac/arm64/libavformat/demuxer_list.c
+@@ -1,5 +1,6 @@
+ static const FFInputFormat * const demuxer_list[] = {
++    &ff_aac_demuxer,
+     &ff_flac_demuxer,
+     &ff_matroska_demuxer,
+     &ff_mov_demuxer,
+     &ff_mp3_demuxer,
+diff --git a/libavformat/aacdec.c b/libavformat/aacdec.c
+index 7968e52c3aa945926e05ad41280808ed5c5df319..a4271c8e3f9377130490ac4fbedc226feb0f7ad7 100644
+--- a/libavformat/aacdec.c
++++ b/libavformat/aacdec.c
+@@ -114,9 +114,10 @@ static int adts_aac_read_header(AVFormatContext *s)
+         return AVERROR(ENOMEM);
+
+     st->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
+     st->codecpar->codec_id   = AV_CODEC_ID_AAC;
+-    ffstream(st)->need_parsing = AVSTREAM_PARSE_FULL_RAW;
++    // Aven macOS, 20 December 2026. This demuxer returns one complete
++    // access unit per packet. AudioToolbox owns the actual decode.
+
+     ff_id3v1_read(s);
+     if ((s->pb->seekable & AVIO_SEEKABLE_NORMAL) &&
+         !av_dict_count(s->metadata)) {
+@@ -128,8 +129,42 @@ static int adts_aac_read_header(AVFormatContext *s)
+     ret = adts_aac_resync(s);
+     if (ret < 0)
+         return ret;
+
++    // Derive AudioSpecificConfig from the first ADTS header. Chromium's
++    // decoder-free FFmpeg does not have an AAC parser to supply metadata.
++    {
++        static const int rates[] = {
++            96000, 88200, 64000, 48000, 44100, 32000, 24000,
++            22050, 16000, 12000, 11025, 8000, 7350
++        };
++        uint8_t h[7];
++        AVCodecParameters *par = st->codecpar;
++        const int64_t pos = avio_tell(s->pb);
++        int index, channels, object_type;
++
++        ret = ffio_ensure_seekback(s->pb, sizeof(h));
++        if (ret < 0)
++            return ret;
++        if (pos < 0 || avio_read(s->pb, h, sizeof(h)) != sizeof(h) ||
++            avio_seek(s->pb, pos, SEEK_SET) != pos)
++            return AVERROR_INVALIDDATA;
++        index = (h[2] >> 2) & 15;
++        channels = ((h[2] & 1) << 2) | (h[3] >> 6);
++        object_type = 1 + (h[2] >> 6);
++        if (h[0] != 0xff || (h[1] & 0xf6) != 0xf0 || index >= 13 ||
++            !channels || (h[6] & 3))
++            return AVERROR_INVALIDDATA;
++        par->sample_rate = rates[index];
++        par->frame_size = 1024;
++        av_channel_layout_default(&par->ch_layout, channels == 7 ? 8 : channels);
++        ret = ff_alloc_extradata(par, 2);
++        if (ret < 0)
++            return ret;
++        par->extradata[0] = (object_type << 3) | (index >> 1);
++        par->extradata[1] = ((index & 1) << 7) | (channels << 3);
++    }
++
+     // LCM of all possible ADTS sample rates
+     avpriv_set_pts_info(st, 64, 1, 28224000);
+
+     return 0;
+@@ -200,9 +235,13 @@ retry:
+     if (fsize < ADTS_HEADER_SIZE)
+         return AVERROR_INVALIDDATA;
+
+     ret = av_append_packet(s->pb, pkt, fsize - pkt->size);
+-
++    if (ret < 0)
++        return ret;
++    if (pkt->size != fsize || (pkt->data[6] & 3))
++        return AVERROR_INVALIDDATA;
++    pkt->duration = av_rescale(1024, 28224000, s->streams[0]->codecpar->sample_rate);
+     return ret;
+ }
+
+ const FFInputFormat ff_aac_demuxer = {

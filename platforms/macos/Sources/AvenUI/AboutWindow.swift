@@ -138,18 +138,11 @@ private struct AcknowledgmentsView: View {
                     acknowledgment(
                         "FFmpeg",
                         text:
-                            "Aven uses FFmpeg for media playback. FFmpeg and its use in Aven are covered by the GNU LGPL 2.1 or later. Copyright © the FFmpeg developers and contributors."
+                            "Aven uses FFmpeg for media containers and other codecs. macOS handles H.264 and AAC through VideoToolbox and AudioToolbox. FFmpeg and its use in Aven are covered by the GNU LGPL 2.1 or later. Copyright © the FFmpeg developers and contributors."
                     ) {
                         noticeLink("GNU Lesser General Public License 2.1", path: "Libraries/LGPL-2.1.txt")
                         noticeLink("FFmpeg credits and licenses", path: "Libraries/FFmpeg.txt")
                         Link("FFmpeg licensing", destination: URL(string: "https://ffmpeg.org/legal.html")!)
-                    }
-                    acknowledgment(
-                        "OpenH264",
-                        text:
-                            "Copyright © 2013 Cisco Systems. OpenH264 source is licensed under the BSD 2-Clause license."
-                    ) {
-                        noticeLink("OpenH264 license", path: "Libraries/OpenH264.txt")
                     }
                     Divider()
                     Text("Quiddance projects").font(.title3.bold()).accessibilityAddTraits(.isHeader)

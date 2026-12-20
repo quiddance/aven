@@ -3783,3 +3783,404 @@ diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/brows
  #if BUILDFLAG(IS_ANDROID)
    save_update_address_profile_flow_manager_->OfferSave(
        profile, original_profile,
+diff --git a/media/BUILD.gn b/media/BUILD.gn
+index 9cc1dab..ef96d3c 100644
+--- a/media/BUILD.gn
++++ b/media/BUILD.gn
+@@ -91,7 +91,10 @@ buildflag_header("media_buildflags") {
+
+ if (proprietary_codecs && media_use_ffmpeg) {
+   assert(
+-      ffmpeg_branding != "Chromium",
++      ffmpeg_branding != "Chromium" ||
++          (is_mac && !enable_ffmpeg_video_decoders && !media_use_openh264 &&
++           filter_include(mojo_media_services, [ "audio_decoder" ]) != [] &&
++           filter_include(mojo_media_services, [ "video_decoder" ]) != []),
+       "proprietary codecs and ffmpeg_branding set to Chromium are incompatible")
+ }
+
+diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
+index e4c4430..15e34eb 100644
+--- a/media/ffmpeg/ffmpeg_common.cc
++++ b/media/ffmpeg/ffmpeg_common.cc
+@@ -446,6 +446,10 @@ bool AVCodecContextToAudioDecoderConfig(const AVCodecContext* codec_context,
+   int codec_delay = codec_context->delay;
+   if (codec == AudioCodec::kAAC) {
+     codec_delay = 0;
++#if BUILDFLAG(IS_MAC)
++    // This build only demuxes AAC. AudioToolbox produces planar float.
++    sample_format = kSampleFormatPlanarF32;
++#endif
+   }
+
+   config->Initialize(codec, sample_format,
+@@ -480,6 +484,11 @@ bool AVCodecContextToAudioDecoderConfig(const AVCodecContext* codec_context,
+   }
+ #endif
+
++#if BUILDFLAG(IS_MAC)
++  if (codec == AudioCodec::kAAC) {
++    return true;
++  }
++#endif
+   // Verify that AudioConfig.bytes_per_channel was calculated correctly for
+   // codecs that have |sample_fmt| set by FFmpeg.
+   DCHECK_EQ(av_get_bytes_per_sample(codec_context->sample_fmt),
+@@ -1110,7 +1119,7 @@ int32_t HashCodecName(const char* codec_name) {
+ }
+
+ const char* GetAllowedAudioDecoders() {
+-#if BUILDFLAG(USE_PROPRIETARY_CODECS)
++#if BUILDFLAG(USE_PROPRIETARY_CODECS) && !BUILDFLAG(IS_MAC)
+ #define EXTRA_CODECS ",aac"
+ #else
+ #define EXTRA_CODECS
+diff --git a/media/filters/audio_file_reader.cc b/media/filters/audio_file_reader.cc
+index 417eca7..aff8769 100644
+--- a/media/filters/audio_file_reader.cc
++++ b/media/filters/audio_file_reader.cc
+@@ -29,6 +29,9 @@
+ #include "media/ffmpeg/scoped_av_packet.h"
+ #include "media/filters/ffmpeg_audio_decoder.h"
+ #include "media/filters/opus_audio_decoder.h"
++#if BUILDFLAG(IS_MAC)
++#include "media/filters/mac/audio_toolbox_audio_decoder.h"
++#endif
+ #include "media/formats/mpeg/mpeg1_audio_stream_parser.h"
+
+ #if BUILDFLAG(ENABLE_SYMPHONIA)
+@@ -90,6 +93,13 @@ bool AudioFileReader::OpenDecoder() {
+         nullptr, OpusAudioDecoder::ExecutionMode::kSynchronous);
+   }
+
++#if BUILDFLAG(IS_MAC)
++  if (config.codec() == AudioCodec::kAAC) {
++    decoder_ = std::make_unique<AudioToolboxAudioDecoder>(
++        media_log_.Clone(), /*synchronous=*/true);
++  }
++#endif
++
+   // By default, use the FFmpegAudioDecoder.
+   if (!decoder_) {
+     decoder_ = std::make_unique<FFmpegAudioDecoder>(
+diff --git a/media/filters/ffmpeg_audio_decoder.cc b/media/filters/ffmpeg_audio_decoder.cc
+index 729c35f..5f461bb 100644
+--- a/media/filters/ffmpeg_audio_decoder.cc
++++ b/media/filters/ffmpeg_audio_decoder.cc
+@@ -155,7 +155,8 @@ void FFmpegAudioDecoder::Initialize(const AudioDecoderConfig& config,
+   }
+
+   // TODO(dalecurtis): Remove this if ffmpeg ever gets xHE-AAC support.
+-  if (config.profile() == AudioCodecProfile::kXHE_AAC) {
++  if (config.profile() == AudioCodecProfile::kXHE_AAC ||
++      (BUILDFLAG(IS_MAC) && config.codec() == AudioCodec::kAAC)) {
+     std::move(bound_init_cb)
+         .Run(DecoderStatus(DecoderStatus::Codes::kUnsupportedProfile)
+                  .WithData("decoder", "FFmpegAudioDecoder")
+diff --git a/media/filters/mac/audio_toolbox_audio_decoder.cc b/media/filters/mac/audio_toolbox_audio_decoder.cc
+index 03c8cf1..886c738 100644
+--- a/media/filters/mac/audio_toolbox_audio_decoder.cc
++++ b/media/filters/mac/audio_toolbox_audio_decoder.cc
+@@ -40,13 +40,12 @@ bool CanUseAudioToolbox(const AudioDecoderConfig& config) {
+     return true;
+   }
+ #endif
+-  // We use AudioToolbox for decoding xHE-AAC content and that's available on
+-  // macOS 10.15 or higher.
+-  return config.profile() == AudioCodecProfile::kXHE_AAC;
++  return config.codec() == AudioCodec::kAAC;
+ }
+
+ struct InputData {
+   raw_ptr<DecoderBuffer> buffer = nullptr;
++  size_t header_size = 0;
+   AudioStreamPacketDescription packet = {};
+ };
+
+@@ -67,11 +66,13 @@ OSStatus ProvideInputCallback(AudioConverterRef decoder,
+
+   *num_packets = buffer_list->mNumberBuffers = 1;
+   buffer_list->mBuffers[0].mNumberChannels = 0;
+-  buffer_list->mBuffers[0].mDataByteSize = input_data->buffer->size();
++  buffer_list->mBuffers[0].mDataByteSize = input_data->packet.mDataByteSize;
+
+   // No const version of this API unfortunately, so we need const_cast().
+   buffer_list->mBuffers[0].mData =
+-      const_cast<uint8_t*>(base::span(*input_data->buffer).data());
++      const_cast<uint8_t*>(base::span(*input_data->buffer)
++                               .subspan(input_data->header_size)
++                               .data());
+
+   if (packets)
+     *packets = &input_data->packet;
+@@ -100,8 +101,9 @@ void AudioToolboxAudioDecoder::ScopedAudioConverterRefTraits::Release(
+ }
+
+ AudioToolboxAudioDecoder::AudioToolboxAudioDecoder(
+-    std::unique_ptr<MediaLog> media_log)
+-    : media_log_(std::move(media_log)) {}
++    std::unique_ptr<MediaLog> media_log,
++    bool synchronous)
++    : synchronous_(synchronous), media_log_(std::move(media_log)) {}
+
+ AudioToolboxAudioDecoder::~AudioToolboxAudioDecoder() = default;
+
+@@ -116,7 +118,7 @@ void AudioToolboxAudioDecoder::Initialize(const AudioDecoderConfig& config,
+                                           const WaitingCB& waiting_cb) {
+   if (!CanUseAudioToolbox(config)) {
+     DLOG(WARNING)
+-        << "Only xHE-AAC/AC3/E-AC3 decoding is supported by this decoder.";
++        << "Only AAC/AC3/E-AC3 decoding is supported by this decoder.";
+     std::move(init_cb).Run(DecoderStatus::Codes::kUnsupportedCodec);
+     return;
+   }
+@@ -135,16 +137,19 @@ void AudioToolboxAudioDecoder::Initialize(const AudioDecoderConfig& config,
+   if (!success) {
+     decoder_.reset();
+   }
+-  base::BindPostTaskToCurrentDefault(std::move(init_cb))
+-      .Run(success ? DecoderStatus::Codes::kOk
+-                   : DecoderStatus::Codes::kFailedToCreateDecoder);
++  if (!synchronous_) {
++    init_cb = base::BindPostTaskToCurrentDefault(std::move(init_cb));
++  }
++  std::move(init_cb).Run(success ? DecoderStatus::Codes::kOk
++                                 : DecoderStatus::Codes::kFailedToCreateDecoder);
+ }
+
+ void AudioToolboxAudioDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
+                                       DecodeCB decode_cb) {
+   CHECK(decoder_);
+   DecodeCB decode_cb_bound =
+-      base::BindPostTaskToCurrentDefault(std::move(decode_cb));
++      synchronous_ ? std::move(decode_cb)
++                   : base::BindPostTaskToCurrentDefault(std::move(decode_cb));
+
+   // Make sure we are notified if https://crbug.com/49709 returns. Issue also
+   // occurs with some damaged files.
+@@ -171,7 +176,20 @@ void AudioToolboxAudioDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
+       return;
+     }
+     last_input_timestamp_ = buffer->timestamp();
+-    input_data.packet.mDataByteSize = buffer->size();
++    // Transport streams and MSE audio/aac retain the ADTS header. Never
++    // strip a raw MP4 access unit on a sync word alone.
++    const auto bytes = base::span(*buffer);
++    if (strip_adts_ && bytes.size() >= 7 && bytes[0] == 0xff &&
++        (bytes[1] & 0xf6) == 0xf0 &&
++        static_cast<size_t>(((bytes[3] & 3) << 11) | (bytes[4] << 3) |
++                            (bytes[5] >> 5)) == bytes.size()) {
++      input_data.header_size = (bytes[1] & 1) ? 7 : 9;
++      if (bytes.size() <= input_data.header_size || (bytes[6] & 3)) {
++        std::move(decode_cb_bound).Run(DecoderStatus::Codes::kFailed);
++        return;
++      }
++    }
++    input_data.packet.mDataByteSize = bytes.size() - input_data.header_size;
+   }
+
+   // Must be filled in each time in case AudioConverterFillComplexBuffer()
+@@ -257,24 +275,31 @@ void AudioToolboxAudioDecoder::Reset(base::OnceClosure reset_cb) {
+   discard_helper_->Reset(discard_helper_->decoder_delay());
+   limiter_queue_->Clear();
+   last_input_timestamp_ = kNoTimestamp;
+-  base::BindPostTaskToCurrentDefault(std::move(reset_cb)).Run();
++  if (!synchronous_) {
++    reset_cb = base::BindPostTaskToCurrentDefault(std::move(reset_cb));
++  }
++  std::move(reset_cb).Run();
+ }
+
+ bool AudioToolboxAudioDecoder::NeedsBitstreamConversion() const {
+-  // AAC shouldn't have an ADTS header for xHE-AAC since the AOT for xHE-AAC
+-  // doesn't fit within the ADTS header limitations.
++  // AudioToolbox takes raw access units and a separate ES descriptor.
+   return false;
+ }
+
+ bool AudioToolboxAudioDecoder::CreateDecoder(const AudioDecoderConfig& config) {
++  strip_adts_ = config.codec() == AudioCodec::kAAC &&
++                config.profile() != AudioCodecProfile::kXHE_AAC;
+   AudioStreamBasicDescription input_format = {};
+   std::vector<uint8_t> magic_cookie;
+
+   switch (config.codec()) {
+     case AudioCodec::kAAC: {
+-      // Input is xHE-AAC / USAC.
+-      CHECK_EQ(config.profile(), AudioCodecProfile::kXHE_AAC);
+-      input_format.mFormatID = kAudioFormatMPEGD_USAC;
++      if (config.extra_data().empty()) {
++        return false;
++      }
++      input_format.mFormatID = config.profile() == AudioCodecProfile::kXHE_AAC
++                                   ? kAudioFormatMPEGD_USAC
++                                   : kAudioFormatMPEG4AAC;
+       magic_cookie = mp4::ESDescriptor::CreateEsds(config.extra_data());
+
+       // Have macOS fill in the rest of the input_format for us.
+@@ -287,6 +312,15 @@ bool AudioToolboxAudioDecoder::CreateDecoder(const AudioDecoderConfig& config) {
+             << "AudioFormatGetProperty() failed";
+         return false;
+       }
++      // Some malformed cookies return noErr with an empty description.
++      if (!(input_format.mSampleRate >= limits::kMinSampleRate &&
++            input_format.mSampleRate <= limits::kMaxSampleRate) ||
++          !input_format.mChannelsPerFrame ||
++          input_format.mChannelsPerFrame > limits::kMaxChannels ||
++          !input_format.mFramesPerPacket ||
++          input_format.mFramesPerPacket > 8192) {
++        return false;
++      }
+       break;
+     }
+ #if BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
+@@ -424,7 +458,9 @@ bool AudioToolboxAudioDecoder::CreateDecoder(const AudioDecoderConfig& config) {
+           << "AudioConverterSetProperty() failed";
+       return false;
+     }
++  }
+
++  if (config.profile() == AudioCodecProfile::kXHE_AAC) {
+     // macOS doesn't provide a default target loudness. Use the value
+     // recommended by Fraunhofer. AC3/E-AC3 doesn't support set this,
+     // so limit this to xHE-AAC only.
+@@ -480,8 +516,12 @@ void AudioToolboxAudioDecoder::OnOutputReady(
+     AudioDiscardHelper::TimeInfo time_info,
+     scoped_refptr<AudioBuffer> output_buffer) {
+   if (discard_helper_->ProcessBuffers(time_info, output_buffer.get())) {
+-    base::BindPostTaskToCurrentDefault(output_cb_)
+-        .Run(std::move(output_buffer));
++    if (synchronous_) {
++      output_cb_.Run(std::move(output_buffer));
++    } else {
++      base::BindPostTaskToCurrentDefault(output_cb_)
++          .Run(std::move(output_buffer));
++    }
+   }
+ }
+
+diff --git a/media/filters/mac/audio_toolbox_audio_decoder.h b/media/filters/mac/audio_toolbox_audio_decoder.h
+index b50c0ca..77c0aeb 100644
+--- a/media/filters/mac/audio_toolbox_audio_decoder.h
++++ b/media/filters/mac/audio_toolbox_audio_decoder.h
+@@ -26,7 +26,8 @@ class MediaLog;
+ // API is required to decode codecs that aren't supported by Chromium.
+ class MEDIA_EXPORT AudioToolboxAudioDecoder : public AudioDecoder {
+  public:
+-  explicit AudioToolboxAudioDecoder(std::unique_ptr<MediaLog> media_log);
++  explicit AudioToolboxAudioDecoder(std::unique_ptr<MediaLog> media_log,
++                                    bool synchronous = false);
+
+   AudioToolboxAudioDecoder(const AudioToolboxAudioDecoder&) = delete;
+   AudioToolboxAudioDecoder& operator=(const AudioToolboxAudioDecoder&) = delete;
+@@ -59,6 +60,9 @@ class MEDIA_EXPORT AudioToolboxAudioDecoder : public AudioDecoder {
+   void OnOutputReady(AudioDiscardHelper::TimeInfo time_info,
+                      scoped_refptr<AudioBuffer> output_buffer);
+
++  // Web Audio's in-memory AudioFileReader requires inline callbacks.
++  const bool synchronous_;
++  bool strip_adts_ = false;
+   std::unique_ptr<MediaLog> media_log_;
+
+   // "Converter" for turning encoded samples into raw audio.
+diff --git a/media/gpu/mac/video_toolbox_h264_accelerator.cc b/media/gpu/mac/video_toolbox_h264_accelerator.cc
+index 9263ebf..502308f 100644
+--- a/media/gpu/mac/video_toolbox_h264_accelerator.cc
++++ b/media/gpu/mac/video_toolbox_h264_accelerator.cc
+@@ -172,13 +172,8 @@ VideoToolboxH264Accelerator::Status VideoToolboxH264Accelerator::SubmitDecode(
+   first_decode_ = false;
+
+   VideoToolboxDecompressionSessionMetadata session_metadata = {
+-#if defined(ARCH_CPU_X86_FAMILY)
+-      // Allow software decoding on Intel hardware where the cutoff is around
+-      // 480p and breaks tests.
++      // Prefer hardware, with Apple's decoder available in macOS guests.
+       /*allow_software_decoding=*/true,
+-#else
+-      /*allow_software_decoding=*/false,
+-#endif  // defined(ARCH_CPU_X86_FAMILY)
+       /*bit_depth=*/8,
+       /*chroma_sampling=*/VideoChromaSampling::k420,
+       /*has_alpha=*/false,
+diff --git a/media/gpu/mac/video_toolbox_video_decoder.cc b/media/gpu/mac/video_toolbox_video_decoder.cc
+index afb7cf6..2f22d44 100644
+--- a/media/gpu/mac/video_toolbox_video_decoder.cc
++++ b/media/gpu/mac/video_toolbox_video_decoder.cc
+@@ -42,7 +42,8 @@ namespace media {
+ namespace {
+
+ bool SupportsH264() {
+-  return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264);
++  // VideoToolbox also supplies the system software H.264 decoder on macOS.
++  return BUILDFLAG(IS_MAC) || VTIsHardwareDecodeSupported(kCMVideoCodecType_H264);
+ }
+
+ bool InitializeVP9() {
+diff --git a/media/gpu/mac/vt_video_encode_accelerator_mac.mm b/media/gpu/mac/vt_video_encode_accelerator_mac.mm
+index 4b1123e..7e6cbea 100644
+--- a/media/gpu/mac/vt_video_encode_accelerator_mac.mm
++++ b/media/gpu/mac/vt_video_encode_accelerator_mac.mm
+@@ -303,7 +303,9 @@ static CFStringRef VideoCodecProfileToVTProfile(VideoCodecProfile profile,
+                                                 VideoPixelFormat input_format) {
+   switch (profile) {
+     case H264PROFILE_BASELINE:
+-      return kVTProfileLevel_H264_Baseline_AutoLevel;
++      // Constrained Baseline is a compatible subset of Baseline. Use it
++      // for both SDP variants, including peers that only offer 42e0.
++      return kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel;
+     case H264PROFILE_MAIN:
+       return kVTProfileLevel_H264_Main_AutoLevel;
+     case H264PROFILE_HIGH:
+diff --git a/media/mojo/services/gpu_mojo_media_client_mac.cc b/media/mojo/services/gpu_mojo_media_client_mac.cc
+index 1d1ec8a..9421537 100644
+--- a/media/mojo/services/gpu_mojo_media_client_mac.cc
++++ b/media/mojo/services/gpu_mojo_media_client_mac.cc
+@@ -32,6 +32,7 @@ class GpuMojoMediaClientMac final : public GpuMojoMediaClient {
+   std::optional<SupportedAudioDecoderConfigs>
+   GetPlatformSupportedAudioDecoderConfigs() final {
+     SupportedAudioDecoderConfigs audio_configs;
++    audio_configs.emplace_back(AudioCodec::kAAC, AudioCodecProfile::kUnknown);
+     audio_configs.emplace_back(AudioCodec::kAAC, AudioCodecProfile::kXHE_AAC);
+ #if BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
+     audio_configs.emplace_back(AudioCodec::kAC3, AudioCodecProfile::kUnknown);
+diff --git a/third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.cc b/third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.cc
+index 10b58c8..2187734 100644
+--- a/third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.cc
++++ b/third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.cc
+@@ -116,7 +116,8 @@ void RecordReinitializationLatency(base::TimeDelta latency) {
+ }
+
+ bool HasSoftwareFallback(media::VideoCodec video_codec) {
+-  if (video_codec == media::VideoCodec::kHEVC) {
++  if (video_codec == media::VideoCodec::kHEVC ||
++      (BUILDFLAG(IS_MAC) && video_codec == media::VideoCodec::kH264)) {
+     return false;
+   }
+ // Software fallback for the H.264 codec is disabled on Android ARM 32‑bit
+diff --git a/third_party/blink/renderer/platform/peerconnection/webrtc_util.cc b/third_party/blink/renderer/platform/peerconnection/webrtc_util.cc
+index 84263bc..2f4f010 100644
+--- a/third_party/blink/renderer/platform/peerconnection/webrtc_util.cc
++++ b/third_party/blink/renderer/platform/peerconnection/webrtc_util.cc
+@@ -126,7 +126,9 @@ ConvertToOptionalTimeDelta(std::optional<webrtc::TimeDelta> time_delta) {
+
+ bool PLATFORM_EXPORT
+ IsH264ConstrainedBaselineProfileAvailableForAcceleratedEncoder() {
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
++#if BUILDFLAG(IS_MAC)
++  return true;
++#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
+     BUILDFLAG(IS_ANDROID)
+   return base::FeatureList::IsEnabled(kPlatformH264CbpEncoding);
+ #else
+@@ -135,7 +137,10 @@ IsH264ConstrainedBaselineProfileAvailableForAcceleratedEncoder() {
+ }
+
+ bool PLATFORM_EXPORT UseH264AcceleratedEncoderForWebRTC() {
+-#if !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_MAC)
++  // VideoToolbox provides both hardware and system software encoders.
++  return true;
++#elif !BUILDFLAG(IS_ANDROID)
+   // On non-Android, H264 HW encoder cannot be used unless SW encoder is also
+   // available because of assumptions that SW fallback is always possible. This
+   // check should be removed when SW implementation is always available.
