@@ -37,7 +37,8 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
-#include "components/dom_distiller/core/extraction_utils.h"
+#include "components/web_distiller/core/distiller_options.h"
+#include "components/web_distiller/core/extraction_utils.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_database.h"
@@ -2134,9 +2135,9 @@ class PageDelegate : public content::WebContentsObserver,
   }
   auto* frame = _contents->GetPrimaryMainFrame();
   const auto document = frame->GetWeakDocumentPtr();
-  const std::string script = "(() => { const article = " +
-                             dom_distiller::GetReadabilityDistillerScript({}) +
-                             R"JS(
+  const std::string script =
+      "(() => { const article = " + web_distiller::GetDistillerScript({}) +
+      R"JS(
     if (!article?.content || article.content.length > 2000000) return null;
     const fragment = document.createElement('template');
     fragment.innerHTML = article.content;

@@ -12,6 +12,8 @@ On 19 December 2026, compiling the macOS adapters against the same revision expo
 
 The same review on 19 December 2026 covered Chromium 159’s [LoginHandler teardown contract](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/chrome/browser/ui/login/login_handler.h). `AvenLoginHandler` in `aven_engine.mm` now unregisters pending authentication before closing the macOS sheet. The [non-UI regression harness](../platforms/macos/Tests/external_protocol_test.py) exercises pending destruction and late completion.
 
+On 20 December 2026, the macOS build of Aven `80b1f8f7` reached Reader Mode and failed on the removed `dom_distiller` header. Chromium 159’s [extraction API](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/components/web_distiller/core/extraction_utils.h) takes [DistillerOptions](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/components/web_distiller/core/distiller_options.h) and retains the article fields used by Aven. The [browser target](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/components/web_distiller/content/browser/BUILD.gn) already exposes the core library. The macOS adapter in `aven_engine.mm` uses the default options and retains its isolated world, document lifetime checks and text limits.
+
 ## Local signing setup
 
 Run `security find-identity -v -p codesigning` and select your Apple Development certificate. Create `.local/signing.json` with its 40-character SHA-1 fingerprint:
