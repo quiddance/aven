@@ -5,6 +5,21 @@ import XCTest
 @testable import AvenUI
 
 final class AboutWindowTests: XCTestCase {
+    func testQuiddanceAcknowledgmentsMatchBuildAndBundledNotices() throws {
+        let projects = QuiddanceProject.acknowledgments
+        let byName = Dictionary(uniqueKeysWithValues: projects.map { ($0.name, $0) })
+        XCTAssertEqual(byName["Custos"]?.notice, "CustosNotices.txt")
+        XCTAssertEqual(byName["Aven VPN"]?.notice, "VPNNotices")
+        XCTAssertEqual(byName["Aven Core"]?.url.path, "/quiddance/aven/tree/main/core")
+        XCTAssertEqual(byName["Aven Updater"]?.url.path, "/quiddance/aven/tree/main/updater")
+        for project in projects {
+            XCTAssertEqual(project.url.scheme, "https")
+            XCTAssertEqual(project.url.host, "github.com")
+            XCTAssertTrue(project.url.path.hasPrefix("/quiddance/"))
+        }
+        XCTAssertEqual(Set(projects.map(\.repository)).count, projects.count)
+    }
+
     @MainActor
     func testAboutWindowFitsPreviewContentAndCanReopenAfterClosing() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

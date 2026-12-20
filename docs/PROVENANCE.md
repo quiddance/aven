@@ -548,3 +548,7 @@ Nick reported clipped controls with Advanced open in the Add and Edit VPN dialog
 ## macOS download selection during a rename — 20 December 2026
 
 The Aven macOS CI job 156125983429 on ff9f2619 reported a lost selection with one row remaining in DownloadIndexTests.testPreviewSelectionFollowsRenamesDeletionAndFilterChanges. Review of Aven's own DownloadIndex and DownloadStore identified a possible rename between identity checks and a superseded refresh publishing a stale result. The exact interleaving on CI is unknown. Reuse the verified identity for availability and ignore cancelled selection refreshes. DownloadIndexTests and DownloadRenameTests cover preview identity, replacement, search, filtering and deletion. No external implementation sources.
+
+## About Aven project credits — 20 December 2026
+
+Nick requested first-party acknowledgments. The Aven tree at 5f3ecd2c supplies Package.swift, core/, updater/, network/vpn/README.md, tools/engine.py and tools/vpn.py. The VPN documentation credits Via for connection and routing concepts. It does not identify Via as linked code. The optional CTessera adapter in ManagedProvider.swift is conditional on AVEN_TESSERA. Custos at c3bd01f20d8f070acc997a362b6fd55b25ef0ab0 declares MIT or Apache-2.0 in Cargo.toml and its README. AboutWindow.swift uses these records and existing bundled notices. AboutWindowTests checks the links and notice paths. A public source link makes no additional license grant.

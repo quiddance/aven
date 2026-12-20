@@ -68,6 +68,43 @@ struct AboutView: View {
     }
 }
 
+struct QuiddanceProject {
+    let name: String
+    let description: String
+    let repository: String
+    var notice: String?
+
+    var url: URL { URL(string: "https://github.com/quiddance/" + repository)! }
+
+    static var acknowledgments: [Self] {
+        var projects = [
+            Self(
+                name: "Aven Core",
+                description: "Aven’s shared browser logic manages Spaces, tabs and workspace data.",
+                repository: "aven/tree/main/core"),
+            Self(
+                name: "Custos",
+                description: "Custos manages keys for encrypted Spaces. Licensed under MIT or Apache 2.0.",
+                repository: "custos", notice: "CustosNotices.txt"),
+            Self(
+                name: "Aven Updater",
+                description: "The Go updater verifies signed updates, installs them and relaunches Aven.",
+                repository: "aven/tree/main/updater"),
+            Self(
+                name: "Aven VPN",
+                description: "Via inspired how Aven routes traffic from each Space through OpenConnect.",
+                repository: "aven/tree/main/network/vpn", notice: "VPNNotices"),
+        ]
+        #if AVEN_TESSERA
+            projects.append(
+                Self(
+                    name: "Tessera", description: "Tessera manages device identity for connected services.",
+                    repository: "tessera"))
+        #endif
+        return projects
+    }
+}
+
 private struct AcknowledgmentsView: View {
     @ObservedObject var store: AvenStore
     @Environment(\.dismiss) private var dismiss
@@ -77,6 +114,16 @@ private struct AcknowledgmentsView: View {
             Text("Open Source Acknowledgments").font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    Text("Quiddance projects").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    ForEach(QuiddanceProject.acknowledgments, id: \.repository) { project in
+                        acknowledgment(project.name, text: project.description) {
+                            Link("\(project.name) source", destination: project.url)
+                            if let path = project.notice {
+                                noticeLink("\(project.name) notices", path: path)
+                            }
+                        }
+                    }
+                    Divider()
                     acknowledgment(
                         "Chromium",
                         text:
