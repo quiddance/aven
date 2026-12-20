@@ -179,12 +179,13 @@ async function loopback(codec) {
   }
 }
 
+const errors = [];
 async function check(name, action) {
   document.title = 'checking-' + name;
   try {
     await action();
   } catch (error) {
-    throw new Error(name + ': ' + (error.message || error));
+    errors.push(name + ': ' + (error.message || error));
   }
 }
 
@@ -210,6 +211,7 @@ async function check(name, action) {
   await check('web-audio-adts', () => decodeAudio('/native-audio.aac'));
   await check('webrtc-h264', () => loopback('H264'));
   await check('webrtc-vp8', () => loopback('VP8'));
+  if (errors.length) throw new Error(errors.join(' / '));
   document.title = 'protected-media-ready';
 })().catch(error => { document.title = 'protected-media-error:' + (error.message || error); });
 </script>
