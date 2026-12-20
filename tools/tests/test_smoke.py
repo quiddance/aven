@@ -86,6 +86,15 @@ class SmokeRoutingTests(unittest.TestCase):
 
 
 class LocalHeadlessTests(unittest.TestCase):
+    def test_only_hidden_history_enables_fake_media_permission_and_loopback(self):
+        device = "--use-fake-device-for-media-stream"
+        self.assertEqual(
+            smoke.media_test_switches(headless=True, history_only=True),
+            [device, "--use-fake-ui-for-media-stream", "--allow-loopback-in-peer-connection"],
+        )
+        for headless, history_only in [(False, False), (True, False), (False, True)]:
+            self.assertEqual(smoke.media_test_switches(headless=headless, history_only=history_only), [device])
+
     def test_supported_suites_run_locally_hidden_unless_guest_or_headed_is_explicit(self):
         with (
             patch.object(smoke.sys, "platform", "darwin"),
