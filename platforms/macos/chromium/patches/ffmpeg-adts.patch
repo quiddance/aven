@@ -1,15 +1,19 @@
 diff --git a/BUILD.gn b/BUILD.gn
-index d4a3c8f219d6756c213c06bb03967adcdc551e9d..9305da0d5f4972c512ae3de192794394f9e205cc 100644
+index d4a3c8f219d6756c213c06bb03967adcdc551e9d..5c95b77c680d09e63d47fa5f96f3a2e49a828b41 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -252,8 +252,12 @@ target(link_target_type, "ffmpeg_internal") {
+@@ -252,8 +252,16 @@ target(link_target_type, "ffmpeg_internal") {
    sources = ffmpeg_c_sources + ffmpeg_gas_sources + [
                "$platform_config_root/config.h",
                "$platform_config_root/libavutil/avconfig.h",
              ]
 +  if (is_mac && current_cpu == "arm64" && ffmpeg_branding == "Chromium") {
 +    # Aven keeps ADTS packet framing, without the libavcodec AAC decoder.
-+    sources += [ "libavformat/aacdec.c" ]
++    sources += [
++      "libavformat/aacdec.c",
++      "libavformat/apetag.c",
++      "libavformat/img2.c",
++    ]
 +  }
    inputs = ffmpeg_c_deps
    include_dirs = [

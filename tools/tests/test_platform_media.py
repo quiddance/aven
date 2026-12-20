@@ -24,6 +24,8 @@ class PlatformMediaTests(unittest.TestCase):
             self.assertIn(assignment, args)
         changes = (root / "patches/ffmpeg-adts.patch").read_text()
         self.assertIn("+#define CONFIG_AAC_DEMUXER 1", changes)
+        for source in ("aacdec", "apetag", "img2"):
+            self.assertIn(f'+      "libavformat/{source}.c",', changes)
         self.assertNotRegex(changes, r"(?m)^\+.*(?:CONFIG_.*_DECODER|libavcodec/)")
 
     def test_patch_roundtrip_and_unrecognized_edits(self):
