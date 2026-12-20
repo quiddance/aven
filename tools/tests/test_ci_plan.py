@@ -1,13 +1,77 @@
+import json
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ci_plan as ci
 
 
 class CheckPlanTests(unittest.TestCase):
+    def run_plan(self, paths, event="pull_request"):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "output"
+            summary = Path(folder) / "summary"
+            env = dict(
+                BASE="base", GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary)
+            )
+            with (
+                patch("sys.stdout"),
+                patch.dict(os.environ, env),
+                patch.object(ci.rp, "git", return_value="head"),
+                patch.object(ci, "changes", return_value=paths),
+                patch.object(ci, "engine_summary", return_value="engine") as engine,
+            ):
+                ci.main(scope_only=True)
+                engine.assert_not_called()
+                ci.main()
+            scope, jobs = output.read_text().splitlines()
+            self.assertIn(scope, ("docs_only=true", "docs_only=false"))
+            self.assertEqual(engine.called, scope == "docs_only=false")
+            return scope == "docs_only=true", json.loads(jobs.removeprefix("jobs="))
+
+    def test_documentation_skips_engine_builds_tests_and_release_preview(self):
+        paths = [
+            "README.md",
+            "CONTRIBUTING.md",
+            "CODE_OF_CONDUCT.md",
+            "SECURITY.md",
+            "docs/guide/FAQ.md",
+            "assets/readme/aven-window.webp",
+            "platforms/macos/README.md",
+            "tools/fixtures/README.md",
+            ".github/pull_request_template.md",
+        ]
+        for event in ("pull_request", "push"):
+            docs_only, jobs = self.run_plan(paths, event)
+            self.assertTrue(docs_only)
+            self.assertEqual(jobs, dict.fromkeys(ci.classify([]), False))
+        docs_only, jobs = self.run_plan(paths, "workflow_dispatch")
+        self.assertFalse(docs_only)
+        self.assertTrue(all(jobs.values()))
+
+    def test_mixed_and_release_changes_keep_checks(self):
+        for path in [
+            "changes/topic.md",
+            "releases/macos/notes.md",
+            "releases/launch/macos.md",
+            "network/vpn/README.md",
+            "platforms/windows/vault/DOKANY_MODIFICATIONS.md",
+            "docs/script.py",
+            ".github/workflows/ci.yml",
+            "tools/engine.py",
+            "core/Sources/Model.swift",
+        ]:
+            with self.subTest(path=path):
+                docs_only, jobs = self.run_plan(["docs/FAQ.md", path])
+                self.assertFalse(docs_only)
+                self.assertEqual(jobs, ci.classify([path]))
+        self.assertFalse(self.run_plan([])[0])
+
     def test_scope(self):
         self.assertFalse(any(ci.classify(["docs/FAQ.md", "changes/topic.md"]).values()))
         for path, names in [
@@ -33,8 +97,6 @@ class CheckPlanTests(unittest.TestCase):
             self.assertEqual(ci.engine_route(old, new, True), "cold build review")
 
     def test_renamed_and_deleted_paths(self):
-        from unittest.mock import patch
-
         with patch.object(subprocess, "check_output", return_value=b"docs/a\nfile\0tools/engine.py\0") as diff:
             paths = ci.changes("base", "head")
             self.assertIn("--no-renames", diff.call_args.args[0])

@@ -4,7 +4,8 @@
 
 ## Release note
 
-Add a new two-line file under `changes/`, such as `changes/sidebar-focus.md`.
+Skip this section for [documentation-only changes](https://github.com/quiddance/aven/blob/main/CONTRIBUTING.md#documentation-only-changes).
+Otherwise, add a new two-line file under `changes/`, such as `changes/sidebar-focus.md`.
 
 ```text
 macos fix

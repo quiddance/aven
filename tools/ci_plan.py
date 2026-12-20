@@ -1,5 +1,6 @@
 """Choose PR checks from the tested merge tree, without opening a private cache."""
 
+import argparse
 import json
 import os
 import subprocess
@@ -10,6 +11,17 @@ import release_plan as rp
 
 def touches(paths, roots):
     return any(path == root or path.startswith(root + "/") for path in paths for root in roots)
+
+
+def is_documentation(path):
+    # Release fragments, generated notes and bundled notices are also Markdown.
+    if path.startswith(("docs/", "assets/readme/")):
+        return path.endswith((".md", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"))
+    if path.endswith(".md") and ("/" not in path or path.startswith(("plans/", "advisor-plans/"))):
+        return True
+    return path == ".github/pull_request_template.md" or (
+        path.startswith(("platforms/", "tools/", "core/", "assets/")) and path.endswith("/README.md")
+    )
 
 
 def engine_route(before, after, changed):
@@ -77,15 +89,7 @@ def changes(base, head):
     return [os.fsdecode(p) for p in raw.split(b"\0") if p]
 
 
-def main():
-    head = rp.git("rev-parse", "HEAD")
-    base = os.environ["BASE"]
-    if not base or base == "0" * 40:
-        base = rp.git("rev-parse", "HEAD^1")
-    paths = changes(base, head)
-    jobs = classify(paths)
-    if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
-        jobs = dict.fromkeys(jobs, True)
+def engine_summary(base, head, paths):
     before, after = rp.lock_at(base), rp.lock_at(head)
     native = touches(paths, rp.MAC.native)
     route = engine_route(before, after, native)
@@ -94,18 +98,45 @@ def main():
 
         if resolve(after["version"]) != after["commit"]:
             raise ValueError("Chromium tag does not match the proposed commit")
-    selected = ", ".join(name for name, run in jobs.items() if run) or "metadata only"
-    summary = (
-        f"### Build checks\n\nSelected checks — {selected}\n\n"
+    return (
         f"Chromium {after['version']} — {route} assuming a compatible cache on the base revision. "
         "The private build verifies the actual cache and toolchain. PRs never compile Chromium.\n"
     )
+
+
+def main(*, scope_only=False):
+    head = rp.git("rev-parse", "HEAD")
+    base = os.environ["BASE"]
+    if not base or base == "0" * 40:
+        base = rp.git("rev-parse", "HEAD^1")
+    paths = changes(base, head)
+    manual = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+    docs_only = not manual and bool(paths) and all(map(is_documentation, paths))
+    output = Path(os.environ["GITHUB_OUTPUT"])
+    if scope_only:
+        with output.open("a") as out:
+            print(f"docs_only={str(docs_only).lower()}", file=out)
+        if docs_only:
+            print("Documentation only. Skipping release checks.")
+        return
+
+    if docs_only:
+        jobs = classify([])
+        summary = "### Documentation only\n\nNo builds or tests selected.\n"
+    else:
+        jobs = classify(paths)
+        if manual:
+            jobs = dict.fromkeys(jobs, True)
+        selected = ", ".join(name for name, run in jobs.items() if run) or "metadata only"
+        summary = f"### Build checks\n\nSelected checks — {selected}\n\n" + engine_summary(base, head, paths)
     print(summary)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as out:
         out.write(summary)
-    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+    with output.open("a") as out:
         print("jobs=" + json.dumps(jobs, separators=(",", ":")), file=out)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scope-only", action="store_true", help="Only report whether release checks can be skipped")
+    main(scope_only=parser.parse_args().scope_only)

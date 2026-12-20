@@ -15,8 +15,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Identify documentation-only pull requests
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 tools/ci_plan.py --scope-only
       - run: python3 -m unittest discover -s tools/tests -p 'test_release*.py'
+        if: steps.scope.outputs.docs_only != 'true'
       - name: Check release intent and generate a preview
+        if: steps.scope.outputs.docs_only != 'true'
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
@@ -28,10 +36,12 @@ jobs:
             python3 tools/release_flow.py preview
           fi
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: steps.scope.outputs.docs_only != 'true'
         with:
           go-version-file: updater/go.mod
           cache: false
       - name: Parse notes with the native layout and Go updater
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           if [[ -f out/release/notes.md ]]; then
             swiftc -package-name Aven core/Sources/AvenCore/ReleaseNotes.swift tools/tests/ReleasePreview.swift -o "$RUNNER_TEMP/preview"
