@@ -114,10 +114,14 @@ jobs:
           ref: c3bd01f20d8f070acc997a362b6fd55b25ef0ab0
           path: custos
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
       - working-directory: aven
         name: Check engine tooling, patch syntax and GN inputs
         run: |
           python3 -m unittest discover -s tools/tests -p 'test_engine.py'
+          node --test tools/tests/youtube_player.test.mjs
           git apply --numstat platforms/macos/chromium/patches/native-ui.patch
           test "$(grep -cx 'is_component_build = true' platforms/macos/chromium/args.gn)" = 1
 

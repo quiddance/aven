@@ -10,15 +10,9 @@ The Rust adapter matches bundled EasyList and EasyPrivacy rules against HTTP(S) 
 
 Windows Privacy settings use the same shared preferences and bundled rules, including in private windows. Adding an existing exception preserves its current allowances. Turning off both allowances removes that exception. Invalid entries and failed saves leave the effective settings unchanged. If the packaged blocking engine is unavailable, the controls explain the problem and are disabled. [Windows editor](../platforms/windows/WinUI/ContentBlockingSettings.h) · [Shared bridge tests](../core/Tests/AvenCoreDesktopBridgeTests/DesktopContentBlockingTests.swift) · [Windows request fixture](../platforms/windows/Tests/content_blocking_server.py)
 
-When ad blocking is enabled for the host, Aven also runs bundled YouTube player scriptlets at document start on top-level HTTPS pages at `youtube.com`, `www.youtube.com`, and `m.youtube.com`. They filter selected ad fields in player data. That filtering is outside the network counters and covers only the selected player rules. [Generated script](../platforms/macos/chromium/embedder/aven_youtube_player_script.inc) · [Filter sources and licenses](PROVENANCE.md#bundled-content-and-licenses)
+The network layer uses EasyList to stop standalone ad requests, including YouTube ad breaks, before the request leaves the browser. A separate Aven [player filter](../platforms/macos/chromium/embedder/aven_youtube_player_script.inc) handles mixed player responses. It runs at document start only for top-level HTTPS pages on youtube.com, www.youtube.com and m.youtube.com when ads are blocked for that host. It removes selected ad fields from startup records and completed Fetch JSON, Fetch text and XHR responses for player and navigation endpoints. It does not block the whole player request. Streaming response bodies and ads already encoded in video are outside this filter. Reload after changing the site exception. Player edits do not increment network counters.
 
-To refresh the player rules, review the upstream rule and license changes, verify the pinned scriptlet archive, and extract its `package/dist` directory. Run the generator with the extracted entry point:
-
-```sh
-node chromium/adblock/generate-youtube-script.mjs /path/to/package/dist/index.js > platforms/macos/chromium/embedder/aven_youtube_player_script.inc
-```
-
-The browser build uses the checked-in output. The engine smoke fixtures cover network request blocking, host exceptions, and counters. [Native checks](../platforms/macos/Sources/AvenUI/EngineSmoke.swift)
+Run `node --test tools/tests/youtube_player.test.mjs` with Node 22 or newer and `cargo test --locked --manifest-path chromium/adblock/Cargo.toml` to check both layers. The fixture contains no third-party player code. The [Mac media investigation](PLATFORM_CODECS.md) covers playback and platform decoding.
 
 ## Window appearance and site styles
 

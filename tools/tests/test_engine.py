@@ -129,6 +129,7 @@ class UpdateVerificationTests(unittest.TestCase):
             self.assertEqual((packaged / "Zen-Internet-LICENSE.txt").read_text(), "MIT attribution fixture")
             self.assertIn("EasyPrivacy", (app / "Contents/Resources/ContentBlockingNotices.txt").read_text())
             self.assertIn("MIT", (app / "Contents/Resources/CustosNotices.txt").read_text())
+            self.assertFalse((app / "Contents/Resources/AdGuardScriptletsLicense.txt").exists())
             (resources / "transparency.json").unlink()
             with self.assertRaisesRegex(ValueError, "missing from the Swift build"):
                 engine.stage_swift_resources(binary, app)

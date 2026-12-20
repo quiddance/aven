@@ -127,6 +127,42 @@ mod tests {
     }
 
     #[test]
+    fn youtube_blocks_ad_only_requests_but_preserves_playback() {
+        let category = |url, kind, method, ads| {
+            let request =
+                Request::new(url, "https://www.youtube.com/watch?v=fixture", kind, method).unwrap();
+            match_categories(engines(), &request, ads, false)
+        };
+        let ad = "https://www.youtube.com/youtubei/v1/player/ad_break";
+        assert_eq!(category(ad, "xmlhttprequest", "POST", true), 1);
+        assert_eq!(category(ad, "xmlhttprequest", "POST", false), 0);
+        for (url, kind, method) in [
+            (
+                "https://www.youtube.com/youtubei/v1/player",
+                "xmlhttprequest",
+                "POST",
+            ),
+            (
+                "https://www.youtube.com/youtubei/v1/next",
+                "xmlhttprequest",
+                "POST",
+            ),
+            (
+                "https://www.youtube.com/youtubei/v1/get_drm_license",
+                "xmlhttprequest",
+                "POST",
+            ),
+            (
+                "https://example.googlevideo.com/videoplayback?id=fixture",
+                "media",
+                "GET",
+            ),
+        ] {
+            assert_eq!(category(url, kind, method, true), 0, "{url}");
+        }
+    }
+
+    #[test]
     fn upstream_exceptions_and_resource_types() {
         let engine = engine("||ads.example^$script\n@@||ads.example/allowed.js$script");
         let check = |url, kind| {

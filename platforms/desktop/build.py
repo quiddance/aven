@@ -158,7 +158,6 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         for source, name in (
             ("THIRD_PARTY_NOTICES.txt", "ContentBlockingNotices.txt"),
             ("LICENSE-MPL-2.0", "ContentBlockingEngine-LICENSE.txt"),
-            ("ADGUARD_LICENSE.txt", "AdGuardScriptletsLicense.txt"),
         ):
             copy_if_changed(PLATFORMS.parent / "chromium/adblock" / source, chromium / output / name)
         copy_if_changed(
