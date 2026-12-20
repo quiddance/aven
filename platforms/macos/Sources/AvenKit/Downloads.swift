@@ -213,9 +213,13 @@ public final class DownloadStore: ObservableObject {
         reconcile = Task {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            do { try await index?.reconcile(); await refreshAuxiliary(refreshDirectories: true); reload(reset: false) }
-            catch is CancellationError {}
-            catch { failure = error.localizedDescription }
+            do {
+                try await index?.reconcile()
+                try Task.checkCancellation()
+                await refreshAuxiliary(refreshDirectories: true)
+                try Task.checkCancellation()
+                reload(reset: false)
+            } catch is CancellationError {} catch { failure = error.localizedDescription }
         }
     }
     private func refreshAuxiliary(refreshDirectories: Bool = false) async {
@@ -231,7 +235,7 @@ public final class DownloadStore: ObservableObject {
             self.media = media
             if let id = selection?.id {
                 let updated = try await index?.record(id)
-                if selection?.id == id { selection = updated }
+                if !Task.isCancelled, selection?.id == id { selection = updated }
             }
             if refreshDirectories {
                 watchedDirectories = Set(try await index?.directories() ?? [])

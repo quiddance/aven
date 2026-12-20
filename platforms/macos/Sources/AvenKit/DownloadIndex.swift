@@ -224,19 +224,25 @@ public actor DownloadIndex {
             do {
                 for (id, file, record) in changes[start..<min(start + 128, changes.count)] {
                     var url = URL(fileURLWithPath: file.path), stale = false
-                    if let bookmark = file.bookmark,
-                        let resolved = try? URL(
-                            resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting], relativeTo: nil,
-                            bookmarkDataIsStale: &stale), Self.identity(resolved) == file.identity
-                    {
-                        url = resolved
-                    } else if let identity = file.identity, Self.identity(url) != identity,
-                        let renamed = liveFiles.object(forKey: id as NSString)?.filePathURL,
-                        Self.identity(renamed) == identity
-                    {
-                        url = renamed
+                    // Decide availability from the same observation that chose the path.
+                    // A rename between two identity reads must not turn a match into deletion.
+                    var current = file.path.isEmpty ? nil : Self.identity(url)
+                    if let identity = file.identity, current != identity {
+                        if let bookmark = file.bookmark,
+                            let resolved = try? URL(
+                                resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                                relativeTo: nil,
+                                bookmarkDataIsStale: &stale), Self.identity(resolved) == identity
+                        {
+                            url = resolved
+                            current = identity
+                        } else if let renamed = liveFiles.object(forKey: id as NSString)?.filePathURL,
+                            Self.identity(renamed) == identity
+                        {
+                            url = renamed
+                            current = identity
+                        }
                     }
-                    let current = file.path.isEmpty ? nil : Self.identity(url)
                     let available = file.canReconcile(currentIdentity: current)
                     let refreshed =
                         available
