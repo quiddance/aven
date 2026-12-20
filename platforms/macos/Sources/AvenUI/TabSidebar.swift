@@ -379,6 +379,7 @@ struct TabList: View {
     @ObservedObject var store: AvenStore
     var space: AvenSpace? = nil
     var manager = false
+    var scrollPositions: SidebarScrollPositions? = nil
     let edit: (TabEdit) -> Void
     var open: (() -> Void)? = nil
     @State private var contentHeight: CGFloat = 0
@@ -484,6 +485,13 @@ struct TabList: View {
                     contentHeight = $0
                 }
                 .frame(minHeight: height, alignment: .top)
+                .background {
+                    if let scrollPositions, contentHeight > 0 {
+                        SidebarScrollPosition(positions: scrollPositions, space: current.id)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .contentShape(Rectangle())
                 .onTapGesture(perform: store.clearTabSelection)
                 .accessibilityElement(children: .contain)
