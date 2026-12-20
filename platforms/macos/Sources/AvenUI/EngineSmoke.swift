@@ -1464,11 +1464,11 @@ final class EngineSmoke {
             step = 16
         case 16 where profileStore?.downloads.items.contains(where: { $0.id == downloadID }) == false:
             checks.append("download-file-sync")
+            deadline = Date().addingTimeInterval(60)
             profileStore?.selectedPage?.load(fixture.appendingPathComponent("protected-media")); step = 17
         case 17 where profileStore?.selectedPage?.title == "protected-media-ready":
-            checks += [
-                "protected-content-default", "encrypted-media-playback", "h264-aac-codecs", "widevine-license-gate",
-            ]
+            checks.append("protected-content-default")
+            checks += Self.mediaChecks
             profileStore?.commandBarEditsCurrentTab = true
             profileStore?.navigate("chrome://version"); step = 18
         case 17 where profileStore?.selectedPage?.title.hasPrefix("protected-media-error:") == true:

@@ -275,6 +275,66 @@ def sync(lock):
     require_head(work / "src", lock["commit"])
 
 
+def verify_ffmpeg_patch(work, state):
+    """Allow only the four reviewed ADTS demuxer edits in this nested checkout."""
+    repo = work / "src/third_party/ffmpeg"
+    changed = run("git", "diff", "--no-renames", "HEAD", "--name-only", "-z", cwd=repo, capture=True)
+    if not state or "ffmpeg_patch" not in state:
+        if changed:
+            raise ValueError("FFmpeg checkout has unrecognized edits")
+        return None
+    saved = work / "applied-ffmpeg.patch"
+    if digest(saved) != state["ffmpeg_patch"]:
+        raise ValueError("Modified FFmpeg patch receipt")
+    expected = {
+        name: blob
+        for blob, name in re.findall(
+            r"^index [0-9a-f]{40}\.\.([0-9a-f]{40}) 100644\n--- a/[^\n]+\n\+\+\+ b/([^\n]+)$",
+            saved.read_text(),
+            re.MULTILINE,
+        )
+    }
+    if not expected or set(changed.split("\0")[:-1]) != set(expected):
+        raise ValueError("Unexpected FFmpeg file set")
+    for name, blob in expected.items():
+        path = repo / name
+        if (
+            path.is_symlink()
+            or path.stat().st_mode & 0o111
+            or run("git", "hash-object", "--no-filters", "--", name, cwd=repo, capture=True).strip() != blob
+        ):
+            raise ValueError(f"Unexpected FFmpeg edit at {name}")
+    return saved
+
+
+def unpatch_ffmpeg(work):
+    """Remove our exact changes before gclient advances a dependency."""
+    state = json.loads((work / "prepared.json").read_text())
+    if "ffmpeg_patch" in state:
+        saved = verify_ffmpeg_patch(work, state)
+        run("git", "apply", "--reverse", saved, cwd=work / "src/third_party/ffmpeg")
+
+
+def prepare_ffmpeg(work, state):
+    repo = work / "src/third_party/ffmpeg"
+    patch = ROOT / MAC_CHROMIUM / "patches/ffmpeg-adts.patch"
+    saved = verify_ffmpeg_patch(work, state)
+    if saved and saved.read_bytes() == patch.read_bytes():
+        return digest(saved)
+    if saved:
+        run("git", "apply", "--reverse", saved, cwd=repo)
+    try:
+        run("git", "apply", patch, cwd=repo)
+    except subprocess.CalledProcessError:
+        if saved:
+            run("git", "apply", saved, cwd=repo)
+        raise
+    shutil.copyfile(patch, work / "applied-ffmpeg.patch")
+    receipt = digest(patch)
+    verify_ffmpeg_patch(work, {"ffmpeg_patch": receipt})
+    return receipt
+
+
 def prepare(lock):
     work = workspace(lock)
     src = work / "src"
@@ -300,6 +360,7 @@ def prepare(lock):
                 run("git", "apply", saved_patch, cwd=src)
             raise
         saved_patch.write_bytes(patch)
+    ffmpeg_patch = prepare_ffmpeg(work, state)
     overlay = src / "aven_embedder"
     if overlay.exists():
         current = {str(p.relative_to(overlay)): digest(p) for p in overlay.rglob("*") if p.is_file()}
@@ -320,6 +381,7 @@ def prepare(lock):
             "diff": hashlib.sha256(difference.encode()).hexdigest(),
             "build_dir": build_dir,
             "patch": hashlib.sha256(patch).hexdigest(),
+            "ffmpeg_patch": ffmpeg_patch,
             "overlay": {str(p.relative_to(overlay)): digest(p) for p in overlay.rglob("*") if p.is_file()},
         },
     )
@@ -828,7 +890,10 @@ def check_source(lock):
         if path != src and (not re.fullmatch(r"[0-9a-f]{40}", pinned or "") or pinned != entry.get("rev")):
             raise ValueError(f"Dependency revision differs from DEPS: {name}")
         if path != src and (path / ".git").exists():
-            check_dependency_clean(path, work, actual)
+            if path == (src / "third_party/ffmpeg").resolve() and "ffmpeg_patch" in state:
+                verify_ffmpeg_patch(work, state)
+            else:
+                check_dependency_clean(path, work, actual)
     return actual
 
 

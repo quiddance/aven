@@ -14,5 +14,9 @@ chrome_pgo_phase = 0
 # Omit Widevine until licensed provisioning is configured.
 enable_widevine = false
 bundle_widevine_cdm = false
+
+# Keep MP4, MSE and WebRTC signaling. Apple supplies H.264 and AAC.
 proprietary_codecs = true
-ffmpeg_branding = "Chrome"
+ffmpeg_branding = "Chromium"
+enable_ffmpeg_video_decoders = false
+media_use_openh264 = false

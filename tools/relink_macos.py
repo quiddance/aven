@@ -45,7 +45,6 @@ def prepare(manifest, lock):
     engine.sync(lock)
     src, out = engine.prepare(lock)
     engine.require_head(src / "third_party/ffmpeg", manifest["ffmpeg"])
-    engine.require_head(src / "third_party/openh264/src", manifest["openh264"])
     args = KIT / "distribution.gn"
     shutil.copyfile(args, out / "args.gn")
     print("Edit your pinned FFmpeg checkout here:", src / "third_party/ffmpeg")

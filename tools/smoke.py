@@ -342,24 +342,18 @@ class Fixture(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path in ("/protected-media", "/protected-media.mp4", "/protected-audio.mp4"):
-            fixture = (
-                Path(__file__).resolve().parent
-                / "fixtures"
-                / (
-                    {"/protected-media.mp4": "encrypted-h264.mp4", "/protected-audio.mp4": "encrypted-aac.mp4"}.get(
-                        self.path, "protected-media.html"
-                    )
-                )
-            )
-            body = fixture.read_bytes()
+        media_files = {
+            "/protected-media": ("protected-media.html", "text/html; charset=utf-8"),
+            "/protected-media.mp4": ("encrypted-h264.mp4", "video/mp4"),
+            "/protected-audio.mp4": ("encrypted-aac.mp4", "audio/mp4"),
+            "/native-media.mp4": ("native-media.mp4", "video/mp4"),
+            "/native-audio.aac": ("native-audio.aac", "audio/aac"),
+        }
+        if self.path in media_files:
+            name, mime = media_files[self.path]
+            body = (Path(__file__).resolve().parent / "fixtures" / name).read_bytes()
             self.send_response(200)
-            self.send_header(
-                "Content-Type",
-                ("audio/mp4" if self.path == "/protected-audio.mp4" else "video/mp4")
-                if self.path.endswith(".mp4")
-                else "text/html; charset=utf-8",
-            )
+            self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -801,6 +795,9 @@ def main(
                     "protected-content-default",
                     "encrypted-media-playback",
                     "h264-aac-codecs",
+                    "progressive-mp4-adts",
+                    "web-audio-aac",
+                    "webrtc-h264-vp8-opus",
                     "widevine-license-gate",
                     "internal-page-navigation",
                     "local-file-navigation",
@@ -962,6 +959,9 @@ def main(
                         "network-request-cleanup",
                         "encrypted-media-playback",
                         "h264-aac-codecs",
+                        "progressive-mp4-adts",
+                        "web-audio-aac",
+                        "webrtc-h264-vp8-opus",
                         "widevine-license-gate",
                         "command-history-search",
                         "command-history-profile-isolation",

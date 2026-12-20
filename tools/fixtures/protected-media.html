@@ -59,6 +59,135 @@ async function playEncrypted(element, type, path, video) {
   element.pause();
   await Promise.all(sessions.map(session => session.close()));
 }
+// Local media only. No STUN service, camera, microphone or speaker.
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function playClear(path, video) {
+  const element = document.createElement('video');
+  element.muted = true;
+  element.playsInline = true;
+  document.body.append(element);
+  try {
+    element.src = path;
+    await element.play();
+    for (let i = 0; i < 70; i++) {
+      if (element.error) throw new Error(element.error.message);
+      if (element.currentTime > 0.25 &&
+          (!video || (element.videoWidth === 320 && element.getVideoPlaybackQuality().totalVideoFrames >= 2))) return;
+      await delay(75);
+    }
+    throw new Error('No decoded playback for ' + path);
+  } finally {
+    element.pause();
+    element.removeAttribute('src');
+    element.load();
+    element.remove();
+  }
+}
+
+async function decodeAudio(path) {
+  const context = new OfflineAudioContext(2, 44100, 44100);
+  const pcm = await context.decodeAudioData(await (await fetch(path)).arrayBuffer());
+  if (pcm.numberOfChannels !== 2 || pcm.duration < 1.8 ||
+      !pcm.getChannelData(0).some(sample => Math.abs(sample) > 0.0001)) {
+    throw new Error('Missing decoded AAC samples for ' + path);
+  }
+}
+
+async function loopback(codec) {
+  const sender = new RTCPeerConnection({iceServers: []});
+  const receiver = new RTCPeerConnection({iceServers: []});
+  const video = new MediaStreamTrackGenerator({kind: 'video'});
+  const audio = new MediaStreamTrackGenerator({kind: 'audio'});
+  const frames = video.writable.getWriter();
+  const samples = audio.writable.getWriter();
+  const canvas = new OffscreenCanvas(640, 360);
+  const ctx = canvas.getContext('2d');
+  const incoming = [];
+  const errors = [];
+  let timer;
+  try {
+    const send = sender.addTransceiver(video, {direction: 'sendonly'});
+    const sendAudio = sender.addTransceiver(audio, {direction: 'sendonly'});
+    for (const api of [RTCRtpSender, RTCRtpReceiver]) {
+      const formats = api.getCapabilities('video').codecs.filter(c =>
+        c.mimeType === 'video/' + codec && (codec !== 'H264' ||
+          (/packetization-mode=1/i.test(c.sdpFmtpLine) && /profile-level-id=42e0/i.test(c.sdpFmtpLine))));
+      const opus = api.getCapabilities('audio').codecs.filter(c => c.mimeType.toLowerCase() === 'audio/opus');
+      if (!formats.length || !opus.length) throw new Error('Missing ' + codec + '/Opus capability');
+      if (api === RTCRtpSender) {
+        send.setCodecPreferences(formats);
+        sendAudio.setCodecPreferences(opus);
+      }
+    }
+    receiver.ontrack = event => {
+      // A muted sink keeps the receive stream active, including on a hidden page.
+      const sink = document.createElement('video');
+      sink.muted = true;
+      sink.srcObject = new MediaStream([event.track]);
+      document.body.append(sink);
+      incoming.push(sink);
+      sink.play().catch(e => errors.push(e));
+    };
+    for (const [from, to] of [[sender, receiver], [receiver, sender]]) {
+      const pending = [];
+      from.onicecandidate = ({candidate}) => {
+        if (!candidate) return;
+        if (!to.remoteDescription) pending.push(candidate);
+        else to.addIceCandidate(candidate).catch(e => errors.push(e));
+      };
+      await from.setLocalDescription();
+      await to.setRemoteDescription(from.localDescription);
+      for (const candidate of pending) await to.addIceCandidate(candidate);
+    }
+    let ticks = 0;
+    timer = setInterval(() => {
+      const timestamp = ticks++ * 20000;
+      if (frames.desiredSize > 0 && ticks % 3 === 0) {
+        ctx.fillStyle = ticks % 2 ? 'blue' : 'green';
+        ctx.fillRect(0, 0, 640, 360);
+        frames.write(new VideoFrame(canvas, {timestamp})).catch(e => errors.push(e));
+      }
+      if (samples.desiredSize > 0) {
+        samples.write(new AudioData({format: 'f32', sampleRate: 48000, numberOfChannels: 1,
+          numberOfFrames: 960, timestamp, data: new Float32Array(960)})).catch(e => errors.push(e));
+      }
+    }, 20);
+    let progress;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      await delay(100);
+      if (errors.length) throw errors[0];
+      const stats = await receiver.getStats();
+      const inbound = [...stats.values()].filter(s => s.type === 'inbound-rtp');
+      const received = mime => inbound.find(s => stats.get(s.codecId)?.mimeType.toLowerCase() === mime);
+      const picture = received('video/' + codec.toLowerCase());
+      const sound = received('audio/opus');
+      if (picture?.framesDecoded >= 3 && sound?.packetsReceived >= 3 && sound?.totalSamplesReceived > 0) return;
+      progress = [receiver.connectionState, picture?.framesDecoded, sound?.packetsReceived, sound?.totalSamplesReceived];
+    }
+    throw new Error(codec + ' loopback stalled ' + JSON.stringify(progress));
+  } finally {
+    clearInterval(timer);
+    sender.close();
+    receiver.close();
+    video.stop();
+    audio.stop();
+    for (const sink of incoming) {
+      sink.srcObject = null;
+      sink.remove();
+    }
+  }
+}
+
+async function check(name, action) {
+  document.title = 'checking-' + name;
+  try {
+    await action();
+  } catch (error) {
+    throw new Error(name + ': ' + (error.message || error));
+  }
+}
+
 (async () => {
   // Aven omits Widevine until licensed provisioning is configured.
   let widevineActive = false;
@@ -71,8 +200,16 @@ async function playEncrypted(element, type, path, video) {
     if (error.name !== 'NotSupportedError') throw error;
   }
   if (widevineActive) throw new Error('Widevine must be unavailable');
+  document.title = 'checking-clearkey-video';
   await playEncrypted(document.querySelector('video'), 'video/mp4; codecs="avc1.64001e"', '/protected-media.mp4', true);
+  document.title = 'checking-clearkey-audio';
   await playEncrypted(document.querySelector('#audio'), 'audio/mp4; codecs="mp4a.40.2"', '/protected-audio.mp4', false);
+  await check('progressive-mp4', () => playClear('/native-media.mp4', true));
+  await check('progressive-adts', () => playClear('/native-audio.aac', false));
+  await check('web-audio-mp4', () => decodeAudio('/native-media.mp4'));
+  await check('web-audio-adts', () => decodeAudio('/native-audio.aac'));
+  await check('webrtc-h264', () => loopback('H264'));
+  await check('webrtc-vp8', () => loopback('VP8'));
   document.title = 'protected-media-ready';
 })().catch(error => { document.title = 'protected-media-error:' + (error.message || error); });
 </script>
