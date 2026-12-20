@@ -129,10 +129,15 @@ async function loopback(codec) {
       incoming.push(sink);
       sink.play().catch(e => errors.push(e));
     };
+    const gathered = [];
     for (const [from, to] of [[sender, receiver], [receiver, sender]]) {
+      const counts = {total: 0, loopback: 0};
+      gathered.push(counts);
       const pending = [];
       from.onicecandidate = ({candidate}) => {
         if (!candidate) return;
+        counts.total++;
+        if (candidate.address === '127.0.0.1' || candidate.address === '::1') counts.loopback++;
         if (!to.remoteDescription) pending.push(candidate);
         else to.addIceCandidate(candidate).catch(e => errors.push(e));
       };
@@ -165,7 +170,9 @@ async function loopback(codec) {
       if (picture?.framesDecoded >= 3 && sound?.packetsReceived >= 3 && sound?.totalSamplesReceived > 0) return;
       progress = [receiver.connectionState, picture?.framesDecoded, sound?.packetsReceived, sound?.totalSamplesReceived];
     }
-    throw new Error(codec + ' loopback stalled ' + JSON.stringify(progress));
+    // Log counts only. ICE addresses and SDP stay inside the fixture.
+    const states = [sender, receiver].map(pc => [pc.iceGatheringState, pc.iceConnectionState]);
+    throw new Error(codec + ' loopback stalled ' + JSON.stringify({states, gathered, progress}));
   } finally {
     clearInterval(timer);
     sender.close();

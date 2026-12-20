@@ -538,6 +538,16 @@ def verify_helper_sandboxes(process, wrapper, deadline):
     raise RuntimeError(f"Could not verify helper sandbox policies for {', '.join(sorted(required - seen))}")
 
 
+def media_test_switches(*, headless, history_only):
+    switches = ["--use-fake-device-for-media-stream"]
+    if headless and history_only:
+        # The isolated history test has no permission UI or external ICE servers.
+        # Chromium gates non-default interfaces (including loopback) on media
+        # permission. Leave the interactive permission tests on their real path.
+        switches.extend(["--use-fake-ui-for-media-stream", "--allow-loopback-in-peer-connection"])
+    return switches
+
+
 def main(
     app,
     expected_version,
@@ -655,7 +665,7 @@ def main(
                 "--disable-background-networking",
                 "--use-mock-keychain",
                 "--mute-audio",
-                "--use-fake-device-for-media-stream",
+                *media_test_switches(headless=headless, history_only=history_only),
                 "--load-extension=" + ",".join(str((extensions / name).resolve()) for name in ("popup", "button")),
                 "--host-resolver-rules=MAP pagead2.googlesyndication.com 127.0.0.1, MAP tracker.aven.test 127.0.0.1",
                 f"--user-data-dir={temporary / 'profiles'}",
