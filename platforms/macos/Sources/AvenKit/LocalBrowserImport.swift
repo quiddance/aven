@@ -148,7 +148,7 @@ public struct LocalBrowserImport: Sendable {
         switch source {
         case .chrome, .arc, .dia, .opera, .vivaldi, .brave:
             let data = try Self.read(file, limit: Self.bookmarksLimit)
-            return try BookmarkImport.chromium(data)
+            return try BookmarkImport.chromium(data, opera: source == .opera)
         case .safari:
             let data = try Self.read(file, limit: Self.bookmarksLimit)
             return try BookmarkImport.safari(data)

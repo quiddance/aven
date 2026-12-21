@@ -10,6 +10,7 @@ public struct ArcBrowserImport: Sendable {
         public let extensions: [ChromiumExtensionImport]
     }
 
+    private let source: LocalBrowserImport.Source
     public let profiles: [Profile]
     public let organization: ArcSidebarImport?
     public let organizationIssue: String?
@@ -27,15 +28,36 @@ public struct ArcBrowserImport: Sendable {
         }
     }
 
+    // Preserve the on-disk spelling of each configured component. Resolving the entire
+    // path here would also follow links and defeat the profile and file checks below.
+    private static func userDataDirectory(in library: URL, path: String) -> URL {
+        var directory = library.resolvingSymlinksInPath()
+        for component in ["Application Support"] + path.components(separatedBy: "/") {
+            let child = directory.appendingPathComponent(component, isDirectory: true)
+            let values = try? child.resourceValues(forKeys: [.nameKey, .isDirectoryKey, .isSymbolicLinkKey])
+            if let values, values.isDirectory == true, values.isSymbolicLink == false, let name = values.name {
+                directory.appendPathComponent(name, isDirectory: true)
+            } else {
+                directory = child
+            }
+        }
+        return directory
+    }
+
+    func readBookmarks(_ file: URL) throws -> BookmarkImport {
+        let data = try LocalBrowserImport.read(file, limit: BookmarkImport.maximumFileSize)
+        return try BookmarkImport.chromium(data, opera: source == .opera)
+    }
+
     init(library: URL, includeProfileData: Bool, source: LocalBrowserImport.Source = .arc, diaExport: URL? = nil) {
+        self.source = source
         name = source.rawValue
         keychainService = source.chromium?.keychain ?? ""
         guard let configuration = source.chromium else {
             profiles = []; organization = nil; organizationIssue = nil; profileNotice = nil; layout = nil
             return
         }
-        let userData = library.resolvingSymlinksInPath().appendingPathComponent("Application Support")
-            .appendingPathComponent(configuration.directory)
+        let userData = Self.userDataDirectory(in: library, path: configuration.directory)
         let root = source == .arc ? userData.deletingLastPathComponent() : userData
         let sidebar = LocalBrowserImport.file(in: root, named: "StorableSidebar.json", limit: 16 * 1024 * 1024)
         var organization: ArcSidebarImport?
@@ -58,9 +80,12 @@ public struct ArcBrowserImport: Sendable {
         let state = try? LocalBrowserImport.read(userData.appendingPathComponent("Local State"), limit: 8 * 1024 * 1024)
         let json = state.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let cache = (json?["profile"] as? [String: Any])?["info_cache"] as? [String: [String: Any]] ?? [:]
-        let directories =
-            (try? FileManager.default.contentsOfDirectory(
-                at: userData, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
+        var directories: [URL] = []
+        if userData.resolvingSymlinksInPath().path == userData.standardizedFileURL.path {
+            directories =
+                (try? FileManager.default.contentsOfDirectory(
+                    at: userData, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
+        }
         var standard = directories.map(\.lastPathComponent).filter {
             $0 == "Default" || $0.range(of: "^Profile [0-9]+$", options: .regularExpression) != nil
         }
@@ -241,7 +266,7 @@ extension AvenStore {
                     case .spaces, .extensions: continue
                     case .bookmarks:
                         let bookmarks = try await Task.detached(priority: .userInitiated) {
-                            try BookmarkImport.chromium(LocalBrowserImport.read(file, limit: 16 * 1024 * 1024))
+                            try source.readBookmarks(file)
                         }.value
                         let previous = Set(workspace.spaces.flatMap { $0.tabs.map(\.id) })
                         let summary = try importBookmarks(bookmarks, into: target.space)

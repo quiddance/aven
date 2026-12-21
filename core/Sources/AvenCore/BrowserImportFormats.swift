@@ -47,20 +47,28 @@ package enum BrowserProfileSelection {
 }
 
 extension BookmarkImport {
-    package static func chromium(_ data: Data) throws -> BookmarkImport {
-        let document = try JSONDecoder().decode(ChromiumBookmarks.self, from: data)
-        return try BookmarkImport { collect in
+    package static func chromium(_ data: Data, opera: Bool = false) throws -> BookmarkImport {
+        let decoder = JSONDecoder()
+        let standard = try decoder.decode(ChromiumBookmarks.self, from: data).roots
+        var roots = [standard.bookmarkBar, standard.other, standard.synced].compactMap { $0 }
+        if opera {
+            // Only Opera owns these additional roots. Ignore Speed Dial, Pinboards and Trash.
+            let custom = try decoder.decode(OperaBookmarks.self, from: data).roots.customRoot
+            roots += [custom?.userRoot, custom?.unsorted].compactMap { $0 }
+        }
+        // Fresh Opera profiles can have a valid tree with no ordinary bookmarks.
+        return try BookmarkImport(allowEmpty: opera && !roots.isEmpty) { collect in
             func visit(_ node: ChromiumBookmarks.Node, path: [String]) throws {
                 guard path.count < 32 else { throw WorkspaceMigrationError.invalidBookmarks }
                 if node.type == "url", let url = node.url {
                     try collect(url, node.name, path)
-                } else if node.type == "folder" {
-                    for child in node.children ?? [] { try visit(child, path: path + [node.name]) }
+                } else if node.type == "folder", let children = node.children {
+                    for child in children { try visit(child, path: path + [node.name]) }
+                } else if opera {
+                    throw WorkspaceMigrationError.invalidBookmarks
                 }
             }
-            for root in [document.roots.bookmarkBar, document.roots.other, document.roots.synced].compactMap({ $0 }) {
-                try visit(root, path: [])
-            }
+            for root in roots { try visit(root, path: []) }
         }
     }
 
@@ -101,6 +109,23 @@ extension BookmarkImport {
             let url: String?
             let children: [Node]?
         }
+        let roots: Roots
+    }
+
+    private struct OperaBookmarks: Decodable {
+        struct Roots: Decodable {
+            let customRoot: CustomRoot?
+
+            private enum CodingKeys: String, CodingKey {
+                case customRoot = "custom_root"
+            }
+        }
+
+        struct CustomRoot: Decodable {
+            let userRoot: ChromiumBookmarks.Node?
+            let unsorted: ChromiumBookmarks.Node?
+        }
+
         let roots: Roots
     }
 
