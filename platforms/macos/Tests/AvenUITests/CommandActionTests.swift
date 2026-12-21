@@ -34,6 +34,75 @@ final class CommandActionTests: XCTestCase {
         XCTAssertEqual(CommandAction.matches(actions, query: "copy link").first?.target, .command(.copyURL))
     }
 
+    @MainActor
+    func testLibraryCommandsRankFirstAmongActionsAndKeepTheCurrentPage() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
+        defer { store.shutdown() }
+        store.navigate("https://example.test/original")
+        let original = store.space.tabs
+        var menu = state
+        menu.hasArchive = true
+        let controller = store.shortcutController()
+        let actions =
+            BrowserCommand.allCases.compactMap {
+                CommandAction.browser($0, state: menu, bindings: controller.bindings[$0] ?? [])
+            } + CommandAction.settings + CommandAction.chromium
+        let sections: [(LibrarySection, BrowserCommand, ShortcutBinding)] = [
+            (.downloads, .downloads, .init("j", [.command, .shift])),
+            (.media, .media, .init("m", [.command, .shift])),
+            (.spaces, .spaces, .init("s", [.command, .option])),
+            (.archived, .archive, .init("a", [.command, .shift])),
+        ]
+        for (section, command, binding) in sections {
+            let query = section.rawValue.lowercased()
+            let rows = CommandRow.rows(query: query, enabled: true, actions: actions, destinations: [.navigation])
+            XCTAssertEqual(rows.first, .destination(.navigation))
+            guard case .action(let action) = rows.dropFirst().first, case .command(let target) = action.target else {
+                return XCTFail("Missing Library command for \(query)")
+            }
+            XCTAssertEqual(target, command)
+            XCTAssertNil(action.unavailable)
+            XCTAssertEqual(action.category, "Library")
+            XCTAssertEqual(action.shortcut, binding.display)
+            XCTAssertEqual(controller.command(matching: binding), target)
+            for text in [query, "library " + query, command.title] {
+                let commands = CommandRow.rows(query: ">" + text, enabled: true, actions: actions, destinations: [])
+                XCTAssertEqual(commands.first, .action(action), text)
+            }
+            store.showCommandBar(editCurrent: true)
+            store.performCommand(target)
+            XCTAssertFalse(store.commandBarPresented)
+            XCTAssertEqual(store.librarySection, section)
+            XCTAssertEqual(store.space.tabs, original)
+        }
+        XCTAssertEqual(CommandAction.matches(actions, query: "media drawer").first?.target, .command(.media))
+        XCTAssertEqual(CommandAction.matches(actions, query: "archived").first?.target, .command(.archive))
+        XCTAssertFalse(actions.contains { $0.target == .chromium("chrome://settings/downloads") })
+        XCTAssertEqual(
+            CommandAction.matches(actions, query: "automatic downloads").first?.target,
+            .chromium("chrome://settings/content/automaticDownloads"))
+    }
+
+    func testLibraryCommandsRespectPrivateWindowsAndCustomShortcuts() throws {
+        var menu = state
+        menu.isPrivate = true
+        let controller = ShortcutController(platform: .macOS, scope: .privateWindow)
+        XCTAssertNil(controller.command(matching: .init("s", [.command, .option])))
+        XCTAssertNotNil(CommandAction.browser(.spaces, state: menu, bindings: [])?.unavailable)
+        for command in [BrowserCommand.downloads, .media, .archive] {
+            let action = try XCTUnwrap(CommandAction.browser(command, state: menu, bindings: []))
+            XCTAssertNil(action.unavailable)
+            XCTAssertNil(action.shortcut)
+            XCTAssertEqual(CommandAction.matches([action], query: "library"), [action])
+        }
+        let custom = ShortcutBinding("k")
+        let archive = try XCTUnwrap(CommandAction.browser(.archive, state: menu, bindings: [custom]))
+        XCTAssertEqual(archive.shortcut, custom.display)
+        XCTAssertEqual(CommandAction.matches([archive], query: custom.display), [archive])
+    }
+
     func testMenuAndMoveTargetsHaveNoShortcutRequirement() {
         let id = UUID()
         let move = CommandAction(.move(id), "Move Tab to Café", category: "Space", keywords: "move to space")

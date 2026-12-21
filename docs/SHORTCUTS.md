@@ -22,6 +22,7 @@ Default macOS bindings. ⌘ is Command, ⌥ Option, ⌃ Control, and ⇧ Shift. 
 | Toggle sidebar | ⌘S |
 | Toggle Library / Downloads | ⇧⌘L / ⇧⌘J |
 | Toggle Media panel | ⇧⌘M |
+| Manage Spaces / View Archived Tabs | ⌥⌘S / ⇧⌘A |
 | History / page source | ⌘Y / ⌥⌘U |
 | Back / forward | ⌘[ / ⌘]; aliases ⌘← / ⌘→ |
 | Reload / force reload / stop | ⌘R / ⇧⌘R / ⌘. |

@@ -254,6 +254,7 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private static let windowShortcuts: [BrowserCommand] =
         [
             .developerTools, .developerMode, .closeTab, .closeWindow, .addSplit, .sidebar, .library, .downloads,
+            .media, .spaces, .archive,
             .newWindow, .newTab, .openLocation, .settings, .fullscreen, .stop, .hideApp, .hideOthers, .minimize, .quit,
             .privateWindow,
         ] + BrowserCommand.splitPaneCommands
@@ -1363,7 +1364,11 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             menuItem.title = store.sidebarPosition == .left ? "Move Sidebar to Right" : "Move Sidebar to Left"
         }
         guard let command else { return true }
-        if !store.hasSpaceSidebar && [.newSpace, .newFolder, .pinTab, .nextSpace, .previousSpace].contains(command) { return false }
+        if !store.hasSpaceSidebar
+            && [.newSpace, .newFolder, .pinTab, .nextSpace, .previousSpace, .spaces].contains(command)
+        {
+            return false
+        }
         if let session = activeGlances.activeSession {
             if !session.quickView, command == .copyURL || command == .copyMarkdown {
                 return session.copyableURL(in: activeGlances.store) != nil

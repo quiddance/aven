@@ -87,8 +87,18 @@ struct CommandAction: Equatable {
         } else {
             reason = state.selectedTab == nil ? "Open a tab first" : "Unavailable here"
         }
+        let section: LibrarySection? =
+            switch command {
+            case .downloads: .downloads
+            case .media: .media
+            case .spaces: .spaces
+            case .archive: .archived
+            default: nil
+            }
         let aliases: String =
             switch command {
+            case .media: "clipboard"
+            case .archive: "closed tabs"
             case .settings: "aven settings preferences"
             case .copyURL: "copy link address"
             case .openLocation: "edit url address bar"
@@ -102,10 +112,11 @@ struct CommandAction: Equatable {
             case .reload, .forceReload: "refresh"
             default: ""
             }
+        let keywords = [command.title, aliases, section == nil ? "" : "open drawer"] + bindings.map(\.display)
         return Self(
-            .command(command), title ?? status.title ?? command.title,
-            keywords: "\(command.title) \(aliases) \(bindings.map(\.display).joined(separator: " "))",
-            shortcut: bindings.first?.display, unavailable: reason)
+            .command(command), title ?? section?.rawValue ?? status.title ?? command.title,
+            category: section == nil ? "Command" : "Library", symbol: section?.librarySymbol ?? "keyboard",
+            keywords: keywords.joined(separator: " "), shortcut: bindings.first?.display, unavailable: reason)
     }
 
     static let settings: [Self] = SettingsSection.allCases.map { section in
@@ -147,7 +158,6 @@ struct CommandAction: Equatable {
             ("Performance", "performance", "memory saver energy"),
             ("On Startup", "onStartup", "start pages"),
             ("Languages", "languages", "translate spelling"),
-            ("Downloads", "downloads", "save location"),
             ("Accessibility", "accessibility", ""),
             ("System", "system", "hardware graphics acceleration proxy"),
             ("Reset Settings", "reset", "restore defaults"),
