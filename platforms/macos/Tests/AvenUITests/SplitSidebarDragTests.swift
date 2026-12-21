@@ -96,12 +96,25 @@ final class SplitSidebarDragTests: XCTestCase {
                 drag.cancel(); window.contentView = nil; window.close(); store.shutdown()
                 try? FileManager.default.removeItem(at: directory)
             }
-            try await Task.sleep(for: .milliseconds(120))
-            host.layoutSubtreeIfNeeded()
+            // Wait for SwiftUI to register the fixture's geometry. The pane drag below
+            // must still acquire its target synchronously, before the next layout.
+            func waitForFrame(_ label: String, matching predicate: (TabDragSession.Destination) -> Bool) async throws
+                -> CGRect
+            {
+                let deadline = ContinuousClock.now + .seconds(2)
+                var frame: CGRect?
+                repeat {
+                    host.layoutSubtreeIfNeeded()
+                    frame = drag.destinations.values.first { predicate($0) && !$0.frame.isEmpty }?.frame
+                    if frame != nil { break }
+                    try await Task.sleep(for: .milliseconds(16))
+                } while ContinuousClock.now < deadline
+                return try XCTUnwrap(frame, "Missing \(label) frame on \(side), revealed=\(store.sidebarRevealed)")
+            }
+            _ = try await waitForFrame("initial split") { $0.split != nil }
             drag.update(ids[2], at: CGPoint(x: -100, y: -100), startingAt: .zero, sourceFrame: .zero)
             store.setSidebarRevealed(true)
-            try await Task.sleep(for: .milliseconds(120))
-            let sidebar = try XCTUnwrap(drag.destinations.values.first { $0.isSidebar }?.frame)
+            let sidebar = try await waitForFrame("revealed sidebar") { $0.isSidebar }
             let gutter = CGPoint(x: side == .left ? sidebar.minX + 1 : sidebar.maxX - 1, y: sidebar.midY)
             drag.update(ids[2], at: gutter, startingAt: gutter, sourceFrame: .zero)
             XCTAssertNil(drag.splitPreview, "An ordinary sidebar drag must not reach the underlying content")
