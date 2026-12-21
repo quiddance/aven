@@ -4,9 +4,23 @@ import SwiftUI
 import UniformTypeIdentifiers
 import QuickLookThumbnailing
 
+struct DownloadHover {
+    enum Change { case show, hide }
+
+    var overButton = false
+    var overList = false
+    var isPresented = false
+
+    var pending: Change? {
+        if isPresented { return overButton || overList ? nil : .hide }
+        return overButton ? .show : nil
+    }
+}
+
 struct DownloadButton: View {
     @ObservedObject var store: AvenStore
     @ObservedObject var downloads: DownloadStore
+    let previewVisible: Bool
     let open: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var arrivals = 0
@@ -20,22 +34,55 @@ struct DownloadButton: View {
 
     var body: some View {
         let reducedMotion = reduceMotion
-        Button(action: open) { DownloadProgress(downloads: downloads) }
-            .buttonStyle(AvenButtonStyle(layout: .icon(28))).foregroundStyle(.secondary).help("Downloads")
-            .accessibilityLabel(
-                downloads.active.isEmpty ? "Downloads" : "Downloads, \(downloads.active.count) in progress"
-            )
-            .accessibilityValue(downloads.overallProgress.map { "\(Int($0 * 100)) percent" } ?? "")
-            .keyframeAnimator(initialValue: 1.0, trigger: arrivals) { content, scale in
-                content.scaleEffect(reducedMotion ? 1 : scale)
-            } keyframes: { _ in
-                CubicKeyframe(1.14, duration: 0.09)
-                CubicKeyframe(0.97, duration: 0.12)
-                CubicKeyframe(1, duration: 0.13)
+        Button(action: open) {
+            if downloads.active.isEmpty {
+                LibraryButtonIcon(previewVisible: previewVisible, reduceMotion: reduceMotion)
+            } else {
+                DownloadProgress(downloads: downloads)
             }
-            .background(
-                DownloadLandingPad(flight: flight, reducedMotion: reduceMotion) { arrivals &+= 1 }
-                    .accessibilityHidden(true))
+        }
+        .buttonStyle(AvenButtonStyle(layout: .icon(28))).foregroundStyle(previewVisible ? .primary : .secondary)
+        .help(store.shortcutHelp("View Library", .library))
+        .accessibilityLabel(
+            downloads.active.isEmpty ? "View Library" : "View Library, \(downloads.active.count) downloads in progress"
+        )
+        .accessibilityHint("Opens Downloads")
+        .accessibilityValue(downloads.overallProgress.map { "\(Int($0 * 100)) percent" } ?? "")
+        .keyframeAnimator(initialValue: 1.0, trigger: arrivals) { content, scale in
+            content.scaleEffect(reducedMotion ? 1 : scale)
+        } keyframes: { _ in
+            CubicKeyframe(1.14, duration: 0.09)
+            CubicKeyframe(0.97, duration: 0.12)
+            CubicKeyframe(1, duration: 0.13)
+        }
+        .background(
+            DownloadLandingPad(flight: flight, reducedMotion: reduceMotion) { arrivals &+= 1 }
+                .accessibilityHidden(true))
+    }
+}
+
+struct LibraryButtonIcon: View {
+    let previewVisible: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        let lifted = previewVisible && !reduceMotion
+        // The two spines meet at x = 120 on the shared Books artwork's 256-unit canvas.
+        let books = AvenIconShape(commands: AvenIconCatalog.commands(for: "books.vertical", bold: false) ?? [])
+            .frame(width: 20, height: 20)
+        ZStack {
+            books.mask(alignment: .leading) { Rectangle().frame(width: 20 * 120 / 256) }
+                .offset(y: lifted ? -2 : 0)
+            books.mask(alignment: .trailing) { Rectangle().frame(width: 20 * 136 / 256) }
+                .rotationEffect(.degrees(lifted ? 12 : 0), anchor: .bottom)
+                .offset(y: lifted ? 3.5 : 0)
+            Image(avenSymbol: "sparkle", size: 12, weight: .bold)
+                .rotationEffect(.degrees(lifted ? 0 : -45))
+                .scaleEffect(lifted ? 1 : 0.1)
+                .opacity(lifted ? 1 : 0)
+                .offset(x: 7.5, y: -8.5)
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -229,18 +276,36 @@ struct DownloadRow: View {
             }
         }.contextMenu { DownloadActions(store: store, item: item) }
             .accessibilityElement(children: .contain).accessibilityLabel(item.name + ", " + detail)
+            .accessibilityValue(item.started.formatted(date: .abbreviated, time: .shortened))
             .accessibilityAddTraits(select != nil || item.presentation.canOpen ? .isButton : [])
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityAction { activate() }
     }
     private var row: some View {
         HStack(spacing: 11) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: item.path)).resizable().scaledToFit().frame(
-                width: compact ? 25 : 28, height: compact ? 30 : 34
-            ).accessibilityHidden(true)
+            DownloadRowIcon(item: item, accessible: store.isProfileAccessible(item.profile))
+                .frame(width: 38, height: 38).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.name).font(.system(size: compact ? 12 : 13, weight: .medium)).lineLimit(1)
-                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 4) {
+                    if compact && item.presentation.canOpen {
+                        TimelineView(.everyMinute) { time in
+                            Text(item.downloadAge(at: time.date))
+                        }.layoutPriority(1)
+                        if !item.host.isEmpty {
+                            Text("·")
+                            Text(item.host)
+                        }
+                    } else {
+                        if item.presentation.canOpen {
+                            Text(item.started, style: .time).layoutPriority(1)
+                            Text("·")
+                        }
+                        Text(detail)
+                    }
+                }
+                .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                .help(detail + "\n" + item.started.formatted(date: .complete, time: .standard))
                 if item.state == .running {
                     ProgressView(value: item.progress).controlSize(.mini).tint(.primary.opacity(0.65))
                 }
@@ -323,37 +388,84 @@ private struct DownloadActions: View {
     }
 }
 
+struct DownloadRowIcon: View {
+    let item: DownloadRecord
+    let accessible: Bool
+
+    var body: some View {
+        if accessible, let url = item.rowThumbnailURL {
+            DownloadThumbnail(url: url, record: item)
+                .id(item.fileIdentity)
+                .id(url)
+        } else {
+            Self.fileIcon(for: item)
+        }
+    }
+
+    static func fileIcon(for item: DownloadRecord) -> some View {
+        Image(nsImage: NSWorkspace.shared.icon(for: item.fileType ?? .data)).resizable().scaledToFit()
+    }
+}
+
 struct DownloadThumbnail: View {
     let url: URL?
+    var record: DownloadRecord?
     @State private var image: NSImage?
     var body: some View {
         Group {
-            if let image {
+            if let image, record != nil {
                 Image(nsImage: image).resizable().scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
+            } else if let image {
+                Image(nsImage: image).resizable().scaledToFit()
+            } else if let record {
+                DownloadRowIcon.fileIcon(for: record)
             } else {
                 Image(avenSymbol: "doc", size: 24).foregroundStyle(.secondary)
             }
         }
         .task(id: url) {
-            guard let url else { return }
-            let request = QLThumbnailGenerator.Request(
-                fileAt: url, size: CGSize(width: 320, height: 220), scale: 2, representationTypes: .thumbnail)
-            let result: NSImage? = await withCheckedContinuation { continuation in
-                QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { representation, _ in
-                    continuation.resume(returning: representation?.nsImage)
-                }
-            }
-            guard !Task.isCancelled, let result else { return }
+            image = nil
+            guard let result = await load(), !Task.isCancelled else { return }
             image = result
         }
+    }
+
+    func load() async -> NSImage? {
+        guard let url, !Task.isCancelled else { return nil }
+        if let record, record.rowThumbnailURL != url { return nil }
+        let size = record == nil ? CGSize(width: 320, height: 220) : CGSize(width: 76, height: 76)
+        let request = QLThumbnailGenerator.Request(
+            fileAt: url, size: size, scale: 2, representationTypes: .thumbnail)
+        let cancel = { @MainActor in QLThumbnailGenerator.shared.cancel(request) }
+        let result = await withTaskCancellationHandler {
+            try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request)
+        } onCancel: {
+            Task { @MainActor in cancel() }
+        }
+        guard !Task.isCancelled else { return nil }
+        if let record, record.rowThumbnailURL != url { return nil }
+        return result?.nsImage
     }
 }
 
 extension DownloadRecord {
-    var fileTypeDescription: String {
+    var fileType: UTType? {
         let suffix = URL(fileURLWithPath: path.isEmpty ? name : path).pathExtension
-        let type = UTType(filenameExtension: suffix) ?? UTType(mimeType: mime)
-        return type?.localizedDescription ?? "File"
+        return UTType(filenameExtension: suffix) ?? UTType(mimeType: mime)
+    }
+
+    var fileTypeDescription: String { fileType?.localizedDescription ?? "File" }
+
+    var rowThumbnailURL: URL? {
+        guard presentation.canOpen, [.image, .video, .document].contains(kind) else { return nil }
+        return previewURL
+    }
+
+    func downloadAge(at now: Date) -> String {
+        guard now.timeIntervalSince(started) >= 60 else { return "Just now" }
+        return RelativeDateTimeFormatter().localizedString(for: started, relativeTo: now)
     }
 
     var presentation: DownloadPresentation {

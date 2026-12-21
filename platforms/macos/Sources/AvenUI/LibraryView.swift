@@ -45,7 +45,7 @@ struct LibraryView: View {
                             if item == .downloads {
                                 DownloadProgress(downloads: store.downloads, size: 22)
                             } else {
-                                Image(avenSymbol: symbol(item), size: 22)
+                                Image(avenSymbol: item.librarySymbol, size: 22)
                             }
                             Text(item.rawValue).font(.system(size: 10, weight: .semibold)).multilineTextAlignment(
                                 .center)
@@ -97,11 +97,14 @@ struct LibraryView: View {
         case .spaces: ""
         }
     }
-    private func symbol(_ section: LibrarySection) -> String {
-        switch section {
-        case .media: "photo.on.rectangle";
-        case .downloads: "arrow.down.circle";
-        case .spaces: "rectangle.on.rectangle";
+}
+
+extension LibrarySection {
+    var librarySymbol: String {
+        switch self {
+        case .media: "photo.on.rectangle"
+        case .downloads: "arrow.down.circle"
+        case .spaces: "rectangle.on.rectangle"
         case .archived: "archivebox"
         }
     }

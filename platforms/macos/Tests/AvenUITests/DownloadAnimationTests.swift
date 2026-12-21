@@ -20,7 +20,7 @@ final class DownloadAnimationTests: XCTestCase {
         defer { window.close() }
         var reducedMotion: Bool?
         let host = NSHostingView(
-            rootView: DownloadButton(store: store, downloads: store.downloads, open: {})
+            rootView: DownloadButton(store: store, downloads: store.downloads, previewVisible: false, open: {})
                 .background(ReduceMotionProbe { reducedMotion = $0 })
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading))
         host.wantsLayer = true

@@ -58,6 +58,8 @@ private func macOSShortcutDefaults(_ command: BrowserCommand) -> [ShortcutBindin
     case .library: return [chord("L")]
     case .downloads: return [chord("J")]
     case .media: return [chord("M")]
+    case .spaces: return [chord("s", primary | alt)]
+    case .archive: return [chord("A")]
     case .history: return [chord("y")]
     case .viewSource: return [chord("u", primary | alt)]
     case .back: return [chord("["), chord("\u{F702}")]

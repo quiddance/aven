@@ -47,9 +47,7 @@ struct AvenView: View {
     private var editingSpace: UUID? { activeSpaceEditor?.spaceID }
     @State private var spaceDraft = SpaceEditorDraft()
     @State private var tabEdit: TabEditRequest?
-    @State private var downloadPreview = false
-    @State private var insideDownloadPreview = false
-    @State private var downloadHoverTask: Task<Void, Never>?
+    @State private var downloadHover = DownloadHover()
     @State private var sidebarHovered = false
     @State private var sidebarControlsHovered = false
     @State private var sidebarControlsHeld = false
@@ -128,7 +126,7 @@ struct AvenView: View {
         (store.hasSpaceSidebar || store.librarySection != nil) && !store.commandBarPresented && !quickViewPresented
             && !store.onboardingPresented && store.recentTabIDs.isEmpty && tabDrag.tabID == nil
             && !store.selectingScreenshotRegion && editingSpace == nil && creation == nil && tabEdit == nil
-            && !popoverPresented && mediaLibrary.preview == nil && !downloadPreview && resizeStart == nil
+            && !popoverPresented && mediaLibrary.preview == nil && !downloadHover.isPresented && resizeStart == nil
             && sidebarPresentations.isEmpty && (store.librarySection != nil || store.sidebarVisible || sidebarRevealed)
     }
     private var sidebarBackground: some View {
@@ -366,11 +364,10 @@ struct AvenView: View {
             resetSidebarHover(); tabDrag.cancel()
         }
         .onChange(of: store.sidebarShown) {
-            if !store.sidebarShown {
-                downloadHoverTask?.cancel(); downloadPreview = false; insideDownloadPreview = false
-            }
+            if !store.sidebarShown { downloadHover = DownloadHover() }
         }
         .onChange(of: store.librarySection) {
+            if store.librarySection != nil { downloadHover = DownloadHover() }
             if spaceSwipe.swipe?.finished == false { spaceSwipe.cancel() }
             // A swipe back explicitly reveals the browser sidebar after leaving Library.
             if store.librarySection == nil && store.sidebarRevealed {
@@ -685,22 +682,33 @@ struct AvenView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if downloadPreview {
+            if downloadHover.isPresented {
                 VStack(spacing: 0) {
                     RecentDownloads(store: store, downloads: store.downloads)
-                        .onHover {
-                            insideDownloadPreview = $0; hoverDownloads($0)
-                        }
+                        .onHover { downloadHover.overList = $0 }
                     Color.clear.frame(height: 48).allowsHitTesting(false)
                 }.background(alignment: .bottom) {
+                    let surface: Color = browserScheme == .dark ? .black : .white
                     LinearGradient(
-                        colors: [.black.opacity(0), .black.opacity(0.88), .black.opacity(0.96)], startPoint: .top,
-                        endPoint: .bottom
+                        stops: [
+                            .init(color: surface.opacity(0), location: 0),
+                            .init(color: surface.opacity(0.90), location: 0.16),
+                            .init(color: surface.opacity(0.96), location: 1),
+                        ], startPoint: .top, endPoint: .bottom
                     ).allowsHitTesting(false)
                 }.transition(.opacity.combined(with: .offset(y: 10)))
             }
         }
         .overlay(alignment: .bottom) { sidebarFooter }
+        .task(id: downloadHover.pending) {
+            guard let change = downloadHover.pending else { return }
+            try? await Task.sleep(for: .milliseconds(change == .show ? 240 : 180))
+            guard !Task.isCancelled, downloadHover.pending == change else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                downloadHover.isPresented = change == .show
+            }
+        }
+        .onDisappear { downloadHover = DownloadHover() }
         .onChange(of: spaceSwipe.swipe != nil) { scheduleSidebarReveal() }
     }
 
@@ -798,10 +806,10 @@ struct AvenView: View {
     }
 
     private var downloadsButton: some View {
-        DownloadButton(store: store, downloads: store.downloads) {
-            downloadPreview = false
+        DownloadButton(store: store, downloads: store.downloads, previewVisible: downloadHover.isPresented) {
+            downloadHover = DownloadHover()
             LibraryView.openDownloads(store, reduceMotion: reduceMotion)
-        }.onHover(perform: hoverDownloads)
+        }.onHover { downloadHover.overButton = $0 }
     }
 
     @ViewBuilder private var addMenu: some View {
@@ -829,17 +837,6 @@ struct AvenView: View {
             help: store.shortcutHelp(store.sidebarVisible ? "Hide Sidebar" : "Keep Sidebar Open", .sidebar),
             header: true
         ) { store.toggleSidebar() }
-    }
-
-    private func hoverDownloads(_ inside: Bool) {
-        downloadHoverTask?.cancel()
-        downloadHoverTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(inside ? 240 : 180))
-            guard !Task.isCancelled else { return }
-            if inside || !insideDownloadPreview {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { downloadPreview = inside }
-            }
-        }
     }
 
     private var content: some View {
