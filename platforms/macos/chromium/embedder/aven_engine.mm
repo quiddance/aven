@@ -73,6 +73,7 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/task/bind_post_task.h"
@@ -322,16 +323,24 @@ class AvenDownloads;
 
 @interface AVPageNativeHost : NSView
 @property(nonatomic, weak) AVPageImpl* page;
+@property(nonatomic, weak) NSWindow* webAuthnSheet;
 @end
 
 @implementation AVPageNativeHost
 @synthesize page = _page;
+@synthesize webAuthnSheet = _webAuthnSheet;
 - (BOOL)isFlipped {
   return YES;
 }
 - (void)setFrameSize:(NSSize)size {
   [super setFrameSize:size];
   [self.page layoutContent];
+}
+- (void)viewWillMoveToWindow:(NSWindow*)newWindow {
+  NSWindow* sheet = self.webAuthnSheet;
+  if (sheet && self.window != newWindow && sheet.sheetParent == self.window)
+    [self.window endSheet:sheet returnCode:NSModalResponseCancel];
+  [super viewWillMoveToWindow:newWindow];
 }
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
@@ -5293,6 +5302,93 @@ bool AvenRequestDebuggingConnection(
                                                   : Result::kDeny);
       });
   return true;
+}
+
+namespace {
+// Chromium owns the request, its steps and the Views widget. AppKit only
+// supplies the sheet parent that a native Aven window cannot supply via Views.
+class WebAuthnSheet {
+ public:
+  WebAuthnSheet(content::WebContents* contents,
+                NSWindow* dialog,
+                base::OnceClosure cancel)
+      : lifetime_(contents,
+                  contents->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+        dialog_(dialog),
+        cancel_(std::move(cancel)) {
+    owner_ = EligibleWindow(AvenPageForContents(contents));
+    // AppKit presentation can spin a nested loop. Let the model finish
+    // installing its controller and sizing the first step before presenting.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&WebAuthnSheet::Present, weak_.GetWeakPtr()));
+  }
+
+  void Dismiss() {
+    weak_.InvalidateWeakPtrs();
+    NSWindow* dialog = lifetime_.sheet;
+    lifetime_.Finish();
+    if (dialog.sheetParent)
+      [dialog.sheetParent endSheet:dialog returnCode:NSModalResponseCancel];
+  }
+
+ private:
+  static NSWindow* EligibleWindow(AVPageImpl* page) {
+    NSWindow* window = page ? page->_nativeHost.window : nil;
+    if (!window.isKeyWindow || !window.isVisible || window.attachedSheet ||
+        page->_closing || page->_accessLocked || page->_linkPreview ||
+        !page->_visible || page->_nativeHost.isHiddenOrHasHiddenAncestor ||
+        page->_contents->GetVisibility() != content::Visibility::VISIBLE ||
+        page->_contents->GetNativeView().GetNativeNSView().window != window)
+      return nil;
+    return window;
+  }
+
+  void Present() {
+    AVPageImpl* page = lifetime_.active()
+                           ? AvenPageForContents(lifetime_.web_contents())
+                           : nil;
+    NSWindow* window = owner_;
+    NSWindow* dialog = dialog_;
+    if (!window || !dialog || EligibleWindow(page) != window) {
+      Cancel();
+      return;
+    }
+    page->_nativeHost.webAuthnSheet = dialog;
+    lifetime_.sheet = dialog;
+    auto weak = weak_.GetWeakPtr();
+    [window beginSheet:dialog
+        completionHandler:^(NSModalResponse) {
+          // An external dismissal follows Chromium's normal cancel path.
+          // Never re-enter model observers during navigation or widget
+          // teardown.
+          if (weak) {
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE, base::BindOnce(&WebAuthnSheet::Cancel, weak));
+          }
+        }];
+  }
+
+  void Cancel() {
+    if (cancel_)
+      std::move(cancel_).Run();  // May destroy this object.
+  }
+
+  DocumentPromptLifetime lifetime_;
+  __weak NSWindow* owner_;
+  __weak NSWindow* dialog_;
+  base::OnceClosure cancel_;
+  base::WeakPtrFactory<WebAuthnSheet> weak_{this};
+};
+}  // namespace
+
+base::ScopedClosureRunner AvenPresentWebAuthnSheet(
+    content::WebContents* contents,
+    gfx::NativeWindow dialog,
+    base::OnceClosure cancel) {
+  return base::ScopedClosureRunner(base::BindOnce(
+      &WebAuthnSheet::Dismiss,
+      std::make_unique<WebAuthnSheet>(contents, dialog.GetNativeNSWindow(),
+                                      std::move(cancel))));
 }
 
 namespace {

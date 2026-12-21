@@ -62,6 +62,9 @@ jobs:
           ref: c3bd01f20d8f070acc997a362b6fd55b25ef0ab0
           path: custos
           persist-credentials: false
+      - name: Check native WebAuthn sheet routing and cancellation
+        working-directory: aven
+        run: python3 platforms/macos/Tests/webauthn_sheet_test.py
       - name: Build the locked Custos library
         working-directory: custos
         run: cargo build --locked --release
