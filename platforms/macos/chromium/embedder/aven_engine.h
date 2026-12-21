@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "base/functional/callback_helpers.h"
 #include "components/permissions/permission_prompt.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "extensions/browser/extension_install_prompt_client.h"
@@ -51,6 +52,11 @@ void AvenOfferAddressSave(
     autofill::AutofillClient::AddressProfileSavePromptCallback callback);
 void AvenAddNavigationThrottle(content::NavigationThrottleRegistry& registry);
 bool AvenOwnsWebContents(content::WebContents* contents);
+// Keep the returned scope until immediately before destroying the Views widget.
+base::ScopedClosureRunner AvenPresentWebAuthnSheet(
+    content::WebContents* contents,
+    gfx::NativeWindow dialog,
+    base::OnceClosure cancel);
 bool AvenIsLinkPreview(content::WebContents* contents);
 bool AvenShowExternalProtocolDialog(
     const GURL& url,

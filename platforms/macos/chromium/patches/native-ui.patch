@@ -4344,3 +4344,157 @@ index 84263bc..2f4f010 100644
    // On non-Android, H264 HW encoder cannot be used unless SW encoder is also
    // available because of assumptions that SW fallback is always possible. This
    // check should be removed when SW implementation is always available.
+diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc
+--- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc
++++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc
+@@ -9,6 +9,7 @@
+ #include <utility>
+
+ #include "base/check.h"
++#include "build/build_config.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/notreached.h"
+@@ -77,6 +78,12 @@
+ AuthenticatorRequestDialogView::~AuthenticatorRequestDialogView() = default;
+
+ void AuthenticatorRequestDialogView::Show() {
++#if BUILDFLAG(IS_MAC)
++  // AppKit presents this widget as a sheet. Never order it front separately.
++  if (GetModalType() == ui::mojom::ModalType::kWindow) {
++    return;
++  }
++#endif
+   if (web_contents_hidden_) {
+     // Calling Widget::Show() while the tab is not in foreground shows the
+     // dialog on the foreground tab (https://crbug.com/40630135). Instead, wait
+@@ -275,21 +282,28 @@
+     return;
+   }
+
+-  // The |dialog_manager| might temporarily be unavailable while the tab is
+-  // being dragged from one browser window to the other.
+-  auto* dialog_manager =
+-      web_modal::WebContentsModalDialogManager::FromWebContents(
+-          constrained_window::GetTopLevelWebContents(web_contents()));
+-  if (!dialog_manager) {
+-    return;
+-  }
+-
+-  // Update the dialog size and position, as the preferred size of the sheet
+-  // might have changed.
+-  constrained_window::UpdateWebContentsModalDialogPosition(
+-      GetWidget(),
+-      dialog_manager->delegate()->GetWebContentsModalDialogHost(
+-          constrained_window::GetTopLevelWebContents(web_contents())));
++#if BUILDFLAG(IS_MAC)
++  if (GetModalType() == ui::mojom::ModalType::kWindow) {
++    GetWidget()->SetSize(GetWidget()->GetRootView()->GetPreferredSize({}));
++  } else
++#endif
++  {
++    // The |dialog_manager| might temporarily be unavailable while the tab is
++    // being dragged from one browser window to the other.
++    auto* dialog_manager =
++        web_modal::WebContentsModalDialogManager::FromWebContents(
++            constrained_window::GetTopLevelWebContents(web_contents()));
++    if (!dialog_manager) {
++      return;
++    }
++
++    // Update the dialog size and position, as the preferred size of the sheet
++    // might have changed.
++    constrained_window::UpdateWebContentsModalDialogPosition(
++        GetWidget(),
++        dialog_manager->delegate()->GetWebContentsModalDialogHost(
++            constrained_window::GetTopLevelWebContents(web_contents())));
++  }
+
+   // Reset focus to the highest priority control on the new/updated sheet.
+   if (GetInitiallyFocusedView()) {
+@@ -387,7 +401,7 @@
+   // hidden. Instead, show it when the WebContents become visible again.
+   if (web_contents_was_hidden && !web_contents_hidden_ &&
+       !GetWidget()->IsVisible()) {
+-    GetWidget()->Show();
++    Show();
+   }
+ }
+
+diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.h b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.h
+--- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.h
++++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.h
+@@ -7,6 +7,8 @@
+
+ #include <memory>
+
++#include "base/functional/callback_helpers.h"
++#include "build/build_config.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "chrome/browser/ui/webauthn/authenticator_request_dialog_view_controller.h"
+@@ -41,6 +43,10 @@
+  private:
+   raw_ptr<AuthenticatorRequestDialogModel> model_;  // Owns us.
+   std::unique_ptr<views::Widget> widget_;
++#if BUILDFLAG(IS_MAC)
++  // Detach the native sheet before its client-owned widget is destroyed.
++  base::ScopedClosureRunner aven_sheet_;
++#endif
+   raw_ptr<AuthenticatorRequestDialogView> view_;  // Owned by `widget_`.
+   base::ScopedObservation<AuthenticatorRequestDialogModel,
+                           AuthenticatorRequestDialogModel::Observer>
+diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
+--- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
++++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
+@@ -8,6 +8,12 @@
+ #include <utility>
+
+ #include "base/scoped_observation.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "aven_embedder/aven_engine.h"
++#include "base/functional/bind.h"
++#include "ui/base/mojom/ui_base_types.mojom-shared.h"
++#endif
+ #include "chrome/browser/ui/views/extensions/security_dialog_tracker.h"
+ #include "chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.h"
+ #include "chrome/browser/ui/views/webauthn/authenticator_request_sheet_view.h"
+@@ -34,7 +40,11 @@
+   // should audit this.
+   auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(
+       constrained_window::GetTopLevelWebContents(web_contents));
+-  if (!manager) {
++  if (!manager
++#if BUILDFLAG(IS_MAC)
++      && !AvenOwnsWebContents(web_contents)
++#endif
++  ) {
+     return nullptr;
+   }
+
+@@ -51,9 +61,22 @@
+   CHECK(model_, base::NotFatalUntil::M162);
+   CHECK(!model_->should_dialog_be_closed(), base::NotFatalUntil::M162);
+
+-  widget_ = constrained_window::ShowWebModalDialogViewsOwned(
+-      view_, web_contents, views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++#if BUILDFLAG(IS_MAC)
++  if (AvenOwnsWebContents(web_contents)) {
++    view_->SetModalType(ui::mojom::ModalType::kWindow);
++    widget_.reset(views::DialogDelegate::CreateDialogWidget(
++        view_, gfx::NativeWindow(), gfx::NativeView()));
++    aven_sheet_ = AvenPresentWebAuthnSheet(
++        web_contents, widget_->GetNativeWindow(),
++        base::BindOnce(&AuthenticatorRequestDialogModel::CancelAuthenticatorRequest,
++                       base::Unretained(model)));
++  } else
++#endif
++  {
++    widget_ = constrained_window::ShowWebModalDialogViewsOwned(
++        view_, web_contents, views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++  }
+   extensions::SecurityDialogTracker::GetInstance()->AddSecurityDialog(
+       widget_.get());
+
+   observation_.Observe(model_);
