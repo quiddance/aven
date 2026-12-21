@@ -11,21 +11,18 @@ final class PreferencesTests: XCTestCase {
 
         let saved = Data(#"{"searchEngine":"Bing","suggestions":false}"#.utf8)
         let customized = try decoder.decode(ProfilePreferences.self, from: saved)
-        XCTAssertEqual(customized.searchEngine, .duckDuckGo)
+        XCTAssertEqual(customized.searchEngine, .bing)
         XCTAssertFalse(customized.suggestions)
     }
 
-    func testProfileChoicesExcludeBingButKeepOtherChromiumEngines() {
-        let custom = ["name": "Work", "keyword": "notbing.com"]
-        let engines = [
-            ["name": "Bing", "keyword": "bing.com"],
-            ["name": "Microsoft Bing", "keyword": "WWW.BING.COM"],
-            custom,
-        ]
-        XCTAssertEqual(SearchEngine.profileChoices(in: ["searchEngines": engines]), [custom])
+    func testSearchChoicesLabelMicrosoftBingWithoutRenamingCustomProviders() {
+        let bing = ["name": "Bing", "keyword": "bing.com"]
+        let custom = ["name": "Work", "keyword": "bing.com"]
+        let choices = SearchEngine.profileChoices(in: ["searchEngines": [bing, custom]])
+        XCTAssertEqual(choices, [["name": "Microsoft Bing", "keyword": "bing.com"], custom])
         XCTAssertEqual(
-            SearchEngine.profileChoices(in: [:]).compactMap { $0["keyword"] },
-            ["duckduckgo.com", "google.com", "search.brave.com", "ecosia.org"])
+            SearchEngine.profileChoices(in: [:]).compactMap { $0["name"] },
+            ["DuckDuckGo", "Google", "Microsoft Bing", "Brave", "Ecosia"])
     }
 
     func testQuickViewHoverDefaultsToShiftAndPersistsCustomModifier() throws {

@@ -138,7 +138,7 @@
         private func search(_ id: UUID) -> some View {
             Section {
                 Picker("Search Engine", selection: preference(\.searchEngine, profile: id)) {
-                    ForEach(SearchEngine.allCases) { engine in Text(engine.rawValue).tag(engine) }
+                    ForEach(SearchEngine.allCases) { engine in Text(engine.displayName).tag(engine) }
                 }
                 .accessibilityIdentifier("settings-search-engine")
                 Toggle("Search Suggestions", isOn: preference(\.suggestions, profile: id))

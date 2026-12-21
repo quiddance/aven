@@ -1,6 +1,6 @@
 # Rebuilding and relinking Aven for Apple silicon
 
-Aven uses Chromium’s statically linked FFmpeg for media and dynamic libraries for its VPN helper. You can modify these libraries, rebuild or replace them in a local copy and debug the result. No Quiddance account, private signing key, paid service or production update endpoint is needed.
+Aven’s Chromium framework includes FFmpeg, libusbx, WebKit-derived Blink code, Hunspell and Symphonia. The VPN helper uses dynamic libraries. You can modify these libraries, rebuild or replace them in a local copy and debug the result. No Quiddance account, private signing key, paid service or production update endpoint is needed.
 
 ## Get the matching materials
 
@@ -39,19 +39,33 @@ python3 aven/tools/relink_macos.py copy "/Volumes/Aven/Aven.app" ./AvenLocal.app
 
 Use repeated `--vpn` options to substitute additional libraries. The helper maps dependencies back to their recorded bundle paths. A new non-system dependency requires explicit packaging. To rebuild the Go helper separately, use the Go version in `aven/network/vpn/go.mod` and the pinned modules in go.sum. Set CGO_CPPFLAGS and CGO_LDFLAGS for your prefix and run `go build -trimpath -o ./aven-vpn ./cmd/aven-vpn` from that module. See `aven/tools/vpn.py` for the original staging and install-name changes.
 
-## Change FFmpeg and relink the media framework
+## Change a Chromium library and relink the framework
 
-This route uses source rebuilding. It needs network access to Chromium’s Git and package services, the matching Xcode SDK, native Rust with the aarch64-apple-darwin target, Cargo and at least 100 GiB free before sync. The initial build can take hours. The source ZIP contains the complete FFmpeg checkout as `source/ffmpeg.tar.gz`, the Aven overlay, Chromium patch and release GN arguments. The helper fetches the larger surrounding Chromium source, deps and toolchain at the locked revisions. No hosted Aven build cache is required.
+The source kit includes the following materials.
+
+- `source/ffmpeg.tar.gz` contains Chromium’s pinned FFmpeg source. The accompanying `ffmpeg-adts.patch` applies in the FFmpeg checkout.
+- `source/chromium-libraries.tar.gz` contains unpatched files from the locked Chromium revision. It covers libusbx, Blink common code, public interfaces, renderer and build tools, Hunspell and the vendored Symphonia crates. It omits the Blink web test suites, local test server configuration and a documentation symlink. Use `source/chromium-libraries.json` to identify the revision, files modified by Aven and the included Symphonia crate paths.
+- `aven/platforms/macos/chromium/patches/native-ui.patch` contains Aven’s Chromium changes, including edits to Blink. The license texts and attributions are in `notices/`. The archive and patch together describe the source used for the build.
+
+The following procedure works for all of these libraries. The helper's `media` command rebuilds the entire Chromium framework target, including changes outside the media stack.
+
+This route uses source rebuilding. It needs network access to Chromium’s Git and package services, the matching Xcode SDK, native Rust with the aarch64-apple-darwin target, Cargo and at least 100 GiB free before sync. The initial build can take hours. The source ZIP supplies the Aven overlay and distribution GN arguments. The helper fetches the larger surrounding Chromium source, deps and toolchain at the locked revisions. No hosted Aven build cache is required.
 
 ```sh
 python3 aven/tools/relink_macos.py prepare
-# Edit third_party/ffmpeg in the printed checkout.
+# The printed path ends in third_party/ffmpeg. Go up two levels to find src.
+# Make your changes under src, for example in third_party/libusb/src/libusb,
+# third_party/blink/renderer, third_party/hunspell or the corresponding
+# third_party/rust/chromium_crates_io/vendor/symphonia* crate.
+# For FFmpeg, edit third_party/ffmpeg directly.
 # To use the supplied archive as the starting tree, extract it over that directory
 # before editing, then reapply aven/platforms/macos/chromium/patches/ffmpeg-adts.patch
 # in the extracted FFmpeg tree. The preparation command already does this for the Git checkout.
 python3 aven/tools/relink_macos.py media -j 8
 python3 aven/tools/relink_macos.py copy "/Volumes/Aven/Aven.app" ./AvenMedia.app --media
 ```
+
+The synced checkout already contains the library sources with Aven’s edits applied. To compare against upstream, unpack the library archive into a separate empty directory. Do not unpack it over the prepared checkout. Doing so would discard Blink edits. From the prepared src directory, use `git diff HEAD -- third_party/blink` to inspect them. Keep edits in this checkout between builds. Rerun the last two commands with a fresh destination for each replacement.
 
 Preparation applies Aven’s patch and embedder, builds the pinned ad blocker and writes `distribution.gn` to `out/Aven/args.gn`. It verifies the FFmpeg revision and applies the accompanying LGPL ADTS demuxer patch. Apple frameworks handle AAC and H.264. The media command runs GN and the chrome target without re-syncing over your changes. Run it again after editing. The copy command replaces the framework executable using the release’s install names. Keep the public bridge, Chromium version and resource ABI compatible. You may combine `--media` and `--vpn`.
 

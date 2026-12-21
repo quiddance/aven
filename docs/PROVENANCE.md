@@ -2,6 +2,14 @@
 
 Aven's [project policy](../AGENTS.md) governs research, implementation, and publication. The project retains earlier research sources and exposure details in private provenance records. The current UI reference links to Aven source and tests. The [Chromium lock](../platforms/macos/chromium/lock.json) identifies the upstream source used by the embedder and patch.
 
+## macOS launch review — 21 December 2026
+
+The maintainer requested plain provider names wherever logo permissions were uncertain. See [the setup sources](BROWSER_IMPORT.md#provenance--26-november-2026) and [the current picker](UI_BEHAVIOR.md#browsing-preferences-and-migration-progress). The built-in choice keeps the saved Bing identifier. No provider artwork is needed for the picker.
+
+The review of Aven at `cb69c803` covered `TabDrag.swift`, the grab-point regression in `TabDragTests.swift`, the shared `ShortcutDefaults.swift` and existing provenance records. The tab preview stays under the original pointer grab point through movement and layout changes. The current logic uses Aven’s measured row and SwiftUI gesture locations. The review identified no third-party implementation extract or copied asset in those features. Some bindings also appear in the public [Apple](https://support.apple.com/en-us/102650), [Safari](https://support.apple.com/guide/safari/keyboard-and-other-shortcuts-cpsh003/mac), [Chrome](https://support.google.com/chrome/answer/157179?hl=en&co=GENIE.Platform%3DDesktop) and [DevTools](https://developer.chrome.com/docs/devtools/shortcuts) shortcut guides. This comparison describes present behavior only. Earlier exposure and pre-Git uncertainty remain recorded below.
+
+The relinking instructions follow Aven’s existing `tools/relink_macos.py`, [Chromium 159 library metadata](https://chromium.googlesource.com/chromium/src/+/d5259508ce2741a8a95a777bc5322901f84ffbf2/third_party/) and the Aven overlay at the same browser revision. No upstream license or distribution approval is inferred from successful compilation.
+
 ## Windows Settings navigation — 15 December 2026
 
 **Behavioral basis.** Nick reported the extra caption strip and repeated Settings title and requested Windows-style navigation. The supplied Windows Settings and Aven Privacy captures (clipboard IDs `21a927ef-51fd-4af0-a57d-2be20c532809` and `93f8b957-0d92-4634-86e0-a1e655d154c5`) illustrated the difference. No screenshot assets, account information or measured geometry were transferred.

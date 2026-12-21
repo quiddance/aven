@@ -1,2 +1,2 @@
 all fix
-Older profiles set to Bing now use DuckDuckGo as their built-in search engine.
+Choose a default search engine by name. Saved Microsoft Bing preferences are preserved.
