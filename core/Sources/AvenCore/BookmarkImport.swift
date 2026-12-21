@@ -64,7 +64,10 @@ public struct BookmarkImport: Sendable {
         return String(decoded.drop(while: { $0 == "\u{FEFF}" }))
     }
 
-    package init(readEntries: ((_ address: String, _ title: String, _ path: [String]) throws -> Void) throws -> Void)
+    package init(
+        allowEmpty: Bool = false,
+        readEntries: ((_ address: String, _ title: String, _ path: [String]) throws -> Void) throws -> Void
+    )
         throws
     {
         var entries = [Entry]()
@@ -86,7 +89,7 @@ public struct BookmarkImport: Sendable {
                     folder: folder.isEmpty ? nil : folder, nested: path.count > 1))
         }
         try readEntries(collect)
-        guard !entries.isEmpty || skipped > 0 else { throw WorkspaceMigrationError.invalidBookmarks }
+        guard allowEmpty || !entries.isEmpty || skipped > 0 else { throw WorkspaceMigrationError.invalidBookmarks }
         self.entries = entries
         self.skipped = skipped
     }

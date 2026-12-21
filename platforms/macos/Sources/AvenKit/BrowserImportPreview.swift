@@ -102,7 +102,7 @@ extension LocalBrowserImport {
                 if let chromium {
                     for profile in chromium.profiles {
                         guard let file = profile.files[.bookmarks]?.first else { continue }
-                        let imported = try BookmarkImport.chromium(Self.read(file, limit: 16 * 1024 * 1024))
+                        let imported = try chromium.readBookmarks(file)
                         summaries.append(imported.preview(in: AvenSpace(name: "Preview", profileID: UUID())))
                     }
                 } else if let zen {
