@@ -9,6 +9,9 @@ final class HeadlessSmokeTests: XCTestCase {
         let base = ["--aven-smoke-headless", "--aven-smoke-result=/tmp/result.json"]
         XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-arc-import-only"]))
         XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-history-only"]))
+        XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-pdf-only"]))
+        XCTAssertFalse(
+            EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-pdf-only", "--aven-smoke-history-only"]))
         XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-vpn-only"]))
         XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-glance-colors-only"]))
         XCTAssertFalse(

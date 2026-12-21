@@ -9,15 +9,24 @@ struct DownloadPreview: View {
     let media: Bool
     var body: some View {
         VStack(spacing: 0) {
-            if let item = downloads.selection {
+            if let item = downloads.selection, store.isProfileAccessible(item.profile),
+                item.isPDF, let url = item.previewURL
+            {
+                PDFDownloadPreview(store: store, item: item)
+                    .id([item.id, item.profile.uuidString, url.path, item.fileIdentity ?? ""])
+            } else if let item = downloads.selection, store.isProfileAccessible(item.profile) {
                 HStack(spacing: 10) {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: item.path)).resizable().scaledToFit().frame(width: 20, height: 24)
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: item.path)).resizable().scaledToFit().frame(
+                        width: 20, height: 24)
                     Text(item.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
                     Spacer(minLength: 0)
                     if item.previewURL != nil {
-                        Button { store.downloadAction("reveal", item: item) } label: {
+                        Button {
+                            store.downloadAction("reveal", item: item)
+                        } label: {
                             Image(avenSymbol: "magnifyingglass")
-                        }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Show in Finder").accessibilityLabel("Show Previewed File in Finder")
+                        }.buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Show in Finder").accessibilityLabel(
+                            "Show Previewed File in Finder")
                     }
                 }.padding(.horizontal, 16).frame(height: 48)
                 Divider()

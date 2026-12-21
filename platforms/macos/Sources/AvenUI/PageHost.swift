@@ -24,7 +24,31 @@ extension EnvironmentValues {
     }
 }
 
-struct PageHost: NSViewRepresentable {
+struct PageHost: View {
+    let page: AVPage?
+    var retainedPages: [AVPage] = []
+    var focused = true
+    var contentVisible = true
+    var acceptsInput = true
+    var rounded = true
+    @Environment(\.pageOpacity) private var opacity
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if contentVisible, let controller = page?.pdfController ?? nil {
+                PDFToolbar(controller: controller)
+                    .id(ObjectIdentifier(controller))
+                    .opacity(opacity)
+                    .allowsHitTesting(acceptsInput)
+            }
+            PageSurface(
+                page: page, retainedPages: retainedPages, focused: focused,
+                contentVisible: contentVisible, acceptsInput: acceptsInput, rounded: rounded)
+        }
+    }
+}
+
+private struct PageSurface: NSViewRepresentable {
     let page: AVPage?
     var retainedPages: [AVPage] = []
     var focused = true

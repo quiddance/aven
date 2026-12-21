@@ -28,7 +28,7 @@
  
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1798,11 +1798,24 @@
+@@ -1798,11 +1798,26 @@
    }
  
    if (is_mac) {
@@ -47,6 +47,8 @@
 +      "//aven_embedder/aven_network_browser.mm",
 +      "//aven_embedder/aven_engine.h",
 +      "//aven_embedder/aven_engine.mm",
++      "//aven_embedder/aven_pdf.h",
++      "//aven_embedder/aven_pdf.mm",
 +      "//aven_embedder/aven_floating_popup.h",
 +      "//aven_embedder/aven_floating_popup.mm",
 +      "//aven_embedder/AvenBridge.h",
@@ -4498,3 +4500,451 @@ diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_
        widget_.get());
 
    observation_.Observe(model_);
+--- a/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
++++ b/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
+@@ -8,4 +8,6 @@
+ #include <utility>
+
++#include "aven_embedder/aven_pdf.h"
++#include "base/strings/string_util.h"
+ #include "base/byte_size.h"
+ #include "base/containers/span.h"
+@@ -164,4 +166,19 @@
+
+   std::string extension_id;
++  // Only full-document navigations reach this path, after MustDownload.
++  // Keep explicit downloads, subframes and managed external handling intact.
++  const auto& type = response_head->mime_type;
++  if (!embedded &&
++      (type == pdf::kPDFMimeType || type == "application/x-pdf" ||
++       (type == "application/octet-stream" &&
++        response_url.SchemeIsHTTPOrHTTPS() &&
++        base::EndsWith(response_url.path(), ".pdf",
++                       base::CompareCase::INSENSITIVE_ASCII) &&
++        (!response_head->headers ||
++         !response_head->headers->HasHeader("X-Content-Type-Options")))) &&
++      AvenUsePDFViewer(web_contents)) {
++    response_head->mime_type = pdf::kPDFMimeType;
++    extension_id = extension_misc::kPdfExtensionId;
++  }
+   if (response_head->mime_type == pdf::kPDFMimeType) {
+     // A generic MIME handler extension called
+--- a/chrome/common/extensions/api/pdf_viewer_private.idl
++++ b/chrome/common/extensions/api/pdf_viewer_private.idl
+@@ -109,4 +109,7 @@
+     // Whether the stream is embedded within another document.
+     boolean embedded;
++
++    boolean? avenNativeControls;
++    DOMString? avenDownloadName;
+   };
+
+@@ -155,4 +158,8 @@
+         GetTextInfoCallback callback);
+
++    // Reflect the viewport in Aven's native toolbar.
++    static void updateAvenViewer(long page, long count, long zoom,
++                                 boolean sidebar, DOMString title);
++
+     // Returns the StreamInfo for the stream for this context if there is one.
+     static void getStreamInfo(
+@@ -204,5 +211,8 @@
+     // `streamUrl`: Unique ID for the instance that should update its viewport.
+     // `pdfUrl`: The string of the PDF URL that should update the viewport.
+-    static void onShouldUpdateViewport(DOMString streamUrl, DOMString pdfUrl);
++    // Native viewport actions supply command and value instead of a new URL.
++    static void onShouldUpdateViewport(DOMString streamUrl, DOMString pdfUrl,
++                                       optional DOMString command,
++                                       optional long value);
+   };
+ };
+--- a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
++++ b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
+@@ -11,4 +11,13 @@
+
+ namespace extensions {
++
++class PdfViewerPrivateUpdateAvenViewerFunction : public ExtensionFunction {
++ public:
++  DECLARE_EXTENSION_FUNCTION("pdfViewerPrivate.updateAvenViewer", UNKNOWN)
++
++ private:
++  ~PdfViewerPrivateUpdateAvenViewerFunction() override = default;
++  ResponseAction Run() override;
++};
+
+ class PdfViewerPrivateGetStreamInfoFunction : public ExtensionFunction {
+--- a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.cc
++++ b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.cc
+@@ -8,4 +8,5 @@
+ #include <memory>
+
++#include "aven_embedder/aven_pdf.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -133,4 +134,21 @@
+     ~PdfViewerPrivateGetStreamInfoFunction() = default;
+
++ExtensionFunction::ResponseAction
++PdfViewerPrivateUpdateAvenViewerFunction::Run() {
++  auto params = api::pdf_viewer_private::UpdateAvenViewer::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++  auto stream = GetStreamContainer(render_frame_host());
++  auto* contents = GetSenderWebContents();
++  if (contents && stream && !stream->embedded() &&
++      render_frame_host()->GetParent() == contents->GetPrimaryMainFrame() &&
++      AvenUsePDFViewer(contents) && params->page > 0 &&
++      params->page <= params->count && params->zoom > 0) {
++    AvenUpdatePDFController(contents, stream->stream_url().spec(), params->page,
++                            params->count, params->zoom, params->sidebar,
++                            params->title);
++  }
++  return RespondNow(NoArguments());
++}
++
+ ExtensionFunction::ResponseAction PdfViewerPrivateGetStreamInfoFunction::Run() {
+   base::WeakPtr<StreamContainer> stream =
+@@ -145,4 +163,16 @@
+   stream_info.tab_id = stream->tab_id();
+   stream_info.embedded = stream->embedded();
++  auto* contents = GetSenderWebContents();
++  if (contents && !stream->embedded() &&
++      render_frame_host()->GetParent() == contents->GetPrimaryMainFrame() &&
++      AvenUsePDFViewer(contents)) {
++    // Aven owns its pages outside Chrome's TabStripModel. Let the PDF
++    // viewport manage zoom independently of chrome.tabs.
++    stream_info.tab_id = -1;
++    stream_info.aven_native_controls = true;
++    auto name = AvenPDFDownloadName(contents);
++    if (!name.empty())
++      stream_info.aven_download_name = std::move(name);
++  }
+   return RespondNow(WithArguments(stream_info.ToValue()));
+ }
+--- a/tools/typescript/definitions/pdf_viewer_private.d.ts
++++ b/tools/typescript/definitions/pdf_viewer_private.d.ts
+@@ -81,4 +81,6 @@
+         responseHeaders: Record<string, string>;
+         embedded: boolean;
++        avenNativeControls?: boolean;
++        avenDownloadName?: string;
+       }
+
+@@ -104,4 +106,7 @@
+       // </if>
+
++      export function updateAvenViewer(
++          page: number, count: number, zoom: number, sidebar: boolean,
++          title: string): void;
+       export function getStreamInfo(callback: (info: StreamInfo) => void): void;
+       export function isAllowedLocalFileAccess(
+@@ -120,5 +125,6 @@
+       // </if>
+       export const onShouldUpdateViewport:
+-          ChromeEvent<(streamUrl: string, url: string) => void>;
++          ChromeEvent<(streamUrl: string, url: string, command?: string,
++                       value?: number) => void>;
+     }
+   }
+--- a/chrome/browser/resources/pdf/browser_api.ts
++++ b/chrome/browser/resources/pdf/browser_api.ts
+@@ -10,4 +10,6 @@
+   // Appended in browser_api.js
+   tabUrl?: string,
++  avenNativeControls?: boolean,
++  avenDownloadName?: string,
+ };
+
+--- a/chrome/browser/resources/pdf/pdf_viewer.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer.ts
+@@ -478,4 +478,14 @@
+     super.updated(changedProperties);
+
++    if (this.browserApi?.getStreamInfo().avenNativeControls &&
++        this.toolbarEnabled_ && this.docLength_ && this.pageNo_ &&
++        ['docLength_', 'pageNo_', 'viewportZoom_', 'sidenavCollapsed_', 'title_']
++            .some(key => (changedProperties as Map<PropertyKey, unknown>).has(key))) {
++      const name = this.browserApi.getStreamInfo().avenDownloadName;
++      chrome.pdfViewerPrivate.updateAvenViewer(
++          this.pageNo_, this.docLength_, Math.round(this.viewportZoom_ * 100),
++          !this.sidenavCollapsed_, (name || this.title_).slice(0, 256));
++    }
++
+     if (changedProperties.has('showErrorDialog') && this.showErrorDialog) {
+       this.onErrorDialog_();
+@@ -504,5 +514,6 @@
+         browserApi, this.$.scroller, this.$.sizer, this.$.content);
+
+-    this.fileName_ = getFilenameFromURL(this.originalUrl);
++    const info = browserApi.getStreamInfo();
++    this.fileName_ = info.avenDownloadName || getFilenameFromURL(this.originalUrl);
+     this.title_ = this.fileName_;
+
+@@ -510,10 +521,10 @@
+     this.toolbarEnabled_ =
+         this.paramsParser.shouldShowToolbar(this.originalUrl);
+-    if (this.toolbarEnabled_) {
++    if (this.toolbarEnabled_ && !info.avenNativeControls) {
+       this.$.toolbar.hidden = false;
+     }
+     const showSidenav = this.paramsParser.shouldShowSidenav(
+         this.originalUrl, this.sidenavCollapsed_);
+-    this.sidenavCollapsed_ = !showSidenav;
++    this.sidenavCollapsed_ = !!info.avenDownloadName || !showSidenav;
+
+     this.navigator_ = new PdfNavigatorImpl(
+@@ -1338,6 +1349,37 @@
+    * @param newUrl The new URL to parse viewport params from.
+    */
+-  private handleMaybeUpdateViewport_(streamUrl: string, newUrl: string) {
++  private handleMaybeUpdateViewport_(
++      streamUrl: string, newUrl: string, command?: string, value = 0) {
+     if (streamUrl !== this.browserApi!.getStreamInfo().streamUrl) {
++      return;
++    }
++
++    if (command && this.browserApi!.getStreamInfo().avenNativeControls) {
++      switch (command) {
++        case 'page':
++          this.viewport.goToPage(value - 1);
++          break;
++        case 'zoom':
++          this.viewport.setZoom(value / 100);
++          break;
++        case 'in':
++          this.onZoomIn();
++          break;
++        case 'out':
++          this.onZoomOut();
++          break;
++        case 'width':
++          this.viewport.fitToWidth();
++          break;
++        case 'fit':
++          this.viewport.fitToPage();
++          break;
++        case 'rotate':
++          this.onRotateLeft_();
++          break;
++        case 'sidebar':
++          this.sidenavCollapsed_ = !this.sidenavCollapsed_;
++          break;
++      }
+       return;
+     }
+@@ -1782,4 +1824,7 @@
+    */
+   private async save_(requestType: SaveRequestType) {
++    if (this.browserApi?.getStreamInfo().avenDownloadName) {
++      return;
++    }
+     this.recordSaveMetrics_(requestType);
+     // Entering annotation mode requires the local contents to ensure
+--- a/chrome/browser/resources/pdf/pdf_viewer.css
++++ b/chrome/browser/resources/pdf/pdf_viewer.css
+@@ -75,4 +75,11 @@
+ :host-context([dir='rtl']) #sidenav-container[closed] {
+   transform: translateX(100%);
++}
++
++@media(prefers-reduced-motion: reduce) {
++  #sidenav-container,
++  #sidenav-container[closed] {
++    transition: none;
++  }
+ }
+
+--- a/chrome/browser/resources/pdf/main.ts
++++ b/chrome/browser/resources/pdf/main.ts
+@@ -41,4 +41,9 @@
+     Promise<BrowserApi> {
+   return new Promise(resolve => {
++    if (browserApi.getStreamInfo().avenDownloadName) {
++      browserApi.getStreamInfo().javascript = 'block';
++      resolve(browserApi);
++      return;
++    }
+     chrome.contentSettings.javascript.get(
+         {
+diff --git a/chrome/browser/resources/pdf/viewport.ts b/chrome/browser/resources/pdf/viewport.ts
+--- a/chrome/browser/resources/pdf/viewport.ts
++++ b/chrome/browser/resources/pdf/viewport.ts
+@@ -132,7 +132,7 @@
+   private tracker_: EventTracker = new EventTracker();
+   private gestureDetector_: GestureDetector;
+   private swipeDetector_: SwipeDetector;
+-  private sentPinchEvent_: boolean = false;
++  private pendingPinch_: {detail: PinchEventDetail}|null = null;
+   private fullscreenForTesting_: boolean = false;
+
+   /**
+@@ -1831,20 +1831,24 @@
+    * A callback that's called when an update to a pinch zoom is detected.
+    */
+   private onPinchUpdate_(e: CustomEvent<PinchEventDetail>) {
+-    // Throttle number of pinch events to one per frame.
+-    if (this.sentPinchEvent_) {
++    // The ratio is cumulative. Draw the newest sample available at frame time,
++    // even if the gesture reversed since the first sample in this frame.
++    if (this.pendingPinch_) {
++      this.pendingPinch_.detail = e.detail;
+       return;
+     }
+
+-    this.sentPinchEvent_ = true;
++    const pending = {detail: e.detail};
++    this.pendingPinch_ = pending;
+     window.requestAnimationFrame(() => {
+-      this.sentPinchEvent_ = false;
++      if (this.pendingPinch_ === pending) {
++        this.pendingPinch_ = null;
++      }
+       this.mightZoom_(() => {
+-        const {direction, center, startScaleRatio} = e.detail;
+-        this.pinchPhase_ = direction === 'out' ? PinchPhase.UPDATE_ZOOM_OUT :
+-                                                 PinchPhase.UPDATE_ZOOM_IN;
+-
++        const {center, startScaleRatio} = pending.detail;
+         const scaleDelta = startScaleRatio! / this.prevScale_;
++        this.pinchPhase_ = scaleDelta < 1 ? PinchPhase.UPDATE_ZOOM_OUT :
++                                            PinchPhase.UPDATE_ZOOM_IN;
+         if (this.firstPinchCenterInFrame_ != null) {
+           this.pinchPanVector_ =
+               vectorDelta(center, this.firstPinchCenterInFrame_);
+@@ -1885,6 +1889,9 @@
+    * A callback that's called when the end of a pinch zoom is detected.
+    */
+   private onPinchEnd_(e: CustomEvent<PinchEventDetail>) {
++    // Leave an already scheduled frame with its own final sample. A new
++    // gesture can start before the frame and must get a separate callback.
++    this.pendingPinch_ = null;
+     // Using rAF for pinch end prevents pinch updates scheduled by rAF getting
+     // sent after the pinch end.
+     window.requestAnimationFrame(() => {
+diff --git a/chrome/browser/resources/pdf/pdf_viewer_base.ts b/chrome/browser/resources/pdf/pdf_viewer_base.ts
+--- a/chrome/browser/resources/pdf/pdf_viewer_base.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer_base.ts
+@@ -23,7 +23,7 @@
+ import {LoadState} from './pdf_scripting_api.js';
+ import type {SerializedKeyEvent} from './pdf_scripting_api.js';
+ import type {DocumentDimensionsMessageData} from './pdf_viewer_utils.js';
+-import {Viewport} from './viewport.js';
++import {PinchPhase, Viewport} from './viewport.js';
+ import {ZoomManager} from './zoom_manager.js';
+
+ interface DocumentLoadedScriptingMessage {
+@@ -197,8 +197,24 @@
+     this.viewport_.setViewportChangedCallback(() => this.viewportChanged_());
+     this.viewport_.setBeforeZoomCallback(
+         () => this.currentController!.beforeZoom());
++    const nativeControls = this.browserApi.getStreamInfo().avenNativeControls;
++    let nextToolbarUpdate = 0;
+     this.viewport_.setAfterZoomCallback(() => {
+       this.currentController!.afterZoom();
++      // Send every frame to the plugin, but limit native toolbar round trips
++      // during a pinch. Always publish the final scale and discrete commands.
++      const phase = this.viewport_!.pinchPhase;
++      if (nativeControls &&
++          (phase === PinchPhase.UPDATE_ZOOM_IN ||
++           phase === PinchPhase.UPDATE_ZOOM_OUT)) {
++        const now = performance.now();
++        if (now < nextToolbarUpdate) {
++          return;
++        }
++        nextToolbarUpdate = now + 80;
++      } else {
++        nextToolbarUpdate = 0;
++      }
+       this.afterZoom(this.viewport_!.getZoom());
+     });
+     this.viewport_.setUserInitiatedCallback(
+diff --git a/pdf/pdf_view_web_plugin.cc b/pdf/pdf_view_web_plugin.cc
+--- a/pdf/pdf_view_web_plugin.cc
++++ b/pdf/pdf_view_web_plugin.cc
+@@ -707,13 +707,16 @@
+   cc::PaintCanvasAutoRestore auto_restore(canvas, /*save=*/true);
+   canvas->clipRect(invalidate_rect);
+
+-  // Paint with the plugin's background color if the snapshot is not ready.
+-  if (snapshot_.GetSkImageInfo().isEmpty()) {
++  // Also cover the edges exposed by a shrinking pinch preview.
++  const bool empty = snapshot_.GetSkImageInfo().isEmpty();
++  if (empty || snapshot_scale_ < 1.0f) {
+     cc::PaintFlags flags;
+     flags.setBlendMode(SkBlendMode::kSrc);
+     flags.setColor(GetBackgroundColor());
+     canvas->drawRect(invalidate_rect, flags);
+-    return;
++    if (empty) {
++      return;
++    }
+   }
+
+   // Layer translate is independent of scaling, so apply first.
+@@ -2162,9 +2165,15 @@
+ }
+
+ void PdfViewWebPlugin::HandleViewportMessage(const base::DictValue& message) {
++  const PinchPhase pinch_phase =
++      static_cast<PinchPhase>(*message.FindInt("pinchPhase"));
++  // A pinch only changes scale and scroll. Reapplying the document layout
++  // invalidates the entire viewport even when displaying a cached snapshot.
++  const bool pinch_update = pinch_phase == PinchPhase::kUpdateZoomIn ||
++                            pinch_phase == PinchPhase::kUpdateZoomOut;
+   const base::DictValue* layout_options_value =
+       message.FindDict("layoutOptions");
+-  if (layout_options_value) {
++  if (layout_options_value && (!pinch_update || document_size_.IsEmpty())) {
+     DocumentLayout::Options layout_options;
+     layout_options.FromValue(*layout_options_value);
+
+@@ -2188,8 +2197,6 @@
+   gfx::Vector2dF scroll_offset(*message.FindDouble("xOffset"),
+                                *message.FindDouble("yOffset"));
+   double new_zoom = *message.FindDouble("zoom");
+-  const PinchPhase pinch_phase =
+-      static_cast<PinchPhase>(*message.FindInt("pinchPhase"));
+
+   received_viewport_message_ = true;
+   stop_scrolling_ = false;
+@@ -2202,13 +2209,10 @@
+     return;
+   }
+
+-  // When zooming in, we set a layer transform to avoid unneeded rerasters.
+-  // Also, if we're zooming out and the last time we rerastered was when
+-  // we were even further zoomed out (i.e. we pinch zoomed in and are now
+-  // pinch zooming back out in the same gesture), we update the layer
+-  // transform instead of rerastering.
+-  if (pinch_phase == PinchPhase::kUpdateZoomIn ||
+-      (pinch_phase == PinchPhase::kUpdateZoomOut && zoom_ratio > 1.0)) {
++  // Reuse the current snapshot in either direction. When shrinking, refresh
++  // it periodically to fill newly exposed edges. Always reraster at pinch end.
++  constexpr double kMinPreviewScale = 0.94;
++  if (pinch_update && zoom_ratio >= kMinPreviewScale) {
+     // Get the coordinates of the center of the pinch gesture.
+     const double pinch_x = *message.FindDouble("pinchX");
+     const double pinch_y = *message.FindDouble("pinchY");
+@@ -2256,12 +2260,17 @@
+
+     paint_manager_.SetTransform(zoom_ratio, pinch_center,
+                                 pinch_vector + paint_offset + scroll_delta);
++    // The viewport sends the absolute scroll offset with each update. Keep
++    // the underlying raster fixed while the snapshot transform owns panning.
++    stop_scrolling_ = true;
+     needs_reraster_ = false;
+-    return;
+-  }
+-
+-  if (pinch_phase == PinchPhase::kUpdateZoomOut ||
+-      pinch_phase == PinchPhase::kEnd) {
++    if (!plugin_rect_.IsEmpty()) {
++      InvalidatePluginContainer();
++    }
++    return;
++  }
++
++  if (pinch_update || pinch_phase == PinchPhase::kEnd) {
+     // We reraster on pinch zoom out in order to solve the invalid regions
+     // that appear after zooming out.
+     // On pinch end the scale is again 1.f and we request a reraster

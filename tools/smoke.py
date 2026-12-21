@@ -48,8 +48,44 @@ def seal_private_storage_fixture(directory):
     raise RuntimeError("Disposable encrypted fixture did not seal")
 
 
+def pdf_fixture():
+    """Two pages and a metadata title that cannot be inferred from the URL."""
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 400 500] /Resources << >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+    ]
+    for color in ("0 0.4 0.8", "0.8 0.4 0"):
+        stream = f"{color} rg 50 50 300 400 re f\n"
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}endstream")
+    objects.append("<< /Title (Aven two page document) >>")
+    body = "%PDF-1.7\n"
+    offsets = []
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(body))
+        body += f"{number} 0 obj\n{obj}\nendobj\n"
+    start = len(body)
+    body += "xref\n0 8\n0000000000 65535 f \n"
+    body += "".join(f"{offset:010} 00000 n \n" for offset in offsets)
+    body += f"trailer\n<< /Size 8 /Root 1 0 R /Info 7 0 R >>\nstartxref\n{start}\n%%EOF\n"
+    return body.encode("ascii")
+
+
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path in {"/inline-document", "/binary.PDF", "/attachment"}:
+            body = pdf_fixture()
+            self.send_response(200)
+            self.send_header(
+                "Content-Type", "application/octet-stream" if self.path == "/binary.PDF" else "application/pdf"
+            )
+            if self.path == "/attachment":
+                self.send_header("Content-Disposition", 'attachment; filename="aven-fixture.pdf"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if re.fullmatch(r"/network-pending-[0-9]+", self.path) and getattr(self.server, "network_markers", None):
             # Signal only once the request is on the wire. Hold the response until cancellation.
             marker = self.server.network_markers / self.path[1:]
@@ -569,6 +605,7 @@ def main(
     tab_switch_only=False,
     glance_focus_only=False,
     glance_colors_only=False,
+    pdf_only=False,
     fullscreen_only=False,
     dock_only=False,
     extension_actions_only=False,
@@ -579,6 +616,8 @@ def main(
     executable = app / "Contents/MacOS/Aven"
     if headless:
         require_headless_app(app)
+        if pdf_only and b"aven-local-headless-pdf-v1" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes():
+            raise RuntimeError("This build cannot run hidden PDF checks; no app was launched.")
         if (
             glance_colors_only
             and b"aven-local-headless-glance-colors-v1" not in (app / "Contents/Frameworks/AvenUI.dylib").read_bytes()
@@ -706,6 +745,8 @@ def main(
                 args.append("--aven-smoke-renderer-stability-only")
             if tab_switch_only:
                 args.append("--aven-smoke-tab-switch-only")
+            if pdf_only:
+                args.append("--aven-smoke-pdf-only")
             if glance_colors_only:
                 args.append("--aven-smoke-glance-colors-only")
             if glance_focus_only:
@@ -952,6 +993,16 @@ def main(
                         "website-profile-storage-isolation",
                         "website-profile-redirect-before-request",
                     }
+                if pdf_only:
+                    expected = {
+                        "bridge-version",
+                        "pdf-inline",
+                        "pdf-binary",
+                        "pdf-attachment",
+                        "pdf-downloads",
+                        "pdf-preview",
+                        "pdf-exit",
+                    }
                 if glance_colors_only:
                     expected = {"bridge-version", "glance-renderer-colors"}
                 if arc_import_only:
@@ -1145,7 +1196,7 @@ cd "$work"
             ).returncode
 
 
-LOCAL_HEADLESS_SUITES = {"--arc-import-only", "--history-only", "--glance-colors-only"}
+LOCAL_HEADLESS_SUITES = {"--pdf-only", "--arc-import-only", "--history-only", "--glance-colors-only"}
 
 
 def require_headless_app(app):
@@ -1194,6 +1245,7 @@ def run_cli(args):
         tab_switch_only="--tab-switch-only" in args[2:],
         glance_focus_only="--glance-focus-only" in args[2:],
         glance_colors_only="--glance-colors-only" in args[2:],
+        pdf_only="--pdf-only" in args[2:],
         fullscreen_only="--fullscreen-only" in args[2:],
         dock_only="--dock-only" in args[2:],
         extension_actions_only="--extension-actions-only" in args[2:],

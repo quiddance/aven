@@ -108,14 +108,17 @@ Moving the macOS Chromium inputs into `platforms/macos/chromium/` preserves the 
 
 ### Run smoke tests off your desktop
 
-On macOS, native import and browser-history smoke tests run directly on the host with Aven's windows hidden and application activation disabled. They use the actual signed browser, Chromium and disposable profiles; neither the user profile nor global keyboard/mouse input is used:
+On macOS, native import, PDF and browser-history smoke tests run directly on the host with Aven's windows hidden and application activation disabled. They use the actual signed browser, Chromium and disposable profiles; neither the user profile nor global keyboard/mouse input is used:
 
 ```sh
 python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --arc-import-only
 python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --history-only
+python3 tools/smoke.py /path/to/Aven.app 158.0.8127.18 --pdf-only --headless
 ```
 
 Use the tested app's actual engine version. The local mode is selected by default for these suites. `--headless` requires a locally supported suite; it rejects focus-dependent suites. Before launch, the runner checks for the `aven-local-headless-v1` capability marker. The native result also attests that no Aven window is visible and the test app is not active at completion. This does not qualify real focus, input, window presentation or popup interaction.
+
+The `--pdf-only` suite requires the `aven-local-headless-pdf-v1` marker. It opens a generated two-page document served as both PDF and binary content, checks that an explicit attachment still downloads, and selects that download in the hidden Library. It exercises the native page and zoom controls, verifies cleanup on navigation and uses an isolated callback to test Reveal without opening Finder. Test real file dialogs and printing in the guest.
 
 The `--glance-colors-only --headless` diagnostic compares Chromium-rendered color patches in an ordinary tab and a hidden Glance host. It additionally requires the `aven-local-headless-glance-colors-v1` binary marker and refuses older builds before launch. It checks renderer captures and host opacity, not the WindowServer's final on-screen color composition. `AVEN_COLOR_RENDERS` can name an existing output directory for the two synthetic captures; no real website or user profile is used.
 

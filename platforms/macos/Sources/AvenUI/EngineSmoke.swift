@@ -16,7 +16,7 @@ final class EngineSmoke {
         let suites = arguments.filter { $0.hasPrefix("--aven-smoke-") && $0.hasSuffix("-only") }
         let allowed = [
             "--aven-smoke-headless", "--aven-smoke-arc-import-only", "--aven-smoke-history-only",
-            "--aven-smoke-vpn-only", "--aven-smoke-glance-colors-only",
+            "--aven-smoke-vpn-only", "--aven-smoke-glance-colors-only", "--aven-smoke-pdf-only",
         ]
         let fields = [
             "--aven-smoke-result=", "--aven-smoke-url=", "--aven-smoke-bad-tls-url=", "--aven-smoke-vpn-gateway=",
@@ -30,7 +30,8 @@ final class EngineSmoke {
         return arguments.contains("--aven-smoke-headless")
             && arguments.contains { $0.hasPrefix("--aven-smoke-result=") }
             && (suites == ["--aven-smoke-arc-import-only"] || suites == ["--aven-smoke-history-only"]
-                || suites == ["--aven-smoke-vpn-only"] || suites == ["--aven-smoke-glance-colors-only"])
+                || suites == ["--aven-smoke-vpn-only"] || suites == ["--aven-smoke-glance-colors-only"]
+                || suites == ["--aven-smoke-pdf-only"])
     }
 
     let engine: AVEngine
@@ -99,6 +100,10 @@ final class EngineSmoke {
                 NSPoint(x: area.midX - window.frame.width / 2, y: area.midY - window.frame.height / 2))
         }
         Task {
+            if arguments.contains("--aven-smoke-pdf-only") {
+                await checkPDFViewer()
+                return
+            }
             if arguments.contains("--aven-smoke-glance-colors-only") {
                 await checkGlanceColors()
                 return
@@ -4076,6 +4081,7 @@ final class EngineSmoke {
                 ? "A local headless fixture activated or showed a window" : nil)
         let result: [String: Any] = [
             "headless": Self.isHeadless, "headlessProtocol": Self.headlessProtocol,
+            "pdfProtocol": "aven-local-headless-pdf-v1",
             "vpnProtocol": Self.headlessVPNProtocol, "colorProtocol": "aven-local-headless-glance-colors-v1",
             "passed": error == nil, "checks": checks, "error": error ?? "", "chromiumVersion": engine.chromiumVersion,
         ]
