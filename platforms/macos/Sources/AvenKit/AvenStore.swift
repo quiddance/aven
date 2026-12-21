@@ -155,6 +155,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     }
     public let styleUpdates: SiteStyleUpdates
     public let downloads: DownloadStore
+    public weak var downloadPDFController: AVPDFController?
     public let clipboard: ClipboardHistory
     public let mediaLibrary: MediaLibrary
     public let privateSpaces: PrivateSpaces
@@ -763,6 +764,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             developerModeOverrides[id] = enabled
             if enabled { librarySection = nil }
         case .pageAction(let command):
+            if performPDFCommand(command) { return }
             guard let page = selectedPage else { return }
             switch command {
             case .back: navigateBack()

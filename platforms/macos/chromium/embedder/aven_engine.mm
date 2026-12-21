@@ -2,6 +2,7 @@
 #include "aven_embedder/aven_network_browser.h"
 #include "aven_embedder/aven_content_blocking.h"
 #import "aven_embedder/aven_extensions.h"
+#import "aven_embedder/aven_pdf.h"
 #import <QuartzCore/QuartzCore.h>
 #import "aven_embedder/AvenBridge.h"
 #include "aven_embedder/aven_transparency.mojom.h"
@@ -454,6 +455,7 @@ struct AvenNativeRequest {
 @interface AVEngineImpl : NSObject <AVEngine> {
  @public
   NSMutableDictionary<NSString*, AVPageImpl*>* _pages;
+  NSHashTable<AVPDFPreviewImpl*>* _pdfPreviews;
   AVSpaceNetworks* _networks;
   std::map<std::string, std::unique_ptr<AvenNativeRequest>> _networkRequests;
   NSDictionary<NSString*, NSString*>* _transparencyStyles;
@@ -1124,6 +1126,8 @@ class PageDelegate : public content::WebContentsObserver,
   }
   void DidFinishNavigation(content::NavigationHandle* handle) override {
     if (handle->IsInPrimaryMainFrame() && handle->HasCommitted()) {
+      if (!handle->IsSameDocument())
+        AvenClearPDFController(web_contents());
       if (page_->_linkPreview && !handle->IsSameDocument()) {
         auto* frame = handle->GetRenderFrameHost();
         content::HostZoomMap::Get(frame->GetSiteInstance())
@@ -1955,6 +1959,10 @@ class PageDelegate : public content::WebContentsObserver,
     [self showPendingDevToolsPanel:tools];
   }
 }
+- (id<AVPDFController>)pdfController {
+  return AvenPDFControllerFor(_contents.get());
+}
+
 - (NSString*)title {
   return _contents ? base::SysUTF16ToNSString(_contents->GetTitle()) : @"";
 }
@@ -3058,6 +3066,10 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
   }
   _encryptedProfiles[key] = 0;
   ++_profileEpochs[key];
+  for (AVPDFPreviewImpl* preview in _pdfPreviews.allObjects) {
+    if (ProfileStorageKey(preview.profileID) == key)
+      [preview close];
+  }
   for (auto it = _networkRequests.begin(); it != _networkRequests.end();) {
     if (it->second->profile_key == key) {
       it = _networkRequests.erase(it);
@@ -3283,6 +3295,36 @@ class AvenDownloads : public download::AllDownloadItemNotifier::Observer {
         key, std::make_unique<AvenDownloads>(self, profile, identifier));
   else
     _downloads.at(key)->Refresh();
+}
+- (id<AVPDFPreview>)previewPDF:(NSData*)data
+                          name:(NSString*)name
+                       profile:(NSString*)identifier
+                        reveal:(void (^)(void))reveal
+                        failed:(void (^)(void))failed {
+  if (![self canLoadProfile:identifier] || !data.length || !name.length)
+    return nil;
+  Profile* profile = _privateProfile;
+  if (profile) {
+    if (![identifier isEqualToString:_privateProfileID])
+      return nil;
+  } else {
+    auto found = _profiles.find(ProfileStorageKey(identifier));
+    if (found == _profiles.end())
+      return nil;
+    profile = found->second->profile();
+  }
+  auto* preview = [[AVPDFPreviewImpl alloc] initWithProfile:profile
+                                                 identifier:identifier
+                                                       data:data
+                                                       name:name
+                                                     reveal:reveal
+                                                     failed:failed];
+  if (preview) {
+    if (!_pdfPreviews)
+      _pdfPreviews = [NSHashTable weakObjectsHashTable];
+    [_pdfPreviews addObject:preview];
+  }
+  return preview;
 }
 - (void)observeDownloadsForProfiles:(NSArray<NSString*>*)identifiers {
   if (_privateProfile || _shuttingDown)
@@ -4521,6 +4563,8 @@ std::optional<MigrationCookie> ParseMigrationCookie(
   [_pipTimer invalidate];
   _pipTimer = nil;
   _eventSink = nil;
+  for (AVPDFPreviewImpl* preview in _pdfPreviews.allObjects)
+    [preview close];
   for (AVPageImpl* page in _pages.allValues)
     [page invalidate];
   [_pages removeAllObjects];
@@ -5667,6 +5711,10 @@ class AvenLinkThrottle : public content::NavigationThrottle {
 
   bool BlockRestrictedURL() {
     auto* handle = navigation_handle();
+    if (handle->IsInPrimaryMainFrame() &&
+        !AvenPDFDownloadName(handle->GetWebContents()).empty()) {
+      return handle->IsRendererInitiated() || !handle->GetURL().SchemeIsBlob();
+    }
     if (IsChromiumProfileURL(handle->GetURL()))
       return true;
     if (!handle->IsInPrimaryMainFrame())

@@ -72,6 +72,18 @@ NS_SWIFT_UI_ACTOR
 @end
 
 NS_SWIFT_UI_ACTOR
+@protocol AVPDFController <NSObject>
+// A zero page count means that this surface has no active PDF toolbar.
+@property(nonatomic, readonly) NSInteger pageNumber;
+@property(nonatomic, readonly) NSInteger pageCount;
+@property(nonatomic, readonly) NSInteger zoomPercent;
+@property(nonatomic, readonly) BOOL showsSidebar;
+@property(nonatomic, readonly) NSString* documentName;
+- (void)sendCommand:(NSString*)command
+              value:(NSInteger)value NS_SWIFT_NAME(send(_:value:));
+@end
+
+NS_SWIFT_UI_ACTOR
 @protocol AVPage <NSObject>
 @property(nonatomic) BOOL accessLocked;
 @property(nonatomic, readonly) NSString* identifier;
@@ -146,6 +158,7 @@ NS_SWIFT_UI_ACTOR
 - (void)focus;
 - (void)requestClose:(void (^)(BOOL allowed))completion;
 @optional
+@property(nonatomic, readonly, nullable) id<AVPDFController> pdfController;
 @property(nonatomic, readonly) BOOL openedFromPictureInPicture;
 @property(nonatomic, readonly) BOOL hasDisplayFrame;
 @property(nonatomic, readonly, nullable) NSString* cachedDisplayFrameID;
@@ -201,6 +214,13 @@ NS_SWIFT_UI_ACTOR
                         completion:
                             (void (^)(NSArray<NSString*>* addresses))completion
     NS_SWIFT_NAME(resolveNetworkHost(space:generation:host:completion:));
+@end
+
+NS_SWIFT_UI_ACTOR
+@protocol AVPDFPreview <NSObject>
+@property(nonatomic, readonly) id<AVPDFController> pdfController;
+@property(nonatomic, readonly) NSView* nativeView;
+- (void)close;
 @end
 
 NS_SWIFT_UI_ACTOR
@@ -297,6 +317,12 @@ NS_SWIFT_UI_ACTOR
                    identifier:(NSString*)identifier
                  resolvedPath:(NSString*)path;
 @optional
+- (nullable id<AVPDFPreview>)previewPDF:(NSData*)data
+                                   name:(NSString*)name
+                                profile:(NSString*)profile
+                                 reveal:(void (^)(void))reveal
+                                 failed:(void (^)(void))failed
+    NS_SWIFT_NAME(previewPDF(_:name:profile:reveal:failed:));
 @property(nonatomic, readonly) BOOL supportsEncryptedProfileStorage;
 @property(nonatomic, readonly, nullable) NSURL* profileStorageRoot;
 @property(nonatomic, readonly, nullable) NSURL* profileCacheStorageRoot;
