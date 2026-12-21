@@ -8,7 +8,7 @@ import XCTest
 
 final class ExtensionActionsTests: XCTestCase {
     @MainActor
-    func testPinnedActionUsesSidebarVisibilityWithoutMovingTheAddressLayout() throws {
+    private func withPinnedActions(count: Int = 3, _ body: (AvenStore) throws -> Void) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = AvenStore(engine: nil, stateURL: directory.appendingPathComponent("workspace.json"))
@@ -16,29 +16,112 @@ final class ExtensionActionsTests: XCTestCase {
         store.navigate("https://example.test")
         let tab = try XCTUnwrap(store.selectedTab)
         let page = QuickViewTestPage(tab.id.uuidString)
-        let id = String(repeating: "a", count: 32)
+        let ids = ["a", "b", "c"].map { String(repeating: $0, count: 32) }
         let icon = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
-            NSColor.black.setFill()
+            NSColor.red.setFill()
             rect.fill()
             return true
         }
-        page.extensionActions = [["id": id, "name": "Fixture", "enabled": true, "icon": icon]]
+        page.extensionActions = ids.map { ["id": $0, "name": "Fixture", "enabled": true, "icon": icon] }
         store.pages[tab.id] = page
-        store.updateProfilePreferences(store.selectedProfileID) { $0.toggleExtensionPin(id, availableIDs: [id]) }
-        for hovered in [false, true] {
-            let host = NSHostingView(
-                rootView: PinnedExtensionActions(store: store)
-                    .environment(\.sidebarControlsVisible, hovered)
-                    .transaction { $0.disablesAnimations = true }
-                    .background(.white))
-            XCTAssertEqual(host.fittingSize, NSSize(width: 26, height: 28))
-            host.frame = NSRect(origin: .zero, size: host.fittingSize)
-            host.layoutSubtreeIfNeeded()
-            let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: image)
-            let color = try XCTUnwrap(
-                image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB))
-            XCTAssertEqual(color.redComponent, hovered ? 0 : 1, accuracy: 0.01)
+        let space = store.space.id
+        store.updateProfilePreferences(store.selectedProfileID) { preferences in
+            for id in ids.prefix(count) { preferences.toggleExtensionPin(id, in: space, availableIDs: Set(ids)) }
+        }
+
+        try body(store)
+    }
+
+    @MainActor
+    private func checkToolbar(
+        _ store: AvenStore, width: Int, hovered: Bool = false, presented: Bool = false,
+        pins: Int, menu: Bool, line: UInt = #line
+    ) throws {
+        let host = NSHostingView(
+            rootView: ExtensionToolbarRow(store: store, hovered: hovered, presented: presented) {
+                Color.blue.frame(width: 16, height: 16)
+            }
+            .frame(width: CGFloat(width))
+            .environment(\.sidebarControlsVisible, !hovered)
+            .transaction { $0.disablesAnimations = true }
+            .background(.white))
+        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: image)
+        let scale = image.pixelsWide / width
+        let y = image.pixelsHigh / 2
+        let blue = try XCTUnwrap(image.colorAt(x: (width - 14) * scale, y: y))
+        XCTAssertEqual(blue.blueComponent - blue.redComponent > 0.5, menu, line: line)
+        let red = (0..<image.pixelsWide).filter { x in
+            guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+            return color.redComponent - color.greenComponent > 0.6
+        }
+        XCTAssertEqual(red.count, pins * 16 * scale, accuracy: pins, line: line)
+        for index in 0..<pins {
+            let start = (5 + index * 28) * scale
+            let icon = red.filter { $0 >= start && $0 < start + 16 * scale }
+            XCTAssertEqual(icon.count, 16 * scale, accuracy: 1, line: line)
+        }
+    }
+
+    @MainActor
+    func testToolbarKeepsSinglePinBesideSidebarToggle() throws {
+        try withPinnedActions(count: 1) { store in
+            try checkToolbar(store, width: 82, pins: 1, menu: false)
+            try checkToolbar(store, width: 82, hovered: true, pins: 1, menu: true)
+            try checkToolbar(store, width: 82, presented: true, pins: 1, menu: true)
+            store.pages.removeAll()
+            try checkToolbar(store, width: 82, pins: 0, menu: true)
+        }
+        try withPinnedActions(count: 0) { store in
+            try checkToolbar(store, width: 82, pins: 0, menu: true)
+        }
+    }
+
+    @MainActor
+    func testToolbarReservesMenuWidthAndKeepsEveryPinInPlace() throws {
+        try withPinnedActions { store in
+            for (width, count) in [(28, 0), (53, 0), (54, 1), (81, 1), (82, 2), (109, 2), (110, 3), (160, 3)] {
+                try checkToolbar(store, width: width, pins: count, menu: count == 0)
+                try checkToolbar(store, width: width, hovered: true, pins: count, menu: true)
+                try checkToolbar(store, width: width, presented: true, pins: count, menu: true)
+            }
+        }
+    }
+
+    @MainActor
+    func testPinnedActionRemainsVisibleWithoutSidebarHover() throws {
+        try withPinnedActions { store in
+            for (width, count) in [(57, 0), (58, 1), (85, 1), (86, 2), (113, 2), (114, 3)] {
+                for hovered in [false, true] {
+                    let host = NSHostingView(
+                        rootView: ExtensionToolbar(store: store, permissionPending: false)
+                            .frame(width: CGFloat(width))
+                            .environment(\.sidebarControlsVisible, hovered)
+                            .environment(\.colorScheme, hovered ? .dark : .light)
+                            .transaction { $0.disablesAnimations = true }
+                            .background(.white))
+                    XCTAssertEqual(host.fittingSize, NSSize(width: CGFloat(width), height: 28))
+                    host.frame = NSRect(origin: .zero, size: host.fittingSize)
+                    host.layoutSubtreeIfNeeded()
+                    let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                    host.cacheDisplay(in: host.bounds, to: image)
+                    let red = (0..<image.pixelsWide).filter { x in
+                        guard let color = image.colorAt(x: x, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB)
+                        else { return false }
+                        return color.redComponent - color.greenComponent > 0.6
+                    }
+                    XCTAssertEqual(red.count, count * 16 * image.pixelsWide / width, accuracy: count, "width \(width)")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testToolbarOnlyAdmitsWholeExtensionButtons() {
+        for (width, count) in [(0, 0), (25, 0), (26, 1), (53, 1), (54, 2), (81, 2), (82, 3)] {
+            XCTAssertEqual(ExtensionToolbarLayout.capacity(width: CGFloat(width)), count)
         }
     }
 

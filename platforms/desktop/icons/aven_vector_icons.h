@@ -1,4 +1,4 @@
-// Generated from MIT-licensed Phosphor SVGs by tools/build_icons.py.
+// Generated from Phosphor and Aven SVGs by tools/build_icons.py.
 #ifndef AVEN_SHARED_VECTOR_ICONS_H_
 #define AVEN_SHARED_VECTOR_ICONS_H_
 #include "ui/gfx/vector_icon_types.h"
@@ -20324,6 +20324,76 @@ inline constexpr gfx::PathElement kVectorData497[] = {
 };
 inline constexpr gfx::VectorIconRep kVectorRep497[] = {{kVectorData497}};
 inline constexpr gfx::VectorIcon kVector497(kVectorRep497, 1, "aven-XCircle/fill");
+inline constexpr gfx::PathElement kVectorData498[] = {
+  gfx::CANVAS_DIMENSIONS, 256.0f, gfx::FILL_RULE_NONZERO,
+  gfx::MOVE_TO, 138.670000f, 96.000000f,
+  gfx::LINE_TO, 165.600000f, 96.000000f,
+  gfx::LINE_TO, 165.600000f, 74.670000f,
+  gfx::CUBIC_TO, 165.600000f, 59.540000f, 156.530000f, 45.890000f, 142.580000f, 40.020000f,
+  gfx::CUBIC_TO, 128.640000f, 34.150000f, 112.540000f, 37.210000f, 101.720000f, 47.790000f,
+  gfx::CUBIC_TO, 96.530000f, 52.830000f, 88.240000f, 52.710000f, 83.200000f, 47.530000f,
+  gfx::CUBIC_TO, 78.160000f, 42.350000f, 78.270000f, 34.060000f, 83.460000f, 29.010000f,
+  gfx::CUBIC_TO, 101.810000f, 11.080000f, 129.120000f, 5.900000f, 152.760000f, 15.870000f,
+  gfx::CUBIC_TO, 176.400000f, 25.840000f, 191.760000f, 49.010000f, 191.730000f, 74.670000f,
+  gfx::LINE_TO, 191.730000f, 97.070000f,
+  gfx::QUADRATIC_TO, 213.330000f, 101.120000f, 213.330000f, 130.130000f,
+  gfx::LINE_TO, 213.330000f, 170.670000f,
+  gfx::LINE_TO, 138.670000f, 96.000000f,
+  gfx::CLOSE,
+  gfx::MOVE_TO, 57.070000f, 99.730000f,
+  gfx::LINE_TO, 191.040000f, 233.710000f,
+  gfx::QUADRATIC_TO, 186.670000f, 234.670000f, 179.200000f, 234.670000f,
+  gfx::LINE_TO, 76.800000f, 234.670000f,
+  gfx::QUADRATIC_TO, 42.670000f, 234.670000f, 42.670000f, 200.530000f,
+  gfx::LINE_TO, 42.670000f, 130.130000f,
+  gfx::QUADRATIC_TO, 42.670000f, 107.200000f, 57.070000f, 99.730000f,
+  gfx::CLOSE,
+  gfx::MOVE_TO, 19.940000f, 37.660000f,
+  gfx::CUBIC_TO, 15.140000f, 32.750000f, 15.190000f, 24.900000f, 20.040000f, 20.040000f,
+  gfx::CUBIC_TO, 24.900000f, 15.190000f, 32.750000f, 15.140000f, 37.660000f, 19.940000f,
+  gfx::LINE_TO, 236.060000f, 218.340000f,
+  gfx::CUBIC_TO, 240.860000f, 223.250000f, 240.810000f, 231.100000f, 235.960000f, 235.960000f,
+  gfx::CUBIC_TO, 231.100000f, 240.810000f, 223.250000f, 240.860000f, 218.340000f, 236.060000f,
+  gfx::LINE_TO, 19.940000f, 37.660000f,
+  gfx::CLOSE,
+};
+inline constexpr gfx::VectorIconRep kVectorRep498[] = {{kVectorData498}};
+inline constexpr gfx::VectorIcon kVector498(kVectorRep498, 1, "aven-ConnectionInsecure/fill");
+inline constexpr gfx::PathElement kVectorData499[] = {
+  gfx::CANVAS_DIMENSIONS, 256.0f, gfx::FILL_RULE_NONZERO,
+  gfx::MOVE_TO, 64.270000f, 97.070000f,
+  gfx::LINE_TO, 64.270000f, 74.670000f,
+  gfx::CUBIC_TO, 64.270000f, 39.470000f, 92.800000f, 10.930000f, 128.000000f, 10.930000f,
+  gfx::CUBIC_TO, 163.200000f, 10.930000f, 191.730000f, 39.470000f, 191.730000f, 74.670000f,
+  gfx::LINE_TO, 191.730000f, 97.070000f,
+  gfx::QUADRATIC_TO, 213.330000f, 101.120000f, 213.330000f, 130.130000f,
+  gfx::LINE_TO, 213.330000f, 200.530000f,
+  gfx::QUADRATIC_TO, 213.330000f, 234.670000f, 179.200000f, 234.670000f,
+  gfx::LINE_TO, 76.800000f, 234.670000f,
+  gfx::QUADRATIC_TO, 42.670000f, 234.670000f, 42.670000f, 200.530000f,
+  gfx::LINE_TO, 42.670000f, 130.130000f,
+  gfx::QUADRATIC_TO, 42.670000f, 101.120000f, 64.270000f, 97.070000f,
+  gfx::CLOSE,
+  gfx::MOVE_TO, 90.400000f, 96.000000f,
+  gfx::LINE_TO, 165.600000f, 96.000000f,
+  gfx::LINE_TO, 165.600000f, 74.670000f,
+  gfx::CUBIC_TO, 165.600000f, 53.900000f, 148.770000f, 37.070000f, 128.000000f, 37.070000f,
+  gfx::CUBIC_TO, 107.230000f, 37.070000f, 90.400000f, 53.900000f, 90.400000f, 74.670000f,
+  gfx::LINE_TO, 90.400000f, 96.000000f,
+  gfx::CLOSE,
+  gfx::MOVE_TO, 117.330000f, 171.730000f,
+  gfx::LINE_TO, 117.330000f, 186.670000f,
+  gfx::CUBIC_TO, 117.330000f, 192.560000f, 122.110000f, 197.330000f, 128.000000f, 197.330000f,
+  gfx::CUBIC_TO, 133.890000f, 197.330000f, 138.670000f, 192.560000f, 138.670000f, 186.670000f,
+  gfx::LINE_TO, 138.670000f, 171.730000f,
+  gfx::CUBIC_TO, 146.700000f, 166.930000f, 150.540000f, 157.360000f, 148.050000f, 148.340000f,
+  gfx::CUBIC_TO, 145.560000f, 139.320000f, 137.360000f, 133.080000f, 128.000000f, 133.080000f,
+  gfx::CUBIC_TO, 118.640000f, 133.080000f, 110.440000f, 139.320000f, 107.950000f, 148.340000f,
+  gfx::CUBIC_TO, 105.460000f, 157.360000f, 109.300000f, 166.930000f, 117.330000f, 171.730000f,
+  gfx::CLOSE,
+};
+inline constexpr gfx::VectorIconRep kVectorRep499[] = {{kVectorData499}};
+inline constexpr gfx::VectorIcon kVector499(kVectorRep499, 1, "aven-ConnectionSecure/fill");
 inline const gfx::VectorIcon& Vector(std::string_view name, bool bold = false) {
   if (name == "airplane") return bold ? kVector1 : kVector0;
   if (name == "app") return bold ? kVector4 : kVector3;
@@ -20377,6 +20447,8 @@ inline const gfx::VectorIcon& Vector(std::string_view name, bool bold = false) {
   if (name == "code") return bold ? kVector133 : kVector132;
   if (name == "coins") return bold ? kVector139 : kVector138;
   if (name == "confetti") return bold ? kVector145 : kVector144;
+  if (name == "connection.insecure") return bold ? kVector498 : kVector498;
+  if (name == "connection.secure") return bold ? kVector499 : kVector499;
   if (name == "creditcard.fill") return bold ? kVector155 : kVector155;
   if (name == "cup.and.saucer.fill") return bold ? kVector137 : kVector137;
   if (name == "curlybraces") return bold ? kVector70 : kVector69;

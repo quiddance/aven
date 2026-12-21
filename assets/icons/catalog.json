@@ -8,6 +8,10 @@
     "license": "MIT",
     "reviewed": "2026-11-24"
   },
+  "originals": {
+    "ConnectionInsecure": ["fill"],
+    "ConnectionSecure": ["fill"]
+  },
   "icons": {
     "airplane": {
       "source": "Airplane",
@@ -216,6 +220,14 @@
     "confetti": {
       "source": "Confetti",
       "weight": "regular"
+    },
+    "connection.insecure": {
+      "source": "ConnectionInsecure",
+      "weight": "fill"
+    },
+    "connection.secure": {
+      "source": "ConnectionSecure",
+      "weight": "fill"
     },
     "creditcard.fill": {
       "source": "CreditCard",

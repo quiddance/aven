@@ -47,6 +47,7 @@ package struct ProtectedSpacePayload: Codable, Sendable {
             )
         }
         result.profiles[profileIndex] = profile
+        result.profiles[profileIndex].preferences?.migrateExtensionPins(to: [space.id])
         result.unsealedSpaces.insert(space.id)
         result.archivedTabs = (result.archivedTabs ?? []).filter { $0.profileID != profile.id } + archive
         result.glances = (result.glances ?? []).filter { $0.profileID != profile.id } + glances

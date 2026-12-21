@@ -365,6 +365,7 @@ struct EssentialTile: View {
                         .offset(x: 4, y: -8)
                 }
             }
+            .middleClickClose(tab.id, store: store, enabled: !renaming && !placeholder)
             .onHover { hovered = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
     }
@@ -664,6 +665,7 @@ struct SplitSidebarStrip: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .middleClickClose(tab.id, store: store, enabled: select != nil && !isDrop && !draggedIDs.contains(tab.id))
         .opacity(draggedIDs.contains(tab.id) ? 0.35 : 1)
         .accessibilityHidden(draggedIDs.contains(tab.id))
         .background { if developer { SidebarDeveloperStripes(radius: 7) } }
@@ -794,6 +796,7 @@ private struct SidebarTab: View {
             if renaming { row }
             else {
                 row
+                    .middleClickClose(tab.id, store: store, enabled: drag.tabID == nil)
                     .modifier(TabDragSource(id: tab.id, selection: store.sidebarActionIDs(for: tab.id)))
                     .modifier(
                         TabDrop(

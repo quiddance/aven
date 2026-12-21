@@ -27,7 +27,6 @@ struct AddressBar: View {
                 .accessibilityLabel("Address bar")
                 .accessibilityHint(insecure ? "Connection is not secure" : "")
             if store.selectedTab != nil {
-                PinnedExtensionActions(store: store).id(store.selectedPage?.identifier)
                 if store.readerAvailable {
                     let reading = store.readerArticle?.tabID == store.selectedTab?.id
                     let title = reading ? "Exit Reader Mode" : "Enter Reader Mode"

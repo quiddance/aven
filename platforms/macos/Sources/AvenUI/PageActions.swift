@@ -7,46 +7,16 @@ struct PageActions: View {
     @ObservedObject var store: AvenStore
     let dismiss: () -> Void
     @State private var showingTransparency = false
-    @State private var extensionPopup: AVExtensionPopup?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var presentation: PageActionPresentation { store.pageActionPresentation }
-    private var security: PageSecurity { presentation.security }
-    private var insecure: Bool { presentation.insecure }
-    private var securityTitle: String { presentation.securityTitle }
-    private var securitySymbol: String {
-        security == .secure ? "lock.fill" : insecure ? "lock.open.fill" : "info.circle"
-    }
-    private var securityColor: Color {
-        switch security {
-        case .secure: .green
-        case .warning: .orange
-        case .dangerous: .red
-        default: insecure ? .red : .secondary
-        }
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
-            if let extensionPopup {
-                ExtensionPopupContent(popup: extensionPopup) {
-                    if self.extensionPopup === extensionPopup { dismiss() }
-                }.id(ObjectIdentifier(extensionPopup))
-            } else {
-                ViewThatFits(in: .vertical) {
-                    controls
-                    ScrollView { controls }.scrollBounceBehavior(.basedOnSize)
-                }
-                .frame(width: 304)
-            }
+        ViewThatFits(in: .vertical) {
+            controls
+            ScrollView { controls }.scrollBounceBehavior(.basedOnSize)
         }
-        .onDisappear {
-            showingTransparency = false
-            extensionPopup = nil
-        }
-        .onChange(of: store.selectedPage?.identifier) {
-            if extensionPopup != nil { dismiss() }
-        }
+        .frame(width: 304)
+        .onDisappear { showingTransparency = false }
     }
 
     private var controls: some View {
@@ -75,12 +45,10 @@ struct PageActions: View {
             header
             quickActions
             zoom
-            extensions
             pageSettings
             if let host = presentation.blockingHost {
                 protection(for: host)
             }
-            connection
         }
     }
 
@@ -98,7 +66,12 @@ struct PageActions: View {
                     .lineLimit(1).truncationMode(.middle)
                 Text("Page actions").font(.system(size: 11)).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            PageConnectionIndicator(presentation: presentation) {
+                guard let page = store.selectedPage, page.hasCertificate else { return }
+                dismiss()
+                page.perform(.showCertificate)
+            }
         }.padding(.horizontal, 4).padding(.top, 2)
     }
 
@@ -157,15 +130,6 @@ struct PageActions: View {
                 .buttonStyle(AvenButtonStyle(layout: .icon(28))).help("Zoom In").accessibilityLabel("Zoom In")
             }.background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
         }.padding(.horizontal, 6).disabled(!presentation.hasPage)
-    }
-
-    private var extensions: some View {
-        ExtensionActions(store: store) { page in
-            dismiss()
-            store.openExtensionPage(page)
-        } onAction: { popup in
-            if let popup { extensionPopup = popup } else { dismiss() }
-        }.id(store.selectedPage?.identifier)
     }
 
     private func protection(for host: String) -> some View {
@@ -247,45 +211,69 @@ struct PageActions: View {
         }
     }
 
-    private var connection: some View {
-        Group {
-            if presentation.hasCertificate {
-                Button {
-                    let page = store.selectedPage
-                    dismiss()
-                    page?.perform(.showCertificate)
-                } label: {
-                    connectionLabel
-                }
-                .help("View Certificate").accessibilityLabel(securityTitle)
-                .accessibilityHint("Inspect this site's certificate")
-            } else {
-                connectionLabel
-            }
-        }
-    }
-
-    private var connectionLabel: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(avenSymbol: securitySymbol, size: 13).foregroundStyle(securityColor)
-                .frame(width: 20).padding(.top, 2).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(securityTitle).font(.system(size: 11, weight: .medium))
-                if security == .secure {
-                    Text("Your connection to this site is encrypted.")
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
-                } else if insecure {
-                    Text("Avoid entering sensitive information here.")
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-            }.fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }.padding(.horizontal, 6).padding(.vertical, 6).contentShape(Rectangle())
-    }
-
     private func siteSettings() {
         guard let tab = store.selectedTab?.id else { return }
         dismiss()
         store.openSiteSettings(forTab: tab)
+    }
+}
+
+struct PageConnectionIndicator: View {
+    let presentation: PageActionPresentation
+    let inspectCertificate: () -> Void
+
+    private var scheme: String? { (presentation.pageURL ?? presentation.tabURL)?.scheme?.lowercased() }
+    private var security: PageSecurity {
+        if presentation.security == .secure && scheme != "https" { return .unknown }
+        return presentation.security
+    }
+
+    var symbol: String {
+        switch security {
+        case .secure: "connection.secure"
+        case .dangerous: "exclamationmark.triangle.fill"
+        case .warning where scheme != "http": "exclamationmark.triangle"
+        default: scheme == "http" ? "connection.insecure" : "info.circle"
+        }
+    }
+
+    private var color: Color {
+        switch security {
+        case .secure: .green
+        case .dangerous: .red
+        case .warning: .orange
+        case .unknown: scheme == "http" ? .red : .secondary
+        }
+    }
+
+    var title: String {
+        security.title(tabURL: presentation.tabURL, pageURL: presentation.pageURL)
+    }
+
+    var detail: String {
+        if security == .secure { return "Your connection to this site is encrypted." }
+        if presentation.insecure { return "Avoid entering sensitive information here." }
+        return ""
+    }
+
+    var canInspect: Bool { scheme == "https" && presentation.hasCertificate }
+
+    var body: some View {
+        let icon = Image(avenSymbol: symbol, size: 17, weight: .medium)
+            .foregroundStyle(color)
+        let summary = detail.isEmpty ? title : "\(title)\n\(detail)"
+        if canInspect {
+            Button(action: inspectCertificate) { icon }
+                .buttonStyle(AvenButtonStyle(layout: .icon(28)))
+                .help("\(summary)\nView Certificate")
+                .accessibilityLabel(title)
+                .accessibilityValue(detail)
+                .accessibilityHint("Inspect this site's certificate")
+        } else {
+            icon.frame(width: 28, height: 28)
+                .help(summary)
+                .accessibilityLabel(title)
+                .accessibilityValue(detail)
+        }
     }
 }

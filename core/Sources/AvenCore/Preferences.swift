@@ -33,10 +33,12 @@ public struct ProfilePreferences: Codable, Equatable, Sendable {
     public var archiveHours = 12
     public var newDocument = "https://docs.new"
     public private(set) var pinnedExtensionIDs: [String] = []
+    private var extensionPinsBySpace: [String: [String]]?
     public init() {}
     private enum CodingKeys: String, CodingKey {
         case liveFolders, liveFolderSources, dynamicEssentials, essentialPreviews
         case searchEngine, suggestions, searchProviders, archiveHours, newDocument, pinnedExtensionIDs
+        case extensionPinsBySpace
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -60,26 +62,48 @@ public struct ProfilePreferences: Codable, Equatable, Sendable {
             (try? values.decode(String.self, forKey: .newDocument)).flatMap {
                 URL(string: $0)?.scheme == "https" ? $0 : nil
             } ?? "https://docs.new"
-        let pins = (try? values.decode([String].self, forKey: .pinnedExtensionIDs)) ?? []
-        for id in pins where Self.isExtensionID(id) && !pinnedExtensionIDs.contains(id) {
-            pinnedExtensionIDs.append(id)
-            if pinnedExtensionIDs.count == Self.extensionPinLimit { break }
+        pinnedExtensionIDs = Self.validPins((try? values.decode([String].self, forKey: .pinnedExtensionIDs)) ?? [])
+        if let saved = try? values.decode([String: [String]].self, forKey: .extensionPinsBySpace) {
+            extensionPinsBySpace = saved.filter { UUID(uuidString: $0.key) != nil }.mapValues(Self.validPins)
         }
+    }
+
+    private static func validPins(_ ids: [String]) -> [String] {
+        var pins: [String] = []
+        for id in ids where isExtensionID(id) && !pins.contains(id) {
+            pins.append(id)
+            if pins.count == extensionPinLimit { break }
+        }
+        return pins
     }
 
     public static func isExtensionID(_ id: String) -> Bool {
         id.utf8.count == 32 && id.utf8.allSatisfy { (97...112).contains($0) }
     }
 
-    public mutating func toggleExtensionPin(_ id: String, availableIDs: Set<String>) {
+    // Keep the legacy list for older clients. A new Space starts empty after migration.
+    package mutating func migrateExtensionPins(to spaces: [UUID]) {
+        guard extensionPinsBySpace == nil, !pinnedExtensionIDs.isEmpty else { return }
+        extensionPinsBySpace = [:]
+        for id in spaces { extensionPinsBySpace?[id.uuidString] = pinnedExtensionIDs }
+    }
+
+    public func extensionPins(in space: UUID) -> [String] {
+        extensionPinsBySpace?[space.uuidString] ?? []
+    }
+
+    public mutating func toggleExtensionPin(_ id: String, in space: UUID, availableIDs: Set<String>) {
         guard Self.isExtensionID(id), availableIDs.contains(id) else { return }
-        if let index = pinnedExtensionIDs.firstIndex(of: id) {
-            pinnedExtensionIDs.remove(at: index)
+        var pins = extensionPins(in: space)
+        if let index = pins.firstIndex(of: id) {
+            pins.remove(at: index)
         } else {
-            let availablePins = pinnedExtensionIDs.filter(availableIDs.contains)
-            guard availablePins.count < Self.extensionPinLimit else { return }
-            pinnedExtensionIDs = availablePins + [id]
+            pins.removeAll { !availableIDs.contains($0) }
+            guard pins.count < Self.extensionPinLimit else { return }
+            pins.append(id)
         }
+        if extensionPinsBySpace == nil { extensionPinsBySpace = [:] }
+        extensionPinsBySpace?[space.uuidString] = pins.isEmpty ? nil : pins
     }
 }
 

@@ -293,6 +293,7 @@ struct RecentTabSwitcher: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(AvenButtonStyle(layout: .row))
+                .middleClickClose(id, store: store)
                 .accessibilityLabel("\(title), \(space.name)")
                 .accessibilityValue("\(index + 1) of \(store.recentTabIDs.count)")
                 .accessibilityAddTraits(highlighted ? .isSelected : [])
