@@ -32,12 +32,12 @@ final class BrowserMigrationWorkflowTests: XCTestCase {
             return ["searchKeyword": changes["searchKeyword"] ?? "duckduckgo.com"]
         }
         var options = BrowserMigrationOptions()
-        options.blockAds = false; options.searchEngine = .bing
+        options.blockAds = false; options.searchEngine = .brave
         let current = store.space.profileID
         try await store.applyMigrationOptions(options, profiles: [current, imported])
         XCTAssertEqual(applied, [current.uuidString, imported.uuidString])
-        XCTAssertEqual(store.profilePreferences(current).searchEngine, .bing)
-        XCTAssertEqual(store.profilePreferences(imported).searchEngine, .bing)
+        XCTAssertEqual(store.profilePreferences(current).searchEngine, .brave)
+        XCTAssertEqual(store.profilePreferences(imported).searchEngine, .brave)
         XCTAssertEqual(store.profilePreferences(unrelated).searchEngine, .google)
         XCTAssertFalse(store.preferences.contentBlocking.blockAds)
         XCTAssertTrue(store.preferences.contentBlocking.exception(for: "example.test").allowAds)

@@ -17,9 +17,6 @@ extension SearchSuggestions {
         case .google:
             endpoint = "https://www.google.com/complete/search?client=firefox"
             term = "q"
-        case .bing:
-            endpoint = "https://www.bing.com/osjson.aspx"
-            term = "query"
         case .brave:
             endpoint = "https://search.brave.com/api/suggest?rich=false"
             term = "q"

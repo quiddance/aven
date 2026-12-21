@@ -48,16 +48,6 @@
       "version": "16.38.1",
       "url": "https://raw.githubusercontent.com/simple-icons/simple-icons/16.38.1/icons/google.svg",
       "sha256": "d8cf9fb2d5e234e03254f1d6400d8cc8160c309b010d031a64f37084b5a21d01"
-    },
-    {
-      "title": "Microsoft Bing",
-      "hex": "258FFA",
-      "source": "https://www.bing.com/covid/",
-      "guidelines": "https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks",
-      "slug": "microsoftbing",
-      "version": "11.15.0",
-      "url": "https://raw.githubusercontent.com/simple-icons/simple-icons/11.15.0/icons/microsoftbing.svg",
-      "sha256": "09b4ebe4bb207182e70ce4b679a033dccfc471498a3c6de9ccf2826903e9fb37"
     }
   ]
 }
