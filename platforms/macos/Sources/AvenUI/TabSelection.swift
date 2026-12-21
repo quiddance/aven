@@ -11,6 +11,88 @@ extension AvenStore {
     }
 }
 
+@MainActor
+struct TabMiddleClick {
+    let store: AvenStore
+    let id: UUID
+    var enabled = true
+
+    static func recognizer() -> NSClickGestureRecognizer {
+        let click = NSClickGestureRecognizer()
+        click.buttonMask = 1 << 2
+        return click
+    }
+
+    func close() {
+        // A middle click targets one page, never a selection or a saved shortcut.
+        guard enabled, let tab = store.tab(id), !tab.pinned || !store.canRemoveUnloadedPin(id) else { return }
+        store.closeTab(id)
+    }
+}
+
+@available(macOS 26, *)
+extension TabMiddleClick: NSGestureRecognizerRepresentable {
+    func makeNSGestureRecognizer(context: Context) -> NSClickGestureRecognizer {
+        let click = Self.recognizer()
+        click.isEnabled = enabled
+        return click
+    }
+
+    func updateNSGestureRecognizer(_ recognizer: NSClickGestureRecognizer, context: Context) {
+        recognizer.isEnabled = enabled
+    }
+
+    func handleNSGestureRecognizerAction(_ recognizer: NSClickGestureRecognizer, context: Context) {
+        close()
+    }
+}
+
+// Older SwiftUI cannot attach an AppKit recognizer directly to a row.
+private struct TabMiddleClickOverlay: NSViewRepresentable {
+    let click: TabMiddleClick
+
+    func makeNSView(context: Context) -> Target { Target() }
+    func updateNSView(_ view: Target, context: Context) { view.click = click }
+
+    final class Target: NSView {
+        var click: TabMiddleClick?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            let gesture = TabMiddleClick.recognizer()
+            gesture.target = self
+            gesture.action = #selector(closeTab)
+            addGestureRecognizer(gesture)
+            setAccessibilityElement(false)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent, event.type == .otherMouseDown, event.buttonNumber == 2 else {
+                return nil
+            }
+            return super.hitTest(point)
+        }
+
+        @objc private func closeTab() { click?.close() }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func middleClickClose(_ id: UUID, store: AvenStore, enabled: Bool = true) -> some View {
+        let click = TabMiddleClick(store: store, id: id, enabled: enabled)
+        if #available(macOS 26, *) {
+            gesture(click)
+        } else {
+            overlay {
+                if enabled { TabMiddleClickOverlay(click: click) }
+            }
+        }
+    }
+}
+
 struct TabSelectionStyle: ViewModifier {
     @ObservedObject var store: AvenStore
     let id: UUID

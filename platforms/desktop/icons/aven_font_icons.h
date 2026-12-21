@@ -1,4 +1,4 @@
-// Generated from MIT-licensed Phosphor SVGs by tools/build_icons.py.
+// Generated from Phosphor and Aven SVGs by tools/build_icons.py.
 #ifndef AVEN_SHARED_FONT_ICONS_H_
 #define AVEN_SHARED_FONT_ICONS_H_
 #include <string_view>
@@ -57,6 +57,8 @@ inline constexpr FontEntry kFontIcons[] = {
   {L"code", L"\uF084", L"\uF085"},
   {L"coins", L"\uF08A", L"\uF08B"},
   {L"confetti", L"\uF090", L"\uF091"},
+  {L"connection.insecure", L"\uF1F2", L"\uF1F2"},
+  {L"connection.secure", L"\uF1F3", L"\uF1F3"},
   {L"creditcard.fill", L"\uF09B", L"\uF09B"},
   {L"cup.and.saucer.fill", L"\uF089", L"\uF089"},
   {L"curlybraces", L"\uF045", L"\uF046"},

@@ -226,7 +226,7 @@ Keep stable command IDs and locally persisted, validated overrides so the native
 
 Expose the native window's corner radius to Barbar through WindowServer metadata; preserve native clipping and the translucent appearance. Design the Page Actions controls and folder icons for Aven; the optional screenshots do not define acceptance criteria.
 
-The address bar has separate Copy URL and Page Actions icons. Page Actions includes working page commands, real connection information, site settings, and extension management. Add a subtle loading line centered over the content at the window's top, driven by actual Chromium progress.
+The address bar has separate Copy URL and Page Actions icons. Page Actions includes working page commands, real connection information and site settings. On macOS, the sidebar toolbar provides extension management for the current profile and independent pins for each Space. Add a subtle loading line centered over the content at the window's top, driven by actual Chromium progress.
 
 Downloads, Media, Spaces management, and Archived Tabs belong in the sidebar. Hide web content during library mode while retaining its page state. Downloads and Media show the selected file in the content area using an embedded preview; Spaces shows only the manager across the available window. The bottom arrow animates back to the tabs list at its normal width and reveals the same web page. Support either sidebar edge.
 

@@ -316,6 +316,11 @@ public struct Workspace: Codable, Equatable, Sendable {
             $0.isFinite && (0...1).contains($0) ? $0 : nil
         }
         migrateSmartFeatures()
+        for index in profiles.indices where profiles[index].preferences?.pinnedExtensionIDs.isEmpty == false {
+            let profile = profiles[index].id
+            let owners = spaces.filter { $0.profileID == profile || $0.tabs.contains { $0.profileID == profile } }
+            profiles[index].preferences?.migrateExtensionPins(to: owners.map(\.id))
+        }
     }
 
     public func validate() throws {

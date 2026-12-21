@@ -111,8 +111,8 @@ package struct ExtensionActionDescriptor: Identifiable {
 }
 
 extension ProfilePreferences {
-    package func visibleExtensionPins(availableIDs: Set<String>) -> [String] {
-        pinnedExtensionIDs.filter { availableIDs.contains($0) }
+    package func visibleExtensionPins(in space: UUID, availableIDs: Set<String>) -> [String] {
+        extensionPins(in: space).filter { availableIDs.contains($0) }
     }
 }
 

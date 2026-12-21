@@ -50,20 +50,61 @@ final class PreferencesTests: XCTestCase {
         XCTAssertEqual(roundTrip, preferences)
     }
 
+    func testExtensionPinsMigrateOnceAndRemainIndependentInSharedProfile() throws {
+        var workspace = Workspace()
+        let first = workspace.selectedSpaceID
+        let second = AvenSpace(name: "Projects", profileID: workspace.profiles[0].id)
+        workspace.spaces.append(second)
+        let id = String(repeating: "a", count: 32)
+        let saved = try JSONSerialization.data(withJSONObject: ["pinnedExtensionIDs": [id]])
+        workspace.profiles[0].preferences = try JSONDecoder().decode(ProfilePreferences.self, from: saved)
+        func restored(_ value: Workspace) throws -> Workspace {
+            try JSONDecoder().decode(Workspace.self, from: JSONEncoder().encode(value))
+        }
+        workspace = try restored(workspace)
+        XCTAssertEqual(workspace.profiles[0].preferences?.extensionPins(in: first), [id])
+        XCTAssertEqual(workspace.profiles[0].preferences?.extensionPins(in: second.id), [id])
+        workspace.profiles[0].preferences?.toggleExtensionPin(id, in: first, availableIDs: [id])
+        let third = AvenSpace(name: "New", profileID: second.profileID)
+        workspace.spaces.append(third)
+        workspace = try restored(workspace)
+        let pins = try XCTUnwrap(workspace.profiles[0].preferences)
+        XCTAssertEqual(pins.extensionPins(in: first), [])
+        XCTAssertEqual(pins.extensionPins(in: second.id), [id])
+        XCTAssertEqual(pins.extensionPins(in: third.id), [])
+    }
+
+    func testMappedProfileExtensionPinsRemainSeparateInTheSameSpace() throws {
+        var workspace = Workspace()
+        let profile = AvenProfile(name: "Mapped")
+        let id = String(repeating: "a", count: 32)
+        let saved = try JSONSerialization.data(withJSONObject: ["pinnedExtensionIDs": [id]])
+        workspace.profiles.append(profile)
+        workspace.profiles[1].preferences = try JSONDecoder().decode(ProfilePreferences.self, from: saved)
+        var tab = AvenTab(url: try XCTUnwrap(URL(string: "https://example.test")))
+        tab.profileID = profile.id
+        workspace.spaces[0].tabs = [tab]
+        workspace.profiles[0].preferences = ProfilePreferences()
+        let restored = try JSONDecoder().decode(Workspace.self, from: JSONEncoder().encode(workspace))
+        XCTAssertEqual(restored.profiles[1].preferences?.extensionPins(in: restored.selectedSpaceID), [id])
+        XCTAssertEqual(restored.profiles[0].preferences?.extensionPins(in: restored.selectedSpaceID), [])
+    }
+
     func testExtensionPinsLimitAndReplaceUnavailableActions() {
         let ids = ["a", "b", "c", "d"].map { String(repeating: $0, count: 32) }
         let all = Set(ids)
         var preferences = ProfilePreferences()
-        for id in ids { preferences.toggleExtensionPin(id, availableIDs: all) }
-        XCTAssertEqual(preferences.pinnedExtensionIDs, Array(ids.prefix(3)))
+        let space = UUID()
+        for id in ids { preferences.toggleExtensionPin(id, in: space, availableIDs: all) }
+        XCTAssertEqual(preferences.extensionPins(in: space), Array(ids.prefix(3)))
 
-        preferences.toggleExtensionPin(ids[3], availableIDs: all.subtracting([ids[0]]))
-        XCTAssertEqual(preferences.pinnedExtensionIDs, Array(ids.dropFirst()))
-        preferences.toggleExtensionPin(ids[2], availableIDs: all)
-        XCTAssertEqual(preferences.pinnedExtensionIDs, [ids[1], ids[3]])
-        preferences.toggleExtensionPin(ids[0], availableIDs: [])
-        preferences.toggleExtensionPin("bad", availableIDs: ["bad"])
-        XCTAssertEqual(preferences.pinnedExtensionIDs, [ids[1], ids[3]])
+        preferences.toggleExtensionPin(ids[3], in: space, availableIDs: all.subtracting([ids[0]]))
+        XCTAssertEqual(preferences.extensionPins(in: space), Array(ids.dropFirst()))
+        preferences.toggleExtensionPin(ids[2], in: space, availableIDs: all)
+        XCTAssertEqual(preferences.extensionPins(in: space), [ids[1], ids[3]])
+        preferences.toggleExtensionPin(ids[0], in: space, availableIDs: [])
+        preferences.toggleExtensionPin("bad", in: space, availableIDs: ["bad"])
+        XCTAssertEqual(preferences.extensionPins(in: space), [ids[1], ids[3]])
     }
 
     func testContentBlockingDefaultsMigrationAndValidation() throws {

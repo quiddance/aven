@@ -633,8 +633,15 @@ struct AvenView: View {
                 HStack(spacing: 0) {
                     if store.sidebarPosition == .left { Color.clear.frame(width: 71, height: 28) }
                     sidebarToggle
-                    Spacer(minLength: 0)
-                    HStack(spacing: 6.5) {
+                    if store.isSpaceLocked(store.space.id) {
+                        Spacer(minLength: 0)
+                    } else {
+                        ExtensionToolbar(store: store, permissionPending: permissionRequest != nil)
+                            .id(store.selectedPage?.identifier)
+                            .id(store.selectedProfileID)
+                            .id(store.space.id)
+                    }
+                    HStack(spacing: 4) {
                         icon(
                             "arrow.left", help: store.shortcutHelp("Back", .back),
                             disabled: !store.canGoBack, header: true

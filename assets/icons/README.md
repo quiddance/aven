@@ -1,12 +1,12 @@
 # Aven interface icons
 
-Aven's browser controls use shared **Phosphor** artwork on macOS, Windows and
-Linux. The artwork comes from `@phosphor-icons/react` **2.1.10**, under the
+Aven's browser controls share **Phosphor** and original Aven artwork across
+macOS, Windows and Linux. The Phosphor artwork comes from `@phosphor-icons/react` **2.1.10**, under the
 [MIT license](LICENSE). Source: <https://github.com/phosphor-icons/react>.
 The package was already used by the Aven website. Artwork and license were
 reviewed on 24 November 2026; no Apple SF Symbols were exported.
 
-`catalog.json` maps 188 Aven symbol identifiers to 165 Phosphor families.
+`catalog.json` maps 190 Aven symbol identifiers to 165 Phosphor families and two original Aven drawings.
 Identifiers are compatibility keys, including the names already saved in Spaces;
 they do not identify Apple artwork. The `windows` table also preserves existing
 WinUI glyph setters. `sidebar.right` mirrors the licensed sidebar paths so its
@@ -15,8 +15,9 @@ and operating-system controls are outside this set.
 
 ## Sources and generated formats
 
-- `svg/` contains 495 source SVGs in regular, bold and fill weights, serialized
-  from the official package's path definitions. `sources.json` records SHA-256
+- `svg/` contains 495 Phosphor source SVGs in regular, bold and fill weights,
+  serialized from the official package's path definitions, and two fill-only
+  Aven SVGs. `sources.json` records SHA-256
   identities. All drawings have a 256-unit square canvas and nonzero fill.
 - `AvenIcons.ttf` is a derived, subsetted TrueType font named **Aven Interface
   Icons**. It contains the shared artwork, including compatibility character codes
@@ -29,6 +30,27 @@ and operating-system controls are outside this set.
 - `platforms/desktop/icons/aven_vector_icons.h` contains static Chromium vector
   icons; `aven_icons.h` supplies portable paths for the Linux CEF prototype.
   Each desktop package must ship `AvenIcons-LICENSE.txt` beside its runtime.
+
+## Page connection icons
+
+On 21 December 2026 Nick chose option A in the Aven Page Actions icon study
+(`connections.png` and `connections-light.png`). The old checked shield and
+open lock were also used for VPN. [Secure](svg/ConnectionSecure-fill.svg)
+and [insecure](svg/ConnectionInsecure-fill.svg) are original Aven drawings
+of a closed padlock with a keyhole and a diagonally slashed padlock.
+They follow the repository’s [artwork terms](../../README.md#license-and-source-materials).
+The Phosphor license in this directory applies to the Phosphor artwork.
+
+The study reviewed [Tabler Lock](https://tabler.io/icons/icon/lock),
+[Tabler Lock Off](https://tabler.io/icons/icon/lock-off) and
+[Lucide Lock Keyhole Open](https://lucide.dev/icons/lock-keyhole-open)
+as examples of lock metaphors. The selected paths were drawn independently
+on a 24-unit grid and converted to 256-unit filled outlines with nonzero
+winding. No third-party paths were imported for these two icons.
+The catalog’s `originals` table lists their available weights. The generator
+appends them after the upstream families to preserve existing glyph codes.
+Page Actions on macOS uses the two new keys. VPN and Content Blocking keep
+their existing mappings.
 
 ## Regeneration
 
