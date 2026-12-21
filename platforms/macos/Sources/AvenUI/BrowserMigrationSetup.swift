@@ -83,12 +83,11 @@ struct BrowserMigrationSetup: View {
                                 .font(.system(size: 12)).foregroundStyle(OnboardingStyle.secondary)
                             }
                         case .search:
-                            Text("Search with").font(.system(size: 17, weight: .semibold))
+                            Text("Default search engine").font(.system(size: 17, weight: .semibold))
                             Picker("Default search engine", selection: $options.searchEngine) {
                                 ForEach(SearchEngine.allCases) { engine in
                                     HStack(spacing: 12) {
-                                        SearchEngineIcon(engine: engine)
-                                        Text(engine.rawValue).font(.system(size: 14, weight: .medium))
+                                        Text(engine.displayName).font(.system(size: 14, weight: .medium))
                                         Spacer()
                                         Text(engine.keyword).font(.system(size: 12)).foregroundStyle(
                                             OnboardingStyle.secondary)
@@ -132,17 +131,6 @@ struct BrowserMigrationSetup: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.toggleStyle(.switch).accessibilityLabel(title).accessibilityHint(detail).padding(.vertical, 12)
-    }
-}
-
-struct SearchEngineIcon: View {
-    let engine: SearchEngine
-
-    var body: some View {
-        AvenIconShape(
-            commands: SearchEngineArtwork.commands(for: engine)
-                ?? AvenIconCatalog.commands(for: "magnifyingglass") ?? []
-        ).fill(.primary).frame(width: 20, height: 20).accessibilityHidden(true)
     }
 }
 

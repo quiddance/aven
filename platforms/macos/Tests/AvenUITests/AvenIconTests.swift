@@ -14,18 +14,6 @@ final class AvenIconTests: XCTestCase {
         }
     }
 
-    func testBundledSearchProviderIconsHaveDistinctDrawablePaths() throws {
-        var paths = Set<Data>()
-        for engine in SearchEngine.allCases {
-            let commands = try XCTUnwrap(SearchEngineArtwork.commands(for: engine))
-            XCTAssertFalse(commands.isEmpty)
-            XCTAssertFalse(
-                AvenIconShape(commands: commands).path(in: CGRect(x: 0, y: 0, width: 20, height: 20)).isEmpty)
-            paths.insert(try JSONEncoder().encode(commands))
-        }
-        XCTAssertEqual(paths.count, SearchEngine.allCases.count)
-    }
-
     @MainActor
     func testEverySharedIconRendersAndTheCatalogHasBothWeights() throws {
         XCTAssertGreaterThan(AvenIconCatalog.names.count, 100)

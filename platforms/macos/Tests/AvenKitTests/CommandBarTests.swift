@@ -147,7 +147,7 @@ final class CommandBarTests: XCTestCase {
         let legacy = try JSONEncoder().encode(preferences)
         let saved = String(decoding: legacy, as: UTF8.self).replacingOccurrences(of: "Brave", with: "Bing")
         let migrated = try JSONDecoder().decode(ProfilePreferences.self, from: Data(saved.utf8))
-        XCTAssertEqual(migrated.searchEngine, .duckDuckGo)
+        XCTAssertEqual(migrated.searchEngine, .bing)
         XCTAssertEqual(migrated.searchProviders, preferences.searchProviders)
     }
 

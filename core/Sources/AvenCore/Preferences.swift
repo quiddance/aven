@@ -1,19 +1,21 @@
 import Foundation
 
 public enum SearchEngine: String, Codable, CaseIterable, Identifiable, Sendable {
-    case duckDuckGo = "DuckDuckGo", google = "Google", brave = "Brave", ecosia = "Ecosia"
+    case duckDuckGo = "DuckDuckGo", google = "Google", bing = "Bing", brave = "Brave", ecosia = "Ecosia"
     public var id: String { rawValue }
+    public var displayName: String { self == .bing ? "Microsoft Bing" : rawValue }
     public var keyword: String {
         switch self {
         case .duckDuckGo: "duckduckgo.com";
         case .google: "google.com";
+        case .bing: "bing.com";
         case .brave: "search.brave.com";
         case .ecosia: "ecosia.org"
         }
     }
     public func url(_ query: String) -> URL {
         var url = URLComponents(
-            string: "https://\(keyword)/\(self == .google || self == .brave ? "search" : "")")!
+            string: "https://\(keyword)/\(self == .google || self == .bing || self == .brave ? "search" : "")")!
         url.queryItems = [URLQueryItem(name: "q", value: query)]
         return url.url!
     }

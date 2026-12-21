@@ -81,13 +81,15 @@ Aven and Quiddance names, marks, logos and artwork. Other artwork and marks rema
 owners’ terms. See [provenance](docs/PROVENANCE.md).
 
 Aven for macOS uses OpenConnect under GNU LGPL 2.1 and Chromium’s FFmpeg under GNU LGPL 2.1 or later.
-Those terms cover the libraries and their use in Aven. You may modify Aven for your own use and
+Chromium also includes libusbx under LGPL 2.1, portions of Blink under the WebKit license terms,
+Hunspell under MPL 1.1 and Symphonia under MPL 2.0. See the component notices in the source kit.
+The LGPL covers the applicable libraries and their use in Aven. You may modify Aven for your own use and
 reverse engineer it to debug those modifications. On Apple silicon, VideoToolbox handles H.264 playback and WebRTC, and AudioToolbox decodes AAC.
 The Mac build excludes OpenH264 and the FFmpeg H.264 and AAC decoders.
 See **About Aven → Open Source Acknowledgments** for credits and license texts.
 
 Find the source archive for your version under [Releases](https://github.com/quiddance/aven/releases).
-The [relinking guide](docs/RELINKING.md) explains how to rebuild the media framework or substitute a
+The [relinking guide](docs/RELINKING.md) explains how to rebuild the Chromium framework or substitute a
 compatible VPN library in a separate copy. The Aven source for each release is also available at its Git tag.
 
 ## Build from source
