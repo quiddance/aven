@@ -28,13 +28,21 @@ This policy governs research and implementation throughout this project. Require
 
 Aven implements its written browsing requirements independently. This policy does not itself establish clean-room provenance or legal clearance.
 
-## Platform development worktrees
+## Task worktrees and pull requests
 
-Use a dedicated Git worktree and branch for each platform. All Windows implementation, tests and task documentation must live in the Windows worktree, not the common checkout or another platform's worktree. Follow [docs/PLATFORM_DEVELOPMENT.md](docs/PLATFORM_DEVELOPMENT.md) for checkout ownership, synchronization, delivery and shared build resources.
+Each root agent works on one task for one primary platform at a time. Start each task in a fresh worktree and branch from the latest `origin/main`. Use one pull request per task. Give the branch and PR the same name in the form `<platform>/<change-short-title>`, such as `windows/command-bar-ranking`. Omit the `codex/` prefix. Use `shared/` for repository-wide tasks with no primary client.
 
-Before each new implementation, fetch `origin/main` and merge it into the platform branch; resolve conflicts and verify the resulting baseline before editing. After the user confirms a feature, update its completion records, commit its scoped changes and push that platform branch. Verify the remote commit before starting the next implementation. Confirmation is standing authorization for that commit and push; it does not authorize merging into `main`. Preserve unrelated work and do not rewrite published history.
+Cross-platform work is allowed in the task worktree. Include all affected clients, shared libraries, tests and documentation together. Leave other agents' checkouts and unrelated changes untouched. Resolve overlapping edits during PR integration and rerun the affected checks.
 
-This is a platform development requirement from the user's 11 December 2026 instruction, not an optional branch convention.
+When the work is complete, launch independent review agents at higher reasoning effort to check the final diff for safety and regressions. Resolve their findings and have them confirm the revised change is safe. Once required checks pass, any required feature confirmation is in and the reviewed revision is current, the root agent may merge the PR without another permission request. Do not bypass repository protections.
+
+Before starting the next task, verify that this task’s PR has merged into `main` and that the merge commit is present on the fetched branch. A push, passing CI, approval or a closed but unmerged PR does not satisfy this requirement. Keep parity gaps open until the user confirms the feature. Follow [Platform development](docs/PLATFORM_DEVELOPMENT.md) for the full workflow and shared build rules.
+
+## Shared behavior
+
+All non-UI behavior that can be shared across platforms must have one shared implementation. Before adding or changing a feature, check AvenCore and the relevant shared libraries. Reuse or extend the existing implementation. If a rule lives in a single client and another client needs it, move the rule into the shared layer and migrate both callers in the same change. This includes ranking, validation, command semantics, state transitions, persistence and error handling.
+
+Keep UI, rendering and native input handling in the clients. Isolate unavoidable OS and engine calls behind adapters that supply capabilities and data to the shared logic and apply its decisions. Document genuine platform limitations and test shared behavior in the shared layer, with client tests for integration and presentation.
 
 ## UI behavior and design documentation
 
@@ -46,7 +54,7 @@ In the same change, update `docs/UI_BEHAVIOR.md` for every observable addition, 
 
 Follow [docs/CODE_STYLE.md](docs/CODE_STYLE.md) and the repository formatter/linter configurations for new and changed code. Install the development tools with `make setup-style`; use `make lint FILES="path ..."` and `make format-check FILES="path ..."` for your task's files. `make fix FILES="path ..."` applies safe Ruff fixes and formatting, then reports remaining lint findings; review all edits and run the relevant behavior tests.
 
-This is a shared repository with concurrent agents in separate platform worktrees. Do not format or auto-fix another agent's files, run whole-project write commands during feature work, or clean up unrelated existing violations. Full-project read-only checks are available through `make check-style`; existing code has not been reformatted or baselined. Keep formatter changes scoped to files you own for the task, use justified rule-specific exceptions, and do not weaken shared rules to hide findings. No style checks run automatically during builds or commits.
+This is a shared repository with concurrent agents in separate task worktrees. Do not format or auto-fix another agent's files, run whole-project write commands during feature work, or clean up unrelated existing violations. Full-project read-only checks are available through `make check-style`; existing code has not been reformatted or baselined. Keep formatter changes scoped to files you own for the task, use justified rule-specific exceptions, and do not weaken shared rules to hide findings. No style checks run automatically during builds or commits.
 
 ## Build output retention
 

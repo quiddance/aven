@@ -8,7 +8,7 @@ Read the [code of conduct](CODE_OF_CONDUCT.md). If an issue could put someone’
 
 Search [existing issues](https://github.com/quiddance/aven/issues) first. For a bug, [include the steps](https://github.com/quiddance/aven/issues/new?template=bug_report.yml), your platform and version, and the expected and actual results. Redact private tabs, account details and tokens. For a larger feature, check the [roadmap](ROADMAP.md) and discuss the user need on [Discord](https://aven.space/discord) or in an issue before committing to a design.
 
-Fork the repository and branch from the latest `main`. Keep unrelated changes in separate pull requests. For platform work, use a [dedicated worktree](docs/PLATFORM_DEVELOPMENT.md) and keep it current with upstream.
+Fork the repository and branch from the latest `main`. Use one pull request per task. Name the branch and PR `<platform>/<change-short-title>`, for example `linux/command-bar-focus`. Include related changes across clients together. See the [development workflow](docs/PLATFORM_DEVELOPMENT.md) for worktree and review guidance.
 
 ## Documentation-only changes
 
