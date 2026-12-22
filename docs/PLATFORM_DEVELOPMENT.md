@@ -48,6 +48,36 @@ Build VM artifacts on the macOS host; use the guests for installation, execution
 
 See [AGENTS.md](../AGENTS.md), [code style](CODE_STYLE.md), [Windows](../platforms/windows/README.md) and [Linux](../platforms/linux/README.md) for the existing verification, runtime and retention requirements.
 
+## Build cleanup
+
+Every agent is responsible for the space its task uses, including builds made by helpers. The limit is **zero inactive intermediate builds** on each machine. It applies to development builds, CI reproductions, prototypes, component tests, smoke tests and installers. Verify cleanup before handoff. Report any blocked cleanup as pending until it is resolved.
+
+### Before allocating space
+
+1. Check the real free space on every affected volume. Account separately for the host package, transfer, unpacked copy and test output. Check the guest even when compilation happens entirely on macOS. Respect the existing builder and installer free-space floors. If space is insufficient, retire verified obsolete outputs first. Never lower a floor or start another copy to work around an occupied slot.
+2. Identify the live installation and its single managed recovery build from the launcher, service and receipts, even when no process is running. Keep both intact. Rotate recovery only through the managed installation procedure after the successor passes verification. Never create a rollback per task.
+3. Reconcile any earlier interrupted run for that slot. Use one reusable staging slot per target, architecture and configuration across worktrees. Record the owner, task, host or guest, exact output paths and planned build identity before producing files. Capture the resulting file identities and sizes before testing. Record any separate disposable profiles and test workspaces at creation. Do not hardlink mutable outputs or change file-independence checks. Use existing verified mechanisms for shared immutable inputs. An SDK or provider upgrade requires a bounded rollback plan.
+
+### After each run
+
+1. Run cleanup on success, error, timeout, cancellation, replacement and normal exit. Close only the owned test processes. Wait for compilers, helpers, installers, copies and test jobs to retire. Keep the live app, preview and service running. On an interrupted run, reconcile at the next opportunity before another build in that slot.
+2. Under the applicable build and installation locks, recheck the exact path, ownership and identity against the recorded outputs. Check executable paths, loaded libraries, open handles, mounts, service paths and current install and rollback receipts. Verify the parent directory as well. Refuse changed, shared or ambiguous targets. Never follow symlinks, junctions, reparse points or guest shares into another tree. A directory name, age or absence of a running process is insufficient proof.
+3. Remove verified disposable packages, extracted runtimes, duplicate libraries, object and symbol copies, temporary build and test directories, transfer archives and oversized traces once their last consumer finishes. Delete only known generated entries in mixed directories. Keep compact hashes, logs, test outcomes and source changes. Preserve authoritative sources, Git worktrees, SDKs, toolchains, required incremental caches, published artifacts and required release symbols. Preserve user data, credentials, private storage and profiles. Only explicitly created disposable test data may be removed.
+4. A candidate may remain for an active test, including a specific user test or an active failure investigation. Record the exact path, size, owner, task, next test and removal trigger. Keep at most one active failing reproduction for the investigation. Remove it when the test ends, the investigation pauses or a successor replaces it. Pending review alone does not justify retaining a build.
+5. Verify the disposable paths are gone, the protected paths still resolve correctly and the expected browser or service remains healthy. Measure free space again. Report each volume's before and after values, what was removed and every exception. Do not count logical file sizes as reclaimed space or attribute unrelated disk changes to cleanup. Guest free space and host free space are separate measurements. Do not compact, resize or remove VM disks or snapshots as build cleanup.
+
+If cleanup cannot be completed safely, record the exact path or unavailable guest, reason, owner and next check. Do not mark that location clean or create a parallel slot to bypass the problem. Recheck on the next connection or after the last consumer exits. Other independent cleanup should still proceed.
+
+### Locations to check
+
+- **macOS** — Check the common checkout and task worktree, including `.local`, task-specific Swift scratch directories, packages, temporary staging and host-side VM transfers. Resolve `/Applications/Aven.app` and check the [managed build and rollback receipts](CHROMIUM_UPDATES.md#macos-launch-paths). An installed app, source worktree or shared engine checkout may itself live under `.local`. Never delete that directory wholesale.
+- **Windows** — Follow [Windows build storage](../platforms/windows/README.md#build-storage). Check the guest's build, staging and test directories and the corresponding Mac transfer directory.
+- **Linux** — Follow [Linux build storage](../platforms/linux/README.md#build-storage). Check the guest's prototype and preview output, host staging and transient test paths. Preserve the running preview.
+
+Include one line per volume in the task notes or PR, for example `Ubuntu / · 21 GiB free before → 24 GiB after · removed disposable test runtime · preview and recovery verified · no pending cleanup`. If a VM was offline, report that explicitly and record the pending check instead of estimating.
+
 ## Provenance
+
+The maintainer’s 22 December 2026 cleanup instruction requires removal of unused intermediate builds after testing on the host and both guests. The managed recovery copy belongs to the live installation. It is separate from test builds.
 
 The maintainer’s 22 December 2026 instructions replace the 11 December platform-branch workflow with one PR per task, coordinated cross-platform changes, higher-effort agent review and verified integration before the next task. The existing build, isolation and user confirmation requirements continue to apply.
