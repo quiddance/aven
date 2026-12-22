@@ -31,7 +31,18 @@ video.addEventListener('pause', () => {
 setInterval(() => { context.fillStyle='#286ba0'; context.fillRect(0,0,320,180); context.fillStyle='white'; context.fillText('Aven video '+Date.now(),20,80); }, 50);
 let audio, oscillator, capture, meetingWindow, meetingPipEnabled = false;
 async function captureDevices() {
-  try { capture = await navigator.mediaDevices.getUserMedia({audio:true, video:true}); document.title = 'capture-ready'; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio:true, video:true});
+    capture = stream;
+    for (const track of stream.getTracks()) {
+      track.onended = () => {
+        if (capture === stream && stream.getTracks().every(t => t.readyState === 'ended')) {
+          document.title = 'capture-ended';
+        }
+      };
+    }
+    document.title = 'capture-ready';
+  }
   catch(error) { document.title = 'capture-error:'+error; }
 }
 function stream() {

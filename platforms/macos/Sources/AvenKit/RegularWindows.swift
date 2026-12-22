@@ -82,10 +82,12 @@ public final class RegularWindows {
 
     private var allStores: [AvenStore] { [primary] + stores }
 
+    func detachedOwner(of id: UUID) -> AvenStore? {
+        allStores.first { $0.windowTabIDs?.contains(id) == true }
+    }
+
     func focusOwnedTab(_ id: UUID, outside source: AvenStore) -> Bool {
-        guard let owner = allStores.first(where: { $0 !== source && $0.windowTabIDs?.contains(id) == true }) else {
-            return false
-        }
+        guard let owner = detachedOwner(of: id), owner !== source else { return false }
         owner.selectTab(id)
         owner.focusBrowser()
         return true

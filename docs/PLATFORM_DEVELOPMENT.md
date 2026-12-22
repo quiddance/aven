@@ -5,19 +5,27 @@ Each root agent owns one task at a time. Each task has its own worktree, branch 
 ## Start a task
 
 1. Verify the preceding task’s PR has merged into `main` before picking up the next task. Other agents’ unrelated PRs do not block this check.
-2. Fetch `origin/main`. Create a clean task worktree and branch from that commit. Preserve existing worktrees, local changes and published history.
-3. Use `<platform>/<change-short-title>` for both the branch and the PR title. Choose the primary platform and a short, lowercase, hyphenated description. Omit the `codex/` prefix. A change driven by Windows can touch other clients and still use `windows/`. Use `shared/` for work such as a repository-wide policy change.
-4. Verify the checkout, branch, status and base commit before editing. Use explicit working directories for build and test commands.
+2. For each request for changes, identify the primary platform. When you have Linear access, verify any supplied issue or search by feature, symptom and platform before creating a branch. Check the scope of matches, including completed work and follow-ups. A similar ticket for another platform may cover a different change.
+3. Reuse a matching issue. If none exists, create one in that platform’s Aven project with the requested behavior and verification steps. For repository-wide work without a platform project, use the Quiddance team. Keep related work across clients on the same issue.
+4. Fetch `origin/main` and create a clean task worktree from that commit. Preserve existing worktrees, local changes and published history.
+5. Give the branch and PR the same name, `<platform>/<TICKET>-<short-description>`. Use the lowercase primary platform or `shared`, the complete uppercase Linear identifier and a short lowercase description with hyphenated words. Omit the `codex/` prefix. If Linear is unavailable, use an ID supplied with the request. Without a known ID, use `<platform>/<short-description>` and flag the missing link in the handoff. Never guess an ID.
+6. Verify the checkout, branch, status and base commit before editing. Use explicit working directories for build and test commands.
 
-For example, start a Windows task from an existing Aven checkout with these commands.
+For example, the macOS capture task uses this branch and PR title.
 
 ```sh
 git fetch origin main &&
-git worktree add --no-track -b windows/command-bar-ranking ../aven-command-bar-ranking origin/main &&
-cd ../aven-command-bar-ranking &&
+git worktree add --no-track -b macos/QUI-180-capture-activity ../aven-qui-180 origin/main &&
+cd ../aven-qui-180 &&
 git status --short --branch &&
 git rev-parse HEAD origin/main
 ```
+
+## Link the pull request
+
+The [Linear GitHub integration](https://linear.app/docs/github) recognizes the issue ID in the branch and PR title. In the PR description, put `Fixes QUI-180` on its own line when the PR completes that issue. Substitute the actual ticket ID. For partial work, use `Refs` with the ID to keep the issue open. Keep private ticket details out of public PRs.
+
+Check that Linear shows the correct PR on the issue. If a link is missing, verify the ID and repository integration and add the PR URL to the issue when you have access. After verifying the merge on `origin/main`, check the resulting issue status. If automation left a completed task open, close it when authorized. Keep open work and unconfirmed parity gaps visible.
 
 ## Work across platforms
 
@@ -82,3 +90,5 @@ Include one line per volume in the task notes or PR, for example `Ubuntu / · 21
 The maintainer’s 22 December 2026 cleanup instruction requires removal of unused intermediate builds after testing on the host and both guests. The managed recovery copy belongs to the live installation. It is separate from test builds.
 
 The maintainer’s 22 December 2026 instructions replace the 11 December platform-branch workflow with one PR per task, coordinated cross-platform changes, higher-effort agent review and verified integration before the next task. The existing build, isolation and user confirmation requirements continue to apply.
+
+On 22 December 2026 the maintainer requested Linear lookup for every change, platform-specific issue creation and ticket IDs in branch names. The linking guidance follows the [Linear GitHub integration documentation](https://linear.app/docs/github) reviewed that day.

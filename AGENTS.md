@@ -30,7 +30,11 @@ Aven implements its written browsing requirements independently. This policy doe
 
 ## Task worktrees and pull requests
 
-Each root agent works on one task for one primary platform at a time. Start each task in a fresh worktree and branch from the latest `origin/main`. Use one pull request per task. Give the branch and PR the same name in the form `<platform>/<change-short-title>`, such as `windows/command-bar-ranking`. Omit the `codex/` prefix. Use `shared/` for repository-wide tasks with no primary client.
+Each root agent works on one task for one primary platform at a time. For every change request, check Linear before branching when you have access. Verify a supplied ticket or search for an existing issue covering the requested behavior on that platform. Reuse a match, including for follow-ups. If none exists, create one in the Aven project for the requested platform. Use the Quiddance team for repository-wide work without a platform project.
+
+Start each task in a fresh worktree from the latest `origin/main`. Use one PR per task. Name the branch and PR `<platform>/<TICKET>-<short-description>`, for example `macos/QUI-180-capture-activity`. Keep the Linear identifier uppercase, the platform and description lowercase, and separate description words with hyphens. Use `shared/` for repository-wide work and omit the `codex/` prefix. If Linear is unavailable, use a known ticket ID or omit the ID and report the missing link. Never invent a ticket.
+
+Use the [Linear linking rules](docs/PLATFORM_DEVELOPMENT.md#link-the-pull-request) in the PR description. Verify the link and check the ticket status after merge.
 
 Cross-platform work is allowed in the task worktree. Include all affected clients, shared libraries, tests and documentation together. Leave other agents' checkouts and unrelated changes untouched. Resolve overlapping edits during PR integration and rerun the affected checks.
 
