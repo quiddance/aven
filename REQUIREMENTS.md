@@ -8,7 +8,7 @@ Build a native macOS browser with Spaces, vertical tabs, and local profiles. The
 
 ## Platform development requirements
 
-Each platform uses its own Git worktree and branch. Windows work must take place in its dedicated worktree. Before starting each new implementation, fetch and merge the latest `origin/main` into that platform branch. After user confirmation, commit and push the confirmed feature, including its tests and documentation, before moving to the next implementation. Mark parity gaps complete only after that confirmation. These requirements apply alongside the existing build, verification and personal-browser isolation rules; see [Platform development](docs/PLATFORM_DEVELOPMENT.md).
+Use one worktree, branch and pull request per task. Name the branch and PR `<platform>/<change-short-title>`. Implement shareable non-UI behavior once and include all affected clients in the same task. Each root agent must obtain independent higher-effort safety reviews, meet the applicable checks and confirmation requirements, then verify the PR has merged into `main` before starting the next task. Mark parity gaps complete only after user confirmation. See [Platform development](docs/PLATFORM_DEVELOPMENT.md).
 
 ## Required architecture
 

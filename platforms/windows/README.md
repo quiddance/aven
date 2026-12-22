@@ -1,6 +1,6 @@
 # Windows client
 
-Develop Windows in its dedicated `codex/windows` worktree. Fetch and merge `origin/main` before each new implementation; commit and push each confirmed feature before starting the next. See [Platform development](../../docs/PLATFORM_DEVELOPMENT.md) for the required workflow and build-path boundaries.
+Start each Windows task in a fresh worktree from `origin/main`. Use the same `windows/<change-short-title>` name for its branch and PR. Keep related changes to other clients in that worktree. Verify the PR has merged before starting the next task. See [Platform development](../../docs/PLATFORM_DEVELOPMENT.md) for review and build requirements.
 
 WinUI 3 owns the window and view tree. [AvenView](WinUI/AvenView.h) composes the [backdrop](WinUI/BrowserBackground.h), [address bar](WinUI/AddressBar.h), [tab sidebar](WinUI/TabSidebar.h), and [command bar](WinUI/CommandBar.h), using the [shared desktop appearance values](../desktop/prototype/appearance.h). Chromium owns the live page host and DevTools. See the [desktop port crosswalk](../../docs/DESKTOP_PORT.md) and [current UI behavior](../../docs/UI_BEHAVIOR.md#arm64-desktop-prototypes).
 
