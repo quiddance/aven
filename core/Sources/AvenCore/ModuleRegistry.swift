@@ -8,8 +8,15 @@ public struct ModuleAccount: Equatable, Sendable {
 
     public let status: Status?
     public let canManageBilling: Bool
+    public private(set) var offers: [SubscriptionOffer] = []
 
-    public init(provider: ManagedServiceStatus, snapshot: ManagedSnapshot?) {
+    public init(
+        provider: ManagedServiceStatus, snapshot: ManagedSnapshot?, billingAvailable: Bool = false,
+        offers: [SubscriptionOffer] = []
+    ) {
+        if offers.count <= 3 && Set(offers.map(\.months)).count == offers.count {
+            self.offers = offers
+        }
         guard provider != .excluded, provider != .disabled, provider != .unavailable else {
             status = nil
             canManageBilling = false
@@ -20,11 +27,21 @@ public struct ModuleAccount: Equatable, Sendable {
             canManageBilling = false
             return
         }
-        canManageBilling = member.current.canManageBilling
+        canManageBilling = billingAvailable && member.current.canManageBilling
         switch member.status {
         case .needsSubscription: status = .needsSubscription
         case .entitled: status = .entitled
         default: status = .connected
+        }
+    }
+
+    fileprivate init(subscription: SubscriptionStatus) {
+        canManageBilling = false
+        switch subscription {
+        case .active: status = .entitled
+        case .inactive: status = .needsSubscription
+        case .excluded: status = nil
+        default: status = .unverified
         }
     }
 
@@ -40,6 +57,24 @@ public struct ModuleCapabilities: OptionSet, Sendable {
     public static let openShortcuts = Self(rawValue: 1)
     public static let accountStatus = Self(rawValue: 2)
     public static let billing = Self(rawValue: 4)
+    /// May request account setup confirmation. Grants no payment intents.
+    public static let subscription = Self(rawValue: 8)
+    public static let browserService = Self(rawValue: 16)
+    public static let preferences = Self(rawValue: 32)
+
+    public static func validPreference(_ key: String) -> Bool {
+        (1...64).contains(key.utf8.count)
+            && key.utf8.allSatisfy {
+                (97...122).contains($0) || (48...57).contains($0) || $0 == 45
+            }
+    }
+
+    public static func available(account: ModuleAccount, supportsShortcuts: Bool) -> Self {
+        var available: ModuleCapabilities = supportsShortcuts ? [.openShortcuts] : []
+        if account.status != nil { available.formUnion([.accountStatus, .subscription, .preferences]) }
+        if account.canManageBilling { available.insert(.billing) }
+        return available
+    }
 }
 
 public struct ModuleRegistration: Sendable, Identifiable {
@@ -56,6 +91,10 @@ public struct ModuleRegistration: Sendable, Identifiable {
 
 public enum ModuleIntent: Equatable, Sendable {
     case openShortcuts
+    case beginSubscription
+    case beginSubscriptionFor(BillingInterval)
+    case preference(String, Bool)
+    case hostedPage(HostedAccountPage)
 }
 
 public struct ModuleLifetime {
@@ -75,6 +114,8 @@ public final class ActiveModule: Identifiable {
     public let capabilities: ModuleCapabilities
     private var lifetime: ModuleLifetime?
     private var lastStatus: ModuleAccount.Status?
+    private var intervals = Set<BillingInterval>()
+    private var setupIntervals = Set<BillingInterval>()
     private var surfaces: [UUID: () -> Void] = [:]
 
     fileprivate init(_ registration: ModuleRegistration, lifetime: ModuleLifetime) {
@@ -84,22 +125,67 @@ public final class ActiveModule: Identifiable {
     }
 
     fileprivate func update(_ account: ModuleAccount) {
+        let offered = Set(account.offers.map(\.months))
+        setupIntervals = account.status == .unverified && capabilities.contains(.subscription) ? offered : []
+        intervals = account.canManageBilling ? offered : []
         guard capabilities.contains(.accountStatus), let status = account.status, status != lastStatus else { return }
         lastStatus = status
         lifetime?.accountChanged(status)
     }
 
-    public func snapshot(dark: Bool, account: ModuleAccount) -> Data? {
+    public func snapshot(dark: Bool, account: ModuleAccount, preferences: [String] = []) -> Data? {
         guard lifetime != nil, !capabilities.contains(.billing) || account.canManageBilling else { return nil }
         let appearance: UInt8 = dark ? 1 : 0
         guard capabilities.contains(.accountStatus) else { return Data([1, appearance]) }
         guard let status = account.status else { return nil }
+        if !capabilities.intersection([.subscription, .billing]).isEmpty,
+            status == .unverified || status == .needsSubscription, !account.offers.isEmpty,
+            let data = try? JSONEncoder().encode(account.offers)
+        {
+            return Data([4, appearance, status.rawValue]) + data
+        }
+        if capabilities.contains(.preferences), status == .entitled {
+            guard preferences.allSatisfy(ModuleCapabilities.validPreference),
+                let keys = try? JSONEncoder().encode(preferences)
+            else { return nil }
+            return Data([3, appearance, status.rawValue]) + keys
+        }
         return Data([2, appearance, status.rawValue])
     }
 
     public func intent(_ data: Data) -> ModuleIntent? {
-        guard lifetime != nil, capabilities.contains(.openShortcuts), data == Data([1, 1]) else { return nil }
-        return .openShortcuts
+        guard lifetime != nil, data.first == 1 else { return nil }
+        if (4...67).contains(data.count), capabilities.contains([.accountStatus, .preferences]),
+            lastStatus == .entitled, data.dropFirst().first == 5, let flag = data.dropFirst(2).first, flag <= 1
+        {
+            let key = String(decoding: data.dropFirst(3), as: UTF8.self)
+            return ModuleCapabilities.validPreference(key) ? .preference(key, flag == 1) : nil
+        }
+        if data.count == 3, data.dropFirst().first == 4, let raw = data.last,
+            let interval = BillingInterval(rawValue: raw), setupIntervals.contains(interval),
+            capabilities.contains([.accountStatus, .subscription]), lastStatus == .unverified
+        {
+            return .beginSubscriptionFor(interval)
+        }
+        if data.count == 3, data.dropFirst().first == 6, let raw = data.last,
+            let interval = BillingInterval(rawValue: raw), intervals.contains(interval),
+            capabilities.contains([.accountStatus, .billing]), lastStatus == .needsSubscription
+        {
+            return .hostedPage(.checkoutFor(interval))
+        }
+        guard data.count == 2 else { return nil }
+        if data.last == 1, capabilities.contains(.openShortcuts) { return .openShortcuts }
+        if data.last == 4, capabilities.contains([.subscription, .accountStatus]), lastStatus == .unverified {
+            return .beginSubscription
+        }
+        guard capabilities.contains([.billing, .accountStatus]) else { return nil }
+        let page: HostedAccountPage
+        switch data.last {
+        case 2: page = .checkout
+        case 3: page = .portal
+        default: return nil
+        }
+        return page.permits(lastStatus) ? .hostedPage(page) : nil
     }
 
     public func attach(close: @escaping () -> Void) -> UUID? {
@@ -179,9 +265,16 @@ public final class ModuleRegistry {
 
     /// Hosts supply their supported actions. Account grants come only from the current projection.
     public func update(account: ModuleAccount, supportsShortcuts: Bool) {
-        var available: ModuleCapabilities = supportsShortcuts ? [.openShortcuts] : []
-        if account.status != nil { available.insert(.accountStatus) }
-        if account.canManageBilling { available.insert(.billing) }
+        update(account, available: ModuleCapabilities.available(account: account, supportsShortcuts: supportsShortcuts))
+    }
+
+    /// Browser services receive the existing coarse status callback, with no pane actions.
+    public func update(subscription: SubscriptionStatus) {
+        guard subscription != .excluded else { close(); return }
+        update(ModuleAccount(subscription: subscription), available: [.browserService, .accountStatus])
+    }
+
+    private func update(_ account: ModuleAccount, available: ModuleCapabilities) {
         blocked = invalid
         var eligible = Set<String>()
         for item in ordered {

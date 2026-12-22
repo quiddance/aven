@@ -62,10 +62,12 @@ public final class DownloadStore: ObservableObject {
     private var activation: NSObjectProtocol?
     private var excludedProfiles = Set<UUID>()
     public var overallProgress: Double? { DownloadRecord.overallProgress(active) }
-    public init(databaseURL: URL?) {
+    public init(databaseURL: URL?, monitorFiles: Bool = true) {
         do { index = try DownloadCatalog(url: databaseURL) }
         catch { failure = "Could not open the downloads index: \(error.localizedDescription)" }
-        watcher = DownloadFileWatcher { [weak self] in self?.reconcileFiles() }
+        if monitorFiles {
+            watcher = DownloadFileWatcher { [weak self] in self?.reconcileFiles() }
+        }
         activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.reconcileFiles() }
         }

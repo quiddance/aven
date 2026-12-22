@@ -14,6 +14,9 @@ enum {
   AVEN_MODULE_OPEN_SHORTCUTS = 1,
   AVEN_MODULE_ACCOUNT_STATUS = 2,
   AVEN_MODULE_BILLING = 4,
+  AVEN_MODULE_SUBSCRIPTION = 8,
+  AVEN_MODULE_BROWSER_SERVICE = 16,
+  AVEN_MODULE_PREFERENCES = 32,
 };
 
 typedef struct {
@@ -23,6 +26,18 @@ typedef struct {
   size_t first_section;
   size_t section_count;
 } AvenModuleInfo;
+
+// The trusted account root receives private display data separately from the
+// module catalog.
+typedef struct {
+  const char* primary;
+  const char* checkout_host;
+  const char* portal_host;
+} AvenAccountConfiguration;
+struct EidosUi* aven_account_create_v1(void);
+AvenAccountConfiguration aven_account_configuration_v1(void);
+uint8_t aven_account_devices_v1(uint8_t active);
+int32_t aven_account_position_v1(size_t index, uint8_t active);
 
 size_t aven_module_count_v1(void);
 AvenModuleInfo aven_module_info_v1(size_t index);

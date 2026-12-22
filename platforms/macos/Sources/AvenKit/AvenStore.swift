@@ -169,6 +169,22 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     private var protectionObservers = Set<AnyCancellable>()
     public var protectedAccessChanged: (() -> Void)?
     public let engine: AVEngine?
+    package let browserSubscription: BrowserSubscription
+
+    public var subscriptionStatus: SubscriptionStatus {
+        guard !isPrivate, !isShutDown, isProfileAccessible(selectedProfileID) else { return .excluded }
+        return browserSubscription.status
+    }
+
+    public var isSubscribed: Bool { subscriptionStatus.isSubscribed }
+
+    @discardableResult
+    public func refreshSubscription() async -> SubscriptionStatus {
+        guard subscriptionStatus != .excluded else { return .excluded }
+        await browserSubscription.refresh()
+        return subscriptionStatus
+    }
+
     public let isPrivate: Bool
     @Published public internal(set) var windowTabIDs: [UUID]?
     public var isTabWindow: Bool { windowTabIDs != nil }
@@ -193,7 +209,8 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
     public init(
         engine: AVEngine?, stateURL: URL? = nil, pasteboard: NSPasteboard = .general,
         privateProfile: AvenProfile? = nil, mirror: Workspace? = nil, shared: AvenStore? = nil,
-        privateSpaces: PrivateSpaces? = nil, mediaLibrary: MediaLibrary? = nil
+        privateSpaces: PrivateSpaces? = nil, mediaLibrary: MediaLibrary? = nil,
+        subscription: BrowserSubscription? = nil, monitorDownloadFiles: Bool = true
     ) {
         self.engine = engine
         self.shared = shared
@@ -207,6 +224,9 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         } else {
             diagnostics = nil
         }
+        browserSubscription =
+            privateProfile == nil
+            ? (shared?.browserSubscription ?? subscription ?? BrowserSubscription()) : BrowserSubscription()
         self.pasteboard = pasteboard
         self.privateSpaces = shared?.privateSpaces ?? privateSpaces ?? PrivateSpaces()
         self.stateURL =
@@ -215,8 +235,11 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
             .appendingPathComponent("Aven/workspace.json")
         let directory = self.stateURL.deletingLastPathComponent()
         styleUpdates = shared?.styleUpdates ?? SiteStyleUpdates(cacheURL: privateProfile == nil ? directory.appendingPathComponent("site-styles-cache.json") : nil)
-        downloads = shared?.downloads ?? DownloadStore(
-            databaseURL: privateProfile == nil ? directory.appendingPathComponent("downloads.sqlite") : nil)
+        downloads =
+            shared?.downloads
+            ?? DownloadStore(
+                databaseURL: privateProfile == nil ? directory.appendingPathComponent("downloads.sqlite") : nil,
+                monitorFiles: monitorDownloadFiles)
         clipboard = shared?.clipboard ?? ClipboardHistory(pasteboard: pasteboard, polling: engine != nil)
         self.mediaLibrary = mediaLibrary ?? MediaLibrary(roots: engine == nil ? [] : nil)
         let initialWorkspace: Workspace
@@ -1854,6 +1877,7 @@ public final class AvenStore: NSObject, ObservableObject, AVEngineEvents {
         mediaLibrary.shutdown()
         if shared == nil && !isPrivate { clipboard.clear() }
         isShutDown = true
+        if shared == nil { browserSubscription.shutdown() }
         if let shared {
             shared.closeRequests = shared.closeRequests.filter { $0.value.window !== self }
             session.closeWindow(sessionWindowID)

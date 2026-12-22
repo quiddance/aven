@@ -1,3 +1,7 @@
+#if !DEBUG && (AVEN_TESSERA || AVEN_MODULES || AVEN_PAIRING_PREVIEW)
+    #error("Identity and service bundles are development-only. Build the standalone browser for distribution.")
+#endif
+
 import Foundation
 import AvenCore
 
@@ -8,6 +12,7 @@ import AvenCore
             tessera_capabilities_v1() & 1 == 1 ? .inactive : .excluded
         }
 
+        var supportsHostedBilling: Bool { tessera_capabilities_v1() & 2 != 0 }
         var supportsDeviceRenaming: Bool { true }
         var supportsRecoveryReview: Bool { true }
 
@@ -28,7 +33,7 @@ import AvenCore
             let active: Bool?
         }
 
-        private static func identifier(_ text: String?) throws -> String {
+        static func identifier(_ text: String?) throws -> String {
             guard let text, text.utf8.count == 43,
                 !text.contains("+"), !text.contains("/"),
                 let bytes = Data(
@@ -70,6 +75,7 @@ import AvenCore
                 return .connected(try membership.renamingCurrentDevice(to: name))
             case (.renameCurrentDevice, _): throw ManagedError.invalid
             case (.inspect, "empty"), (.refresh, "empty"), (.replaceKit, "empty"), (.checkout, "empty"),
+                (.checkoutFor, "empty"),
                 (.portal, "empty"):
                 return .empty
             case (.inspect, "saved"): return .saved
@@ -82,7 +88,7 @@ import AvenCore
             default: throw ManagedError.invalid
             }
             switch operation {
-            case .checkout, .portal:
+            case .checkout, .checkoutFor, .portal:
                 guard response.url != nil else { throw ManagedError.invalid }
             default:
                 guard response.url == nil else { throw ManagedError.invalid }
@@ -101,11 +107,19 @@ import AvenCore
                     checkpoint: checkpoint))
         }
 
-        func perform(_ operation: ManagedOperation) async throws -> ManagedSnapshot {
-            let root = try FileManager.default.url(
+        static func managedRoot() throws -> URL {
+            #if AVEN_PAIRING_PREVIEW && DEBUG
+                let directory = "Aven/ManagedPairingPreview"
+            #else
+                let directory = "Aven/Managed"
+            #endif
+            return try FileManager.default.url(
                 for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false
-            ).appendingPathComponent("Aven/Managed", isDirectory: true)
-            return try await perform(operation, in: root)
+            ).appendingPathComponent(directory, isDirectory: true)
+        }
+
+        func perform(_ operation: ManagedOperation) async throws -> ManagedSnapshot {
+            try await perform(operation, in: Self.managedRoot())
         }
 
         private func startManagement(
@@ -170,10 +184,29 @@ import AvenCore
                 return try startManagement(change, membership: membership, database: database)
             case .refresh: request = (3, "")
             case .replaceKit(let file): request = (4, try path(file))
-            case .checkout: request = (5, "")
-            case .portal: request = (6, "")
+            case .checkoutFor(let interval):
+                guard supportsHostedBilling else { throw ManagedError.unsupported }
+                switch interval {
+                case .monthly: request = (5, "")
+                case .quarterly: request = (8, "")
+                case .annual: request = (9, "")
+                }
+            case .checkout, .portal:
+                guard supportsHostedBilling else { throw ManagedError.unsupported }
+                if case .checkout = operation { request = (5, "") } else { request = (6, "") }
             }
             return tessera_start_v2(request.0, database.path, request.1)
+        }
+
+        func subscriptionOverview() async throws -> ManagedSnapshot {
+            try await subscriptionOverview(in: Self.managedRoot())
+        }
+
+        func subscriptionOverview(in root: URL) async throws -> ManagedSnapshot {
+            try Task.checkCancellation()
+            let database = root.appendingPathComponent("identity.sqlite")
+            guard let handle = tessera_start_v2(7, database.path, "") else { return .saved }
+            return try await poll(handle, for: .refresh)
         }
 
         func perform(_ operation: ManagedOperation, in root: URL) async throws -> ManagedSnapshot {
@@ -181,6 +214,24 @@ import AvenCore
             guard let handle = try start(operation, in: root) else {
                 throw ManagedError.unavailable
             }
+            return try await poll(handle, for: operation)
+        }
+
+        func subscriptionOffers() async throws -> [SubscriptionOffer] {
+            guard let handle = tessera_start_v2(10, "", "") else { return [] }
+            let data = try await receive(handle)
+            let offers = try JSONDecoder().decode([SubscriptionOffer].self, from: data)
+            guard offers.count <= 3, Set(offers.map(\.months)).count == offers.count else {
+                throw ManagedError.invalid
+            }
+            return offers
+        }
+
+        private func poll(_ handle: OpaquePointer, for operation: ManagedOperation) async throws -> ManagedSnapshot {
+            try Self.decode(await receive(handle), for: operation)
+        }
+
+        private func receive(_ handle: OpaquePointer) async throws -> Data {
             defer {
                 if Task.isCancelled { tessera_cancel_v1(handle) }
                 tessera_release_v1(handle)
@@ -201,13 +252,28 @@ import AvenCore
                 case -6: throw ManagedError.conflict
                 case -7: throw CancellationError()
                 case 1...16384:
-                    return try Self.decode(Data(buffer.prefix(Int(result))), for: operation)
+                    return Data(buffer.prefix(Int(result)))
                 default: throw ManagedError.invalid
                 }
             }
         }
     }
-    let managedProvider: any ManagedProvider = TesseraProvider()
+#endif
+
+/// Only the independent identity build can substitute another adapter. The managed
+/// build always uses its bundled identity or excludes the account surface.
+func configuredIdentity(_ independent: any ManagedProvider) -> any ManagedProvider {
+    guard !AccountPolicy.primary.isEmpty else { return independent }
+    #if AVEN_TESSERA
+        guard independent is TesseraProvider else { return StandaloneProvider() }
+        return independent
+    #else
+        return StandaloneProvider()
+    #endif
+}
+
+#if AVEN_TESSERA
+    let managedProvider = configuredIdentity(TesseraProvider())
 #else
-    let managedProvider: any ManagedProvider = StandaloneProvider()
+    let managedProvider = configuredIdentity(StandaloneProvider())
 #endif

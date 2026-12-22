@@ -1,0 +1,27 @@
+[package]
+name = "aven-identity"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+aven-module-kit = { path = "../kit" }
+
+[package.metadata.eidos]
+title = "Aven Identity"
+identifier = "dev.aven.identity"
+
+[package.metadata.eidos.native.apple]
+entry = "external"
+
+[package.metadata.eidos.native.windows]
+entry = "external"
+
+[package.metadata.eidos.native.linux]
+entry = "external"
+
+[package.metadata.eidos.native.android]
+entry = "external"

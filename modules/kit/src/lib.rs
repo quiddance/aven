@@ -1,10 +1,16 @@
 //! Statically linked Aven modules. Reading a catalog never activates a module or constructs UI.
+pub mod account;
 pub use eidos;
 use std::ffi::{c_char, CStr};
 
 pub const OPEN_SHORTCUTS: u32 = 1;
 pub const ACCOUNT_STATUS: u32 = 2;
 pub const BILLING: u32 = 4;
+/// Request account setup confirmation. Requires ACCOUNT_STATUS.
+pub const SUBSCRIPTION: u32 = 8;
+/// A service with no settings UI. Combine with ACCOUNT_STATUS for browser-wide subscription changes.
+pub const BROWSER_SERVICE: u32 = 16;
+pub const PREFERENCES: u32 = 32;
 
 pub struct Module {
     pub id: &'static CStr,
@@ -34,7 +40,38 @@ pub struct Section<T = HostState> {
 
 pub type GeneralSection = Section<eidos::Signal<Option<Appearance>>>;
 
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubscriptionOffer {
+    pub months: u8,
+    pub currency: String,
+    pub amount: u32,
+}
+
+fn decode_offers(bytes: &[u8]) -> Option<Vec<SubscriptionOffer>> {
+    if bytes.len() > 512 {
+        return None;
+    }
+    let list: Vec<SubscriptionOffer> = serde_json::from_slice(bytes).ok()?;
+    if !(1..=3).contains(&list.len()) {
+        return None;
+    }
+    for (i, offer) in list.iter().enumerate() {
+        if !matches!(offer.months, 1 | 3 | 12)
+            || list[..i].iter().any(|p| p.months == offer.months)
+            || !(1..=99_999_999).contains(&offer.amount)
+            || offer.currency.len() != 3
+            || !offer.currency.bytes().all(|c| c.is_ascii_lowercase())
+        {
+            return None;
+        }
+    }
+    Some(list)
+}
+
 pub struct HostState {
+    pub offers: eidos::Signal<Vec<SubscriptionOffer>>,
+    pub preferences: eidos::Signal<Vec<String>>,
     pub appearance: eidos::Signal<Option<Appearance>>,
     pub account: eidos::Signal<Option<AccountStatus>>,
 }
@@ -82,13 +119,43 @@ fn decode(bytes: &[u8], wants_account: bool) -> Option<(Appearance, Option<Accou
 }
 
 impl HostState {
-    fn new(ui: &eidos::Ui, wants_account: bool) -> Self {
+    fn new(
+        ui: &eidos::Ui,
+        wants_account: bool,
+        wants_preferences: bool,
+        wants_prices: bool,
+    ) -> Self {
+        let offers = eidos::signal(Vec::<SubscriptionOffer>::new());
+        let prices = offers.clone();
         let appearance = eidos::signal(None);
         let account = eidos::signal(None);
+        let preferences = eidos::signal(Vec::<String>::new());
+        let settings = preferences.clone();
         let theme = appearance.clone();
         let status = account.clone();
         ui.on_snapshot(move |bytes| {
-            let (mode, state) = decode(bytes, wants_account).ok_or("Unsupported Aven snapshot")?;
+            let mut catalog = vec![];
+            let (mode, state, enabled) = match bytes {
+                [4, theme, status @ (1 | 3), rows @ ..] if wants_account && wants_prices => {
+                    let (mode, state) =
+                        decode(&[2, *theme, *status], true).ok_or("Invalid theme")?;
+                    catalog = decode_offers(rows).ok_or("Invalid subscription offers")?;
+                    (mode, state, vec![])
+                }
+                [3, theme, 4, keys @ ..] if wants_account && wants_preferences => {
+                    let (mode, state) = decode(&[2, *theme, 4], true).ok_or("Invalid theme")?;
+                    let keys: Vec<String> =
+                        serde_json::from_slice(keys).map_err(|_| "Invalid preference list")?;
+                    (mode, state, keys)
+                }
+                _ => {
+                    let (mode, state) =
+                        decode(bytes, wants_account).ok_or("Unsupported Aven snapshot")?;
+                    (mode, state, vec![])
+                }
+            };
+            prices.set(catalog);
+            settings.set(enabled);
             theme.set(Some(mode));
             status.set(state);
             Ok(())
@@ -96,8 +163,17 @@ impl HostState {
         Self {
             appearance,
             account,
+            offers,
+            preferences,
         }
     }
+}
+
+#[test]
+fn offer_projection_rejects_unknown_or_repeated_intervals() {
+    assert!(decode_offers(br#"[{"months":3,"amount":2510,"currency":"usd"}]"#).is_some());
+    assert!(decode_offers(br#"[{"months":2,"amount":2510,"currency":"usd"}]"#).is_none());
+    assert!(decode_offers(br#"[{"months":1,"amount":2510,"currency":"usd"},{"months":1,"amount":2510,"currency":"usd"}]"#).is_none());
 }
 
 pub fn open_keyboard_shortcuts(ui: &eidos::Ui) -> impl FnMut() + 'static {
@@ -167,7 +243,12 @@ pub fn mount(module: &Module, section: &Section) -> *mut eidos::Ui {
             480.,
             80.,
         );
-        let state = HostState::new(&ui, module.capabilities & ACCOUNT_STATUS != 0);
+        let state = HostState::new(
+            &ui,
+            module.capabilities & ACCOUNT_STATUS != 0,
+            module.capabilities & PREFERENCES != 0,
+            module.capabilities & (SUBSCRIPTION | BILLING) != 0,
+        );
         (section.build)(&mut ui, state);
         ui
     })
@@ -248,8 +329,34 @@ pub const fn validate(modules: &[Module]) {
 #[macro_export]
 macro_rules! aven_modules {
     ($($module:expr),+ $(,)?) => {
-        const MODULES: &[$crate::Module] = &[$($module),+];
+        $crate::aven_modules![@brand $crate::account::INDEPENDENT; $($module),+];
+    };
+    (@identity) => {
+        $crate::aven_modules![@export $crate::account::INDEPENDENT; ];
+    };
+    (@brand $brand:expr; $($module:expr),+ $(,)?) => {
+        $crate::aven_modules![@export $brand; $($module),+];
         const _: () = $crate::validate(MODULES);
+    };
+    (@export $brand:expr; $($module:expr),* $(,)?) => {
+        const MODULES: &[$crate::Module] = &[$($module),*];
+        const ACCOUNT_BRAND: $crate::account::Brand = $brand;
+        #[no_mangle]
+        pub extern "C" fn aven_account_create_v1() -> *mut $crate::eidos::Ui {
+            $crate::account::create(ACCOUNT_BRAND)
+        }
+        #[no_mangle]
+        pub extern "C" fn aven_account_configuration_v1() -> $crate::account::Configuration {
+            ACCOUNT_BRAND.configuration()
+        }
+        #[no_mangle]
+        pub extern "C" fn aven_account_devices_v1(active:u8)->u8{
+            u8::from((ACCOUNT_BRAND.allows_devices)(active==1))
+        }
+        #[no_mangle]
+        pub extern "C" fn aven_account_position_v1(index:usize,active:u8)->i32{
+            MODULES.get(index).map_or(-1,|module|(ACCOUNT_BRAND.position)(module.id,active==1))
+        }
 
         #[no_mangle]
         pub extern "C" fn aven_module_count_v1() -> usize { MODULES.len() }
@@ -308,7 +415,7 @@ macro_rules! aven_modules {
 
         #[no_mangle]
         pub extern "C" fn eidos_app_create() -> *mut $crate::eidos::Ui {
-            aven_general_create_v1(0)
+            if MODULES.is_empty(){aven_account_create_v1()}else{aven_general_create_v1(0)}
         }
     };
 }

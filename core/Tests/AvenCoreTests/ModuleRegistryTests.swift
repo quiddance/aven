@@ -16,6 +16,27 @@ struct ModuleRegistryTests {
         return .connected(membership)
     }
 
+    @Test func preferencesAreScopedToAnActiveGrant() throws {
+        let registry = ModuleRegistry([.init(id: "sample", capabilities: [.accountStatus, .preferences])]) { _ in
+            ModuleLifetime(shutdown: {})
+        }
+        defer { registry.close() }
+        let active = try ModuleAccount(provider: .inactive, snapshot: member())
+        registry.update(account: active, supportsShortcuts: false)
+        let module = try #require(registry.active.first)
+        let snapshot = try #require(module.snapshot(dark: true, account: active, preferences: ["sample-key"]))
+        #expect(snapshot.prefix(3) == Data([3, 1, 4]))
+        #expect(try JSONDecoder().decode([String].self, from: snapshot.dropFirst(3)) == ["sample-key"])
+        let change = Data([1, 5, 1]) + Data("sample-key".utf8)
+        #expect(module.intent(change) == .preference("sample-key", true))
+        #expect(module.intent(Data([1, 5, 2, 97])) == nil)
+        #expect(module.intent(Data([1, 5, 0, 46])) == nil)
+        #expect(module.intent(Data([1, 5, 0]) + Data(repeating: 97, count: 65)) == nil)
+        registry.update(
+            account: try ModuleAccount(provider: .inactive, snapshot: member(active: false)), supportsShortcuts: false)
+        #expect(module.intent(change) == nil)
+    }
+
     @Test func activationIsOrderedAndScoped() throws {
         var events: [String] = []
         var statuses: [ModuleAccount.Status] = []
@@ -31,7 +52,7 @@ struct ModuleRegistryTests {
                 shutdown: { events.append("stop " + id) })
         }
         #expect(events.isEmpty)
-        let verified = try ModuleAccount(provider: .inactive, snapshot: member())
+        let verified = try ModuleAccount(provider: .inactive, snapshot: member(), billingAvailable: true)
         registry.update(account: verified, supportsShortcuts: true)
         let original = registry.active
         #expect(original.map(\.id) == ["identity", "billing", "panel", "independent"])
@@ -49,7 +70,8 @@ struct ModuleRegistryTests {
         registry.update(account: verified, supportsShortcuts: true)
         #expect(events.count == 4)
         #expect(statuses == [.entitled])
-        let reduced = try ModuleAccount(provider: .inactive, snapshot: member(rights: 5, active: false))
+        let reduced = try ModuleAccount(
+            provider: .inactive, snapshot: member(rights: 5, active: false), billingAvailable: true)
         registry.update(account: reduced, supportsShortcuts: true)
         #expect(events.suffix(3) == ["close surface", "stop panel", "stop billing"])
         #expect(identity === registry.active.first)
@@ -104,15 +126,16 @@ struct ModuleRegistryTests {
             nil, .empty, .saved, .pending, .pendingRecovery, .recoveryRequired,
             try member(verified: false), hosted,
         ] {
-            let projection = ModuleAccount(provider: .inactive, snapshot: snapshot)
+            let projection = ModuleAccount(provider: .inactive, snapshot: snapshot, billingAvailable: true)
             #expect(projection.status == .unverified)
             #expect(!projection.canManageBilling)
         }
         for provider: ManagedServiceStatus in [.excluded, .disabled, .unavailable] {
-            let projection = try ModuleAccount(provider: provider, snapshot: member())
+            let projection = try ModuleAccount(provider: provider, snapshot: member(), billingAvailable: true)
             #expect(projection == .excluded)
         }
-        let billing = try ModuleAccount(provider: .inactive, snapshot: member(rights: 3, active: nil))
+        let billing = try ModuleAccount(
+            provider: .inactive, snapshot: member(rights: 3, active: nil), billingAvailable: true)
         #expect(billing.canManageBilling)
         #expect(billing.status == .connected)
         #expect(ModuleAccount(provider: .inactive, snapshot: .closed).status == .closed)

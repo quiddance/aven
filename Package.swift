@@ -94,6 +94,9 @@ if downloadsEnabled {
         uiLinker.append(.unsafeFlags(["-L\(bundle)", "-lEidosHost"]))
     }
     if let sdk = ProcessInfo.processInfo.environment["AVEN_TESSERA_PATH"] {
+        precondition(
+            ProcessInfo.processInfo.environment["AVEN_MODULES_PATH"] != nil,
+            "Build identity with tools/build_modules.py --bundle modules/identity or an external Eidos bundle")
         precondition(sdk.hasPrefix("/"), "Use an absolute Tessera checkout path")
         packageDependencies.append(.package(name: "Tessera", path: sdk))
         uiDependencies.append(.product(name: "CTessera", package: "Tessera"))

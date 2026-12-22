@@ -1,16 +1,35 @@
 import AppKit
+import AvenCore
 import AvenKit
-import struct AvenCore.TabSwitcherPreferences
 import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let store: AvenStore
-    private let navigation = SettingsNavigation()
+    private let navigation: SettingsNavigation
+    #if DEBUG
+        let account: AccountSession
+    #endif
 
-    init(store: AvenStore, updates: BrowserUpdates, openGlance: @escaping () -> Void) {
+    init(
+        store: AvenStore, updates: BrowserUpdates,
+        accountProvider: any ManagedProvider = managedProvider,
+        openAccountPage: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
+        openGlance: @escaping () -> Void
+    ) {
         self.store = store
+        let navigation = SettingsNavigation()
+        self.navigation = navigation
+        #if DEBUG
+            account = AccountSession(
+                provider: accountProvider, subscription: store.browserSubscription, open: openAccountPage
+            ) { [weak store, weak navigation] in
+                guard let store, let navigation else { return false }
+                return navigation.isPresented && navigation.section == .account
+                    && store.isProfileAccessible(store.selectedProfileID)
+            }
+        #endif
         let contentRect = NSRect(x: 0, y: 0, width: 880, height: 670)
         let window = NSWindow(
             contentRect: contentRect,
@@ -23,8 +42,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.contentMinSize = contentRect.size
         window.contentMaxSize = contentRect.size
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(
-            rootView: AvenSettings(store: store, updates: updates, navigation: navigation, openGlance: openGlance))
+        #if DEBUG
+            let settings = AvenSettings(
+                store: store, updates: updates, navigation: navigation, account: account, openGlance: openGlance)
+        #else
+            let settings = AvenSettings(store: store, updates: updates, navigation: navigation, openGlance: openGlance)
+        #endif
+        let host = NSHostingView(rootView: settings)
         // Keep pane and sheet layout from resizing the window.
         let content = NSView(frame: contentRect)
         host.sizingOptions = []
@@ -35,6 +59,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
     }
+
+    #if DEBUG
+        func mountHiddenAccount() {
+            precondition(store.engine == nil && NSApp.activationPolicy() == .prohibited && window?.isVisible == false)
+            navigation.section = .account
+            navigation.isPresented = true
+        }
+    #endif
 
     #if AVEN_EXAMPLE_MODULES
         func mountHiddenGeneral() {
@@ -69,6 +101,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
     func windowWillClose(_ notification: Notification) {
         navigation.isPresented = false
+        #if DEBUG
+            account.close()
+        #endif
         store.settingsWindowVisible = false
     }
     func window(_ window: NSWindow, willPositionSheet sheet: NSWindow, using rect: NSRect) -> NSRect {
@@ -86,6 +121,7 @@ extension SettingsSection {
     var symbol: String {
         switch self {
         case .general: "gearshape"
+        case .account: "person.crop.circle.fill"
         case .privacy: "hand.raised"
         case .profiles: "person"
         case .autofill: "key"
@@ -121,6 +157,9 @@ private struct AvenSettings: View {
     @ObservedObject var store: AvenStore
     @ObservedObject var updates: BrowserUpdates
     @Bindable var navigation: SettingsNavigation
+    #if DEBUG
+        let account: AccountSession
+    #endif
     @AppStorage(QuitWarning.key) private var warnBeforeQuitting = QuitWarning.defaultValue
     @Environment(\.colorScheme) private var colorScheme
     let openGlance: () -> Void
@@ -140,23 +179,31 @@ private struct AvenSettings: View {
                 if !store.isProfileAccessible(store.selectedProfileID) {
                     PrivateProfileSettingsLock(store: store, profileID: store.selectedProfileID)
                 } else {
-                switch navigation.section {
-                case .general:
-                    if navigation.showsSiteTransparency {
-                        SiteTransparencySettings(store: store)
-                    } else {
-                        general
+                    switch navigation.section {
+                    case .general:
+                        if navigation.showsSiteTransparency {
+                            SiteTransparencySettings(store: store)
+                        } else {
+                            general
+                        }
+                    case .account:
+                        #if AVEN_MODULES && DEBUG
+                            if navigation.isPresented && account.provider.availability != .excluded {
+                                ScrollView { ManagedServicesSettings(session: account).settingsPaneInsets() }
+                            }
+                        #else
+                            EmptyView()
+                        #endif
+                    case .privacy: ContentBlockingSettings(store: store)
+                    case .profiles: ProfileSettings(store: store)
+                    case .autofill: AutofillSettings(store: store)
+                    case .links: links
+                    case .liveFolders: LiveFolderSettings(store: store)
+                    case .essentials: DynamicEssentialSettings(store: store)
+                    case .shortcuts: ShortcutSettings(store: store)
+                    case .icon: IconSettings(store: store)
+                    case .advanced: ScrollView { advanced }
                     }
-                case .privacy: ContentBlockingSettings(store: store)
-                case .profiles: ProfileSettings(store: store)
-                case .autofill: AutofillSettings(store: store)
-                case .links: links
-                case .liveFolders: LiveFolderSettings(store: store)
-                case .essentials: DynamicEssentialSettings(store: store)
-                case .shortcuts: ShortcutSettings(store: store)
-                case .icon: IconSettings(store: store)
-                case .advanced: ScrollView { advanced }
-                }
                 }
             }
             .frame(maxWidth: 740, maxHeight: .infinity, alignment: .topLeading)
@@ -166,6 +213,18 @@ private struct AvenSettings: View {
         .ignoresSafeArea(.container, edges: .top)
         .tint(accent)
         .buttonStyle(.bordered)
+        #if AVEN_MODULES && DEBUG
+            .disabled(account.managingDevices || account.checkout != nil)
+            .accessibilityHidden(account.managingDevices || account.checkout != nil)
+            .overlay {
+                if account.managingDevices || account.checkout != nil, navigation.section == .account,
+                    navigation.isPresented,
+                    store.isProfileAccessible(store.selectedProfileID)
+                {
+                    AccountOverlay(session: account)
+                }
+            }
+        #endif
         .sheet(isPresented: $trafficPresented) { TrafficSettings(store: store) }
         .sheet(isPresented: $websiteProfilesPresented) { WebsiteProfileSettings(store: store) }
         .sheet(item: $navigation.migration) { mode in
@@ -202,6 +261,9 @@ private struct AvenSettings: View {
                 )
             ) {
                 sectionRow(.general)
+                #if AVEN_MODULES && DEBUG
+                    if account.provider.availability != .excluded { sectionRow(.account) }
+                #endif
                 Section {
                     sectionRow(.privacy)
                     sectionRow(.profiles)
@@ -229,9 +291,26 @@ private struct AvenSettings: View {
         .background(accent.opacity(0.055))
     }
 
-    private func sectionRow(_ section: SettingsSection) -> some View {
-        Label(section.rawValue, avenSymbol: section.symbol)
-            .tag(section)
+    private func title(_ section: SettingsSection) -> String {
+        if section == .account, let title = BrowserModules.accountTitle { return title }
+        return section.rawValue
+    }
+
+    @ViewBuilder private func sectionRow(_ section: SettingsSection) -> some View {
+        if section == .account, let title = BrowserModules.accountTitle {
+            Label {
+                Text(verbatim: title)
+            } icon: {
+                #if AVEN_MODULES
+                    AccountSurface(display: AccountDisplay(.mark), fixed: true)
+                        .frame(width: 19, height: 19).allowsHitTesting(false).accessibilityHidden(true)
+                #else
+                    EmptyView()
+                #endif
+            }.tag(section)
+        } else {
+            Label(section.rawValue, avenSymbol: section.symbol).tag(section)
+        }
     }
 
     private var paneHeader: some View {
@@ -245,7 +324,7 @@ private struct AvenSettings: View {
                 .accessibilityLabel("Back to General")
                 .padding(.bottom, 7)
             }
-            Text(navigation.showsSiteTransparency ? "Site Transparency" : navigation.section.rawValue)
+            Text(navigation.showsSiteTransparency ? "Site Transparency" : title(navigation.section))
                 .font(.system(size: 28, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             if let summary = navigation.showsSiteTransparency
@@ -305,7 +384,7 @@ private struct AvenSettings: View {
                     }
                 }
                 if navigation.isPresented {
-                    ManagedServicesSettings {
+                    ModuleSettingsSections {
                         guard navigation.isPresented, navigation.section == .general,
                             !navigation.showsSiteTransparency, store.isProfileAccessible(store.selectedProfileID)
                         else { return }

@@ -50,19 +50,20 @@ def build(bundle: Path, eidos: Path, test_example: bool) -> None:
             raise ValueError("The Eidos bundle must use external host mode")
         run(sys.executable, eidos / "scripts/build.py", "macos", generated)
         environment["AVEN_MODULES_PATH"] = str(generated / "build")
-        scratch = LOCAL / "modules-enabled"
+        identity = bundle == ROOT / "modules/identity"
+        scratch = LOCAL / ("identity-managed" if identity else "modules-enabled")
         environment.pop("AVEN_TEST_EXAMPLE_MODULES", None)
         if test_example:
             environment["AVEN_TEST_EXAMPLE_MODULES"] = "1"
         run("swift", "build", "--scratch-path", scratch, "--product", "AvenUI")
-        if test_example:
+        if test_example or identity:
             run(
                 "swift",
                 "test",
                 "--scratch-path",
                 scratch,
                 "--filter",
-                "ModuleSettingsTests|HeadlessSmokeTests|ModuleRegistryTests",
+                "ModuleSettingsTests|HeadlessSmokeTests|ModuleRegistryTests|HostedAccountRequestTests|AccountSessionTests|BrowserSubscriptionTests|DevicePairingTests|managedProvider|managedIdentity",
             )
 
 

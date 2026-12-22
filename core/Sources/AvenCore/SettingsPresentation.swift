@@ -1,7 +1,7 @@
 import Foundation
 
 package enum SettingsSection: String, CaseIterable, Identifiable {
-    case general = "General", privacy = "Privacy", profiles = "Profiles"
+    case general = "General", account = "Account", privacy = "Privacy", profiles = "Profiles"
     case autofill = "Passwords & Autofill", links = "Links", shortcuts = "Shortcuts"
     case liveFolders = "Live Folders"
     case essentials = "Dynamic Essentials"
@@ -9,7 +9,7 @@ package enum SettingsSection: String, CaseIterable, Identifiable {
     package var id: String { rawValue }
     package var summary: String? {
         switch self {
-        case .general, .icon: nil
+        case .general, .icon, .account: nil
         case .privacy: "Control ad and tracker blocking and manage exceptions for individual sites."
         case .profiles: "Keep browsing data separate. Assign profiles to Spaces from the Space menu."
         case .autofill: "Manage password saving and autofill for each browsing profile."

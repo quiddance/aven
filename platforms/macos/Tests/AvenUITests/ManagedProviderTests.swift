@@ -4,12 +4,46 @@
     import Testing
     @testable import AvenUI
 
+    #if AVEN_PAIRING_PREVIEW && DEBUG
+        @Test @MainActor func managedProviderReadsPairingDetails() throws {
+            let id = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"
+            let details = #"{"name":"Studio","model":"Mac mini","platform":"macOS"}"#
+            let data = Data(#"{"id":"\#(id)","info":\#(details)}"#.utf8)
+            guard case .approve(let target, let info) = TesseraPairingAttempt.notice(7, data) else {
+                Issue.record("Missing approval details"); return
+            }
+            #expect(target == id && info?.model == "Mac mini")
+            guard case .invalidCode = TesseraPairingAttempt.notice(8, Data()) else {
+                Issue.record("Missing incorrect code prompt"); return
+            }
+            #expect(TesseraPairingAttempt.notice(8, data) == nil)
+            #expect(TesseraPairingAttempt.notice(7, Data("{}".utf8)) == nil)
+            #expect(TesseraPairingAttempt.notice(5, Data(id.utf8)) == nil)
+            let result =
+                #"{"state":"connected","identity":"\#(id)","head":"\#(id)","device":"self","revision":2,"generation":1,"rights":7,"devices":[{"id":"self","rights":7},{"id":"\#(id)","rights":4,"info":\#(details)}]}"#
+            guard case .connected(let member) = try TesseraProvider.decode(Data(result.utf8), for: .refresh) else {
+                Issue.record("Missing membership"); return
+            }
+            #expect(member.devices.last?.info == info)
+            #expect(try TesseraProvider.managedRoot().lastPathComponent == "ManagedPairingPreview")
+        }
+        @Test func managedProviderLocalMacDescription() throws {
+            let info = try TesseraProvider.macInfo()
+            let valid = !info.name.isEmpty && !info.model.isEmpty && info.platform == "macOS"
+            #expect(valid)
+        }
+    #endif
     @Test func managedProviderInspectsWithoutCreatingStorage() async throws {
         let provider = TesseraProvider()
         guard provider.availability != .excluded else { return }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let result = try await provider.perform(.inspect, in: root)
         #expect(result.canSetUp)
+        let overview = try await provider.subscriptionOverview(in: root)
+        switch overview {
+        case .empty, .saved: break
+        default: Issue.record("Missing storage must not create an account")
+        }
         let device = ManagedDevice(id: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE", rights: 7)
         let membership = try ManagedMembership(current: device, devices: [device], revision: 1, generation: 1)
         await #expect(throws: ManagedError.storage) {

@@ -7,38 +7,58 @@ import SwiftUI
     import EidosHost
 #endif
 
-/// A session lasts only while General is mounted. The parent owns navigation and account state.
+/// A session lasts only while its pane is mounted. The parent owns navigation and account state.
 struct ModuleSettingsSections: View {
     var account: ModuleAccount = .excluded
+    var requestPage: ((HostedAccountPage) -> Void)?
+    var beginSubscription: ((BillingInterval?) -> Void)?
+    var preferenceScope: String?
+    var preferencesChanged: (() -> Void)?
     let showShortcuts: () -> Void
 
     #if AVEN_MODULES
         @State private var registry: ModuleRegistry?
         @State private var active: [ActiveModule] = []
+
+        private var visibleModules: [ActiveModule] {
+            guard requestPage != nil else { return active }
+            return active.compactMap { module in
+                ModuleCatalog.position(module.id, account: account).map { ($0, module) }
+            }.sorted { $0.0 < $1.0 }.map(\.1)
+        }
     #endif
 
     var body: some View {
         #if AVEN_MODULES
-            VStack(alignment: .leading, spacing: 19) {
-                ForEach(active, id: \.selfID) { module in
-                    ForEach(Catalog.sections[module.id] ?? []) { section in
-                        SettingsGroup(section.title) {
-                            ModuleSurface(
-                                module: module, index: section.index, account: account, showShortcuts: showShortcuts)
+            let registrations = ModuleCatalog.registrations(accountPane: requestPage != nil)
+            let available = ModuleCapabilities.available(account: account, supportsShortcuts: requestPage == nil)
+            if registrations.contains(where: { available.isSuperset(of: $0.capabilities) }) {
+                VStack(alignment: .leading, spacing: requestPage == nil ? 19 : 14) {
+                    ForEach(visibleModules, id: \.selfID) { module in
+                        ForEach(ModuleCatalog.sections[module.id] ?? []) { section in
+                            let surface = ModuleSurface(
+                                module: module, index: section.index, account: account, requestPage: requestPage,
+                                beginSubscription: beginSubscription, preferenceScope: preferenceScope,
+                                preferencesChanged: preferencesChanged, showShortcuts: showShortcuts)
+                            if requestPage != nil {
+                                surface
+                            } else {
+                                SettingsGroup(section.title) { surface }
+                            }
                         }
                     }
                 }
-            }
-            .onChange(of: account, initial: true) {
-                let session = registry ?? Catalog.makeRegistry()
-                session.update(account: account, supportsShortcuts: true)
-                if registry == nil { registry = session }
-                active = session.active
-            }
-            .onDisappear {
-                registry?.close()
-                registry = nil
-                active = []
+                .onChange(of: account, initial: true) {
+                    let session = registry ?? ModuleCatalog.makeRegistry(registrations)
+                    session.update(account: account, supportsShortcuts: requestPage == nil)
+                    if registry == nil { registry = session }
+                    active = session.active
+                }
+                .onDisappear {
+                    registry?.close()
+                    registry = nil
+                    active = []
+                }
             }
         #else
             EmptyView()
@@ -51,55 +71,15 @@ struct ModuleSettingsSections: View {
         fileprivate var selfID: ObjectIdentifier { ObjectIdentifier(self) }
     }
 
-    private enum Catalog {
-        struct Section: Identifiable {
-            let id: String
-            let title: String
-            let index: Int
-        }
-
-        struct Entry {
-            let registration: ModuleRegistration
-            let sections: [Section]
-        }
-
-        static let entries: [Entry] = (0..<aven_module_count_v1()).map { index in
-            let info = aven_module_info_v1(index)
-            let dependencies = (0..<info.dependency_count).map {
-                String(cString: aven_module_dependency_v1(index, $0))
-            }
-            let registration = ModuleRegistration(
-                id: String(cString: info.id), requires: dependencies,
-                capabilities: ModuleCapabilities(rawValue: info.capabilities))
-            let sections = (0..<info.section_count).map { offset in
-                let position = info.first_section + offset
-                let metadata = aven_general_info_v1(position)
-                return Section(
-                    id: String(cString: metadata.id), title: String(cString: metadata.title), index: position)
-            }
-            return Entry(registration: registration, sections: sections)
-        }
-
-        static let sections = Dictionary(
-            entries.map { ($0.registration.id, $0.sections) }, uniquingKeysWith: { _, _ in [] })
-
-        @MainActor static func makeRegistry() -> ModuleRegistry {
-            ModuleRegistry(entries.map(\.registration)) { id in
-                guard let index = entries.firstIndex(where: { $0.registration.id == id }),
-                    let instance = aven_module_start_v1(index)
-                else { return nil }
-                return ModuleLifetime(
-                    accountChanged: { aven_module_account_v1(instance, $0.rawValue) },
-                    shutdown: { aven_module_stop_v1(instance) })
-            }
-        }
-    }
-
     private struct ModuleSurface: NSViewRepresentable {
         @Environment(\.colorScheme) private var appearance
         let module: ActiveModule
         let index: Int
         let account: ModuleAccount
+        let requestPage: ((HostedAccountPage) -> Void)?
+        let beginSubscription: ((BillingInterval?) -> Void)?
+        let preferenceScope: String?
+        let preferencesChanged: (() -> Void)?
         let showShortcuts: () -> Void
 
         func makeNSView(context: Context) -> Container {
@@ -108,9 +88,23 @@ struct ModuleSettingsSections: View {
 
         func updateNSView(_ view: Container, context: Context) {
             view.host?.onIntent = { [weak module] data in
-                if module?.intent(data) == .openShortcuts { showShortcuts() }
+                switch module?.intent(data) {
+                case .openShortcuts: showShortcuts()
+                case .beginSubscription: beginSubscription?(nil)
+                case .beginSubscriptionFor(let interval): beginSubscription?(interval)
+                case .hostedPage(let page): requestPage?(page)
+                case .preference(let key, let value):
+                    if let module {
+                        ModulePreferences.set(module: module, scope: preferenceScope, key: key, value: value)
+                        preferencesChanged?()
+                    }
+                case nil: break
+                }
             }
-            view.update(module.snapshot(dark: appearance == .dark, account: account))
+            view.update(
+                module.snapshot(
+                    dark: appearance == .dark, account: account,
+                    preferences: ModulePreferences.enabled(module: module, scope: preferenceScope)))
         }
 
         func sizeThatFits(_ proposal: ProposedViewSize, nsView: Container, context: Context) -> CGSize? {
@@ -137,7 +131,8 @@ struct ModuleSettingsSections: View {
                     unavailable()
                     return
                 }
-                let host = EidosHost(application: app, registry: EidosNativeRegistry())
+                let native = EidosNativeRegistry()
+                let host = EidosHost(application: app, registry: native)
                 self.host = host
                 addSubview(host.root)
                 host.onPreferredSizeChanged = { [weak self] _ in self?.invalidateIntrinsicContentSize() }

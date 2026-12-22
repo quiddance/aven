@@ -10,14 +10,20 @@ final class ModuleSettingsTests: XCTestCase {
     private struct Pane: View {
         let mounted: Bool
         let scheme: ColorScheme
-        var account: ModuleAccount = .excluded
+        var account: ModuleAccount?
         let navigate: () -> Void
 
         var body: some View {
             ScrollView {
                 VStack {
                     if mounted {
-                        ModuleSettingsSections(account: account, showShortcuts: navigate)
+                        if let account {
+                            ModuleSettingsSections(
+                                account: account, requestPage: { _ in XCTFail("Unexpected billing request") },
+                                showShortcuts: navigate)
+                        } else {
+                            ModuleSettingsSections(showShortcuts: navigate)
+                        }
                     }
                 }
             }
@@ -32,6 +38,77 @@ final class ModuleSettingsTests: XCTestCase {
         }
     }
 
+    #if AVEN_MODULES
+        func testNarrowPairingEditorKeepsDigitsWhenCountdownChanges() throws {
+            _ = NSApplication.shared
+            var state = AccountDisplay(.enterCode)
+            state.seconds = 109
+            let page = NSHostingView(rootView: AccountSurface(display: state))
+            page.sizingOptions = []
+            page.frame = NSRect(x: 0, y: 0, width: 320, height: 440)
+            settle(page)
+            func editor(_ parent: NSView) -> NSTextField? {
+                if let field = parent as? NSTextField, field.isEditable { return field }
+                return parent.subviews.lazy.compactMap(editor).first
+            }
+            let field = try XCTUnwrap(editor(page))
+            let bounds = field.convert(field.bounds, to: page)
+            XCTAssertTrue(bounds.width >= 260 && bounds.maxX <= page.bounds.maxX && bounds.height >= 48)
+            XCTAssertFalse(try XCTUnwrap(page.moduleButton("Continue")).isEnabled)
+            field.stringValue = "0123"
+            field.delegate?.controlTextDidChange?(
+                Notification(name: NSControl.textDidChangeNotification, object: field))
+            settle(page)
+            state.seconds = 108
+            page.rootView = AccountSurface(display: state)
+            settle(page)
+            XCTAssertTrue(editor(page) === field)
+            XCTAssertEqual(field.stringValue, "0123")
+            XCTAssertTrue(page.hasModuleLabel("1:48"))
+            field.stringValue = "01234567"
+            field.delegate?.controlTextDidChange?(
+                Notification(name: NSControl.textDidChangeNotification, object: field))
+            settle(page)
+            XCTAssertTrue(try XCTUnwrap(page.moduleButton("Continue")).isEnabled)
+        }
+
+        func testIndependentIdentityUsesSharedAccountViews() throws {
+            _ = NSApplication.shared
+            guard AccountPolicy.primary.isEmpty else { return }
+            XCTAssertNil(BrowserModules.accountTitle)
+            XCTAssertNil(AccountPolicy.current.origins)
+            var setup = AccountDisplay(.empty)
+            setup.recovery = true
+            setup.canPair = true
+            let page = NSHostingView(rootView: AccountSurface(display: setup))
+            page.sizingOptions = []
+            page.frame = NSRect(x: 0, y: 0, width: 320, height: 420)
+            settle(page)
+            XCTAssertNotNil(page.moduleButton("Create account…"))
+            XCTAssertNotNil(page.moduleButton("Use invitation…"))
+            XCTAssertNotNil(page.moduleButton("Recover account…"))
+            var state = AccountDisplay(.devices)
+            state.name = "Studio"
+            state.canPair = true
+            state.administer = true
+            state.rename = true
+            state.devices = [.init(nil, id: "one", rights: 7)]
+            let devices = NSHostingView(rootView: AccountSurface(display: state))
+            devices.sizingOptions = []
+            devices.frame = NSRect(x: 0, y: 0, width: 320, height: 540)
+            settle(devices)
+            XCTAssertNotNil(devices.moduleButton("Add device…"))
+            XCTAssertNotNil(devices.moduleButton("Rename…"))
+            devices.moduleButton("Permissions…")?.performClick(nil)
+            settle(devices)
+            XCTAssertNotNil(devices.moduleButton("Save permissions"))
+            XCTAssertNil(devices.moduleButton("Remove device…"))
+            devices.moduleButton("Cancel")?.performClick(nil)
+            settle(devices)
+            XCTAssertNotNil(devices.moduleButton("Done"))
+        }
+    #endif
+
     #if AVEN_EXAMPLE_MODULES
         func testStatusProjectionAndRevocation() throws {
             _ = NSApplication.shared
@@ -42,9 +119,7 @@ final class ModuleSettingsTests: XCTestCase {
             page.sizingOptions = []
             page.frame = NSRect(x: 0, y: 0, width: 550, height: 600)
             settle(page)
-            let toggle = try XCTUnwrap(page.moduleButton("Show details"))
-            toggle.performClick(nil)
-            settle(page)
+            XCTAssertNil(page.moduleButton("Show details"))
             XCTAssertFalse(page.hasModuleLabel("Account unverified"))
             page.rootView = pane(ModuleAccount(provider: .inactive, snapshot: .saved))
             settle(page)
@@ -61,8 +136,7 @@ final class ModuleSettingsTests: XCTestCase {
             page.rootView = pane(.excluded)
             settle(page)
             XCTAssertFalse(page.hasModuleLabel("Subscription active"))
-            XCTAssertTrue(toggle === page.moduleButton("Show details"))
-            XCTAssertEqual(toggle.state, .on)
+            XCTAssertNil(page.moduleButton("Show details"))
             page.rootView = Pane(mounted: false, scheme: .light) {}
             settle(page)
         }

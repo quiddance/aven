@@ -17,7 +17,37 @@ public enum ManagedOperation: Sendable {
     case renameCurrentDevice(ManagedMembership, name: String)
     case replaceKit(URL)
     case checkout
+    case checkoutFor(BillingInterval)
     case portal
+}
+
+public enum BillingInterval: UInt8, Codable, Sendable, CaseIterable {
+    case monthly = 1, quarterly = 3, annual = 12
+}
+
+/// Public display information only. The provider resolves checkout prices.
+public struct SubscriptionOffer: Equatable, Sendable, Codable {
+    public let months: BillingInterval
+    public let currency: String
+    public let amount: Int
+
+    public init(months: BillingInterval, currency: String, amount: Int) throws {
+        guard (1...99_999_999).contains(amount), currency.utf8.count == 3,
+            currency.utf8.allSatisfy({ (97...122).contains($0) })
+        else { throw ManagedError.invalid }
+        self.months = months
+        self.currency = currency
+        self.amount = amount
+    }
+
+    private enum CodingKeys: String, CodingKey { case months, currency, amount }
+    public init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            months: row.decode(BillingInterval.self, forKey: .months),
+            currency: row.decode(String.self, forKey: .currency),
+            amount: row.decode(Int.self, forKey: .amount))
+    }
 }
 
 public enum ManagedChange: Sendable {
@@ -91,7 +121,9 @@ public struct ManagedDevice: Identifiable, Decodable, Equatable, Sendable {
     public let id: String
     public let rights: Int
 
-    public init(id: String, rights: Int) {
+    public let info: ManagedDeviceInfo?
+    public init(id: String, rights: Int, info: ManagedDeviceInfo? = nil) {
+        self.info = info
         self.id = id
         self.rights = rights
     }
@@ -176,12 +208,19 @@ public struct ManagedMembership: Sendable {
 public protocol ManagedProvider: Sendable {
     // Discovery must be local, side-effect free and independent of connectivity.
     var availability: ManagedServiceStatus { get }
+    var supportsHostedBilling: Bool { get }
     var supportsDeviceRenaming: Bool { get }
     var supportsRecoveryReview: Bool { get }
     func perform(_ operation: ManagedOperation) async throws -> ManagedSnapshot
+    func subscriptionOffers() async throws -> [SubscriptionOffer]
+    /// Read-only checks may run periodically for saved accounts. Never replay pending changes.
+    func subscriptionOverview() async throws -> ManagedSnapshot
 }
 
 extension ManagedProvider {
+    public func subscriptionOffers() async throws -> [SubscriptionOffer] { [] }
+    public func subscriptionOverview() async throws -> ManagedSnapshot { .saved }
+    public var supportsHostedBilling: Bool { false }
     public var supportsDeviceRenaming: Bool { false }
     public var supportsRecoveryReview: Bool { false }
 }

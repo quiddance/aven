@@ -65,7 +65,7 @@ import Foundation
     #expect(throws: ManagedError.invalid) {
         try ManagedMembership(
             current: other, devices: [other], revision: 1, generation: 1,
-            hostedPage: URL(string: "https://billing.stripe.com/"))
+            hostedPage: URL(string: "https://billing.example/"))
     }
     let noBilling = try ManagedMembership(current: other, devices: [other], revision: 1, generation: 1)
     #expect(noBilling.status == .unavailable)
@@ -122,7 +122,7 @@ import Foundation
     #expect(!missing.permits(.close))
     let hosted = try ManagedMembership(
         current: me, devices: [me], revision: 1, generation: 1,
-        hostedPage: URL(string: "https://billing.stripe.com/"), checkpoint: proof)
+        hostedPage: URL(string: "https://billing.example/"), checkpoint: proof)
     #expect(!hosted.permits(.close))
     let standalone = StandaloneProvider()
     #expect(!standalone.supportsRecoveryReview)
