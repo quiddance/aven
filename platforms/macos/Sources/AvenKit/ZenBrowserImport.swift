@@ -19,27 +19,31 @@ public struct ZenBrowserImport: Sendable {
         }
     }
 
-    init(root: URL, includeProfileData: Bool) {
-        let folders = root.appendingPathComponent("Profiles")
-        let directories =
-            (try? FileManager.default.contentsOfDirectory(
-                at: folders, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
-        let candidates = directories.filter {
-            $0.resolvingSymlinksInPath().path == $0.standardizedFileURL.path
-                && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    init(root: URL?, layout: BrowserFolderLayout, includeProfileData: Bool, scan: BrowserImportScan) {
+        let candidates: [URL]
+        if layout == .profile {
+            candidates = [root].compactMap { $0 }
+        } else {
+            let folders = layout == .profiles ? root : root.flatMap { scan.directory(in: $0, named: "Profiles") }
+            candidates =
+                folders.map { scan.subdirectories(in: $0) }?.sorted {
+                    $0.lastPathComponent < $1.lastPathComponent
+                } ?? []
+        }
+        if candidates.isEmpty { scan.issues.insert(.unsupportedLayout) }
         guard candidates.count <= 256 else {
+            scan.issues.insert(.tooManyProfiles)
             profiles = []; organization = nil
             organizationIssue = "Too many Zen profiles were found. Import a browser export file instead."
             return
         }
         var profiles = [Profile](), layouts = [BrowserOrganizationImport.Space](), skipped = 0, issues = [String]()
-        let names = Self.profileNames(root)
+        let names = layout == .data ? root.map { Self.profileNames($0, scan: scan) } ?? [:] : [:]
         for directory in candidates {
             let key = directory.lastPathComponent
             var session: ZenSessionImport?
             let prefs =
-                (try? LocalBrowserImport.read(directory.appendingPathComponent("prefs.js"), limit: 4 * 1024 * 1024))
+                scan.read(in: directory, named: "prefs.js", limit: 4 * 1024 * 1024)
                 .flatMap { String(data: $0, encoding: .utf8) } ?? ""
             let separate =
                 prefs.range(
@@ -48,12 +52,13 @@ public struct ZenBrowserImport: Sendable {
             // Prefer the saved session, then Zen's clean backup. Never combine different generations.
             for name in ["zen-sessions.jsonlz4", "zen-sessions-backup/clean.jsonlz4"] {
                 guard
-                    let data = try? LocalBrowserImport.read(
-                        directory.appendingPathComponent(name), limit: 16 * 1024 * 1024)
+                    let data = scan.read(in: directory, named: name, limit: 16 * 1024 * 1024)
                 else { continue }
                 if let parsed = try? ZenSessionImport(data: data, containerSpecificEssentials: separate) {
-                    session = parsed; break
+                    session = parsed
+                    break
                 }
+                scan.issues.insert(.unreadable)
             }
             if let session {
                 skipped += session.organization.skipped
@@ -65,12 +70,12 @@ public struct ZenBrowserImport: Sendable {
             } else {
                 issues.append(key)
             }
-            let containers = Self.containers(directory)
+            let containers = Self.containers(directory, scan: scan)
             let contexts = (session?.contexts ?? []).union(containers.keys).union([0]).sorted()
-            let places = LocalBrowserImport.file(in: directory, named: "places.sqlite", limit: 512 * 1024 * 1024)
+            let places = scan.file(in: directory, named: "places.sqlite", limit: 512 * 1024 * 1024)
             let cookies =
                 includeProfileData
-                ? LocalBrowserImport.file(in: directory, named: "cookies.sqlite", limit: 512 * 1024 * 1024) : nil
+                ? scan.file(in: directory, named: "cookies.sqlite", limit: 512 * 1024 * 1024) : nil
             for context in contexts {
                 var files = [LocalBrowserImport.Category: URL]()
                 // Gecko history and bookmarks belong to the whole source profile, not an individual container.
@@ -89,6 +94,7 @@ public struct ZenBrowserImport: Sendable {
             }
         }
         guard profiles.count <= 256, layouts.count <= 256 else {
+            scan.issues.insert(.tooManyProfiles)
             self.profiles = []; organization = nil
             organizationIssue = "Too many Zen containers or Spaces were found. Import a browser export file instead."
             return
@@ -101,10 +107,9 @@ public struct ZenBrowserImport: Sendable {
             : "Some Zen layouts couldn’t be read. Quit Zen and try again. Current Zen saved sessions are supported; bookmarks and history remain available."
     }
 
-    private static func containers(_ directory: URL) -> [Int: String] {
+    private static func containers(_ directory: URL, scan: BrowserImportScan) -> [Int: String] {
         guard
-            let data = try? LocalBrowserImport.read(
-                directory.appendingPathComponent("containers.json"), limit: 1024 * 1024),
+            let data = scan.read(in: directory, named: "containers.json", limit: 1024 * 1024),
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let identities = json["identities"] as? [[String: Any]], identities.count <= 256
         else { return [:] }
@@ -117,8 +122,8 @@ public struct ZenBrowserImport: Sendable {
         return result
     }
 
-    private static func profileNames(_ root: URL) -> [String: String] {
-        guard let data = try? LocalBrowserImport.read(root.appendingPathComponent("profiles.ini"), limit: 256 * 1024),
+    private static func profileNames(_ root: URL, scan: BrowserImportScan) -> [String: String] {
+        guard let data = scan.read(in: root, named: "profiles.ini", limit: 256 * 1024),
             let text = String(data: data, encoding: .utf8)
         else { return [:] }
         var sections = [[String: String]](), current = [String: String]()

@@ -13,12 +13,11 @@ public struct ChromiumExtensionImport: Identifiable, Sendable {
     let directory: URL
     private let iconFiles: [URL]
 
-    static func discover(in directory: URL) -> [Self] {
+    static func discover(in directory: URL, scan: BrowserImportScan = BrowserImportScan()) -> [Self] {
         var settings = [String: [String: Any]]()
         for name in ["Preferences", "Secure Preferences"] {
             guard
-                let data = try? LocalBrowserImport.read(
-                    directory.appendingPathComponent(name), limit: 16 * 1024 * 1024),
+                let data = scan.read(in: directory, named: name, limit: 16 * 1024 * 1024),
                 let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                 let entries = (root["extensions"] as? [String: Any])?["settings"] as? [String: [String: Any]],
                 entries.count <= 1024

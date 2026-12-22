@@ -1,4 +1,5 @@
 import AppKit
+import AvenCore
 import AvenKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -57,6 +58,33 @@ enum ImportBrowser: String, CaseIterable, Identifiable {
         }
     }
 
+    func unavailableMessage(_ issue: BrowserImportIssue) -> String {
+        let reason: String
+        switch issue {
+        case .missingFolder:
+            reason = "Aven couldn’t find \(rawValue)’s data folder. Use Browse to choose its location."
+        case .unsupportedLayout:
+            reason = "Aven couldn’t find a supported \(rawValue) profile here. Use Browse to choose one profile."
+        case .noData:
+            reason = "Aven found \(rawValue)’s data folder but no supported data to import."
+        case .accessDenied:
+            reason =
+                "Aven doesn’t have permission to read \(rawValue)’s data. Check access in System Settings → Privacy & Security."
+        case .linked:
+            reason = "Aven skips symbolic links in \(rawValue)’s data to keep imports inside the source folder."
+        case .oversized:
+            reason = "A file in \(rawValue)’s data exceeds Aven’s import size limit."
+        case .tooManyProfiles:
+            reason = "\(rawValue) has more profiles or Spaces than Aven can import at once."
+        case .unreadableExport:
+            return
+                "Aven couldn’t read the selected \(rawValue) export. Use Change \(rawValue) Export to choose a new Markdown file."
+        case .unreadable:
+            reason = "Aven couldn’t read \(rawValue)’s data. Quit \(rawValue), then try again."
+        }
+        return reason + " You can also use More Options → Import from Files."
+    }
+
     static func installed(using applicationURL: (String) -> URL?) -> [Self: URL] {
         var installed = [Self: URL]()
         for browser in allCases {
@@ -81,6 +109,9 @@ struct OnboardingView: View {
     @State private var progress = OnboardingProgress()
     @State private var browserIcons: [ImportBrowser: NSImage]?
     @State private var browser: ImportBrowser?
+    @State private var scanRequest = 0
+    @State private var selectedFolder: URL?
+    @State private var wrongFolder = false
     @State private var migration: WorkspaceMigrationMode?
     @State private var localImport: LocalBrowserImport?
     @State private var checkedCategories = Set<LocalBrowserImport.Category>()
@@ -144,8 +175,7 @@ struct OnboardingView: View {
             switch result {
             case .success(let url):
                 diaExport = url
-                localImport = nil
-                Task { await checkBrowser() }
+                requestScan()
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError { store.error = error.localizedDescription }
             }
@@ -190,7 +220,7 @@ struct OnboardingView: View {
                 }
                 browserIcons = installed.mapValues { NSWorkspace.shared.icon(forFile: $0.path) }
             }
-            .task(id: browser) { await checkBrowser() }
+            .task(id: scanRequest) { await checkBrowser() }
     }
 
     private var setupContent: some View {
@@ -376,12 +406,10 @@ struct OnboardingView: View {
                     let selected = browser == choice
                     Button {
                         guard browser != choice else { return }
-                        localImport = nil
-                        checkedCategories.removeAll()
-                        checkedExtensions.removeAll()
-                        extensionSettings = false
                         diaExport = nil
+                        selectedFolder = nil
                         browser = choice
+                        requestScan()
                     } label: {
                         VStack(spacing: 6) {
                             Image(nsImage: icon).resizable().scaledToFit()
@@ -413,15 +441,29 @@ struct OnboardingView: View {
                 .help(diaExport?.path ?? "")
             }
         }
+        if let browser, let source = LocalBrowserImport.Source(rawValue: browser.rawValue) {
+            BrowserFolderChoice(source: source, wrongFolder: wrongFolder) { url in
+                guard self.browser == browser, migrationStep == .source, !importing else { return }
+                selectedFolder = url
+                requestScan()
+            }
+            .id(browser)
+        }
         if let localImport, !localImport.categories.isEmpty {
             Text("Ready to review.")
                 .font(.callout).foregroundStyle(OnboardingStyle.secondary)
         } else if let browser {
-            if browser != .other, localImport == nil {
+            if browser != .other, localImport == nil, !wrongFolder, !awaitingFolder || diaExport != nil {
                 ProgressView("Checking for browser data…").controlSize(.small)
-            } else {
-                Text("No readable data found. Try Import from Files under More Options.")
-                    .font(.callout).foregroundStyle(OnboardingStyle.secondary)
+            } else if let issue = localImport?.discoveryIssue {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(browser.unavailableMessage(issue))
+                        .font(.callout).foregroundStyle(OnboardingStyle.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Try Again", action: requestScan)
+                        .onboardingButtons()
+                        .accessibilityLabel("Check \(browser.rawValue) for data again")
+                }
             }
         } else {
             Text("You’ll choose what to import next.").font(.callout).foregroundStyle(OnboardingStyle.secondary)
@@ -486,16 +528,38 @@ struct OnboardingView: View {
         }
     }
 
+    private var awaitingFolder: Bool {
+        LocalBrowserImport.requiresFolderSelection && selectedFolder == nil
+    }
+
+    private func requestScan() {
+        checkedCategories.removeAll()
+        checkedExtensions.removeAll()
+        extensionSettings = false
+        wrongFolder = false
+        localImport = nil
+        scanRequest += 1
+    }
+
     private func checkBrowser() async {
+        let request = scanRequest
         guard let browser, let source = LocalBrowserImport.Source(rawValue: browser.rawValue) else { return }
         let includeProfileData = store.engine != nil
         let export = diaExport
+        let folder = selectedFolder
+        guard !awaitingFolder || export != nil else { return }
         let result = await Task.detached(priority: .userInitiated) {
             let access = export?.startAccessingSecurityScopedResource() == true
             defer { if access { export?.stopAccessingSecurityScopedResource() } }
-            return LocalBrowserImport(source: source, includeProfileData: includeProfileData, diaExport: export)
+            return LocalBrowserImport.discover(
+                source: source, includeProfileData: includeProfileData, diaExport: export,
+                selectedFolder: folder, requiresSelection: LocalBrowserImport.requiresFolderSelection)
         }.value
-        guard !Task.isCancelled, self.browser == browser, diaExport == export else { return }
+        guard !Task.isCancelled, request == scanRequest, self.browser == browser, diaExport == export else { return }
+        if folder != nil, result?.usesSelectedFolder != true {
+            wrongFolder = true
+        }
+        guard let result else { return }
         localImport = result
         checkedCategories = Set(result.defaultCategories)
         checkedExtensions = Set(

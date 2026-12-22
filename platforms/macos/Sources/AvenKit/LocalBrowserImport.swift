@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 
 public struct LocalBrowserImport: Sendable {
-    public enum Source: String, Sendable {
+    public enum Source: String, CaseIterable, Sendable {
         case arc = "Arc"
         case dia = "Dia"
         case chrome = "Chrome"
@@ -25,8 +25,15 @@ public struct LocalBrowserImport: Sendable {
 
     private static let bookmarksLimit = 16 * 1024 * 1024
     private static let databaseLimit = 512 * 1024 * 1024
+    private let folderAccess: BrowserImportFolder?
+    package var usesSelectedFolder: Bool { folderAccess != nil }
     private let source: Source
     private let files: [Category: URL]
+    private let issues: Set<BrowserImportIssue>
+    package var discoveryIssue: BrowserImportIssue? {
+        BrowserImportIssue.resolve(issues, hasData: !categories.isEmpty)
+    }
+
     public let arc: ArcBrowserImport?
     public let zen: ZenBrowserImport?
     public let chrome: ArcBrowserImport?
@@ -42,43 +49,82 @@ public struct LocalBrowserImport: Sendable {
         categories.filter(\.selectedByDefault)
     }
 
-    public init(source: Source, includeProfileData: Bool, diaExport: URL? = nil) {
-        let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")
-        self.init(source: source, library: library, includeProfileData: includeProfileData, diaExport: diaExport)
+    static var library: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library", isDirectory: true)
     }
 
-    init(source: Source, library: URL, includeProfileData: Bool, diaExport: URL? = nil) {
+    package static var requiresFolderSelection: Bool {
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+    }
+
+    public init(source: Source, includeProfileData: Bool, diaExport: URL? = nil) {
+        self.init(source: source, library: Self.library, includeProfileData: includeProfileData, diaExport: diaExport)
+    }
+
+    package static func discover(
+        source: Source, includeProfileData: Bool, diaExport: URL?, selectedFolder: URL?,
+        requiresSelection: Bool, library: URL? = nil
+    ) -> Self? {
+        let library = library ?? Self.library
+        let access = selectedFolder.flatMap { BrowserImportFolder($0, source: source, library: library) }
+        // An invalid selection must never fall back to an automatic scan, even on older systems.
+        let plan = BrowserImportRead.plan(
+            requiresSelection: requiresSelection || selectedFolder != nil, hasSelection: access != nil,
+            hasExport: source == .dia && diaExport != nil)
+        guard plan != .awaitFolder else { return nil }
+        return Self(
+            source: source, library: library, includeProfileData: includeProfileData, diaExport: diaExport,
+            folderAccess: access, exportOnly: plan == .exportOnly)
+    }
+
+    init(
+        source: Source, library: URL, includeProfileData: Bool, diaExport: URL? = nil,
+        folderAccess: BrowserImportFolder? = nil, exportOnly: Bool = false
+    ) {
+        self.folderAccess = folderAccess
         self.source = source
         let library = library.resolvingSymlinksInPath()
-        let support = library.appendingPathComponent("Application Support")
+        let scan = BrowserImportScan()
+        let root: URL?
+        if exportOnly {
+            root = nil
+        } else if let folderAccess {
+            root = folderAccess.root
+            scan.issues.formUnion(folderAccess.issues)
+        } else {
+            root = scan.directory(in: library, named: source.dataFolderPath)
+        }
+        if !exportOnly, root == nil { scan.issues.insert(.missingFolder) }
+        let layout = folderAccess?.layout ?? (source == .arc ? .container : .data)
         var files = [Category: URL]()
         var arc: ArcBrowserImport?
         var zen: ZenBrowserImport?
         var chrome: ArcBrowserImport?
         switch source {
-        case .arc:
-            arc = ArcBrowserImport(library: library, includeProfileData: includeProfileData)
-        case .chrome, .opera, .vivaldi, .brave:
-            chrome = ArcBrowserImport(library: library, includeProfileData: includeProfileData, source: source)
-        case .dia:
-            chrome = ArcBrowserImport(
-                library: library, includeProfileData: includeProfileData, source: .dia, diaExport: diaExport)
+        case .arc, .chrome, .opera, .vivaldi, .brave, .dia:
+            let imported = ArcBrowserImport(
+                root: root, folderLayout: layout, includeProfileData: includeProfileData, source: source,
+                diaExport: diaExport, scan: scan)
+            if source == .arc { arc = imported } else { chrome = imported }
         case .zen:
-            zen = ZenBrowserImport(root: support.appendingPathComponent("zen"), includeProfileData: includeProfileData)
+            zen = ZenBrowserImport(root: root, layout: layout, includeProfileData: includeProfileData, scan: scan)
         case .firefox:
-            let root = support.appendingPathComponent("Firefox")
-            if let profile = Self.geckoProfile(root) {
-                let places = Self.file(in: profile, named: "places.sqlite", limit: Self.databaseLimit)
+            guard let root else { break }
+            if let profile = Self.geckoProfile(root, layout: layout, scan: scan) {
+                let places = scan.file(in: profile, named: "places.sqlite", limit: Self.databaseLimit)
                 files[.bookmarks] = places
                 if includeProfileData {
                     files[.history] = places
-                    files[.cookies] = Self.file(in: profile, named: "cookies.sqlite", limit: Self.databaseLimit)
+                    files[.cookies] = scan.file(in: profile, named: "cookies.sqlite", limit: Self.databaseLimit)
                 }
+            } else {
+                scan.issues.insert(.unsupportedLayout)
             }
         case .safari:
-            files[.bookmarks] = Self.file(
-                in: library.appendingPathComponent("Safari"), named: "Bookmarks.plist", limit: Self.bookmarksLimit)
+            guard let root else { break }
+            files[.bookmarks] = scan.file(in: root, named: "Bookmarks.plist", limit: Self.bookmarksLimit)
         }
+        self.issues = scan.issues
         self.files = files
         self.arc = arc
         self.zen = zen
@@ -98,8 +144,7 @@ public struct LocalBrowserImport: Sendable {
     }
 
     static func file(in folder: URL, named name: String, limit: Int) -> URL? {
-        let url = folder.appendingPathComponent(name)
-        return isRegularSource(url, limit: limit) ? url : nil
+        BrowserImportScan().file(in: folder, named: name, limit: limit)
     }
 
     private static func isRegularSource(_ url: URL, limit: Int) -> Bool {
@@ -125,23 +170,21 @@ public struct LocalBrowserImport: Sendable {
         return data
     }
 
-    private static func geckoProfile(_ root: URL) -> URL? {
-        let profileDirectory = root.appendingPathComponent("Profiles")
-        let data = try? read(root.appendingPathComponent("profiles.ini"), limit: 256 * 1024)
+    private static func geckoProfile(_ root: URL, layout: BrowserFolderLayout, scan: BrowserImportScan) -> URL? {
+        if layout == .profile { return root }
+        guard let profileDirectory = layout == .profiles ? root : scan.directory(in: root, named: "Profiles")
+        else { return nil }
+        let data = layout == .profiles ? nil : scan.read(in: root, named: "profiles.ini", limit: 256 * 1024)
         switch BrowserProfileSelection.gecko(data) {
-        case .named(let name): return profileDirectory.appendingPathComponent(name)
+        case .named(let name): return scan.directory(in: profileDirectory, named: name)
         case .ambiguous: return nil
         case .fallback: break
         }
         // A lone standard profile is unambiguous even if Gecko has not recorded a default.
-        guard profileDirectory.resolvingSymlinksInPath().path == profileDirectory.standardizedFileURL.path else {
-            return nil
-        }
-        let profiles =
-            (try? FileManager.default.contentsOfDirectory(
-                at: profileDirectory, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
-        let candidates = profiles.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-        return candidates.count == 1 ? candidates.first : nil
+        guard scan.issues.isEmpty else { return nil }
+        let candidates = scan.subdirectories(in: profileDirectory)
+        guard candidates.count == 1, scan.issues.isSubset(of: [.linked]) else { return nil }
+        return candidates.first
     }
 
     private func bookmarks(_ file: URL) throws -> BookmarkImport {
