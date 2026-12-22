@@ -57,6 +57,7 @@ private final class DesktopCommandBar {
     private let spaceID: UUID
     private let profileID: UUID
     private let editTabID: UUID?
+    private let initialContextRevision: UInt64
     private let splitContextRevision: UInt64?
     private let scopedSplitPolicy: Bool
     private let splitAnchor: UUID?
@@ -112,8 +113,9 @@ private final class DesktopCommandBar {
             else { return nil }
         }
         self.scopedSplitPolicy = scopedSplitPolicy
-        splitAnchor = addingSplit ? space.selectedTabID : nil
-        initialSplit = addingSplit ? space.activeSplit : nil
+        initialContextRevision = revisions.context
+        splitAnchor = space.selectedTabID
+        initialSplit = space.activeSplit
         if scopedSplitPolicy {
             guard addingSplit, let workspace, let selected = space.selectedTabID,
                 (try? workspace.validateSplitCommand(
@@ -343,10 +345,8 @@ private final class DesktopCommandBar {
         workspace: Workspace, space: AvenSpace, preferences: ProfilePreferences
     ) -> [CommandBarResult] {
         let visible = addingSplit ? space.visibleTabIDs : []
-        var excluded = space.tabs.filter { visible.contains($0.id) }.map(\.url)
-        if case .page(let url) = desktopNavigation(workflow.query, searchEngine: preferences.searchEngine) {
-            excluded.append(url)
-        }
+        let excluded = space.tabs.filter { visible.contains($0.id) }.map(\.url)
+        let input = desktopNavigation(workflow.query, searchEngine: preferences.searchEngine)
         let excludedTabs =
             addingSplit
             ? space.tabs.compactMap { tab in
@@ -362,7 +362,7 @@ private final class DesktopCommandBar {
             excluding: excluded,
             suggestions: (nativeSearchEnabled ? nativeSuggestionsEnabled : preferences.suggestions)
                 && suggestions?.revision == revisions?.rows
-                ? suggestions?.request : nil, history: isPrivate ? nil : lookup)
+                ? suggestions?.request : nil, history: isPrivate ? nil : lookup, ordering: .adaptive(input))
     }
 
     private func canOpen(_ url: URL, workspace: Workspace) -> Bool {
@@ -530,13 +530,23 @@ private final class DesktopCommandBar {
         return resolveSubmission(index: index, providerOnly: providerOnly)
     }
 
+    // Modifier submission keeps the displayed query, provider and row identity.
+    // A normal command bar must still refer to its original window and panes.
+    private var canSubmitSplit: Bool {
+        if addingSplit { return true }
+        guard let workspace, let splitAnchor, revisions?.context == initialContextRevision else { return false }
+        return
+            (try? workspace.validateSplitCommand(
+                in: child, space: spaceID, selected: splitAnchor, split: initialSplit)) != nil
+    }
+
     func submitSplit(index: Int?, providerOnly: Bool) -> (SplitSubmission, String?) {
-        guard addingSplit, let workspace else { return (.none, nil) }
-        let (kind, value) = resolveSubmission(index: index, providerOnly: providerOnly)
+        guard canSubmitSplit, let workspace else { return (.none, nil) }
+        let (kind, value) = resolveSubmission(index: index, providerOnly: providerOnly, asSplit: true)
         guard let value else { return (.none, nil) }
         if kind == .provider { return (.provider, value) }
         do {
-            if scopedSplitPolicy {
+            if scopedSplitPolicy || !addingSplit {
                 guard let splitAnchor else { return (.none, nil) }
                 let tab = kind == .selectTab ? UUID(uuidString: value) : nil
                 let url = kind == .navigate ? URL(string: value) : nil
@@ -563,10 +573,12 @@ private final class DesktopCommandBar {
     func visitSplitSubmission(
         index: Int?, providerOnly: Bool, context: UnsafeMutableRawPointer?, visitor: DesktopSplitSubmissionVisitor
     ) -> Bool {
-        guard !visiting, scopedSplitPolicy, addingSplit, let revisions, shownRevision == revisions.rows,
+        guard !visiting, (scopedSplitPolicy || !addingSplit), canSubmitSplit, let revisions,
+            shownRevision == revisions.rows,
             let current = current()
         else { return false }
-        let (kind, value) = resolveSubmission(index: index, providerOnly: providerOnly, preview: true)
+        let (kind, value) = resolveSubmission(
+            index: index, providerOnly: providerOnly, asSplit: true, preview: true)
         guard let value, kind != .none else { return false }
         let url: String
         let profile: String
@@ -607,13 +619,13 @@ private final class DesktopCommandBar {
     }
 
     private func resolveSubmission(
-        index: Int?, providerOnly: Bool, preview: Bool = false
+        index: Int?, providerOnly: Bool, asSplit: Bool = false, preview: Bool = false
     ) -> (Submission, String?) {
         guard !visiting, let revisions, shownRevision == revisions.rows, let context = current()
         else { return (.none, nil) }
         let index = index ?? workflow.selectedIndex
         if index == shownResults.count, shownNewDocument {
-            guard !providerOnly, !preview, offersNewDocument(in: context) else { return (.none, nil) }
+            guard !providerOnly, !asSplit, !preview, offersNewDocument(in: context) else { return (.none, nil) }
             if isPrivate {
                 guard let privateWindow,
                     let url = privateWindow.newDocumentURL(
@@ -625,13 +637,15 @@ private final class DesktopCommandBar {
             return (.newDocument, BrowserCommand.newDocument.rawValue)
         }
         guard shownResults.indices.contains(index) else { return (.none, nil) }
-        let item = shownResults[index]
+        var item = shownResults[index]
         if providerOnly {
-            guard case .provider = item else { return (.none, nil) }
+            let input = desktopNavigation(workflow.query, searchEngine: context.preferences.searchEngine)
+            guard let provider = item.providerForTab(in: shownResults, input: input) else { return (.none, nil) }
+            item = .provider(provider)
         }
         let canNavigate = navigationRow(preferences: context.preferences, workspace: context.workspace).enabled
         var resolved = workflow
-        let submission = resolved.submit(item, canNavigate: canNavigate, addingSplit: addingSplit)
+        let submission = resolved.submit(item, canNavigate: canNavigate, addingSplit: asSplit)
         if !preview { workflow = resolved }
         switch submission {
         case .none:

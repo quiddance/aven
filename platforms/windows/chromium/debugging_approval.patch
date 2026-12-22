@@ -45,9 +45,9 @@
    if (infobars::IsInfoBarMigrated(
            infobars::InfoBarDelegate::
                DEV_TOOLS_REMOTE_DEBUGGING_INFOBAR_DELEGATE)) {
-@@ -591,6 +605,7 @@
+@@ -713,6 +727,7 @@
      delegate->AddObserver(this);
-     infobar_ = GlobalConfirmInfoBar::Show(std::move(delegate));
+     infobar_ = GlobalConfirmInfoBar::Show(std::move(delegate))->GetWeakPtr();
    }
 +#endif
  }

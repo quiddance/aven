@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "aven_desktop/desktop_navigation.h"
 #include "aven_desktop/split_resizing.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
@@ -54,9 +55,7 @@ class CommandLine;
 class SequencedTaskRunner;
 }
 namespace content {
-class BrowserContext;
 class NavigationHandle;
-class NavigationThrottleRegistry;
 }  // namespace content
 
 namespace aven {
@@ -374,10 +373,18 @@ class Desktop : public content::WebContentsDelegate {
   void SelectSidebarPage(base::WeakPtr<content::WebContents> page);
   std::string SidebarPageTabID(content::WebContents* page) const;
   bool SelectRegularTab(const std::string& id);
+  struct SavedRegularTab {
+    std::string space, id, profile, raw_url;
+    bool operator==(const SavedRegularTab&) const = default;
+  };
+#if BUILDFLAG(IS_WIN)
+  void CloseSavedRegularTab(const SavedRegularTab& expected);
+#endif
   bool CanSelectSavedRegularTab(
       const std::string& id,
       bool* in_other_window = nullptr,
-      std::optional<bool> expected_pinned = std::nullopt) const;
+      std::optional<bool> expected_pinned = std::nullopt,
+      std::optional<SavedRegularTab>* saved = nullptr) const;
   bool SupportsDuplicateTab() const;
   bool CanDuplicateSidebarTab(const std::string& space,
                               const std::string& id) const;
@@ -968,7 +975,7 @@ class Desktop : public content::WebContentsDelegate {
     base::RepeatingCallback<std::string()> request_close;
     base::RepeatingCallback<bool(const std::string&, bool)> finish_close;
     bool quick_view = false;
-    void* workspace_identity = nullptr;
+    raw_ptr<void> workspace_identity = nullptr;
     base::RepeatingCallback<bool(const ShortcutRouteKey&)> application_quit;
     base::RepeatingCallback<std::optional<uint64_t>()> revision;
     base::RepeatingCallback<std::string()> preview_child;
@@ -1387,6 +1394,11 @@ class Desktop : public content::WebContentsDelegate {
       base::RepeatingCallback<bool()> can_activate,
       base::OnceCallback<void(std::u16string)> report_failure);
 
+  bool CanSwitchSpace() const;
+  bool IsActiveSpace(std::string_view id) const {
+    return active_space_id_ == id;
+  }
+  const std::string& ActiveSpaceProfileID() const { return space_profile_id_; }
   bool IsWorkspaceProfileAccessible(const std::string& id) const;
   void NotifyOtherWindowOfWorkspaceChange();
 
@@ -1713,7 +1725,6 @@ class Desktop : public content::WebContentsDelegate {
       base::OnceCallback<void(std::u16string)> report_failure,
       std::string load_error);
 
-  bool CanSwitchSpace() const;
   void FinishSpaceSwitch(const std::string& id,
                          bool focus_page,
                          std::string error);
@@ -1812,7 +1823,7 @@ class Desktop : public content::WebContentsDelegate {
   void RestoreTab(const std::string& id,
                   const std::string& space_id,
                   const std::string& profile_id,
-                  const GURL& url,
+                  const std::string& raw_url,
                   const std::u16string& title,
                   bool selected,
                   bool pending_web_navigation,
@@ -2037,14 +2048,19 @@ class Desktop : public content::WebContentsDelegate {
   base::WeakPtrFactory<Desktop> weak_{this};
 };
 
+// WinUser defines CreateWindow before this declaration on Windows.
+#if BUILDFLAG(IS_WIN)
+#pragma push_macro("CreateWindow")
+#undef CreateWindow
+#endif
 std::unique_ptr<Desktop> CreateWindow(Profile* profile,
                                       base::OnceClosure closed);
+#if BUILDFLAG(IS_WIN)
+#pragma pop_macro("CreateWindow")
+#endif
 std::unique_ptr<ChromeBrowserMainExtraParts> CreateDesktopParts();
 bool HandleDesktopExternalCommandLine(const base::CommandLine& command);
-void AddDesktopNavigationThrottle(
-    content::NavigationThrottleRegistry& registry);
 #if BUILDFLAG(IS_WIN)
-bool IsPinnedPrivateBrowserContext(content::BrowserContext* context);
 bool ProtectPinnedGlancePage(
     content::WebContents& page,
     base::RepeatingCallback<bool(const GURL&)> permits);

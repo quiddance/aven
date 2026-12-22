@@ -55,6 +55,24 @@ passed visibility, modules, 3-second stability and normal typed Int32 exit0.
 The utility and installer did not inspect profile contents. Foreground switching
 and minimized-window restore remain unverified.
 
+## Incremental Chromium builds on macOS
+
+Keep one Windows checkout and Ninja output per active branch of Chromium, architecture and configuration. Use the commit and depot_tools revision from [the desktop pin](../macos/chromium/lock.json). A Chromium branch change, such as 158 to 159, needs a separate cold build. Keep the working build available during qualification. The release cache in `aven-builds` currently targets macOS. Windows requires its own object files and SDK.
+
+For local edits on a qualified checkout, reuse the existing output. Verify the source pin, target, build arguments, toolchain and SDK before reusing it. With the host-built ARM64 content blocker, Swift bridge and validated Custos package available, stage the current task from its worktree under the shared build lease.
+
+```sh
+python3 platforms/desktop/build.py "$CHROMIUM_SRC" windows --arch arm64 \
+  --stage-only --preserve-gn-args --custos-sdk "$CUSTOS_PACKAGE" \
+  --swift-bridge "$AVEN_WINDOWS_BRIDGE"
+```
+
+Omit `--preserve-gn-args` on the first stage to initialize the Windows arguments. The desktop tool composes dependent patches against the pin in a temporary Git index and checks the result before applying it. A conflicting checkout needs inspection. Preserve unknown edits. Repeating the stage leaves identical sources and independent Custos files in place. Use the pinned host GN and Ninja with `out/aven-win-arm64`, inspect a dry run for `chrome`, and verify the final dry run after building. Stage the matching WinUI and Swift runtime files separately for an isolated guest test.
+
+Implementation basis on 22 December 2026 was the requested Windows parity work, the Aven desktop staging tools, the cold-build decision in `aven-builds` at `b76ee5c`, and official Chromium `159.0.8154.113` at `d5259508ce2741a8a95a777bc5322901f84ffbf2`. On macOS the stage includes Aven’s existing host gperf adjustment from the 15 November Windows cross-build. It lets the secondary Windows toolchain use the host Xcode executable without importing the Mac-only SDK configuration. The Windows patch contexts follow the upstream message pump, DevTools, private window, GCM and Settings changes. The staging tests in `tools/tests/test_engine.py` and `tools/tests/test_windows_custos.py` cover patch ordering, conflict handling and repeat staging.
+
+On 22 December 2026 the macOS host built the Windows ARM64 `chrome` target at that pin. An immediate second Ninja dry run reported no work. The [navigation declarations](../desktop/chromium/desktop_navigation.h) let Chromium’s browser client register the shared throttle without pulling in Windows UI headers. The [media service](chromium/media_service.h) tracks opaque window identities at pointer width. Its [Windows test](Tests/media_service_test.cc) checks collisions in the low 32 bits and repeated removal. Windows 11 ARM64 verified the staged files and ran the full candidate with a disposable profile. The Custos ABI, simulated hardware callbacks and SQLite creation and reopen checks passed. Physical Windows Hello and the optional mounted-profile fixture were not exercised.
+
 ## Build storage
 
 Apply the [mandatory cleanup procedure](../../docs/PLATFORM_DEVELOPMENT.md#build-cleanup) to **both** the Mac and the Windows guest after each run. Record free space on the actual Windows build and staging volumes before and after. A guest that is off or unreachable leaves cleanup pending until the next connection.

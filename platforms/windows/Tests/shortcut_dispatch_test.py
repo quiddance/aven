@@ -18,10 +18,10 @@ ROOT = Path(__file__).resolve().parents[3]
 
 class ShortcutDispatchTest(unittest.TestCase):
     def test_scoped_effective_binding_ime_repeat_refusal_and_default_retirement(self):
-        compiler = os.environ.get("CXX") or shutil.which("clang++")
-        self.assertIsNotNone(compiler)
         source = (ROOT / "platforms/windows/chromium/shortcut_native.h").read_text()
-        method = source[source.index("bool PreTranslateBrowserShortcut(const MSG& message)") :]
+        start = source.index("static bool IsQuickViewTabShortcut(")
+        helper = source[start : source.index("\n}", start) + 2]
+        method = helper + "\n" + source[source.index("bool PreTranslateBrowserShortcut(const MSG& message)") :]
         peer = (
             WINDOWS_PEER
             + r"""
@@ -101,7 +101,11 @@ int main(){
   assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.effects.back()=="quit"&&owner.scopes.back()==0);
   assert(!owner.PreTranslateBrowserShortcut(key('R'))); // Other QV commands retain their existing controller route.
   assert(owner.PreTranslateBrowserShortcut(key('Q'))); // Retire only Quit's superseded default.
-  owner.route->scope=6;assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.scopes.back()==1);
+  owner.effective.push_back({"nextTab","t",aven::windows::kShortcutControl});
+  assert(owner.PreTranslateBrowserShortcut(key('T'))&&owner.effects.back()=="nextTab");
+  owner.route->scope=6;
+  assert(!owner.PreTranslateBrowserShortcut(key('T')));
+  assert(owner.PreTranslateBrowserShortcut(key('K'))&&owner.scopes.back()==1);
   owner.route->scope=0;keyboard[VK_CONTROL]=0;
   owner.effective={{"dismissFeature","\x1b",0}};
   owner.defaults=owner.effective;owner.admitted=false;
@@ -114,6 +118,86 @@ int main(){
   assert(!retired.PreTranslateBrowserShortcut(key('K'))&&retired.effects.empty());
 }
 """.replace("ACTUAL_KEYS", str(ROOT / "platforms/windows/chromium/shortcut_keys.h")).replace("ACTUAL_METHOD", method)
+        self.compile_run(harness, peer)
+
+    def test_regular_and_private_split_shortcut_mapping(self):
+        native = (ROOT / "platforms/windows/chromium/shortcut_native.h").read_text()
+        private = (ROOT / "platforms/windows/chromium/pinned_private_split.h").read_text()
+        mapping = private[
+            private.index("inline constexpr std::array<PinnedSplitAction") : private.index(
+                "inline bool PinnedPrivatePage::ObserveSplit("
+            )
+        ]
+        dispatch = native[
+            native.index("bool RunBrowserSplitShortcut(") : native.index("static bool IsQuickViewTabShortcut(")
+        ]
+        harness = r"""
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+
+enum class PinnedSplitAction { kAddPane, kMoveLeft, kMoveRight, kMoveUp, kMoveDown, kRotate, kDetach };
+using Action = PinnedSplitAction;
+struct PinnedPrivatePage {
+  struct Tab { std::string AsLowercaseString() const { return "private"; } };
+  PinnedPrivatePage* tabs_ = this;
+  std::optional<Tab> selected_id() { return Tab{}; }
+  bool SplitAvailable() { return true; }
+  bool GetCapture() { return false; }
+  bool RecentTabsComposition() { return composing; }
+  bool composing = false;
+  std::optional<Action> action;
+  int PrepareSplitAction(const char*, int, Action value, const char*) { action = value; return 1; }
+  bool CommitSplitAction(int token) { return token == 1; }
+  bool RunSplitShortcut(int32_t);
+};
+ACTUAL_MAPPING
+struct ShortcutRouteKey { int scope; };
+struct Window {
+  PinnedPrivatePage* private_page_;
+  std::optional<Action> action;
+  int host_ = 1;
+  struct State { std::string selected_tab_id = "regular"; };
+  State Sidebar() { return {}; }
+  bool CanRunPinnedSplit() { return true; }
+  bool OpenSplitCommand() { action = Action::kAddPane; return true; }
+  int PreparePinnedSplit(int, const char*, int, Action value, const char*) { action = value; return 1; }
+  bool CommitPinnedSplit(int, int token) { return token == 1; }
+  ACTUAL_DISPATCH
+};
+int main() {
+  PinnedPrivatePage page;
+  Window owner{&page, {}};
+  struct Case { const char* name; Action expected; };
+  for (auto [name, expected] : {
+      Case{"addSplit", Action::kAddPane}, Case{"moveSplitLeft", Action::kMoveLeft},
+      Case{"moveSplitRight", Action::kMoveRight}, Case{"moveSplitUp", Action::kMoveUp},
+      Case{"moveSplitDown", Action::kMoveDown}, Case{"rotateSplits", Action::kRotate},
+      Case{"closeSplit", Action::kDetach}}) {
+    assert(owner.RunBrowserSplitShortcut({0}, name));
+    assert(owner.action == expected && !page.action);
+    owner.action.reset();
+    assert(owner.RunBrowserSplitShortcut({1}, name));
+    assert(!owner.action && page.action == expected);
+    page.action.reset();
+  }
+  assert(!page.RunSplitShortcut(-1) && !page.RunSplitShortcut(7));
+  page.composing = true;
+  assert(!owner.RunBrowserSplitShortcut({1}, "rotateSplits"));
+  assert(!owner.RunBrowserSplitShortcut({0}, "unknown"));
+  assert(!owner.RunBrowserSplitShortcut({7}, "closeSplit"));
+  assert(!owner.action && !page.action);
+}
+""".replace("ACTUAL_MAPPING", mapping).replace("ACTUAL_DISPATCH", dispatch)
+        self.compile_run(harness)
+
+    def compile_run(self, harness: str, peer: str = "") -> None:
+        compiler = os.environ.get("CXX") or shutil.which("clang++")
+        self.assertIsNotNone(compiler)
         with tempfile.TemporaryDirectory(prefix="aven-shortcut-dispatch-") as temporary:
             folder = Path(temporary)
             (folder / "windows.h").write_text(peer)

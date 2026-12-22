@@ -37,8 +37,8 @@
  
    // Registers |sender_ids| for an app. *Use |InstanceID| instead in new code.*
    //
-@@ -281,6 +286,10 @@
-   virtual void RemoveHeartbeatInterval(const std::string& scope) = 0;
+@@ -246,6 +251,10 @@
+   virtual GCMEncryptionProvider* GetEncryptionProviderInternal();
  
   protected:
 +#if BUILDFLAG(IS_WIN)
@@ -131,10 +131,10 @@
  
    // Begins initialization of the GCM Client. This will not trigger a
    // connection. Must be called on |io_task_runner|.
-@@ -302,6 +311,13 @@
-   virtual void AddHeartbeatInterval(const std::string& scope,
-                                     int interval_ms) = 0;
-   virtual void RemoveHeartbeatInterval(const std::string& scope) = 0;
+@@ -272,6 +281,13 @@
+   virtual void GetInstanceIDData(const std::string& app_id,
+                                  std::string* instance_id,
+                                  std::string* extra_data) = 0;
 +#if BUILDFLAG(IS_WIN)
 + protected:
 +  const GCMStoreCloseLease& storage_close_lease() const { return close_lease_; }

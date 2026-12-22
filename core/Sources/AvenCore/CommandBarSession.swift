@@ -127,8 +127,10 @@ package struct CommandBarSession {
         if request == current { suggestions = (request, rows) }
     }
 
+    // Clients can supply a platform-resolved destination, including an explicit rejection.
+    // Resolution changes which destinations are valid. Ranking is always shared.
     package enum Ordering {
-        case standard
+        case automatic
         case adaptive(NavigationInput?)
     }
 
@@ -163,28 +165,30 @@ package struct CommandBarSession {
     package func results(
         tabs: @autoclosure () -> [AvenTab], providers: @autoclosure () -> [SearchProvider],
         closed: @autoclosure () -> [AvenTab], excluding urls: @autoclosure () -> [URL],
-        suggestions request: SuggestionRequest?, history lookup: Lookup? = nil, ordering: Ordering = .standard
+        suggestions request: SuggestionRequest?, history lookup: Lookup? = nil, ordering: Ordering = .automatic
     ) -> [CommandBarResult] {
         if provider != nil { return hasQuery ? [.navigation] : [] }
         let open = tabs()
         let providers = providers().map(CommandBarResult.provider)
+        let input: NavigationInput?
+        switch ordering {
+        case .automatic: input = NavigationInput.resolve(query, applicationForURL: { _ in nil })
+        case .adaptive(let resolved): input = resolved
+        }
+        var excluded = urls()
+        if case .page(let url) = input { excluded.append(url) }
         var matches = CommandBarResult.matches(
             tabs: open, history: history.flatMap { $0.lookup == lookup ? $0.rows : nil } ?? [],
             closedTabs: closed(),
-            suggestions: suggestions.flatMap { $0.request == request ? $0.rows : nil } ?? [], excluding: urls())
-        switch ordering {
-        case .standard:
-            matches.insert(contentsOf: providers + (hasQuery ? [.navigation] : []), at: 0)
-        case .adaptive(let input):
-            guard hasQuery else { return matches }
-            if let index = preferredTab(in: open, input: input) {
-                let preferred = matches.remove(at: index)
-                matches.insert(preferred, at: 0)
-                matches.insert(contentsOf: providers + [.navigation], at: open.count)
-            } else {
-                matches.insert(contentsOf: providers, at: open.count)
-                matches.insert(.navigation, at: 0)
-            }
+            suggestions: suggestions.flatMap { $0.request == request ? $0.rows : nil } ?? [], excluding: excluded)
+        guard hasQuery else { return matches }
+        if let index = preferredTab(in: open, input: input) {
+            let preferred = matches.remove(at: index)
+            matches.insert(preferred, at: 0)
+            matches.insert(contentsOf: providers + [.navigation], at: open.count)
+        } else {
+            matches.insert(contentsOf: providers, at: open.count)
+            matches.insert(.navigation, at: 0)
         }
         return matches
     }

@@ -346,11 +346,8 @@ class SplitBoard {
     std::vector<Pane> next;
     size_t selected = 0;
     for (const auto& pane : panes) {
-      if (!pane.id || !*pane.id || pane.frame.left < 0 || pane.frame.top < 0 ||
-          pane.frame.right > client.right ||
-          pane.frame.bottom > client.bottom ||
-          pane.frame.right <= pane.frame.left ||
-          pane.frame.bottom <= pane.frame.top ||
+      auto frame = pane.frame;
+      if (!pane.id || !*pane.id || !FitPaneFrame(frame, client, dpi) ||
           std::ranges::any_of(
               next, [&](const auto& row) { return row.id == pane.id; })) {
         ClearControls();
@@ -358,9 +355,9 @@ class SplitBoard {
       }
       selected += pane.selected;
       const double scale = 96.0 / dpi;
-      next.push_back({pane.id, pane.frame.left * scale, pane.frame.top * scale,
-                      (pane.frame.right - pane.frame.left) * scale,
-                      (pane.frame.bottom - pane.frame.top) * scale});
+      next.push_back({pane.id, frame.left * scale, frame.top * scale,
+                      (frame.right - frame.left) * scale,
+                      (frame.bottom - frame.top) * scale});
     }
     if (!next.empty() && selected != 1) {
       ClearControls();
@@ -634,6 +631,21 @@ class SplitBoard {
       grip_actions_.cancel();
     if (drag->started && drop_.cancel)
       drop_.cancel(drag->serial);
+  }
+
+  // Views lays out the viewport in whole DIPs. At 200% an odd client
+  // extent can round up by one physical pixel when converted back.
+  static bool FitPaneFrame(RECT& frame, const RECT& client, UINT dpi) {
+    const auto fit = [dpi](LONG edge, LONG extent) {
+      if (edge > extent && edge == MulDiv(MulDiv(extent, 96, dpi), dpi, 96))
+        return extent;
+      return edge;
+    };
+    frame.right = fit(frame.right, client.right);
+    frame.bottom = fit(frame.bottom, client.bottom);
+    return frame.left >= 0 && frame.top >= 0 && frame.right <= client.right &&
+           frame.bottom <= client.bottom && frame.right > frame.left &&
+           frame.bottom > frame.top;
   }
 
   struct Pane {

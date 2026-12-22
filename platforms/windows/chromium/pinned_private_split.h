@@ -1,6 +1,8 @@
 #ifndef AVEN_WINDOWS_CHROMIUM_PINNED_PRIVATE_SPLIT_H_
 #define AVEN_WINDOWS_CHROMIUM_PINNED_PRIVATE_SPLIT_H_
 
+#include <array>
+
 namespace aven {
 
 inline bool PinnedPrivatePage::SplitAvailable() const {
@@ -416,13 +418,13 @@ inline uint64_t PinnedPrivatePage::PreviewSplit(const char* text,
     split_gesture_->ticket = 0;
     return 0;
   }
-  constexpr const char* names[] = {
-      "sideBySide",     "stacked", "columns",   "leadingColumn",
-      "trailingColumn", "topRow",  "bottomRow", "grid"};
+  const auto name = SplitLayoutName(plan->layout);
+  if (name.empty())
+    return refuse();
   PrivateSplitRequest request;
   request.operation = 9;
   request.target = id;
-  request.value = names[static_cast<size_t>(plan->layout)];
+  request.value = name;
   for (const auto& pane : plan->panes)
     request.order.push_back(base::Uuid::ParseCaseInsensitive(pane));
   const auto token = tabs_->PrepareSplit(request);
@@ -523,17 +525,21 @@ inline uint64_t PinnedPrivatePage::PrepareSplitSidebar(const char* text,
   return token;
 }
 
+inline constexpr std::array<PinnedSplitAction, 7> kSplitShortcutActions{
+    PinnedSplitAction::kAddPane,   PinnedSplitAction::kMoveLeft,
+    PinnedSplitAction::kMoveRight, PinnedSplitAction::kMoveUp,
+    PinnedSplitAction::kMoveDown,  PinnedSplitAction::kRotate,
+    PinnedSplitAction::kDetach};
+
 inline bool PinnedPrivatePage::RunSplitShortcut(int32_t action) {
   if (!SplitAvailable() || GetCapture() || !tabs_->selected_id() ||
-      action < 0 || action > 6 || RecentTabsComposition())
+      action < 0 ||
+      static_cast<size_t>(action) >= kSplitShortcutActions.size() ||
+      RecentTabsComposition())
     return false;
   const auto id = tabs_->selected_id()->AsLowercaseString();
-  const PinnedSplitAction actions[] = {
-      PinnedSplitAction::kAddPane,   PinnedSplitAction::kMoveLeft,
-      PinnedSplitAction::kMoveRight, PinnedSplitAction::kMoveUp,
-      PinnedSplitAction::kMoveDown,  PinnedSplitAction::kRotate,
-      PinnedSplitAction::kDetach};
-  const auto token = PrepareSplitAction(id.c_str(), 0, actions[action], "");
+  const auto token =
+      PrepareSplitAction(id.c_str(), 0, kSplitShortcutActions[action], "");
   return token && CommitSplitAction(token);
 }
 

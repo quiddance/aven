@@ -3,7 +3,7 @@ index ac910f4..ef83609 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -4522,6 +4522,11 @@ bool ChromeContentBrowserClient::CanCreateWindow(
-   DCHECK(profile);
+   CHECK(profile, base::NotFatalUntil::M163);
    *no_javascript_access = false;
 
 +#if defined(AVEN_DESKTOP) && BUILDFLAG(IS_WIN)
@@ -28,7 +28,7 @@ index ac910f4..ef83609 100644
  #if BUILDFLAG(IS_ANDROID)
    ServiceTabLauncher::GetInstance()->LaunchTab(browser_context, params,
                                                 std::move(callback));
-@@ -7544,6 +7556,17 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7634,8 +7646,19 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
      mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) {
    CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
 
@@ -43,6 +43,8 @@ index ac910f4..ef83609 100644
 +  }
 +#endif
 +
+   // Direct launch schemes (google-chrome:, chromium:) are not supported on
+   // Android.
  #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
      BUILDFLAG(IS_WIN)
    // Handle the google-chrome:// scheme (and chromium://).

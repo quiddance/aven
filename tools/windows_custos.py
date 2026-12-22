@@ -142,6 +142,8 @@ def independent_copy(source: Path, destination: Path) -> None:
         raise ValueError(f"Source and destination alias: {destination}")
     if destination.is_symlink():
         raise ValueError(f"Refusing symbolic-link destination: {destination}")
+    if destination.is_file() and destination.stat().st_nlink == 1 and digest(source) == digest(destination):
+        return
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
         temporary = Path(stream.name)

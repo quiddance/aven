@@ -833,6 +833,12 @@ class DesktopStagingTests(unittest.TestCase):
                 (root / "platforms" / platform / "chromium" / name).write_bytes(git("diff", "--", tracked.name))
                 tracked.write_bytes(b"original\n")
 
+            # The Windows sequence modifies lines introduced by the desktop patch.
+            with (root / "platforms/desktop/chromium/navigation.patch").open("ab") as patch_file:
+                patch_file.write(
+                    b"--- a/desktop.patch.txt\n+++ b/desktop.patch.txt\n@@ -1 +1 @@\n-patched\n+combined\n"
+                )
+
             def stage(*options):
                 return subprocess.run(
                     [sys.executable, str(script), str(chromium), "linux", "--custos-sdk", str(root / "sdk"), *options],
@@ -874,6 +880,17 @@ class DesktopStagingTests(unittest.TestCase):
             overlay.mkdir()
             (overlay / ".aven-platform").write_text("linux\n", encoding="utf-8")
             (overlay / "window.cc").write_text("previous Linux window source", encoding="utf-8")
+            unrelated = chromium / "staged.txt"
+            unrelated.write_bytes(b"other work\n")
+            git("add", unrelated.name)
+            index = git("diff", "--cached")
+            conflict = chromium / "navigation.patch.txt"
+            conflict.write_bytes(b"local edit\n")
+            args.write_bytes(initial_args)
+            self.assertNotEqual(stage("--stage-only", preserve).returncode, 0)
+            self.assertEqual(conflict.read_bytes(), b"local edit\n")
+            self.assertEqual((chromium / "desktop.patch.txt").read_bytes(), b"original\n")
+            conflict.write_bytes(b"original\n")
             for options, expected in [((preserve,), initial_args), ((), template_args)]:
                 with self.subTest(options=options):
                     args.write_bytes(initial_args)
@@ -886,7 +903,9 @@ class DesktopStagingTests(unittest.TestCase):
                     if options:
                         self.assertEqual(args.stat().st_mtime_ns, before)
                     for name in patches:
-                        self.assertEqual((chromium / f"{name}.txt").read_bytes(), b"patched\n")
+                        contents = b"combined\n" if name == "desktop.patch" else b"patched\n"
+                        self.assertEqual((chromium / f"{name}.txt").read_bytes(), contents)
+                    self.assertEqual(git("diff", "--cached"), index)
                     for name, content in sources.items():
                         if name.endswith((".cc", ".h", ".inc")):
                             self.assertEqual((overlay / Path(name).name).read_bytes(), content.encode("utf-8"))

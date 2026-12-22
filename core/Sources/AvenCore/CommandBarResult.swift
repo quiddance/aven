@@ -3,6 +3,14 @@ import Foundation
 public enum CommandBarResult: Equatable {
     case provider(SearchProvider), navigation, tab(AvenTab), history(HistoryMatch), closed(AvenTab), suggestion(String)
 
+    /// Tab can scope a web search, but must never redirect a URL or an open tab.
+    package func providerForTab(in rows: [Self], input: NavigationInput?) -> SearchProvider? {
+        if case .provider(let provider) = self { return provider }
+        guard case .navigation = self, case .search = input else { return nil }
+        for case .provider(let provider) in rows { return provider }
+        return nil
+    }
+
     public static func matches(
         tabs: [AvenTab], history: [HistoryMatch], closedTabs: [AvenTab], suggestions: [String], excluding urls: [URL]
     ) -> [Self] {

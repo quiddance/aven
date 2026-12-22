@@ -179,9 +179,9 @@ diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui
 +};
 +
 +
- // Returns true if the Gemini Enterprise settings section should be shown. With
- // `features::kGeicFre`, the section stays hidden until the GEiC FRE is
- // completed.
+ std::string_view GetAiSettingsSection(
+     Profile* profile,
+     const glic::GlicEnabling::ProfileEnablement& enablement) {
 @@ -270,6 +307,13 @@
        network::mojom::CSPDirectiveName::WorkerSrc,
        "worker-src blob: chrome://resources 'self';");
@@ -250,13 +250,14 @@ diff --git a/chrome/browser/resources/settings/page_visibility.ts b/chrome/brows
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
-@@ -341,5 +341,6 @@
+@@ -388,6 +388,7 @@
  // Returns the "effective" route when at chrome://settings/.
  export function getTopLevelRoute(): Route {
 -  if (!loadTimeData.getBoolean('isGuest')) {
 +  if (!loadTimeData.getBoolean('isGuest') &&
 +      pageVisibility?.people !== false) {
-     return routes.PEOPLE;
+     return loadTimeData.getString('settingsRefresh2026') !== '' ? routes.BASIC :
+                                                                   routes.PEOPLE;
    }
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
 --- a/chrome/browser/chrome_content_browser_client.cc

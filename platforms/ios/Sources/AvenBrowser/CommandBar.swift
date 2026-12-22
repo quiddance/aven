@@ -129,21 +129,20 @@ package struct CommandBar: View {
     }
 
     private func results(for request: CommandBarSession.SuggestionRequest?) -> [CommandBarResult] {
-        workflow.results(
+        let input = resolve(query)
+        return workflow.results(
             tabs: CommandBarResult.openTabs(
                 matching: query, in: context.space, excluding: context.selectedTab?.id,
                 splitTabIDs: context.addingSplit ? context.visibleTabIDs : []),
             providers: CommandBarResult.providers(matching: query, from: context.providers),
             closed: CommandBarResult.closedTabs(matching: query, in: context.archive, profileID: context.profile),
-            excluding: excludedURLs(), suggestions: request, history: context.isPrivate ? nil : lookup)
+            excluding: excludedURLs(), suggestions: request, history: context.isPrivate ? nil : lookup,
+            ordering: .adaptive(input))
     }
 
     private func excludedURLs() -> [URL] {
-        var urls =
-            context.addingSplit
+        context.addingSplit
             ? context.space.tabs.filter { context.visibleTabIDs.contains($0.id) }.map(\.url) : []
-        if case .page(let url) = resolve(query) { urls.append(url) }
-        return urls
     }
 
     package static func width(for windowWidth: CGFloat) -> CGFloat {
@@ -302,7 +301,8 @@ package struct CommandBar: View {
         private func keyboardMove(_ offset: Int, in items: [CommandBarResult]) -> Bool {
             let available = items.filter { $0 != .navigation || action.available }
             guard !available.isEmpty else { return false }
-            let current = highlightedIndex(in: available) ?? available.firstIndex(of: .navigation)
+            // Down skips the implicit Go action only when it leads the list.
+            let current = highlightedIndex(in: available) ?? (available.first == .navigation ? 0 : nil)
             let next = current.map { min(max($0 + offset, 0), available.count - 1) } ?? 0
             keyboardResult = (query, available[next])
             return true
@@ -420,10 +420,10 @@ package struct CommandBar: View {
             case "moveUp:":
                 workflow.moveSelection(by: -1, rowCount: results(for: suggestionRequest).count)
             case "insertTab:":
-                guard let item = workflow.selected(from: results(for: suggestionRequest)), case .provider = item else {
-                    return false
-                }
-                submit(item)
+                let items = results(for: suggestionRequest)
+                guard let provider = workflow.selected(from: items)?.providerForTab(in: items, input: resolve(query))
+                else { return false }
+                submit(.provider(provider))
             case "deleteBackward:":
                 guard query.isEmpty, provider != nil else { return false }
                 workflow.clearProvider()

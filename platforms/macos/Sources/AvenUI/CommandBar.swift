@@ -92,7 +92,7 @@ struct CommandBar: View {
         let input = NavigationInput.resolve(query)
         return workflow.results(
             tabs: store.commandBarTabs(matching: query), providers: store.commandBarProviders(matching: query),
-            closed: store.commandBarClosedTabs(matching: query), excluding: excludedURLs(input) + tiles.map(\.url),
+            closed: store.commandBarClosedTabs(matching: query), excluding: excludedURLs() + tiles.map(\.url),
             suggestions: request, history: store.isPrivate || query.isEmpty ? nil : lookup, ordering: .adaptive(input))
     }
 
@@ -119,10 +119,8 @@ struct CommandBar: View {
         splitWarning = nil
     }
 
-    private func excludedURLs(_ input: NavigationInput?) -> [URL] {
-        var urls = store.commandBarAddsSplit ? store.visibleTabIDs.compactMap { store.tab($0)?.url } : []
-        if case .page(let url) = input { urls.append(url) }
-        return urls
+    private func excludedURLs() -> [URL] {
+        store.commandBarAddsSplit ? store.visibleTabIDs.compactMap { store.tab($0)?.url } : []
     }
 
     static func width(for windowWidth: CGFloat) -> CGFloat {
@@ -283,7 +281,7 @@ struct CommandBar: View {
             if !Task.isCancelled { workflow.finishHistory(nil, request: request, current: lookup) }
         }
         if !Task.isCancelled, request.lookup == lookup {
-            tiles = workflow.mostVisited(for: lookup, excluding: excludedURLs(nil))
+            tiles = workflow.mostVisited(for: lookup, excluding: excludedURLs())
             publish()
         }
     }
@@ -347,9 +345,8 @@ struct CommandBar: View {
                 &workflow, by: NSStringFromSelector(selector) == "moveDown:" ? 1 : -1,
                 rowCount: rows.count, pointer: NSEvent.mouseLocation)
         case "insertTab:":
-            let searching: Bool
-            if case .search = NavigationInput.resolve(query) { searching = true } else { searching = false }
-            guard let provider = CommandRow.providerForTab(selected, rows: rows, searching: searching) else {
+            guard let provider = CommandRow.providerForTab(selected, rows: rows, input: NavigationInput.resolve(query))
+            else {
                 return false
             }
             submit(.provider(provider))

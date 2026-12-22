@@ -146,9 +146,83 @@ struct Board {
   gfx::Rect GetLocalBounds()const{return {900,600};}
 """
     harness += methods + "\n};\n}\n"
+    winui = ROOT / "platforms/windows/WinUI"
+    surface = method((winui / "PrivateSplitSurface.h").read_text(), "  bool Update(")
+    window = (winui / "PrivateWindow.h").read_text()
+    activation = method(window, "    window_.Activated(")
+    guard = activation[activation.index("        if (!self->window_") : activation.index("        if (args.")]
+    harness += (
+        r"""
+struct PrivateStartup {
+  bool window_ = true, close_queued_ = false, application_quit_key_ = false;
+  int themes = 0;
+  void Activated() {
+    auto* self = this;
+"""
+        + guard
+        + r"""
+    ++themes;
+  }
+  struct Root { bool attached = false; bool XamlRoot() { return attached; } } root_;
+  struct Controls {
+    bool cleared = false;
+    void ClearControls() { cleared = true; }
+    bool UpdateControls(bool attached, int owner, const std::vector<int>& panes) {
+      return attached && owner && panes.size() == 2;
+    }
+  } board_;
+  int owner_ = 1;
+  bool Publish(const std::vector<int>& panes) {
+"""
+        + surface[surface.index("    const auto xaml =") :]
+        + r"""
+};
+"""
+    )
+    harness += r"""
+using LONG = int;
+using UINT = unsigned;
+struct RECT { LONG left, top, right, bottom; };
+int MulDiv(int extent, int numerator, int denominator) {
+  return (extent * numerator + denominator / 2) / denominator;
+}
+"""
+    harness += method((winui / "SplitBoard.h").read_text(), "  static bool FitPaneFrame(")
     harness += r"""
 int main(){
+  const RECT client{0, 0, 2501, 1627};
+  RECT rounded{652, 64, 2502, 1628};
+  assert(FitPaneFrame(rounded, client, 192));
+  assert(rounded.right == client.right && rounded.bottom == client.bottom);
+  RECT valid{0, 0, 2501, 1627};
+  assert(FitPaneFrame(valid, client, 96));
+  for (auto invalid : {RECT{652, 64, 2502, 1629}, RECT{0, 0, 2503, 1628},
+                       RECT{-1, 0, 10, 10}, RECT{2501, 64, 2502, 1628},
+                       RECT{652, 1627, 2502, 1628}}) {
+    assert(!FitPaneFrame(invalid, client, 192));
+  }
+  RECT overflow{0, 0, 2502, 1627};
+  assert(!FitPaneFrame(overflow, client, 96));
+  PrivateStartup startup;
+  startup.Activated();
+  startup.window_ = false;
+  startup.Activated();
+  startup.window_ = true;
+  startup.close_queued_ = true;
+  startup.Activated();
+  assert(startup.themes == 1);
+  assert(startup.Publish({}) && startup.board_.cleared);
+  assert(!startup.Publish({1, 2}));
+  startup.root_.attached = true;
+  assert(startup.Publish({1, 2}));
   using namespace aven;
+  for (size_t i = 0; i < kSplitLayoutNames.size(); ++i) {
+    const auto layout = static_cast<SplitLayout>(i);
+    assert(SplitLayoutFromName(SplitLayoutName(layout)) == layout);
+  }
+  assert(SplitLayoutName(SplitLayout::kGrid) == "grid");
+  assert(SplitLayoutName(static_cast<SplitLayout>(-1)).empty());
+  assert(!SplitLayoutFromName("invalid"));
   Profile profile,other;
   content::WebContents a{&profile},b{&profile},c{&profile},d{&profile},foreign{&other};
   Board board(profile);

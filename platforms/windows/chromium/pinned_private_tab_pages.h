@@ -151,7 +151,10 @@ class PinnedPrivateTabPages final {
   bool CanPresentUnload(content::WebContents* page) const;
 
   std::optional<CommandTarget> BeginCommand(Command command);
-  void CancelCommand() { ++command_epoch_; }
+  void CancelCommand() {
+    ++command_epoch_;
+    command_split_.reset();
+  }
   bool TargetIsCurrent(const CommandTarget& target) const;
   GURL Resolve(const CommandTarget& target, std::u16string_view text) const;
   bool Submit(const CommandTarget& target,
@@ -173,7 +176,23 @@ class PinnedPrivateTabPages final {
     const auto* tab = Find(id);
     return tab ? tab->page.get() : nullptr;
   }
-  uint64_t PrepareSplit(PrivateSplitRequest request);
+  uint64_t PrepareSplit(PrivateSplitRequest request) {
+    return PrepareSplitIntent(std::move(request), false);
+  }
+  bool PrepareCommandSplit(PrivateSplitRequest request) {
+    if (!PrepareSplitIntent(std::move(request), true))
+      return false;
+    // Key-up and other messages can cancel a drag while WinUI dismisses
+    // the editor. The accepted command owns its original document proofs.
+    command_split_ = std::exchange(split_intent_, std::nullopt);
+    return true;
+  }
+  bool CommitCommandSplit() {
+    if (!command_split_ || split_intent_)
+      return false;
+    split_intent_ = std::exchange(command_split_, std::nullopt);
+    return CommitSplit(split_intent_->serial);
+  }
   bool PrepareResizeSplit(PrivateSplitRequest& request) const {
     if (!request.sizing || !selected_ || !CanInteract() || !callbacks_.split)
       return false;
@@ -316,6 +335,7 @@ class PinnedPrivateTabPages final {
   bool CanInteract() const {
     return !busy() && OwnsWindow() && callbacks_.can_accept_input.Run(key_);
   }
+  uint64_t PrepareSplitIntent(PrivateSplitRequest request, bool from_command);
   bool CanInteractWithCommand() const {
     return !busy() && OwnsWindow() &&
            callbacks_.can_accept_command_input.Run(key_);
@@ -352,6 +372,7 @@ class PinnedPrivateTabPages final {
   uint64_t split_serial_ = 0;
   std::optional<SplitIntent> split_intent_;
   std::optional<SplitIntent> split_origin_;
+  std::optional<SplitIntent> command_split_;
   base::WeakPtrFactory<PinnedPrivateTabPages> weak_{this};
 };
 
@@ -726,9 +747,13 @@ inline bool PinnedPrivateTabPages::Select(PrivateWindowKey key,
          callbacks_.select_tab.Run(id) && RefreshSelection();
 }
 
-inline uint64_t PinnedPrivateTabPages::PrepareSplit(
-    PrivateSplitRequest request) {
-  if (!CanInteract() || !callbacks_.split || !callbacks_.mount ||
+inline uint64_t PinnedPrivateTabPages::PrepareSplitIntent(
+    PrivateSplitRequest request,
+    bool from_command) {
+  const auto available = [&] {
+    return from_command ? CanInteractWithCommand() : CanInteract();
+  };
+  if (!available() || !callbacks_.split || !callbacks_.mount ||
       !request.target.is_valid() || split_serial_ >= (uint64_t{1} << 62) - 1)
     return 0;
   const auto resize_revision =
@@ -770,7 +795,7 @@ inline uint64_t PinnedPrivateTabPages::PrepareSplit(
                             false});
   }
   const auto weak = weak_.GetWeakPtr();
-  if (!callbacks_.split.Run(intent.request, false) || !weak || !CanInteract() ||
+  if (!callbacks_.split.Run(intent.request, false) || !weak || !available() ||
       (resize_revision && intent.request.revision != *resize_revision))
     return 0;
   const auto serial = intent.serial;
@@ -850,15 +875,7 @@ inline bool PinnedPrivateTabPages::PreviewSplit(
       return false;
     pages.push_back(page);
   }
-  const auto layout = [&]() -> std::optional<SplitLayout> {
-    constexpr std::string_view names[] = {
-        "sideBySide",     "stacked", "columns",   "leadingColumn",
-        "trailingColumn", "topRow",  "bottomRow", "grid"};
-    const auto found = std::ranges::find(names, request.value);
-    return found == std::end(names) ? std::nullopt
-                                    : std::optional(static_cast<SplitLayout>(
-                                          found - std::begin(names)));
-  }();
+  const auto layout = SplitLayoutFromName(request.value);
   if (!layout ||
       SplitFrames(gfx::Rect(100, 100), *layout).size() != pages.size())
     return false;

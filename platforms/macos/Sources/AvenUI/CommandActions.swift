@@ -209,13 +209,13 @@ enum CommandRow: Equatable {
     case action(CommandAction)
     case browse(String)
 
-    static func providerForTab(_ selected: Self?, rows: [Self], searching: Bool) -> SearchProvider? {
-        if case .destination(.provider(let provider)) = selected { return provider }
-        guard selected == .destination(.navigation), searching else { return nil }
-        for row in rows {
-            if case .destination(.provider(let provider)) = row { return provider }
-        }
-        return nil
+    private var result: CommandBarResult? {
+        guard case .destination(let item) = self else { return nil }
+        return item
+    }
+
+    static func providerForTab(_ selected: Self?, rows: [Self], input: NavigationInput?) -> SearchProvider? {
+        selected?.result?.providerForTab(in: rows.compactMap(\.result), input: input)
     }
 
     static func commandQuery(_ query: String, enabled: Bool) -> String? {

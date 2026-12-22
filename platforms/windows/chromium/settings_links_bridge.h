@@ -56,6 +56,10 @@ struct GlanceQuickViewCallbacks {
   void (*prompt_result)(void*, GlanceQuickViewKey, uint64_t, bool);
 };
 struct GlanceDestinationSource {
+  // Opaque identity passed by value across the fixed WinUI DLL interface.
+#if defined(AVEN_DESKTOP)
+  RAW_PTR_EXCLUSION
+#endif
   void* context = nullptr;
   PinnedGlanceKey glance{};
   GlanceQuickViewKey preview{};

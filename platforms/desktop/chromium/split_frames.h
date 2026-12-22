@@ -2,6 +2,9 @@
 #define AVEN_DESKTOP_SPLIT_FRAMES_H_
 
 #include <algorithm>
+#include <array>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 #include "ui/gfx/geometry/rect.h"
@@ -21,6 +24,23 @@ enum class SplitLayout {
   kBottomRow,
   kGrid,
 };
+
+inline constexpr std::array<std::string_view, 8> kSplitLayoutNames = {
+    "sideBySide",     "stacked", "columns",   "leadingColumn",
+    "trailingColumn", "topRow",  "bottomRow", "grid"};
+
+inline std::string_view SplitLayoutName(SplitLayout layout) {
+  const auto index = static_cast<size_t>(layout);
+  return index < kSplitLayoutNames.size() ? kSplitLayoutNames[index]
+                                          : std::string_view();
+}
+
+inline std::optional<SplitLayout> SplitLayoutFromName(std::string_view name) {
+  const auto found = std::ranges::find(kSplitLayoutNames, name);
+  if (found == kSplitLayoutNames.end())
+    return std::nullopt;
+  return static_cast<SplitLayout>(found - kSplitLayoutNames.begin());
+}
 
 inline std::vector<gfx::Rect> SplitFrames(const gfx::Rect& board,
                                           SplitLayout layout) {

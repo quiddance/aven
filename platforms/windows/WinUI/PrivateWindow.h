@@ -110,7 +110,10 @@ class PrivateWindow : public std::enable_shared_from_this<PrivateWindow> {
     });
     window_.Activated([weak](auto&&, const auto& args) {
       if (auto self = weak.lock()) {
-        if (self->application_quit_key_)
+        // AbortOpen detaches the XAML window before Close can synchronously
+        // deliver a final deactivation. Its browser callbacks may be retired.
+        if (!self->window_ || self->close_queued_ ||
+            self->application_quit_key_)
           return;
         if (args.WindowActivationState() == WindowActivationState::Deactivated)
           self->StopSidebarMotion();
