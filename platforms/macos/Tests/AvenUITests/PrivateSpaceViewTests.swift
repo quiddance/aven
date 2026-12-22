@@ -131,6 +131,20 @@ final class PrivateSpaceViewTests: XCTestCase {
     }
 
     @MainActor
+    func testPortableConsentRequiresOptInAndExactConfirmation() {
+        var choice = PortablePasswordConsent()
+        let secret = "long enough café"
+        XCTAssertFalse(choice.accepted)
+        XCTAssertFalse(choice.allows(.password, secret, secret))
+        XCTAssertTrue(choice.allows(.password, secret, secret, existing: true))
+        choice.accepted = true
+        XCTAssertFalse(choice.allows(.password, secret, secret.decomposedStringWithCanonicalMapping))
+        XCTAssertFalse(choice.allows(.password, "123456789012", "123456789012"))
+        XCTAssertFalse(choice.allows(.deviceOwner, secret, secret))
+        XCTAssertTrue(choice.allows(.password, secret, secret))
+    }
+
+    @MainActor
     func testLockAndSetupRenderInBothAppearances() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -143,12 +157,26 @@ final class PrivateSpaceViewTests: XCTestCase {
         protected.spaces[0].protection = .init(method: .password, storageVersion: 2)
         protected.version = 3
         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+            try await render(
+                AnyView(
+                    SpaceProtectionFields(
+                        method: .constant(.password), secret: .constant(""), confirmation: .constant(""),
+                        passwordFallback: .constant(false), portable: true, consent: .constant(false),
+                        supportsHardwareBinding: false, supportsDeviceAuthentication: false,
+                        busy: false, submit: {}
+                    ).padding(20)),
+                scheme: scheme, size: NSSize(width: 440, height: 620),
+                name: "portable-password-\(name)",
+                checking: { host in
+                    XCTAssertEqual(self.secureFields(in: host).count, 2)
+                })
             for fallback in [false, true] {
                 try await render(
                     AnyView(
                         SpaceProtectionFields(
                             method: .constant(.deviceOwner), secret: .constant(""), confirmation: .constant(""),
-                            passwordFallback: .constant(fallback), supportsDeviceAuthentication: true,
+                            passwordFallback: .constant(fallback), consent: .constant(false),
+                            supportsDeviceAuthentication: true,
                             busy: false, submit: {}
                         ).padding(20)),
                     scheme: scheme, size: NSSize(width: 440, height: 620),

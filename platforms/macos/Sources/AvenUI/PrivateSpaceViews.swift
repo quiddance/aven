@@ -64,9 +64,12 @@ struct PrivateSpaceLockView: View {
                     } else {
                         VStack(spacing: 12) {
                             if needsSecret {
-                                SecureField("Password or passcode", text: $secret)
-                                    .textFieldStyle(.roundedBorder).controlSize(.large)
-                                    .focused($passwordFocused).onSubmit(unlock).disabled(busy)
+                                SecureField(
+                                    space?.protection?.portablePassword == true ? "Password" : "Password or passcode",
+                                    text: $secret
+                                )
+                                .textFieldStyle(.roundedBorder).controlSize(.large)
+                                .focused($passwordFocused).onSubmit(unlock).disabled(busy)
                             } else {
                                 Label("Unlock with this Mac", avenSymbol: "laptopcomputer")
                                     .font(.callout).foregroundStyle(Color.primary.opacity(0.7))
@@ -207,6 +210,7 @@ struct SpaceProtectionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var method: SpaceProtection
     @State private var passwordFallback = true
+    @State private var consent = PortablePasswordConsent()
     @State private var currentAvailability: PrivateSpaceAvailability?
     @State private var currentPasswordInstead = false
     @State private var secret = ""
@@ -227,16 +231,25 @@ struct SpaceProtectionSheet: View {
         _currentMethod = State(initialValue: existingProtection)
         _method = State(
             initialValue: existingProtection
-                ?? (store.privateSpaces.supportsDeviceAuthentication ? .deviceOwner : .password))
+                ?? (store.privateSpaces.supportsHardwareBinding && store.privateSpaces.supportsDeviceAuthentication
+                    ? .deviceOwner : .password))
     }
     private var space: AvenSpace? { store.presentationWorkspace.spaces.first { $0.id == spaceID } }
+    private var portable: Bool {
+        protected ? space?.protection?.portablePassword == true : !access.supportsHardwareBinding
+    }
+    private var currentPrompt: String { portable ? "Current password" : "Current password or passcode" }
     private var protected: Bool { existingProtection != nil }
     private var busy: Bool { access.pendingSpace != nil || task != nil }
     private var needsCurrentSecret: Bool { currentPasswordInstead || currentMethod == .password }
     private var valid: Bool {
-        guard access.supportsHardwareBinding else { return false }
+        guard portable || access.supportsHardwareBinding else { return false }
         if protected && (!methodLoaded || currentMethod == nil || (needsCurrentSecret && currentSecret.isEmpty)) {
             return false
+        }
+        if portable {
+            return removing
+                || consent.allows(method, secret, confirmation, existing: protected)
         }
         if protected && !removing && currentAvailability?.deviceMode == true && method == .deviceOwner
             && passwordFallback == currentAvailability?.hasPasswordFallback && (!passwordFallback || secret.isEmpty)
@@ -286,9 +299,9 @@ struct SpaceProtectionSheet: View {
                         } else {
                             if protected && needsCurrentSecret {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text("Current password or passcode").font(.caption.weight(.medium)).foregroundStyle(
+                                    Text(currentPrompt).font(.caption.weight(.medium)).foregroundStyle(
                                         Color.primary.opacity(0.7))
-                                    SecureField("Current password or passcode", text: $currentSecret)
+                                    SecureField(currentPrompt, text: $currentSecret)
                                         .textFieldStyle(.plain).font(.system(size: 13)).focused($currentFocused)
                                         .onSubmit(submit).disabled(busy)
                                         .padding(.horizontal, 10).frame(height: 36)
@@ -313,7 +326,7 @@ struct SpaceProtectionSheet: View {
                             if !removing {
                                 SpaceProtectionFields(
                                     method: $method, secret: $secret, confirmation: $confirmation,
-                                    passwordFallback: $passwordFallback,
+                                    passwordFallback: $passwordFallback, portable: portable, consent: $consent.accepted,
                                     supportsHardwareBinding: access.supportsHardwareBinding,
                                     supportsDeviceAuthentication: access.supportsDeviceAuthentication,
                                     busy: busy || (protected && !methodLoaded), newEnrollment: !protected,
@@ -385,7 +398,8 @@ struct SpaceProtectionSheet: View {
                 accepted = await store.changeSpaceProtection(
                     spaceID, currentSecret: old, method: method, newSecret: value)
             } else {
-                accepted = await store.protectSpace(spaceID, method: method, secret: value)
+                accepted = await store.protectSpace(
+                    spaceID, method: method, secret: value, portablePassword: portable && consent.accepted)
             }
             task = nil
             if accepted {
@@ -400,11 +414,23 @@ struct SpaceProtectionSheet: View {
     private func cancel() { task?.cancel(); access.cancel(); dismiss() }
 }
 
+struct PortablePasswordConsent {
+    var accepted = false
+
+    @MainActor
+    func allows(_ method: SpaceProtection, _ secret: String, _ confirmation: String, existing: Bool = false) -> Bool {
+        (existing || accepted) && method == .password && PrivateSpaces.acceptsPassword(secret, portable: true)
+            && secret.utf8.elementsEqual(confirmation.utf8)
+    }
+}
+
 struct SpaceProtectionFields: View {
     @Binding var method: SpaceProtection
     @Binding var secret: String
     @Binding var confirmation: String
     @Binding var passwordFallback: Bool
+    var portable = false
+    @Binding var consent: Bool
     var supportsHardwareBinding = true
     let supportsDeviceAuthentication: Bool
     let busy: Bool
@@ -414,15 +440,28 @@ struct SpaceProtectionFields: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                methodChoice(
-                    .deviceOwner, title: "This Mac", detail: "Touch ID or login password", symbol: "laptopcomputer")
-                methodChoice(.password, title: "Password", detail: "Or a personal passcode", symbol: "key")
-            }.accessibilityElement(children: .contain).accessibilityLabel("Protection method")
-            if !supportsHardwareBinding {
+            if portable {
                 ProtectionNotice(
-                    symbol: "exclamationmark.triangle", title: "Hardware protection unavailable",
-                    detail: "This Mac cannot create hardware-backed private profiles. No weaker protection is used.")
+                    symbol: "lock.shield", title: "Password protection",
+                    detail:
+                        "Your profile stays encrypted without a device key. Someone with a copy can try passwords offline. Choose a long, unique password."
+                )
+                if newEnrollment {
+                    Toggle("Use password protection without a device key", isOn: $consent)
+                        .disabled(busy).accessibilityIdentifier("portable-password-consent")
+                }
+            } else {
+                HStack(spacing: 10) {
+                    methodChoice(
+                        .deviceOwner, title: "This Mac", detail: "Touch ID or login password", symbol: "laptopcomputer")
+                    methodChoice(.password, title: "Password", detail: "Or a personal passcode", symbol: "key")
+                }.accessibilityElement(children: .contain).accessibilityLabel("Protection method")
+                if !supportsHardwareBinding {
+                    ProtectionNotice(
+                        symbol: "exclamationmark.triangle", title: "Hardware protection unavailable",
+                        detail: "This Mac cannot create hardware-backed private profiles. No weaker protection is used."
+                    )
+                }
             }
             if method == .deviceOwner {
                 Toggle("Allow password fallback", isOn: $passwordFallback).disabled(busy)
@@ -436,7 +475,7 @@ struct SpaceProtectionFields: View {
             if method == .password || passwordFallback {
                 ProtectionSecrets(
                     secret: $secret, confirmation: $confirmation, busy: busy,
-                    autofocus: newEnrollment, submit: submit)
+                    autofocus: newEnrollment, portable: portable, submit: submit)
             } else {
                 Label("Keep your recovery key: there is no password fallback.", avenSymbol: "lock.shield")
                     .font(.caption).foregroundStyle(Color.primary.opacity(0.7)).fixedSize(
@@ -504,7 +543,13 @@ struct SpaceRecoverySheet: View {
     init(store: AvenStore, spaceID: UUID) {
         self.store = store; self.spaceID = spaceID; access = store.privateSpaces
     }
-    private var valid: Bool { key != nil && PrivateSpaces.acceptsSecret(secret) && secret == confirmation }
+    private var portable: Bool {
+        store.presentationWorkspace.spaces.first { $0.id == spaceID }?.protection?.portablePassword == true
+    }
+    private var valid: Bool {
+        key != nil && PrivateSpaces.acceptsPassword(secret, portable: portable)
+            && secret.utf8.elementsEqual(confirmation.utf8)
+    }
     var body: some View {
         VStack(spacing: 0) {
             ProtectionHeader(
@@ -530,9 +575,11 @@ struct SpaceRecoverySheet: View {
                 }.buttonStyle(.plain).disabled(task != nil).accessibilityLabel("Choose recovery key")
                 ProtectionSecrets(
                     secret: $secret, confirmation: $confirmation, busy: task != nil,
-                    autofocus: key != nil, submit: submit)
+                    autofocus: key != nil, portable: portable, submit: submit)
                 Label(
-                    "Replaces your current password or Mac authentication. Your profile, tabs and recovery key stay the same.",
+                    portable
+                        ? "Your new password protects the same encrypted profile. Keep your recovery key."
+                        : "Replaces your current password or Mac authentication. Your profile, tabs and recovery key stay the same.",
                     avenSymbol: "lock.shield"
                 )
                 .font(.caption).foregroundStyle(Color.primary.opacity(0.7)).fixedSize(horizontal: false, vertical: true)
@@ -604,15 +651,21 @@ private struct ProtectionSecrets: View {
     @Binding var confirmation: String
     let busy: Bool
     let autofocus: Bool
+    var portable = false
+    private var prompt: String { portable ? "New password" : "New password or passcode" }
     let submit: () -> Void
     private enum Field: Hashable { case password, confirmation }
     @FocusState private var focused: Field?
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("New password or passcode").font(.caption.weight(.medium)).foregroundStyle(Color.primary.opacity(0.7))
-            input("New password or passcode", value: $secret, field: .password)
-            input("Confirm password or passcode", value: $confirmation, field: .confirmation)
-            Text("8+ characters, or 6–12 digits").font(.caption).foregroundStyle(Color.primary.opacity(0.7))
+            Text(prompt).font(.caption.weight(.medium)).foregroundStyle(Color.primary.opacity(0.7))
+            input(prompt, value: $secret, field: .password)
+            input(
+                portable ? "Confirm password" : "Confirm password or passcode", value: $confirmation,
+                field: .confirmation)
+            Text(portable ? "Use at least 12 characters, not just numbers." : "8+ characters, or 6–12 digits").font(
+                .caption
+            ).foregroundStyle(Color.primary.opacity(0.7))
         }
         .onAppear { if autofocus { focused = .password } }
         .onChange(of: autofocus) { if autofocus { focused = .password } }

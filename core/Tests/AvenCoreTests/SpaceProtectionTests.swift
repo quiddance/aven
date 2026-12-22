@@ -2,6 +2,33 @@ import XCTest
 @testable import AvenCore
 
 final class SpaceProtectionTests: XCTestCase {
+    func testPortableBindingSurvivesSealingAndRejectsMismatchedMetadata() throws {
+        var workspace = Workspace()
+        let id = workspace.spaces[0].id, profile = AvenProfile(name: "Private")
+        workspace.profiles.append(profile)
+        let protection = SpaceProtectionSettings(method: .password, storageVersion: 2, portablePassword: true)
+        _ = try XCTUnwrap(workspace.prepareProtectedSpace(id, profile: profile.id, protection: protection))
+        workspace.unsealedSpaces.insert(id)
+        let payload = try ProtectedSpacePayload(workspace: workspace, space: id)
+        struct PreviousSettings: Decodable { let method: SpaceProtection }
+        let encoded = try JSONEncoder().encode(protection)
+        XCTAssertThrowsError(try JSONDecoder().decode(PreviousSettings.self, from: encoded))
+        let hardware = SpaceProtectionSettings(method: .password, storageVersion: 2)
+        let original = try JSONEncoder().encode(hardware)
+        XCTAssertEqual(try JSONDecoder().decode(PreviousSettings.self, from: original).method, .password)
+        XCTAssertEqual(try JSONDecoder().decode(SpaceProtectionSettings.self, from: original), hardware)
+        let bytes = try JSONEncoder().encode(workspace.sealingSpaces([id]))
+        var sealed = try JSONDecoder().decode(Workspace.self, from: bytes)
+        let restored = try payload.restoring(in: sealed, verifiedMethod: .password)
+        XCTAssertEqual(restored.spaces[0].protection, protection)
+        XCTAssertThrowsError(try payload.restoring(in: sealed, verifiedMethod: .deviceOwner))
+        XCTAssertFalse(
+            sealed.setSpaceProtection(
+                .deviceOwner, space: id, profile: profile.id, storageVersion: 2, portablePassword: true))
+        sealed.spaces[0].protection = .init(method: .password, credentialID: protection.credentialID, storageVersion: 2)
+        XCTAssertThrowsError(try payload.restoring(in: sealed, verifiedMethod: .password))
+    }
+
     func testVerifiedCredentialChangeReconcilesOnlyMethodAndKeepsEnrollment() throws {
         var workspace = Workspace()
         let id = workspace.spaces[0].id, profile = AvenProfile(name: "Private")
