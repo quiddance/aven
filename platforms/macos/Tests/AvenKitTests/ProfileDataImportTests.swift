@@ -150,6 +150,28 @@ final class ProfileDataImportTests: XCTestCase {
         }
     }
 
+    func testFirefoxFallbackIgnoresAnUnrelatedLinkButNeverFollowsALinkedDefault() throws {
+        try withScratch { library in
+            let manager = FileManager.default
+            let root = library.appendingPathComponent("Application Support/Firefox")
+            let profile = root.appendingPathComponent("Profiles/only")
+            try manager.createDirectory(at: profile, withIntermediateDirectories: true)
+            let places = profile.appendingPathComponent("places.sqlite")
+            try Data([1]).write(to: places)
+            try manager.createSymbolicLink(
+                at: root.appendingPathComponent("Profiles/unrelated"), withDestinationURL: places)
+            func plan() -> LocalBrowserImport {
+                LocalBrowserImport(source: .firefox, library: library, includeProfileData: true)
+            }
+            XCTAssertEqual(plan().categories, [.bookmarks, .history])
+            try manager.createSymbolicLink(
+                at: root.appendingPathComponent("Profiles/linked"), withDestinationURL: profile)
+            try Data("[InstallTest]\nDefault=Profiles/linked\n".utf8).write(
+                to: root.appendingPathComponent("profiles.ini"))
+            XCTAssertEqual(plan().discoveryIssue, .linked)
+        }
+    }
+
     func testDirectGeckoImportUsesCommittedWALAndKeepsOnlyBookmarkRoots() throws {
         try withScratch { library in
             let root = library.appendingPathComponent("Application Support/Firefox")
@@ -240,6 +262,14 @@ final class ProfileDataImportTests: XCTestCase {
             XCTAssertEqual(bookmarks.addPins(to: &space).pins, 1)
             XCTAssertEqual(space.folders.first?.name, "Reading List")
             XCTAssertEqual(space.folders.first?.collapsed, true)
+            let moved = library.appendingPathComponent("Moved")
+            try FileManager.default.moveItem(at: safari, to: moved)
+            let manual = try XCTUnwrap(
+                LocalBrowserImport.discover(
+                    source: .safari, includeProfileData: true, diaExport: nil, selectedFolder: moved,
+                    requiresSelection: true, library: library))
+            XCTAssertEqual(manual.categories, [.bookmarks])
+            XCTAssertEqual(manual.preview().bookmarks?.pins, 1)
         }
     }
 
@@ -258,5 +288,34 @@ final class ProfileDataImportTests: XCTestCase {
         defer { sqlite3_close(db) }
         XCTAssertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
         XCTAssertEqual(sqlite3_exec(db, query, nil, nil, nil), SQLITE_OK)
+    }
+}
+
+extension ProfileDataImportTests {
+    func testMovedGeckoRootsAndSingleProfilesDoNotReadSiblingData() throws {
+        try withScratch { library in
+            let root = library.appendingPathComponent("Moved")
+            let profiles = root.appendingPathComponent("Profiles")
+            let selected = profiles.appendingPathComponent("second")
+            for name in ["first", "second"] {
+                let profile = profiles.appendingPathComponent(name)
+                try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
+                try database(at: profile.appendingPathComponent("places.sqlite"), "CREATE TABLE moz_places(id INTEGER)")
+            }
+            try Data("[InstallX]\nDefault=Profiles/first".utf8).write(to: root.appendingPathComponent("profiles.ini"))
+            func plan(_ source: LocalBrowserImport.Source, _ folder: URL) throws -> LocalBrowserImport {
+                try XCTUnwrap(
+                    LocalBrowserImport.discover(
+                        source: source, includeProfileData: true, diaExport: nil, selectedFolder: folder,
+                        requiresSelection: true, library: library))
+            }
+            try database(at: selected.appendingPathComponent("cookies.sqlite"), "CREATE TABLE moz_cookies(id INTEGER)")
+            XCTAssertEqual(try plan(.firefox, root).categories, [.bookmarks, .history])
+            XCTAssertEqual(try plan(.firefox, profiles).discoveryIssue, .unsupportedLayout)
+            XCTAssertTrue(try plan(.firefox, selected).categories.contains(.cookies))
+            XCTAssertEqual(try plan(.zen, root).zen?.profiles.count, 2)
+            XCTAssertEqual(try plan(.zen, profiles).zen?.profiles.count, 2)
+            XCTAssertEqual(try plan(.zen, selected).zen?.profiles.map(\.id), ["second/0"])
+        }
     }
 }
