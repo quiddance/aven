@@ -14,10 +14,13 @@ final class EngineSmoke {
     }
     static func headlessEnabled(arguments: [String]) -> Bool {
         let suites = arguments.filter { $0.hasPrefix("--aven-smoke-") && $0.hasSuffix("-only") }
-        let allowed = [
+        var allowed = [
             "--aven-smoke-headless", "--aven-smoke-arc-import-only", "--aven-smoke-history-only",
             "--aven-smoke-vpn-only", "--aven-smoke-glance-colors-only", "--aven-smoke-pdf-only",
         ]
+        #if AVEN_EXAMPLE_MODULES
+            allowed.append("--aven-smoke-module-settings-only")
+        #endif
         let fields = [
             "--aven-smoke-result=", "--aven-smoke-url=", "--aven-smoke-bad-tls-url=", "--aven-smoke-vpn-gateway=",
             "--aven-smoke-vpn-direct-url=",
@@ -29,9 +32,7 @@ final class EngineSmoke {
         else { return false }
         return arguments.contains("--aven-smoke-headless")
             && arguments.contains { $0.hasPrefix("--aven-smoke-result=") }
-            && (suites == ["--aven-smoke-arc-import-only"] || suites == ["--aven-smoke-history-only"]
-                || suites == ["--aven-smoke-vpn-only"] || suites == ["--aven-smoke-glance-colors-only"]
-                || suites == ["--aven-smoke-pdf-only"])
+            && suites.count == 1 && allowed.contains(suites[0])
     }
 
     let engine: AVEngine
@@ -104,6 +105,13 @@ final class EngineSmoke {
                 await checkPDFViewer()
                 return
             }
+
+            #if AVEN_EXAMPLE_MODULES
+                if arguments.contains("--aven-smoke-module-settings-only") {
+                    await checkModuleSettings()
+                    return
+                }
+            #endif
             if arguments.contains("--aven-smoke-glance-colors-only") {
                 await checkGlanceColors()
                 return

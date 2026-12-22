@@ -1,0 +1,4 @@
+module AvenModuleABI {
+    header "aven_modules.h"
+    export *
+}

@@ -36,6 +36,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
     }
 
+    #if AVEN_EXAMPLE_MODULES
+        func mountHiddenGeneral() {
+            precondition(EngineSmoke.isHeadless && window?.isVisible == false)
+            navigation.section = .general
+            navigation.isPresented = true
+        }
+
+        var showingShortcutFixture: Bool { navigation.section == .shortcuts }
+    #endif
+
     override func showWindow(_ sender: Any?) {
         if let window, let screen = NSApp.keyWindow?.screen ?? window.screen ?? NSScreen.main {
             window.setFrameOrigin(Self.centeredOrigin(for: window.frame.size, in: screen.frame))
@@ -294,7 +304,14 @@ private struct AvenSettings: View {
                         navigation.showsSiteTransparency = true
                     }
                 }
-                if navigation.isPresented { ManagedServicesSettings() }
+                if navigation.isPresented {
+                    ManagedServicesSettings {
+                        guard navigation.isPresented, navigation.section == .general,
+                            !navigation.showsSiteTransparency, store.isProfileAccessible(store.selectedProfileID)
+                        else { return }
+                        navigation.section = .shortcuts
+                    }
+                }
                 SettingsGroup("Updates") {
                     SettingsToggle("Download updates automatically", isOn: $updates.automatic)
                 }
