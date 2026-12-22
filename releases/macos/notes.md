@@ -1,20 +1,15 @@
-# Welcome to Aven
+# Aven 1.0.1
 
-Aven 1.0 brings a native sidebar, a keyboard-driven command bar and Chromium to your Mac. Here are a few things to try on your first day.
+Here’s what changed in this update.
 
-## Getting started
-- Give each project its own Space. Pin the sites you visit often and group related tabs into folders.
-- Scroll down a long sidebar, hide it and switch Spaces. When you come back, the sidebar remembers where you left off in each Space.
+## New features
+- Pin extensions beside the sidebar toggle in each Space and manage them for the current profile from the Extensions button.
+- Middle-click a tab or split pane to close it without selecting it first.
+- Open Downloads, Media, Spaces and Archived Tabs from the Command Bar or with keyboard shortcuts.
+- Hover over the animated Library button to see recent downloads with file previews and timestamps.
+- Open PDFs in tabs and preview them in Downloads with page navigation, pinch zoom, rotation, printing and a Reveal in Finder action for saved files.
 
-## Find your way back
-- Hold Control and press Tab to browse recent tabs. Release Control to open the one you’ve highlighted.
-- Choose a list or a gallery and decide whether to include tabs from other Spaces.
-- Use the command bar to find a page, run a browser command or open settings.
-
-## Video and calls
-Aven uses your Mac’s built-in media frameworks for H.264 video, AAC audio and H.264 calls. During a camera call, you can use macOS video effects. Links you open from a floating meeting window appear in a new tab.
-
-## Privacy and updates
-- Diagnostics are off by default. In Privacy settings, you can opt in and inspect individual reports.
-- When an update is ready, choose Restart to Update. Aven reopens and shows what changed.
-- Open About Aven to find the projects behind the browser, their licenses and links to source code.
+## Fixes
+- Aven finds Brave data in folders with different capitalization and imports Opera bookmarks without reporting an error for empty folders.
+- Page Actions shows a lock beside the site name so you can distinguish connection security from VPN status.
+- Choosing a passkey from another device now opens the sign-in steps in the requesting Aven window.

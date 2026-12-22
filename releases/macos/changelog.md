@@ -1,39 +1,31 @@
-# Welcome to Aven
+# Aven 1.0.1
 
-Aven is a Chromium-based browser for macOS with a native interface.
-
-## Getting started
-- Open the sidebar to organize tabs into spaces.
-- Pin frequently used sites to keep them within reach.
+Here’s what changed in this update.
 
 ## New features
-- Run browser commands and open settings from the command bar, or use Command and a number to open a frequently visited page.
-- Gallery can show the last preview of an unloaded tab after a restart, while private and protected previews stay in memory.
-- Choose a list or gallery for Control-Tab, show three, five or seven tabs, and switch within one Space or across Spaces.
-- Find the Quiddance projects behind Aven in About Aven, with links to their code and bundled notices.
-- Opt into install counts, update counts, crash and error reports with one switch, and inspect individual reports in Privacy settings.
-- Find the licenses, source code and relinking instructions for your Mac release in About Aven.
-- Aven uses your Mac’s built-in media frameworks for H.264 video, AAC audio and H.264 video calls.
+- Pin extensions beside the sidebar toggle in each Space and manage them for the current profile from the Extensions button.
+- Middle-click a tab or split pane to close it without selecting it first.
+- Open Downloads, Media, Spaces and Archived Tabs from the Command Bar or with keyboard shortcuts.
+- Hover over the animated Library button to see recent downloads with file previews and timestamps.
+- Open PDFs in tabs and preview them in Downloads with page navigation, pinch zoom, rotation, printing and a Reveal in Finder action for saved files.
 
 ## Fixes
-- macOS now identifies Aven during camera calls so you can use system video effects.
-- Aven keeps the selected Dock icon after quitting and reuses the pinned Dock item after updates.
-- The media drawer follows your swipe and keeps the sidebar open when you swipe back.
-- Keyboard shortcuts keep working when you switch keyboard layouts.
-- Links from a floating meeting window open in a new foreground tab and bring Aven into focus.
-- Search suggestions and Live Folder refreshes no longer create hidden pages that can leave browser helpers running after cancellation.
-- The command bar keeps results visible while you type and better distinguishes searches from web addresses.
-- Busy sidebars scroll more smoothly, folders highlight when you drop tabs on them, and the sidebar stays open while editing a theme.
-- The hidden sidebar remembers where you scrolled in each Space when you reveal it again.
-- Aven can keep a recent download selected after you rename it, even when its saved bookmark is unavailable.
-- Keep the selected download preview when a rename coincides with a background file check.
-- Keep YouTube playback data intact while filtering player ads alongside network blocking.
-- Aven now relaunches after a verified update without a second macOS launch prompt.
-- Choose a default search engine by name. Saved Microsoft Bing preferences are preserved.
-
-## Browser engine
-- Updated Chromium to 159.0.8154.113 with the latest security fixes for macOS.
+- Aven finds Brave data in folders with different capitalization and imports Opera bookmarks without reporting an error for empty folders.
+- Page Actions shows a lock beside the site name so you can distinguish connection security from VPN status.
+- Choosing a passkey from another device now opens the sign-in steps in the requesting Aven window.
 
 ## Engine
 
 Chromium 159.0.8154.113
+
+## Changes and contributors
+
+- [#34](https://github.com/quiddance/aven/pull/34) shared\/task-pull-requests by nick-skriabin
+- [#33](https://github.com/quiddance/aven/pull/33) Integrate optional account, pairing and service modules for development by nick-skriabin
+- [#32](https://github.com/quiddance/aven/pull/32) Open PDFs in macOS tabs and Downloads with native controls and smooth pinch zoom by nick-skriabin
+- [#31](https://github.com/quiddance/aven/pull/31) Open Library sections from the macOS command bar and preview recent downloads by nick-skriabin
+- [#28](https://github.com/quiddance/aven/pull/28) Show passkey and security-key dialogs in the requesting Aven window on macOS by nick-skriabin
+- [#30](https://github.com/quiddance/aven/pull/30) Keep extension pins in each Space and add middle-click tab closing on macOS by nick-skriabin
+- [#27](https://github.com/quiddance/aven/pull/27) Fix Brave profile discovery and Opera bookmark imports on macOS by nick-skriabin
+
+[Full comparison](https://github.com/quiddance/aven/compare/macos/v1.0.0...macos/v1.0.1)
