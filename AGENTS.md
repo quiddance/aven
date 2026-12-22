@@ -34,7 +34,9 @@ Each root agent works on one task for one primary platform at a time. Start each
 
 Cross-platform work is allowed in the task worktree. Include all affected clients, shared libraries, tests and documentation together. Leave other agents' checkouts and unrelated changes untouched. Resolve overlapping edits during PR integration and rerun the affected checks.
 
-When the work is complete, launch independent review agents at higher reasoning effort to check the final diff for safety and regressions. Resolve their findings and have them confirm the revised change is safe. Once required checks pass, any required feature confirmation is in and the reviewed revision is current, the root agent may merge the PR without another permission request. Do not bypass repository protections.
+For product features, obtain user confirmation before committing and pushing the feature. Documentation-only changes can proceed directly to review.
+
+When the work is complete, launch independent review agents at higher reasoning effort to check the final diff for safety and regressions. Resolve their findings and have them confirm the revised change is safe. Once the required checks and reviews pass, the root agent may merge the reviewed revision into `main` without another permission request. Check the target branch and require the reviewed head commit when merging. Do not bypass repository protections.
 
 Before starting the next task, verify that this task’s PR has merged into `main` and that the merge commit is present on the fetched branch. A push, passing CI, approval or a closed but unmerged PR does not satisfy this requirement. Keep parity gaps open until the user confirms the feature. Follow [Platform development](docs/PLATFORM_DEVELOPMENT.md) for the full workflow and shared build rules.
 
