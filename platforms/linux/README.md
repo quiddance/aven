@@ -4,6 +4,14 @@ Aven uses Chromium Views on Ozone for its browser window, sidebar, and command b
 
 For a quicker local build using prebuilt Chromium, see the [desktop prototype instructions](../desktop/prototype/README.md).
 
+## Build storage
+
+Apply the [mandatory cleanup procedure](../../docs/PLATFORM_DEVELOPMENT.md#build-cleanup) to **both** the Mac and Ubuntu after every run. Check free space on the actual guest filesystem before transfer and after cleanup. Keep the existing installer headroom check.
+
+- Verify the `aven-linux-preview.service` executable, its process tree and `preview-run.json`. Protect `~/aven-build/linux-spaces/runtime`, the single `runtime-rollback`, the service configuration and `~/.config/aven-linux-preview`. Keep the service running. Never restart it to release space.
+- Under the corresponding host and guest locks, reconcile `.local/linux-cross/runtime-staging`, guest `runtime-staging`, transfer packages, test-only copies under `~/aven-build` and owned temporary directories. Retire each disposable copy as soon as transfer, installation and verification no longer need it. A failed install must restore or retain a healthy preview first.
+- Check legacy prototype and visual test locations such as `swift-core-port` and `sidebar-visual-candidate` for duplicated binaries, libraries and extracted runtimes. These directories can also contain source and toolchains. Verify individual outputs, open descriptors, mapped libraries, working directories and mounts before removal. Never recursively clean a mixed parent, follow links to shared helpers or cross into `/media/psf`.
+
 ## Persistent VM preview
 
 Build-host policy (3 December 2026): compile VM test artifacts on macOS and use Ubuntu for installation, execution and verification. This applies across platforms; see [AGENTS.md](../../AGENTS.md#build-hosts-for-vm-testing). The configured ARM64 host build is qualified for development preview use; evidence and retention decisions are in `.local/linux-cross/PLAN.md`. Its former on-VM producer stays checkpointed, not an approved fallback. Other target architectures and distribution releases require their own qualification.
