@@ -1,0 +1,3 @@
+[workspace]
+members = ["kit", "example", "identity"]
+resolver = "2"

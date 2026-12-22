@@ -17,7 +17,16 @@ final class HeadlessSmokeTests: XCTestCase {
         XCTAssertFalse(
             EngineSmoke.headlessEnabled(
                 arguments: base + ["--aven-smoke-history-only", "--aven-smoke-private-storage-interactive"]))
+        let modules = base + ["--aven-smoke-module-settings-only"]
+        #if AVEN_EXAMPLE_MODULES
+            XCTAssertTrue(EngineSmoke.headlessEnabled(arguments: modules))
+        #else
+            XCTAssertFalse(EngineSmoke.headlessEnabled(arguments: modules))
+        #endif
+        XCTAssertFalse(EngineSmoke.headlessEnabled(arguments: modules + ["--aven-smoke-history-only"]))
         XCTAssertFalse(EngineSmoke.headlessEnabled(arguments: base))
+        XCTAssertFalse(
+            EngineSmoke.headlessEnabled(arguments: ["--aven-smoke-headless", "--aven-smoke-result=/tmp/result-only"]))
         XCTAssertFalse(EngineSmoke.headlessEnabled(arguments: ["--aven-smoke-headless", "--aven-smoke-history-only"]))
         XCTAssertFalse(EngineSmoke.headlessEnabled(arguments: base + ["--aven-smoke-pip-only"]))
         XCTAssertFalse(

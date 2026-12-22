@@ -409,7 +409,9 @@ final class AvenWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 } : nil
             store = AvenStore(
                 engine: engine, stateURL: statePath, pasteboard: board, privateProfile: privateProfile,
-                mediaLibrary: media)
+                mediaLibrary: media,
+                subscription: privateProfile == nil
+                    ? BrowserModules.makeSubscription(monitor: engine != nil && !smoke) : nil)
         }
         let window = AvenBrowserWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),

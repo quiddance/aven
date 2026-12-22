@@ -78,7 +78,25 @@ if downloadsEnabled {
     var uiDependencies: [Target.Dependency] = ["AvenCore", "AvenKit", "AvenBridge"]
     var uiLinker: [LinkerSetting] = []
     var uiFlags: [SwiftSetting] = []
+    var moduleFlags: [SwiftSetting] = []
+    if let bundle = ProcessInfo.processInfo.environment["AVEN_MODULES_PATH"] {
+        precondition(bundle.hasPrefix("/"), "AVEN_MODULES_PATH must point to an absolute Eidos build directory")
+        for file in ["libEidosHost.a", "EidosHost.swiftmodule", "eidos_ui.h", "module.modulemap"] {
+            precondition(FileManager.default.fileExists(atPath: "\(bundle)/\(file)"), "Missing module input: \(file)")
+        }
+        targets.append(.systemLibrary(name: "AvenModuleABI", path: "core/Sources/AvenModuleABI"))
+        uiDependencies.append("AvenModuleABI")
+        moduleFlags = [.define("AVEN_MODULES"), .unsafeFlags(["-I\(bundle)"])]
+        if ProcessInfo.processInfo.environment["AVEN_TEST_EXAMPLE_MODULES"] == "1" {
+            moduleFlags.append(.define("AVEN_EXAMPLE_MODULES"))
+        }
+        uiFlags += moduleFlags
+        uiLinker.append(.unsafeFlags(["-L\(bundle)", "-lEidosHost"]))
+    }
     if let sdk = ProcessInfo.processInfo.environment["AVEN_TESSERA_PATH"] {
+        precondition(
+            ProcessInfo.processInfo.environment["AVEN_MODULES_PATH"] != nil,
+            "Build identity with tools/build_modules.py --bundle modules/identity or an external Eidos bundle")
         precondition(sdk.hasPrefix("/"), "Use an absolute Tessera checkout path")
         packageDependencies.append(.package(name: "Tessera", path: sdk))
         uiDependencies.append(.product(name: "CTessera", package: "Tessera"))
@@ -104,12 +122,16 @@ if downloadsEnabled {
         .target(
             name: "AvenUI", dependencies: uiDependencies, path: "\(macOS)/Sources/AvenUI",
             swiftSettings: uiFlags, linkerSettings: uiLinker),
-        .executableTarget(name: "AvenPreview", dependencies: ["AvenUI"], path: "\(macOS)/Sources/AvenPreview"),
+        .executableTarget(
+            name: "AvenPreview", dependencies: ["AvenUI"], path: "\(macOS)/Sources/AvenPreview",
+            swiftSettings: moduleFlags),
         .executableTarget(
             name: "CustosGuardian", dependencies: [.product(name: "CustosMac", package: "custos")],
             path: "\(macOS)/Sources/CustosGuardian"),
         .testTarget(name: "AvenKitTests", dependencies: ["AvenKit"], path: "\(macOS)/Tests/AvenKitTests"),
-        .testTarget(name: "AvenUITests", dependencies: ["AvenUI"], path: "\(macOS)/Tests/AvenUITests"),
+        .testTarget(
+            name: "AvenUITests", dependencies: ["AvenUI"], path: "\(macOS)/Tests/AvenUITests",
+            swiftSettings: moduleFlags),
     ]
 #endif
 
