@@ -5,19 +5,29 @@ Each root agent owns one task at a time. Each task has its own worktree, branch 
 ## Start a task
 
 1. Verify the preceding task’s PR has merged into `main` before picking up the next task. Other agents’ unrelated PRs do not block this check.
-2. Fetch `origin/main`. Create a clean task worktree and branch from that commit. Preserve existing worktrees, local changes and published history.
-3. Use `<platform>/<change-short-title>` for both the branch and the PR title. Choose the primary platform and a short, lowercase, hyphenated description. Omit the `codex/` prefix. A change driven by Windows can touch other clients and still use `windows/`. Use `shared/` for work such as a repository-wide policy change.
-4. Verify the checkout, branch, status and base commit before editing. Use explicit working directories for build and test commands.
+2. For each request for changes, identify the primary platform. When you have Linear access, verify any supplied issue or search by feature, symptom and platform before creating a branch. Check the scope of matches, including completed work and follow-ups. A similar ticket for another platform may cover a different change.
+3. Reuse a matching issue. If none exists, create one in that platform’s Aven project with the requested behavior and verification steps. For repository-wide work without a platform project, use the Quiddance team. Keep related work across clients on the same issue.
+4. Fetch `origin/main` and create a clean task worktree from that commit. Preserve existing worktrees, local changes and published history.
+5. Name the branch `<platform>/<TICKET>-<short-description>`. Use the lowercase primary platform or `shared`, the complete uppercase Linear identifier and a short lowercase description with hyphenated words. Omit the `codex/` prefix. If Linear is unavailable, use an ID supplied with the request. Without a known ID, use `<platform>/<short-description>` and flag the missing link in the handoff. Never guess an ID.
+6. Verify the checkout, branch, status and base commit before editing. Use explicit working directories for build and test commands.
 
-For example, start a Windows task from an existing Aven checkout with these commands.
+For example, the macOS capture task starts with these commands.
 
 ```sh
 git fetch origin main &&
-git worktree add --no-track -b windows/command-bar-ranking ../aven-command-bar-ranking origin/main &&
-cd ../aven-command-bar-ranking &&
+git worktree add --no-track -b macos/QUI-180-capture-activity ../aven-qui-180 origin/main &&
+cd ../aven-qui-180 &&
 git status --short --branch &&
 git rev-parse HEAD origin/main
 ```
+
+## Link the pull request
+
+Title the PR `<type>(<platform>): <TICKET> <description>`. Match the branch’s platform and issue ID. Use `fix` for a bug fix, `feat` for new behavior or `chore` for maintenance, tooling and documentation. Describe the outcome in a short sentence starting with a verb. For example, the branch above uses `feat(macos): QUI-180 Show camera and microphone sessions in the sidebar`. If Linear is inaccessible and no ID is known, omit the ID here too.
+
+The [Linear GitHub integration](https://linear.app/docs/github) recognizes the issue ID in the branch and PR title. In the PR description, put `Fixes QUI-180` on its own line when the PR completes that issue. Substitute the actual ticket ID. For partial work, use `Refs` with the ID to keep the issue open. Keep private ticket details out of public PRs.
+
+Check that Linear shows the correct PR on the issue. If a link is missing, verify the ID and repository integration and add the PR URL to the issue when you have access. After verifying the merge on `origin/main`, check the resulting issue status. If automation left a completed task open, close it when authorized. Keep open work and unconfirmed parity gaps visible.
 
 ## Work across platforms
 
@@ -29,7 +39,7 @@ Implement every shareable non-UI rule once in the shared layer. When a second cl
 
 1. Review the diff against the base and run the applicable tests and scoped checks. Include behavior documentation and provenance with the implementation. Record what was verified, any missing target builds and the remaining live checks. Keep generated outputs, private data and unrelated edits out of the PR.
 2. For a product feature, build a fresh target candidate and follow the isolation rules when presenting it for testing. Obtain user confirmation before committing and pushing the feature. Keep its parity gap open until confirmation and record remaining verification limits. Documentation-only changes can proceed directly to the PR.
-3. Commit and push the task branch. Open one PR targeting `main` with the exact branch name as its title. Keep fixes, review follow-ups and conflict resolution on the same PR. If `main` advanced, integrate overlapping changes in the task worktree and rerun affected checks. Never force-push over another agent’s work.
+3. Commit and push the task branch. Open one PR targeting `main` using the [title and linking rules](#link-the-pull-request). Keep fixes, review follow-ups and conflict resolution on the same PR. If `main` advanced, integrate overlapping changes in the task worktree and rerun affected checks. Never force-push over another agent’s work.
 4. When implementation and local verification are complete, launch independent review agents at higher reasoning effort. Give them the task scope, base, exact PR revision and verification evidence. Ask them to review safety, regressions, cross-platform effects and missing coverage. Resolve findings and obtain safety confirmation for the final revision. If the PR changes, repeat the affected checks and review the new revision.
 5. Once required checks pass, review agents confirm the final change is safe and any required feature confirmation is in, the root agent has standing permission to merge the PR. Verify the PR targets `main` and require the reviewed head SHA in the merge request. If it changes, stop the merge and review the new revision. Respect repository protections. No separate merge approval is needed.
 6. Verify the PR’s merged state, target branch and resulting commit. Fetch `origin/main` and verify it contains that commit. For a squash merge, use the commit recorded by the merged PR. Record the PR and merge commit in the task handoff. Only then may this root agent begin the next task.
@@ -82,3 +92,5 @@ Include one line per volume in the task notes or PR, for example `Ubuntu / · 21
 The maintainer’s 22 December 2026 cleanup instruction requires removal of unused intermediate builds after testing on the host and both guests. The managed recovery copy belongs to the live installation. It is separate from test builds.
 
 The maintainer’s 22 December 2026 instructions replace the 11 December platform-branch workflow with one PR per task, coordinated cross-platform changes, higher-effort agent review and verified integration before the next task. The existing build, isolation and user confirmation requirements continue to apply.
+
+On 22 December 2026 the maintainer requested Linear lookup for every change, platform-specific issue creation and ticket IDs in branch names and descriptive, typed PR titles. The linking guidance follows the [Linear GitHub integration documentation](https://linear.app/docs/github) reviewed that day.

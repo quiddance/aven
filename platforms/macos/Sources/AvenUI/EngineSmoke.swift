@@ -3835,9 +3835,40 @@ final class EngineSmoke {
             return fail("Approved fake camera and microphone request failed: \(page.title)")
         }
         guard !page.meeting else { return fail("Device capture alone was mistaken for a meeting") }
+        func currentCapture() -> DeviceCapture? {
+            store.deviceCaptures.first { $0.id == tab && $0.camera && $0.microphone }
+        }
+        guard await waitFor({ currentCapture() != nil }) else {
+            return fail("The active camera and microphone did not appear together")
+        }
         await click(410, 85)
-        guard await waitFor({ page.title == "capture-stopped" }) else {
+        guard
+            await waitFor({
+                page.title == "capture-stopped" && !store.deviceCaptures.contains { $0.id == tab }
+            })
+        else {
             return fail("The fake media devices were not released")
+        }
+        // The site hangs up but deliberately keeps its local preview stream.
+        await click(410, 30)
+        guard await waitFor({ page.title == "capture-ready" && currentCapture() != nil }) else {
+            return fail("Could not reopen the fake devices")
+        }
+        await click(290, 45)
+        guard await waitFor({ page.meeting && page.title == "meeting-connected" }) else {
+            return fail("Could not join with the fake devices")
+        }
+        await click(180, 85)
+        guard await waitFor({ !page.meeting && page.title == "meeting-ended" }), let source = currentCapture() else {
+            return fail("Hang-up hid a still-active capture")
+        }
+        store.stopCapture(source)
+        guard
+            await waitFor({
+                page.title == "capture-ended" && !store.deviceCaptures.contains { $0.id == tab }
+            })
+        else {
+            return fail("Browser Stop did not end both tracks and remove their indicator")
         }
         checks.append("media-device-permission")
         var otherOrigin = URLComponents(url: fixture.appendingPathComponent("pip"), resolvingAgainstBaseURL: false)!

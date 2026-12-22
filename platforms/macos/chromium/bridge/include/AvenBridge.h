@@ -38,6 +38,7 @@ typedef NS_ENUM(NSInteger, AVPageAction) {
   AVPageActionNetworkInspector,
   AVPageActionPerformancePanel,
   AVPageActionSourcesPanel,
+  AVPageActionStopDeviceCapture,
 };
 
 NS_SWIFT_UI_ACTOR
@@ -158,6 +159,8 @@ NS_SWIFT_UI_ACTOR
 - (void)focus;
 - (void)requestClose:(void (^)(BOOL allowed))completion;
 @optional
+@property(nonatomic, readonly) BOOL capturingCamera;
+@property(nonatomic, readonly) BOOL capturingMicrophone;
 @property(nonatomic, readonly, nullable) id<AVPDFController> pdfController;
 @property(nonatomic, readonly) BOOL openedFromPictureInPicture;
 @property(nonatomic, readonly) BOOL hasDisplayFrame;

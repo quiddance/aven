@@ -4,10 +4,19 @@ import SwiftUI
 
 struct SidebarMediaControls: View {
     @ObservedObject var store: AvenStore
+    let captures: [DeviceCapture]
     @State private var hoveredTab: UUID?
 
     var body: some View {
         VStack(spacing: 4) {
+            if captures.count > 2 {
+                ScrollView {
+                    captureRows
+                }
+                .frame(height: 100)
+            } else {
+                captureRows
+            }
             ForEach(store.mediaTabs) { tab in
                 TabMediaControls(tab: tab, store: store, hovered: hoveredTab == tab.id)
                     .onHover { inside in
@@ -18,6 +27,59 @@ struct SidebarMediaControls: View {
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Media Controls")
+    }
+
+    private var captureRows: some View {
+        VStack(spacing: 4) {
+            ForEach(captures) { source in
+                DeviceCaptureRow(source: source, store: store)
+            }
+        }
+    }
+}
+
+private struct DeviceCaptureRow: View {
+    let source: DeviceCapture
+    @ObservedObject var store: AvenStore
+
+    private var name: String {
+        let title = source.tab.displayTitle
+        guard let host = source.host, host != title else { return title }
+        return "\(title) · \(host)"
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                store.selectCapture(source)
+            } label: {
+                HStack(spacing: 6) {
+                    if source.camera { Image(avenSymbol: "camera").foregroundStyle(.green) }
+                    if source.microphone { Image(avenSymbol: "microphone").foregroundStyle(.orange) }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(source.tab.displayTitle).font(.system(size: 12, weight: .medium))
+                        if let host = source.host {
+                            Text(host).font(.system(size: 10)).foregroundStyle(.secondary).truncationMode(.middle)
+                        }
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(AvenButtonStyle(layout: .row))
+            .help("\(source.devices) session · Switch to \(name)")
+            .accessibilityLabel("\(source.devices) session. Switch to \(name)")
+            Button("Stop") { store.stopCapture(source) }
+                .buttonStyle(AvenButtonStyle())
+                .fixedSize()
+                .help("Stop using \(source.devices.lowercased()) in \(name)")
+                .accessibilityLabel("Stop using \(source.devices.lowercased()) in \(name)")
+        }
+        .font(.system(size: 12, weight: .medium))
+        .padding(6)
+        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 

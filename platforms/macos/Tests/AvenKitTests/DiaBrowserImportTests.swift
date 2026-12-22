@@ -44,6 +44,33 @@ final class DiaBrowserImportTests: XCTestCase {
         return export
     }
 
+    func testProtectedDiaCanReviewAnExportBeforeSelectingTheDataFolder() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let export = try fixture(root)
+        func plan(_ folder: URL?) throws -> LocalBrowserImport {
+            try XCTUnwrap(
+                LocalBrowserImport.discover(
+                    source: .dia, includeProfileData: true, diaExport: export, selectedFolder: folder,
+                    requiresSelection: true, library: root))
+        }
+        let exportOnly = try plan(nil)
+        XCTAssertEqual(exportOnly.categories, [.spaces])
+        XCTAssertEqual(exportOnly.preview().spaces.count, 2)
+        XCTAssertTrue(exportOnly.preview().spaces.allSatisfy { $0.profileID.hasPrefix("Unassigned Dia ") })
+        let parent = try plan(root.appendingPathComponent("Application Support/Dia"))
+        XCTAssertTrue(parent.usesSelectedFolder)
+        XCTAssertTrue(parent.categories.contains(.history))
+        let rejected = try plan(root.appendingPathComponent("Application Support"))
+        XCTAssertFalse(rejected.usesSelectedFolder)
+        XCTAssertEqual(rejected.categories, [.spaces])
+        XCTAssertEqual(rejected.preview().spaces.count, 2)
+        let combined = try plan(root.appendingPathComponent("Application Support/Dia/User Data"))
+        XCTAssertTrue(combined.usesSelectedFolder)
+        XCTAssertTrue(combined.categories.contains(.history))
+        XCTAssertEqual(Set(combined.preview().spaces.map(\.profileID)), ["Default"])
+    }
+
     @MainActor
     func testSharedProfileOrganizationAndExtensionsAreAdditiveAndProfileBound() async throws {
         let root = try scratch()

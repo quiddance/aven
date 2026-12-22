@@ -43,7 +43,12 @@ extension AvenStore {
             let original = owner.workspace.spaces.first(where: { $0.id == id }),
             original.protection?.storageVersion == 2, let storage = owner.privateStorage
         else { return false }
-        guard (method != .password && newSecret.isEmpty) || PrivateSpaces.acceptsSecret(newSecret) else {
+        if original.protection?.portablePassword == true {
+            guard method == .password, PrivateSpaces.acceptsPassword(newSecret, portable: true) else {
+                privateSpaces.report(SpaceCredentialError.invalidPassword)
+                return false
+            }
+        } else if !((method != .password && newSecret.isEmpty) || PrivateSpaces.acceptsSecret(newSecret)) {
             privateSpaces.report(SpaceCredentialError.invalidSecret); return false
         }
         owner.protectionChanges.insert(id)

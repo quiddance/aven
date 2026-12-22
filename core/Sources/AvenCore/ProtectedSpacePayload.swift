@@ -29,9 +29,11 @@ package struct ProtectedSpacePayload: Codable, Sendable {
         let tabIDs = Set(space.tabs.map(\.id) + archive.map(\.tab.id))
         guard let index = workspace.spaces.firstIndex(where: { $0.id == space.id }),
             workspace.spaces[index].profileID == profile.id, space.profileID == profile.id,
+            space.protection?.portablePassword != true || verifiedMethod == nil || verifiedMethod == .password,
             workspace.spaces[index].protection == space.protection
                 || (verifiedMethod != nil && space.protection?.storageVersion == 2
                     && workspace.spaces[index].protection?.storageVersion == 2
+                    && workspace.spaces[index].protection?.portablePassword == space.protection?.portablePassword
                     && workspace.spaces[index].protection?.credentialID == space.protection?.credentialID),
             (1...2).contains(space.protection?.storageVersion ?? 0),
             let profileIndex = workspace.profiles.firstIndex(where: { $0.id == profile.id }),
@@ -43,7 +45,8 @@ package struct ProtectedSpacePayload: Codable, Sendable {
         result.spaces[index] = space
         if let verifiedMethod, let protection = space.protection {
             result.spaces[index].protection = SpaceProtectionSettings(
-                method: verifiedMethod, credentialID: protection.credentialID, storageVersion: protection.storageVersion
+                method: verifiedMethod, credentialID: protection.credentialID,
+                storageVersion: protection.storageVersion, portablePassword: protection.portablePassword
             )
         }
         result.profiles[profileIndex] = profile

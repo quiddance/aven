@@ -180,6 +180,7 @@ struct SpaceSettings: View {
     @State private var secret = ""
     @State private var confirmation = ""
     @State private var passwordFallback = true
+    @State private var consent = PortablePasswordConsent()
     @State private var task: Task<Void, Never>?
     @State private var failure: String?
 
@@ -192,7 +193,9 @@ struct SpaceSettings: View {
         self.spaceID = spaceID
         _privateSpace = State(initialValue: kind == .space && privateSpace)
         access = store.privateSpaces
-        _method = State(initialValue: store.privateSpaces.supportsDeviceAuthentication ? .deviceOwner : .password)
+        _method = State(
+            initialValue: store.privateSpaces.supportsHardwareBinding
+                && store.privateSpaces.supportsDeviceAuthentication ? .deviceOwner : .password)
         let space = store.presentationWorkspace.spaces.first { $0.id == spaceID } ?? store.space
         _name = State(initialValue: "")
         let available = store.presentationWorkspace.profiles.filter {
@@ -212,10 +215,14 @@ struct SpaceSettings: View {
             && (!network.enabled
                 || (vpn.available && vpn.configurationFailure == nil
                     && vpn.connections.contains(where: { $0.id == network.connectionID })))
-            && (!creatingPrivateSpace
-                || (access.supportsHardwareBinding
-                    && ((method != .password && !passwordFallback)
-                        || (PrivateSpaces.acceptsSecret(secret) && secret == confirmation))))
+            && (!creatingPrivateSpace || validProtection)
+    }
+    private var validProtection: Bool {
+        if !access.supportsHardwareBinding {
+            return consent.allows(method, secret, confirmation)
+        }
+        return (method != .password && !passwordFallback)
+            || (PrivateSpaces.acceptsSecret(secret) && secret == confirmation)
     }
     private var regularProfiles: [AvenProfile] {
         store.presentationWorkspace.profiles.filter {
@@ -304,7 +311,7 @@ struct SpaceSettings: View {
         }
         .onChange(of: privateSpace) {
             failure = nil
-            if !privateSpace { secret = ""; confirmation = "" }
+            if !privateSpace { secret = ""; confirmation = ""; consent = PortablePasswordConsent() }
         }
         .onDisappear(perform: cancelPendingCreation)
     }
@@ -322,7 +329,9 @@ struct SpaceSettings: View {
             if privateSpace {
                 SpaceProtectionFields(
                     method: $method, secret: $secret, confirmation: $confirmation,
-                    passwordFallback: $passwordFallback, supportsHardwareBinding: access.supportsHardwareBinding,
+                    passwordFallback: $passwordFallback, portable: !access.supportsHardwareBinding,
+                    consent: $consent.accepted,
+                    supportsHardwareBinding: access.supportsHardwareBinding,
                     supportsDeviceAuthentication: access.supportsDeviceAuthentication, busy: busy, submit: save)
             } else {
                 SpaceProfilePicker(
@@ -346,7 +355,8 @@ struct SpaceSettings: View {
             failure = nil
             task = Task {
                 let accepted = await store.addPrivateSpace(
-                    id: privateSpaceID, name: name, method: method, secret: value, symbol: symbol, vpn: network)
+                    id: privateSpaceID, name: name, method: method, secret: value,
+                    portablePassword: consent.accepted && !access.supportsHardwareBinding, symbol: symbol, vpn: network)
                 task = nil
                 if accepted {
                     close()

@@ -14,9 +14,11 @@ struct SpaceStorageIdentity: Codable, Equatable, Sendable {
     let profile: UUID
     let enrollment: UUID
     let method: SpaceProtection
+    let portablePassword: Bool?
     init(_ space: AvenSpace, protection: SpaceProtectionSettings) {
         self.space = space.id; profile = space.profileID
         enrollment = protection.credentialID; method = protection.method
+        portablePassword = protection.portablePassword ? true : nil
     }
 }
 
@@ -104,7 +106,8 @@ final class SpaceStorage {
             try Task.checkCancellation()
             SpaceStorageFiles.register(mount, profile: identity.profile, workspace: workspace)
             let verified = SpaceProtectionSettings(
-                method: method, credentialID: protection.credentialID, storageVersion: protection.storageVersion)
+                method: method, credentialID: protection.credentialID, storageVersion: protection.storageVersion,
+                portablePassword: protection.portablePassword)
             sessions[identity.profile] = Session(
                 identity: SpaceStorageIdentity(space, protection: verified), vault: vault, mount: mount)
         } catch {
@@ -122,14 +125,17 @@ final class SpaceStorage {
     private func managedVault(_ identity: SpaceStorageIdentity) throws -> MacVault {
         guard retainingVaults else { throw SpaceStorageError.unavailable }
         if let existing = vaults[identity.profile] {
-            guard existing.identity.space == identity.space, existing.identity.enrollment == identity.enrollment else {
+            guard existing.identity.space == identity.space, existing.identity.enrollment == identity.enrollment,
+                existing.identity.portablePassword == identity.portablePassword
+            else {
                 throw SpaceStorageError.unsafePath
             }
             return existing.vault
         }
         let vault = MacVault(
             id: identity.enrollment, storage: vaultDirectory(identity),
-            mount: profileDirectory(identity.profile), guardian: helper)
+            mount: profileDirectory(identity.profile), guardian: helper,
+            portablePassword: identity.portablePassword == true)
         vaults[identity.profile] = (identity, vault)
         return vault
     }

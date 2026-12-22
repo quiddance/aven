@@ -4,7 +4,7 @@ import Foundation
 extension AvenStore {
     public func addPrivateSpace(
         id: UUID, name: String, method: SpaceProtection, secret: String,
-        symbol: String = "circle.fill", vpn: SpaceVPNSettings = SpaceVPNSettings()
+        portablePassword: Bool = false, symbol: String = "circle.fill", vpn: SpaceVPNSettings = SpaceVPNSettings()
     ) async -> Bool {
         let owner = engineOwner
         let name = BrowserEditorInput.name(name)
@@ -15,7 +15,7 @@ extension AvenStore {
         defer { owner.protectionChanges.remove(id); owner.sealLockedStorage() }
         let profile = AvenProfile(name: name + " (Private)")
         let space = AvenSpace(id: id, name: name, symbol: symbol, profileID: profile.id)
-        let protection = owner.storageProtection(method)
+        let protection = owner.storageProtection(method, portablePassword: portablePassword)
         guard
             await owner.privateSpaces.enroll(
                 space, protection: protection, secret: secret,
@@ -42,7 +42,7 @@ extension AvenStore {
         guard
             updated.setSpaceProtection(
                 method, space: id, profile: profile.id, credentialID: protection.credentialID,
-                storageVersion: protection.storageVersion)
+                storageVersion: protection.storageVersion, portablePassword: protection.portablePassword)
         else {
             await owner.discardPrivateEnrollment(id, profile: profile.id, protection: protection)
             return false
@@ -96,7 +96,9 @@ extension AvenStore {
         return true
     }
 
-    public func protectSpace(_ id: UUID, method: SpaceProtection, secret: String) async -> Bool {
+    public func protectSpace(_ id: UUID, method: SpaceProtection, secret: String, portablePassword: Bool = false) async
+        -> Bool
+    {
         let owner = engineOwner
         guard !owner.protectionChanges.contains(id) else { return false }
         owner.protectionChanges.insert(id)
@@ -118,7 +120,7 @@ extension AvenStore {
         guard let before = owner.workspace.spaces.first(where: { $0.id == id }), before.protection == nil,
             before.profileID == original.profileID, before.hasSameTabs(as: original), !Task.isCancelled
         else { return false }
-        let protection = owner.storageProtection(method)
+        let protection = owner.storageProtection(method, portablePassword: portablePassword)
         var enrollment = original
         enrollment.profileID = profile.id
         guard

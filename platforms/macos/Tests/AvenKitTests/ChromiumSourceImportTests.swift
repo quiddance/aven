@@ -118,10 +118,24 @@ final class ChromiumSourceImportTests: XCTestCase {
         let plan = LocalBrowserImport(source: .brave, library: root, includeProfileData: true)
         guard FileManager.default.fileExists(atPath: support.appendingPathComponent("BraveSoftware/Brave-Browser").path)
         else {
-            // Case-sensitive volumes must not pick up an unrelated lower-case directory.
+            // Only an explicit selection can authorize the differently spelled directory.
             XCTAssertTrue(plan.categories.isEmpty)
+            let selected = try XCTUnwrap(
+                LocalBrowserImport.discover(
+                    source: .brave, includeProfileData: true, diaExport: nil,
+                    selectedFolder: directory.deletingLastPathComponent(), requiresSelection: true, library: root))
+            XCTAssertEqual(selected.preview().bookmarks?.pins, 1)
+            XCTAssertEqual(
+                selected.chrome?.profiles.first?.files[.history]?.first?.path,
+                directory.appendingPathComponent("History").path)
             return
         }
+        let suggested = try XCTUnwrap(
+            LocalBrowserImport.discover(
+                source: .brave, includeProfileData: true, diaExport: nil,
+                selectedFolder: support.appendingPathComponent("BraveSoftware/Brave-Browser"),
+                requiresSelection: true, library: root))
+        XCTAssertEqual(suggested.preview().bookmarks?.pins, 1)
         XCTAssertEqual(plan.defaultCategories, [.bookmarks, .history])
         XCTAssertEqual(plan.preview().bookmarks?.pins, 1)
         XCTAssertEqual(
@@ -132,6 +146,211 @@ final class ChromiumSourceImportTests: XCTestCase {
         XCTAssertFalse(result.hasFailures)
         XCTAssertEqual(result.profilesCreated, 1)
         XCTAssertEqual(store.workspace.spaces.last?.tabs.first?.title, "From Brave")
+    }
+
+    @MainActor
+    func testChromiumProfileAndFileSpellingFollowsTheVolume() async throws {
+        let manager = FileManager.default
+        for kind in [LocalBrowserImport.Source.brave, .chrome, .vivaldi, .opera, .arc, .dia] {
+            let root = try scratch()
+            defer { try? manager.removeItem(at: root) }
+            let path = try XCTUnwrap(kind.chromium?.directory)
+            let data = root.appendingPathComponent("Application Support/\(path)")
+            for name in ["default", "pRoFile 2"] {
+                let directory = data.appendingPathComponent(name)
+                try profile(directory, label: name)
+                for file in [
+                    "Bookmarks", "History", "Login Data", "Login Data For Account", "Network/Cookies",
+                    "Network", "Favicons", "Secure Preferences",
+                ] {
+                    let url = directory.appendingPathComponent(file)
+                    try manager.moveItem(
+                        at: url,
+                        to: url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent.lowercased()))
+                }
+            }
+            let plan = LocalBrowserImport(source: kind, library: root, includeProfileData: true)
+            guard manager.fileExists(atPath: data.appendingPathComponent("Default").path) else {
+                XCTAssertTrue(plan.categories.isEmpty)
+                continue
+            }
+            let chromium = try XCTUnwrap(plan.arc ?? plan.chrome)
+            XCTAssertEqual(chromium.profiles.map(\.id), ["Default", "Profile 2"])
+            XCTAssertEqual(plan.preview().bookmarks?.pins, 2)
+            for item in chromium.profiles {
+                XCTAssertEqual(item.files[.passwords]?.count, 2)
+                XCTAssertEqual(item.files[.history]?.first?.lastPathComponent, "history")
+                XCTAssertEqual(item.files[.cookies]?.first?.deletingLastPathComponent().lastPathComponent, "network")
+                XCTAssertEqual(item.extensions.count, 2)
+                XCTAssertNotNil(item.favicons)
+            }
+            let store = AvenStore(engine: nil, stateURL: root.appendingPathComponent("aven/workspace.json"))
+            defer { store.shutdown() }
+            let report = await store.importArc(chromium, categories: [.bookmarks])
+            XCTAssertFalse(report.hasFailures)
+            XCTAssertEqual(report.profilesCreated, 2)
+            XCTAssertEqual(store.workspace.spaces.suffix(2).flatMap(\.tabs).map(\.title), ["default", "pRoFile 2"])
+        }
+    }
+
+    func testFolderSelectionIsScopedToTheSelectedBrowserAndNeverFallsBack() throws {
+        let library = try scratch()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let manager = FileManager.default
+        let root = library.appendingPathComponent("Application Support/BraveSoftware/Brave-Browser")
+        let folder = root.appendingPathComponent("Default")
+        try profile(folder, label: "Brave")
+        let other = library.appendingPathComponent("Application Support/Google/Chrome")
+        try profile(other.appendingPathComponent("Default"), label: "Chrome")
+        let alias = library.appendingPathComponent("Alias")
+        try manager.createSymbolicLink(at: alias, withDestinationURL: root)
+        func plan(_ selection: URL?, protected: Bool = true) -> LocalBrowserImport? {
+            LocalBrowserImport.discover(
+                source: .brave, includeProfileData: true, diaExport: nil, selectedFolder: selection,
+                requiresSelection: protected, library: library)
+        }
+        XCTAssertNil(plan(nil))
+        XCTAssertEqual(plan(folder)?.preview().bookmarks?.pins, 1)
+        for wrong in [library, root.deletingLastPathComponent(), other, other.appendingPathComponent("Default"), alias]
+        {
+            XCTAssertNil(plan(wrong))
+            XCTAssertNil(plan(wrong, protected: false))
+        }
+        XCTAssertEqual(plan(nil, protected: false)?.preview().bookmarks?.pins, 1)
+        let selected = try XCTUnwrap(plan(root))
+        XCTAssertEqual(selected.preview().bookmarks?.pins, 1)
+        XCTAssertEqual(selected.defaultCategories, [.bookmarks, .history])
+        XCTAssertNil(selected.discoveryIssue)
+        try manager.removeItem(at: root)
+        try manager.createSymbolicLink(at: root, withDestinationURL: other)
+        XCTAssertEqual(plan(root)?.discoveryIssue, .linked)
+    }
+
+    func testFolderPickerUsesTheNarrowestCommonBrowserRoot() throws {
+        let library = try scratch()
+        defer { try? FileManager.default.removeItem(at: library) }
+        for (source, path) in [
+            (LocalBrowserImport.Source.brave, "Application Support/BraveSoftware/Brave-Browser"),
+            (.chrome, "Application Support/Google/Chrome"), (.arc, "Application Support/Arc"),
+            (.dia, "Application Support/Dia/User Data"), (.opera, "Application Support/com.operasoftware.Opera"),
+            (.vivaldi, "Application Support/Vivaldi"), (.firefox, "Application Support/Firefox"),
+            (.zen, "Application Support/zen"), (.safari, "Safari"),
+        ] {
+            XCTAssertEqual(source.dataFolderPath, path)
+            XCTAssertNil(
+                LocalBrowserImport.discover(
+                    source: source, includeProfileData: true, diaExport: nil, selectedFolder: nil,
+                    requiresSelection: true, library: library))
+        }
+    }
+
+    func testCaseSensitiveSiblingsNeverOverrideTheStandardProfileOrFile() throws {
+        let library = try scratch()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: library) }
+        let data = library.appendingPathComponent("Application Support/BraveSoftware/Brave-Browser")
+        let folder = data.appendingPathComponent("Default")
+        try profile(folder, label: "Standard")
+        if !manager.fileExists(atPath: data.appendingPathComponent("default").path) {
+            try profile(data.appendingPathComponent("default"), label: "Other")
+            try Data().write(to: folder.appendingPathComponent("bookmarks"))
+            try manager.removeItem(at: folder.appendingPathComponent("History"))
+            try Data([1]).write(to: folder.appendingPathComponent("history"))
+        }
+        let plan = LocalBrowserImport(source: .brave, library: library, includeProfileData: true)
+        XCTAssertEqual(plan.chrome?.profiles.map(\.id), ["Default"])
+        XCTAssertEqual(plan.preview().bookmarks?.pins, 1)
+        XCTAssertEqual(
+            plan.categories.contains(.history),
+            manager.fileExists(atPath: folder.appendingPathComponent("History").path))
+    }
+
+    func testUnreadableLayoutOrExportWithoutOtherCategoriesHasARecoveryReason() throws {
+        let library = try scratch()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: library) }
+        for (source, path) in [
+            (LocalBrowserImport.Source.arc, "Arc/StorableSidebar.json"),
+            (.zen, "zen/Profiles/test/zen-sessions.jsonlz4"), (.dia, "export.md"),
+        ] {
+            let file = library.appendingPathComponent("Application Support/\(path)")
+            try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("invalid".utf8).write(to: file)
+            let plan = LocalBrowserImport(
+                source: source, library: library, includeProfileData: true, diaExport: source == .dia ? file : nil)
+            XCTAssertEqual(plan.discoveryIssue, source == .dia ? .unreadableExport : .unreadable)
+        }
+    }
+
+    func testProfileLimitRejectsTheWholeScan() throws {
+        let library = try scratch()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let data = library.appendingPathComponent("Application Support/Google/Chrome")
+        try profile(data.appendingPathComponent("Default"), label: "First")
+        for index in 1...256 {
+            try FileManager.default.createDirectory(
+                at: data.appendingPathComponent("Profile \(index)"), withIntermediateDirectories: false)
+        }
+        let plan = LocalBrowserImport(source: .chrome, library: library, includeProfileData: true)
+        XCTAssertTrue(plan.categories.isEmpty)
+        XCTAssertEqual(plan.discoveryIssue, .tooManyProfiles)
+    }
+
+    func testEmptyDiscoveryDistinguishesMissingUnsupportedEmptyAndBlockedSources() throws {
+        let library = try scratch()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: library) }
+        func discover(_ source: LocalBrowserImport.Source = .brave) -> BrowserImportIssue? {
+            LocalBrowserImport(source: source, library: library, includeProfileData: true).discoveryIssue
+        }
+        for kind in [LocalBrowserImport.Source.brave, .chrome, .opera, .vivaldi, .arc, .dia, .safari, .firefox, .zen] {
+            XCTAssertEqual(discover(kind), .missingFolder, kind.rawValue)
+        }
+        let data = library.appendingPathComponent("Application Support/BraveSoftware/Brave-Browser")
+        try profile(data.appendingPathComponent("Guest Profile"), label: "Excluded")
+        try profile(data.appendingPathComponent("Work"), label: "Unsupported")
+        XCTAssertEqual(discover(), .unsupportedLayout)
+        let folder = data.appendingPathComponent("Default")
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        XCTAssertEqual(discover(), .noData)
+        let file = folder.appendingPathComponent("Bookmarks")
+        try Data().write(to: file)
+        XCTAssertEqual(discover(), .noData)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: 16 * 1024 * 1024 + 1)
+        try handle.close()
+        XCTAssertEqual(discover(), .oversized)
+        try Data([1]).write(to: file)
+        try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        if !manager.isReadableFile(atPath: file.path) {
+            XCTAssertEqual(discover(), .accessDenied)
+        }
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        XCTAssertNil(discover())
+    }
+
+    func testLowercaseLinksNeverExposeFilesAndPartialSuccessStillEnablesReview() throws {
+        let library = try scratch()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: library) }
+        let profile = library.appendingPathComponent("Application Support/BraveSoftware/Brave-Browser/Default")
+        try manager.createDirectory(at: profile, withIntermediateDirectories: true)
+        let outside = library.appendingPathComponent("outside")
+        try self.profile(outside, label: "Outside")
+        for path in ["bookmarks", "network", "secure preferences"] {
+            try manager.createSymbolicLink(
+                at: profile.appendingPathComponent(path), withDestinationURL: outside.appendingPathComponent(path))
+        }
+        func plan() -> LocalBrowserImport {
+            LocalBrowserImport(source: .brave, library: library, includeProfileData: true)
+        }
+        XCTAssertTrue(plan().categories.isEmpty)
+        if manager.fileExists(atPath: profile.appendingPathComponent("Bookmarks").path) {
+            XCTAssertEqual(plan().discoveryIssue, .linked)
+        }
+        try Data([1]).write(to: profile.appendingPathComponent("History"))
+        XCTAssertEqual(plan().categories, [.history])
+        XCTAssertNil(plan().discoveryIssue)
     }
 
     func testBraveDoesNotFollowLinksInEitherBrowserDirectory() throws {
@@ -148,6 +367,7 @@ final class ChromiumSourceImportTests: XCTestCase {
             let plan = LocalBrowserImport(source: .brave, library: root, includeProfileData: true)
             XCTAssertTrue(plan.categories.isEmpty)
             XCTAssertEqual(plan.chrome?.profiles.count, 0)
+            XCTAssertEqual(plan.discoveryIssue, .linked)
         }
     }
 
@@ -257,5 +477,103 @@ final class ChromiumSourceImportTests: XCTestCase {
                 plan.chrome?.profiles.allSatisfy { $0.files.isEmpty && $0.extensions.isEmpty && $0.favicons == nil }
                     == true)
         }
+    }
+}
+
+extension ChromiumSourceImportTests {
+    func testMovedChromiumRootsAndIndividualProfilesWithoutDefaultLocation() throws {
+        let library = try scratch()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let root = library.appendingPathComponent("Moved")
+        let selected = root.appendingPathComponent("Profile 7")
+        try profile(root.appendingPathComponent("Default"), label: "Other")
+        try profile(selected, label: "Selected")
+        for source in [LocalBrowserImport.Source.chrome, .arc, .dia, .brave, .vivaldi, .opera] {
+            func plan(_ folder: URL, protected: Bool) throws -> LocalBrowserImport {
+                try XCTUnwrap(
+                    LocalBrowserImport.discover(
+                        source: source, includeProfileData: true, diaExport: nil, selectedFolder: folder,
+                        requiresSelection: protected, library: library))
+            }
+            let all = try plan(root, protected: true)
+            XCTAssertEqual((all.arc ?? all.chrome)?.profiles.count, 2, source.rawValue)
+            for protected in [false, true] {
+                let one = try plan(selected, protected: protected)
+                let profiles = try XCTUnwrap((one.arc ?? one.chrome)?.profiles)
+                XCTAssertEqual(profiles.count, 1, source.rawValue)
+                XCTAssertEqual(
+                    profiles.first?.files[.bookmarks]?.first?.deletingLastPathComponent().path, selected.path)
+                XCTAssertEqual(one.preview().bookmarks?.pins, 1)
+                XCTAssertEqual(one.credentialKeychainService, source.chromium?.keychain)
+                XCTAssertEqual(one.defaultCategories, [.bookmarks, .history])
+            }
+        }
+    }
+
+    func testAlternateSelectionRejectsUnrelatedDirectoriesAndLinksEvenWithReadableDefault() throws {
+        let library = try scratch()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: library) }
+        let original = library.appendingPathComponent(LocalBrowserImport.Source.brave.dataFolderPath + "/Default")
+        try profile(original, label: "Original")
+        let moved = library.appendingPathComponent("Moved")
+        try manager.createDirectory(at: moved, withIntermediateDirectories: true)
+        let link = library.appendingPathComponent("Link")
+        try manager.createSymbolicLink(at: link, withDestinationURL: moved)
+        try profile(moved.appendingPathComponent("Guest Profile"), label: "Guest")
+        try profile(moved.appendingPathComponent("System Profile"), label: "System")
+        try manager.createSymbolicLink(at: moved.appendingPathComponent("Default"), withDestinationURL: original)
+        try Data("not a database".utf8).write(to: moved.appendingPathComponent("History"))
+        for folder in [
+            moved, moved.appendingPathComponent("Guest Profile"), moved.appendingPathComponent("System Profile"),
+            moved.appendingPathComponent("Default"), moved.appendingPathComponent("History"),
+            link, link.appendingPathComponent("Default"), library.appendingPathComponent("Gone"),
+        ] {
+            XCTAssertNil(
+                LocalBrowserImport.discover(
+                    source: .brave, includeProfileData: true, diaExport: nil, selectedFolder: folder,
+                    requiresSelection: false, library: library))
+        }
+    }
+}
+
+extension ChromiumSourceImportTests {
+    func testChoosingNetworkOrAChildOfAReservedProfileNeverOffersCookies() throws {
+        let library = try scratch()
+        defer { try? FileManager.default.removeItem(at: library) }
+        for name in ["Guest Profile/Network", "SYSTEM PROFILE/Nested", "Default/Network"] {
+            let folder = library.appendingPathComponent("Moved/" + name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data([1]).write(to: folder.appendingPathComponent("Cookies"))
+            XCTAssertNil(
+                LocalBrowserImport.discover(
+                    source: .brave, includeProfileData: true, diaExport: nil, selectedFolder: folder,
+                    requiresSelection: true, library: library))
+        }
+    }
+
+    func testMovedProfileReadFailureCanRetryWithoutFallingBack() throws {
+        let library = try scratch()
+        defer { try? FileManager.default.removeItem(at: library) }
+        try profile(
+            library.appendingPathComponent("Application Support/BraveSoftware/Brave-Browser/Default"), label: "Original"
+        )
+        let folder = library.appendingPathComponent("Moved")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("Bookmarks")
+        try Data().write(to: file)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: 16 * 1024 * 1024 + 1)
+        try handle.close()
+        func plan() -> LocalBrowserImport? {
+            LocalBrowserImport.discover(
+                source: .brave, includeProfileData: true, diaExport: nil, selectedFolder: folder,
+                requiresSelection: false, library: library)
+        }
+        XCTAssertEqual(plan()?.discoveryIssue, .oversized)
+        XCTAssertEqual(plan()?.categories, [])
+        try profile(folder, label: "Recovered")
+        XCTAssertEqual(plan()?.preview().bookmarks?.pins, 1)
+        XCTAssertEqual(plan()?.chrome?.profiles.first?.files[.bookmarks]?.first?.path, file.path)
     }
 }

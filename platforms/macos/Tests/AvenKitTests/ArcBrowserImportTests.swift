@@ -37,6 +37,26 @@ final class ArcBrowserImportTests: XCTestCase {
         return LocalBrowserImport(source: .arc, library: library, includeProfileData: true)
     }
 
+    func testSidebarCaseVariantBindsOnlyWhenTheVolumeResolvesItToTheSameProfile() throws {
+        let library = try scratch()
+        defer { try? FileManager.default.removeItem(at: library) }
+        _ = try source(in: library)
+        let root = library.appendingPathComponent("Application Support/Arc")
+        let sidebar = String(decoding: try fixture(), as: UTF8.self)
+            .replacingOccurrences(of: "Profile 2", with: "profile 2")
+        try Data(sidebar.utf8).write(to: root.appendingPathComponent("StorableSidebar.json"))
+        let plan = LocalBrowserImport(source: .arc, library: library, includeProfileData: true)
+        let profiles = try XCTUnwrap(plan.arc?.profiles)
+        let bound = try XCTUnwrap(profiles.first { $0.id == "profile 2" })
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent("User Data/profile 2").path) {
+            XCTAssertEqual(profiles.count, 2)
+            XCTAssertEqual(bound.files[.history]?.first?.deletingLastPathComponent().lastPathComponent, "Profile 2")
+        } else {
+            XCTAssertEqual(profiles.count, 3)
+            XCTAssertTrue(bound.files.isEmpty)
+        }
+    }
+
     @MainActor
     func testDirectArcDiscoveryAndOrganizationImportAreAdditiveAndKeepProfilesSeparate() async throws {
         let library = try scratch()
@@ -216,5 +236,28 @@ final class ArcBrowserImportTests: XCTestCase {
         guard sqlite3_open(file.path, &connection) == SQLITE_OK else { throw ArcImportError.invalidData }
         defer { sqlite3_close(connection) }
         guard sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK else { throw ArcImportError.invalidData }
+    }
+}
+
+extension ArcBrowserImportTests {
+    func testOnlySelectingMovedArcContainerIncludesSidebar() throws {
+        let library = try scratch()
+        defer { try? FileManager.default.removeItem(at: library) }
+        _ = try source(in: library)
+        let moved = library.appendingPathComponent("Moved")
+        try FileManager.default.moveItem(at: library.appendingPathComponent("Application Support/Arc"), to: moved)
+        func selection(_ url: URL) throws -> ArcBrowserImport {
+            try XCTUnwrap(
+                LocalBrowserImport.discover(
+                    source: .arc, includeProfileData: true, diaExport: nil, selectedFolder: url,
+                    requiresSelection: true, library: library)?.arc)
+        }
+        let data = moved.appendingPathComponent("User Data")
+        XCTAssertNotNil(try selection(moved).organization)
+        XCTAssertNil(try selection(data).organization)
+        XCTAssertEqual(try selection(data).profiles.count, 2)
+        let profile = try selection(data.appendingPathComponent("Default"))
+        XCTAssertNil(profile.organization)
+        XCTAssertEqual(profile.profiles.map(\.id), ["Default"])
     }
 }

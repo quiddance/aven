@@ -3,8 +3,8 @@ import Foundation
 import LocalAuthentication
 
 extension AvenStore {
-    func storageProtection(_ method: SpaceProtection) -> SpaceProtectionSettings {
-        SpaceProtectionSettings(method: method, storageVersion: 2)
+    func storageProtection(_ method: SpaceProtection, portablePassword: Bool = false) -> SpaceProtectionSettings {
+        SpaceProtectionSettings(method: method, storageVersion: 2, portablePassword: portablePassword)
     }
 
     func enrollStorage(
@@ -65,7 +65,8 @@ extension AvenStore {
             guard let opened = storage.sessions[space.profileID] else { throw SpaceStorageError.unavailable }
             let protection = SpaceProtectionSettings(
                 method: opened.identity.method,
-                credentialID: original.credentialID, storageVersion: original.storageVersion)
+                credentialID: original.credentialID, storageVersion: original.storageVersion,
+                portablePassword: original.portablePassword)
             let updated = try storage.payload(space.profileID).restoring(
                 in: workspace, verifiedMethod: protection.method)
             guard try session.updateWorkspace(updated, in: sessionWindowID, persist: { try $0.save(to: workspaceURL) })

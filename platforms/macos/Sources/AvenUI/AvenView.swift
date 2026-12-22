@@ -663,8 +663,9 @@ struct AvenView: View {
             }
 
             SidebarSpaces(store: store, swipeSession: spaceSwipe, pane: sidebarSpace)
-            if !store.mediaTabs.isEmpty {
-                SidebarMediaControls(store: store).padding(.horizontal, 8)
+            let captures = store.deviceCaptures
+            if !captures.isEmpty || !store.mediaTabs.isEmpty {
+                SidebarMediaControls(store: store, captures: captures).padding(.horizontal, 8)
             }
             if let updates {
                 SidebarUpdateBadge(updates: updates, restart: restartToUpdate).padding(.horizontal, 8)

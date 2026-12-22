@@ -28,48 +28,38 @@ public struct ArcBrowserImport: Sendable {
         }
     }
 
-    // Preserve the on-disk spelling of each configured component. Resolving the entire
-    // path here would also follow links and defeat the profile and file checks below.
-    private static func userDataDirectory(in library: URL, path: String) -> URL {
-        var directory = library.resolvingSymlinksInPath()
-        for component in ["Application Support"] + path.components(separatedBy: "/") {
-            let child = directory.appendingPathComponent(component, isDirectory: true)
-            let values = try? child.resourceValues(forKeys: [.nameKey, .isDirectoryKey, .isSymbolicLinkKey])
-            if let values, values.isDirectory == true, values.isSymbolicLink == false, let name = values.name {
-                directory.appendPathComponent(name, isDirectory: true)
-            } else {
-                directory = child
-            }
-        }
-        return directory
-    }
-
     func readBookmarks(_ file: URL) throws -> BookmarkImport {
         let data = try LocalBrowserImport.read(file, limit: BookmarkImport.maximumFileSize)
         return try BookmarkImport.chromium(data, opera: source == .opera)
     }
 
-    init(library: URL, includeProfileData: Bool, source: LocalBrowserImport.Source = .arc, diaExport: URL? = nil) {
+    init(
+        root: URL?, folderLayout: BrowserFolderLayout, includeProfileData: Bool, source: LocalBrowserImport.Source,
+        diaExport: URL?, scan: BrowserImportScan
+    ) {
         self.source = source
         name = source.rawValue
         keychainService = source.chromium?.keychain ?? ""
-        guard let configuration = source.chromium else {
-            profiles = []; organization = nil; organizationIssue = nil; profileNotice = nil; layout = nil
-            return
+        let userData: URL?
+        switch folderLayout {
+        case .container:
+            userData = root.flatMap { scan.directory(in: $0, named: "User Data") }
+            if userData == nil { scan.issues.insert(.missingFolder) }
+        case .data: userData = root
+        case .profile, .profiles: userData = nil
         }
-        let userData = Self.userDataDirectory(in: library, path: configuration.directory)
-        let root = source == .arc ? userData.deletingLastPathComponent() : userData
-        let sidebar = LocalBrowserImport.file(in: root, named: "StorableSidebar.json", limit: 16 * 1024 * 1024)
         var organization: ArcSidebarImport?
         var issue: String?
         var profileNotice: String?
-        if source == .arc, let sidebar {
+        if source == .arc, folderLayout == .container, let root,
+            let sidebar = scan.file(in: root, named: "StorableSidebar.json", limit: 16 * 1024 * 1024)
+        {
             do {
-                let windows = try? LocalBrowserImport.read(
-                    root.appendingPathComponent("StorableWindows.json"), limit: 16 * 1024 * 1024)
+                let windows = scan.read(in: root, named: "StorableWindows.json", limit: 16 * 1024 * 1024)
                 organization = try ArcSidebarImport(
                     data: LocalBrowserImport.read(sidebar, limit: 16 * 1024 * 1024), windowData: windows)
             } catch {
+                scan.issues.insert(.unreadable)
                 issue =
                     "Arc’s Spaces couldn’t be read. Quit Arc and try again, or use its Markdown export under Advanced."
             }
@@ -77,36 +67,50 @@ public struct ArcBrowserImport: Sendable {
             issue = "Arc’s saved Spaces weren’t found. You can also import Arc’s Markdown export under Advanced."
         }
         self.organization = organization
-        let state = try? LocalBrowserImport.read(userData.appendingPathComponent("Local State"), limit: 8 * 1024 * 1024)
+        let state = userData.flatMap { scan.read(in: $0, named: "Local State", limit: 8 * 1024 * 1024) }
         let json = state.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let cache = (json?["profile"] as? [String: Any])?["info_cache"] as? [String: [String: Any]] ?? [:]
-        var directories: [URL] = []
-        if userData.resolvingSymlinksInPath().path == userData.standardizedFileURL.path {
-            directories =
-                (try? FileManager.default.contentsOfDirectory(
-                    at: userData, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
+        var directories = [String: URL]()
+        if folderLayout == .profile, let root {
+            directories[BrowserProfileSelection.standardChromiumName(root.lastPathComponent) ?? "Selected profile"] =
+                root
         }
-        var standard = directories.map(\.lastPathComponent).filter {
-            $0 == "Default" || $0.range(of: "^Profile [0-9]+$", options: .regularExpression) != nil
+        if let userData {
+            var bindings = [String: [String]]()
+            for id in organization?.layout.profileIDs ?? [] {
+                guard BrowserProfileSelection.standardChromiumName(id) != nil,
+                    let folder = scan.directory(in: userData, named: id)
+                else { continue }
+                bindings[folder.lastPathComponent, default: []].append(id)
+            }
+            for entry in scan.contents(of: userData) {
+                let name = entry.lastPathComponent
+                guard let standard = BrowserProfileSelection.standardChromiumName(name),
+                    let folder = scan.directory(in: userData, named: standard), folder.lastPathComponent == name
+                else { continue }
+                guard
+                    let id = BrowserProfileSelection.chromiumBinding(
+                        standard: standard, spelling: name, bindings: bindings[name] ?? [])
+                else { continue }
+                directories[id] = folder
+                if directories.count > 256 { break }
+            }
+            if source == .opera,
+                BrowserFolderLayout.chromiumFiles.contains(where: {
+                    scan.file(in: userData, named: $0, limit: 512 * 1024 * 1024) != nil
+                })
+            {
+                directories["Opera"] = userData
+            }
+            if directories.isEmpty { scan.issues.insert(.unsupportedLayout) }
         }
-        let rootProfile =
-            source == .opera
-            && [
-                "Bookmarks", "History", "Login Data", "Login Data For Account", "Cookies", "Network/Cookies",
-                "Preferences", "Secure Preferences",
-            ].contains { LocalBrowserImport.file(in: userData, named: $0, limit: 512 * 1024 * 1024) != nil }
-        if rootProfile { standard.append("Opera") }
         var importedLayout = organization?.layout
         if source == .dia {
             if let diaExport {
                 do {
                     let imported = try DiaMarkdownImport(
                         data: LocalBrowserImport.read(diaExport, limit: 16 * 1024 * 1024))
-                    let regular = standard.filter {
-                        let path = userData.appendingPathComponent($0)
-                        return path.resolvingSymlinksInPath().path == path.standardizedFileURL.path
-                    }
-                    if regular.count == 1, let id = regular.first {
+                    if directories.count == 1, let id = directories.keys.first {
                         importedLayout = .init(
                             spaces: imported.layout.spaces.map { .init(space: $0.space, profile: id) },
                             skipped: imported.layout.skipped)
@@ -120,6 +124,7 @@ public struct ArcBrowserImport: Sendable {
                     issue =
                         "Tab titles, Space icons, pin flags and folder collapse state aren’t in Dia’s export. Groups become collapsed pinned folders; Pull Requests groups are omitted."
                 } catch {
+                    scan.issues.insert(.unreadableExport)
                     issue =
                         "Dia’s export couldn’t be read. Choose its Markdown export again; other readable data can still be imported."
                 }
@@ -128,26 +133,31 @@ public struct ArcBrowserImport: Sendable {
                     "Choose Dia’s Markdown export on the source screen to include profiles, Favorites, groups and tabs."
             }
         }
-        layout = importedLayout
         self.profileNotice = profileNotice
         organizationIssue =
             organization?.hasUnassignedProfiles == true
             ? "Some Arc Space profile links are unavailable. These Spaces will stay in separate profiles without copying sign-ins."
             : issue
         var ids = Set(importedLayout?.profileIDs ?? [])
-        ids.formUnion(standard)
+        ids.formUnion(directories.keys)
         guard ids.count <= 256 else {
+            layout = nil
+            scan.issues.insert(.tooManyProfiles)
             profiles = []; return
         }
+        layout = importedLayout
         profiles = ids.sorted().map { id in
-            let directory = rootProfile && id == "Opera" ? userData : userData.appendingPathComponent(id)
-            let valid =
-                ArcSidebarImport.validProfileDirectory(id)
-                && !id.hasPrefix("Unassigned ")
-                && directory.resolvingSymlinksInPath().path == directory.standardizedFileURL.path
+            var directory = directories[id]
+            if directory == nil, let userData, ArcSidebarImport.validProfileDirectory(id),
+                !id.hasPrefix("Unassigned "), !BrowserFolderLayout.reserved(id),
+                let custom = scan.directory(in: userData, named: id),
+                custom.lastPathComponent == id
+            {
+                directory = custom
+            }
             var files = [LocalBrowserImport.Category: [URL]]()
-            if valid {
-                if let file = LocalBrowserImport.file(in: directory, named: "Bookmarks", limit: 16 * 1024 * 1024) {
+            if let directory {
+                if let file = scan.file(in: directory, named: "Bookmarks", limit: 16 * 1024 * 1024) {
                     files[.bookmarks] = [file]
                 }
                 if includeProfileData {
@@ -156,13 +166,13 @@ public struct ArcBrowserImport: Sendable {
                         (.passwords, ["Login Data", "Login Data For Account"]),
                     ] {
                         let found = names.compactMap {
-                            LocalBrowserImport.file(in: directory, named: $0, limit: 512 * 1024 * 1024)
+                            scan.file(in: directory, named: $0, limit: 512 * 1024 * 1024)
                         }
                         if !found.isEmpty { files[category] = found }
                     }
-                    if let file = LocalBrowserImport.file(
+                    if let file = scan.file(
                         in: directory, named: "Network/Cookies", limit: 512 * 1024 * 1024)
-                        ?? LocalBrowserImport.file(in: directory, named: "Cookies", limit: 512 * 1024 * 1024)
+                        ?? scan.file(in: directory, named: "Cookies", limit: 512 * 1024 * 1024)
                     {
                         files[.cookies] = [file]
                     }
@@ -171,13 +181,16 @@ public struct ArcBrowserImport: Sendable {
             let fallback =
                 id.hasPrefix("Unassigned ")
                 ? importedLayout?.spaces.first { $0.profile == id }?.space.name ?? "Separate profile"
-                : rootProfile && id == "Opera" ? "Main profile" : id
+                : source == .opera && id == "Opera" ? "Main profile" : id
+            let metadata = cache[id] ?? directory.flatMap { cache[$0.lastPathComponent] }
             let name = String(
-                (cache[id]?["name"] as? String ?? fallback).trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
+                (metadata?["name"] as? String ?? fallback)
+                    .trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
             return Profile(
                 id: id, name: "\(source.rawValue) — \(name.isEmpty ? id : name)", files: files,
-                favicons: valid ? BrowserFaviconImport.discover(in: directory, format: .chromium) : nil,
-                extensions: valid && includeProfileData ? ChromiumExtensionImport.discover(in: directory) : [])
+                favicons: directory.flatMap { BrowserFaviconImport.discover(in: $0, format: .chromium) },
+                extensions: includeProfileData
+                    ? directory.map { ChromiumExtensionImport.discover(in: $0, scan: scan) } ?? [] : [])
         }
     }
 }

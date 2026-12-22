@@ -1,6 +1,6 @@
 # Windows client
 
-Start each Windows task in a fresh worktree from `origin/main`. Use the same `windows/<change-short-title>` name for its branch and PR. Keep related changes to other clients in that worktree. Verify the PR has merged before starting the next task. See [Platform development](../../docs/PLATFORM_DEVELOPMENT.md) for review and build requirements.
+Start each Windows task in a fresh worktree from `origin/main`. Use the Windows Linear ticket in the branch `windows/<TICKET>-<short-description>` and PR title `<type>(windows): <TICKET> <description>`. Keep related changes to other clients in that worktree. Verify the PR has merged before starting the next task. See [Platform development](../../docs/PLATFORM_DEVELOPMENT.md) for review and build requirements.
 
 WinUI 3 owns the window and view tree. [AvenView](WinUI/AvenView.h) composes the [backdrop](WinUI/BrowserBackground.h), [address bar](WinUI/AddressBar.h), [tab sidebar](WinUI/TabSidebar.h), and [command bar](WinUI/CommandBar.h), using the [shared desktop appearance values](../desktop/prototype/appearance.h). Chromium owns the live page host and DevTools. See the [desktop port crosswalk](../../docs/DESKTOP_PORT.md) and [current UI behavior](../../docs/UI_BEHAVIOR.md#arm64-desktop-prototypes).
 
