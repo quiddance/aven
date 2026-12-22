@@ -8,13 +8,44 @@ public struct SpaceProtectionSettings: Codable, Hashable, Sendable {
     public let method: SpaceProtection
     public let credentialID: UUID
     public let storageVersion: Int?
+    public let portablePassword: Bool
     public init(method: SpaceProtection, credentialID: UUID = UUID()) {
         self.init(method: method, credentialID: credentialID, storageVersion: nil)
     }
-    public init(method: SpaceProtection, credentialID: UUID = UUID(), storageVersion: Int?) {
+    public init(
+        method: SpaceProtection, credentialID: UUID = UUID(), storageVersion: Int?, portablePassword: Bool = false
+    ) {
         self.method = method
         self.credentialID = credentialID
         self.storageVersion = storageVersion
+        self.portablePassword = portablePassword
+    }
+
+    // Old decoders reject an unknown method. An optional flag would disappear on a downgrade and save.
+    private enum CodingKeys: CodingKey { case method, credentialID, storageVersion }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let route = try values.decode(String.self, forKey: .method)
+        let portable = route == "portablePassword"
+        let version = try values.decodeIfPresent(Int.self, forKey: .storageVersion)
+        guard let method = portable ? SpaceProtection.password : SpaceProtection(rawValue: route),
+            !portable || version == 2
+        else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .method, in: values, debugDescription: "Unsupported protection method")
+        }
+        self.init(
+            method: method, credentialID: try values.decode(UUID.self, forKey: .credentialID),
+            storageVersion: version, portablePassword: portable)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        guard !portablePassword || (method == .password && storageVersion == 2) else { throw WorkspaceError.invalid }
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(portablePassword ? "portablePassword" : method.rawValue, forKey: .method)
+        try values.encode(credentialID, forKey: .credentialID)
+        try values.encodeIfPresent(storageVersion, forKey: .storageVersion)
     }
 }
 
@@ -22,7 +53,8 @@ extension Workspace {
     package mutating func prepareProtectedSpace(_ id: UUID, profile: UUID, protection: SpaceProtectionSettings) -> [(
         previous: UUID, next: UUID
     )]? {
-        guard let index = spaceIndex(id), spaces[index].protection == nil, profileCanProtectSpace(profile, space: id)
+        guard !protection.portablePassword || (protection.method == .password && protection.storageVersion == 2),
+            let index = spaceIndex(id), spaces[index].protection == nil, profileCanProtectSpace(profile, space: id)
         else { return nil }
         var replacements: [(UUID, UUID)] = []
         let reopen = spaces[index].profileID != profile || spaces[index].tabs.contains { $0.profileID != nil }
@@ -52,7 +84,7 @@ extension Workspace {
         guard
             setSpaceProtection(
                 protection.method, space: id, profile: profile, credentialID: protection.credentialID,
-                storageVersion: protection.storageVersion)
+                storageVersion: protection.storageVersion, portablePassword: protection.portablePassword)
         else { return nil }
         return replacements
     }
@@ -120,14 +152,17 @@ extension Workspace {
 
     package mutating func setSpaceProtection(
         _ protection: SpaceProtection?, space id: UUID, profile: UUID, credentialID: UUID = UUID(),
-        storageVersion: Int? = nil
+        storageVersion: Int? = nil, portablePassword: Bool = false
     ) -> Bool {
         guard let index = spaceIndex(id), spaces[index].profileID == profile,
+            !portablePassword || (protection == .password && storageVersion == 2),
             protection == nil || profileCanProtectSpace(profile, space: id),
             spaces[index].tabs.allSatisfy({ $0.profileID == nil || $0.profileID == profile })
         else { return false }
         spaces[index].protection = protection.map {
-            SpaceProtectionSettings(method: $0, credentialID: credentialID, storageVersion: storageVersion)
+            SpaceProtectionSettings(
+                method: $0, credentialID: credentialID, storageVersion: storageVersion,
+                portablePassword: portablePassword)
         }
         if storageVersion == nil { unsealedSpaces.remove(id) }
         version =
@@ -144,6 +179,8 @@ extension Workspace {
                 (space.protection?.storageVersion == nil || space.protection?.storageVersion == 1
                     || space.protection?.storageVersion == 2)
                     && (space.protection?.storageVersion == nil || version == 3)
+                    && (space.protection?.portablePassword != true
+                        || (space.protection?.storageVersion == 2 && space.protection?.method == .password))
                     && profileCanProtectSpace(space.profileID, space: space.id)
                     && space.tabs.allSatisfy { $0.profileID == nil || $0.profileID == space.profileID }
             })

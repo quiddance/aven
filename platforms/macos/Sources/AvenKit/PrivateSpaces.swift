@@ -8,10 +8,11 @@ public typealias SpaceProtection = AvenCore.SpaceProtection
 public typealias SpaceProtectionSettings = AvenCore.SpaceProtectionSettings
 
 enum SpaceCredentialError: LocalizedError {
-    case unavailable, invalidSecret, systemUnavailable
+    case unavailable, invalidSecret, invalidPassword, systemUnavailable
     var errorDescription: String? {
         switch self {
         case .unavailable: "Shared encrypted storage is unavailable. The Space remains locked."
+        case .invalidPassword: "Use at least 12 characters, not just numbers."
         case .invalidSecret: "Use a password of at least 8 characters or a passcode of 6 to 12 digits."
         case .systemUnavailable: "Mac authentication is unavailable. Check your Mac’s login settings and try again."
         }
@@ -29,6 +30,7 @@ public final class PrivateSpaces: ObservableObject {
     @Published private var grants: [UUID: Grant] = [:]
     var onChange: (() -> Void)?
     private struct Grant: Equatable { let profile: UUID; let protection: SpaceProtectionSettings }
+    private let hardwareAvailable: () -> Bool
     private let deviceAvailable: () -> Bool
     private let deviceStorageAvailable: () -> Bool
     // Retry state belongs to the shared core and survives restart.
@@ -41,11 +43,18 @@ public final class PrivateSpaces: ObservableObject {
             deviceAvailable: { LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) },
             deviceStorageAvailable: { MacVault.supportsDeviceAuthentication })
     }
-    init(deviceAvailable: @escaping () -> Bool, deviceStorageAvailable: @escaping () -> Bool = { true }) {
+    init(
+        deviceAvailable: @escaping () -> Bool, deviceStorageAvailable: @escaping () -> Bool = { true },
+        hardwareAvailable: @escaping () -> Bool = { MacVault.supportsHardwareBinding }
+    ) {
+        self.hardwareAvailable = hardwareAvailable
         self.deviceAvailable = deviceAvailable
         self.deviceStorageAvailable = deviceStorageAvailable
     }
-    public var supportsHardwareBinding: Bool { MacVault.supportsHardwareBinding }
+    public var supportsHardwareBinding: Bool { hardwareAvailable() }
+    public static func acceptsPassword(_ secret: String, portable: Bool) -> Bool {
+        portable ? MacVault.acceptsPortablePassword(secret) : acceptsSecret(secret)
+    }
     public var supportsDeviceAuthentication: Bool { deviceAvailable() && deviceStorageAvailable() }
     public static func acceptsSecret(_ secret: String) -> Bool { MacVault.acceptsSecret(secret) }
     public func isUnlocked(_ space: AvenSpace) -> Bool {
@@ -114,10 +123,17 @@ public final class PrivateSpaces: ObservableObject {
         let ticket = begin(space.id)
         do {
             guard let preparing else { throw SpaceCredentialError.unavailable }
-            if (protection.method == .password || !secret.isEmpty), !Self.acceptsSecret(secret) {
-                throw SpaceCredentialError.invalidSecret
+            if protection.portablePassword {
+                guard !supportsHardwareBinding, protection.method == .password, protection.storageVersion == 2 else {
+                    throw SpaceCredentialError.unavailable
+                }
+                guard MacVault.acceptsPortablePassword(secret) else { throw SpaceCredentialError.invalidPassword }
+            } else {
+                guard supportsHardwareBinding else { throw SpaceCredentialError.unavailable }
+                if (protection.method == .password || !secret.isEmpty), !Self.acceptsSecret(secret) {
+                    throw SpaceCredentialError.invalidSecret
+                }
             }
-            guard supportsHardwareBinding else { throw SpaceCredentialError.unavailable }
             if protection.method == .deviceOwner && !supportsDeviceAuthentication {
                 throw SpaceCredentialError.systemUnavailable
             }

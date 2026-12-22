@@ -25,7 +25,7 @@ final class PrivateSpacesTests: XCTestCase {
 
     @MainActor
     func testVaultPreparationIsRequiredAndSurvivesFocusChanges() async throws {
-        let access = PrivateSpaces(deviceAvailable: { true })
+        let access = PrivateSpaces(deviceAvailable: { true }, hardwareAvailable: { true })
         var space = AvenSpace(name: "Fixture", profileID: UUID())
         let protection = SpaceProtectionSettings(method: .password, storageVersion: 2)
         let denied = await access.enroll(space, protection: protection, secret: "123456")
@@ -118,7 +118,7 @@ final class PrivateSpacesTests: XCTestCase {
 
     @MainActor
     func testGrantBindsExactSpaceProfileAndEnrollment() async {
-        let access = PrivateSpaces(deviceAvailable: { true })
+        let access = PrivateSpaces(deviceAvailable: { true }, hardwareAvailable: { true })
         var space = AvenSpace(name: "Fixture", profileID: UUID())
         let protection = SpaceProtectionSettings(method: .deviceOwner, storageVersion: 2)
         let accepted = await access.enroll(space, protection: protection, secret: "", preparing: { _ in })
@@ -143,6 +143,36 @@ final class PrivateSpacesTests: XCTestCase {
         let failed = await password.unlock(
             space, secret: "123456", preparing: { _ in throw SpaceStorageError.invalidData })
         XCTAssertFalse(failed); XCTAssertFalse(password.isUnlocked(space))
+    }
+
+    @MainActor
+    func testPortableEnrollmentRequiresExplicitChoiceStrongPasswordAndNoHardware() async throws {
+        let space = AvenSpace(name: "Fixture", profileID: UUID())
+        let password = "correct music notes"
+        let portable = SpaceProtectionSettings(method: .password, storageVersion: 2, portablePassword: true)
+        let hardware = SpaceProtectionSettings(method: .password, storageVersion: 2)
+        let device = SpaceProtectionSettings(method: .deviceOwner, storageVersion: 2, portablePassword: true)
+        let access = PrivateSpaces(deviceAvailable: { false }, hardwareAvailable: { false })
+        let supported = PrivateSpaces(deviceAvailable: { true }, hardwareAvailable: { true })
+        for (manager, protection, secret) in [
+            (access, hardware, password), (supported, portable, password), (access, portable, "123456789012"),
+            (access, portable, "too short"), (access, device, password),
+        ] {
+            let accepted = await manager.enroll(space, protection: protection, secret: secret) { _ in
+                XCTFail("Invalid enrollment reached storage")
+            }
+            XCTAssertFalse(accepted)
+        }
+        let enrolled = await access.enroll(space, protection: portable, secret: password) { _ in }
+        XCTAssertTrue(enrolled)
+        var saved = space
+        saved.protection = try JSONDecoder().decode(SpaceProtectionSettings.self, from: JSONEncoder().encode(portable))
+        XCTAssertTrue(access.isUnlocked(saved))
+        saved.protection = .init(method: .password, credentialID: portable.credentialID, storageVersion: 2)
+        XCTAssertFalse(access.isUnlocked(saved))
+        XCTAssertFalse(
+            try JSONDecoder().decode(SpaceProtectionSettings.self, from: JSONEncoder().encode(hardware))
+                .portablePassword)
     }
 
     @MainActor
