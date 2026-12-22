@@ -38,6 +38,8 @@ final class TestPage: NSObject, AVPage {
     var canGoToPreviousTrack = false
     var canGoToNextTrack = false
     var pictureInPicture = false
+    var capturingCamera = false
+    var capturingMicrophone = false
     var meeting = false
     var canFloatMeeting = false
     var zoomFactor = 1.0

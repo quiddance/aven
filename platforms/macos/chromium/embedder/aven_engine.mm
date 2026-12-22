@@ -302,6 +302,7 @@ class AvenDownloads;
 @property(nonatomic, strong, nullable)
     AVSitePermissionRequest* permissionRequest;
 - (void)notifyChange;
+- (void)stopDeviceCapture;
 - (void)applyTransparency;
 - (NSString*)applyTransparencyBackgroundToFrame:(content::RenderFrameHost*)frame
                                             URL:(const GURL&)url;
@@ -1202,8 +1203,22 @@ class PageDelegate : public content::WebContentsObserver,
     [page_ notifyChange];
   }
   void NavigationStateChanged(content::WebContents*,
-                              content::InvalidateTypes) override {
-    [page_ notifyChange];
+                              content::InvalidateTypes flags) override {
+    // The capture indicator invalidates the tab on device start and stop.
+    // A previously approved request can finish starting after lock or close.
+    AVPageImpl* page = page_;
+    if (!page)
+      return;
+    if (page->_accessLocked || page->_closing) {
+      if ((flags & content::INVALIDATE_TYPE_TAB) &&
+          MediaCaptureDevicesDispatcher::GetInstance()
+              ->GetMediaStreamCaptureIndicator()
+              ->IsCapturingUserMedia(web_contents())) {
+        [page stopDeviceCapture];
+      }
+      return;
+    }
+    [page notifyChange];
   }
   void UpdateTargetURL(content::WebContents*, const GURL& url) override {
     if (page_->_linkPreview || !page_->_visible)
@@ -1246,7 +1261,7 @@ class PageDelegate : public content::WebContentsObserver,
       content::WebContents* contents,
       const content::MediaStreamRequest& request,
       content::MediaResponseCallback callback) override {
-    if (page_->_linkPreview) {
+    if (page_->_linkPreview || page_->_accessLocked || page_->_closing) {
       std::move(callback).Run(
           {}, blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED,
           nullptr);
@@ -1258,7 +1273,7 @@ class PageDelegate : public content::WebContentsObserver,
   bool CheckMediaAccessPermission(content::RenderFrameHost* frame,
                                   const url::Origin& origin,
                                   blink::mojom::MediaStreamType type) override {
-    if (page_->_linkPreview)
+    if (page_->_linkPreview || page_->_accessLocked || page_->_closing)
       return false;
     return MediaCaptureDevicesDispatcher::GetInstance()
         ->CheckMediaAccessPermission(frame, origin, type);
@@ -2059,6 +2074,26 @@ class PageDelegate : public content::WebContentsObserver,
   return _contents && (_contents->HasPictureInPictureVideo() ||
                        _contents->HasPictureInPictureDocument());
 }
+- (BOOL)capturingCamera {
+  return _contents && !_closing && !_accessLocked &&
+         MediaCaptureDevicesDispatcher::GetInstance()
+             ->GetMediaStreamCaptureIndicator()
+             ->IsCapturingVideo(_contents.get());
+}
+- (BOOL)capturingMicrophone {
+  return _contents && !_closing && !_accessLocked &&
+         MediaCaptureDevicesDispatcher::GetInstance()
+             ->GetMediaStreamCaptureIndicator()
+             ->IsCapturingAudio(_contents.get());
+}
+- (void)stopDeviceCapture {
+  if (_contents) {
+    MediaCaptureDevicesDispatcher::GetInstance()
+        ->GetMediaStreamCaptureIndicator()
+        ->StopMediaCapturing(_contents.get(),
+                             MediaStreamCaptureIndicator::kUserMedia);
+  }
+}
 - (BOOL)meeting {
   return _contents && _delegate->IsMeeting();
 }
@@ -2418,6 +2453,9 @@ class PageDelegate : public content::WebContentsObserver,
       _pipDismissed = _pipBackground;
       [self exitPictureInPicture];
       break;
+    case AVPageActionStopDeviceCapture:
+      [self stopDeviceCapture];
+      break;
     case AVPageActionTogglePlayback:
       if (self.canTogglePlayback) {
         auto* session = content::MediaSession::GetIfExists(_contents.get());
@@ -2574,6 +2612,7 @@ class PageDelegate : public content::WebContentsObserver,
     return;
   _accessLocked = locked;
   if (locked) {
+    [self stopDeviceCapture];
     _audioMutedBeforeLock = _contents->IsAudioMuted();
     _contents->SetAudioMuted(true);
     [self cancelPasswordPrompt];
@@ -4545,6 +4584,7 @@ std::optional<MigrationCookie> ParseMigrationCookie(
     return;
   if (!page->_closing) {
     page->_closing = YES;
+    [page stopDeviceCapture];
     page->_contents->ClosePage();
   } else {
     [page invalidate];

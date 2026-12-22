@@ -24,6 +24,25 @@ final class DetachedWindowTests: XCTestCase {
         return (primary, group, child)
     }
 
+    func testCaptureSwitchRevealsThePageInItsOwningWindow() throws {
+        let (primary, group, child) = fixture()
+        let tab = try XCTUnwrap(primary.selectedTab)
+        let page = try XCTUnwrap(primary.pages[tab.id] as? TestPage)
+        page.capturingCamera = true
+        XCTAssertTrue(primary.moveTabToWindow(tab.id, to: child))
+        group.activate(primary)
+        child.librarySection = .downloads
+        child.commandBarPresented = true
+        primary.librarySection = .media
+        let focus = child.focusBrowserRequest
+        primary.selectCapture(try XCTUnwrap(primary.deviceCaptures.first))
+        XCTAssertNil(child.librarySection)
+        XCTAssertFalse(child.commandBarPresented)
+        XCTAssertTrue(child.selectedPage === page)
+        XCTAssertGreaterThan(child.focusBrowserRequest, focus)
+        XCTAssertEqual(primary.librarySection, .media)
+    }
+
     func testDetachedTabKeepsLivePageAndProfileWithoutDuplicatingSidebarMembership() throws {
         let (primary, group, child) = fixture()
         let id = try XCTUnwrap(primary.selectedTab?.id)
