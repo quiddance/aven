@@ -1,14 +1,6 @@
 import Foundation
 
 extension Workspace {
-    package mutating func applyMobileStartupSelection() {
-        guard preferences?.restoreSession == false else { return }
-        webKitNavigation = nil
-        for index in spaces.indices {
-            spaces[index].selectedTabID = nil
-        }
-    }
-
     package mutating func archiveUnloadedTabs(now: Date, loaded: Set<UUID>) -> Bool {
         let candidates = archivableTabs(now: now, isSelected: { _ in false }, hasProtectedMedia: loaded.contains)
         guard !candidates.isEmpty else { return false }
