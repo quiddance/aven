@@ -66,6 +66,24 @@ package enum TabNavigationAction: Equatable {
     case load(binding: UUID?), replace(binding: UUID)
 }
 
+// A tab-backed document PiP remains interactive even while its opener is
+// hidden. Select the child directly so the call never becomes visible first.
+package enum RendererTabPresentation: Int32 {
+    case background = 0
+    case foreground = 1
+    case pictureInPicture = 2
+
+    package init(foreground: Bool, fromPictureInPicture: Bool, hasTabOpener: Bool) {
+        if fromPictureInPicture && hasTabOpener {
+            self = .pictureInPicture
+        } else {
+            self = foreground ? .foreground : .background
+        }
+    }
+
+    package var selectsTab: Bool { self != .background }
+}
+
 package enum RendererTabAdoption: Equatable {
     case duplicate, rejected, adopted(spaceID: UUID)
 }

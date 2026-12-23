@@ -146,6 +146,17 @@ def stage(chromium: Path, platform: str, arch: str, *, preserve_gn_args: bool = 
         apply_patch_series(chromium, [client / "chromium/web_prompts.patch"])
         apply_patch_series(chromium, [client / "chromium/extension_routes.patch"])
         apply_patch_series(chromium, [client / "chromium/playback.patch"])
+        # Share the trusted web anchor target and forward the actual PiP
+        # source. The host's floating-widget changes are gated by IS_MAC.
+        apply_patch_series(
+            chromium,
+            [PLATFORMS / "macos/chromium/patches/native-ui.patch", client / "chromium/meeting_link.patch"],
+            include=(
+                "chrome/browser/ui/views/picture_in_picture/document_pip_host.cc",
+                "chrome/browser/ui/views/picture_in_picture/document_pip_host.h",
+                "third_party/blink/renderer/core/html/html_anchor_element.cc",
+            ),
+        )
         # Independently stage the renderer hook on existing desktop checkouts.
         apply_patch_series(chromium, [client / "chromium/network_error_page.patch"])
         # This integration also upgrades trees with password_prompts already applied.

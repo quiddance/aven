@@ -1771,7 +1771,7 @@ void CheckRendererTabAdoption() {
           "about:blank", 1, AVEN_WORKSPACE_INVALID);
     adopt(requester, foreground, profile.c_str(), "\xFF", 1,
           AVEN_WORKSPACE_INVALID);
-    adopt(requester, foreground, profile.c_str(), "about:blank", 2,
+    adopt(requester, foreground, profile.c_str(), "about:blank", 3,
           AVEN_WORKSPACE_INVALID);
     Check(read(path) == before);
     const auto foreign_path = (root / "Foreign.json").string();

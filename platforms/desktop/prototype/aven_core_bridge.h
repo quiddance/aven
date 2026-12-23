@@ -702,12 +702,14 @@ char* aven_core_workspace_open_background_link_in_window(
 // replacement operation must be present before the host enables adoption.
 // Null child is the actual primary; a nonnull child must remain registered to
 // this exact workspace. The new native UUID must be unused. Core authenticates
-// the visible opener, its Space and actual regular profile, inherits its
-// binding, and applies the shared allowed-URL/about:blank policy. Foreground
-// selects the new tab in the same save; background preserves all selections and
-// visits. Only success authorizes publishing the supplied live WebContents. No
+// the opener, its Space and actual regular profile, inherits its binding, and
+// applies the shared allowed-URL/about:blank policy. Background (0) and
+// foreground (1) require a visible opener. A verified document PiP (2) may
+// have a hidden opener. Both foreground routes select directly in the same
+// save. Only success authorizes publishing the supplied live WebContents. No
 // native reload, clone or profile switch is implied. Dispose returned
 // UUID/error.
+enum { AVEN_RENDERER_TAB_DOCUMENT_PIP = 2 };
 char* aven_core_workspace_adopt_renderer_tab_in_window(
     AvenCoreWorkspaceHandle workspace,
     AvenCoreRegularWindowHandle child,

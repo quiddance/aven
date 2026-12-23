@@ -700,7 +700,8 @@ public func desktopAdoptRendererTabInWindow(
         guard let workspace, let space = closeUUID(space), let opener = closeUUID(opener),
             let profile = closeUUID(profile), let page = closeUUID(page),
             let address = address.flatMap({ String(validatingCString: $0) }),
-            let title = title.flatMap({ String(validatingCString: $0) }), foreground == 0 || foreground == 1
+            let title = title.flatMap({ String(validatingCString: $0) }),
+            let presentation = RendererTabPresentation(rawValue: foreground)
         else { throw WorkspaceStatus.invalid }
         let owner = Unmanaged<DesktopWorkspace>.fromOpaque(workspace).takeUnretainedValue()
         var window: UUID?
@@ -710,7 +711,7 @@ public func desktopAdoptRendererTabInWindow(
         }
         let result = try owner.adoptRendererTab(
             in: window, expectedSpace: space, opener: opener, sourceProfile: profile, page: page,
-            address: address, title: title, foreground: foreground == 1)
+            address: address, title: title, presentation: presentation)
         outcome(.ok, status: status, error: error)
         return copyString(result.uuidString)
     } catch let failure {

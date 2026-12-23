@@ -4336,7 +4336,7 @@ class Desktop::SwiftWorkspace {
       const std::string& page,
       const GURL& address,
       const std::u16string& title,
-      bool foreground,
+      int32_t presentation,
       const RegularWindow* window) const {
     if (!SupportsRendererTabs())
       return {};
@@ -4346,7 +4346,7 @@ class Desktop::SwiftWorkspace {
         adopt_renderer_tab_(workspace_, window ? window->handle.get() : nullptr,
                             space.c_str(), opener.c_str(), profile.c_str(),
                             page.c_str(), address.spec().c_str(),
-                            base::UTF16ToUTF8(title).c_str(), foreground,
+                            base::UTF16ToUTF8(title).c_str(), presentation,
                             &status, &message),
         dispose_);
     const std::unique_ptr<char, decltype(dispose_)> error(message, dispose_);
@@ -22629,6 +22629,50 @@ void Desktop::ReloadPendingWebNavigation(
   page->GetController().Reload(content::ReloadType::NORMAL, true);
 }
 
+bool Desktop::PrepareMeetingLinkHost() {
+  return false;
+}
+
+void Desktop::ActivateMeetingLink(content::WebContents* page) {}
+
+// DocumentPipHost forwards the actual child. Match both ends of its live
+// session and the opener document captured when Chromium created that child.
+// A hidden or minimized call must not be remounted to prove ownership.
+content::WebContents* Desktop::MeetingLinkOpener(
+    content::WebContents* child) const {
+  if (!child || !PictureInPictureWindowManager::IsChildWebContents(child) ||
+      child->IsBeingDestroyed() || child->IsCrashed() ||
+      !child->GetPictureInPictureOptions() ||
+      !child->GetPrimaryMainFrame()->IsRenderFrameLive())
+    return nullptr;
+  auto* opener = PictureInPictureWindowManager::GetInstance()->GetWebContents();
+  const auto* entry = static_cast<const RendererCreatedSource*>(
+      child->GetUserData(&kRendererCreatedSourceKey));
+  if (!opener || !entry || entry->page.get() != opener ||
+      entry->primary.AsRenderFrameHostIfValid() !=
+          opener->GetPrimaryMainFrame() ||
+      !opener->HasPictureInPictureDocument() || opener->IsCrashed() ||
+      child->GetBrowserContext() != opener->GetBrowserContext() ||
+      !CanRetainRegularPage(opener) || !CanTraversePageFocus())
+    return nullptr;
+  if (synchronizing_quick_views_)
+    return nullptr;
+  return opener;
+}
+
+bool Desktop::CanParkPreviewForMeetingLink() const {
+  // A minimized source need not be showing. Check before selecting the
+  // destination, as switching Spaces can itself lock the old Space.
+  const auto* preview = quick_view_.get();
+  return !preview ||
+         (preview->phase_ == QuickViewSession::Phase::kLive &&
+          !preview->access_changing_ && !preview->access_parked_ &&
+          !preview->presentation_failed_ && !preview->prompt_resume_pending_ &&
+          !preview->close_page_requested_ && !preview->checking_source_ &&
+          MatchesQuickViewSource(preview->source_, false) &&
+          MatchesQuickViewProfile(preview->source_, preview->page()));
+}
+
 void Desktop::WebContentsCreated(
     content::WebContents* source,
     const content::GlobalRenderFrameHostId& opener_id,
@@ -22637,7 +22681,7 @@ void Desktop::WebContentsCreated(
     content::WebContents* created) {
   auto* creator = content::RenderFrameHost::FromID(opener_id);
   if (!SupportsRendererTabAdoption() || !source || !created || !creator ||
-      source->GetDelegate() != this ||
+      (source->GetDelegate() != this && !MeetingLinkOpener(source)) ||
       content::WebContents::FromRenderFrameHost(creator) != source ||
       !creator->IsRenderFrameLive() ||
       source->GetBrowserContext() != created->GetBrowserContext())
@@ -22703,6 +22747,12 @@ content::WebContents* Desktop::AdoptRendererTab(
     std::unique_ptr<content::WebContents> page,
     bool foreground,
     bool resume_created) {
+  auto* initiator = source;
+  const bool picture = source && source->GetPictureInPictureOptions();
+  if (picture) {
+    source = MeetingLinkOpener(initiator);
+    foreground = true;
+  }
   auto* frame = source ? source->GetPrimaryMainFrame() : nullptr;
   auto* state = source ? TabState::Get(source) : nullptr;
   const auto* profile = source ? ProfileID(source) : nullptr;
@@ -22711,7 +22761,7 @@ content::WebContents* Desktop::AdoptRendererTab(
       page->IsBeingDestroyed() || page->IsCrashed() ||
       page->GetBrowserContext() != source->GetBrowserContext() ||
       page->GetUserData(&kNavigationCheckKey) || page->GetDelegate() ||
-      !frame->IsRenderFrameLive() || !InActiveSpace(source) ||
+      !frame->IsRenderFrameLive() || (!picture && !InActiveSpace(source)) ||
       !CanTraversePageFocus() || state->close_committed ||
       state->pending_web_navigation || state->child_close_lease ||
       state->selected_close_document ||
@@ -22725,12 +22775,11 @@ content::WebContents* Desktop::AdoptRendererTab(
   const auto space_id = state->space_id;
   const auto* witness = static_cast<const RendererCreatedSource*>(
       page->GetUserData(&kRendererCreatedSourceKey));
-  if ((resume_created && !witness) ||
-      (witness && (witness->page.get() != source ||
-                   witness->primary.AsRenderFrameHostIfValid() != frame)))
+  if (!witness || witness->page.get() != initiator ||
+      witness->primary.AsRenderFrameHostIfValid() !=
+          initiator->GetPrimaryMainFrame())
     return nullptr;
-  const auto creator =
-      witness ? witness->creator : std::optional<content::WeakDocumentPtr>();
+  const auto creator = witness->creator;
   const auto source_current = [&] {
     return owner && opener && source_state && !closing_ &&
            !opener->IsBeingDestroyed() && !opener->IsCrashed() &&
@@ -22742,22 +22791,40 @@ content::WebContents* Desktop::AdoptRendererTab(
            !source_state->selected_close_document &&
            !source_state->pending_web_navigation &&
            LoadedProfile(source_profile) == opener->GetBrowserContext() &&
+           witness->page &&
+           witness->primary.AsRenderFrameHostIfValid() ==
+               witness->page->GetPrimaryMainFrame() &&
+           (!picture ||
+            (source_state->space_id == space_id &&
+             MeetingLinkOpener(witness->page.get()) == opener.get())) &&
            (!creator ||
             (creator->AsRenderFrameHostIfValid() &&
              content::WebContents::FromRenderFrameHost(
-                 creator->AsRenderFrameHostIfValid()) == opener.get()));
+                 creator->AsRenderFrameHostIfValid()) == witness->page.get()));
   };
-  if (!RegularPageMounted(source) || !source_current())
-    return nullptr;
-  if (!CanFocusAfterSpaceSwitch() || !source_current())
-    return nullptr;
-  if (!PrepareRegularTabHost() || !source_current())
-    return nullptr;
+  if (picture) {
+    if (!source_current() || !CanParkPreviewForMeetingLink() ||
+        !PrepareMeetingLinkHost() || !source_current())
+      return nullptr;
+    DismissFind(false);
+    if (!source_current() || !CanParkPreviewForMeetingLink())
+      return nullptr;
+  } else {
+    if (!RegularPageMounted(source) || !source_current())
+      return nullptr;
+    if (!CanFocusAfterSpaceSwitch() || !source_current())
+      return nullptr;
+    if (!PrepareRegularTabHost() || !source_current())
+      return nullptr;
+  }
   const std::string proposed =
       base::ToUpperASCII(base::Uuid::GenerateRandomV4().AsLowercaseString());
   auto [id, error] = swift_workspace_->AdoptRendererTab(
       space_id, state->id, source_profile, proposed, page->GetVisibleURL(),
-      page->GetTitle(), foreground, regular_window_.get());
+      page->GetTitle(),
+      picture ? AVEN_RENDERER_TAB_DOCUMENT_PIP
+              : static_cast<int32_t>(foreground),
+      regular_window_.get());
   if (!owner)
     return nullptr;
   if (id.empty()) {
@@ -22792,6 +22859,13 @@ content::WebContents* Desktop::AdoptRendererTab(
     return nullptr;
   if (!foreground)
     retained->WasHidden();
+  if (picture && active_space_id_ != space_id) {
+    // Core selected the destination atomically. Restoring before adoption
+    // would briefly present the call and cancel its automatic PiP.
+    RestoreSpace(snapshot, false);
+    if (!owner || !retained || !IsOwnedRendererTab(retained.get()))
+      return nullptr;
+  }
   NotifyOtherWindowOfWorkspaceChange();
   if (!owner || !retained)
     return nullptr;
@@ -22800,6 +22874,11 @@ content::WebContents* Desktop::AdoptRendererTab(
     return nullptr;
   if (foreground && active_ == retained.get() &&
       InActiveSpace(retained.get())) {
+    if (picture) {
+      ActivateMeetingLink(retained.get());
+      if (!owner || !retained || !IsOwnedRendererTab(retained.get()))
+        return nullptr;
+    }
     const bool focused_owner = RegularWindowHasForeground();
     if (!owner || !retained)
       return nullptr;
@@ -23404,8 +23483,19 @@ content::WebContents* Desktop::OpenURLFromTab(
     const content::OpenURLParams& incoming,
     base::OnceCallback<void(content::NavigationHandle&)> callback) {
 #if BUILDFLAG(IS_WIN)
-  if (source && !IsWorkspacePageAccessible(source))
+  const bool picture = source && source->GetPictureInPictureOptions();
+  if (picture) {
+    if (!incoming.user_gesture || incoming.started_from_context_menu ||
+        incoming.post_data || !incoming.url.SchemeIsHTTPOrHTTPS() ||
+        !ui::PageTransitionCoreTypeIs(incoming.transition,
+                                      ui::PAGE_TRANSITION_LINK) ||
+        (incoming.disposition != WindowOpenDisposition::kNewForegroundTab &&
+         incoming.disposition != WindowOpenDisposition::kNewBackgroundTab) ||
+        !SupportsRendererTabAdoption() || !MeetingLinkOpener(source))
+      return nullptr;
+  } else if (source && !IsWorkspacePageAccessible(source)) {
     return nullptr;
+  }
   if (extension_open == &incoming) {
     // Do this before adopting a foreground tab or committing a background
     // one. Normal link routing may replace a tab in another profile.
@@ -23433,6 +23523,7 @@ content::WebContents* Desktop::OpenURLFromTab(
   }
   const auto& params = background ? *background : incoming;
 #else
+  constexpr bool picture = false;
   const auto& params = incoming;
 #endif
   if (closing_ || (source && source == retiring_profile_page_.get()) ||
@@ -23454,7 +23545,7 @@ content::WebContents* Desktop::OpenURLFromTab(
   int link_transition = -1, link_disposition = -1, link_context = -1;
   const bool quick_view_eligible =
 #if BUILDFLAG(IS_WIN)
-      extension_open != &params &&
+      !picture && extension_open != &params &&
 #endif
       (link_source = source != nullptr) &&
       (link_gesture = params.user_gesture) &&
@@ -23501,12 +23592,13 @@ content::WebContents* Desktop::OpenURLFromTab(
             << " platform=-1 core=-1 disposition="
             << static_cast<int>(params.disposition);
   }
-  if (quick_view_ && opens_new_page)
+  if (quick_view_ && opens_new_page && !picture)
     return nullptr;
 
 #if BUILDFLAG(IS_WIN)
   if (swift_workspace_ && SupportsRendererTabAdoption() &&
-      params.disposition == WindowOpenDisposition::kNewForegroundTab) {
+      (picture ||
+       params.disposition == WindowOpenDisposition::kNewForegroundTab)) {
     if (!source || (!params.user_gesture && extension_open != &params) ||
         (params.source_site_instance &&
          params.source_site_instance->GetBrowserContext() !=
@@ -24115,6 +24207,17 @@ content::WebContents* Desktop::AddNewContents(
     bool user_gesture,
     bool* was_blocked) {
 #if BUILDFLAG(IS_WIN)
+  if (source && source->GetPictureInPictureOptions()) {
+    auto* adopted =
+        user_gesture && target_url.SchemeIsHTTPOrHTTPS() &&
+                (disposition == WindowOpenDisposition::kNewForegroundTab ||
+                 disposition == WindowOpenDisposition::kNewBackgroundTab)
+            ? AdoptRendererTab(source, std::move(page), true, true)
+            : nullptr;
+    if (was_blocked)
+      *was_blocked = !adopted;
+    return adopted;
+  }
   if (source && !IsWorkspacePageAccessible(source)) {
     if (was_blocked)
       *was_blocked = true;
